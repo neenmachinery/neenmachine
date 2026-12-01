@@ -1,10 +1,12 @@
-import { type ReactNode, useEffect, useState } from 'react'
-import { type LoaderFunctionArgs, useLoaderData, useRevalidator } from 'react-router'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useRevalidator, useSearchParams } from 'react-router'
 import { PageHeader } from '../AppShell'
 import { ListDetail } from '../ListDetail'
 import { Markdown } from '../Markdown'
-import { Ago, Time } from '../Time'
+import { Ago, date, Time } from '../Time'
 import { readJson } from '../api'
+import { Menu } from '../ui'
+import { useUrlSearch } from '../useUrlSearch'
 
 const sourceNames = ['github', 'linear', 'neenmachine'] as const
 type SourceName = typeof sourceNames[number]
@@ -12,6 +14,8 @@ type Source = {
   name: SourceName
   status: 'ok' | 'failed' | 'not_configured' | 'never'
   last_polled_at: string | null
+  last_success_at: string | null
+  error: string | null
 }
 type Sources = { sources: Source[]; kinds: Record<SourceName, string[]> }
 type Activity = {
@@ -84,9 +88,22 @@ function loadEvents(query: string, signal: AbortSignal, before?: string): Promis
   )
 }
 
-export async function loader({ request: { signal } }: LoaderFunctionArgs) {
+// Rows that a fresh first page puts in front of the loaded rows (newest first). When the fresh page
+// does not reach the loaded rows (a burst of new events), the older loaded rows are dropped.
+export function mergeNewest(fresh: EventPage, loaded: EventPage): EventPage {
+  const last = fresh.events.at(-1)
+  if (!last || !fresh.next) return fresh
+  const lastAt = Date.parse(last.occurred_at)
+  const tail = loaded.events.filter(event => {
+    const at = Date.parse(event.occurred_at)
+    return at < lastAt || (at === lastAt && event.id < last.id)
+  })
+  return tail.length === 0 || tail.length === loaded.events.length ? fresh : { events: [...fresh.events, ...tail], next: loaded.next }
+}
+
+async function loadSources(signal: AbortSignal) {
   const response = await fetch('/activity/api/sources', { signal, cache: 'no-store' })
-  const metadata = await readJson<Sources>(response, body =>
+  return readJson<Sources>(response, body =>
     Array.isArray(body?.sources) && body.sources.length === sourceNames.length &&
     sourceNames.every(name => {
       const source = body.sources.find((row: unknown) => (row as Source | null)?.name === name)
@@ -95,27 +112,61 @@ export async function loader({ request: { signal } }: LoaderFunctionArgs) {
         Array.isArray(body.kinds?.[name]) && body.kinds[name].every((kind: unknown) => typeof kind === 'string')
     }),
   )
+}
+
+// The filters in the URL, with unknown values read as the default, and the events query they make.
+function readFilters(params: URLSearchParams, kinds: Sources['kinds'], defaultQuery: string) {
+  const source = sourceNames.find(name => name === params.get('source')) ?? ''
+  const wanted = params.get('kind')
+  const kind = wanted === 'all' || sourceNames.some(name => kinds[name].some(value => wanted === `${name}:${value}`)) ? wanted! : keyActivity
+  const q = params.get('q') ?? ''
+  const query = new URLSearchParams(kind === keyActivity ? defaultQuery : '')
+  const [kindSource, individualKind] = kind.split(':')
+  if (individualKind) {
+    query.set('source', kindSource)
+    query.set('kind', individualKind)
+  } else if (source) query.set('source', source)
+  if (q) query.set('q', q)
+  return { source, kind, q, query: query.toString() }
+}
+
+export async function loader({ request: { signal, url } }: LoaderFunctionArgs) {
+  const metadata = await loadSources(signal)
   const keyKinds = [...new Set(sourceNames.flatMap(name => metadata.kinds[name].filter(kind =>
     name !== 'github' || (kind !== 'push' && kind !== 'create'),
   )))].join(',')
   const defaultQuery = new URLSearchParams({ kind: keyKinds }).toString()
-  const initial = await loadEvents(defaultQuery, signal)
-  return { ...metadata, initial, defaultQuery }
+  const { query } = readFilters(new URL(url).searchParams, metadata.kinds, defaultQuery)
+  const initial = await loadEvents(query, signal)
+  return { ...metadata, initial, initialQuery: query, defaultQuery }
+}
+
+// Selection and filters live in the URL but are handled on the page: only a new visit or a retry reloads.
+export function shouldRevalidate({ currentUrl, nextUrl, defaultShouldRevalidate }: ShouldRevalidateFunctionArgs) {
+  return currentUrl.pathname === nextUrl.pathname && currentUrl.search !== nextUrl.search ? false : defaultShouldRevalidate
 }
 
 export function ErrorBoundary() {
   const { revalidate, state } = useRevalidator()
-  return <main><h1>unavailable</h1><p role="alert">cannot reach activity. check the connection and{' '}
+  return <main><title>unavailable · neenmachine</title><h1>unavailable</h1><p role="alert">cannot reach activity. check the connection and{' '}
     <button type="button" className="text-action" disabled={state === 'loading'} onClick={() => void revalidate()}>
       {state === 'loading' ? 'retrying…' : 'retry'}
     </button>.
   </p></main>
 }
 
-function PollStatus({ source: { name, status, last_polled_at } }: { source: Source }) {
-  return <span><i className={`status-dot ${status}`} aria-hidden="true" />{name} · {status === 'failed' ? <strong className="failed">failed</strong>
-    : status === 'not_configured' ? 'not configured'
-    : last_polled_at ? <>polled <Ago iso={last_polled_at} /></> : 'not polled yet'}</span>
+// A failed source is a button: its popover gives the reason, for touch and keyboard too.
+function PollStatus({ source: { name, status, last_polled_at, last_success_at, error } }: { source: Source }) {
+  const dot = <i className={`status-dot ${status}`} aria-hidden="true" />
+  if (status === 'failed') return <Menu label={`${name} poll failed`} text={<>{dot}{name}<span>· <strong className="failed">failed</strong></span></>}>
+    {() => <p>{error ?? 'unknown error'}. last success: {last_success_at ? date.format(new Date(last_success_at)) : 'never'}.</p>}
+  </Menu>
+  let text: ReactNode = 'not polled yet'
+  if (status === 'not_configured') text = 'not configured'
+  else if (last_polled_at) text = <>polled <Ago iso={last_polled_at} /></>
+  return <span title={last_polled_at ? `polled ${date.format(new Date(last_polled_at))}` : undefined}>
+    {dot}{name}<span className="poll-when">· {text}</span>
+  </span>
 }
 
 const dayFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
@@ -165,7 +216,7 @@ type Detail =
     comments: (Body & { author: Text; created_at: Text })[]
   }
   | { type: 'neenmachine'; revision: Text; run_error: Text; service: Text; disk_free_pct: number | null }
-type DetailReply = { event: Activity | null; detail: Detail | null; error: string | null }
+type DetailReply = { event: Activity | null; detail: Detail | null; error: string | null; status?: number }
 
 // Fetched details for this page session, so going back to a row shows it at once. Errors are not kept.
 const details = new Map<string, DetailReply>()
@@ -185,7 +236,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
         typeof body.event.title === 'string' && timestamp(body.event.occurred_at))) && (body.error === null || typeof body.error === 'string') &&
         (body.detail === null || typeof body.detail?.type === 'string'))) throw new Error('unexpected response')
       if (response.ok) details.set(id, body)
-      setReply(body)
+      setReply({ ...body, status: response.status })
     }).catch(() => {
       if (!controller.signal.aborted) setReply('failed')
     }), 150)
@@ -206,6 +257,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
   return <article className="event-detail" aria-busy={reply === 'loading'}>
     {event && <p className="event-kind"><Glyph source={event.source} kind={event.kind} />{label(event.kind)}</p>}
     <h2>{title ?? 'activity event'}</h2>
+    {!item && <p className="muted">this event is not in the loaded list.</p>}
     {event && <p className="meta">
       <span>{event.source}</span>
       {event.actor && <span>{event.actor}</span>}
@@ -218,6 +270,8 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
     {reply === 'loading' ? <p className="muted" role="status">loading details…</p>
       : reply === 'failed' ? <p role="alert">details are unavailable. {retry}</p>
       // A missing event (404) has no event to retry; provider errors (403, 502, 503) can pass on a later try.
+      // 403: the repo is outside NM_GITHUB_REPOS. Not a failure; the original page is one click away.
+      : reply.status === 403 ? <p className="muted">details are not enabled for {event?.scope ?? 'this repository'}.</p>
       : reply.error ? <p role="alert">details are unavailable: {reply.error.toLowerCase()}.{reply.event && <> {retry}</>}</p>
       : reply.detail ? <DetailView detail={reply.detail} />
       : <p className="muted">no details for this event.</p>}
@@ -314,10 +368,22 @@ function DetailView({ detail }: { detail: Detail }) {
   }
 }
 
-function Timeline({ query, initial }: { query: string; initial?: EventPage }) {
+// `tick` changes once a minute while the page is visible: the newest rows are fetched again and put
+// in front of the loaded ones, so selection and scroll stay.
+function Timeline({ query, initial, tick }: { query: string; initial?: EventPage; tick: number }) {
   const [page, setPage] = useState(initial)
   const [pending, setPending] = useState<{ before?: string } | null>(initial ? null : {})
   const [failed, setFailed] = useState(false)
+  const refreshed = useRef(tick)
+
+  useEffect(() => {
+    if (tick === refreshed.current || !page || pending) return
+    refreshed.current = tick
+    const controller = new AbortController()
+    // A failed refresh keeps the loaded rows; the next tick tries again.
+    void loadEvents(query, controller.signal).then(fresh => setPage(loaded => loaded && mergeNewest(fresh, loaded)), () => {})
+    return () => controller.abort()
+  }, [tick, query, page, pending])
 
   useEffect(() => {
     if (!pending) return
@@ -354,7 +420,11 @@ function Timeline({ query, initial }: { query: string; initial?: EventPage }) {
     </p> : <ListDetail
       items={page.events.map(event => ({ ...event, id: String(event.id) }))}
       group={event => dayLabel(event.occurred_at)}
-      title={event => <><Glyph source={event.source} kind={event.kind} /><span className="row-title">{event.title}</span></>}
+      // The glyph says "uploaded"; the file name alone tells upload rows apart.
+      // The glyph is decoration; screen readers hear the kind word instead.
+      title={event => <><Glyph source={event.source} kind={event.kind} /><span className="sr-only">{label(event.kind)}: </span><span className="row-title">
+        {event.kind === 'artifact_uploaded' ? event.title.replace(/^uploaded /, '') : event.title}
+      </span></>}
       meta={event => <>
         <span className="cell scope">{event.scope ?? event.source}</span>
         <time className="cell time" dateTime={event.occurred_at}>{clock.format(new Date(event.occurred_at))}</time>
@@ -367,27 +437,62 @@ function Timeline({ query, initial }: { query: string; initial?: EventPage }) {
 }
 
 export function Component() {
-  const { sources, kinds, initial, defaultQuery } = useLoaderData<typeof loader>()
-  const [source, setSource] = useState<SourceName | ''>('')
-  const [kind, setKind] = useState(keyActivity)
-  const [search, setSearch] = useState('')
-  const [q, setQ] = useState('')
+  const { sources: loadedSources, kinds, initial, initialQuery, defaultQuery } = useLoaderData<typeof loader>()
+  // Filters and search live in the URL, so a reload or a shared link keeps them. Changing one closes the panel.
+  const [params, setParams] = useSearchParams()
+  const { source, kind, query: filter } = readFilters(params, kinds, defaultQuery)
+  const [kindSource, individualKind] = kind.split(':')
+  const setFilter = (changes: Record<string, string | null>) => setParams(previous => {
+    const next = new URLSearchParams(previous)
+    for (const [name, value] of Object.entries(changes)) {
+      if (value) next.set(name, value)
+      else next.delete(name)
+    }
+    next.delete('id')
+    return next
+  }, { replace: true, preventScrollReset: true })
+  const [search, setSearch] = useUrlSearch({ drop: ['id'], trim: true })
+
+  // Quiet refresh: once a minute while the tab is visible, and at once when it comes back after that.
+  const [tick, setTick] = useState(0)
   useEffect(() => {
-    const timer = window.setTimeout(() => setQ(search.trim()), 250)
-    return () => window.clearTimeout(timer)
-  }, [search])
+    let last = Date.now()
+    const refresh = () => {
+      if (document.hidden || Date.now() - last < 55_000) return
+      last = Date.now()
+      setTick(tick => tick + 1)
+    }
+    const timer = window.setInterval(refresh, 60_000)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [])
+  const [sources, setSources] = useState(loadedSources)
+  useEffect(() => {
+    if (!tick) return
+    const controller = new AbortController()
+    void loadSources(controller.signal).then(body => setSources(body.sources), () => {})
+    return () => controller.abort()
+  }, [tick])
+
+  // "/" focuses search; escape in search clears it and gives the keys back to the list.
+  const searchField = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return
+      if ((event.target as HTMLElement).closest('input, textarea, select, [contenteditable=true]')) return
+      event.preventDefault()
+      searchField.current?.focus()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   const groups = sources.filter(({ name, status }) =>
     status !== 'not_configured' && (!source || name === source),
   )
-  const query = new URLSearchParams(kind === keyActivity ? defaultQuery : '')
-  const [kindSource, individualKind] = kind.split(':')
-  if (individualKind) {
-    query.set('source', kindSource)
-    query.set('kind', individualKind)
-  } else if (source) query.set('source', source)
-  if (q) query.set('q', q)
-  const filter = query.toString()
 
   return <main className="activity">
     <title>activity · neenmachine</title>
@@ -398,24 +503,29 @@ export function Component() {
     </PageHeader>
     <div className="filter-bar" role="search" aria-label="activity">
       <select className="select" aria-label="source" value={source} onChange={e => {
-        const next = e.target.value as SourceName | ''
-        setSource(next)
-        if (next && individualKind && kindSource !== next) setKind(keyActivity)
+        const next = e.target.value
+        setFilter({ source: next, ...(next && individualKind && kindSource !== next ? { kind: null } : {}) })
       }}>
         <option value="">all sources</option>
         {sourceNames.map(name => <option key={name}>{name}</option>)}
       </select>
-      <select className="select" aria-label="event kind" value={kind} onChange={e => setKind(e.target.value)}>
+      <select className="select" aria-label="event kind" value={kind} onChange={e => setFilter({ kind: e.target.value === keyActivity ? null : e.target.value })}>
         <option value={keyActivity}>key activity</option>
-        <option value="">all kinds</option>
+        <option value="all">all kinds</option>
         {groups.map(({ name }) => <optgroup key={name} label={name}>
           {kinds[name].map(value => <option key={value} value={`${name}:${value}`}>
             {label(value)}
           </option>)}
         </optgroup>)}
       </select>
-      <input className="input" type="search" aria-label="search titles" placeholder="search titles" value={search} onChange={e => setSearch(e.target.value)} />
+      <input ref={searchField} className="input" type="search" aria-label="search titles" placeholder="search titles" title="search (/)"
+        value={search} onChange={e => setSearch(e.target.value)} onKeyDown={e => {
+          if (e.key !== 'Escape') return
+          e.preventDefault()
+          setSearch('')
+          e.currentTarget.blur()
+        }} />
     </div>
-    <Timeline key={filter} query={filter} initial={filter === defaultQuery ? initial : undefined} />
+    <Timeline key={filter} query={filter} tick={tick} initial={filter === initialQuery && tick === 0 ? initial : undefined} />
   </main>
 }

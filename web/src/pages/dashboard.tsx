@@ -52,7 +52,8 @@ const failed = (job: Job) => job.last_run_at !== null && job.status !== 'ok'
 // "in 4 min", "in 3 h", then the date; the full time is on hover.
 function Until({ iso }: { iso: string }) {
   const minutes = Math.ceil((new Date(iso).getTime() - Date.now()) / 60_000)
-  const text = minutes < 1 ? 'now' : minutes < 60 ? `in ${minutes} min` : minutes < 24 * 60 ? `in ${Math.round(minutes / 60)} h` : date.format(new Date(iso))
+  const hours = Math.round(minutes / 60)
+  const text = minutes < 1 ? 'now' : minutes < 60 ? `in ${minutes} min` : hours < 24 ? `in ${hours} h` : date.format(new Date(iso))
   return <time dateTime={iso} title={date.format(new Date(iso))}>{text}</time>
 }
 

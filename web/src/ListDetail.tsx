@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef } from 'react'
+import { type ReactNode, useEffect, useLayoutEffect, useRef } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { Icon } from './AppShell'
 
@@ -9,6 +9,7 @@ const phone = '(max-width: 700px)'
 // The selected row is `?id=` in the URL, next to the page's own params. Opening a row with a
 // click adds a history entry; keyboard moves and closing replace it, so history is not flooded.
 // Keys: up/down or j/k move, enter opens the row's href, escape closes the panel.
+// The list is one tab stop (the selected row, else the first), so tab goes from the list to the panel.
 // With `group`, consecutive rows with the same group name sit under one sticky heading.
 // `children` follow the rows in the list column (load more, errors).
 export function ListDetail<T extends { id: string }>({ items, title, meta, panel, href, link, group, children }: {
@@ -43,16 +44,18 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
   const replace = (id: string | null) => setParams(withId(id), { replace: true, preventScrollReset: true })
   const row = (id: string) => list.current?.querySelector<HTMLAnchorElement>(`a[data-id="${CSS.escape(id)}"]`)
 
-  // Keep the selected row in view; on a phone, move focus into the sheet that now covers the list,
-  // and back to the row when the sheet closes (close, escape or browser back).
+  // Keep the selected row in view; on a phone, move focus into the sheet that now covers the list.
+  // When the panel closes (close, escape or browser back), focus returns to its row if focus was
+  // in the sheet or the panel (it falls to the body when the panel goes away).
   const shown = useRef(selected)
   useEffect(() => {
     const previous = shown.current
     shown.current = selected
-    if (selected) row(selected)?.scrollIntoView({ block: 'nearest' })
-    if (!window.matchMedia(phone).matches) return
-    if (selected) close.current?.focus({ preventScroll: true })
-    else if (previous) row(previous)?.focus()
+    const onPhone = window.matchMedia(phone).matches
+    if (selected) {
+      row(selected)?.scrollIntoView({ block: 'nearest' })
+      if (onPhone) close.current?.focus({ preventScroll: true })
+    } else if (previous && (onPhone || document.activeElement === document.body)) row(previous)?.focus()
   }, [selected])
 
   useEffect(() => {
@@ -94,6 +97,23 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
     return () => window.removeEventListener('keydown', onKeyDown)
   })
 
+  // Rows put in front of the loaded ones (a refresh) push the old first row down: scroll by the same
+  // amount so the rows on screen stay still. At the top, the new rows simply show.
+  const first = useRef<{ id: string; at: number }>(null)
+  useLayoutEffect(() => {
+    const column = list.current
+    if (!column) return
+    const at = (id: string) => {
+      const link = row(id)
+      return link && link.getBoundingClientRect().top - column.getBoundingClientRect().top + column.scrollTop
+    }
+    const previous = first.current
+    const moved = previous && column.scrollTop > 0 ? (at(previous.id) ?? previous.at) - previous.at : 0
+    if (moved > 0) column.scrollTop += moved
+    first.current = items.length ? { id: items[0].id, at: at(items[0].id) ?? 0 } : null
+  }, [items])
+
+  const tabbable = items.some(({ id }) => id === selected) ? selected : items[0]?.id
   const groups: [string, T[]][] = []
   for (const item of items) {
     const name = group?.(item) ?? ''
@@ -106,11 +126,11 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
       <div ref={list} className="list-column">
         {groups.map(([name, rows], index) => (
           <section key={index}>
-            {group && <h2 className="group-label">{name}<span>{rows.length}</span></h2>}
+            {group && <h2 className="group-label">{name}</h2>}
             <ul className="rows">
               {rows.map((item) => (
                 <li key={item.id} className={item.id === selected ? 'row selected' : 'row'}>
-                  <Link to={link?.(item) ?? `?${withId(item.id)}`} preventScrollReset data-id={item.id} aria-current={item.id === selected || undefined}>{title(item)}</Link>
+                  <Link to={link?.(item) ?? `?${withId(item.id)}`} preventScrollReset data-id={item.id} tabIndex={item.id === tabbable ? 0 : -1} aria-current={item.id === selected || undefined}>{title(item)}</Link>
                   {meta(item)}
                 </li>
               ))}
