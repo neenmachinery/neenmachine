@@ -123,7 +123,9 @@ function usePaged<T extends { id: string }>(path: string, valid: (item: any) => 
       setOlder('failed')
     }
   }
-  return { page, refresh, more, older }
+  // Change loaded rows in place, so a row past the first page shows a revoke before the next poll.
+  const patch = (change: (items: T[]) => T[]) => setPage(loaded => loaded && { ...loaded, items: change(loaded.items) })
+  return { page, refresh, more, older, patch }
 }
 
 // "in 45 s", "in 4 min", "12 s ago": leases last 90 s and tokens 5 min, so seconds matter. The full time is on hover.
@@ -155,7 +157,7 @@ function Revoke({ what, run }: { what: string; run: () => Promise<void> }) {
       <button type="button" className="button danger" disabled={mode === 'busy'} onClick={() => {
         setMode('busy')
         setError('')
-        run().catch(error => {
+        run().then(() => setMode('idle'), error => {
           setError(error instanceof Forbidden ? 'not authorized to revoke.' : 'cannot revoke now. try again.')
           setMode('confirm')
         })
@@ -224,10 +226,13 @@ function MachinePanel({ row, revoke }: { row?: MachineRow; revoke: (row: Machine
 // The one-time token, shown once after create. It lives only in this page's state: never in storage,
 // the URL or a log, and it goes away on navigation.
 function TokenNotice({ token, slug, onDone }: { token: NewToken; slug: string; onDone: () => void }) {
+  const heading = useRef<HTMLHeadingElement>(null)
+  // The enroll menu closes without refocus, so a screen reader moves here and reads the notice.
+  useEffect(() => heading.current?.focus(), [token.id])
   const expired = Date.parse(token.expires_at) <= Date.now()
   const command = `zeta relay enroll --server ${word(window.location.origin)} --machine ${slug} --token ${word(token.token)}`
   return <section className="token-notice" aria-labelledby="token-title">
-    <h2 id="token-title">enroll {slug}</h2>
+    <h2 id="token-title" ref={heading} tabIndex={-1}>enroll {slug}</h2>
     {expired ? <p role="alert">this token expired. create a new one.</p> : <>
       <p className="muted">run this on {slug}. it expires <Countdown iso={token.expires_at} />. the token is shown only once and works once.</p>
       <pre><code>{command}</code></pre>
@@ -252,7 +257,7 @@ function Enroll({ onCreated }: { onCreated: (token: NewToken, slug: string) => v
       setError('')
       try {
         const token = await call<NewToken>('enrollment-tokens', body => validToken(body) && text(body.token), { method: 'POST' })
-        close()
+        close(false)
         onCreated(token, slug)
       } catch (error) {
         setError(error instanceof Forbidden ? 'not authorized to enroll machines.' : 'cannot create a token now. try again.')
@@ -269,11 +274,11 @@ function Enroll({ onCreated }: { onCreated: (token: NewToken, slug: string) => v
   </Menu>
 }
 
-function Older({ list }: { list: { page: Page<unknown> | null; more: () => void; older: string } }) {
-  if (list.older === 'failed') return <p className="list-note" role="alert">older rows are unavailable.{' '}
+function Older({ what, list }: { what: string; list: { page: Page<unknown> | null; more: () => void; older: string } }) {
+  if (list.older === 'failed') return <p className="list-note" role="alert">older {what} are unavailable.{' '}
     <button type="button" className="text-action" onClick={list.more}>retry</button></p>
   return list.page?.next_cursor ? <p className="list-note"><button type="button" className="button ghost" disabled={list.older === 'loading'} onClick={list.more}>
-    {list.older === 'loading' ? 'loading older…' : 'show older'}
+    {list.older === 'loading' ? `loading older ${what}…` : `show older ${what}`}
   </button></p> : null
 }
 
@@ -316,6 +321,9 @@ export function Component() {
 
   const revoke = async (row: MachineRow) => {
     await call(row.token ? `enrollment-tokens/${row.token.id}` : `machines/${row.machine!.id}`, body => body?.ok === true, { method: 'DELETE' })
+    const revokedAt = new Date().toISOString()
+    if (row.token) tokens.patch(items => items.filter(token => token.id !== row.token!.id))
+    else machines.patch(items => items.map(machine => machine.id === row.machine!.id ? { ...machine, revoked_at: revokedAt } : machine))
     toast(row.token ? 'enrollment token revoked.' : `revoked ${row.machine!.slug}.`)
     if (row.token && shown?.token.id === row.token.id) setShown(null)
     poller.current?.now()
@@ -346,7 +354,7 @@ export function Component() {
         <span className={`cell state ${m.delivery_state === 'acknowledged' ? '' : 'pending'}`}>{m.delivery_state}</span>
         <time className="cell time" dateTime={m.created_at}>{clock.format(new Date(m.created_at))}</time>
       </>}
-      panel={(_, m) => <MessagePanel message={m} />}><Older list={messages} /></ListDetail>
+      panel={(_, m) => <MessagePanel message={m} />}><Older what="messages" list={messages} /></ListDetail>
   else if (view === 'joins') body = joinRows!.length === 0
     ? <p className="list-note muted">no joins. an agent appears here after it runs <code>zeta relay join</code>.</p>
     : <ListDetail items={joinRows!} href={() => null}
@@ -355,7 +363,7 @@ export function Component() {
         <span className={`cell state ${j.state}`}>{j.state}</span>
         <span className="cell scope">lease {j.state === 'active' ? 'until' : 'ended'} <Clock iso={j.lease_expires_at} /></span>
       </>}
-      panel={(_, j) => <JoinPanel join={j} />}><Older list={joins} /></ListDetail>
+      panel={(_, j) => <JoinPanel join={j} />}><Older what="joins" list={joins} /></ListDetail>
   else body = machineRows!.length === 0
     ? <p className="list-note muted">no machines yet. use “enroll machine” to create a one-time token.</p>
     : <ListDetail items={machineRows!} href={() => null}
@@ -365,7 +373,7 @@ export function Component() {
         ? <span className="cell state">expires <Clock iso={row.token.expires_at} /></span>
         : <span className={`cell state ${row.machine!.revoked_at ? 'stale' : ''}`}>{row.machine!.revoked_at ? 'revoked' : 'enrolled'}</span>}
       panel={(_, row) => <MachinePanel row={row} revoke={revoke} />}>
-      <Older list={tokens} /><Older list={machines} />
+      <Older what="tokens" list={tokens} /><Older what="machines" list={machines} />
     </ListDetail>
 
   return <main className="relay">

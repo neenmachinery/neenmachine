@@ -8,30 +8,27 @@ test('startPolling never overlaps runs, and now() during a run queues one run af
   let active = 0
   let most = 0
   let runs = 0
+  // A long interval, so every run after the first comes from now().
   const poll = startPolling(async () => {
     runs++
     active++
     most = Math.max(most, active)
     await wait(30)
     active--
-  }, 10)
+  }, 10_000)
   try {
     poll.now()
     poll.now()
-    await wait(200)
+    await wait(100)
   } finally {
     poll.stop()
   }
   expect(most).toBe(1)
-  // The first run, one queued run for the two now() calls, then timer runs 10 ms after each end.
-  expect(runs).toBeGreaterThanOrEqual(3)
-  expect(runs).toBeLessThanOrEqual(6)
-  const stopped = runs
-  await wait(60)
-  expect(runs).toBe(stopped)
+  // The first run, then one queued run for both now() calls.
+  expect(runs).toBe(2)
 })
 
-test('startPolling keeps polling after a failed run', async () => {
+test('startPolling keeps polling after a failed run, and stop() ends it', async () => {
   let runs = 0
   const poll = startPolling(async () => {
     runs++
@@ -43,6 +40,9 @@ test('startPolling keeps polling after a failed run', async () => {
     poll.stop()
   }
   expect(runs).toBeGreaterThan(2)
+  const stopped = runs
+  await wait(30)
+  expect(runs).toBe(stopped)
 })
 
 test('mergeFirst keeps loaded older rows behind a fresh first page, and drops them when it cannot connect', () => {
