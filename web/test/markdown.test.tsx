@@ -1,8 +1,11 @@
 import { expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { Markdown } from '../src/MarkdownView'
+import { createParser, renderTree } from '../src/Markdown'
+import { type Hast, parseMarkdown } from '../src/markdownParse'
 
-const html = (text: string, repo?: string) => renderToStaticMarkup(<Markdown text={text} repo={repo} event={865} itemUrl="https://linear.app/x/issue/PHO-1" />)
+// The worker's pipeline called directly, then the page's components.
+const html = (text: string, repo?: string) =>
+  renderToStaticMarkup(<>{renderTree(parseMarkdown(text, repo), { repo, event: 865, itemUrl: 'https://linear.app/x/issue/PHO-1' })}</>)
 
 // [input, text that must not appear in the output]
 const unsafe: [string, string][] = [
@@ -73,36 +76,115 @@ test.each(gfm)('gfm: %s', (_, input, expected, absent = [], repo = 'o/r') => {
   for (const text of absent) expect(out).not.toContain(text)
 })
 
-test('deep nesting renders as text instead of running out of stack', () => {
-  expect(html('> '.repeat(20_000) + 'x')).toContain('<p>&gt; &gt; ')
-  expect(html('1. '.repeat(20_000))).toContain('<p>1. 1. ')
+test('deep nesting past the cap renders as text instead of running out of stack', () => {
   const divs = html('<div>'.repeat(5_000) + 'deep')
   expect(divs).toContain('deep')
   expect(divs.split('<div>').length).toBeLessThan(40)
   expect(html('> '.repeat(32) + 'ok')).toContain('<blockquote>\nok\n</blockquote>')
 })
 
-// The nesting check must be linear: a regex with ambiguous whitespace backtracked for seconds to
-// minutes per line (`>  ` x32), and quotes without spaces (`>>>`) slipped past it. A hang fails here.
-test('the nesting check is fast on lines just under and far over the cap', () => {
-  expect(html('>  '.repeat(40) + 'x')).toContain('<p>&gt;  &gt;  ')
-  expect(html('>'.repeat(30_000))).toContain('<p>&gt;&gt;&gt;')
-  expect(html(('>  '.repeat(32) + 'x\n').repeat(4))).toContain('<blockquote>\nx\nx')
-  expect(html('> - 1. '.repeat(12) + 'x')).toContain('<p>&gt; - 1. ')
-  expect(html('-'.repeat(80))).toContain('<hr')
-}, 500)
+test('a long wide table keeps the rows that fit in 10 000 cells and says so', () => {
+  const out = html('|a'.repeat(500) + '\n' + '|-'.repeat(500) + '\n' + 'x\n'.repeat(31_000))
+  expect(out.split('<td>').length - 1).toBe(19 * 500)
+  expect(out).toContain('<em>table cut: showing 19 of 31000 rows.</em>')
+})
+
+// Crafted bodies that make the parser (upstream micromark) slow or overflow its stack. The page bounds
+// them with the worker deadline (tested below); here the pipeline must end: a tree, or a throw that the
+// worker answers as "no tree".
+const slow: [string, string][] = [
+  ['ordered lists after a lone CR', 'a\r' + '1. '.repeat(8000)],
+  ['mixed emphasis _a*', '_a*'.repeat(1365)],
+  ['mixed emphasis *_', '*_'.repeat(2048)],
+  ['autolink literal www.a_', 'www.a_'.repeat(683)],
+  ['emphasis a*', 'a*'.repeat(2048)],
+  ['quotes without spaces', '>'.repeat(30_000)],
+]
+
+test.each(slow)('the pipeline ends on %s', (_, text) => {
+  let tree: Hast | undefined
+  try {
+    tree = parseMarkdown(text, 'o/r')
+  } catch (error) {
+    expect(error).toBeInstanceOf(RangeError)
+  }
+  if (tree) expect(tree.type).toBe('root')
+}, 60_000) // Not a speed bound: the CR row takes seconds (that is why the worker has a deadline).
+
+// A fake worker: answers each body with `answer`, or never when it returns undefined.
+function fakeWorkers(answer: (text: string) => Hast | 'error' | undefined) {
+  const started: { terminated: boolean }[] = []
+  const start = () => {
+    const worker = {
+      terminated: false, onmessage: null as ((event: { data: unknown }) => void) | null, onerror: null as (() => void) | null,
+      postMessage({ id, text }: { id: number; text: string }) {
+        const reply = answer(text)
+        queueMicrotask(() => {
+          if (worker.terminated) return
+          if (reply === 'error') worker.onerror?.()
+          else if (reply) worker.onmessage?.({ data: { id, tree: reply } })
+        })
+      },
+      terminate() { worker.terminated = true },
+    }
+    started.push(worker)
+    queueMicrotask(() => worker.onmessage?.({ data: { id: 0 } })) // Loaded.
+    return worker as unknown as Worker
+  }
+  return { start, started }
+}
+const parsed = (parser: ReturnType<typeof createParser>, text: string) => new Promise<Hast | null>((done) => parser.parse(text, undefined, done))
+const root: Hast = { type: 'root', children: [] }
+
+test('a body past the deadline shows as text, and a fresh worker parses the next body', async () => {
+  const { start, started } = fakeWorkers((text) => text === 'slow' ? undefined : root)
+  const parser = createParser(start, 1)
+  expect(await parsed(parser, 'slow')).toBeNull()
+  expect(started[0].terminated).toBe(true)
+  expect(await parsed(parser, 'fast')).toBe(root)
+  expect(started.length).toBe(2)
+})
+
+test('a worker failure shows the body as text and restarts the worker', async () => {
+  const { start, started } = fakeWorkers((text) => text === 'boom' ? 'error' : root)
+  const parser = createParser(start, 60_000)
+  const [failed, next] = await Promise.all([parsed(parser, 'boom'), parsed(parser, 'next')])
+  expect(failed).toBeNull()
+  expect(next).toBe(root)
+  expect(started.map((worker) => worker.terminated)).toEqual([true, false])
+})
+
+test('a cancelled body is dropped or its reply ignored', async () => {
+  const seen: string[] = []
+  const { start } = fakeWorkers((text) => (seen.push(text), root))
+  const parser = createParser(start, 60_000)
+  const replies: string[] = []
+  const cancelRunning = parser.parse('running', undefined, () => replies.push('running'))
+  const cancelQueued = parser.parse('queued', undefined, () => replies.push('queued'))
+  cancelRunning()
+  cancelQueued()
+  expect(await parsed(parser, 'last')).toBe(root)
+  expect(replies).toEqual([])
+  expect(seen).toEqual(['running', 'last'])
+})
 
 test('mentions and refs link only for github text', () => {
   expect(html('@a #1 35c0db8')).not.toContain('<a ')
 })
 
+// Our own steps (references, the depth cap, the table cut) must stay linear. Inputs where upstream
+// micromark is super-linear (nesting, `*_`, `www.a_`) are bounded by the worker deadline instead.
 test('adversarial input at the 64 KiB field cap renders in linear time', () => {
   // ratio instead of wall clock, so a slow CI runner cannot trip it: linear is ~8x, quadratic is ~64x
-  const units = ['[', '![', '[a](', '*', '`', '<', '_a', '#1 ', ':a', '> ', '1. ', '<div>', '<details>', '>', '>  ']
+  const units = ['[', '![', '[a](', '*', '`', '<', '_a', '#1 ', ':a', '<div>', '<details>', '|a|b\n|-|-\n' + 'x\n'.repeat(40)]
   const run = (bytes: number) => {
     const texts = units.map((unit) => unit.repeat(Math.ceil(bytes / unit.length)))
     const start = performance.now()
-    for (const text of texts) html(text, 'o/r')
+    for (const text of texts) {
+      try {
+        html(text, 'o/r')
+      } catch { /* a stack overflow (13 000 nested <div>) ends the parse: the worker answers "no tree" */ }
+    }
     return performance.now() - start
   }
   const median = (bytes: number) => [run(bytes), run(bytes), run(bytes)].sort((a, b) => a - b)[1]

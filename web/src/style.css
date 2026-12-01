@@ -560,6 +560,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .markdown .mermaid { overflow-x: auto; }
 .markdown .mermaid svg { display: block; max-width: 100%; height: auto; margin-inline: auto; }
 .markdown .image-fallback { color: var(--muted); }
+.markdown .markdown-plain { white-space: pre-wrap; }
 .preview .markdown { margin-top: 0; }
 .preview .markdown pre { white-space: pre; overflow-wrap: normal; }
 .preview-mode { margin: 0 0 .75rem; font-size: 13px; }
