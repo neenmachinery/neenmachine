@@ -39,6 +39,12 @@ def initialize() -> None:
                 status TEXT NOT NULL,
                 error TEXT
             );
+            CREATE TABLE IF NOT EXISTS pr_titles (
+                repo TEXT NOT NULL,
+                number INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                PRIMARY KEY (repo, number)
+            );
         """)
         db.executemany(
             "INSERT INTO source_state (name, status) VALUES (?, ?) ON CONFLICT(name) DO NOTHING",
