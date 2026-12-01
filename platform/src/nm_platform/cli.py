@@ -151,8 +151,8 @@ class Jobs:
             self.call("bootout", self.target(name), check=True)
 
 
-def health(service: Manifest) -> str:
-    connection = HTTPConnection(LOOPBACK, service.port, timeout=1)
+def health(service: Manifest, *, timeout: float = 1) -> str:
+    connection = HTTPConnection(LOOPBACK, service.port, timeout=timeout)
     try:
         connection.request("GET", f"{service.route.rstrip('/')}/healthz")
         return "ok" if connection.getresponse().status == 200 else "failed"
@@ -429,8 +429,8 @@ def _up(
         name: service_plist(manifests[name], REPO, logs, data, nm_home, exported)
         for name in names
     }
+    _uv("sync", "--locked")
     _build_web()
-    _uv("sync")
     for directory in (agents, logs, data, state_dir):
         directory.mkdir(parents=True, exist_ok=True)
     if not config.exists() or config.read_bytes() != content:
@@ -444,6 +444,20 @@ def _up(
         gateway,
         reload=[caddy, "reload", *caddy_args, "--address", f"{LOOPBACK}:{ADMIN_PORT}"],
     )
+
+    pending = names.copy()
+    deadline = time.monotonic() + 30
+    while pending and time.monotonic() < deadline:
+        for name in pending.copy():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            if health(manifests[name], timeout=min(1, remaining)) == "ok":
+                pending.remove(name)
+        if pending:
+            time.sleep(max(0, min(0.5, deadline - time.monotonic())))
+    if pending:
+        raise TimeoutError(f"timed out waiting for /healthz: {', '.join(pending)}")
 
 
 if __name__ == "__main__":

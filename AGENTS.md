@@ -52,7 +52,7 @@ each service serves only `<route>/api`, `<route>/api/*`, and `GET <route>/health
 
 only run these commands for live jobs from the deploy checkout, on macOS with Bun and Caddy on `PATH` and an active user GUI session:
 
-- `bin/nm up [name]`: install locked web dependencies and build the app, sync the Python workspace, render the gateway, and load or update the selected service (all if omitted) and Caddy. the gateway uses `NM_GATEWAY_PORT` (default `8080`).
+- `bin/nm up [name]`: sync the Python workspace with `uv sync --locked`, then install locked web dependencies and build the app. a failed sync or build leaves `web/dist` unchanged. activate the selected service (all if omitted), dashboard, and Caddy. wait up to about 30 seconds for HTTP 200 from each activated service's `/healthz` route on loopback. on timeout, exit nonzero and name the services that did not respond with 200; there is no automatic rollback. the gateway uses `NM_GATEWAY_PORT` (default `8080`).
 - `bin/nm down [name]`: stop the selected service and remove its LaunchAgent. omit the name to also stop Caddy. run `down` before removing a service from the checkout.
 - `bin/nm status`: show each job's launchd state and probe service health directly on loopback.
 - `bin/nm doctor`: check secret names (present or missing), `.env` permissions, rendered listener config, launchd jobs, and whether Funnel is off. read-only; exits nonzero on problems.
