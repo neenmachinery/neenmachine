@@ -9,6 +9,7 @@ dependencies = [
     "neenmachine-service-artifacts",
     "neenmachine-service-hello",
     "neenmachine-service-relay",
+    "neenmachine-service-tasks",
     "neenmachine-tts",
     "nm-svc-dashboard",
 ]
@@ -28,6 +29,7 @@ neenmachine-service-hello = { workspace = true }
 neenmachine-service-activity = { workspace = true }
 neenmachine-service-artifacts = { workspace = true }
 neenmachine-service-relay = { workspace = true }
+neenmachine-service-tasks = { workspace = true }
 
 [tool.uv.workspace]
 members = ["core", "platform", "services/*"]
