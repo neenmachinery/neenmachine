@@ -25,6 +25,7 @@ const glyphs: Record<string, string> = {
   video: 'M1.75 3.75h9v8.5h-9ZM10.75 7l3.5-2v6l-3.5-2',
   table: 'M2.25 2.75h11.5v10.5H2.25ZM2.25 6.25h11.5M2.25 9.75h11.5M6.5 6.25v7',
   code: 'M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5',
+  search: 'M7 11.25a4.25 4.25 0 1 0 0-8.5 4.25 4.25 0 0 0 0 8.5ZM10.25 10.25l3 3',
   chevron: 'M6 3.5 10.5 8 6 12.5',
   up: 'M8 13V3M4 7l4-4 4 4',
   upload: 'M8 10.5V2.5M4.5 6 8 2.5 11.5 6M2.5 10.5v3h11v-3',
@@ -72,6 +73,37 @@ export function closeOnOutsidePress(inside: () => Node | null | undefined, close
     window.removeEventListener('pointerdown', onPointerDown, true)
     window.removeEventListener('focusin', onFocusIn, true)
   }
+}
+
+// The page's search box, with a search glyph and a `/` hint. `/` focuses it from outside text fields, escape
+// clears it and gives the keys back to the list, and down moves into the results (the list's one tab stop).
+export function SearchField({ value, onChange, label, placeholder }: { value: string; onChange: (value: string) => void; label: string; placeholder: string }) {
+  const input = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== '/' || ignoreHotkey(event)) return
+      event.preventDefault()
+      input.current?.focus()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+  return (
+    <label className="search-field">
+      <Glyph name="search" />
+      <input ref={input} className="input" type="search" aria-label={label} placeholder={placeholder} title={`${label} (/)`}
+        autoComplete="off" spellCheck={false} value={value} onChange={(event) => onChange(event.target.value)} onKeyDown={(event) => {
+          const row = event.key === 'ArrowDown' && document.querySelector<HTMLElement>('.list-column a[tabindex="0"]')
+          if (row) row.focus()
+          else if (event.key === 'Escape') {
+            onChange('')
+            event.currentTarget.blur()
+          } else return
+          event.preventDefault()
+        }} />
+      <kbd aria-hidden="true">/</kbd>
+    </label>
+  )
 }
 
 // A button that opens a small popover under it. Escape or a click outside closes it; focus moves in on open
@@ -138,6 +170,10 @@ export function listStep(key: string, active: number, count: number): number | n
   if (key === 'End') return count - 1
   return null
 }
+
+// Home and End in a filter box with text move its caret, not the list.
+export const caretKey = (event: KeyEvent) =>
+  (event.key === 'Home' || event.key === 'End') && event.target instanceof HTMLInputElement && event.target.value !== ''
 
 // Type-ahead: the next option after `active` (wrapping) whose label starts with the typed character, or null.
 export function typeahead(options: Option[], active: number, key: string): number | null {
@@ -217,7 +253,7 @@ export function FilterMenu({ label, value, options, onChange, active }: { label:
 
   // Escape closes this layer only; Tab closes and lets focus move on from the button.
   const onKeyDown = (event: KeyEvent) => {
-    if (composing(event)) return
+    if (composing(event) || caretKey(event)) return
     // Keys in the list itself, not in the filter box: a letter jumps, Space picks.
     const inList = event.currentTarget.getAttribute('role') === 'listbox'
     const plain = inList && !event.ctrlKey && !event.metaKey && !event.altKey

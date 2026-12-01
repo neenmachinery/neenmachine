@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
-import { selectId } from '../src/ListDetail'
+import { diffLines } from '../src/highlight'
+import { listSkips, selectId } from '../src/ListDetail'
 import { kindUnder, mergeNewest, prTab, readFilters } from '../src/pages/activity'
 import { listStep, typeahead } from '../src/ui'
 
@@ -65,4 +66,41 @@ test('type-ahead jumps to the next option starting with the letter and wraps', (
   const options = ['all sources', 'github', 'Linear', 'linked', 'neenmachine'].map((label) => ({ value: label, label }))
   expect([typeahead(options, 0, 'l'), typeahead(options, 2, 'L'), typeahead(options, 3, 'l'), typeahead(options, 4, 'a')]).toEqual([2, 3, 2, 0])
   expect([typeahead(options, 0, 'z'), typeahead(options, 0, ' '), typeahead(options, 0, 'Enter')]).toEqual([null, null, null])
+})
+
+test('a patch cut after a newline does not end in an empty diff line', () => {
+  expect(diffLines('@@ -1 +1 @@\n-a\n+b\n').map(({ text }) => text)).toEqual(['@@ -1 +1 @@', '-a', '+b'])
+  expect(diffLines('@@ -1 +1 @@\r\n-a\r\n').map(({ text }) => text)).toEqual(['@@ -1 +1 @@\r', '-a'])
+})
+
+// A key event on a stand-in element inside the panel, whose ancestors match only the given selectors; the element itself matches none.
+const keyOn = (key: string, ...within: string[]) => {
+  const target = {
+    closest: (list: string) => (list.split(', ').some((selector) => within.includes(selector)) ? target : null),
+    matches: () => false,
+  }
+  return { key, target } as unknown as KeyboardEvent
+}
+const panel = { contains: () => true } as unknown as Element
+
+test('list keys reach the list from the panel tabs and buttons, not from its media and scroll boxes', () => {
+  // underModal reads the page; bun has none. Put it back after, other files check for a missing document.
+  const page = globalThis.document
+  globalThis.document = { querySelector: () => null } as unknown as Document
+  try {
+    for (const key of ['j', 'k', 'ArrowDown', 'ArrowUp']) expect(listSkips(keyOn(key, '[role=tab]'), panel)).toBe(false)
+    expect(listSkips(keyOn('Enter', '[role=tab]'), panel)).toBe(true)
+    // A file link in the PR tabpanel, a json fold in a scroll region, a video: arrows stay theirs, j still moves the list.
+    for (const box of ['[role=tabpanel]', '[role=region]', 'video', 'pre']) {
+      expect(listSkips(keyOn('ArrowDown', box), panel)).toBe(true)
+      expect(listSkips(keyOn('j', box), panel)).toBe(false)
+    }
+    expect(listSkips(keyOn('j', 'input'), null)).toBe(true)
+    expect(listSkips(keyOn('j', '.menu'), null)).toBe(true)
+    // An open modal dialog (the image viewer) takes every key.
+    globalThis.document = { querySelector: () => ({}) } as unknown as Document
+    expect(listSkips(keyOn('j'), null)).toBe(true)
+  } finally {
+    globalThis.document = page
+  }
 })
