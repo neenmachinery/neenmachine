@@ -55,6 +55,15 @@ only run these commands for live jobs from the deploy checkout, on macOS with Ca
 
 use absolute paths under your home directory for custom `NM_HOME`, `NM_LOG_DIR`, and `NM_DATA_DIR`. only the deploy checkout should own the `dev.neenmachine.*` LaunchAgents in your user's `~/Library/LaunchAgents`.
 
+## operations
+
+- first deploy (after merge): from a repo worktree, `git fetch origin` and `git worktree add --detach ~/fun/machine/.worktrees/deploy origin/dev`. use that deploy checkout, never the primary checkout. from deploy, run `uv sync --locked && bin/nm up`.
+- tailnet only: run `tailscale serve --bg --https=443 http://127.0.0.1:<NM_GATEWAY_PORT>` with the actual gateway port (default `8080`). funnel is forbidden without approval.
+- update: `deploy=~/fun/machine/.worktrees/deploy; git -C "$deploy" fetch && git -C "$deploy" checkout --detach origin/dev && (cd "$deploy" && bin/nm up)`. save the previous sha before updating.
+- check from deploy: `bin/nm status`. from a tailnet client: `curl https://<machine>.<tailnet>.ts.net/`, replacing the placeholders.
+- rollback: from deploy, `git checkout --detach <previous-sha> && bin/nm up`. if rolling back removes a service, run `bin/nm down <name>` before changing revisions.
+- stop: from deploy, `bin/nm down`.
+
 ## checks and git
 
 ```sh

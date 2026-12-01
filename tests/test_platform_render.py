@@ -1,10 +1,27 @@
 import os
 import plistlib
+import subprocess
+import sys
 from pathlib import Path
 
 from nm_core.manifest import Manifest
 from nm_platform.cli import Jobs
 from nm_platform.render import caddyfile, service_plist
+from nm_platform.scaffold import create
+
+
+def test_scaffold_generates_formatted_app(tmp_path):
+    directory = tmp_path / "sample-app"
+    create(directory, "sample-app", 8103, [])
+    source = directory / "src/nm_svc_sample_app/app.py"
+    result = subprocess.run(
+        [sys.executable, "-m", "ruff", "format", "--check", str(source)],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def manifest(name: str, route: str, port: int) -> Manifest:

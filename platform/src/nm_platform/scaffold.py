@@ -22,7 +22,7 @@ from nm_core.web import mount_ui
 
 repo = Path(__file__).resolve().parents[4]
 load_env(repo)
-manifest = load_manifest(repo / "services" / {name!r} / "service.toml")
+manifest = load_manifest(repo / "services" / "{name}" / "service.toml")
 
 
 @asynccontextmanager
