@@ -78,6 +78,27 @@ def upsert_events(db: sqlite3.Connection, events: list[Event]) -> None:
     )
 
 
+def external_ids(source: str, kind: str, limit: int) -> list[str]:
+    """The newest stored external ids of one event kind."""
+    with closing(open_db()) as db:
+        rows = db.execute(
+            """
+            SELECT external_id FROM events WHERE source = ? AND kind = ?
+            ORDER BY occurred_at DESC, id DESC LIMIT ?
+            """,
+            (source, kind, limit),
+        ).fetchall()
+    return [row[0] for row in rows]
+
+
+def delete_events(source: str, external_ids: list[str]) -> None:
+    with closing(open_db()) as db, db:
+        db.executemany(
+            "DELETE FROM events WHERE source = ? AND external_id = ?",
+            [(source, external_id) for external_id in external_ids],
+        )
+
+
 _EVENT_COLUMNS = "id, source, kind, title, url, scope, actor, occurred_at"
 
 

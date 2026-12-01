@@ -80,7 +80,7 @@ def _invalid_response() -> GitHubError:
     return GitHubError("response", "unexpected GitHub response")
 
 
-def _get(endpoint: str) -> tuple[object, dict[bytes, bytes]]:
+def _get(endpoint: str, accept: str | None = None) -> tuple[object, dict[bytes, bytes]]:
     env = {
         key: os.environ[key]
         for key in (
@@ -106,7 +106,16 @@ def _get(endpoint: str) -> tuple[object, dict[bytes, bytes]]:
     )
     try:
         result = subprocess.run(
-            ("gh", "api", "--method", "GET", "--include", "--", endpoint),
+            (
+                "gh",
+                "api",
+                "--method",
+                "GET",
+                "--include",
+                *(("--header", f"Accept: {accept}") if accept else ()),
+                "--",
+                endpoint,
+            ),
             check=False,
             capture_output=True,
             stdin=subprocess.DEVNULL,
@@ -278,7 +287,9 @@ class GitHub:
             raise GitHubError("allowlist", "GitHub repository is not allowlisted")
         return repo
 
-    def repo_json(self, repo: str, *segments: str, **query: int) -> object:
+    def repo_json(
+        self, repo: str, *segments: str, accept: str | None = None, **query: int
+    ) -> object:
         """Read one JSON response from an allowlisted repo, with escaped path segments."""
         repo = self._repo(repo)
         if any(
@@ -287,7 +298,7 @@ class GitHub:
             raise GitHubError("ref", "invalid GitHub path segment")
         path = "/".join(quote(part, safe="") for part in segments)
         payload, _ = _get(
-            f"repos/{repo}/{path}" + (f"?{urlencode(query)}" if query else "")
+            f"repos/{repo}/{path}" + (f"?{urlencode(query)}" if query else ""), accept
         )
         return payload
 
