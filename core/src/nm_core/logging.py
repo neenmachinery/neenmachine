@@ -10,14 +10,20 @@ from .config import log_dir
 
 class _JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
-        return json.dumps(
-            {
-                "time": datetime.fromtimestamp(record.created, UTC).isoformat(),
-                "level": record.levelname,
-                "logger": record.name,
-                "message": record.getMessage(),
-            }
-        )
+        entry = {
+            "time": datetime.fromtimestamp(record.created, UTC).isoformat(),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+        }
+        traceback = []
+        if record.exc_info:
+            traceback.append(self.formatException(record.exc_info))
+        if record.stack_info:
+            traceback.append(self.formatStack(record.stack_info))
+        if traceback:
+            entry["traceback"] = "\n".join(traceback)
+        return json.dumps(entry)
 
 
 def configure_logging(service: str) -> logging.Logger:

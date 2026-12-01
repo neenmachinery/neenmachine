@@ -186,7 +186,13 @@ async def sse(app, joined, *, after="", last=None):
 
 
 async def message(frame):
-    lines = (await frame()).splitlines()
+    for _ in range(21):
+        chunk = await frame()
+        if chunk != ": heartbeat\n\n":
+            break
+    else:
+        pytest.fail("expected an SSE message frame, got more than 20 heartbeats")
+    lines = chunk.splitlines()
     assert len(lines) == 4, "SSE data must survive HTTP client line splitting"
     cursor, event, data, blank = lines
     assert event == "event: message" and blank == ""

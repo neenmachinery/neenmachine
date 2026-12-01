@@ -12,12 +12,14 @@ from nm_core.config import data_dir
 from nm_core.manifest import LOOPBACK, load_manifest
 
 from . import store
-from .model import Event, utc_timestamp
+from .model import TASK_KINDS, Event, utc_timestamp
 
 _LOG = logging.getLogger(__name__)
 _ARTIFACTS_MANIFEST = (
     Path(__file__).resolve().parents[4] / "services/artifacts/service.toml"
 )
+_TASKS_MANIFEST = Path(__file__).resolve().parents[4] / "services/tasks/service.toml"
+_TASK_PAGE = 200
 _ARTIFACT_LIMIT = 50
 # Pages back through a burst of uploads; older ones past the bound are skipped.
 _ARTIFACT_PAGE, _ARTIFACT_BOUND = 200, 1000
@@ -149,12 +151,111 @@ def _prune_artifacts() -> None:
     store.delete_events("neenmachine", deleted)
 
 
+def _task_page(body: dict, route: str, after: int) -> tuple[list[Event], int]:
+    rows, next_after, has_more = body["events"], body["next_after"], body["has_more"]
+    if (
+        not isinstance(rows, list)
+        or len(rows) > _TASK_PAGE
+        or type(next_after) is not int
+        or type(has_more) is not bool
+        or (has_more and len(rows) != _TASK_PAGE)
+    ):
+        raise ValueError("invalid tasks page")
+    events = []
+    last = after
+    for row in rows:
+        seq, kind = row["id"], row["kind"]
+        project, ticket = row["project_key"], row["ticket_key"]
+        author = row["author"]
+        login = author["login"]
+        if (
+            type(seq) is not int
+            # Deleted projects leave holes in the sequence.
+            or not last < seq <= 2**63 - 1
+            or kind not in TASK_KINDS
+            or not re.fullmatch(r"[A-Z][A-Z0-9]{1,9}", project)
+            or (login is not None and (not isinstance(login, str) or not login))
+        ):
+            raise ValueError("invalid tasks row")
+        if kind == "project_deleted":
+            if ticket is not None:
+                raise ValueError("unexpected ticket for deleted project")
+            expected_url = f"{route}?view=projects&q={project}"
+        else:
+            if not re.fullmatch(rf"{project}-[1-9][0-9]{{0,18}}", ticket):
+                raise ValueError("invalid tasks ticket key")
+            expected_url = f"{route}?view=tickets&project={project}&id={ticket}"
+
+        title, url, at, actor = (
+            row["title"],
+            row["url"],
+            row["occurred_at"],
+            author["name"],
+        )
+        if (
+            not isinstance(title, str)
+            or not title.strip()
+            or not isinstance(actor, str)
+            or not actor
+            or url != expected_url
+            or at != utc_timestamp(datetime.fromisoformat(at))
+        ):
+            raise ValueError("invalid tasks event")
+        title.encode("utf-8")
+        actor.encode("utf-8")
+        if login is not None:
+            login.encode("utf-8")
+        events.append(
+            Event(
+                "neenmachine",
+                kind,
+                title,
+                url,
+                project,
+                actor,
+                at,
+                f"task_event:{seq}",
+                {},
+            )
+        )
+        last = seq
+
+    if next_after != last:
+        raise ValueError("tasks cursor does not match page")
+    return events, next_after
+
+
+def _poll_tasks(after: int) -> tuple[list[Event], int]:
+    try:
+        manifest = load_manifest(_TASKS_MANIFEST)
+        with closing(
+            http.client.HTTPConnection(LOOPBACK, manifest.port, timeout=5)
+        ) as conn:
+            conn.request(
+                "GET", f"{manifest.route}/api/events?after={after}&limit={_TASK_PAGE}"
+            )
+            response = conn.getresponse()
+            if response.status != 200:
+                raise ValueError("tasks is unavailable")
+            return _task_page(json.load(response), manifest.route, after)
+    except (
+        OSError,
+        http.client.HTTPException,
+        KeyError,
+        TypeError,
+        ValueError,
+        OverflowError,
+        RecursionError,
+    ):
+        _LOG.warning("skipping tasks activity: could not read tasks events")
+        return [], after
+
+
 def _diff(
-    dashboard: dict, free_pct: float, threshold: float, cursor: str | None, now: str
-) -> tuple[list[Event], str]:
+    dashboard: dict, free_pct: float, threshold: float, previous: dict | None, now: str
+) -> tuple[list[Event], dict]:
     if dashboard.get("error") or not isinstance(dashboard["services"], list):
         raise ValueError("dashboard status is unavailable")
-    previous = json.loads(cursor) if cursor else None
     events: list[Event] = []
 
     def emit(
@@ -232,15 +333,12 @@ def _diff(
     disk_low = free_pct < threshold
     if previous and disk_low and not previous["disk_low"]:
         emit("disk_low", f"data volume has {free_pct:.1f}% free space", None, (now,))
-    return events, json.dumps(
-        {
-            "revision": revision,
-            "services": services,
-            "runs": runs,
-            "disk_low": disk_low,
-        },
-        separators=(",", ":"),
-    )
+    return events, {
+        "revision": revision,
+        "services": services,
+        "runs": runs,
+        "disk_low": disk_low,
+    }
 
 
 def poll(cursor: str | None) -> tuple[list[Event], str | None]:
@@ -248,13 +346,17 @@ def poll(cursor: str | None) -> tuple[list[Event], str | None]:
     if not 0 <= threshold <= 100:
         raise ValueError("invalid disk threshold")
     usage = shutil.disk_usage(data_dir())
+    previous = json.loads(cursor) if cursor else None
     events, next_cursor = _diff(
         _dashboard(),
         usage.free / usage.total * 100,
         threshold,
-        cursor,
+        previous,
         utc_timestamp(datetime.now(UTC)),
     )
     events += _poll_artifacts()
     _prune_artifacts()
-    return events, next_cursor
+    task_events, next_cursor["tasks_after"] = _poll_tasks(
+        previous.get("tasks_after", 0) if previous else 0
+    )
+    return events + task_events, json.dumps(next_cursor, separators=(",", ":"))

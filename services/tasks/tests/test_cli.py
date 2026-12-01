@@ -1,0 +1,701 @@
+import json
+import os
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import time
+import unittest
+from collections import deque
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Thread
+from unittest.mock import patch
+from urllib.error import URLError
+from urllib.request import ProxyHandler, build_opener
+
+from nm_core.manifest import LOOPBACK, discover
+from nm_platform.render import caddyfile
+
+ROOT = Path(__file__).resolve().parents[3]
+CLI = ROOT / "web/public/tasks/cli"
+API = "/tasks/api"
+PROJECT = {"key": "NM", "name": "Machine", "version": 7, "archived": False}
+TICKET = {
+    "key": "NM-12",
+    "title": "Ship tracker",
+    "status": "todo",
+    "priority": "high",
+    "version": 3,
+    "labels": ["keep", "old"],
+    "links": [
+        {"url": "/artifacts", "title": "Keep this title"},
+        {"url": "https://example.test/old", "title": "Old"},
+    ],
+}
+STAMP = "2026-12-01T12:00:00.123456Z"
+DOC = {"id": "a" * 32, "title": "Architecture", "body": "# Plan\n", "updated_at": STAMP}
+COMMENT = {
+    "id": "b" * 32,
+    "author": {"name": "zeta", "login": None},
+    "body": "review passed",
+    "created_at": STAMP,
+}
+
+
+def page(*items):
+    return {"items": list(items), "total": len(items), "limit": 50, "offset": 0}
+
+
+class TestCLI(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(TemporaryDirectory()))
+        self.env = {**os.environ, "HOME": str(self.home), "no_proxy": "*"}
+        for key in ("TK_SERVER", "TK_AUTHOR"):
+            self.env.pop(key, None)
+        self.config = self.home / ".config/tk/config.json"
+        self.replies = deque()
+        self.requests = []
+        replies, requests = self.replies, self.requests
+
+        class Handler(BaseHTTPRequestHandler):
+            def handle_request(self):
+                raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                parsed = json.loads(raw) if raw else None
+                requests.append(
+                    (
+                        self.command,
+                        self.path,
+                        self.headers.get("X-Neenmachine-Author"),
+                        self.headers.get("Content-Type"),
+                        parsed,
+                    )
+                )
+                status, data = replies.popleft() if replies else (500, None)
+                if status is None:
+                    return  # Simulate a transport failure before any HTTP response.
+                self.send_response(status)
+                if data is not None:
+                    self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                if data is not None:
+                    self.wfile.write(
+                        data if isinstance(data, bytes) else json.dumps(data).encode()
+                    )
+
+            do_GET = do_POST = do_PATCH = do_DELETE = handle_request
+
+            def log_message(self, *args):
+                pass
+
+        httpd = self.enterContext(HTTPServer((LOOPBACK, 0), Handler))
+        self.url = f"http://{LOOPBACK}:{httpd.server_port}"
+        worker = Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.02})
+        worker.start()
+        self.addCleanup(worker.join, 3)
+        self.addCleanup(httpd.shutdown)
+        self.addCleanup(self.assertFalse, self.replies)
+        self.addCleanup(self.assertFalse, self.requests)
+
+    def tk(self, *args, flags=None, stdin="", env=None, script=CLI):
+        return subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-S",
+                str(script),
+                *(
+                    flags
+                    if flags is not None
+                    else ["--server", self.url, "--json", "--as", "zeta"]
+                ),
+                *args,
+            ],
+            check=False,
+            env={**self.env, **(env or {})},
+            cwd=self.home,
+            capture_output=True,
+            input=stdin,
+            text=True,
+            timeout=5,
+        )
+
+    def expect(self, method, path, *, author=None, body=None):
+        self.assertTrue(self.requests, f"missing {method} {path}")
+        self.assertEqual(
+            self.requests.pop(0),
+            (
+                method,
+                API + path,
+                author,
+                "application/json" if body is not None else None,
+                body,
+            ),
+        )
+
+    def json_result(self, proc, status=0):
+        self.assertEqual((proc.returncode, proc.stderr), (status, ""), proc.stdout)
+        return json.loads(proc.stdout)
+
+    def test_project_crud_archive_and_confirmation(self):
+        self.replies.extend([(201, PROJECT), (200, page(PROJECT)), (200, PROJECT)])
+        self.assertEqual(
+            self.json_result(
+                self.tk("project", "create", "nm", "Machine", "--description", "hello")
+            ),
+            PROJECT,
+        )
+        self.expect(
+            "POST",
+            "/projects",
+            author="zeta",
+            body={"key": "NM", "name": "Machine", "description": "hello"},
+        )
+        self.assertEqual(
+            self.json_result(
+                self.tk(
+                    "project",
+                    "list",
+                    "--all",
+                    "--search",
+                    "home lab",
+                    "--limit",
+                    "2",
+                    "--offset",
+                    "1",
+                )
+            ),
+            page(PROJECT),
+        )
+        self.expect("GET", "/projects?limit=2&offset=1&q=home+lab&archived=all")
+        self.assertEqual(self.json_result(self.tk("project", "show", "NM")), PROJECT)
+        self.expect("GET", "/projects/NM")
+        for i, (command, flags, body) in enumerate(
+            [
+                ("edit", ["--name", "New"], {"name": "New"}),
+                ("archive", [], {"archived": True}),
+                ("unarchive", [], {"archived": False}),
+            ],
+            7,
+        ):
+            current = {**PROJECT, "version": i}
+            changed = {**current, **body, "version": i + 1}
+            self.replies.extend([(200, current), (200, changed)])
+            self.assertEqual(
+                self.json_result(self.tk("project", command, "NM", *flags)), changed
+            )
+            self.expect("GET", "/projects/NM")
+            self.expect(
+                "PATCH", "/projects/NM", author="zeta", body={"version": i, **body}
+            )
+        refusal = self.tk("project", "rm", "NM", flags=["--server", self.url])
+        self.assertEqual((refusal.returncode, refusal.stdout), (2, ""))
+        self.assertIn("--yes", refusal.stderr)
+        self.assertIn("fix:", refusal.stderr)
+        self.assertFalse(self.requests)
+        self.replies.extend([(200, {**PROJECT, "version": 10}), (204, None)])
+        self.assertEqual(
+            self.json_result(self.tk("project", "rm", "NM", "--yes")), {"deleted": "NM"}
+        )
+        self.expect("GET", "/projects/NM")
+        self.expect("DELETE", "/projects/NM?version=10", author="zeta")
+
+    def test_ticket_commands_and_exact_array_replacement(self):
+        md = self.home / "plan.md"
+        md.write_bytes("# Plan\r\n\nπ\n".encode())
+        self.replies.extend([(201, TICKET), (200, page(TICKET))])
+        self.assertEqual(
+            self.json_result(
+                self.tk(
+                    "ticket",
+                    "create",
+                    "NM",
+                    "Ship tracker",
+                    "--status",
+                    "todo",
+                    "--priority",
+                    "high",
+                    "--label",
+                    "keep",
+                    "--label",
+                    "old",
+                    "--link",
+                    "/artifacts",
+                    "--body-file",
+                    str(md),
+                )
+            ),
+            TICKET,
+        )
+        self.expect(
+            "POST",
+            "/projects/NM/tickets",
+            author="zeta",
+            body={
+                "title": "Ship tracker",
+                "status": "todo",
+                "priority": "high",
+                "labels": ["keep", "old"],
+                "links": [{"url": "/artifacts"}],
+                "body": "# Plan\r\n\nπ\n",
+            },
+        )
+        self.assertEqual(
+            self.json_result(
+                self.tk(
+                    "ticket",
+                    "list",
+                    "--project",
+                    "NM",
+                    "--status",
+                    "todo",
+                    "--status",
+                    "in_progress",
+                    "--priority",
+                    "high",
+                    "--priority",
+                    "urgent",
+                    "--label",
+                    "keep",
+                    "--label",
+                    "old",
+                    "--search",
+                    "cache & queue",
+                )
+            ),
+            page(TICKET),
+        )
+        self.expect(
+            "GET",
+            "/tickets?q=cache+%26+queue&project=NM&status=todo%2Cin_progress&priority=high%2Curgent&label=keep&label=old",
+        )
+
+        edits = {
+            "title": "New title",
+            "body": "\n# Updated\n\n",
+            "status": "in_progress",
+            "priority": "urgent",
+            "labels": ["keep", "release"],
+            "links": [TICKET["links"][0], {"url": "https://example.test/new"}],
+        }
+        changed = {**TICKET, **edits, "version": 4}
+        self.replies.extend(
+            [(200, TICKET), (200, changed), (200, changed), (204, None)]
+        )
+        self.assertEqual(
+            self.json_result(
+                self.tk(
+                    "ticket",
+                    "edit",
+                    "NM-12",
+                    "--title",
+                    "New title",
+                    "--status",
+                    "in_progress",
+                    "--priority",
+                    "urgent",
+                    "--add-label",
+                    "keep",
+                    "--add-label",
+                    "release",
+                    "--remove-label",
+                    "old",
+                    "--add-link",
+                    "/artifacts",
+                    "--add-link",
+                    "https://example.test/new",
+                    "--remove-link",
+                    "https://example.test/old",
+                    "--body-file",
+                    "-",
+                    stdin=edits["body"],
+                )
+            ),
+            changed,
+        )
+        self.expect("GET", "/tickets/NM-12")
+        self.expect(
+            "PATCH", "/tickets/NM-12", author="zeta", body={"version": 3, **edits}
+        )
+        self.assertEqual(
+            self.json_result(self.tk("ticket", "delete", "NM-12")), {"deleted": "NM-12"}
+        )
+        self.expect("GET", "/tickets/NM-12")
+        self.expect("DELETE", "/tickets/NM-12?version=4", author="zeta")
+
+    def test_doc_commands_and_exact_timestamp_precondition(self):
+        self.replies.extend([(201, DOC), (200, page(DOC)), (200, DOC)])
+        self.assertEqual(
+            self.json_result(
+                self.tk("doc", "create", "NM", "Architecture", "--body", DOC["body"])
+            ),
+            DOC,
+        )
+        self.expect(
+            "POST",
+            "/projects/NM/docs",
+            author="zeta",
+            body={"title": "Architecture", "body": DOC["body"]},
+        )
+        self.assertEqual(
+            self.json_result(self.tk("doc", "list", "NM", "--search", "Architecture")),
+            page(DOC),
+        )
+        self.expect("GET", "/projects/NM/docs?q=Architecture")
+        path = f"/docs/{DOC['id']}"
+        self.assertEqual(self.json_result(self.tk("doc", "show", DOC["id"])), DOC)
+        self.expect("GET", path)
+        updated = {
+            **DOC,
+            "title": "Modern design",
+            "body": "",
+            "updated_at": "2026-12-01T12:10:00+00:00",
+        }
+        self.replies.extend([(200, DOC), (200, updated), (200, updated), (204, None)])
+        self.assertEqual(
+            self.json_result(
+                self.tk(
+                    "doc", "edit", DOC["id"], "--title", "Modern design", "--body", ""
+                )
+            ),
+            updated,
+        )
+        self.expect("GET", path)
+        self.expect(
+            "PATCH",
+            path,
+            author="zeta",
+            body={"title": "Modern design", "body": "", "updated_at": STAMP},
+        )
+        output = self.tk(
+            "doc", "delete", DOC["id"], flags=["--server", self.url, "--as", "zeta"]
+        )
+        self.assertEqual(
+            (output.returncode, output.stdout, output.stderr),
+            (0, f"deleted {DOC['id']}\n", ""),
+        )
+        self.expect("GET", path)
+        self.expect(
+            "DELETE",
+            f"{path}?updated_at=2026-12-01T12%3A10%3A00%2B00%3A00",
+            author="zeta",
+        )
+
+    def test_comment_version_conflict_and_no_automatic_retry(self):
+        comment_result = {"comment": COMMENT, "ticket_version": 4}
+        changed = {**TICKET, "version": 4, "comment_count": 1}
+        detail = "NM-12 changed since you read it; fetch the current resource before retrying."
+        stale = {"code": "stale_update", "detail": detail, "current": changed}
+        # Simulate a comment landing after the preflight GET snapshot but before PATCH.
+        self.replies.extend(
+            [
+                (200, TICKET),
+                (409, stale),
+                (201, comment_result),
+                (200, page(COMMENT)),
+                (200, changed),
+                (200, {**changed, "version": 5, "status": "done"}),
+            ]
+        )
+        self.assertEqual(
+            self.json_result(self.tk("ticket", "edit", "NM-12", "--status", "done"), 4),
+            {"ok": False, "status": 409, **stale},
+        )
+        self.expect("GET", "/tickets/NM-12")
+        self.expect(
+            "PATCH",
+            "/tickets/NM-12",
+            author="zeta",
+            body={"status": "done", "version": 3},
+        )
+        self.assertFalse(self.requests)
+        self.assertEqual(
+            self.json_result(
+                self.tk("ticket", "comment", "NM-12", "--body", COMMENT["body"])
+            ),
+            comment_result,
+        )
+        self.expect(
+            "POST",
+            "/tickets/NM-12/comments",
+            author="zeta",
+            body={"body": COMMENT["body"]},
+        )
+        proc = self.tk("ticket", "comments", "NM-12", flags=["--server", self.url])
+        self.assertEqual(
+            (proc.returncode, proc.stdout, proc.stderr),
+            (0, f"{STAMP}  zeta  review passed\n", ""),
+        )
+        self.expect("GET", "/tickets/NM-12/comments")
+        self.assertEqual(
+            self.json_result(self.tk("ticket", "edit", "NM-12", "--status", "done"))[
+                "version"
+            ],
+            5,
+        )
+        self.expect("GET", "/tickets/NM-12")
+        self.expect(
+            "PATCH",
+            "/tickets/NM-12",
+            author="zeta",
+            body={"status": "done", "version": 4},
+        )
+        self.replies.extend([(200, DOC), (409, {**stale, "detail": "doc changed."})])
+        proc = self.tk(
+            "doc", "delete", DOC["id"], flags=["--server", self.url, "--as", "zeta"]
+        )
+        self.assertEqual(
+            (proc.returncode, proc.stdout, proc.stderr),
+            (
+                4,
+                "",
+                f"tk: doc changed. fix: run 'tk doc show {DOC['id']}', merge your change, and retry.\n",
+            ),
+        )
+        self.expect("GET", f"/docs/{DOC['id']}")
+        self.expect(
+            "DELETE",
+            f"/docs/{DOC['id']}?updated_at=2026-12-01T12%3A00%3A00.123456Z",
+            author="zeta",
+        )
+
+    def test_config_precedence_and_permissions(self):
+        proc = self.tk("project", "list", flags=[])
+        self.assertEqual(
+            (proc.returncode, proc.stderr),
+            (
+                2,
+                "tk: no server configured. fix: run 'tk configure https://<machine>.<tailnet>.ts.net' or set TK_SERVER.\n",
+            ),
+        )
+        self.assertEqual(
+            self.json_result(self.tk("configure", self.url + "/", flags=["--json"])),
+            {"configured": self.url},
+        )
+        self.assertEqual(json.loads(self.config.read_text()), {"server": self.url})
+        self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o600)
+        self.replies.extend([(200, page()), (200, page()), (200, page())])
+        self.json_result(self.tk("project", "list", flags=["--json"]))
+        self.expect("GET", "/projects")
+        self.config.write_text("invalid config")
+        self.json_result(
+            self.tk("project", "list", flags=["--json"], env={"TK_SERVER": self.url})
+        )
+        self.expect("GET", "/projects")
+        self.json_result(self.tk("project", "list", env={"TK_SERVER": "invalid env"}))
+        self.expect("GET", "/projects")
+        self.config.chmod(0o644)
+        self.json_result(
+            self.tk("configure", "https://example.test/", flags=["--json"])
+        )
+        self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o600)
+        for url in (
+            "http://example.test",
+            "https://example.test/tasks",
+            "https://example.test?",
+            "https://example.test#",
+            "https://user:password@example.test",
+            "https://example.test:99999",
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(
+                    self.json_result(self.tk("configure", url, flags=["--json"]), 2)[
+                        "code"
+                    ],
+                    "invalid_server",
+                )
+        self.assertEqual(
+            json.loads(self.config.read_text()), {"server": "https://example.test"}
+        )
+
+    def test_human_output_and_author_precedence(self):
+        self.replies.extend(
+            [
+                (200, page(TICKET)),
+                (201, PROJECT),
+                (201, PROJECT),
+                (201, PROJECT),
+                (201, PROJECT),
+            ]
+        )
+        out = self.tk("ticket", "list", flags=["--server", self.url])
+        self.assertEqual(
+            (out.returncode, out.stdout, out.stderr),
+            (
+                0,
+                "KEY    STATUS  PRIORITY  TITLE\nNM-12  todo    high      Ship tracker\n",
+                "",
+            ),
+        )
+        self.expect("GET", "/tickets")
+        for flags, env, author, warning in [
+            (["--as", "explicit"], {"TK_AUTHOR": "env"}, "explicit", False),
+            ([], {"TK_AUTHOR": "env"}, "env", False),
+            ([], {}, None, True),
+            (["--json"], {}, None, False),
+        ]:
+            proc = self.tk(
+                "project",
+                "create",
+                "NM",
+                "Machine",
+                flags=["--server", self.url, *flags],
+                env=env,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            if "--json" in flags:
+                self.assertEqual(self.json_result(proc), PROJECT)
+            else:
+                self.assertEqual(
+                    proc.stdout, "archived: false\nkey: NM\nname: Machine\nversion: 7\n"
+                )
+                self.assertEqual(
+                    proc.stderr,
+                    "tk: author not set; the server will record your Serve login. set TK_AUTHOR to name an agent.\n"
+                    if warning
+                    else "",
+                )
+            self.expect(
+                "POST",
+                "/projects",
+                author=author,
+                body={"key": "NM", "name": "Machine"},
+            )
+
+    def test_failures_have_stable_exits_and_no_raw_error_body(self):
+        for http, data, exit_code, code in [
+            (200, b"<html>private content</html>", 2, "invalid_response"),
+            (403, {"detail": "forbidden", "private": "must not leak"}, 5, "http_error"),
+            (
+                404,
+                {"code": "ticket_not_found", "detail": "not found"},
+                3,
+                "ticket_not_found",
+            ),
+            (
+                409,
+                {"code": "duplicate_project_key", "detail": "exists", "current": None},
+                4,
+                "duplicate_project_key",
+            ),
+            (
+                422,
+                {"code": "invalid_request", "detail": "invalid field"},
+                1,
+                "invalid_request",
+            ),
+            (503, b"<html>private gateway content</html>", 6, "http_error"),
+        ]:
+            with self.subTest(http=http):
+                self.replies.extend([(http, data), (http, data)])
+                proc = self.tk("ticket", "show", "NM-12")
+                value = self.json_result(proc, exit_code)
+                self.assertEqual(
+                    (value["ok"], value["status"], value["code"]), (False, http, code)
+                )
+                self.assertNotIn("private", proc.stdout)
+                self.expect("GET", "/tickets/NM-12")
+                proc = self.tk("ticket", "show", "NM-12", flags=["--server", self.url])
+                self.assertEqual((proc.returncode, proc.stdout), (exit_code, ""))
+                self.assertIn("fix:", proc.stderr)
+                self.assertNotIn("private", proc.stderr)
+                self.expect("GET", "/tickets/NM-12")
+        self.replies.append((None, None))
+        proc = self.tk("ticket", "show", "NM-12")
+        self.assertEqual(self.json_result(proc, 6)["code"], "unreachable")
+        self.expect("GET", "/tickets/NM-12")
+
+    def test_local_validation_never_sends_requests(self):
+        for args, code in [
+            (("ticket", "edit", "NM-12", "--status", "finished"), "usage"),
+            (
+                ("ticket", "create", "NM", "Title", "--body", "a", "--body-file", "-"),
+                "usage",
+            ),
+            (("doc", "edit", "abcdef"), "usage"),
+            (
+                ("doc", "create", "NM", "Title", "--body-file", "missing"),
+                "invalid_body_file",
+            ),
+        ]:
+            with self.subTest(args=args):
+                proc = self.tk(*args)
+                self.assertEqual(self.json_result(proc, 2)["code"], code)
+        self.assertFalse(self.requests)
+
+    def test_copied_cli_runs_without_workspace(self):
+        copied = self.home / "tk"
+        shutil.copy2(CLI, copied)
+        self.assertTrue(copied.stat().st_mode & stat.S_IXUSR)
+        self.replies.append((200, TICKET))
+        self.assertEqual(
+            self.json_result(self.tk("ticket", "show", "NM-12", script=copied)), TICKET
+        )
+        self.expect("GET", "/tickets/NM-12")
+
+
+@unittest.skipUnless(shutil.which("caddy"), "requires the Caddy binary")
+def test_exact_cli_file_path_beats_spa_fallback(tmp_path):
+    dist = tmp_path / "web/dist"
+    (dist / "tasks").mkdir(parents=True)
+    # Stage the public file at the location Vite copies it, with a SPA fallback.
+    script = CLI.read_bytes()
+    (dist / "tasks/cli").write_bytes(script)
+    html = b"<!doctype html><title>SPA fallback</title>"
+    (dist / "index.html").write_bytes(html)
+    with socket.socket() as gateway_socket, socket.socket() as admin_socket:
+        gateway_socket.bind((LOOPBACK, 0))
+        admin_socket.bind((LOOPBACK, 0))
+        gateway_port = gateway_socket.getsockname()[1]
+        admin_port = admin_socket.getsockname()[1]
+    config = tmp_path / "Caddyfile"
+    env = {
+        "NM_CADDY_ADMIN_PORT": str(admin_port),
+        "XDG_CONFIG_HOME": str(tmp_path),
+        "XDG_DATA_HOME": str(tmp_path),
+    }
+    with patch.dict(os.environ, env):
+        config.write_text(caddyfile(discover(ROOT), gateway_port, tmp_path))
+    log = tmp_path / "caddy.log"
+    base = f"http://{LOOPBACK}:{gateway_port}/tasks"
+    opener = build_opener(ProxyHandler({}))
+    with (
+        log.open("wb") as output,
+        subprocess.Popen(
+            ["caddy", "run", "--config", str(config)],
+            env={**os.environ, **env},
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        ) as caddy,
+    ):
+        try:
+            deadline = time.monotonic() + 5
+            while True:
+                try:
+                    with opener.open(base + "/cli", timeout=2) as response:
+                        assert response.status == 200
+                        assert response.headers.get_content_type() != "text/html"
+                        body = response.read()
+                    break
+                except URLError as exc:
+                    if (
+                        not isinstance(exc.reason, ConnectionRefusedError)
+                        or caddy.poll() is not None
+                        or time.monotonic() >= deadline
+                    ):
+                        raise AssertionError(log.read_text()) from exc
+                    time.sleep(0.05)
+            assert body.startswith(b"#!/usr/bin/env python3\n")
+            assert body == script
+            with opener.open(base, timeout=2) as response:
+                assert response.headers.get_content_type() == "text/html"
+                assert response.read() == html
+        finally:
+            caddy.terminate()
+            try:
+                caddy.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                caddy.kill()
+                caddy.wait(timeout=3)
