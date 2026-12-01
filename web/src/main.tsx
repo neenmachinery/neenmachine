@@ -1,16 +1,17 @@
 import { createRoot } from 'react-dom/client'
-import { createBrowserRouter, Link, NavLink, Outlet, useRouteLoaderData } from 'react-router'
+import { createBrowserRouter, Link, useRouteLoaderData } from 'react-router'
 import { RouterProvider } from 'react-router/dom'
+import { AppShell } from './AppShell'
 import './style.css'
 
 type Page = { path: string; name: string; lazy: () => Promise<object> }
 
 // Each page module exports `Component` and an optional `loader`. `bin/nm new` appends here.
 const pages: Page[] = [
+  { path: '/activity', name: 'activity', lazy: () => import('./pages/activity') },
+  { path: '/artifacts', name: 'artifacts', lazy: () => import('./pages/artifacts') },
   { path: '/tts', name: 'tts', lazy: () => import('./pages/tts') },
   { path: '/hello', name: 'hello', lazy: () => import('./pages/hello') },
-  { path: '/artifacts', name: 'artifacts', lazy: () => import('./pages/artifacts') },
-  { path: '/activity', name: 'activity', lazy: () => import('./pages/activity') },
 ]
 
 // Detail routes: pages that are not in the nav.
@@ -31,18 +32,7 @@ const router = createBrowserRouter([
 function Layout() {
   // The dashboard reports the deployed revision; other pages show no revision.
   const revision = (useRouteLoaderData('/') as { revision: string } | undefined)?.revision
-  return (
-    <>
-      <header>
-        <nav aria-label="pages">
-          <NavLink to="/" end viewTransition>neenmachine</NavLink>
-          {pages.map(({ path, name }) => <NavLink key={path} to={path} viewTransition>{name}</NavLink>)}
-        </nav>
-      </header>
-      <Outlet />
-      {revision && <footer><small title="deployed git revision">deployed <code>{revision}</code></small></footer>}
-    </>
-  )
+  return <AppShell pages={pages} revision={revision} />
 }
 
 function Loading() {

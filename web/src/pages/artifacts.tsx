@@ -321,7 +321,6 @@ export function Component() {
             </p>
           )}
           href={(item) => `/artifacts/${item.id}`}
-          hint={<>choose a file to preview it here. <kbd>↑</kbd> <kbd>↓</kbd> or <kbd>j</kbd> <kbd>k</kbd> move, <kbd>enter</kbd> opens the full page.</>}
           panel={(id, item) => <Panel key={id} id={id} item={item} onDeleted={() => removed(id)} />}
         />
       )}

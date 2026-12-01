@@ -1,8 +1,9 @@
 import { type ReactNode, useEffect, useState } from 'react'
 import { type LoaderFunctionArgs, useLoaderData, useRevalidator } from 'react-router'
+import { PageHeader } from '../AppShell'
 import { ListDetail } from '../ListDetail'
 import { Markdown } from '../Markdown'
-import { Ago, Time, date } from '../Time'
+import { Ago, Time } from '../Time'
 import { readJson } from '../api'
 
 const sourceNames = ['github', 'linear', 'neenmachine'] as const
@@ -29,6 +30,41 @@ const kindLabels: ReadonlyMap<string, string> = new Map(Object.entries({
   run_failed: 'run failed', service_down: 'service down', service_up: 'service recovered', disk_low: 'low disk space',
   artifact_uploaded: 'artifact uploaded',
 }))
+
+const label = (kind: string) => kindLabels.get(kind) ?? kind.replaceAll('_', ' ')
+
+// Small status glyphs, colored the way GitHub and Linear color the same states.
+type Shape = 'pr' | 'merge' | 'circle' | 'half' | 'done' | 'failed' | 'comment' | 'person' | 'commit' | 'tag' | 'up' | 'down' | 'file' | 'dot'
+const glyphs: Record<string, [Shape, string]> = {
+  pr_opened: ['pr', 'green'], pr_reopened: ['pr', 'green'], pr_merged: ['merge', 'purple'], pr_closed: ['pr', 'red'],
+  review: ['comment', 'grey'], comment: ['comment', 'grey'], issue_opened: ['circle', 'green'], issue_created: ['circle', 'grey'],
+  issue_assigned: ['person', 'grey'], issue_state: ['half', 'yellow'], issue_closed: ['done', 'purple'],
+  push: ['commit', 'grey'], create: ['commit', 'grey'], release: ['tag', 'grey'], deploy: ['up', 'green'],
+  run_failed: ['failed', 'red'], service_down: ['down', 'red'], service_up: ['up', 'green'], disk_low: ['down', 'orange'],
+  artifact_uploaded: ['file', 'grey'],
+}
+const stroke = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' } as const
+const shapes: Record<Shape, ReactNode> = {
+  pr: <g {...stroke}><circle cx="4.5" cy="4" r="1.5" /><circle cx="4.5" cy="12" r="1.5" /><circle cx="11.5" cy="12" r="1.5" /><path d="M4.5 5.5v5M11.5 10.5v-4A1.5 1.5 0 0 0 10 5H7.5M9 3.5 7.5 5 9 6.5" /></g>,
+  merge: <g {...stroke}><circle cx="4.5" cy="4" r="1.5" /><circle cx="4.5" cy="12" r="1.5" /><circle cx="11.5" cy="9" r="1.5" /><path d="M4.5 5.5v5M4.5 5.5C4.5 8 6.5 9 10 9" /></g>,
+  circle: <circle cx="8" cy="8" r="5.5" {...stroke} />,
+  half: <><circle cx="8" cy="8" r="5.5" {...stroke} /><path d="M8 4.5a3.5 3.5 0 0 1 0 7Z" fill="currentColor" /></>,
+  done: <><circle cx="8" cy="8" r="6.25" fill="currentColor" /><path d="M5.5 8.25 7.25 10l3.25-3.5" {...stroke} stroke="var(--bg)" /></>,
+  failed: <><circle cx="8" cy="8" r="6.25" fill="currentColor" /><path d="M6 6l4 4M10 6l-4 4" {...stroke} stroke="var(--bg)" /></>,
+  comment: <path d="M2.75 3.25h10.5v7H7.5l-3 2.5v-2.5H2.75Z" {...stroke} />,
+  person: <g {...stroke}><circle cx="8" cy="5.5" r="2.5" /><path d="M3 13.5c.5-2.5 2.5-3.75 5-3.75s4.5 1.25 5 3.75" /></g>,
+  commit: <g {...stroke}><circle cx="8" cy="8" r="2.5" /><path d="M1.5 8h4M10.5 8h4" /></g>,
+  tag: <g {...stroke}><path d="M2.5 2.5h5.25l6 6-5.25 5.25-6-6Z" /><circle cx="5.5" cy="5.5" r=".5" /></g>,
+  up: <path d="M8 13V3M4 7l4-4 4 4" {...stroke} />,
+  down: <path d="M8 3v10M4 9l4 4 4-4" {...stroke} />,
+  file: <path d="M4 1.75h5l3 3v9.5H4ZM9 1.75v3h3" {...stroke} />,
+  dot: <circle cx="8" cy="8" r="2.5" fill="currentColor" />,
+}
+
+function Glyph({ source, kind }: { source: SourceName; kind: string }) {
+  const [shape, tone] = source === 'linear' && kind === 'issue_closed' ? ['done', 'indigo'] as const : glyphs[kind] ?? ['dot', 'grey']
+  return <svg className={`glyph ${tone}`} viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">{shapes[shape]}</svg>
+}
 
 function timestamp(value: unknown): value is string {
   return typeof value === 'string' && Number.isFinite(Date.parse(value))
@@ -77,7 +113,7 @@ export function ErrorBoundary() {
 }
 
 function PollStatus({ source: { name, status, last_polled_at } }: { source: Source }) {
-  return <span>{name} · {status === 'failed' ? <strong className="failed">failed</strong>
+  return <span><i className={`status-dot ${status}`} aria-hidden="true" />{name} · {status === 'failed' ? <strong className="failed">failed</strong>
     : status === 'not_configured' ? 'not configured'
     : last_polled_at ? <>polled <Ago iso={last_polled_at} /></> : 'not polled yet'}</span>
 }
@@ -168,16 +204,16 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
     setAttempt(attempt + 1)
   }}>retry</button>
   return <article className="event-detail" aria-busy={reply === 'loading'}>
+    {event && <p className="event-kind"><Glyph source={event.source} kind={event.kind} />{label(event.kind)}</p>}
     <h2>{title ?? 'activity event'}</h2>
     {event && <p className="meta">
       <span>{event.source}</span>
-      <span>{kindLabels.get(event.kind) ?? event.kind.replaceAll('_', ' ')}</span>
       {event.actor && <span>{event.actor}</span>}
       {event.scope && <span>{event.scope}</span>}
       <Time iso={event.occurred_at} />
     </p>}
-    {href && <p className="meta"><a href={href} target="_blank" rel="noreferrer noopener">
-      {event.source === 'neenmachine' ? 'open' : `open on ${event.source}`}
+    {href && <p><a className="button" href={href} target="_blank" rel="noreferrer noopener">
+      {event.source === 'neenmachine' ? 'open' : `open on ${event.source}`}<span aria-hidden="true"> ↗</span>
     </a></p>}
     {reply === 'loading' ? <p className="muted" role="status">loading details…</p>
       : reply === 'failed' ? <p role="alert">details are unavailable. {retry}</p>
@@ -218,7 +254,7 @@ function DetailView({ detail }: { detail: Detail }) {
   switch (detail.type) {
     case 'github_pr': return <>
       <Facts rows={[
-        ['pull request', `#${detail.number}`], ['state', detail.state], ['author', detail.author],
+        ['pull request', `#${detail.number}`], ['state', detail.merged_at ? 'merged' : detail.state], ['author', detail.author],
         ['branch', detail.head && detail.base && <code>{detail.head} → {detail.base}</code>],
         ['opened', when(detail.created_at)], ['merged', when(detail.merged_at)],
         ['closed', !detail.merged_at && when(detail.closed_at)], ['labels', detail.labels.join(', ')],
@@ -303,28 +339,30 @@ function Timeline({ query, initial }: { query: string; initial?: EventPage }) {
     setPending({ before: page?.next ?? undefined })
   }
 
+  const footer = <>
+    {failed && <p className="list-note" role="alert">{page ? 'older activity is unavailable.' : 'activity is unavailable.'}{' '}
+      <button type="button" className="text-action" onClick={loadMore}>retry</button>
+    </p>}
+    {!page && pending && <p className="list-note muted" role="status">loading activity…</p>}
+    {page?.next && !failed && <p className="list-note"><button type="button" className="button ghost" disabled={!!pending} onClick={loadMore}>
+      {pending ? 'loading older activity…' : 'show older'}
+    </button></p>}
+  </>
   return <>
-    {page && (page.events.length === 0 ? <p className="muted" role="status">
+    {page && (page.events.length === 0 ? <p className="list-note muted" role="status">
       {query ? 'no activity matches. try a different search or filter.' : 'no activity yet. events appear here after a source polls.'}
     </p> : <ListDetail
       items={page.events.map(event => ({ ...event, id: String(event.id) }))}
       group={event => dayLabel(event.occurred_at)}
-      title={event => event.title}
+      title={event => <><Glyph source={event.source} kind={event.kind} /><span className="row-title">{event.title}</span></>}
       meta={event => <>
-        <span className="activity-source">{event.source}</span>
-        <time dateTime={event.occurred_at} title={date.format(new Date(event.occurred_at))}>{clock.format(new Date(event.occurred_at))}</time>
+        <span className="cell scope">{event.scope ?? event.source}</span>
+        <time className="cell time" dateTime={event.occurred_at}>{clock.format(new Date(event.occurred_at))}</time>
       </>}
       href={event => itemHref(event.url)}
-      hint={<>choose an event to see its details here. <kbd>↑</kbd> <kbd>↓</kbd> or <kbd>j</kbd> <kbd>k</kbd> move, <kbd>enter</kbd> opens it on github or linear.</>}
       panel={(id, event) => <EventPanel key={id} id={id} item={event && { ...event, id: Number(id) }} />}
-    />)}
-    {failed && <p role="alert">{page ? 'older activity is unavailable.' : 'activity is unavailable.'}{' '}
-      <button type="button" className="text-action" onClick={loadMore}>retry</button>
-    </p>}
-    {!page && pending && <p className="muted" role="status">loading activity…</p>}
-    {page?.next && !failed && <p><button type="button" className="text-action" disabled={!!pending} onClick={loadMore}>
-      {pending ? 'loading older activity…' : 'older'}
-    </button></p>}
+    >{footer}</ListDetail>)}
+    {!page?.events.length && footer}
   </>
 }
 
@@ -353,13 +391,13 @@ export function Component() {
 
   return <main className="activity">
     <title>activity · neenmachine</title>
-    <h1>activity</h1>
-    <div className="activity-sources meta" role="group" aria-label="source status">
-      {sources.map(source => <PollStatus key={source.name} source={source} />)}
-    </div>
-    <div className="activity-filters" role="search" aria-label="activity">
-      <input type="search" aria-label="search titles" placeholder="search titles" value={search} onChange={e => setSearch(e.target.value)} />
-      <select aria-label="source" value={source} onChange={e => {
+    <PageHeader title="activity">
+      <div className="poll-status" role="group" aria-label="source status">
+        {sources.map(source => <PollStatus key={source.name} source={source} />)}
+      </div>
+    </PageHeader>
+    <div className="filter-bar" role="search" aria-label="activity">
+      <select className="select" aria-label="source" value={source} onChange={e => {
         const next = e.target.value as SourceName | ''
         setSource(next)
         if (next && individualKind && kindSource !== next) setKind(keyActivity)
@@ -367,15 +405,16 @@ export function Component() {
         <option value="">all sources</option>
         {sourceNames.map(name => <option key={name}>{name}</option>)}
       </select>
-      <select aria-label="event kind" value={kind} onChange={e => setKind(e.target.value)}>
+      <select className="select" aria-label="event kind" value={kind} onChange={e => setKind(e.target.value)}>
         <option value={keyActivity}>key activity</option>
         <option value="">all kinds</option>
         {groups.map(({ name }) => <optgroup key={name} label={name}>
           {kinds[name].map(value => <option key={value} value={`${name}:${value}`}>
-            {kindLabels.get(value) ?? value.replaceAll('_', ' ')}
+            {label(value)}
           </option>)}
         </optgroup>)}
       </select>
+      <input className="input" type="search" aria-label="search titles" placeholder="search titles" value={search} onChange={e => setSearch(e.target.value)} />
     </div>
     <Timeline key={filter} query={filter} initial={filter === defaultQuery ? initial : undefined} />
   </main>

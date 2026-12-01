@@ -1,14 +1,17 @@
 import { type ReactNode, useEffect, useRef } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
+import { Icon } from './AppShell'
 
 const phone = '(max-width: 700px)'
 
-// A list column with a preview panel beside it; on a phone the panel is a full-screen sheet.
+// A list of single-line rows. Selecting a row opens a peek panel beside it (the list takes the full
+// width until then); on a phone the panel is a full-screen sheet.
 // The selected row is `?id=` in the URL, next to the page's own params. Opening a row with a
 // click adds a history entry; keyboard moves and closing replace it, so history is not flooded.
 // Keys: up/down or j/k move, enter opens the row's href, escape closes the panel.
-// With `group`, consecutive rows with the same group name sit under one heading.
-export function ListDetail<T extends { id: string }>({ items, title, meta, panel, href, hint, group }: {
+// With `group`, consecutive rows with the same group name sit under one sticky heading.
+// `children` follow the rows in the list column (load more, errors).
+export function ListDetail<T extends { id: string }>({ items, title, meta, panel, href, group, children }: {
   items: T[]
   title: (item: T) => ReactNode
   meta: (item: T) => ReactNode
@@ -16,8 +19,8 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
   panel: (id: string, item: T | undefined) => ReactNode
   // Enter opens this: an app path in place, or an http(s) URL in a new tab. null does nothing.
   href: (item: T) => string | null
-  hint: ReactNode
   group?: (item: T) => string
+  children?: ReactNode
 }) {
   const [params, setParams] = useSearchParams()
   const navigate = useNavigate()
@@ -97,14 +100,14 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
   }
 
   return (
-    <div className="list-detail">
+    <div className={selected ? 'list-detail open' : 'list-detail'}>
       <div ref={list} className="list-column">
         {groups.map(([name, rows], index) => (
           <section key={index}>
-            {group && <h2>{name}</h2>}
-            <ul className="entries">
+            {group && <h2 className="group-label">{name}<span>{rows.length}</span></h2>}
+            <ul className="rows">
               {rows.map((item) => (
-                <li key={item.id} className={item.id === selected ? 'selected' : undefined}>
+                <li key={item.id} className={item.id === selected ? 'row selected' : 'row'}>
                   <Link to={`?${withId(item.id)}`} preventScrollReset data-id={item.id} aria-current={item.id === selected || undefined}>{title(item)}</Link>
                   {meta(item)}
                 </li>
@@ -112,18 +115,19 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
             </ul>
           </section>
         ))}
+        {children}
       </div>
-      <section ref={side} className={selected ? 'detail-panel open' : 'detail-panel'} aria-label="preview">
-        {selected ? (
-          <>
-            <button ref={close} type="button" className="text-action panel-close" aria-label="close preview"
+      {selected && (
+        <section ref={side} className="detail-panel" aria-label="preview">
+          <div className="panel-bar">
+            <button ref={close} type="button" className="icon-button" aria-label="close preview" title="close (esc)"
               onClick={() => replace(null)}>
-              <span className="phone-only">back</span><span className="wide-only">close</span>
+              <Icon name="close" />
             </button>
-            {panel(selected, items.find(({ id }) => id === selected))}
-          </>
-        ) : <p className="muted">{hint}</p>}
-      </section>
+          </div>
+          <div className="panel-body">{panel(selected, items.find(({ id }) => id === selected))}</div>
+        </section>
+      )}
     </div>
   )
 }
