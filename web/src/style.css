@@ -167,6 +167,9 @@ dl { display: flex; flex-wrap: wrap; gap: .75rem 3rem; margin: 1.5rem 0 0; }
 dt { color: var(--muted); font-size: .9em; }
 dd { margin: 0; }
 
+/* Artifacts page heading (old layout until slice 2 restyles it). */
+.page-heading p { margin: 0; }
+
 /* Pages crossfade (the browser default view transition); reduced motion swaps them instantly. */
 @media (prefers-reduced-motion: reduce) {
   ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none; }
