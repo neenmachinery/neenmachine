@@ -1,10 +1,10 @@
 import { type LoaderFunctionArgs, useLoaderData } from 'react-router'
+import { readJson } from '../api'
 import { Time } from '../Time'
 
 export async function loader({ request }: LoaderFunctionArgs): Promise<{ server_time: string; last_run: string | null }> {
   const response = await fetch('/hello/api/status', { signal: request.signal, cache: 'no-store' })
-  if (!response.ok) throw new Error('hello request failed')
-  return response.json()
+  return readJson(response, (body) => typeof body?.server_time === 'string')
 }
 
 export function Component() {

@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { Link, type LoaderFunctionArgs, useLoaderData, useRevalidator } from 'react-router'
+import { readJson } from '../api'
 import { Time } from '../Time'
 
 type Job = {
@@ -26,8 +27,7 @@ type Snapshot = {
 
 export async function loader({ request }: LoaderFunctionArgs): Promise<Snapshot> {
   const response = await fetch('/api/services', { signal: request.signal, cache: 'no-store' })
-  if (!response.ok) throw new Error('dashboard request failed')
-  return response.json()
+  return readJson(response, (body) => Array.isArray(body?.services))
 }
 
 function ServiceCard({ service }: { service: Service }) {
