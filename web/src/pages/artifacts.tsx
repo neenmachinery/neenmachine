@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { Link, type LoaderFunctionArgs, useLoaderData, useNavigation, useRevalidator, useSearchParams } from 'react-router'
 import { readJson } from '../api'
 import { Ago } from '../Time'
@@ -53,6 +53,19 @@ export function errorText(status: number, body: string) {
     if (typeof detail === 'string' && detail) return detail
   } catch {}
   return `request failed (${status})`
+}
+
+// One POSIX shell word: single quotes, each embedded quote as '\''.
+export const shellQuote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`
+
+// Quiet, collapsed curl help for sending files from another machine.
+export function Curl({ children }: { children: ReactNode }) {
+  return (
+    <details className="curl">
+      <summary>use curl</summary>
+      <pre><code>{children}</code></pre>
+    </details>
+  )
 }
 
 // One XMLHttpRequest per file: fetch cannot report upload progress.
@@ -220,6 +233,7 @@ export function Component() {
       <div className="page-heading">
         <h1>artifacts</h1>
         <p className="muted">files on this machine. upload with the button, or drop files on the page.</p>
+        <Curl>curl -F file=@<var>path</var> {shellQuote(`${window.location.origin}${api}/files`)}</Curl>
       </div>
 
       <div className="artifact-tools">

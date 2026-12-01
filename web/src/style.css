@@ -173,6 +173,14 @@ dd { margin: 0; }
   border: 1px dashed var(--line-strong); border-radius: 6px; background: color-mix(in srgb, var(--bg) 88%, transparent);
   color: var(--muted); font-size: 1.1rem;
 }
+/* curl help: one quiet line until opened; the command selects whole with one tap and wraps at phone width. */
+.curl { margin-top: .75rem; color: var(--muted); font-size: .9em; }
+.curl summary { width: fit-content; cursor: pointer; }
+.curl pre {
+  margin: .5rem 0 0; padding: .6rem .8rem; border: 1px solid var(--line-soft); border-radius: 4px; color: var(--fg);
+  white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all;
+}
+.curl var { color: var(--muted); }
 .back { margin: 0 0 1.25rem; font-size: .9em; }
 .back a { color: var(--muted); }
 .artifact-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.25rem; margin-top: 1.5rem; }

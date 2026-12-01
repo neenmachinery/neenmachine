@@ -3,7 +3,7 @@ import { Link, type LoaderFunctionArgs, useLoaderData, useNavigate } from 'react
 import { readJson } from '../api'
 import { parseCsv } from '../csv'
 import { Time } from '../Time'
-import { type Artifact, errorText, isArtifact, size } from './artifacts'
+import { type Artifact, Curl, errorText, isArtifact, shellQuote, size } from './artifacts'
 
 const textCap = 1_000_000
 const rowCap = 200
@@ -106,6 +106,7 @@ export function Component() {
         )}
       </div>
       <p className="alert" role="alert">{error}</p>
+      <Curl>curl -o {shellQuote(artifact.name)} {shellQuote(`${window.location.origin}${artifact.download_url}`)}</Curl>
 
       <div className="preview">
         <Preview artifact={artifact} />
