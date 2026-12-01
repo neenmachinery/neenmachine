@@ -137,10 +137,11 @@ export function ErrorBoundary() {
 }
 
 function PollStatus({ source: { name, status, last_polled_at, last_success_at, error } }: { source: Source }) {
-  const why = status === 'failed' ? `${error ?? 'unknown error'}. last success: ${last_success_at ? date.format(new Date(last_success_at)) : 'never'}` : undefined
-  return <span title={why}><i className={`status-dot ${status}`} aria-hidden="true" />{name} · {status === 'failed' ? <strong className="failed">failed</strong>
+  const why = status === 'failed' ? `${error ?? 'unknown error'}. last success: ${last_success_at ? date.format(new Date(last_success_at)) : 'never'}`
+    : last_polled_at ? `polled ${date.format(new Date(last_polled_at))}` : undefined
+  return <span title={why}><i className={`status-dot ${status}`} aria-hidden="true" />{name}<span className={status === 'failed' ? undefined : 'poll-when'}> · {status === 'failed' ? <strong className="failed">failed</strong>
     : status === 'not_configured' ? 'not configured'
-    : last_polled_at ? <>polled <Ago iso={last_polled_at} /></> : 'not polled yet'}</span>
+    : last_polled_at ? <>polled <Ago iso={last_polled_at} /></> : 'not polled yet'}</span></span>
 }
 
 const dayFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' })

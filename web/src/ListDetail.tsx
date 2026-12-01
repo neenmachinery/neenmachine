@@ -55,7 +55,7 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
     if (selected) {
       row(selected)?.scrollIntoView({ block: 'nearest' })
       if (onPhone) close.current?.focus({ preventScroll: true })
-    } else if (previous && (onPhone || document.activeElement === document.body)) row(previous)?.focus({ preventScroll: true })
+    } else if (previous && (onPhone || document.activeElement === document.body)) row(previous)?.focus()
   }, [selected])
 
   useEffect(() => {
