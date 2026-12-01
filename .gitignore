@@ -1,9 +1,12 @@
 .zeta/
 .env
 .env.*
+!.env.example
 *.key
 *.pem
 secrets/
 *.sqlite
 *.db
 .DS_Store
+
+__pycache__/
