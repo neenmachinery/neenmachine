@@ -56,21 +56,22 @@ def test_snapshot_transitions():
 
 def test_artifact_listing_maps_uploads_with_stable_ids():
     # Two uploads of the same content are distinct events.
+    first_id, second_id = "a" * 32, "b" * 32
     uploaded = {
-        "id": "first-upload",
+        "id": first_id,
         "name": "notes.pdf",
         "sha256": "same-content",
         "created_at": "2026-12-01T06:30:00+01:00",
-        "raw_url": "/artifacts/api/files/first-upload/raw",
+        "raw_url": f"/artifacts/api/files/{first_id}/raw",
     }
-    second = {**uploaded, "id": "second-upload"}
+    second = {**uploaded, "id": second_id}
     listing = {"items": [second, {**uploaded, "created_at": "invalid"}, uploaded]}
-    events = _artifact_events(listing)
+    events = _artifact_events(listing, "/artifacts")
     assert [event.external_id for event in events] == [
-        "artifact_uploaded:second-upload",
-        "artifact_uploaded:first-upload",
+        f"artifact_uploaded:{second_id}",
+        f"artifact_uploaded:{first_id}",
     ]
-    assert _artifact_events({"items": [uploaded]}) == events[1:]
+    assert _artifact_events({"items": [uploaded]}, "/artifacts") == events[1:]
     event = events[0]
     assert (event.source, event.kind, event.scope) == (
         "neenmachine",
@@ -80,6 +81,6 @@ def test_artifact_listing_maps_uploads_with_stable_ids():
     assert (event.title, event.occurred_at, event.url) == (
         "uploaded notes.pdf",
         "2026-12-01T05:30:00.000000Z",
-        None,
+        f"/artifacts/{second_id}",
     )
-    assert len(_artifact_events({"items": [uploaded] * 51})) == 50
+    assert len(_artifact_events({"items": [uploaded] * 51}, "/artifacts")) == 50

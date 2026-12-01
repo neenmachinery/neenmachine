@@ -2,6 +2,7 @@ import http.client
 import json
 import logging
 import os
+import re
 import shutil
 from contextlib import closing
 from datetime import UTC, datetime
@@ -28,7 +29,7 @@ def _dashboard() -> dict:
         return json.load(response)
 
 
-def _artifact_events(body: object) -> list[Event]:
+def _artifact_events(body: object, route: str) -> list[Event]:
     if not isinstance(body, dict) or not isinstance(body.get("items"), list):
         raise TypeError("invalid artifacts listing")
     events = []
@@ -38,25 +39,25 @@ def _artifact_events(body: object) -> list[Event]:
         artifact_id, name, created_at = (
             item.get(key) for key in ("id", "name", "created_at")
         )
-        if not all(
-            isinstance(field, str) and field
-            for field in (artifact_id, name, created_at)
+        if (
+            not isinstance(artifact_id, str)
+            or not re.fullmatch(r"[0-9a-f]{32}", artifact_id)
+            or not isinstance(name, str)
+            or not name
+            or not isinstance(created_at, str)
         ):
             continue
         try:
             at = utc_timestamp(datetime.fromisoformat(created_at))
             name.encode("utf-8")
-            artifact_id.encode("utf-8")
-
         except (ValueError, OverflowError):
             continue
-        # Artifacts exposes raw and download URLs but no per-item web URL.
         events.append(
             Event(
                 "neenmachine",
                 "artifact_uploaded",
                 f"uploaded {name}",
-                None,
+                f"{route}/{artifact_id}",
                 "artifacts",
                 None,
                 at,
@@ -77,7 +78,7 @@ def _poll_artifacts() -> list[Event]:
             response = conn.getresponse()
             if response.status != 200:
                 raise ValueError("artifacts is unavailable")
-            return _artifact_events(json.load(response))
+            return _artifact_events(json.load(response), manifest.route)
     except (OSError, http.client.HTTPException, TypeError, ValueError):
         _LOG.warning("skipping artifacts activity: could not read artifacts listing")
         return []
