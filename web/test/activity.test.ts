@@ -81,13 +81,19 @@ const keyOn = (key: string, ...within: string[]) => {
 const panel = { contains: () => true } as unknown as Element
 
 test('list keys reach the list from the panel tabs and buttons, not from its media and scroll boxes', () => {
-  globalThis.document ??= { querySelector: () => null } as unknown as Document
-  for (const key of ['j', 'k', 'ArrowDown', 'ArrowUp']) expect(listSkips(keyOn(key, '[role=tab]'), panel)).toBe(false)
-  expect(listSkips(keyOn('Enter', '[role=tab]'), panel)).toBe(true)
-  // A file link in the PR tabpanel, a json fold in a scroll region, a video: arrows stay theirs, j still moves the list.
-  for (const box of ['[role=tabpanel]', '[role=region]', 'video', 'pre']) {
-    expect(listSkips(keyOn('ArrowDown', box), panel)).toBe(true)
-    expect(listSkips(keyOn('j', box), panel)).toBe(false)
+  // underModal reads the page; bun has none. Put it back after, other files check for a missing document.
+  const page = globalThis.document
+  globalThis.document = { querySelector: () => null } as unknown as Document
+  try {
+    for (const key of ['j', 'k', 'ArrowDown', 'ArrowUp']) expect(listSkips(keyOn(key, '[role=tab]'), panel)).toBe(false)
+    expect(listSkips(keyOn('Enter', '[role=tab]'), panel)).toBe(true)
+    // A file link in the PR tabpanel, a json fold in a scroll region, a video: arrows stay theirs, j still moves the list.
+    for (const box of ['[role=tabpanel]', '[role=region]', 'video', 'pre']) {
+      expect(listSkips(keyOn('ArrowDown', box), panel)).toBe(true)
+      expect(listSkips(keyOn('j', box), panel)).toBe(false)
+    }
+    expect(listSkips(keyOn('j', 'input'), null)).toBe(true)
+  } finally {
+    globalThis.document = page
   }
-  expect(listSkips(keyOn('j', 'input'), null)).toBe(true)
 })
