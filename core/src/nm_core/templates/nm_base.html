@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}neenmachine{% endblock %}</title>
+  <link rel="stylesheet" href="{{ nm_css_path }}">
+</head>
+<body>
+  <header class="nm-header">
+    <a href="/">neenmachine</a>
+  </header>
+  <main class="nm-content">
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>
