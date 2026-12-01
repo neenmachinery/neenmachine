@@ -1,10 +1,52 @@
 import json
 from pathlib import Path
 
-from nm_svc_activity import github
+import pytest
+from nm_core import github as gh
+from nm_svc_activity import github, store
+
+_REPO = "example-org/example-repo"
 
 
-def test_map_user_events(monkeypatch):
+@pytest.fixture
+def requests(tmp_path, monkeypatch):
+    """Record PR title requests against an empty data dir and no .env."""
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("NM_HOME", raising=False)
+    monkeypatch.setenv("NM_GITHUB_REPOS", _REPO)
+    monkeypatch.setattr(github, "_REPO_ROOT", tmp_path)
+    store.initialize()
+    sent, titles = [], {}
+
+    def get(endpoint):
+        sent.append(endpoint)
+        title = titles[int(endpoint.rsplit("/", 1)[1])]
+        if isinstance(title, Exception):
+            raise title
+        return {"title": title}, {}
+
+    monkeypatch.setattr(gh, "_get", get)
+    return sent, titles
+
+
+def _poll(monkeypatch, rows):
+    monkeypatch.setattr(github, "user_events", lambda cursor: (rows, None))
+    return [event.title for event in github.poll(None)[0]]
+
+
+def _pr(number, repo=_REPO, event_id=None):
+    return {
+        "id": event_id or str(number),
+        "type": "PullRequestEvent",
+        "repo": {"name": repo},
+        "actor": {"login": "example-user"},
+        "created_at": "2026-12-01T03:00:00Z",
+        "payload": {"action": "opened", "number": number, "pull_request": {}},
+    }
+
+
+def test_map_user_events(requests, monkeypatch):
+    monkeypatch.setenv("NM_GITHUB_REPOS", "")
     rows = json.loads(
         (Path(__file__).parent / "fixtures" / "github-events.json").read_text()
     )
@@ -41,3 +83,63 @@ def test_map_user_events(monkeypatch):
     assert events[0].actor == "example-user"
     assert events[10].extra == {"commit_count": 2}
     assert events[11].extra == {"commit_count": None}
+    assert requests[0] == []  # no allowlisted repo, so no title requests
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("Add folders", "#5 Add folders"),
+        ("a\x00b\x1b[31m\nc\u202e  d", "#5 a b [31m c d"),
+        ("x" * 500, "#5 " + "x" * 199 + "\u2026"),
+        ("", "opened PR #5 in example-repo"),
+        (" \t\n", "opened PR #5 in example-repo"),
+        (None, "opened PR #5 in example-repo"),
+        (gh.GitHubError("http", "GitHub query failed"), "opened PR #5 in example-repo"),
+    ],
+)
+def test_pr_title(requests, monkeypatch, title, expected):
+    sent, titles = requests
+    titles[5] = title
+    assert _poll(monkeypatch, [_pr(5)]) == [expected]
+    assert len(sent) == 1
+
+
+def test_pr_title_is_cached(requests, monkeypatch):
+    sent, titles = requests
+    titles[5] = "Add folders"
+    assert _poll(monkeypatch, [_pr(5, event_id="1")]) == ["#5 Add folders"]
+    assert _poll(monkeypatch, [_pr(5, event_id="2")]) == ["#5 Add folders"]
+    assert len(sent) == 1
+
+
+def test_pr_title_skips_repos_outside_allowlist(requests, monkeypatch):
+    sent, _ = requests
+    assert _poll(monkeypatch, [_pr(5, repo="example-org/other")]) == [
+        "opened PR #5 in other"
+    ]
+    assert sent == []
+
+
+def test_pr_title_fetches_are_bounded_per_poll(requests, monkeypatch):
+    sent, titles = requests
+    titles.update({n: f"PR {n}" for n in range(1, 26)})
+    result = _poll(monkeypatch, [_pr(n) for n in range(1, 26)])
+    assert result[:20] == [f"#{n} PR {n}" for n in range(1, 21)]
+    assert result[20:] == [f"opened PR #{n} in example-repo" for n in range(21, 26)]
+    assert len(sent) == 20
+
+
+def test_issue_comment_uses_payload_title(requests, monkeypatch):
+    sent, _ = requests
+    row = {
+        **_pr(1),
+        "type": "IssueCommentEvent",
+        "payload": {
+            "action": "created",
+            "issue": {"number": 18, "title": "Broken preview"},
+            "comment": {"id": 1001},
+        },
+    }
+    assert _poll(monkeypatch, [row]) == ["#18 Broken preview"]
+    assert sent == []
