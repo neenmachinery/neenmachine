@@ -36,11 +36,11 @@ function Layout() {
 }
 
 function Loading() {
-  return <main className="page"><p className="list-note muted" role="status">loading…</p></main>
+  return <main className="page"><title>neenmachine</title><p className="list-note muted" role="status">loading…</p></main>
 }
 
 function Unavailable() {
-  return <main className="page"><PageHeader title="unavailable" />
+  return <main className="page"><title>unavailable · neenmachine</title><PageHeader title="unavailable" />
     <div className="page-body"><p role="alert">cannot reach this service. check the connection, then retry.</p>
       <a className="button" href="">retry</a></div></main>
 }

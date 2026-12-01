@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router'
 
 // 16px line icons, drawn with currentColor so they follow the nav text color.
@@ -37,9 +37,8 @@ export function AppShell({ pages, revision }: { pages: { path: string; name: str
   const [open, setOpen] = useState(false)
   const { pathname } = useLocation()
   useEffect(() => setOpen(false), [pathname])
-  const sidebar = useRef<HTMLElement>(null)
   // The open menu is the topmost layer: escape closes it first (capture runs before the list's
-  // escape handler, which skips handled keys), and a tap outside the sidebar closes it.
+  // escape handler, which skips handled keys). A tap outside lands on a backdrop that only closes it.
   useEffect(() => {
     if (!open) return
     const onKeyDown = (event: KeyboardEvent) => {
@@ -47,20 +46,16 @@ export function AppShell({ pages, revision }: { pages: { path: string; name: str
       event.preventDefault()
       setOpen(false)
     }
-    const onPointerDown = (event: PointerEvent) => {
-      if (!sidebar.current?.contains(event.target as Node)) setOpen(false)
-    }
     window.addEventListener('keydown', onKeyDown, true)
-    document.addEventListener('pointerdown', onPointerDown)
     return () => {
       window.removeEventListener('keydown', onKeyDown, true)
-      document.removeEventListener('pointerdown', onPointerDown)
     }
   }, [open])
 
   return (
     <div className="app">
-      <aside ref={sidebar} className="sidebar">
+      <aside className="sidebar">
+        {open && <div className="menu-backdrop" aria-hidden="true" onClick={() => setOpen(false)} />}
         <div className="sidebar-top">
           <NavLink to="/" className="brand" viewTransition><span className="brand-mark" aria-hidden="true">n</span>neenmachine</NavLink>
           <button type="button" className="icon-button menu-button" aria-expanded={open} aria-controls="site-nav"
