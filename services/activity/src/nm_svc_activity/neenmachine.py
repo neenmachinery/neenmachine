@@ -1,14 +1,23 @@
 import http.client
 import json
+import logging
 import os
+import re
 import shutil
 from contextlib import closing
 from datetime import UTC, datetime
+from pathlib import Path
 
 from nm_core.config import data_dir
-from nm_core.manifest import LOOPBACK
+from nm_core.manifest import LOOPBACK, load_manifest
 
 from .model import Event, utc_timestamp
+
+_LOG = logging.getLogger(__name__)
+_ARTIFACTS_MANIFEST = (
+    Path(__file__).resolve().parents[4] / "services/artifacts/service.toml"
+)
+_ARTIFACT_LIMIT = 50
 
 
 def _dashboard() -> dict:
@@ -18,6 +27,61 @@ def _dashboard() -> dict:
         if response.status != 200:
             raise ValueError("dashboard is unavailable")
         return json.load(response)
+
+
+def _artifact_events(body: object, route: str) -> list[Event]:
+    if not isinstance(body, dict) or not isinstance(body.get("items"), list):
+        raise TypeError("invalid artifacts listing")
+    events = []
+    for item in body["items"][:_ARTIFACT_LIMIT]:
+        if not isinstance(item, dict):
+            continue
+        artifact_id, name, created_at = (
+            item.get(key) for key in ("id", "name", "created_at")
+        )
+        if (
+            not isinstance(artifact_id, str)
+            or not re.fullmatch(r"[0-9a-f]{32}", artifact_id)
+            or not isinstance(name, str)
+            or not name
+            or not isinstance(created_at, str)
+        ):
+            continue
+        try:
+            at = utc_timestamp(datetime.fromisoformat(created_at))
+            name.encode("utf-8")
+        except (ValueError, OverflowError):
+            continue
+        events.append(
+            Event(
+                "neenmachine",
+                "artifact_uploaded",
+                f"uploaded {name}",
+                f"{route}/{artifact_id}",
+                "artifacts",
+                None,
+                at,
+                f"artifact_uploaded:{artifact_id}",
+                {},
+            )
+        )
+    return events
+
+
+def _poll_artifacts() -> list[Event]:
+    try:
+        manifest = load_manifest(_ARTIFACTS_MANIFEST)
+        with closing(
+            http.client.HTTPConnection(LOOPBACK, manifest.port, timeout=5)
+        ) as conn:
+            conn.request("GET", f"{manifest.route}/api/files?limit={_ARTIFACT_LIMIT}")
+            response = conn.getresponse()
+            if response.status != 200:
+                raise ValueError("artifacts is unavailable")
+            return _artifact_events(json.load(response), manifest.route)
+    except (OSError, http.client.HTTPException, TypeError, ValueError):
+        _LOG.warning("skipping artifacts activity: could not read artifacts listing")
+        return []
 
 
 def _diff(
@@ -33,7 +97,17 @@ def _diff(
     ) -> None:
         external_id = json.dumps((kind, *identity), separators=(",", ":"))
         events.append(
-            Event("neenmachine", kind, title, "/", scope, None, at, external_id, {})
+            Event(
+                "neenmachine",
+                kind,
+                title,
+                None if kind == "deploy" else "/",
+                scope,
+                None,
+                at,
+                external_id,
+                {},
+            )
         )
 
     revision = dashboard["revision"]
@@ -109,10 +183,11 @@ def poll(cursor: str | None) -> tuple[list[Event], str | None]:
     if not 0 <= threshold <= 100:
         raise ValueError("invalid disk threshold")
     usage = shutil.disk_usage(data_dir())
-    return _diff(
+    events, next_cursor = _diff(
         _dashboard(),
         usage.free / usage.total * 100,
         threshold,
         cursor,
         utc_timestamp(datetime.now(UTC)),
     )
+    return events + _poll_artifacts(), next_cursor

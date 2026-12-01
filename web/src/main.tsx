@@ -21,7 +21,7 @@ const router = createBrowserRouter([
     Component: Layout,
     children: [
       ...[{ path: '/', lazy: () => import('./pages/dashboard') }, ...pages, ...details].map(({ path, lazy }) => (
-        { id: path, path, lazy, HydrateFallback: Loading, ErrorBoundary: Unavailable }
+        { id: path, path, lazy, HydrateFallback: Loading, ...(path === '/activity' ? {} : { ErrorBoundary: Unavailable }) }
       )),
       { path: '*', Component: NotFound },
     ],
