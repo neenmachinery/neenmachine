@@ -1,9 +1,12 @@
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
-import { paths } from './AppShell'
+
+// Keys typed into a text field are text, not shortcuts.
+export const typing = (event: KeyboardEvent) => (event.target as HTMLElement).closest('input, textarea, select, [contenteditable=true]') !== null
 
 // Small 16px line icons for the artifacts pages: file kinds, folders and the header actions.
 const glyphs: Record<string, string> = {
-  folder: paths.artifacts,
+  folder: 'M1.75 4.25v8.5h12.5v-7H8l-1.5-1.5Z',
+  help: 'M8 14.25a6.25 6.25 0 1 0 0-12.5 6.25 6.25 0 0 0 0 12.5ZM6.25 6.4a1.75 1.75 0 1 1 2.45 1.6c-.45.2-.7.55-.7 1.05v.45M8 11.25h.01',
   'folder-plus': 'M1.75 4.25v8.5h12.5v-7H8l-1.5-1.5ZM8 7.5v3.5M6.25 9.25h3.5',
   file: 'M4 1.75h5l3 3v9.5H4ZM9 1.75v3h3',
   text: 'M4 1.75h5l3 3v9.5H4ZM9 1.75v3h3M6 8.5h4M6 11h4',
@@ -32,12 +35,24 @@ export function Glyph({ name }: { name: string }) {
 
 // A button that opens a small popover under it. Escape or a click outside closes it; focus moves in on open
 // and back to the button when escape closes it. `children` get a close function.
-export function Menu({ label, icon, text, children }: { label: string; icon?: string; text?: ReactNode; children: (close: () => void) => ReactNode }) {
+// `hotkey` (one key, outside text fields) also toggles it.
+export function Menu({ label, icon, text, hotkey, children }: { label: string; icon?: string; text?: ReactNode; hotkey?: string; children: (close: () => void) => ReactNode }) {
   const [open, setOpen] = useState(false)
   const anchor = useRef<HTMLSpanElement>(null)
   const button = useRef<HTMLButtonElement>(null)
   const pop = useRef<HTMLDivElement>(null)
   const id = useId()
+
+  useEffect(() => {
+    if (!hotkey) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== hotkey || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || typing(event)) return
+      event.preventDefault()
+      setOpen((open) => !open)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [hotkey])
 
   useEffect(() => {
     if (!open) return
