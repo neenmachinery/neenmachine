@@ -1,13 +1,13 @@
 import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from 'react'
 import { type LoaderFunctionArgs, useLoaderData } from 'react-router'
+import { readJson } from '../api'
 
 type Voices = { voices: { id: string; label: string }[]; default_voice: string; max_text: number }
 type Status = { message: string; kind: 'info' | 'busy' | 'error' }
 
 export async function loader({ request }: LoaderFunctionArgs): Promise<Voices> {
   const response = await fetch('/tts/api/voices', { signal: request.signal, cache: 'no-store' })
-  if (!response.ok) throw new Error('tts voices request failed')
-  return response.json()
+  return readJson(response, (body) => Array.isArray(body?.voices))
 }
 
 async function modelLoaded(): Promise<boolean | null> {
