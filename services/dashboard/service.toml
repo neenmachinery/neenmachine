@@ -1,0 +1,3 @@
+name = "dashboard"
+route = "/"
+port = 8100
