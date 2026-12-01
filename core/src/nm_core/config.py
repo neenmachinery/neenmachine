@@ -2,18 +2,23 @@
 
 import os
 import re
+from collections.abc import MutableMapping
 from pathlib import Path
 
 _ASSIGNMENT = re.compile(r"(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)")
 _VALUE = re.compile(r"""(?:'([^']*)'|"([^"]*)")\s*(?:#.*)?""")
 
 
-def load_env(repo_root: Path) -> None:
-    """Load .env from a non-empty NM_HOME or repo_root, without overwriting env vars."""
-    home = os.environ.get("NM_HOME")
+def load_env(
+    repo_root: Path, *, environ: MutableMapping[str, str] | None = None
+) -> None:
+    """Fill unset keys in the supplied or process environment from its .env."""
+    if environ is None:
+        environ = os.environ
+    home = environ.get("NM_HOME")
     path = (Path(home).expanduser() if home else repo_root) / ".env"
     for name, value in read_env(path).items():
-        os.environ.setdefault(name, value)
+        environ.setdefault(name, value)
 
 
 def read_env(path: Path) -> dict[str, str]:

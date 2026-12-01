@@ -8,8 +8,9 @@ import stat
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 
-from nm_core.config import read_env
+from nm_core.config import load_env, read_env
 from nm_core.manifest import LOOPBACK, Manifest
 
 from .render import service_args
@@ -85,18 +86,6 @@ def doctor(
     except (OSError, ValueError):
         file_values = {}
         report(".env", False, "", "could not load configuration")
-    settings = file_values | os.environ
-
-    for name, service in manifests.items():
-        if not service.secrets:
-            print(f"{name}: no declared secrets")
-        for secret in service.secrets:
-            report(
-                f"{name} secret {secret}",
-                bool(settings.get(secret)),
-                "present",
-                "missing",
-            )
 
     try:
         config = _read_json(
@@ -119,7 +108,10 @@ def doctor(
         report("Caddy listeners", False, "", "could not verify rendered Caddyfile")
 
     try:
-        tailscale = settings.get("NM_TAILSCALE") or default_tailscale
+        tailscale = (
+            os.environ.get("NM_TAILSCALE", file_values.get("NM_TAILSCALE"))
+            or default_tailscale
+        )
         status = _read_json(tailscale, "serve", "status", "--json")
         report(
             "Serve status", not _funnel_enabled(status), "Funnel off", "Funnel enabled"
@@ -143,7 +135,8 @@ def doctor(
         try:
             path, state = inspect_job(name)
             report(f"{name} job", state is not None, "loaded", "not loaded")
-            args = plistlib.loads(path.read_bytes())["ProgramArguments"]
+            job = plistlib.loads(path.read_bytes())
+            args = job["ProgramArguments"]
             if name == "caddy":
                 good = isinstance(args, list) and args[1:] == [
                     "run",
@@ -169,8 +162,34 @@ def doctor(
                     "loopback only",
                     "unexpected launch arguments; loopback not verified",
                 )
+                if not manifests[name].secrets:
+                    print(f"{name}: no declared secrets")
+                    continue
+                settings = job.get("EnvironmentVariables", {})
+                try:
+                    if not isinstance(settings, dict) or not all(
+                        isinstance(key, str) and isinstance(value, str)
+                        for key, value in settings.items()
+                    ):
+                        raise ValueError("invalid plist environment")
+                    load_env(repo, environ=settings)
+                except (OSError, ValueError, RuntimeError):
+                    report(f"{name} secrets", False, "", "could not load configuration")
+                    continue
+                for secret in manifests[name].secrets:
+                    report(
+                        f"{name} secret {secret}",
+                        bool(settings.get(secret)),
+                        "present",
+                        "missing",
+                    )
+        except FileNotFoundError:
+            report(f"{name} launchd config", False, "", "plist not installed")
         except (
             OSError,
+            ExpatError,
+            OverflowError,
+            RecursionError,
             subprocess.SubprocessError,
             ValueError,
             KeyError,

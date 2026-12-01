@@ -84,7 +84,11 @@ class Jobs:
                     f"could not inspect {label(name)}: {result.stderr.strip()}"
                 )
             return path, None
-        if not path.exists() or f"\n\tpath = {path}\n" not in result.stdout:
+        if not path.exists():
+            raise FileNotFoundError(
+                f"plist not installed for loaded job: {label(name)}"
+            )
+        if f"\n\tpath = {path}\n" not in result.stdout:
             raise ValueError(f"not an agent loaded from this checkout: {label(name)}")
         match = re.search(r"^\tstate = (.+)$", result.stdout, re.MULTILINE)
         return path, match[1] if match else "loaded"

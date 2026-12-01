@@ -124,3 +124,57 @@ def test_doctor_reports_problems_without_values(
         ("caddy", "adapt", "--config", str(config), "--adapter", "caddyfile"),
         ("/example/Tailscale", "serve", "status", "--json"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("shell", "deployed", "dotenv", "expected"),
+    [
+        pytest.param("dummy-shell", {}, "", "missing", id="shell-only"),
+        pytest.param(None, {"NM_KEY": "dummy-plist"}, "", "present", id="plist-only"),
+        pytest.param(
+            None, {"NM_KEY": ""}, "NM_KEY=dummy-file\n", "missing", id="empty-override"
+        ),
+        pytest.param("dummy-shell", None, "NM_KEY=dummy-file\n", None, id="no-plist"),
+    ],
+)
+def test_doctor_uses_service_environment(
+    shell, deployed, dotenv, expected, monkeypatch, tmp_path, capsys
+):
+    monkeypatch.delenv("NM_KEY", raising=False)
+    if shell is not None:
+        monkeypatch.setenv("NM_KEY", shell)
+    (tmp_path / ".env").write_text(dotenv)
+    (tmp_path / ".env").chmod(0o600)
+    service_dir = tmp_path / "services/hello"
+    service_dir.mkdir(parents=True)
+    (service_dir / "service.toml").write_text(
+        'name = "hello"\nroute = "/hello"\nport = 8101\nsecrets = ["NM_KEY"]\n'
+    )
+    service = cli.discover(tmp_path)[0]
+    plist = tmp_path / "hello.plist"
+    if deployed is not None:
+        plist.write_bytes(
+            plistlib.dumps(
+                {
+                    "ProgramArguments": service_args(tmp_path, service),
+                    "EnvironmentVariables": deployed,
+                }
+            )
+        )
+
+    monkeypatch.setattr("nm_platform.doctor._read_json", lambda *_: {})
+    cli.doctor(
+        tmp_path,
+        tmp_path,
+        {"hello": service},
+        tmp_path / "Caddyfile",
+        "/example/Tailscale",
+        lambda: lambda name: (tmp_path / f"{name}.plist", None),
+    )
+    output = capsys.readouterr()
+    assert "dummy-" not in output.out + output.err
+    if expected is None:
+        assert "hello launchd config: plist not installed" in output.out
+        assert "hello secret NM_KEY" not in output.out
+    else:
+        assert f"hello secret NM_KEY: {expected}" in output.out
