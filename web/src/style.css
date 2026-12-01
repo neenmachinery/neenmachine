@@ -150,9 +150,7 @@ h2 { margin: 2rem 0 .75rem; font-size: 15px; font-weight: 600; }
   .icon-button { width: var(--target); height: var(--target); }
 }
 
-/* Summary and meta lines (artifacts, activity). */
-.summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 1.5ch; margin-bottom: 1.75rem; color: var(--muted); font-size: .9em; }
-.summary strong { color: var(--fg); }
+/* Meta lines (artifacts, activity). */
 .meta { display: flex; flex-wrap: wrap; gap: 0 1.5ch; margin: 0; color: var(--muted); font-size: .9em; }
 .alert { font-weight: 500; }
 
@@ -162,82 +160,14 @@ h2 { margin: 2rem 0 .75rem; font-size: 15px; font-weight: 600; }
 .text-action:active:not(:disabled) { color: var(--fg); }
 .text-action:disabled { text-decoration: none; cursor: progress; }
 
-/* Plain facts (hello): muted labels over values. */
-dl { display: flex; flex-wrap: wrap; gap: .75rem 3rem; margin: 1.5rem 0 0; }
-dt { color: var(--muted); font-size: .9em; }
+/* Fact lists: muted labels; `.facts` lays them out. */
+dt { color: var(--muted); }
 dd { margin: 0; }
-
-/* Artifacts page heading (old layout until slice 2 restyles it). */
-.page-heading p { margin: 0; }
 
 /* Pages crossfade (the browser default view transition); reduced motion swaps them instantly. */
 @media (prefers-reduced-motion: reduce) {
   ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none; }
 }
-
-/* Artifacts: search and upload, the file list, upload progress, and the detail page with its preview. */
-.artifacts :is(input[type=search], button:not(.text-action), .button) {
-  box-sizing: border-box; min-height: var(--target); padding: .45rem .65rem;
-  border: 1px solid var(--line-control); border-radius: 4px; background: none; color: inherit; font: inherit;
-}
-.artifacts :is(button, .button):not(.text-action) {
-  display: inline-flex; align-items: center; padding-inline: 1rem; text-decoration: none; cursor: pointer;
-  touch-action: manipulation; transition: border-color .15s, scale .1s;
-}
-.artifacts :is(button, .button):not(.text-action):hover:not(:disabled) { border-color: var(--fg); }
-.artifacts :is(button, .button):not(.text-action):active:not(:disabled) { scale: .97; }
-.artifacts button:disabled { opacity: .5; cursor: default; }
-.artifacts input[type=search]:focus-visible { border-color: var(--fg); outline-offset: 0; border-radius: 4px; }
-.artifacts input::placeholder { color: var(--faint); }
-.artifact-tools { display: flex; gap: .75rem; margin: 2rem 0 0; }
-.artifact-tools input { flex: 1; min-width: 0; }
-.upload-panel { position: sticky; top: 0; z-index: 1; background: var(--bg); }
-.upload-panel:has(li) { padding-bottom: .75rem; border-bottom: 1px solid var(--line-soft); }
-.uploads { display: grid; gap: .4rem; margin: 1rem 0 0; padding: 0; list-style: none; }
-.uploads li { display: grid; grid-template-columns: minmax(0, 1fr) 8rem 3.5rem; align-items: center; gap: 1rem; font-size: .9em; }
-.uploads span:last-child { text-align: right; }
-.upload-name, .artifacts .entries a, .artifact-name { overflow-wrap: anywhere; }
-.upload-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.artifacts progress { width: 100%; height: .35rem; accent-color: var(--fg); }
-.upload-status { min-height: 1.6em; margin: .75rem 0 0; font-size: .9em; }
-.upload-status:empty { min-height: 0; margin: 0; }
-.upload-errors { margin: .75rem 0 0; padding: 0; list-style: none; }
-.artifacts .summary { margin: 1.5rem 0 1rem; }
-.more { margin: 1.25rem 0 0; }
-.drop-target {
-  position: fixed; inset: .75rem; display: grid; place-items: center; pointer-events: none;
-  border: 1px dashed var(--line-strong); border-radius: 6px; background: color-mix(in srgb, var(--bg) 88%, transparent);
-  color: var(--muted); font-size: 1.1rem;
-}
-/* curl help: one quiet line until opened; the command selects whole with one tap and wraps at phone width. */
-.curl { margin-top: .75rem; color: var(--muted); font-size: .9em; }
-.curl summary { width: fit-content; cursor: pointer; }
-.curl pre {
-  margin: .5rem 0 0; padding: .6rem .8rem; border: 1px solid var(--line-soft); border-radius: 4px; color: var(--fg);
-  white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all;
-}
-.curl var { color: var(--muted); }
-.back { margin: 0 0 1.25rem; font-size: .9em; }
-.back a { color: var(--muted); }
-.artifact-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.25rem; margin-top: 1.5rem; }
-.confirm { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.25rem; }
-.artifacts .alert:empty { margin: 0; }
-.preview { margin-top: 2rem; }
-.preview :is(img, video, iframe) { display: block; max-width: 100%; border-radius: 4px; outline: 1px solid rgb(0 0 0 / .1); outline-offset: -1px; }
-.preview img, .preview video { max-height: 75vh; }
-.preview audio { width: 100%; }
-.preview iframe { width: 100%; height: 75vh; border: 0; }
-.preview pre {
-  max-height: 75vh; margin: 0; padding: .75rem 1rem; overflow: auto; border: 1px solid var(--line-soft); border-radius: 4px;
-  font: .85rem/1.55 ui-monospace, 'SF Mono', Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4;
-}
-.table-scroll { max-height: 75vh; overflow: auto; border: 1px solid var(--line-soft); border-radius: 4px; }
-.preview table { border-collapse: collapse; font-size: .85rem; }
-.preview :is(th, td) { padding: .3rem .75rem; border-bottom: 1px solid var(--line-soft); text-align: left; vertical-align: top; white-space: pre-wrap; }
-.preview th { position: sticky; top: 0; background: var(--bg); font-weight: 600; }
-@media (prefers-color-scheme: dark) { .preview :is(img, video, iframe) { outline-color: rgb(255 255 255 / .1); } }
-@media (pointer: coarse) { .artifacts input[type=search] { font-size: 16px; } }
-@media (prefers-reduced-motion: reduce) { .artifacts :is(button, .button) { transition: none; scale: none !important; } }
 
 /* List and peek panel: single-line rows; selecting one opens the panel on the right (a sheet on a phone). */
 .list-detail { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; }
@@ -276,10 +206,6 @@ dd { margin: 0; }
 .panel-bar { display: flex; justify-content: flex-end; align-items: center; height: 40px; padding: 0 12px; }
 .panel-body { padding: 0 28px 40px; }
 .detail-panel h2 { margin: 0 0 .35rem; font-size: 18px; font-weight: 600; letter-spacing: -.01em; }
-.detail-panel .preview { margin-top: 1.5rem; }
-.detail-panel .preview :is(img, video, pre, iframe, .table-scroll) { max-height: 60vh; }
-.artifact-actions > a:not(.button) { color: var(--muted); }
-@media (hover: hover) { .artifact-actions > a:not(.button):hover { color: var(--fg); } }
 @media (min-width: 701px) {
   .detail-panel { position: sticky; top: 0; max-height: 100dvh; overflow: auto; overscroll-behavior: contain; }
 }
@@ -438,6 +364,134 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .cell.run { width: auto; }
   .keys { display: none; }
 }
+
+/* ==== artifacts page (/artifacts and /artifacts/:id) ==== */
+/* The page fills the area like activity: header and upload strip stay, the list and the panel scroll. */
+.content > main.artifacts { display: flex; flex-direction: column; max-width: none; height: 100%; padding: 0; }
+.artifacts .list-detail { flex: 1; min-height: 0; }
+.artifacts .list-column { height: 100%; overflow: auto; }
+.artifacts .detail-panel { position: static; height: 100%; max-height: none; }
+.artifacts .page-header h1 { display: flex; align-items: center; gap: 4px; min-width: 0; }
+
+/* Breadcrumb: muted ancestors, the current folder in full text. */
+.crumbs { margin-left: -6px; display: flex; align-items: center; gap: 2px; min-width: 0; overflow: hidden; white-space: nowrap; }
+.crumbs a, .crumbs [aria-current] { padding: 2px 6px; border-radius: 4px; color: var(--muted); text-decoration: none; }
+.crumbs [aria-current] { overflow: hidden; color: var(--fg); text-overflow: ellipsis; }
+.crumb { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.crumb .glyph { width: 12px; height: 12px; color: var(--faint); }
+@media (hover: hover) { .crumbs a:hover { background: var(--bg-hover); color: var(--fg); } }
+
+.artifact-search { display: flex; align-items: center; gap: 4px; }
+.artifact-search .input { width: 15rem; }
+.button.toggle[aria-pressed=true] { background: var(--bg-selected); color: var(--fg); }
+.button.danger { color: var(--red); }
+.button .glyph { margin-left: -2px; color: inherit; }
+
+/* Popovers under a header or panel button: one surface with the popover shadow. */
+.menu-anchor { position: relative; display: inline-flex; }
+.menu {
+  position: absolute; top: calc(100% + 4px); right: 0; z-index: 10; box-sizing: border-box; width: max-content; min-width: 16rem; max-width: min(26rem, calc(100vw - 24px));
+  padding: 10px; border-radius: 6px; background: var(--bg); box-shadow: var(--shadow-pop); font-size: 13px; font-weight: 400; text-align: left;
+}
+.artifact-actions .menu { right: auto; left: 0; }
+.menu p { margin: 0 0 8px; }
+.menu-form { display: grid; gap: 6px; }
+.menu-form label { color: var(--muted); font-size: 12px; }
+.curl-help pre {
+  margin: 0; padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: 4px; background: var(--bg-group);
+  white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all;
+}
+.curl-help var { color: var(--muted); }
+.form-error { margin: 0; color: var(--red); font-size: 12px; }
+.form-error:empty { display: none; }
+
+/* Folder picker for "move to": one level at a time, the way up at the top. */
+.picker { display: grid; gap: 6px; }
+.picker-head { display: flex; align-items: center; gap: 6px; min-height: 28px; margin: 0 !important; padding-bottom: 6px; border-bottom: 1px solid var(--line-soft); color: var(--muted); }
+.picker-head > .glyph { margin-inline: 6px; }
+.picker-note { padding: 6px 2px; }
+.picker-list { max-height: 15rem; margin: 0; padding: 0; overflow: auto; list-style: none; }
+.picker-list button {
+  display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0 6px; border: 0; border-radius: 4px;
+  background: none; color: var(--fg); font: inherit; text-align: left; cursor: pointer;
+}
+.picker-list button .row-title { flex: 1; }
+.picker-list button .glyph:last-child { width: 12px; color: var(--faint); }
+@media (hover: hover) { .picker-list button:hover { background: var(--bg-hover); } }
+
+/* Rows: folder and file icons, then right-aligned kind, size and time columns. */
+.file-glyph { color: var(--muted); }
+.file-glyph.folder { color: var(--fg); }
+.cell.kind { width: 4.5rem; }
+.cell.size { width: 5.5rem; }
+.cell.where { width: 12rem; padding-right: 12px; }
+.artifacts .cell.time { width: 5.5rem; }
+
+/* Upload progress and the outcome, between the header and the list; empty takes no space. */
+.upload-strip:has(li, p:not(:empty)) { padding: 8px var(--gutter); border-bottom: 1px solid var(--line-soft); }
+.uploads { display: grid; gap: 4px; margin: 0 0 4px; padding: 0; list-style: none; }
+.uploads li { display: grid; grid-template-columns: minmax(0, 1fr) 10rem 3.5rem; align-items: center; gap: 12px; font-size: 13px; }
+.uploads span:last-child { text-align: right; }
+.upload-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.artifacts progress { width: 100%; height: 4px; accent-color: var(--accent); }
+.upload-status { margin: 0; font-size: 12px; }
+.upload-status:empty { display: none; }
+.upload-errors { margin: 0; padding: 0; color: var(--red); font-size: 12px; list-style: none; }
+.drop-target {
+  position: fixed; inset: 12px; z-index: 20; display: grid; place-items: center; pointer-events: none;
+  border: 1px dashed var(--accent); border-radius: 6px; background: color-mix(in srgb, var(--bg) 88%, transparent); color: var(--fg); font-size: 15px;
+}
+
+/* The panel and the full page of one file or folder. */
+.artifact-page { padding: 24px 28px 48px; max-width: 60rem; }
+.artifact-name { overflow-wrap: anywhere; }
+.artifacts .event-kind .glyph { color: var(--muted); }
+.artifact-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 16px 0 0; }
+.folder-actions { margin-top: 12px; }
+.folder-actions :is(.actions, .rename, .confirm) { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.folder-actions .rename .input { flex: 1 1 10rem; }
+.folder-actions .form-error { margin-top: 6px; }
+.menu .folder-actions { margin: 0; }
+.confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.confirm > span:first-child { margin-right: 4px; font-size: 13px; }
+.artifacts .hint { margin: 12px 0 0; font-size: 12px; }
+.artifacts .form-error:not(:empty) { margin-top: 8px; }
+.curl { margin-top: 12px; color: var(--muted); font-size: 12px; }
+.curl summary { width: fit-content; cursor: pointer; }
+.curl pre {
+  margin: 6px 0 0; padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: 4px; background: var(--bg-group); color: var(--fg);
+  white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all;
+}
+.curl var { color: var(--muted); }
+.preview { margin-top: 20px; }
+.preview :is(img, video, iframe) { display: block; max-width: 100%; max-height: 70vh; border-radius: 4px; outline: 1px solid var(--line-soft); outline-offset: -1px; }
+.preview audio { width: 100%; }
+.preview iframe { width: 100%; height: 70vh; border: 0; }
+.preview pre {
+  max-height: 70vh; margin: 0; padding: 10px 12px; overflow: auto; border: 1px solid var(--line-soft); border-radius: 4px;
+  font: 12px/1.55 ui-monospace, 'SF Mono', Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4;
+}
+.table-scroll { max-height: 70vh; overflow: auto; border: 1px solid var(--line-soft); border-radius: 4px; }
+.preview table { border-collapse: collapse; font-size: 12px; }
+.preview :is(th, td) { padding: 4px 10px; border-bottom: 1px solid var(--line-soft); text-align: left; vertical-align: top; white-space: pre-wrap; }
+.preview th { position: sticky; top: 0; background: var(--bg-group); font-weight: 600; }
+
+@media (max-width: 700px) {
+  /* The header wraps: breadcrumb and actions on the first line, the search on its own line. */
+  .artifacts .page-header { flex-wrap: wrap; height: auto; padding-block: 6px; gap: 6px 8px; }
+  .artifacts .page-actions { display: contents; }
+  .artifacts .page-header h1 { flex: 1 1 0; }
+  .artifact-search { order: 1; flex: 1 1 100%; }
+  .artifact-search .input { flex: 1; width: auto; }
+  .page-actions .label { display: none; }
+  .page-actions .button:has(.label) { width: var(--target); padding: 0; }
+  .cell.kind, .cell.where { display: none; }
+  .cell.size { width: 4.5rem; }
+  .artifact-page { padding: 16px; }
+  .artifacts .detail-panel { position: fixed; height: auto; }
+  .menu { position: fixed; top: auto; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); left: 8px; width: auto; max-width: none; }
+}
+.artifact-page h2 { margin: 0 0 .35rem; font-size: 18px; font-weight: 600; letter-spacing: -.01em; }
 
 /* Activity ux round 1 (shared list and shell parts): titles keep room as the list narrows, the panel
    overlays the list below 1000px, the phone menu backdrop, a neutral search clear button, and the
