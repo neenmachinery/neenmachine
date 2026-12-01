@@ -40,6 +40,7 @@ target = "digest.jobs:send"
 - `route` is an absolute path with one or more slash-separated segments containing ASCII letters, digits, underscores, dots or hyphens. no `.` or `..` segments, trailing slash, or empty segments. only the `dashboard` service in `services/dashboard/` may use `/`.
 - `port` is an integer from 1 to 65535. `host` is optional, defaults to `127.0.0.1`, and can only be `127.0.0.1`.
 - `public` is an optional boolean, default `false`. do not set it to `true` without approval from the orchestrator.
+- `secrets` is an optional array of unique environment variable names. put values in the gitignored `.env`, not the manifest.
 - `schedule` defaults to empty. repeat `[[schedule]]` for each job. all three keys are required: `name` is a non-blank string unique within the service; `cron` is a numeric five-field expression (minute, hour, day of month, month, day of week) evaluated in the host's local time zone by default. set `NM_TZ` to an IANA time zone to override it. `target` is `module:function`, with dotted module names allowed. the function must be synchronous and callable without arguments.
 - cron fields support numbers, `*`, lists, ranges and steps. sunday is `0` or `7`. if both day fields are restricted, either can match. during a clock change, skipped times move to the first valid minute, and repeated wall-clock minutes run only on their first occurrence (`fold=0`). unknown manifest keys are rejected.
 
@@ -52,6 +53,7 @@ only run these commands for live jobs from the deploy checkout, on macOS with Ca
 - `bin/nm up [name]`: sync the workspace, render the gateway, and load or update the selected service (all if omitted) and Caddy. the gateway uses `NM_GATEWAY_PORT` (default `8080`).
 - `bin/nm down [name]`: stop the selected service and remove its LaunchAgent. omit the name to also stop Caddy. run `down` before removing a service from the checkout.
 - `bin/nm status`: show each job's launchd state and probe service health directly on loopback.
+- `bin/nm doctor`: check secret names (present or missing), `.env` permissions, rendered listener config, launchd jobs, and whether Funnel is off. read-only; exits nonzero on problems.
 - `bin/nm logs <name> [-f]`: show stdout and stderr from `NM_LOG_DIR` (`~/.neenmachine/logs` by default). use `caddy` for gateway logs.
 
 use absolute paths under your home directory for custom `NM_HOME`, `NM_LOG_DIR`, and `NM_DATA_DIR`. only the deploy checkout should own the `dev.neenmachine.*` LaunchAgents in your user's `~/Library/LaunchAgents`.
@@ -64,6 +66,12 @@ use absolute paths under your home directory for custom `NM_HOME`, `NM_LOG_DIR`,
 - check from deploy: `bin/nm status`. from a tailnet client: `curl https://<machine>.<tailnet>.ts.net/`, replacing the placeholders.
 - rollback: from deploy, `git checkout --detach <previous-sha> && bin/nm up`. if rolling back removes a service, run `bin/nm down <name>` before changing revisions.
 - stop: from deploy, run `bin/nm unexpose` to reset this host's entire Serve configuration, then `bin/nm down`.
+
+## security
+
+- tailnet access is the access control; there is no app login. keep Funnel off. Serve documents that it strips caller-supplied `Tailscale-User-*` identity fields and adds the authenticated user's fields when available. Caddy passes those fields through. local processes that can reach loopback (including same-user processes) are trusted and can supply arbitrary headers. never expose Caddy or uvicorn directly.
+- `mount_ui` rejects cross-origin `POST`, `PUT`, `PATCH`, and `DELETE`. scripts that send neither `Origin` nor `Sec-Fetch-Site` are allowed through the origin check. only independently authenticated webhooks should use `origin_exempt_paths`.
+- optional `NM_ALLOWED_LOGINS` is a comma-separated list in the process environment or `.env`. it checks mutations with Serve user identity; requests without identity (such as tagged devices) still pass this check and are logged without personal data when the list is enabled. keep it unset until the header check succeeds through the deployed Serve endpoint. protect `.env` with `chmod 600`.
 
 ## checks and git
 

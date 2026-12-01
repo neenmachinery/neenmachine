@@ -9,18 +9,24 @@ _VALUE = re.compile(r"""(?:'([^']*)'|"([^"]*)")\s*(?:#.*)?""")
 
 
 def load_env(repo_root: Path) -> None:
-    """Load .env from a non-empty NM_HOME or repo_root, without overwriting env vars.
+    """Load .env from a non-empty NM_HOME or repo_root, without overwriting env vars."""
+    home = os.environ.get("NM_HOME")
+    path = (Path(home).expanduser() if home else repo_root) / ".env"
+    for name, value in read_env(path).items():
+        os.environ.setdefault(name, value)
+
+
+def read_env(path: Path) -> dict[str, str]:
+    """Read .env assignments without changing the process environment.
 
     Missing files are fine. Accept KEY=value (optional export), literal single-
     or double-quoted values, and comments. No escapes, expansion or multiline values.
     Invalid lines raise ValueError without showing their contents.
     """
-    home = os.environ.get("NM_HOME")
-    path = (Path(home).expanduser() if home else repo_root) / ".env"
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except FileNotFoundError:
-        return
+        return {}
     except UnicodeError:
         raise ValueError(".env must be UTF-8") from None
 
@@ -44,8 +50,7 @@ def load_env(repo_root: Path) -> None:
             raise ValueError(f"invalid .env value on line {number}")
         values[name] = value
 
-    for name, value in values.items():
-        os.environ.setdefault(name, value)
+    return values
 
 
 def require_secret(name: str) -> str:

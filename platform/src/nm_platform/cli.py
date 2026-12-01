@@ -16,6 +16,7 @@ from nm_core.config import data_dir, load_env, log_dir
 from nm_core.manifest import LOOPBACK, Manifest, discover
 from nm_core.runs import Runs
 
+from .doctor import doctor
 from .render import ADMIN_PORT, agent_plist, caddyfile, label, log_paths, service_plist
 from .scaffold import create, next_port
 
@@ -133,6 +134,7 @@ def main() -> int:
     for command in ("up", "down"):
         commands.add_parser(command).add_argument("name", nargs="?")
     commands.add_parser("status")
+    commands.add_parser("doctor", help="check deployment trust and configuration")
     commands.add_parser("expose", help="share the Caddy gateway on the tailnet")
     commands.add_parser("unexpose", help="reset this host's Serve configuration")
     runs = commands.add_parser("runs", help="show recent run receipts")
@@ -142,16 +144,15 @@ def main() -> int:
     logs.add_argument("name")
     logs.add_argument("-f", action="store_true")
     try:
-        run(parser.parse_args())
+        return run(parser.parse_args()) or 0
     except (OSError, ValueError, sqlite3.Error, subprocess.CalledProcessError) as exc:
         print(f"nm: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 130
-    return 0
 
 
-def run(args: argparse.Namespace) -> None:
+def run(args: argparse.Namespace) -> int | None:
     if os.getuid() == 0:
         raise ValueError("run as your user, not root")
     # Snapshot exports before load_env adds settings and secrets from .env.
@@ -160,7 +161,8 @@ def run(args: argparse.Namespace) -> None:
     nm_home = local_path(Path(os.environ.get("NM_HOME") or REPO).expanduser(), home)
     local_path(nm_home / ".env", nm_home)
     os.environ["NM_HOME"] = str(nm_home)
-    load_env(REPO)
+    if args.command != "doctor":
+        load_env(REPO)
 
     if args.command == "unexpose":
         _tailscale_serve("reset")
@@ -182,6 +184,17 @@ def run(args: argparse.Namespace) -> None:
             _down(args.name, manifests, home)
         case "status":
             _status(manifests, home)
+        case "doctor":
+            state_dir = local_path(REPO / ".nm", REPO)
+            config = local_path(state_dir / "Caddyfile", state_dir)
+            return doctor(
+                REPO,
+                nm_home,
+                manifests,
+                config,
+                TAILSCALE,
+                lambda: Jobs(local_path(home / "Library/LaunchAgents", home)).inspect,
+            )
         case "runs":
             _selected(args.service, manifests)
             _runs(manifests[args.service], args.limit, home)

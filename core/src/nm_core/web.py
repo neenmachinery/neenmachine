@@ -14,7 +14,9 @@ from jinja2 import (
 )
 
 from ._validation import service_route
+from .config import load_env
 from .manifest import ManifestError, discover
+from .trust import RequestGuard
 
 # The workspace installs nm_core editable, so the source tree locates the repo.
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -32,15 +34,25 @@ def _nav() -> list[dict[str, str]]:
         return []  # a broken manifest must not break pages; the dashboard reports it
 
 
-def mount_ui(app: FastAPI, route: str, templates_dir: Path) -> Jinja2Templates:
+def mount_ui(
+    app: FastAPI,
+    route: str,
+    templates_dir: Path,
+    *,
+    origin_exempt_paths: frozenset[str] = frozenset(),
+) -> Jinja2Templates:
     """Mount <route>/_nm/base.css and return templates that can extend nm_base.html.
 
     Call once per app. Pass the manifest route (or '/' for the dashboard), as
     seen by the browser. Register service page routes separately. The base
     template exposes title and content blocks, a nav to every discovered
     service, and the PWA head tags; the dashboard serves the PWA files.
+    For independently authenticated webhooks only, pass exact full paths in
+    origin_exempt_paths to skip the browser-origin check (not the login check).
     """
     prefix = "" if route == "/" else service_route(route)
+    load_env(REPO_ROOT)
+    app.add_middleware(RequestGuard, origin_exempt_paths=origin_exempt_paths)
     css_path = f"{prefix}/_nm/base.css"
     css = files("nm_core").joinpath("static", "base.css").read_bytes()
 

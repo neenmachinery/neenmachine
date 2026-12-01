@@ -10,6 +10,7 @@ from ._validation import service_route, service_slug
 from .cron import parse_cron
 
 LOOPBACK = "127.0.0.1"
+_SECRET_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _TARGET = re.compile(r"(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*:[A-Za-z_]\w*", re.ASCII)
 
 
@@ -33,6 +34,7 @@ class Manifest:
     public: bool = False
     schedule: tuple[Schedule, ...] = ()
     run_retention: int = 100
+    secrets: tuple[str, ...] = ()
     host: Literal["127.0.0.1"] = field(default=LOOPBACK, init=False)
 
 
@@ -68,7 +70,7 @@ def load_manifest(path: Path) -> Manifest:
     """Load one service.toml, or raise ManifestError with its path and the problem.
 
     Top-level keys: name, route, port, optional host (loopback only), public
-    (default False), schedule (default empty), and run_retention (default 100).
+    (default False), schedule (default empty), run_retention (default 100), and secrets (default empty).
     Unknown keys are errors.
     This validates target syntax only; it does not import service code.
     """
@@ -87,6 +89,7 @@ def load_manifest(path: Path) -> Manifest:
             "public",
             "schedule",
             "run_retention",
+            "secrets",
         }
         if unknown:
             raise ValueError(f"unknown manifest keys: {', '.join(sorted(unknown))}")
@@ -105,6 +108,18 @@ def load_manifest(path: Path) -> Manifest:
         run_retention = data.get("run_retention", 100)
         if type(run_retention) is not int or run_retention < 1:
             raise ValueError("run_retention must be a positive integer")
+        secrets = data.get("secrets", [])
+        if (
+            not isinstance(secrets, list)
+            or not all(
+                isinstance(name, str) and _SECRET_NAME.fullmatch(name)
+                for name in secrets
+            )
+            or len(set(secrets)) != len(secrets)
+        ):
+            raise ValueError(
+                "secrets must be an array of unique environment variable names"
+            )
         return Manifest(
             name,
             route,
@@ -113,6 +128,7 @@ def load_manifest(path: Path) -> Manifest:
             public,
             _schedules(data.get("schedule", [])),
             run_retention,
+            tuple(secrets),
         )
     except (TypeError, ValueError) as exc:
         raise ManifestError(f"{path}: {exc}") from None
