@@ -4,7 +4,8 @@
 
 - `core/`: shared python package (`nm_core`).
 - `platform/`: planned gateway and process supervision tooling.
-- `services/<name>/`: one directory per service, with a `service.toml` manifest.
+- `services/<name>/`: one directory per service, with a `service.toml` manifest. it is a workspace member listed in the root `dependencies` with a workspace source.
+- `services/dashboard/`: the `/` page on port 8100. it lists every discovered service with its health (`GET <route>/healthz` on loopback, 1 s timeout) and its schedule (last run read-only from the service's `schedule_runs` table, next run from the cron). `/api/services` returns the same data as JSON.
 - `bin/nm`: planned platform cli.
 
 ## architecture
