@@ -1,13 +1,28 @@
-"""Numeric five-field cron evaluated in UTC."""
+"""Numeric five-field cron evaluated in local wall-clock time."""
 
+import os
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from croniter import croniter
+from croniter import CroniterBadDateError, CroniterError, croniter
 
 _ITEM = r"(?:\*|[0-9]+(?:-[0-9]+)?)(?:/[1-9][0-9]*)?"
 _FIELD = re.compile(rf"{_ITEM}(?:,{_ITEM})*")
+
+
+def _schedule_zone() -> ZoneInfo:
+    if (name := os.environ.get("NM_TZ")) is not None:
+        try:
+            return ZoneInfo(name)
+        except (ValueError, ZoneInfoNotFoundError):
+            raise ValueError(
+                f"NM_TZ must name an IANA time zone, got {name!r}"
+            ) from None
+    with Path("/etc/localtime").open("rb") as file:
+        return ZoneInfo.from_file(file)
 
 
 @dataclass(frozen=True, slots=True)
@@ -16,14 +31,20 @@ class Cron:
 
     expression: str
 
-    def next_run(self, after: datetime) -> datetime:
-        """Return the first matching UTC minute strictly after an aware datetime.
+    def next_run(self, after: datetime, *, tz: ZoneInfo | None = None) -> datetime:
+        """Return an aware run time strictly after an aware datetime.
 
-        Raises ValueError for a naive datetime or if no matching date is found.
+        Use the supplied zone, NM_TZ, or the host zone, in that order. At DST
+        transitions, skipped times move to the first valid minute. Repeated
+        wall-clock minutes run only on their first occurrence (fold=0).
         """
         if after.utcoffset() is None:
             raise ValueError("after must be a timezone-aware datetime")
-        return croniter(self.expression, after.astimezone(UTC)).get_next(datetime)
+        zone = tz if tz is not None else _schedule_zone()
+        runs = croniter(self.expression, after.astimezone(zone))
+        while (run := runs.get_next(datetime)).fold:
+            continue
+        return run
 
 
 def parse_cron(expression: str) -> Cron:
@@ -34,10 +55,15 @@ def parse_cron(expression: str) -> Cron:
     """
     fields = expression.split()
     normalized = " ".join(fields)
-    if (
-        len(fields) != 5
-        or not all(_FIELD.fullmatch(field) for field in fields)
-        or not croniter.is_valid(normalized)
-    ):
-        raise ValueError("invalid five-field cron expression")
+    if len(fields) != 5 or not all(_FIELD.fullmatch(field) for field in fields):
+        raise ValueError(f"invalid five-field cron expression {expression!r}")
+    try:
+        # Check for a calendar match independently of the host clock and zone.
+        croniter(normalized, datetime(2000, 1, 1, tzinfo=UTC)).get_next(datetime)
+    except CroniterBadDateError:
+        raise ValueError(
+            f"cron expression {expression!r} has no possible run date"
+        ) from None
+    except CroniterError:
+        raise ValueError(f"invalid five-field cron expression {expression!r}") from None
     return Cron(normalized)

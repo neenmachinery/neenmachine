@@ -2,6 +2,7 @@
 
 import inspect
 import logging
+from collections.abc import Callable
 from contextlib import closing
 from datetime import UTC, datetime
 from importlib import import_module
@@ -23,15 +24,21 @@ def _resolve(target: str):
     return callback
 
 
-def run_scheduler(manifest: Manifest, stop: Event) -> None:
+def run_scheduler(
+    manifest: Manifest,
+    stop: Event,
+    *,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> None:
     """Block until stop is set; a service may call this on a dedicated thread.
 
-    Run synchronous jobs serially at UTC cron times, with no replay on restart
+    Run synchronous jobs serially at local cron times, with no replay on restart
     or catch-up after a job overruns. Use only one runner per service. Setting
     stop interrupts the wait but lets any running callback finish. Startup
     errors propagate; callback exceptions log an error and do not stop the loop.
     The service DB schedule_runs table keeps each job's last start time (ISO 8601
     UTC) and final status ('ok' or 'error'). No schedules means an immediate return.
+    The clock returns the current time as an aware UTC datetime.
     """
     if not manifest.schedule or stop.is_set():
         return
@@ -44,11 +51,11 @@ def run_scheduler(manifest: Manifest, stop: Event) -> None:
             "CREATE TABLE IF NOT EXISTS schedule_runs "
             "(name TEXT PRIMARY KEY, last_run_at TEXT NOT NULL, status TEXT NOT NULL)"
         )
-        now = datetime.now(UTC)
-        deadlines = [cron.next_run(now) for _, cron, _ in jobs]
+        now = clock()
+        deadlines = [cron.next_run(now).astimezone(UTC) for _, cron, _ in jobs]
         while not stop.is_set():
             index = min(range(len(jobs)), key=deadlines.__getitem__)
-            now = datetime.now(UTC)
+            now = clock()
             if deadlines[index] > now:
                 # Check at least once a minute in case the system clock changes.
                 stop.wait(min(60, (deadlines[index] - now).total_seconds()))
@@ -72,4 +79,4 @@ def run_scheduler(manifest: Manifest, stop: Event) -> None:
                     "status=excluded.status",
                     (name, now.isoformat(), status),
                 )
-            deadlines[index] = cron.next_run(datetime.now(UTC))
+            deadlines[index] = cron.next_run(clock()).astimezone(UTC)

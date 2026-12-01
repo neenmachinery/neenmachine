@@ -279,7 +279,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "croniter", specifier = ">=6" },
+    { name = "croniter", specifier = ">=7" },
     { name = "fastapi" },
     { name = "jinja2" },
 ]

@@ -33,12 +33,14 @@ cron = "0 8 * * *"
 target = "digest.jobs:send"
 ```
 
-- `name`, `route`, and `port` are required and must each be unique across discovered services. `name` uses lowercase ASCII letters and digits, with single hyphens allowed between groups.
-- `route` is an absolute path with one or more slash-separated segments containing ASCII letters, digits, underscores, dots or hyphens. no `.` or `..` segments, trailing slash, or empty segments. `/` is reserved for the dashboard.
+- `name`, `route`, and `port` are required and must each be unique across discovered services. `name` uses lowercase ASCII letters and digits, with single hyphens allowed between groups. it must match the service directory name. the manifest's `directory` field is the path to that directory.
+- `route` is an absolute path with one or more slash-separated segments containing ASCII letters, digits, underscores, dots or hyphens. no `.` or `..` segments, trailing slash, or empty segments. only the `dashboard` service in `services/dashboard/` may use `/`.
 - `port` is an integer from 1 to 65535. `host` is optional, defaults to `127.0.0.1`, and can only be `127.0.0.1`.
 - `public` is an optional boolean, default `false`. do not set it to `true` without approval from the orchestrator.
-- `schedule` defaults to empty. repeat `[[schedule]]` for each job. all three keys are required: `name` is a non-blank string unique within the service; `cron` is a numeric five-field expression (minute, hour, day of month, month, day of week) in UTC; `target` is `module:function`, with dotted module names allowed. the function must be synchronous and callable without arguments.
-- cron fields support numbers, `*`, lists, ranges and steps. sunday is `0` or `7`. if both day fields are restricted, either can match. unknown manifest keys are rejected.
+- `schedule` defaults to empty. repeat `[[schedule]]` for each job. all three keys are required: `name` is a non-blank string unique within the service; `cron` is a numeric five-field expression (minute, hour, day of month, month, day of week) evaluated in the host's local time zone by default. set `NM_TZ` to an IANA time zone to override it. `target` is `module:function`, with dotted module names allowed. the function must be synchronous and callable without arguments.
+- cron fields support numbers, `*`, lists, ranges and steps. sunday is `0` or `7`. if both day fields are restricted, either can match. during a clock change, skipped times move to the first valid minute, and repeated wall-clock minutes run only on their first occurrence (`fold=0`). unknown manifest keys are rejected.
+
+each service app serves pages under its full route prefix, as `mount_ui` does. Caddy does not strip the prefix. each app exposes `GET <route>/healthz` with a 200 JSON response (the dashboard uses `GET /healthz`).
 
 ## checks and git
 

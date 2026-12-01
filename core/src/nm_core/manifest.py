@@ -15,7 +15,7 @@ _TARGET = re.compile(r"(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*:[A-Za-z_]\w*", re.ASCII)
 
 @dataclass(frozen=True, slots=True)
 class Schedule:
-    """A named UTC cron job targeting a synchronous, zero-argument module function."""
+    """A named local-time cron job targeting a synchronous, zero-argument module function."""
 
     name: str
     cron: str
@@ -29,6 +29,7 @@ class Manifest:
     name: str
     route: str
     port: int
+    directory: Path
     public: bool = False
     schedule: tuple[Schedule, ...] = ()
     host: Literal["127.0.0.1"] = field(default=LOOPBACK, init=False)
@@ -80,7 +81,9 @@ def load_manifest(path: Path) -> Manifest:
         if unknown:
             raise ValueError(f"unknown manifest keys: {', '.join(sorted(unknown))}")
         name = service_slug(data.get("name"))
-        route = service_route(data.get("route"))
+        route = data.get("route")
+        if route != "/" or name != "dashboard":
+            route = service_route(route)
         port = data.get("port")
         if type(port) is not int or not 1 <= port <= 65535:
             raise ValueError("port must be an integer between 1 and 65535")
@@ -89,7 +92,9 @@ def load_manifest(path: Path) -> Manifest:
         public = data.get("public", False)
         if not isinstance(public, bool):
             raise TypeError("public must be a boolean")
-        return Manifest(name, route, port, public, _schedules(data.get("schedule", [])))
+        return Manifest(
+            name, route, port, path.parent, public, _schedules(data.get("schedule", []))
+        )
     except (TypeError, ValueError) as exc:
         raise ManifestError(f"{path}: {exc}") from None
 
@@ -97,13 +102,17 @@ def load_manifest(path: Path) -> Manifest:
 def discover(repo_root: Path) -> list[Manifest]:
     """Load services/*/service.toml in path order; return [] if there are none.
 
-    Invalid manifests or duplicate names, routes, or ports raise ManifestError.
+    Invalid manifests, name/directory mismatches, or duplicates raise ManifestError.
     Duplicate errors identify the conflicting value and both manifest paths.
     """
     manifests = []
     seen = {}
     for path in sorted(repo_root.glob("services/*/service.toml")):
         manifest = load_manifest(path)
+        if path.parent.name != manifest.name:
+            raise ManifestError(
+                f"{path}: name {manifest.name!r} does not match directory {path.parent.name!r}"
+            )
         for field_name in ("name", "route", "port"):
             value = getattr(manifest, field_name)
             key = field_name, value

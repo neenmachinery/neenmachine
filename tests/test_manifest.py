@@ -27,7 +27,6 @@ def test_load_manifest(tmp_path: Path):
     ("old", "new", "error"),
     [
         ('"/digest"', '"digest"', "route"),
-        ('"/digest"', '"/"', "reserved"),
         ('"/digest"', '"/digest?next=/"', "route"),
         ('"/digest"', '"/digest/../"', "route"),
         ('"digest"', '"../digest"', "name"),
@@ -45,6 +44,22 @@ def test_invalid_manifest(tmp_path: Path, old: str, new: str, error: str):
         load_manifest(path)
 
 
+@pytest.mark.parametrize("name", ["dashboard", "digest"])
+def test_root_route(tmp_path: Path, name: str):
+    directory = tmp_path / "services" / name
+    directory.mkdir(parents=True)
+    (directory / "service.toml").write_text(
+        f'name = "{name}"\nroute = "/"\nport = 8123\n'
+    )
+    if name == "dashboard":
+        [manifest] = discover(tmp_path)
+        assert manifest.route == "/"
+        assert manifest.directory == directory
+    else:
+        with pytest.raises(ManifestError, match="reserved for the dashboard"):
+            discover(tmp_path)
+
+
 @pytest.mark.parametrize(
     ("cron", "target", "error"),
     [("* * * *", "jobs:send", "cron"), ("0 8 * * *", "jobs.send", "target")],
@@ -60,15 +75,15 @@ def test_invalid_schedule(tmp_path: Path, cron: str, target: str, error: str):
 
 
 @pytest.mark.parametrize(
-    ("name", "route", "port", "field"),
+    ("name", "route", "port", "message", "duplicate"),
     [
-        ("digest", "/tts", 8124, "name"),
-        ("tts", "/digest", 8124, "route"),
-        ("tts", "/tts", 8123, "port"),
+        ("other-name", "/tts", 8124, "does not match directory", False),
+        ("tts", "/digest", 8124, "duplicate route", True),
+        ("tts", "/tts", 8123, "duplicate port", True),
     ],
 )
-def test_discover_rejects_duplicates(
-    tmp_path: Path, name: str, route: str, port: int, field: str
+def test_discover_rejects_conflicts(
+    tmp_path: Path, name: str, route: str, port: int, message: str, duplicate: bool
 ):
     first = tmp_path / "services" / "digest" / "service.toml"
     second = tmp_path / "services" / "tts" / "service.toml"
@@ -76,7 +91,8 @@ def test_discover_rejects_duplicates(
         path.parent.mkdir(parents=True)
     first.write_text(_VALID)
     second.write_text(f'name = "{name}"\nroute = "{route}"\nport = {port}\n')
-    with pytest.raises(ManifestError, match=f"duplicate {field}") as error:
+    with pytest.raises(ManifestError, match=message) as error:
         discover(tmp_path)
-    assert str(first) in str(error.value)
     assert str(second) in str(error.value)
+    if duplicate:
+        assert str(first) in str(error.value)
