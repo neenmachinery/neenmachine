@@ -71,7 +71,9 @@ function send(file: File, progress: (loaded: number) => void, signal: AbortSigna
     }
     xhr.onerror = () => reject(new Error('cannot reach the artifacts service. check the connection and try again.'))
     xhr.onabort = () => reject(new Error('upload stopped.'))
-    signal.addEventListener('abort', () => xhr.abort())
+    const abort = () => xhr.abort()
+    signal.addEventListener('abort', abort, { once: true })
+    xhr.onloadend = () => signal.removeEventListener('abort', abort)
     const form = new FormData()
     form.append('file', file)
     xhr.send(form)
