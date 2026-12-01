@@ -1,0 +1,225 @@
+{
+  "viewer": {
+    "data": {
+      "viewer": {
+        "id": "69a345ae-f3e5-4f67-b7dc-50e07181c9b2"
+      }
+    }
+  },
+  "issues": {
+    "data": {
+      "issues": {
+        "nodes": [
+          {
+            "identifier": "ENG-12",
+            "title": "Fix login",
+            "team": {
+              "key": "ENG"
+            },
+            "id": "db9277bb-ef78-4911-be66-41784f0bd1d3",
+            "createdAt": "2026-11-30T10:01:00.000Z",
+            "url": "https://linear.app/example/issue/ENG-12/fix-login",
+            "creator": {
+              "id": "69a345ae-f3e5-4f67-b7dc-50e07181c9b2",
+              "displayName": "Alex Example"
+            },
+            "assignee": {
+              "id": "a13b615f-cf69-4ae5-b31f-8eda57e7eaf7",
+              "displayName": "Sam Example"
+            },
+            "history": {
+              "nodes": [
+                {
+                  "id": "83ce4147-cd72-42ef-bab7-ec5e108b7805",
+                  "createdAt": "2026-12-01T11:00:00.000Z",
+                  "actor": {
+                    "id": "a13b615f-cf69-4ae5-b31f-8eda57e7eaf7",
+                    "displayName": "Sam Example"
+                  },
+                  "fromAssigneeId": "69a345ae-f3e5-4f67-b7dc-50e07181c9b2",
+                  "fromAssignee": {
+                    "displayName": "Alex Example"
+                  },
+                  "toAssigneeId": "a13b615f-cf69-4ae5-b31f-8eda57e7eaf7",
+                  "toAssignee": {
+                    "displayName": "Sam Example"
+                  },
+                  "toStateId": null,
+                  "toState": null
+                },
+                {
+                  "id": "83ce4147-cd72-42ef-bab7-ec5e108b7804",
+                  "createdAt": "2026-12-01T10:55:00.000Z",
+                  "actor": null,
+                  "fromAssigneeId": null,
+                  "fromAssignee": null,
+                  "toAssigneeId": null,
+                  "toAssignee": null,
+                  "toStateId": "3907bd04-60b2-4d05-9830-272613c432cf",
+                  "toState": {
+                    "name": "Canceled",
+                    "type": "canceled"
+                  }
+                },
+                {
+                  "id": "83ce4147-cd72-42ef-bab7-ec5e108b7803",
+                  "createdAt": "2026-12-01T10:52:00.000Z",
+                  "actor": {
+                    "id": "a13b615f-cf69-4ae5-b31f-8eda57e7eaf7",
+                    "displayName": "Sam Example"
+                  },
+                  "fromAssigneeId": null,
+                  "fromAssignee": null,
+                  "toAssigneeId": null,
+                  "toAssignee": null,
+                  "toStateId": "3907bd04-60b2-4d05-9830-272613c432cf",
+                  "toState": {
+                    "name": "In Progress",
+                    "type": "started"
+                  }
+                },
+                {
+                  "id": "83ce4147-cd72-42ef-bab7-ec5e108b7802",
+                  "createdAt": "2026-12-01T11:50:00.000+01:00",
+                  "actor": {
+                    "id": "69a345ae-f3e5-4f67-b7dc-50e07181c9b2",
+                    "displayName": "Alex Example"
+                  },
+                  "fromAssigneeId": null,
+                  "fromAssignee": null,
+                  "toAssigneeId": null,
+                  "toAssignee": null,
+                  "toStateId": "3907bd04-60b2-4d05-9830-272613c432cf",
+                  "toState": {
+                    "name": "Done",
+                    "type": "completed"
+                  }
+                },
+                {
+                  "id": "83ce4147-cd72-42ef-bab7-ec5e108b7801",
+                  "createdAt": "2026-12-01T10:47:00.000Z",
+                  "actor": {
+                    "id": "a13b615f-cf69-4ae5-b31f-8eda57e7eaf7",
+                    "displayName": "Sam Example"
+                  },
+                  "fromAssigneeId": null,
+                  "fromAssignee": null,
+                  "toAssigneeId": "69a345ae-f3e5-4f67-b7dc-50e07181c9b2",
+                  "toAssignee": {
+                    "displayName": "Alex Example"
+                  },
+                  "toStateId": null,
+                  "toState": null
+                }
+              ],
+              "pageInfo": {
+                "hasNextPage": false,
+                "endCursor": null
+              }
+            }
+          },
+          {
+            "identifier": "ENG-13",
+            "title": "Fix signout",
+            "team": {
+              "key": "ENG"
+            },
+            "id": "38e65835-aede-41ca-884c-ea8fbeb8f858",
+            "createdAt": "2026-12-01T10:45:00.000Z",
+            "url": "https://linear.app/example/issue/ENG-13/fix-signout",
+            "creator": {
+              "id": "69a345ae-f3e5-4f67-b7dc-50e07181c9b2",
+              "displayName": "Alex Example"
+            },
+            "assignee": {
+              "id": "69a345ae-f3e5-4f67-b7dc-50e07181c9b2",
+              "displayName": "Alex Example"
+            },
+            "history": {
+              "nodes": [],
+              "pageInfo": {
+                "hasNextPage": false,
+                "endCursor": null
+              }
+            }
+          },
+          {
+            "identifier": "ENG-14",
+            "title": "Fix footer",
+            "team": {
+              "key": "ENG"
+            },
+            "id": "9210023e-dbdf-47eb-bc79-4f6b0cc5b29b",
+            "createdAt": "2026-11-30T10:01:00.000Z",
+            "url": "https://linear.app/example/issue/ENG-14/fix-footer",
+            "creator": {
+              "id": "a13b615f-cf69-4ae5-b31f-8eda57e7eaf7",
+              "displayName": "Sam Example"
+            },
+            "assignee": {
+              "id": "a13b615f-cf69-4ae5-b31f-8eda57e7eaf7",
+              "displayName": "Sam Example"
+            },
+            "history": {
+              "nodes": [
+                {
+                  "id": "83ce4147-cd72-42ef-bab7-ec5e108b7806",
+                  "createdAt": "2026-12-01T10:44:00.000Z",
+                  "actor": {
+                    "id": "a13b615f-cf69-4ae5-b31f-8eda57e7eaf7",
+                    "displayName": "Sam Example"
+                  },
+                  "fromAssigneeId": null,
+                  "fromAssignee": null,
+                  "toAssigneeId": null,
+                  "toAssignee": null,
+                  "toStateId": "3907bd04-60b2-4d05-9830-272613c432cf",
+                  "toState": {
+                    "name": "Done",
+                    "type": "completed"
+                  }
+                }
+              ],
+              "pageInfo": {
+                "hasNextPage": false,
+                "endCursor": null
+              }
+            }
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": null
+        }
+      }
+    }
+  },
+  "comments": {
+    "data": {
+      "comments": {
+        "nodes": [
+          {
+            "id": "494631e0-4b3f-4bdb-beac-d67262f24397",
+            "createdAt": "2026-12-01T10:51:23.000Z",
+            "url": "https://linear.app/example/issue/ENG-12/fix-login#comment-494631e0-4b3f-4bdb-beac-d67262f24397",
+            "user": {
+              "id": "69a345ae-f3e5-4f67-b7dc-50e07181c9b2",
+              "displayName": "Alex Example"
+            },
+            "issue": {
+              "identifier": "ENG-12",
+              "title": "Fix login",
+              "team": {
+                "key": "ENG"
+              }
+            }
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": null
+        }
+      }
+    }
+  }
+}
