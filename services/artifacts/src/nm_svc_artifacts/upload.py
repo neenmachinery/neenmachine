@@ -3,7 +3,6 @@
 from hashlib import sha256
 from typing import BinaryIO
 
-from anyio import to_thread
 from fastapi import HTTPException, Request
 from python_multipart import MultipartParser
 from python_multipart.exceptions import FormParserError
@@ -88,7 +87,7 @@ async def read_upload(request: Request, target: BinaryIO, max_bytes: int):
         )
         async for chunk in request.stream():
             if chunk:
-                await to_thread.run_sync(parser.write, chunk)
+                await request.app.state.run_storage(parser.write, chunk)
             if finished:
                 break
     except (FormParserError, ClientDisconnect) as exc:

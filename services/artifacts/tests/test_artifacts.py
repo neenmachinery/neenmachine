@@ -8,12 +8,17 @@ _FILES = "/artifacts/api/files"
 
 
 @pytest.fixture
-def artifacts(monkeypatch, tmp_path):
+def blob_root(monkeypatch, tmp_path):
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("NM_ARTIFACTS_DIR", raising=False)
     monkeypatch.setenv("NM_ARTIFACTS_MAX_BYTES", "32")
+    return tmp_path / "artifacts" / "blobs"
+
+
+@pytest.fixture
+def artifacts(blob_root):
     with TestClient(app) as client:
-        yield client, tmp_path / "artifacts" / "blobs"
+        yield client, blob_root
 
 
 def upload(client, filename, data, *, name=None, mime="application/octet-stream"):
@@ -104,27 +109,35 @@ def test_raw_headers(artifacts, filename, mime, kind):
         (record["raw_url"], {}, 200, b"hello"),
         (record["download_url"], {}, 200, b"hello"),
         (record["raw_url"], {"Range": "bytes=1-2"}, 206, b"el"),
+        (record["raw_url"], {"Range": "bytes=1-2,10-11"}, 200, b"hello"),
+        (record["raw_url"], {"Range": "bytes=10-11"}, 416, None),
     ):
         response = client.get(url, headers=headers)
         assert response.status_code == status
+        assert response.headers.get("x-content-type-options") == "nosniff"
+        assert response.headers.get("content-security-policy") == "sandbox"
+        assert response.headers["accept-ranges"] == "bytes"
+        if body is None:
+            assert response.headers["content-type"] == "application/json"
+            assert response.headers["content-range"] == "bytes */5"
+            assert response.json() == {"detail": "Range not satisfiable"}
+            continue
         assert response.content == body
         assert response.headers["content-type"] == mime
         assert response.headers["content-length"] == str(len(body))
-        assert response.headers["accept-ranges"] == "bytes"
         assert (
             response.headers["content-disposition"]
             == f"attachment; filename*=UTF-8''{filename}"
         )
-        assert response.headers["x-content-type-options"] == "nosniff"
-        assert response.headers["content-security-policy"] == "sandbox"
 
 
-def test_raw_not_found_headers(artifacts):
+def test_raw_error_headers(artifacts):
     client, _ = artifacts
-    response = client.get(f"{_FILES}/missing/raw")
-    assert response.status_code == 404
-    assert response.headers.get("x-content-type-options") == "nosniff"
-    assert response.headers.get("content-security-policy") == "sandbox"
+    for method, status in (("GET", 404), ("HEAD", 405)):
+        response = client.request(method, f"{_FILES}/missing/raw")
+        assert response.status_code == status
+        assert response.headers.get("x-content-type-options") == "nosniff"
+        assert response.headers.get("content-security-policy") == "sandbox"
 
 
 def test_shared_blob_is_deleted_after_last_record(artifacts):
@@ -141,3 +154,29 @@ def test_shared_blob_is_deleted_after_last_record(artifacts):
     assert client.get(second["raw_url"]).content == b"same bytes"
     assert client.delete(f"{_FILES}/{second['id']}").status_code == 204
     assert not path.exists()
+
+
+def test_startup_recovery(blob_root, caplog):
+    with TestClient(app) as client:
+        kept = upload(client, "kept.txt", b"keep me")
+        missing = upload(client, "missing.txt", b"lost blob")
+
+    sha = kept["sha256"]
+    retained = blob_root / sha[:2] / sha
+    missing_sha = missing["sha256"]
+    (blob_root / missing_sha[:2] / missing_sha).unlink()
+    temp = blob_root / ".upload-abcdefgh"
+    orphan = retained.with_name(sha[:2] + "0" * 62)
+    unrelated = retained.with_name("notes.txt")
+    for path in (temp, orphan, unrelated):
+        path.write_bytes(b"test data")
+
+    with TestClient(app) as client:
+        assert not temp.exists()
+        assert not orphan.exists()
+        assert retained.read_bytes() == b"keep me"
+        assert unrelated.read_bytes() == b"test data"
+        response = client.get(f"{_FILES}/{missing['id']}")
+        assert response.status_code == 200
+        assert response.json() == missing
+        assert f"Missing blob {missing_sha} for artifact {missing['id']}" in caplog.text

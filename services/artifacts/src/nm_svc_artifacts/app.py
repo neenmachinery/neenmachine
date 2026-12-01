@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 from asyncio import get_running_loop
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, asynccontextmanager, closing, contextmanager
@@ -13,6 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from nm_core.config import data_dir
 from nm_core.db import connect
 from nm_core.web import install_guard
+from starlette.datastructures import MutableHeaders
 from starlette.responses import MalformedRangeHeader, RangeNotSatisfiable
 
 from .presentation import file_headers, kind, mime_type, sanitize_name
@@ -52,8 +54,26 @@ async def lifespan(app: FastAPI):
             await run(stack.close)
 
 
-app = FastAPI(lifespan=lifespan, openapi_url=None)
-install_guard(app)
+api = FastAPI(lifespan=lifespan, openapi_url=None)
+install_guard(api)
+
+
+async def app(scope, receive, send):
+    if scope["type"] != "http" or not re.fullmatch(
+        rf"{_FILES}/[^/]+/raw/?", scope["path"]
+    ):
+        await api(scope, receive, send)
+        return
+
+    # Wrap the whole app so framework error responses get the headers too.
+    async def send_raw(message):
+        if message["type"] == "http.response.start":
+            headers = MutableHeaders(scope=message)
+            headers["X-Content-Type-Options"] = "nosniff"
+            headers["Content-Security-Policy"] = "sandbox"
+        await send(message)
+
+    await api(scope, receive, send_raw)
 
 
 def artifact(row):
@@ -66,13 +86,13 @@ def artifact(row):
     }
 
 
-@app.exception_handler(RequestValidationError)
+@api.exception_handler(RequestValidationError)
 async def invalid_request(request: Request, exc: RequestValidationError):
     error = exc.errors()[0]
     return JSONResponse({"detail": f"{error['loc'][-1]}: {error['msg']}"}, 422)
 
 
-@app.post(_FILES, status_code=201)
+@api.post(_FILES, status_code=201)
 async def upload(request: Request):
     storage = request.app.state.storage
     run = request.app.state.run_storage
@@ -91,10 +111,10 @@ async def upload(request: Request):
         await run(stack.close)
 
 
-@app.get(_FILES)
+@api.get(_FILES)
 async def list_files(
     request: Request,
-    q: str = "",
+    q: Annotated[str, Query(max_length=4096)] = "",
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ):
@@ -109,20 +129,12 @@ async def list_files(
     }
 
 
-@app.get(f"{_FILES}/{{id}}")
+@api.get(f"{_FILES}/{{id}}")
 async def get_file(request: Request, id: str):
     row = await request.app.state.run_storage(request.app.state.storage.get, id)
     if row is None:
         raise HTTPException(404, "Artifact not found")
     return artifact(row)
-
-
-def raw_headers(headers=None):
-    return {
-        **(headers or {}),
-        "X-Content-Type-Options": "nosniff",
-        "Content-Security-Policy": "sandbox",
-    }
 
 
 class RawFileResponse(FileResponse):
@@ -134,18 +146,13 @@ class RawFileResponse(FileResponse):
             return super()._parse_range_header(value, size)
         except MalformedRangeHeader as exc:
             raise HTTPException(
-                400, "Malformed Range header", raw_headers({"Accept-Ranges": "bytes"})
+                400, "Malformed Range header", {"Accept-Ranges": "bytes"}
             ) from exc
         except RangeNotSatisfiable as exc:
             raise HTTPException(
                 416,
                 "Range not satisfiable",
-                raw_headers(
-                    {
-                        "Accept-Ranges": "bytes",
-                        "Content-Range": f"bytes */{exc.max_size}",
-                    }
-                ),
+                {"Accept-Ranges": "bytes", "Content-Range": f"bytes */{exc.max_size}"},
             ) from exc
 
 
@@ -158,17 +165,15 @@ async def pin_raw(request: Request, id: str):
             pinned = await run(stack.enter_context, storage.pin(id))
         except OSError:
             _LOG.exception("Cannot read blob for artifact %s", id)
-            raise HTTPException(
-                500, "Artifact blob unavailable", raw_headers()
-            ) from None
+            raise HTTPException(500, "Artifact blob unavailable") from None
         if pinned is None:
-            raise HTTPException(404, "Artifact not found", raw_headers())
+            raise HTTPException(404, "Artifact not found")
         yield pinned
     finally:
         await run(stack.close)
 
 
-@app.get(f"{_FILES}/{{id}}/raw")
+@api.get(f"{_FILES}/{{id}}/raw")
 async def raw(
     pinned: Annotated[tuple, Depends(pin_raw, scope="request")], download: str = ""
 ):
@@ -176,22 +181,22 @@ async def raw(
     return RawFileResponse(
         path,
         stat_result=info,
-        headers=raw_headers(file_headers(row["mime"], row["name"], download == "1")),
+        headers=file_headers(row["mime"], row["name"], download == "1"),
     )
 
 
-@app.delete(f"{_FILES}/{{id}}", status_code=204)
+@api.delete(f"{_FILES}/{{id}}", status_code=204)
 async def delete(request: Request, id: str):
     if not await request.app.state.run_storage(request.app.state.storage.delete, id):
         raise HTTPException(404, "Artifact not found")
     return Response(status_code=204)
 
 
-@app.get("/artifacts/api/limits")
+@api.get("/artifacts/api/limits")
 async def limits(request: Request):
     return {"max_bytes": request.app.state.max_bytes}
 
 
-@app.get("/artifacts/healthz")
+@api.get("/artifacts/healthz")
 async def healthz():
     return {"status": "ok"}
