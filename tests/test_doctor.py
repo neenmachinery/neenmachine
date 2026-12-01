@@ -11,10 +11,11 @@ from nm_platform.render import service_args
 
 
 @pytest.mark.parametrize(
-    ("mode", "missing", "funnel", "bind", "host", "loaded", "message"),
+    ("mode", "github", "funnel", "bind", "host", "loaded", "message"),
     [
         (0o600, False, False, "127.0.0.1", "127.0.0.1", True, "Funnel off"),
-        (0o644, True, False, "127.0.0.1", "127.0.0.1", True, "unsafe mode 0644"),
+        (0o600, True, False, "127.0.0.1", "127.0.0.1", True, "github: not logged in"),
+        (0o644, False, False, "127.0.0.1", "127.0.0.1", True, "unsafe mode 0644"),
         (0o600, False, True, "127.0.0.1", "127.0.0.1", True, "Funnel enabled"),
         (
             0o600,
@@ -38,19 +39,20 @@ from nm_platform.render import service_args
     ],
 )
 def test_doctor_reports_problems_without_values(
-    mode, missing, funnel, bind, host, loaded, message, monkeypatch, tmp_path, capsys
+    mode, github, funnel, bind, host, loaded, message, monkeypatch, tmp_path, capsys
 ):
     monkeypatch.setattr(cli, "REPO", tmp_path)
     monkeypatch.setattr(cli.os, "getuid", lambda: 501)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("NM_HOME", str(tmp_path))
-    for key in ("PRESENT_KEY", "OTHER_KEY", "NM_TAILSCALE"):
+    for key in ("PRESENT_KEY", "OTHER_KEY", "NM_TAILSCALE", "NM_GITHUB_REPOS"):
         monkeypatch.setenv(key, "")
         monkeypatch.delenv(key)
     env = tmp_path / ".env"
     env.write_text(
         "PRESENT_KEY=dummy-value-never-printed\nNM_TAILSCALE=/example/Tailscale\n"
-        + ("" if missing else "OTHER_KEY=other-dummy-value\n")
+        "OTHER_KEY=other-dummy-value\n"
+        + ("NM_GITHUB_REPOS=example/dummy-repo\n" if github else "")
     )
     env.chmod(mode)
     service = tmp_path / "services/hello"
@@ -84,6 +86,10 @@ def test_doctor_reports_problems_without_values(
 
     def execute(command, **kwargs):
         commands.append(command)
+        if command[0] == "gh":
+            return subprocess.CompletedProcess(
+                command, 4, stdout=b"", stderr=b"dummy-stderr"
+            )
         if command[0] == "caddy":
             data = {
                 "admin": {"listen": "127.0.0.1:2019"},
@@ -114,13 +120,13 @@ def test_doctor_reports_problems_without_values(
     output = capsys.readouterr()
     assert "PRESENT_KEY" not in os.environ
     assert message in output.out
+    assert f"github: {'not logged in' if github else 'not configured'}" in output.out
     assert "hello secret PRESENT_KEY: present" in output.out
-    assert (
-        f"hello secret OTHER_KEY: {'missing' if missing else 'present'}" in output.out
-    )
+    assert "hello secret OTHER_KEY: present" in output.out
     assert "dummy-" not in output.out + output.err
     assert "host.example.invalid" not in output.out
-    assert commands == [
+    probe = [("gh", "api", "--method", "GET", "--include", "--", "user")]
+    assert commands == (probe if github else []) + [
         ("caddy", "adapt", "--config", str(config), "--adapter", "caddyfile"),
         ("/example/Tailscale", "serve", "status", "--json"),
     ]
@@ -163,6 +169,7 @@ def test_doctor_uses_service_environment(
         )
 
     monkeypatch.setattr("nm_platform.doctor._read_json", lambda *_: {})
+    monkeypatch.setenv("NM_GITHUB_REPOS", "")
     cli.doctor(
         tmp_path,
         tmp_path,

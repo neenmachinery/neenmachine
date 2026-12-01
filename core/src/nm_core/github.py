@@ -1,0 +1,368 @@
+"""Read-only GitHub queries using the local gh CLI session."""
+
+import json
+import os
+import re
+import subprocess
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlencode
+
+from .config import load_env
+
+_REPO = re.compile(
+    r"[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9_.-]{1,100}", re.IGNORECASE | re.ASCII
+)
+_HEX_SHA = re.compile(r"[0-9a-fA-F]{40}")
+_EVENT_ID = re.compile(r"[0-9]+")
+_PAGE_CAP = 10
+_TIMEOUT = 10
+
+
+class GitHubError(Exception):
+    """A safe diagnostic; child output and query arguments are never included."""
+
+    def __init__(
+        self,
+        kind: str,
+        message: str,
+        *,
+        status: int | None = None,
+        retry_after: int | None = None,
+        reset_at: int | None = None,
+    ):
+        super().__init__(message if status is None else f"{message} (HTTP {status})")
+        self.kind = kind
+        self.status = status
+        self.retry_after = retry_after  # seconds
+        self.reset_at = reset_at  # Unix timestamp
+
+
+@dataclass(frozen=True)
+class PullRequest:
+    number: int
+    title: str
+    updated_at: str
+    head_sha: str
+    draft: bool
+    requested_reviewers: tuple[str, ...]
+    requested_teams: tuple[str, ...]
+    mergeable: bool | None
+    mergeable_state: str
+
+
+@dataclass(frozen=True)
+class WorkflowRun:
+    id: int
+    name: str
+    head_sha: str
+    status: str
+    conclusion: str | None
+
+
+@dataclass(frozen=True)
+class RepositoryEvent:
+    id: str
+    type: str
+    created_at: str
+    actor: str
+
+
+@dataclass(frozen=True)
+class EventPoll:
+    events: tuple[RepositoryEvent, ...]
+    cursor: str | None
+
+
+def _invalid_response() -> GitHubError:
+    return GitHubError("response", "unexpected GitHub response")
+
+
+def _get(endpoint: str) -> tuple[object, dict[bytes, bytes]]:
+    env = {
+        key: os.environ[key]
+        for key in (
+            "PATH",
+            "HOME",
+            "GH_CONFIG_DIR",
+            "GH_HOST",
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+            "XDG_CONFIG_HOME",
+            "XDG_RUNTIME_DIR",
+            "DBUS_SESSION_BUS_ADDRESS",
+        )
+        if key in os.environ
+    }
+    env.update(
+        GH_NO_UPDATE_NOTIFIER="1",
+        GH_PROMPT_DISABLED="1",
+        GH_NO_EXTENSION_UPDATE_NOTIFIER="1",
+        GH_TELEMETRY="0",
+    )
+    try:
+        result = subprocess.run(
+            ("gh", "api", "--method", "GET", "--include", "--", endpoint),
+            check=False,
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=_TIMEOUT,
+            env=env,
+        )
+    except subprocess.TimeoutExpired:
+        raise GitHubError("timeout", "GitHub query timed out") from None
+    except FileNotFoundError:
+        raise GitHubError("cli_missing", "GitHub CLI is not installed") from None
+    except OSError:
+        raise GitHubError("cli", "could not run the GitHub CLI") from None
+    if result.returncode == 4:  # gh exit code for authentication required
+        raise GitHubError("auth", "GitHub CLI is not logged in")
+
+    # Only fixed diagnostics and validated numeric metadata leave this function on errors.
+    parts = re.split(rb"\r?\n\r?\n", result.stdout, maxsplit=1)
+    lines = parts[0].splitlines()
+    match = (
+        re.fullmatch(rb"HTTP/\S+ ([1-5][0-9]{2})(?: .*)?", lines[0]) if lines else None
+    )
+    if not match or len(parts) != 2:
+        if result.returncode:
+            raise GitHubError("cli", "GitHub CLI could not complete the query")
+        raise _invalid_response()
+    status = int(match[1])
+    headers = {}
+    for line in lines[1:]:
+        name, sep, value = line.partition(b":")
+        if sep:
+            headers[name.lower()] = value.strip()
+    body = parts[1]
+
+    if status == 429 or (
+        status == 403
+        and (
+            headers.get(b"x-ratelimit-remaining") == b"0"
+            or b"retry-after" in headers
+            or b"rate limit" in body.lower()
+        )
+    ):
+
+        def number(name: bytes) -> int | None:
+            value = headers.get(name, b"")
+            return int(value) if re.fullmatch(rb"[0-9]{1,12}", value) else None
+
+        raise GitHubError(
+            "rate_limit",
+            "GitHub rate limit reached",
+            status=status,
+            retry_after=number(b"retry-after"),
+            reset_at=number(b"x-ratelimit-reset"),
+        )
+    if not 200 <= status < 300 or result.returncode:
+        raise GitHubError("http", "GitHub query failed", status=status)
+    try:
+        return json.loads(body), headers
+    except (ValueError, RecursionError):
+        raise _invalid_response() from None
+
+
+def _repository(name: str) -> str:
+    if not isinstance(name, str) or not _REPO.fullmatch(name):
+        raise GitHubError("repository", "invalid GitHub repository name")
+    owner, repo = name.split("/")
+    if len(owner) > 39 or repo in {".", ".."}:
+        raise GitHubError("repository", "invalid GitHub repository name")
+    return name.lower()
+
+
+def _field[T](record: object, key: str, expected: type[T]) -> T:
+    value = record.get(key) if isinstance(record, dict) else None
+    if type(value) is not expected:
+        raise _invalid_response()
+    return value
+
+
+def _check_repo(record: object, key: str, repo: str) -> None:
+    name = _field(record, key, str)
+    if not name.isascii() or name.lower() != repo:
+        raise _invalid_response()
+
+
+def _pull_repo(data: object) -> dict:
+    return _field(_field(data, "base", dict), "repo", dict)
+
+
+def _nullable[T](record: dict, key: str, expected: type[T]) -> T | None:
+    return (
+        None if key in record and record[key] is None else _field(record, key, expected)
+    )
+
+
+def _pages(
+    endpoint: str, *, query: dict[str, str] | None = None, items_key: str | None = None
+) -> Iterator[list]:
+    for page in range(1, _PAGE_CAP + 1):
+        try:
+            params = urlencode(dict(query or {}, per_page=100, page=page))
+        except UnicodeEncodeError:
+            raise GitHubError("ref", "invalid GitHub branch encoding") from None
+        payload, headers = _get(f"{endpoint}?{params}")
+        items = _field(payload, items_key, list) if items_key else payload
+        if not isinstance(items, list):
+            raise _invalid_response()
+        yield items
+        # Follow the next relation, but rebuild the URL from the known endpoint and query.
+        if not re.search(rb';\s*rel="next"', headers.get(b"link", b"")):
+            return
+    raise GitHubError("page_cap", "GitHub query exceeded the page limit")
+
+
+class GitHub:
+    """Query an allowlisted repo; raises GitHubError on rejection or query failure."""
+
+    def __init__(self, repo_root: Path):
+        settings = dict(os.environ)
+        try:
+            load_env(repo_root, environ=settings)
+        except (OSError, ValueError, RuntimeError):
+            raise GitHubError("config", "could not load GitHub configuration") from None
+        raw = settings.get("NM_GITHUB_REPOS", "")
+        self._allowed = (
+            frozenset(_repository(name.strip()) for name in raw.split(","))
+            if raw.strip()
+            else frozenset()
+        )
+
+    def credential_status(self) -> str:
+        """Probe the current shell's gh login only when configured; return a safe category."""
+        if not self._allowed:
+            return "not configured"
+        try:
+            user, _ = _get("user")
+            return "ok" if _field(user, "login", str) else "other"
+        except GitHubError as exc:
+            if exc.status == 401:
+                return "not logged in"
+            return {
+                "cli_missing": "gh missing",
+                "auth": "not logged in",
+                "timeout": "timeout",
+                "rate_limit": "rate limited",
+            }.get(exc.kind, "other")
+
+    def _repo(self, name: str) -> str:
+        repo = _repository(name)
+        if repo not in self._allowed:
+            raise GitHubError("allowlist", "GitHub repository is not allowlisted")
+        return repo
+
+    def open_pull_requests(self, repo: str) -> list[PullRequest]:
+        """Read open PRs and their mergeability (None while GitHub computes it)."""
+        repo = self._repo(repo)
+        endpoint = f"repos/{repo}/pulls"
+        numbers = {}
+        for page in _pages(endpoint, query={"state": "open"}):
+            for pr in page:
+                _check_repo(_pull_repo(pr), "full_name", repo)
+                numbers[_field(pr, "number", int)] = None
+        pulls = []
+        for number in numbers:
+            if number <= 0:
+                raise _invalid_response()
+            data, _ = _get(f"{endpoint}/{number}")
+            _check_repo(_pull_repo(data), "full_name", repo)
+            if _field(data, "state", str) != "open":
+                continue
+            pulls.append(
+                PullRequest(
+                    number=number,
+                    title=_field(data, "title", str),
+                    updated_at=_field(data, "updated_at", str),
+                    head_sha=_field(_field(data, "head", dict), "sha", str),
+                    draft=_field(data, "draft", bool),
+                    requested_reviewers=tuple(
+                        _field(user, "login", str)
+                        for user in _field(data, "requested_reviewers", list)
+                    ),
+                    requested_teams=tuple(
+                        _field(team, "slug", str)
+                        for team in _field(data, "requested_teams", list)
+                    ),
+                    mergeable=_nullable(data, "mergeable", bool),
+                    mergeable_state=_field(data, "mergeable_state", str),
+                )
+            )
+        return pulls
+
+    def workflow_runs(
+        self, repo: str, *, head_sha: str | None = None, branch: str | None = None
+    ) -> list[WorkflowRun]:
+        """Read Actions run outcomes by exact head SHA or branch, not required-check policy."""
+        repo = self._repo(repo)
+        endpoint = f"repos/{repo}/actions/runs"
+        if (
+            isinstance(head_sha, str)
+            and branch is None
+            and _HEX_SHA.fullmatch(head_sha)
+        ):
+            query = {"head_sha": head_sha}
+        elif (
+            head_sha is None
+            and isinstance(branch, str)
+            and branch
+            and branch.strip() == branch
+        ):
+            query = {"branch": branch}
+        else:
+            raise GitHubError("ref", "supply exactly one head SHA or branch")
+        runs = []
+        for page in _pages(endpoint, query=query, items_key="workflow_runs"):
+            for run in page:
+                _check_repo(_field(run, "repository", dict), "full_name", repo)
+                runs.append(
+                    WorkflowRun(
+                        id=_field(run, "id", int),
+                        name=_field(run, "name", str),
+                        head_sha=_field(run, "head_sha", str),
+                        status=_field(run, "status", str),
+                        conclusion=_nullable(run, "conclusion", str),
+                    )
+                )
+        return runs
+
+    def poll_events(self, repo: str, cursor: str | None = None) -> EventPoll:
+        """Read retained events, stopping at the last seen ID. An absent old ID is a gap."""
+        repo = self._repo(repo)
+        endpoint = f"repos/{repo}/events"
+        if cursor is not None and (
+            not isinstance(cursor, str) or not _EVENT_ID.fullmatch(cursor)
+        ):
+            raise GitHubError("cursor", "invalid GitHub event cursor")
+        seen: dict[str, RepositoryEvent] = {}
+        for page in _pages(endpoint):
+            for row in page:
+                _check_repo(_field(row, "repo", dict), "name", repo)
+                event_id = _field(row, "id", str)
+                if not _EVENT_ID.fullmatch(event_id):
+                    raise _invalid_response()
+                if event_id == cursor:
+                    return _event_poll(seen, cursor)
+                if event_id not in seen:
+                    seen[event_id] = RepositoryEvent(
+                        id=event_id,
+                        type=_field(row, "type", str),
+                        created_at=_field(row, "created_at", str),
+                        actor=_field(_field(row, "actor", dict), "login", str),
+                    )
+        if cursor is not None:
+            raise GitHubError(
+                "cursor_expired", "GitHub event cursor is no longer visible"
+            )
+        return _event_poll(seen, cursor)
+
+
+def _event_poll(seen: dict[str, RepositoryEvent], cursor: str | None) -> EventPoll:
+    events = list(reversed(seen.values()))
+    events.sort(key=lambda event: event.created_at)
+    return EventPoll(tuple(events), next(iter(seen), cursor))

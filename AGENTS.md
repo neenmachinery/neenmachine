@@ -73,6 +73,10 @@ use absolute paths under your home directory for custom `NM_HOME`, `NM_LOG_DIR`,
 - `mount_ui` rejects cross-origin `POST`, `PUT`, `PATCH`, and `DELETE`. scripts that send neither `Origin` nor `Sec-Fetch-Site` are allowed through the origin check. only independently authenticated webhooks should use `origin_exempt_paths`.
 - optional `NM_ALLOWED_LOGINS` is a comma-separated list in the process environment or `.env`. it checks mutations with Serve user identity; requests without identity (such as tagged devices) still pass this check and are logged without personal data when the list is enabled. keep it unset until the header check succeeds through the deployed Serve endpoint. protect `.env` with `chmod 600`.
 
+## read-only github integration
+
+use `nm_core.github` for pull requests, workflow runs, and repository events. set `NM_GITHUB_REPOS` to a comma-separated list of `owner/name` entries in the environment or `.env`. only allowlisted repositories can be queried, and the module uses `gh api` with GET only. `bin/nm doctor` checks whether the current shell can use the `gh` credential. the module relies on the `gh` login; `gh` may refresh an expiring credential itself, which is not a repository write.
+
 ## checks and git
 
 ```sh

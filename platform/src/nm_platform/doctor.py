@@ -11,6 +11,7 @@ from pathlib import Path
 from xml.parsers.expat import ExpatError
 
 from nm_core.config import load_env, read_env
+from nm_core.github import GitHub, GitHubError
 from nm_core.manifest import LOOPBACK, Manifest
 
 from .render import service_args
@@ -86,6 +87,17 @@ def doctor(
     except (OSError, ValueError):
         file_values = {}
         report(".env", False, "", "could not load configuration")
+
+    try:
+        github_status = GitHub(repo).credential_status()
+    except GitHubError:
+        github_status = "other"
+    report(
+        "github",
+        github_status in {"ok", "not configured"},
+        github_status,
+        github_status,
+    )
 
     try:
         config = _read_json(
