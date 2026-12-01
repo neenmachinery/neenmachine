@@ -21,6 +21,19 @@ export function Component() {
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState('')
 
+  // Uploads happen on the list page; here a dropped file must not make the browser leave the app.
+  useEffect(() => {
+    const block = (event: DragEvent) => {
+      if (event.dataTransfer?.types.includes('Files')) event.preventDefault()
+    }
+    window.addEventListener('dragover', block)
+    window.addEventListener('drop', block)
+    return () => {
+      window.removeEventListener('dragover', block)
+      window.removeEventListener('drop', block)
+    }
+  }, [])
+
   if (!artifact) {
     return (
       <main className="artifacts">
@@ -115,7 +128,8 @@ function TextPreview({ artifact }: { artifact: Artifact }) {
         const truncated = artifact.size > textCap
         let text = new TextDecoder().decode(bytes)
         // A cut file ends mid-line: drop the partial last line.
-        if (truncated) text = text.slice(0, text.lastIndexOf('\n') + 1)
+        const end = text.lastIndexOf('\n')
+        if (truncated && end > 0) text = text.slice(0, end + 1)
         setLoaded({ text, truncated })
       } catch (error) {
         if (!controller.signal.aborted) setLoaded({ error: error instanceof TypeError ? 'cannot reach the artifacts service.' : (error as Error).message })
@@ -129,16 +143,16 @@ function TextPreview({ artifact }: { artifact: Artifact }) {
   const note = loaded.truncated && <p className="muted">showing the first {size(textCap)} of {size(artifact.size)}. download the file to see all of it.</p>
 
   if (artifact.kind === 'csv') {
-    const rows = parseCsv(loaded.text, rowCap + 1)
+    const rows = parseCsv(loaded.text, rowCap + 2)
     if (rows.length > 0) {
       const [head, ...body] = rows
-      const capped = body.length === rowCap
+      const capped = body.length > rowCap
       return (
         <>
           <div className="table-scroll" tabIndex={0} role="region" aria-label={`${artifact.name} preview`}>
             <table>
               <thead><tr>{head.map((cell, i) => <th key={i} scope="col">{cell}</th>)}</tr></thead>
-              <tbody>{body.map((row, r) => <tr key={r}>{row.map((cell, i) => <td key={i}>{cell}</td>)}</tr>)}</tbody>
+              <tbody>{body.slice(0, rowCap).map((row, r) => <tr key={r}>{row.map((cell, i) => <td key={i}>{cell}</td>)}</tr>)}</tbody>
             </table>
           </div>
           {capped && <p className="muted">showing the first {rowCap} rows. download the file to see all of them.</p>}

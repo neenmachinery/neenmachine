@@ -21,7 +21,7 @@ type Upload = { key: number; file: File; loaded: number; state: 'waiting' | 'upl
 const api = '/artifacts/api'
 const pageSize = 50
 
-export const isArtifact = (body: any) => typeof body?.id === 'string' && typeof body?.name === 'string' && typeof body?.raw_url === 'string'
+export const isArtifact = (body: any) => typeof body?.id === 'string' && typeof body?.name === 'string' && typeof body?.raw_url === 'string' && typeof body?.size === 'number' && typeof body?.sha256 === 'string'
 const isListing = (body: any) => Array.isArray(body?.items) && body.items.every(isArtifact) && typeof body?.total === 'number'
 
 async function list(q: string, offset: number, signal?: AbortSignal): Promise<Listing> {
@@ -56,7 +56,7 @@ export function errorText(status: number, body: string) {
 }
 
 // One XMLHttpRequest per file: fetch cannot report upload progress.
-function send(file: File, progress: (loaded: number) => void): Promise<Artifact> {
+function send(file: File, progress: (loaded: number) => void, signal: AbortSignal): Promise<Artifact> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     xhr.open('POST', `${api}/files`)
@@ -70,6 +70,8 @@ function send(file: File, progress: (loaded: number) => void): Promise<Artifact>
       else reject(new Error(errorText(xhr.status, xhr.responseText)))
     }
     xhr.onerror = () => reject(new Error('cannot reach the artifacts service. check the connection and try again.'))
+    xhr.onabort = () => reject(new Error('upload stopped.'))
+    signal.addEventListener('abort', () => xhr.abort())
     const form = new FormData()
     form.append('file', file)
     xhr.send(form)
@@ -81,6 +83,10 @@ export function Component() {
   const [params, setParams] = useSearchParams()
   const navigation = useNavigation()
   const [query, setQuery] = useState(data.q)
+  // The q this page last put in the URL, and the q of the results on screen.
+  const pushed = useRef(data.q)
+  const shownQ = useRef(data.q)
+  shownQ.current = data.q
   // The loader gives the first page; "more" pages and new uploads are added here until the next load.
   const [loaded, setLoaded] = useState(data)
   const [items, setItems] = useState(data.items)
@@ -89,6 +95,11 @@ export function Component() {
     setLoaded(data)
     setItems(data.items)
     setTotal(data.total)
+    // A URL change from elsewhere (nav link, back) wins over the search box.
+    if (data.q !== pushed.current) {
+      pushed.current = data.q
+      setQuery(data.q)
+    }
   }
   const [more, setMore] = useState<'idle' | 'loading' | string>('idle')
   const [uploads, setUploads] = useState<Upload[]>([])
@@ -97,18 +108,34 @@ export function Component() {
   const picker = useRef<HTMLInputElement>(null)
   const queue = useRef<Upload[]>([])
   const nextKey = useRef(0)
+  const stop = useRef<AbortController>(null)
+
+  // Leaving the page stops the upload in flight and drops the rest of the queue.
+  useEffect(() => {
+    const controller = new AbortController()
+    stop.current = controller
+    return () => {
+      queue.current.length = 0
+      controller.abort()
+    }
+  }, [])
 
   // Debounced search: the URL keeps the query, so reload and back keep it too.
   useEffect(() => {
     if (query === (params.get('q') ?? '')) return
-    const timer = window.setTimeout(() => setParams(query ? { q: query } : {}, { replace: true, preventScrollReset: true }), 250)
+    const timer = window.setTimeout(() => {
+      pushed.current = query
+      setParams(query ? { q: query } : {}, { replace: true, preventScrollReset: true })
+    }, 250)
     return () => window.clearTimeout(timer)
   }, [query, params, setParams])
 
   async function loadMore() {
     setMore('loading')
     try {
-      const page = await list(data.q, items.length)
+      const q = data.q
+      const page = await list(q, items.length)
+      if (shownQ.current !== q) return setMore('idle')
       setItems((current) => [...current, ...page.items.filter((item) => !current.some(({ id }) => id === item.id))])
       setTotal(page.total)
       setMore('idle')
@@ -139,9 +166,9 @@ export function Component() {
       update(key, { state: 'uploading' })
       setStatus(`uploading ${file.name}`)
       try {
-        const artifact = await send(file, (loaded) => update(key, { loaded }))
+        const artifact = await send(file, (loaded) => update(key, { loaded }), stop.current!.signal)
         setUploads((current) => current.filter((upload) => upload.key !== key))
-        if (artifact.name.toLowerCase().includes(data.q.toLowerCase())) {
+        if (artifact.name.toLowerCase().includes(shownQ.current.toLowerCase())) {
           setItems((current) => [artifact, ...current])
           setTotal((current) => current + 1)
         }
