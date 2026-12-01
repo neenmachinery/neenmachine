@@ -105,3 +105,19 @@ def test_changed_job_waits_for_bootout_before_bootstrap(monkeypatch, tmp_path):
         ("print", target),
     ]
     assert path.read_bytes() == b"new"
+
+    launchctl.reset_mock()
+    launchctl.return_value = CompletedProcess(
+        [], 64, "", "Unrecognized target specifier."
+    )
+    clock.monotonic.side_effect = [0, 0, 0, 10]
+    with pytest.raises(
+        ValueError,
+        match=r"could not inspect dev\.neenmachine\.example: Unrecognized target specifier\.",
+    ):
+        jobs.up("example", path, "running", b"another update")
+    assert [entry.args for entry in launchctl.call_args_list] == [
+        ("bootout", target),
+        ("print", target),
+    ]
+    assert path.read_bytes() == b"new"

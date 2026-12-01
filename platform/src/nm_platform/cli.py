@@ -78,12 +78,8 @@ class Jobs:
                 name
             ):
                 raise ValueError(f"not an agent owned by this checkout: {path}")
-        result = self.call("print", self.target(name), check=False, capture_output=True)
-        if result.returncode:
-            if "Could not find service" not in result.stderr:
-                raise ValueError(
-                    f"could not inspect {label(name)}: {result.stderr.strip()}"
-                )
+        result = self._print_job(name)
+        if result is None:
             return path, None
         if not path.exists():
             raise FileNotFoundError(
@@ -96,6 +92,38 @@ class Jobs:
 
     def target(self, name: str) -> str:
         return f"{self.domain}/{label(name)}"
+
+    def _print_job(
+        self, name: str, *, timeout: float | None = None
+    ) -> subprocess.CompletedProcess[str] | None:
+        result = self.call(
+            "print",
+            self.target(name),
+            check=False,
+            capture_output=True,
+            timeout=timeout,
+        )
+        if result.returncode:
+            if "Could not find service" in result.stderr:
+                return None
+            raise ValueError(
+                f"could not inspect {label(name)}: {result.stderr.strip()}"
+            )
+        return result
+
+    def _wait_for_unload(self, name: str) -> None:
+        # bootout can return before the service disappears from the domain.
+        deadline = time.monotonic() + 10
+        message = f"timed out waiting for {label(name)} to unload after bootout"
+        while (remaining := deadline - time.monotonic()) > 0:
+            try:
+                result = self._print_job(name, timeout=remaining)
+            except subprocess.TimeoutExpired as exc:
+                raise TimeoutError(message) from exc
+            if result is None:
+                return
+            time.sleep(min(0.1, remaining))
+        raise TimeoutError(message)
 
     def up(
         self,
@@ -110,26 +138,7 @@ class Jobs:
             # launchd only reads changed plist settings at bootstrap.
             if state is not None:
                 self.down(name, state)
-                # bootout can return before the service disappears from the domain.
-                target = self.target(name)
-                deadline = time.monotonic() + 10
-                message = f"timed out waiting for {label(name)} to unload after bootout"
-                while (remaining := deadline - time.monotonic()) > 0:
-                    try:
-                        result = self.call(
-                            "print",
-                            target,
-                            check=False,
-                            capture_output=True,
-                            timeout=remaining,
-                        )
-                    except subprocess.TimeoutExpired as exc:
-                        raise TimeoutError(message) from exc
-                    if result.returncode and "Could not find service" in result.stderr:
-                        break
-                    time.sleep(min(0.1, remaining))
-                else:
-                    raise TimeoutError(message)
+                self._wait_for_unload(name)
             replace(path, content)
             state = None
         if state == "running" and reload is not None:
