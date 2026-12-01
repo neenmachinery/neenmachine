@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from nm_core.github import GitHub, GitHubError
+from nm_core.github import GitHub, GitHubError, user_events
 
 # Minimal REST response fixtures with account and repository data redacted.
 _PULL = {
@@ -238,3 +238,30 @@ def test_errors_omit_headers_child_output_and_query_data(fake_gh, capsys):
         assert private not in rendered and "Authorization:" not in rendered
     captured = capsys.readouterr()
     assert not captured.out and not captured.err
+
+
+def test_user_events_pages_and_stops_at_cursor(fake_gh):
+    _, calls, replies = fake_gh
+    recent = {**event(9), "repo": {"name": "another/repo"}, "public": False}
+    replies.extend(
+        [
+            response({"login": "example-user"}),
+            response([recent, event(8)], _NEXT),
+            response([event(8), event(7), event(6)], _NEXT),
+        ]
+    )
+    assert user_events("7") == ([recent, event(8)], "9")
+    assert [call.path for call in calls] == [
+        "user",
+        "users/example-user/events",
+        "users/example-user/events",
+    ]
+    assert parse_qs(calls[-1].query)["page"] == ["2"]
+
+
+def test_user_events_rejects_login_path_injection(fake_gh):
+    _, calls, replies = fake_gh
+    replies.append(response({"login": "other/events?foo="}))
+    with pytest.raises(GitHubError, match="unexpected GitHub response"):
+        user_events()
+    assert [call.path for call in calls] == ["user"]

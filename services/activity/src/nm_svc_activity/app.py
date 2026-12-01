@@ -4,11 +4,13 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from threading import Event, Thread
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Query, Response
 from nm_core.config import load_env
 from nm_core.manifest import load_manifest
 from nm_core.scheduler import run_scheduler
 from nm_core.web import install_guard
+
+from . import store
 
 repo = Path(__file__).resolve().parents[4]
 load_env(repo)
@@ -17,6 +19,7 @@ manifest = load_manifest(repo / "services" / "activity" / "service.toml")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    await to_thread(store.initialize)
     stop = Event()
     ready: Future[None] = Future()
     scheduler = Thread(
@@ -43,9 +46,28 @@ app = FastAPI(lifespan=lifespan, openapi_url=None)
 install_guard(app)
 
 
-@app.get(f"{manifest.route}/api/hello")
-def hello():
-    return {"message": "hello from activity"}
+@app.get(f"{manifest.route}/api/events")
+def events(
+    response: Response,
+    source: str | None = None,
+    kind: str | None = None,
+    q: str | None = None,
+    before: str | None = Query(None, pattern=r"^[1-9][0-9]{0,18}$"),
+    limit: int = Query(50, ge=1, le=200),
+):
+    event_id = int(before) if before is not None else None
+    if event_id is not None and event_id > 2**63 - 1:
+        raise HTTPException(422, "invalid activity cursor")
+    response.headers["Cache-Control"] = "no-store"
+    return store.list_events(
+        source=source, kind=kind, q=q, before=event_id, limit=limit
+    )
+
+
+@app.get(f"{manifest.route}/api/sources")
+def sources(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return store.list_sources()
 
 
 @app.get(f"{manifest.route}/healthz")
