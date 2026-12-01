@@ -1,0 +1,41 @@
+{% extends "nm_base.html" %}
+{% block title %}text to speech{% endblock %}
+{% block content %}
+<h1>text to speech</h1>
+<form id="tts-form">
+  <p><label for="text">text to read</label></p>
+  <p><textarea id="text" rows="5" maxlength="{{ max_text }}" required></textarea></p>
+  <button type="submit">download wav</button>
+</form>
+<p id="tts-status" role="status"></p>
+<script>
+  const form = document.querySelector('#tts-form');
+  const text = document.querySelector('#text');
+  const statusLabel = document.querySelector('#tts-status');
+  const button = form.querySelector('button');
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    button.disabled = true;
+    statusLabel.textContent = 'generating audio…';
+    try {
+      const response = await fetch('/tts/api/synthesize', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({text: text.value, voice: {{ voice | tojson }}})
+      });
+      if (!response.ok) throw new Error();
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'speech.wav';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      statusLabel.textContent = 'audio ready.';
+    } catch {
+      statusLabel.textContent = 'could not generate audio. check the text and try again.';
+    } finally {
+      button.disabled = false;
+    }
+  });
+</script>
+{% endblock %}
