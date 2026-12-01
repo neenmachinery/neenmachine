@@ -5,6 +5,7 @@ import { Icon, PageHeader } from '../AppShell'
 import { ListDetail } from '../ListDetail'
 import { Time } from '../Time'
 import { Glyph, Menu } from '../ui'
+import { useUrlSearch } from '../useUrlSearch'
 import { ArtifactView } from './artifact'
 
 export type Crumb = { id: string; name: string }
@@ -171,13 +172,12 @@ export function Crumbs({ path, current }: { path: Crumb[]; current?: ReactNode }
 
 export function Component() {
   const data = useLoaderData<typeof loader>()
-  const [params, setParams] = useSearchParams()
+  const [, setParams] = useSearchParams()
   const navigation = useNavigation()
   const navigate = useNavigate()
   const { revalidate } = useRevalidator()
-  const [query, setQuery] = useState(data.q)
-  // The q this page last put in the URL.
-  const pushed = useRef(data.q)
+  // The selected row may not be in the new results (folders are left out of a search).
+  const [query, setQuery] = useUrlSearch({ drop: ['id'], dropWhenCleared: ['everywhere'] })
   const shown = useRef(data)
   shown.current = data
   // The loader gives the first page; "more" pages are added here until the next load.
@@ -194,11 +194,6 @@ export function Component() {
     setMore('idle')
     // Another folder or search: a row still waiting for focus from the last one is not coming.
     if (data.folder !== loaded.folder || data.q !== loaded.q) focusRow.current = null
-    // A URL change from elsewhere (nav link, back, a folder) wins over the search box.
-    if (data.q !== pushed.current) {
-      pushed.current = data.q
-      setQuery(data.q)
-    }
   }
   const [uploads, setUploads] = useState<Upload[]>([])
   const [status, setStatus] = useState('')
@@ -219,26 +214,6 @@ export function Component() {
       controller.abort()
     }
   }, [])
-
-  // Debounced search: the URL keeps the query, so reload and back keep it too.
-  useEffect(() => {
-    if (query === (params.get('q') ?? '')) return
-    const timer = window.setTimeout(() => {
-      pushed.current = query
-      setParams((current) => {
-        const next = new URLSearchParams(current)
-        if (query) next.set('q', query)
-        else {
-          next.delete('q')
-          next.delete('everywhere')
-        }
-        // The selected row may not be in the new results (folders are left out of a search).
-        next.delete('id')
-        return next
-      }, { replace: true, preventScrollReset: true })
-    }, 250)
-    return () => window.clearTimeout(timer)
-  }, [query, params, setParams])
 
   useEffect(() => {
     const row = focusRow.current && document.querySelector<HTMLElement>(`.list-column a[data-id="${CSS.escape(focusRow.current)}"]`)

@@ -6,6 +6,7 @@ import { Markdown } from '../Markdown'
 import { Ago, date, Time } from '../Time'
 import { readJson } from '../api'
 import { Menu } from '../ui'
+import { useUrlSearch } from '../useUrlSearch'
 
 const sourceNames = ['github', 'linear', 'neenmachine'] as const
 type SourceName = typeof sourceNames[number]
@@ -439,7 +440,7 @@ export function Component() {
   const { sources: loadedSources, kinds, initial, initialQuery, defaultQuery } = useLoaderData<typeof loader>()
   // Filters and search live in the URL, so a reload or a shared link keeps them. Changing one closes the panel.
   const [params, setParams] = useSearchParams()
-  const { source, kind, q, query: filter } = readFilters(params, kinds, defaultQuery)
+  const { source, kind, query: filter } = readFilters(params, kinds, defaultQuery)
   const [kindSource, individualKind] = kind.split(':')
   const setFilter = (changes: Record<string, string | null>) => setParams(previous => {
     const next = new URLSearchParams(previous)
@@ -450,22 +451,7 @@ export function Component() {
     next.delete('id')
     return next
   }, { replace: true, preventScrollReset: true })
-  const [search, setSearch] = useState(q)
-  // The q this page last put in the URL. A URL change from elsewhere (back, the sidebar link) wins over the search box.
-  const pushed = useRef(q)
-  if (q !== pushed.current) {
-    pushed.current = q
-    setSearch(q)
-  }
-  useEffect(() => {
-    const value = search.trim()
-    if (value === pushed.current) return
-    const timer = window.setTimeout(() => {
-      pushed.current = value
-      setFilter({ q: value })
-    }, 250)
-    return () => window.clearTimeout(timer)
-  }, [search])
+  const [search, setSearch] = useUrlSearch({ drop: ['id'], trim: true })
 
   // Quiet refresh: once a minute while the tab is visible, and at once when it comes back after that.
   const [tick, setTick] = useState(0)
