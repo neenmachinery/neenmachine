@@ -7,6 +7,7 @@ members = [
     "neenmachine",
     "neenmachine-core",
     "neenmachine-tts",
+    "nm-svc-dashboard",
 ]
 
 [[package]]
@@ -764,6 +765,7 @@ source = { virtual = "." }
 dependencies = [
     { name = "neenmachine-core" },
     { name = "neenmachine-tts" },
+    { name = "nm-svc-dashboard" },
 ]
 
 [package.dev-dependencies]
@@ -776,6 +778,7 @@ dev = [
 requires-dist = [
     { name = "neenmachine-core", editable = "core" },
     { name = "neenmachine-tts", editable = "services/tts" },
+    { name = "nm-svc-dashboard", editable = "services/dashboard" },
 ]
 
 [package.metadata.requires-dev]
@@ -829,6 +832,21 @@ requires-dist = [
     { name = "num2words", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
     { name = "phonemizer-fork", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
     { name = "spacy", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = ">=3.8,<3.9" },
+    { name = "uvicorn" },
+]
+
+[[package]]
+name = "nm-svc-dashboard"
+version = "0.1.0"
+source = { editable = "services/dashboard" }
+dependencies = [
+    { name = "neenmachine-core" },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "neenmachine-core", editable = "core" },
     { name = "uvicorn" },
 ]
 
