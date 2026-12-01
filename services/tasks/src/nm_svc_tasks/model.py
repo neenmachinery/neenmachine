@@ -1,0 +1,178 @@
+"""Tasks request validation and domain errors."""
+
+import re
+from dataclasses import dataclass
+from typing import Annotated, Literal, get_args
+from urllib.parse import urlsplit
+
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
+
+Status = Literal["backlog", "todo", "in_progress", "done", "canceled"]
+Priority = Literal["none", "low", "medium", "high", "urgent"]
+STATUSES = get_args(Status)
+PRIORITIES = get_args(Priority)
+MAX_INTEGER = 2**63 - 1
+
+
+class TaskError(Exception):
+    def __init__(
+        self, status: int, code: str, detail: str, current: dict | None = None
+    ):
+        super().__init__(detail)
+        self.status = status
+        self.body = {"code": code, "detail": detail}
+        if status == 409:
+            self.body["current"] = current
+
+
+@dataclass(frozen=True)
+class Author:
+    name: str
+    login: str | None = None
+
+
+def _byte_limit(limit: int):
+    def check(value: str) -> str:
+        if len(value.encode("utf-8")) > limit:
+            raise ValueError(f"must be at most {limit} UTF-8 bytes")
+        return value
+
+    return check
+
+
+def _url(value: str) -> str:
+    error = "must be an absolute https:// URL or a local path beginning with /"
+    if "\\" in value or any(c.isspace() or not c.isprintable() for c in value):
+        raise ValueError(error)
+    if value.startswith("/") and not value.startswith("//"):
+        return value
+    try:
+        parts = urlsplit(value)
+        if parts.scheme == "https" and parts.hostname:
+            return value
+    except ValueError:
+        pass
+    raise ValueError(error)
+
+
+Title = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+]
+Description = Annotated[str, Field(max_length=20_000)]
+Body = Annotated[str, AfterValidator(_byte_limit(1024**2))]
+Label = Annotated[
+    str, StringConstraints(strip_whitespace=True, pattern=r"^[a-z0-9][a-z0-9_-]{0,31}$")
+]
+Version = Annotated[int, Field(ge=1, le=MAX_INTEGER)]
+
+
+class Payload(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class Patch(Payload):
+    @model_validator(mode="before")
+    @classmethod
+    def validate_patch(cls, data):
+        if isinstance(data, dict):
+            for field, value in data.items():
+                if value is None:
+                    raise ValueError(f"{field} must not be null")
+            if not data.keys() - {"version", "updated_at"}:
+                raise ValueError("supply at least one mutable field")
+        return data
+
+
+class ProjectCreate(Payload):
+    key: Annotated[
+        str, StringConstraints(strip_whitespace=True, pattern=r"^[A-Z][A-Z0-9]{1,9}$")
+    ]
+    name: Title
+    description: Description = ""
+
+
+class ProjectPatch(Patch):
+    version: Version
+    name: Title | None = None
+    description: Description | None = None
+    archived: bool | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def immutable_key(cls, data):
+        if isinstance(data, dict) and "key" in data:
+            raise ValueError(
+                "project key cannot be changed; create a new project if a different key is required."
+            )
+        return data
+
+
+class Link(Payload):
+    url: Annotated[str, StringConstraints(strip_whitespace=True), AfterValidator(_url)]
+    title: Annotated[str, StringConstraints(strip_whitespace=True)] = ""
+
+
+Labels = Annotated[list[Label], Field(max_length=20)]
+
+
+def _unique_urls(links: list[Link]) -> list[Link]:
+    if len({link.url for link in links}) != len(links):
+        raise ValueError("link URLs must be distinct")
+    return links
+
+
+Links = Annotated[list[Link], Field(max_length=20), AfterValidator(_unique_urls)]
+
+
+class TicketCreate(Payload):
+    title: Title
+    body: Body = ""
+    status: Status = "backlog"
+    priority: Priority = "none"
+    labels: Labels = Field(default_factory=list)
+    links: Links = Field(default_factory=list)
+
+
+class TicketPatch(Patch):
+    version: Version
+    title: Title | None = None
+    body: Body | None = None
+    status: Status | None = None
+    priority: Priority | None = None
+    labels: Labels | None = None
+    links: Links | None = None
+
+
+class DocCreate(Payload):
+    title: Title
+    body: Body = ""
+
+
+class DocPatch(Patch):
+    updated_at: str
+    title: Title | None = None
+    body: Body | None = None
+
+
+class CommentCreate(Payload):
+    body: Annotated[str, AfterValidator(_byte_limit(64 * 1024))]
+
+
+def event_cursor(value: str) -> int:
+    digits = value.lstrip("0") or "0"
+    if (
+        re.fullmatch(r"[0-9]+", value)
+        and len(digits) <= 19
+        and int(digits) <= MAX_INTEGER
+    ):
+        return int(digits)
+    raise TaskError(
+        400, "bad_cursor", f"after must be an integer from 0 to {MAX_INTEGER}."
+    )

@@ -1,0 +1,707 @@
+import re
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from threading import Event, Lock
+
+import pytest
+from fastapi.testclient import TestClient
+from nm_svc_tasks import storage
+from nm_svc_tasks.app import app
+from nm_svc_tasks.model import Author, DocCreate, TaskError, TicketCreate, TicketPatch
+
+API = "/tasks/api"
+PROJECT = f"{API}/projects/NM"
+TICKETS = f"{API}/tickets"
+TICKET = f"{TICKETS}/NM-1"
+EVENTS = f"{API}/events"
+LOCAL = Author("local")
+
+
+@pytest.fixture
+def database(monkeypatch, tmp_path):
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("NM_ALLOWED_LOGINS", raising=False)
+    return tmp_path / "tasks" / "tasks.db"
+
+
+@pytest.fixture
+def client(database):
+    with TestClient(app) as client:
+        yield client
+
+
+def result(response, status=200):
+    assert response.status_code == status, response.text
+    assert response.headers["cache-control"] == "no-store"
+    if status == 204:
+        assert response.content == b""
+        return None
+    return response.json()
+
+
+def create_project(client, key="NM", **fields):
+    return result(
+        client.post(f"{API}/projects", json={"key": key, "name": "Machine", **fields}),
+        201,
+    )
+
+
+def create_ticket(client, **fields):
+    return result(
+        client.post(f"{PROJECT}/tickets", json={"title": "Ship tracker", **fields}), 201
+    )
+
+
+def create_doc(client, **fields):
+    return result(
+        client.post(f"{PROJECT}/docs", json={"title": "Architecture", **fields}), 201
+    )
+
+
+def test_project_crud_archive_search_counts_and_retired_key(client, database):
+    assert result(client.get("/tasks/healthz")) == {"status": "ok"}
+    project = create_project(client, name=" Machine ", description="Straße 100%")
+    assert re.fullmatch(r"[0-9a-f]{32}", project["id"])
+    assert re.fullmatch(r".*\.\d{6}Z", project["created_at"])
+    assert project["created_at"] == project["updated_at"]
+    assert project["name"] == "Machine" and project["version"] == 1
+    assert "next_ticket_number" not in project
+    assert result(client.get(f"{API}/projects/nm")) == project
+    duplicate = result(
+        client.post(f"{API}/projects", json={"key": "NM", "name": "again"}), 409
+    )
+    assert duplicate["code"] == "duplicate_project_key" and duplicate["current"] is None
+    immutable = result(client.patch(PROJECT, json={"version": 1, "key": "XX"}), 422)
+    assert immutable == {
+        "code": "invalid_request",
+        "detail": "body: Value error, project key cannot be changed; create a new project if a different key is required.",
+    }
+
+    create_ticket(client, status="canceled")
+    open_ticket = create_ticket(
+        client, status="todo", labels=["bug"], links=[{"url": "/artifacts"}]
+    )
+    result(
+        client.post(
+            f"{TICKETS}/{open_ticket['key']}/comments",
+            json={"body": "keep until delete"},
+        ),
+        201,
+    )
+    doc = create_doc(client)
+    current = result(client.get(PROJECT))
+    assert (
+        current["ticket_count"],
+        current["open_ticket_count"],
+        current["doc_count"],
+    ) == (2, 1, 1)
+    assert current["version"] == project["version"]
+    assert result(
+        client.get(f"{API}/projects", params={"q": "STRASSE 100%", "limit": 1})
+    ) == {
+        "items": [current],
+        "total": 1,
+        "limit": 1,
+        "offset": 0,
+    }
+    assert result(client.get(f"{API}/projects", params={"q": "%missing"}))["total"] == 0
+    stale = result(client.patch(PROJECT, json={"version": 7, "name": "lost"}), 409)
+    assert stale["code"] == "stale_update" and stale["current"] == current
+
+    archived = result(
+        client.patch(PROJECT, json={"version": 1, "archived": True, "name": "Renamed"})
+    )
+    assert archived["archived"] and archived["version"] == 2
+    assert archived["updated_at"] > project["updated_at"]
+    assert archived["created_at"] == project["created_at"]
+    assert result(client.get(f"{API}/projects"))["total"] == 0
+    for flag in ("true", "all"):
+        assert result(client.get(f"{API}/projects", params={"archived": flag}))[
+            "items"
+        ] == [archived]
+    assert result(client.get(TICKETS))["total"] == 0
+    assert result(client.get(TICKETS, params={"project": "nm"}))["total"] == 2
+    assert result(client.get(TICKET))["project"]["name"] == "Renamed"
+    assert result(client.get(f"{PROJECT}/docs"))["items"][0]["id"] == doc["id"]
+
+    restored = result(client.patch(PROJECT, json={"version": 2, "archived": False}))
+    assert not restored["archived"] and restored["version"] == 3
+    stale = result(client.delete(PROJECT, params={"version": 2}), 409)
+    assert stale["code"] == "stale_update" and stale["current"] == restored
+    feed = result(client.get(EVENTS))
+    result(client.delete(PROJECT, params={"version": 3}), 204)
+    deleted = result(client.get(EVENTS, params={"after": feed["next_after"]}))
+    (event,) = deleted["events"]
+    assert event == {
+        "id": feed["next_after"] + 1,
+        "kind": "project_deleted",
+        "ticket_key": None,
+        "title": "deleted project NM",
+        "url": "/tasks?view=projects&q=NM",
+        "project_key": "NM",
+        "author": {"name": "local", "login": None},
+        "occurred_at": event["occurred_at"],
+    }
+    assert result(client.get(EVENTS)) == deleted
+    for path, code in (
+        (PROJECT, "project"),
+        (TICKET, "ticket"),
+        (f"{API}/docs/{doc['id']}", "doc"),
+    ):
+        assert result(client.get(path), 404)["code"] == f"{code}_not_found"
+    assert (
+        result(client.delete(PROJECT, params={"version": 3}), 404)["code"]
+        == "project_not_found"
+    )
+    assert (
+        result(client.get(f"{API}/projects", params={"archived": "all"}))["total"] == 0
+    )
+    retired = result(
+        client.post(f"{API}/projects", json={"key": "NM", "name": "again"}), 409
+    )
+    assert retired == {
+        "code": "retired_project_key",
+        "detail": "project key NM was deleted and cannot be reused.",
+        "current": None,
+    }
+    with closing(sqlite3.connect(database)) as db:
+        for table in ("tickets", "docs", "comments", "ticket_labels", "ticket_links"):
+            assert db.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
+
+
+def test_ticket_edit_comment_stale_delete_and_number_not_reused(client, database):
+    create_project(client)
+    ticket = create_ticket(
+        client,
+        title=" Ship tracker ",
+        body="  Markdown\n",
+        labels=[" bug "],
+        links=[{"url": "/artifacts/"}],
+    )
+    assert ticket["key"] == "NM-1" and ticket["version"] == 1
+    assert ticket["body"] == "  Markdown\n" and ticket["title"] == "Ship tracker"
+    assert ticket["labels"] == ["bug"] and ticket["links"] == [
+        {"url": "/artifacts/", "title": ""}
+    ]
+    assert result(client.get(TICKET)) == ticket
+    edit = result(
+        client.patch(
+            TICKET,
+            json={
+                "version": 1,
+                "status": "todo",
+                "labels": ["ux"],
+                "links": [{"url": "https://example.org/pr", "title": " PR "}],
+            },
+        )
+    )
+    assert edit["version"] == 2 and edit["updated_at"] > ticket["updated_at"]
+    assert edit["created_at"] == ticket["created_at"] and edit["status"] == "todo"
+    assert edit["labels"] == ["ux"] and edit["links"] == [
+        {"url": "https://example.org/pr", "title": "PR"}
+    ]
+    stale = result(
+        client.patch(
+            TICKET, json={"version": 1, "status": "done", "labels": [], "links": []}
+        ),
+        409,
+    )
+    assert stale["code"] == "stale_update" and stale["current"] == edit
+    assert result(client.get(TICKET)) == edit
+    event_count = result(client.get(EVENTS))["next_after"]
+    edit = result(
+        client.patch(TICKET, json={"version": 2, "status": "todo", "priority": "high"})
+    )
+    assert result(client.get(EVENTS))["next_after"] == event_count
+
+    comments = []
+    for body in ("  first\n", "second"):
+        posted = result(client.post(f"{TICKET}/comments", json={"body": body}), 201)
+        comments.append(posted["comment"])
+        assert posted["comment"]["body"] == body
+        assert posted["ticket_version"] == edit["version"] + len(comments)
+    current = {**edit, "version": posted["ticket_version"], "comment_count": 2}
+    stale = result(client.delete(TICKET, params={"version": edit["version"]}), 409)
+    assert stale["code"] == "stale_update" and stale["current"] == current
+    assert result(
+        client.get(f"{TICKET}/comments", params={"limit": 1, "offset": 1})
+    ) == {
+        "items": comments[1:],
+        "total": 2,
+        "limit": 1,
+        "offset": 1,
+    }
+    assert result(client.get(f"{TICKET}/comments"))["items"] == comments
+    result(client.delete(TICKET, params={"version": current["version"]}), 204)
+    assert result(client.get(f"{TICKET}/comments"), 404)["code"] == "ticket_not_found"
+    with closing(sqlite3.connect(database)) as db:
+        for table in ("comments", "ticket_labels", "ticket_links"):
+            assert db.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
+    assert create_ticket(client)["key"] == "NM-2"
+    feed = result(client.get(EVENTS))["events"]
+    assert [e["kind"] for e in feed] == [
+        "ticket_created",
+        "ticket_status_changed",
+        "ticket_commented",
+        "ticket_commented",
+        "ticket_created",
+    ]
+    assert feed[0]["title"] == "created NM-1: Ship tracker"
+    assert feed[0]["url"] == "/tasks?view=tickets&project=NM&id=NM-1"
+    assert "first" not in feed[2]["title"]
+
+
+def test_doc_updated_at_precondition_and_search(client):
+    create_project(client)
+    older = create_doc(client, body="\n text \n")
+    newer = create_doc(client, body="another TEXT")
+    url = f"{API}/docs/{older['id']}"
+    assert result(client.get(url)) == older
+    assert result(client.get(f"{PROJECT}/docs", params={"q": "text", "limit": 1})) == {
+        "items": [newer],
+        "total": 2,
+        "limit": 1,
+        "offset": 0,
+    }
+    assert result(
+        client.get(
+            f"{PROJECT}/docs", params={"q": "architecture", "limit": 1, "offset": 1}
+        )
+    )["items"] == [older]
+    edit = result(
+        client.patch(
+            url, json={"updated_at": older["updated_at"], "title": " Old now new "}
+        )
+    )
+    assert (
+        edit["updated_at"] > older["updated_at"]
+        and edit["created_at"] == older["created_at"]
+    )
+    assert edit["title"] == "Old now new" and edit["body"] == "\n text \n"
+    for response in (
+        client.patch(url, json={"updated_at": older["updated_at"], "body": "lost"}),
+        client.delete(url, params={"updated_at": older["updated_at"]}),
+    ):
+        stale = result(response, 409)
+        assert stale["code"] == "stale_update" and stale["current"] == edit
+    result(client.delete(url, params={"updated_at": edit["updated_at"]}), 204)
+    assert result(client.get(url), 404)["code"] == "doc_not_found"
+
+
+def test_ticket_filters_summary_order_and_pagination(client):
+    create_project(client)
+    specifications = [
+        ("todo", "urgent", ["bug", "ux"]),
+        ("backlog", "low", ["bug", "ux"]),
+        ("backlog", "high", ["bug", "ux"]),
+        ("backlog", "high", ["bug", "ux"]),
+        ("backlog", "urgent", ["bug"]),
+        ("done", "urgent", ["bug", "ux"]),
+    ]
+    for status, priority, labels in specifications:
+        create_ticket(
+            client, status=status, priority=priority, labels=labels, body="Cache"
+        )
+    query = {
+        "project": "nm",
+        "q": "cAcHe",
+        "status": "todo,backlog",
+        "priority": "urgent,high,low",
+        "label": ["bug", "ux"],
+        "limit": 2,
+    }
+    first = result(client.get(TICKETS, params=query))
+    assert first["total"] == 4 and first["limit"] == 2 and first["offset"] == 0
+    assert [t["number"] for t in first["items"]] == [4, 3]
+    assert not {"body", "links", "created_by", "updated_by"} & first["items"][0].keys()
+    assert [
+        t["number"]
+        for t in result(client.get(TICKETS, params={**query, "offset": 2}))["items"]
+    ] == [2, 1]
+    assert [
+        t["key"] for t in result(client.get(TICKETS, params={"q": "nm-3"}))["items"]
+    ] == ["NM-3"]
+    assert result(client.get(TICKETS, params={"q": "SHIP TRACKER"}))["total"] == 6
+
+
+def test_author_precedence_and_shared_guard(client, monkeypatch):
+    cases = [
+        ({}, {"name": "local", "login": None}),
+        (
+            {"tailscale-user-login": "operator@example.org"},
+            {"name": "operator@example.org", "login": "operator@example.org"},
+        ),
+        (
+            {
+                "X-Neenmachine-Author": "  agent  ",
+                "tailscale-user-login": "operator@example.org",
+            },
+            {"name": "agent", "login": "operator@example.org"},
+        ),
+        (
+            [("tailscale-user-login", "one"), ("tailscale-user-login", "two")],
+            {"name": "local", "login": None},
+        ),
+        ({"X-Neenmachine-Author": "claimed"}, {"name": "claimed", "login": None}),
+    ]
+    for i, (headers, expected) in enumerate(cases):
+        project = result(
+            client.post(
+                f"{API}/projects",
+                json={"key": f"P{i}", "name": "identity"},
+                headers=headers,
+            ),
+            201,
+        )
+        assert project["created_by"] == project["updated_by"] == expected
+    for headers in (
+        {"X-Neenmachine-Author": " "},
+        {"X-Neenmachine-Author": "a\tb"},
+        {"X-Neenmachine-Author": "a" * 101},
+    ):
+        assert (
+            result(
+                client.post(
+                    f"{API}/projects",
+                    json={"key": "NM", "name": "invalid"},
+                    headers=headers,
+                ),
+                422,
+            )["code"]
+            == "invalid_request"
+        )
+    monkeypatch.setenv("NM_ALLOWED_LOGINS", "operator@example.org")
+    for headers, detail in (
+        (
+            {
+                "Origin": "https://other.example.org",
+                "X-Neenmachine-Author": "operator@example.org",
+            },
+            "Cross-origin mutation denied",
+        ),
+        (
+            {
+                "tailscale-user-login": "forged@example.org",
+                "X-Neenmachine-Author": "operator@example.org",
+            },
+            "Tailnet login not allowed",
+        ),
+    ):
+        assert result(
+            client.post(
+                f"{API}/projects", json={"key": "NM", "name": "denied"}, headers=headers
+            ),
+            403,
+        ) == {"detail": detail}
+    assert create_project(client)["created_by"] == {"name": "local", "login": None}
+    ticket = create_ticket(client)
+    headers = {
+        "X-Neenmachine-Author": "agent",
+        "tailscale-user-login": "operator@example.org",
+    }
+    content = result(
+        client.post(f"{TICKET}/comments", json={"body": "comment"}, headers=headers),
+        201,
+    )
+    expected = {"name": "agent", "login": "operator@example.org"}
+    assert content["comment"]["author"] == expected
+    assert result(client.get(TICKET))["updated_by"] == ticket["updated_by"]
+    assert result(client.get(EVENTS))["events"][-1]["author"] == expected
+
+
+@pytest.mark.parametrize(
+    ("path", "payload", "field"),
+    [
+        ("/projects", {"key": "nm", "name": "Machine"}, "key"),
+        ("/projects", {"key": "NM", "name": " "}, "name"),
+        (
+            "/projects",
+            {"key": "NM", "name": "Machine", "description": "x" * 20_001},
+            "description",
+        ),
+        ("/projects/NM/tickets", {"title": "x", "status": "open"}, "status"),
+        ("/projects/NM/tickets", {"title": "x", "priority": "critical"}, "priority"),
+        ("/projects/NM/tickets", {"title": "x", "labels": ["Bad Label"]}, "labels.0"),
+        (
+            "/projects/NM/tickets",
+            {"title": "x", "labels": [f"x{i}" for i in range(21)]},
+            "labels",
+        ),
+        (
+            "/projects/NM/tickets",
+            {"title": "x", "links": [{"url": f"/docs/{i}"} for i in range(21)]},
+            "links",
+        ),
+        (
+            "/projects/NM/tickets",
+            {"title": "x", "links": [{"url": "http://example.org"}]},
+            "links.0.url",
+        ),
+        (
+            "/projects/NM/tickets",
+            {"title": "x", "links": [{"url": "//example.org"}]},
+            "links.0.url",
+        ),
+        (
+            "/projects/NM/tickets",
+            {"title": "x", "links": [{"url": "/x", "kind": "file"}]},
+            "links.0.kind",
+        ),
+        (
+            "/projects/NM/tickets",
+            {"title": "x", "body": "é" * (512 * 1024 + 1)},
+            "body",
+        ),
+        ("/projects/NM/docs", {"title": "x" * 201}, "title"),
+        ("/tickets/NM-1/comments", {"body": "é" * (32 * 1024 + 1)}, "body"),
+    ],
+)
+def test_invalid_create_fields(client, path, payload, field):
+    error = result(client.post(f"{API}{path}", json=payload), 422)
+    assert error.keys() == {"detail", "code"}
+    assert error["code"] == "invalid_request" and error["detail"].startswith(
+        f"{field}:"
+    )
+
+
+def test_invalid_query_patch_and_json_shape(client):
+    for query in (
+        {"status": "todo,open"},
+        {"priority": "invalid"},
+        {"q": "x" * 257},
+        {"limit": 0},
+        {"offset": -1},
+        {"label": "Bad!"},
+    ):
+        error = result(client.get(TICKETS, params=query), 422)
+        assert error["code"] == "invalid_request" and error["detail"].startswith(
+            next(iter(query))
+        )
+    for patch in (
+        {"version": "1", "name": " x "},
+        {"version": True, "name": "x"},
+        {"version": 1},
+        {"version": 1, "name": None},
+        {"name": "x"},
+    ):
+        assert (
+            result(client.patch(PROJECT, json=patch), 422)["code"] == "invalid_request"
+        )
+    assert result(client.delete(TICKET), 422)["code"] == "invalid_request"
+    assert result(client.delete(f"{API}/docs/id"), 422)["code"] == "invalid_request"
+    assert (
+        result(
+            client.post(
+                f"{API}/projects",
+                content="{oops",
+                headers={"Content-Type": "application/json"},
+            ),
+            422,
+        )["code"]
+        == "invalid_request"
+    )
+    for after in ("-1", "x", "9223372036854775808", "1" * 5000):
+        error = result(client.get(EVENTS, params={"after": after}), 400)
+        assert error["code"] == "bad_cursor" and "after" in error["detail"]
+    assert result(client.get(EVENTS, params={"after": 2**63 - 1})) == {
+        "events": [],
+        "next_after": 2**63 - 1,
+        "has_more": False,
+    }
+
+
+def test_event_cursor_drains_burst_with_deleted_gaps(client):
+    create_project(client)
+    create_project(client, key="OT")
+    create_ticket(client)
+    for i in range(201):
+        storage.create_ticket("OT", TicketCreate(title=f"task {i}"), LOCAL)
+    create_ticket(client)
+    first = result(client.get(EVENTS))
+    assert first["has_more"] and first["next_after"] == 200
+    assert [e["id"] for e in first["events"]] == list(range(1, 201))
+    result(client.delete(PROJECT, params={"version": 1}), 204)
+    second = result(client.get(EVENTS, params={"after": first["next_after"]}))
+    assert [e["id"] for e in second["events"]] == [201, 202, 204]
+    assert not second["has_more"] and second["next_after"] == 204
+    assert second["events"][-1]["kind"] == "project_deleted"
+    assert result(client.get(EVENTS, params={"after": 204})) == {
+        "events": [],
+        "next_after": 204,
+        "has_more": False,
+    }
+
+
+def test_outbox_failure_rolls_back_writes(client, database):
+    create_project(client)
+    with closing(sqlite3.connect(database)) as db:
+        db.execute(
+            "CREATE TRIGGER break_outbox BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'outbox failed'); END"
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="outbox failed"):
+            storage.create_ticket(
+                "NM", TicketCreate(title="not committed", labels=["test"]), LOCAL
+            )
+        assert result(client.get(TICKETS))["total"] == 0
+        assert result(client.get(EVENTS))["events"] == []
+        db.execute("DROP TRIGGER break_outbox")
+        ticket = create_ticket(client, labels=["old"], links=[{"url": "/old"}])
+        assert ticket["number"] == 1
+        doc = create_doc(client)
+        before = result(client.get(EVENTS))
+        db.execute(
+            "CREATE TRIGGER break_outbox BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'outbox failed'); END"
+        )
+        for write in (
+            lambda: storage.update_ticket(
+                "NM-1",
+                TicketPatch(version=1, labels=["new"], links=[], status="done"),
+                LOCAL,
+            ),
+            lambda: storage.add_comment("NM-1", "uncommitted", LOCAL),
+            lambda: storage.delete_project("NM", 1, LOCAL),
+        ):
+            with pytest.raises(sqlite3.IntegrityError, match="outbox failed"):
+                write()
+            assert result(client.get(TICKET)) == ticket
+            assert result(client.get(f"{API}/docs/{doc['id']}")) == doc
+            assert result(client.get(f"{TICKET}/comments"))["total"] == 0
+            assert result(client.get(EVENTS)) == before
+            assert result(client.get(PROJECT))["version"] == 1
+
+
+def test_busy_timeout_maps_to_retryable_503(client, database, monkeypatch):
+    monkeypatch.setattr(storage, "BUSY_TIMEOUT_MS", 1)
+    create_project(client)
+    with closing(sqlite3.connect(database)) as lock:
+        lock.execute("BEGIN IMMEDIATE")
+        error = result(client.post(f"{PROJECT}/tickets", json={"title": "busy"}), 503)
+        assert error["code"] == "database_busy" and "retry" in error["detail"]
+    assert create_ticket(client)["number"] == 1
+
+
+def race_writes(monkeypatch, first, second):
+    """Overlap two storage calls on real connections and control who gets the lock first."""
+    first_begin, first_read, second_begin, release = Event(), Event(), Event(), Event()
+    connect = storage.connect
+    connections = []
+    mutex = Lock()
+
+    def observe_connection(service):
+        db = connect(service)
+        with mutex:
+            connections.append(db)
+            ordinal = len(connections)
+
+        def trace(sql):
+            if ordinal == 1 and sql == "BEGIN IMMEDIATE":
+                first_begin.set()
+            if ordinal == 1 and sql.startswith("SELECT") and not first_read.is_set():
+                first_read.set()
+                release.wait(5)
+            if ordinal == 2 and sql == "BEGIN IMMEDIATE":
+                second_begin.set()
+
+        db.set_trace_callback(trace)
+        return db
+
+    with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=2) as pool:
+        patch.setattr(storage, "connect", observe_connection)
+        started = pool.submit(first)
+        try:
+            assert first_read.wait(4), "first writer never reached its transaction read"
+            assert first_begin.is_set(), "first writer read before BEGIN IMMEDIATE"
+            waiting = pool.submit(second)
+            assert second_begin.wait(4), "second writer never reached BEGIN IMMEDIATE"
+        finally:
+            release.set()
+        results = []
+        for future in (started, waiting):
+            try:
+                results.append(future.result(timeout=10))
+            except TaskError as exc:
+                results.append(exc)
+        assert len(connections) == 2 and connections[0] is not connections[1]
+    return results
+
+
+@pytest.mark.parametrize("child_kind", ["ticket", "doc"])
+@pytest.mark.parametrize("delete_first", [False, True])
+def test_two_connections_create_vs_project_delete(
+    client, database, monkeypatch, child_kind, delete_first
+):
+    project = create_project(client)
+
+    def create():
+        if child_kind == "ticket":
+            return storage.create_ticket(
+                "NM",
+                TicketCreate(title="racing", labels=["race"], links=[{"url": "/race"}]),
+                LOCAL,
+            )
+        return storage.create_doc("NM", DocCreate(title="racing"), LOCAL)
+
+    def delete():
+        return storage.delete_project("NM", project["version"], LOCAL)
+
+    if delete_first:
+        deleted, created = race_writes(monkeypatch, delete, create)
+        assert isinstance(created, TaskError)
+        assert created.status == 404 and created.body["code"] == "project_not_found"
+    else:
+        created, deleted = race_writes(monkeypatch, create, delete)
+        assert created["title"] == "racing"
+    assert deleted is None
+    assert result(client.get(PROJECT), 404)["code"] == "project_not_found"
+    assert [e["kind"] for e in result(client.get(EVENTS))["events"]] == [
+        "project_deleted"
+    ]
+    with closing(sqlite3.connect(database)) as db:
+        for table in ("tickets", "docs", "ticket_labels", "ticket_links"):
+            assert db.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
+
+
+@pytest.mark.parametrize("delete_first", [False, True])
+def test_two_connections_ticket_update_vs_project_delete(
+    client, monkeypatch, delete_first
+):
+    project = create_project(client)
+    ticket = create_ticket(client)
+
+    def update():
+        return storage.update_ticket(
+            "NM-1", TicketPatch(version=ticket["version"], status="done"), LOCAL
+        )
+
+    def delete():
+        return storage.delete_project("NM", project["version"], LOCAL)
+
+    if delete_first:
+        deleted, updated = race_writes(monkeypatch, delete, update)
+        assert isinstance(updated, TaskError)
+        assert updated.status == 404 and updated.body["code"] == "ticket_not_found"
+    else:
+        updated, deleted = race_writes(monkeypatch, update, delete)
+        assert updated["status"] == "done" and updated["version"] == 2
+    assert deleted is None
+    assert result(client.get(TICKET), 404)["code"] == "ticket_not_found"
+    assert [e["kind"] for e in result(client.get(EVENTS))["events"]] == [
+        "project_deleted"
+    ]
+
+
+def test_two_connections_concurrent_ticket_creation_get_distinct_numbers(
+    client, monkeypatch
+):
+    create_project(client)
+
+    def create():
+        return storage.create_ticket("NM", TicketCreate(title="concurrent"), LOCAL)
+
+    first, second = race_writes(monkeypatch, create, create)
+    assert (first["key"], second["key"]) == ("NM-1", "NM-2")
+    assert [e["ticket_key"] for e in result(client.get(EVENTS))["events"]] == [
+        "NM-1",
+        "NM-2",
+    ]

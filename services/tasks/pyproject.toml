@@ -1,0 +1,15 @@
+[project]
+name = "neenmachine-service-tasks"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["neenmachine-core"]
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.sources]
+neenmachine-core = { workspace = true }
+
+[tool.uv.build-backend]
+module-name = "nm_svc_tasks"

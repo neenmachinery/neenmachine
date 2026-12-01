@@ -13,6 +13,7 @@ const pages: Page[] = [
   { path: '/tts', name: 'tts', lazy: () => import('./pages/tts') },
   { path: '/hello', name: 'hello', lazy: () => import('./pages/hello') },
   { path: '/relay', name: 'relay', lazy: () => import('./pages/relay') },
+  { path: '/tasks', name: 'tasks', lazy: () => import('./pages/tasks') },
 ]
 
 // Detail routes: pages that are not in the nav.
