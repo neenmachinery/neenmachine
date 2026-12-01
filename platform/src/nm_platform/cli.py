@@ -20,6 +20,7 @@ from .render import ADMIN_PORT, agent_plist, caddyfile, label, log_paths, servic
 from .scaffold import create, next_port
 
 REPO = Path(__file__).resolve().parents[3]
+TAILSCALE = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 
 
 def local_path(path: Path, root: Path) -> Path:
@@ -132,6 +133,8 @@ def main() -> int:
     for command in ("up", "down"):
         commands.add_parser(command).add_argument("name", nargs="?")
     commands.add_parser("status")
+    commands.add_parser("expose", help="share the Caddy gateway on the tailnet")
+    commands.add_parser("unexpose", help="reset this host's Serve configuration")
     runs = commands.add_parser("runs", help="show recent run receipts")
     runs.add_argument("service")
     runs.add_argument("--limit", type=int, default=20)
@@ -159,6 +162,10 @@ def run(args: argparse.Namespace) -> None:
     os.environ["NM_HOME"] = str(nm_home)
     load_env(REPO)
 
+    if args.command == "unexpose":
+        _tailscale_serve("reset")
+        return
+
     services = local_path(REPO / "services", REPO)
     for path in services.glob("*/service.toml"):
         local_path(path, services)
@@ -180,6 +187,15 @@ def run(args: argparse.Namespace) -> None:
             _runs(manifests[args.service], args.limit, home)
         case "logs":
             _logs(args.name, args.f, manifests, home)
+        case "expose":
+            gateway_port, _ = _ports(manifests)
+            _tailscale_serve("--bg", "--https=443", f"http://{LOOPBACK}:{gateway_port}")
+
+
+def _tailscale_serve(*args: str) -> None:
+    subprocess.run(
+        [os.environ.get("NM_TAILSCALE") or TAILSCALE, "serve", *args], check=True
+    )
 
 
 def _ports(manifests: dict[str, Manifest]) -> tuple[int, set[int]]:

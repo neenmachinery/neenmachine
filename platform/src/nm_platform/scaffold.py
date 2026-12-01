@@ -23,7 +23,7 @@ from nm_core.web import mount_ui
 
 repo = Path(__file__).resolve().parents[4]
 load_env(repo)
-manifest = load_manifest(repo / "services" / {name!r} / "service.toml")
+manifest = load_manifest(repo / "services" / "{name}" / "service.toml")
 
 
 @asynccontextmanager
@@ -31,7 +31,10 @@ async def lifespan(app: FastAPI):
     stop = Event()
     ready: Future[None] = Future()
     scheduler = Thread(
-        target=run_scheduler, args=(manifest, stop), kwargs={{"ready": ready}}, daemon=True
+        target=run_scheduler,
+        args=(manifest, stop),
+        kwargs={{"ready": ready}},
+        daemon=True,
     )
     scheduler.start()
     try:
