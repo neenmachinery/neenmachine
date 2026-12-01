@@ -3,9 +3,9 @@
 {% block content %}
 <h1>hello from neenmachine</h1>
 <dl>
-  <dt>server time (utc)</dt>
-  <dd><time datetime="{{ server_time }}">{{ server_time }}</time></dd>
-  <dt>last successful scheduled run (utc)</dt>
-  <dd>{% if last_run %}<time datetime="{{ last_run }}">{{ last_run }}</time>{% else %}not yet run{% endif %}</dd>
+  <dt>server time</dt>
+  <dd><time datetime="{{ server_time }}">{{ local_time(server_time) }}</time></dd>
+  <dt>last successful scheduled run</dt>
+  <dd>{% if last_run %}<time datetime="{{ last_run }}">{{ local_time(last_run) }}</time>{% else %}not yet run{% endif %}</dd>
 </dl>
 {% endblock %}

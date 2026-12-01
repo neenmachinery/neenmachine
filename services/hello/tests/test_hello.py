@@ -32,9 +32,7 @@ def test_lifespan_renders_persisted_heartbeat_and_stops_scheduler(
                 [(recorded_at,)] = db.execute("SELECT recorded_at FROM heartbeats")
             response = hello.page(request)
             assert response.context["last_run"] == recorded_at
-            assert f'<time datetime="{recorded_at}">{recorded_at}</time>'.encode() in (
-                response.body
-            )
+            assert f'<time datetime="{recorded_at}">'.encode() in response.body
 
     asyncio.run(exercise())
     assert len(stopped) == 1

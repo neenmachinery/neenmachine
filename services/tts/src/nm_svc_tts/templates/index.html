@@ -38,8 +38,10 @@
   .tts-speak:disabled:active { transform: none; }
   .tts-keys { display: none; color: var(--tts-muted); font-size: 0.875rem; }
   .tts-keys kbd { font: inherit; font-family: ui-monospace, monospace; padding: 0 0.3rem; border: 1px solid var(--nm-line); border-radius: 2px; }
+  .tts-limit { margin: 0.35rem 0 0; color: var(--tts-bad); font-weight: 600; }
+  .tts-limit:empty { display: none; }
   .tts-status { min-height: 1.55em; margin: 0.75rem 0 0; color: var(--tts-muted); font-variant-numeric: tabular-nums; }
-  .tts-status.tts-error { color: var(--tts-bad); font-weight: 600; }
+  .tts-status:has(#tts-error:not(:empty)) { color: var(--tts-bad); font-weight: 600; }
   .tts-status.tts-busy::before {
     content: ""; display: inline-block; width: 0.6rem; height: 0.6rem; margin-right: 0.5rem;
     background: currentColor; border-radius: 1px; animation: tts-pulse 1s linear infinite alternate;
@@ -75,10 +77,11 @@
   <div>
     <div class="tts-label-row">
       <label for="tts-text">text</label>
-      <span class="tts-count" id="tts-count" aria-live="polite">0 / {{ max_text }}</span>
+      <span class="tts-count" id="tts-count">0 / {{ max_text }}</span>
     </div>
     <textarea id="tts-text" name="text" rows="6" required spellcheck="true"
-      aria-describedby="tts-count" placeholder="type or paste english text"></textarea>
+      aria-describedby="tts-count tts-limit" placeholder="type or paste english text"></textarea>
+    <p class="tts-limit" id="tts-limit" aria-live="polite"></p>
   </div>
 
   <div class="tts-options">
@@ -112,7 +115,8 @@
   </div>
 </form>
 
-<p class="tts-status" id="tts-status" role="status"></p>
+<!-- Only phase changes go into the live regions; the elapsed time is visual only. -->
+<p class="tts-status" id="tts-status"><span id="tts-phase" role="status" aria-live="polite"></span><span id="tts-error" role="alert"></span><span id="tts-elapsed" aria-hidden="true"></span></p>
 
 <div class="tts-result" id="tts-result" hidden>
   <audio id="tts-audio" controls preload="auto"></audio>
@@ -125,7 +129,8 @@
   const $ = (id) => document.getElementById(id);
   const form = $('tts-form'), text = $('tts-text'), count = $('tts-count'), speak = $('tts-speak');
   const speed = $('tts-speed'), speedValue = $('tts-speed-value'), format = $('tts-format');
-  const statusLine = $('tts-status'), modelLine = $('tts-model');
+  const statusLine = $('tts-status'), phase = $('tts-phase'), errorLine = $('tts-error');
+  const elapsed = $('tts-elapsed'), limit = $('tts-limit'), modelLine = $('tts-model');
   const result = $('tts-result'), audio = $('tts-audio'), download = $('tts-download');
   let busy = false, audioUrl = null;
 
@@ -137,11 +142,17 @@
     const n = length();
     count.textContent = `${n} / ${MAX}`;
     count.classList.toggle('tts-over', n > MAX);
+    const over = n - MAX;
+    put(limit, over > 0 ? `remove ${over} character${over === 1 ? '' : 's'} to speak.` : '');
     speak.disabled = busy || n > MAX || !text.value.trim();
   };
-  const setStatus = (message, kind = '') => {
-    statusLine.textContent = message;
-    statusLine.className = 'tts-status' + (kind ? ` tts-${kind}` : '');
+  // Write a live region only when its text changes, so polling does not repeat announcements.
+  const put = (node, message) => { if (node.textContent !== message) node.textContent = message; };
+  const setStatus = (message, kind = '', time = '') => {
+    put(kind === 'error' ? errorLine : phase, message);
+    put(kind === 'error' ? phase : errorLine, '');
+    put(elapsed, time);
+    statusLine.classList.toggle('tts-busy', kind === 'busy');
   };
   const health = async () => {
     try {
@@ -191,8 +202,8 @@
       if (cold && (await health())) cold = false;
       if (!busy) return;
       setStatus(cold
-        ? `loading the model. the first request can take a while, longer if it downloads weights.${working()}`
-        : `synthesizing…${working()}`, 'busy');
+        ? 'loading the model. the first request can take a while, longer if it downloads weights.'
+        : 'synthesizing…', 'busy', working());
     };
     tick();
     const timer = setInterval(tick, 1000);
