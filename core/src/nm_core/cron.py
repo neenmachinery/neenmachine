@@ -13,7 +13,8 @@ _ITEM = r"(?:\*|[0-9]+(?:-[0-9]+)?)(?:/[1-9][0-9]*)?"
 _FIELD = re.compile(rf"{_ITEM}(?:,{_ITEM})*")
 
 
-def _schedule_zone() -> ZoneInfo:
+def schedule_zone() -> ZoneInfo:
+    """The zone for schedules and displayed times: NM_TZ, else the host zone."""
     if (name := os.environ.get("NM_TZ")) is not None:
         try:
             return ZoneInfo(name)
@@ -40,7 +41,7 @@ class Cron:
         """
         if after.utcoffset() is None:
             raise ValueError("after must be a timezone-aware datetime")
-        zone = tz if tz is not None else _schedule_zone()
+        zone = tz if tz is not None else schedule_zone()
         runs = croniter(self.expression, after.astimezone(zone))
         while (run := runs.get_next(datetime)).fold:
             continue

@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from nm_core.config import data_dir
 from nm_core.cron import parse_cron
 from nm_core.manifest import LOOPBACK, Manifest, ManifestError, discover
-from nm_core.web import mount_ui
+from nm_core.web import REVISION, mount_ui
 
 # The workspace installs this package editable, so the source tree locates the repo.
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -142,11 +142,7 @@ def relative(iso: str, now: str) -> str:
     return f"in {text}" if seconds > 0 else f"{text} ago"
 
 
-def local_time(iso: str) -> str:
-    return datetime.fromisoformat(iso).astimezone().strftime("%a %d %b %H:%M")
-
-
-templates.env.globals.update(relative=relative, local_time=local_time)
+templates.env.globals["relative"] = relative
 
 
 @app.get("/healthz")
@@ -156,7 +152,7 @@ def healthz() -> dict:
 
 @app.get("/api/services")
 async def api_services() -> dict:
-    return await collect()
+    return {**await collect(), "revision": REVISION}
 
 
 @app.get("/", include_in_schema=False)

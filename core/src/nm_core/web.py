@@ -1,5 +1,7 @@
 """Mount the shared stylesheet and build templates for a FastAPI app."""
 
+import subprocess
+from datetime import datetime
 from importlib.resources import files
 from pathlib import Path
 
@@ -13,6 +15,7 @@ from jinja2 import (
     select_autoescape,
 )
 
+from . import cron
 from ._validation import service_route
 from .manifest import ManifestError, discover
 
@@ -56,4 +59,36 @@ def mount_ui(app: FastAPI, route: str, templates_dir: Path) -> Jinja2Templates:
     )
     env.globals["nm_css_path"] = css_path
     env.globals["nm_nav"] = _nav()
+    env.globals["nm_revision"] = REVISION
+    env.globals["local_time"] = local_time
     return Jinja2Templates(env=env)
+
+
+def local_time(iso: str) -> str:
+    """Render an ISO timestamp in the schedule zone, e.g. 'Mon 30 Nov 22:58 PST'."""
+    return (
+        datetime.fromisoformat(iso)
+        .astimezone(cron.schedule_zone())
+        .strftime("%a %d %b %H:%M %Z")
+    )
+
+
+def _revision() -> str:
+    """Short git sha of the checkout, read once so testers can see what is deployed."""
+    try:
+        return (
+            subprocess.run(
+                ["git", "rev-parse", "--short", "HEAD"],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=True,
+            ).stdout.strip()
+            or "unknown"
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+REVISION = _revision()
