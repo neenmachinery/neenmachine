@@ -17,17 +17,18 @@ export function followUrl(state: SearchSync, q: string): SearchSync {
 export function useUrlSearch({ drop, dropWhenCleared = [], trim = false }: { drop: string[]; dropWhenCleared?: string[]; trim?: boolean }) {
   const [params, setParams] = useSearchParams()
   const q = params.get('q') ?? ''
-  const [state, setState] = useState({ box: q, seen: q })
+  const [box, setBox] = useState(q)
+  const [seen, setSeen] = useState(q)
   // Set in the timer, before the URL commits, so it lives in a ref.
   const written = useRef(q)
-  const current = { ...state, written: written.current }
-  const next = followUrl(current, q)
-  if (next !== current) {
+  const next = followUrl({ box, seen, written: written.current }, q)
+  if (next.seen !== seen) {
+    setSeen(next.seen)
     written.current = next.written
-    setState({ box: next.box, seen: next.seen })
+    // Only a URL change from elsewhere sets the box; our own echo leaves it (and keys queued since) alone.
+    if (next.box !== box) setBox(next.box)
   }
 
-  const { box } = state
   useEffect(() => {
     const value = trim ? box.trim() : box
     if (value === written.current) return
@@ -47,5 +48,5 @@ export function useUrlSearch({ drop, dropWhenCleared = [], trim = false }: { dro
     return () => window.clearTimeout(timer)
   }, [box, setParams])
 
-  return [box, (box: string) => setState((state) => ({ ...state, box }))] as const
+  return [box, setBox] as const
 }
