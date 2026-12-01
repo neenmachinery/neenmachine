@@ -5,7 +5,7 @@
   color-scheme: light dark;
   --fg: #1f2023;
   --muted: #62656c;
-  --faint: #8a8d94;
+  --faint: #6b6e75;
   --bg: #ffffff;
   --bg-sidebar: #f7f7f8;
   --bg-group: #f9f9fa;
@@ -21,7 +21,7 @@
   --shadow-pop: 0 4px 16px rgb(0 0 0 / .12), 0 0 0 1px rgb(0 0 0 / .06);
   --green: #2e9a63;
   --purple: #8250df;
-  --red: #d64545;
+  --red: #d13f3f;
   --yellow: #c99a06;
   --orange: #d9731a;
   --indigo: #5e6ad2;
@@ -42,7 +42,7 @@
   :root {
     --fg: #e4e5e9;
     --muted: #9b9ea6;
-    --faint: #73767e;
+    --faint: #868991;
     --bg: #191a1d;
     --bg-sidebar: #141517;
     --bg-group: #1d1e22;
@@ -150,19 +150,10 @@ h2 { margin: 2rem 0 .75rem; font-size: 15px; font-weight: 600; }
   .icon-button { width: var(--target); height: var(--target); }
 }
 
-/* Dashboard: a summary line, then services like posts in a blog index. */
+/* Summary and meta lines (artifacts, activity). */
 .summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 1.5ch; margin-bottom: 1.75rem; color: var(--muted); font-size: .9em; }
 .summary strong { color: var(--fg); }
-.entries { margin: 0; padding: 0; list-style: none; }
-.entries li { padding-block: .4rem; }
-.entries li > a { display: inline-block; font-weight: 500; text-decoration: none; }
-/* The entry's target grows up into the gap above, never down over its meta line (36px, not 44px). */
-.entries li > a::after { top: -.8rem; bottom: 0; height: auto; translate: -50% 0; }
-@media (hover: hover) { .entries li > a:hover { text-decoration: underline; text-decoration-color: var(--faint); } }
 .meta { display: flex; flex-wrap: wrap; gap: 0 1.5ch; margin: 0; color: var(--muted); font-size: .9em; }
-/* A down service or a failed job leaves the muted grey, so it is the one line that stands out. */
-.meta :is(.down, .failed) { color: var(--fg); }
-.entries li.down > a { font-weight: 700; }
 .alert { font-weight: 500; }
 
 /* Quiet text actions (refresh): look like text, with a full tap target. */
@@ -176,54 +167,12 @@ dl { display: flex; flex-wrap: wrap; gap: .75rem 3rem; margin: 1.5rem 0 0; }
 dt { color: var(--muted); font-size: .9em; }
 dd { margin: 0; }
 
-/* Text to speech */
+/* Artifacts page heading (old layout until slice 2 restyles it). */
 .page-heading p { margin: 0; }
-.tts form { display: grid; gap: 1.5rem; margin-top: 2rem; }
-.tts label { display: block; margin-bottom: .4rem; color: var(--muted); font-size: .9em; }
-.label-row { display: flex; justify-content: space-between; gap: 1rem; }
-.count { color: var(--faint); font-size: .9em; }
-.tts textarea, .tts select {
-  box-sizing: border-box; width: 100%; min-height: var(--target); padding: .45rem .65rem;
-  border: 1px solid var(--line-control); border-radius: 4px; background: none; color: inherit; font: inherit;
-}
-.tts textarea { display: block; resize: vertical; line-height: 1.55; }
-.tts select option { background: var(--bg); }
-.tts textarea::placeholder { color: var(--faint); }
-.tts :is(textarea, select):focus-visible { border-color: var(--fg); outline-offset: 0; border-radius: 4px; }
-.options { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 1.5rem; }
-.speed { display: flex; align-items: center; gap: 1rem; min-height: var(--target); }
-/* A taller box around the native slider: the track stays thin, the target is 44px. */
-.speed input { flex: 1; height: var(--target); margin: 0; accent-color: var(--fg); }
-.actions, .result { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.5rem; }
-.keys { color: var(--faint); font-size: .9em; }
-.tts button, .tts .button {
-  display: inline-flex; align-items: center; justify-content: center; min-height: var(--target); padding: 0 1rem;
-  border: 1px solid var(--line-control); border-radius: 4px; background: none; color: var(--fg); font: inherit;
-  text-decoration: none; cursor: pointer; touch-action: manipulation; transition: color .15s, border-color .15s, scale .1s;
-}
-.tts button:hover:not(:disabled), .tts .button:hover { border-color: var(--fg); color: var(--fg); }
-.tts button:active:not(:disabled), .tts .button:active { scale: .97; }
-.tts button:disabled { opacity: .5; cursor: default; }
-/* Like weener: the submit action is full text and border; the other button is muted until hover. */
-.tts .primary { border-color: var(--fg); font-weight: 600; }
-.tts .button { color: var(--muted); }
-.over, .limit, .status.error { color: var(--fg); font-weight: 600; }
-.limit { margin: .4rem 0 0; font-size: .9em; }
-.limit:empty { display: none; }
-.status { min-height: 1.6em; margin: 1.5rem 0 0; color: var(--muted); }
-.result { margin-top: 1rem; }
-.result audio { box-sizing: border-box; flex: 1 1 16rem; height: var(--target); border: 1px solid var(--line-control); border-radius: 4px; }
-/* Chromium paints the player as a pale pill; drop it so only the form's 1px edge shows. */
-.result audio::-webkit-media-controls-enclosure { border-radius: 0; background: none; }
-
-/* 16px keeps phones from zooming into a focused field. */
-@media (pointer: coarse) { .tts :is(textarea, select) { font-size: 16px; } }
 
 /* Pages crossfade (the browser default view transition); reduced motion swaps them instantly. */
 @media (prefers-reduced-motion: reduce) {
   ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none; }
-  .tts button, .tts .button { transition: none; }
-  .tts button:active:not(:disabled), .tts .button:active { scale: none; }
 }
 
 /* Artifacts: search and upload, the file list, upload progress, and the detail page with its preview. */
@@ -361,7 +310,7 @@ dd { margin: 0; }
 .glyph.indigo { color: var(--indigo); }
 .glyph.grey { color: var(--grey); }
 .event-kind { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; color: var(--muted); font-size: 12px; font-weight: 500; }
-.event-detail .meta { margin-top: .25rem; font-size: 12px; }
+.event-detail .meta { margin-top: .35rem; font-size: 12px; }
 .event-detail .button { margin-top: .5rem; }
 
 @media (max-width: 700px) {
@@ -379,7 +328,8 @@ dd { margin: 0; }
   .revision { display: none; }
   .content > main { padding: 16px 16px 48px; }
   :root { --gutter: 16px; }
-  .poll-status { display: none; }
+  /* Phone: only failed sources stay in the header. */
+  .poll-status span:not(:has(.failed)) { display: none; }
   .filter-bar .input { flex: 1 1 100%; width: auto; margin-left: 0; order: -1; }
   .filter-bar .select { flex: 1 1 0; min-width: 0; }
   .cell.scope { display: none; }
@@ -400,7 +350,6 @@ dd { margin: 0; }
 
 /* Event detail: stored facts, then the upstream text and diff. Added and removed diff lines keep their
    +/- and differ by a soft or stronger grey band, so they read without color. */
-.event-detail .meta { margin-top: .35rem; }
 .event-detail h3 { margin: 1.75rem 0 .5rem; font-size: 1rem; }
 .facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .3rem 1.5rem; margin: 1.25rem 0; font-size: 13px; }
 .facts dt { font-size: inherit; }
@@ -429,3 +378,64 @@ dd { margin: 0; }
 .commits li { padding-block: .3rem; border-top: 1px solid var(--line-soft); overflow-wrap: anywhere; }
 .comment { margin-top: 1rem; padding-top: .75rem; border-top: 1px solid var(--line-soft); }
 .comment .markdown { margin-top: .4rem; }
+
+/* Slice 3 pages: home (dashboard), tts, hello, not found and unavailable. */
+.content > main.page, .content > main.home { max-width: none; padding: 0; }
+.page-body { box-sizing: border-box; max-width: 44rem; padding: 24px var(--gutter) 64px; }
+.page-body > p:not(.tts-status) { margin: 0 0 16px; }
+.page-body > .facts { margin: 0; }
+.header-note, .checked { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.home .failed { color: var(--red); }
+.home .faint { color: var(--faint); }
+
+/* Home: one row per service, fixed meta columns; the panel holds the schedule details. */
+.content > main.home { display: flex; flex-direction: column; height: 100%; }
+.home .list-detail { flex: 1; min-height: 0; }
+.home .list-column { height: 100%; overflow: auto; }
+@media (min-width: 701px) { .home .detail-panel { position: static; height: 100%; max-height: none; } }
+.home .route { overflow: hidden; color: var(--faint); font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+.cell.run { width: 11rem; padding-right: 16px; text-align: left; }
+.cell.next { width: 7rem; padding-right: 16px; text-align: left; }
+.cell.health { width: 3rem; }
+.cell.failed { color: var(--red); }
+.home-summary { border-top: 1px solid var(--line-soft); font-size: 12px; }
+.home-summary .failed { font-weight: 600; }
+.service-detail .facts { grid-template-columns: 5.5rem minmax(0, 1fr); margin: 1rem 0; }
+.service-detail h3 { margin: 1.5rem 0 0; font-size: 13px; font-weight: 600; }
+.service-detail .job .facts { margin-top: .5rem; }
+.service-detail .button { margin-top: 1.25rem; }
+
+/* Forms (tts): labels over fields, one input, select and button style from the shared controls. */
+.form { display: grid; gap: 20px; }
+.field { display: grid; gap: 6px; min-width: 0; }
+.field-label { display: flex; justify-content: space-between; gap: 16px; color: var(--muted); font-size: 12px; font-weight: 500; }
+.field .select { width: 100%; }
+textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55; resize: vertical; }
+.field-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.count { color: var(--faint); font-weight: 400; }
+.count.over, .field-error { color: var(--red); }
+.field-error { margin: 0; font-size: 12px; }
+.field-error:empty { display: none; }
+.speed { display: flex; align-items: center; gap: 10px; height: 28px; font-size: 13px; }
+.speed input { flex: 1; min-width: 0; margin: 0; accent-color: var(--accent); }
+.speed output { width: 3ch; color: var(--muted); }
+.form-actions { display: flex; align-items: center; gap: 12px; }
+.keys { color: var(--faint); font-size: 12px; }
+.tts-status { min-height: 1.5em; margin: 20px 0 0; color: var(--muted); font-size: 13px; }
+.tts-status.error { color: var(--red); }
+.tts-result { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 12px; }
+.tts-result audio { flex: 1 1 16rem; height: 36px; }
+.lede { font-size: 14px; }
+@media (pointer: coarse) {
+  /* Rows are 44px tap targets on touch screens. */
+  :root { --row-height: var(--target); }
+  .page-header .button.ghost { font-size: 13px; }
+  textarea.input { font-size: 16px; }
+  .speed { height: var(--target); }
+}
+@media (max-width: 700px) {
+  .field-row { grid-template-columns: minmax(0, 1fr); }
+  .home .route, .cell.next { display: none; }
+  .cell.run { width: auto; }
+  .keys { display: none; }
+}

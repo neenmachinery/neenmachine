@@ -1,6 +1,7 @@
 import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from 'react'
 import { type LoaderFunctionArgs, useLoaderData } from 'react-router'
 import { readJson } from '../api'
+import { PageHeader } from '../AppShell'
 
 type Voices = { voices: { id: string; label: string }[]; default_voice: string; max_text: number }
 type Status = { message: string; kind: 'info' | 'busy' | 'error' }
@@ -109,70 +110,71 @@ export function Component() {
   }
 
   return (
-    <main className="tts">
+    <main className="page tts">
       <title>text to speech · neenmachine</title>
-      <div className="page-heading">
-        <h1>text to speech</h1>
-        <p className="muted">kokoro, english{loaded === null ? '' : loaded ? ' · model loaded' : ' · model loads on first use'}</p>
-      </div>
+      <PageHeader title="text to speech">
+        <span className="header-note">kokoro, english{loaded === null ? '' : loaded ? ' · model loaded' : ' · model loads on first use'}</span>
+      </PageHeader>
 
-      <form onSubmit={(event) => void speak(event)} onKeyDown={submitShortcut}>
-        <div>
-          <div className="label-row">
-            <label htmlFor="tts-text">text</label>
-            <span id="tts-count" className={over > 0 ? 'count over' : 'count'}>{length} / {max_text}</span>
+      <div className="page-body">
+        <form className="form" onSubmit={(event) => void speak(event)} onKeyDown={submitShortcut}>
+          <div className="field">
+            <div className="field-label">
+              <label htmlFor="tts-text">text</label>
+              <span id="tts-count" className={over > 0 ? 'count over' : 'count'}>{length} / {max_text}</span>
+            </div>
+            <textarea
+              id="tts-text" className="input" rows={8} required spellCheck value={text} onChange={(event) => setText(event.target.value)}
+              aria-describedby="tts-count tts-limit" placeholder="type or paste english text"
+            />
+            <p id="tts-limit" className="field-error" aria-live="polite">
+              {over > 0 ? `remove ${over} character${over === 1 ? '' : 's'} to speak.` : ''}
+            </p>
           </div>
-          <textarea
-            id="tts-text" rows={6} required spellCheck value={text} onChange={(event) => setText(event.target.value)}
-            aria-describedby="tts-count tts-limit" placeholder="type or paste english text"
-          />
-          <p id="tts-limit" className="limit" aria-live="polite">
-            {over > 0 ? `remove ${over} character${over === 1 ? '' : 's'} to speak.` : ''}
-          </p>
-        </div>
 
-        <div className="options">
-          <div className="voice">
-            <label htmlFor="tts-voice">voice</label>
-            <select id="tts-voice" value={voice} onChange={(event) => setVoice(event.target.value)}>
-              {voices.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
-            </select>
-          </div>
-          <div>
-            <label htmlFor="tts-speed">speed</label>
-            <div className="speed">
-              <input id="tts-speed" type="range" min="0.5" max="2" step="0.1" value={speed} onChange={(event) => setSpeed(Number(event.target.value))} />
-              <output htmlFor="tts-speed">{speed.toFixed(1)}×</output>
+          <div className="field-row">
+            <div className="field">
+              <label className="field-label" htmlFor="tts-voice">voice</label>
+              <select id="tts-voice" className="select" value={voice} onChange={(event) => setVoice(event.target.value)}>
+                {voices.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+              </select>
+            </div>
+            <div className="field">
+              <label className="field-label" htmlFor="tts-speed">speed</label>
+              <div className="speed">
+                <input id="tts-speed" type="range" min="0.5" max="2" step="0.1" value={speed} onChange={(event) => setSpeed(Number(event.target.value))} />
+                <output htmlFor="tts-speed">{speed.toFixed(1)}×</output>
+              </div>
+            </div>
+            <div className="field">
+              <label className="field-label" htmlFor="tts-format">file</label>
+              <select id="tts-format" className="select" value={format} onChange={(event) => setFormat(event.target.value as 'wav' | 'mp3')}>
+                <option value="wav">wav</option>
+                <option value="mp3">mp3</option>
+              </select>
             </div>
           </div>
-          <div>
-            <label htmlFor="tts-format">file</label>
-            <select id="tts-format" value={format} onChange={(event) => setFormat(event.target.value as 'wav' | 'mp3')}>
-              <option value="wav">wav</option>
-              <option value="mp3">mp3</option>
-            </select>
+
+          <div className="form-actions">
+            <button className="button primary" type="submit" disabled={!canSpeak}>{busy ? 'speaking…' : 'speak'}</button>
+            <span className="keys"><kbd>{modifier}</kbd> + <kbd>enter</kbd></span>
           </div>
-        </div>
+        </form>
 
-        <div className="actions">
-          <button className="primary" type="submit" disabled={!canSpeak}>{busy ? 'speaking…' : 'speak'}</button>
-          <span className="keys"><kbd>{modifier}</kbd> + <kbd>enter</kbd> to speak</span>
-        </div>
-      </form>
+        {/* Only phase changes go into the live regions; the elapsed time is visual only. */}
+        <p className={`tts-status ${status.kind}`}>
+          <span role="status">{status.kind === 'error' ? '' : status.message}</span>
+          <span role="alert">{status.kind === 'error' ? status.message : ''}</span>
+          <span aria-hidden="true">{elapsed}</span>
+        </p>
 
-      {/* Only phase changes go into the live regions; the elapsed time is visual only. */}
-      <p className={`status ${status.kind}`}>
-        <span role="status">{status.kind === 'error' ? '' : status.message}</span>
-        <span role="alert">{status.kind === 'error' ? status.message : ''}</span>
-        <span aria-hidden="true">{elapsed}</span>
-      </p>
-
-      {audio && (
-        <div className="result">
-          <audio ref={player} src={audio.url} controls preload="auto" />
-          <a className="button" href={audio.url} download={`speech.${audio.format}`}>download {audio.format}</a>
-        </div>
-      )}
+        {audio && (
+          <div className="tts-result">
+            <audio ref={player} src={audio.url} controls preload="auto" />
+            <a className="button" href={audio.url} download={`speech.${audio.format}`}>download {audio.format}</a>
+          </div>
+        )}
+      </div>
     </main>
   )
 }

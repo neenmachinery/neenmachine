@@ -1,5 +1,6 @@
 import { type LoaderFunctionArgs, useLoaderData } from 'react-router'
 import { readJson } from '../api'
+import { PageHeader } from '../AppShell'
 import { Time } from '../Time'
 
 export async function loader({ request }: LoaderFunctionArgs): Promise<{ server_time: string; last_run: string | null }> {
@@ -10,13 +11,16 @@ export async function loader({ request }: LoaderFunctionArgs): Promise<{ server_
 export function Component() {
   const { server_time, last_run } = useLoaderData<typeof loader>()
   return (
-    <main>
+    <main className="page">
       <title>hello · neenmachine</title>
-      <h1>hello from neenmachine</h1>
-      <dl>
-        <div><dt>server time</dt><dd><Time iso={server_time} /></dd></div>
-        <div><dt>last successful scheduled run</dt><dd>{last_run ? <Time iso={last_run} /> : 'not yet run'}</dd></div>
-      </dl>
+      <PageHeader title="hello" />
+      <div className="page-body">
+        <p className="lede">hello from neenmachine.</p>
+        <dl className="facts">
+          <div><dt>server time</dt><dd><Time iso={server_time} /></dd></div>
+          <div><dt>last successful scheduled run</dt><dd>{last_run ? <Time iso={last_run} /> : 'not yet run'}</dd></div>
+        </dl>
+      </div>
     </main>
   )
 }
