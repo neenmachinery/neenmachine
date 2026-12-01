@@ -138,7 +138,9 @@ function FolderPicker({ artifact, onMoved }: { artifact: Artifact; onMoved: (art
 
   // Each folder shown takes focus at its first entry, so the keys keep their place while browsing.
   useEffect(() => {
-    if (listing) picker.current?.querySelector<HTMLElement>('.picker-list button, .picker-head button, .button.primary:not(:disabled)')?.focus()
+    if (!listing) return
+    const first = ['.picker-list button', '.picker-head button', '.button.primary:not(:disabled)'].map((selector) => picker.current?.querySelector<HTMLElement>(selector))
+    first.find(Boolean)?.focus()
   }, [listing])
   const here = (artifact.folder_id ?? '') === at
   async function move() {

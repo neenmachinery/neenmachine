@@ -180,14 +180,24 @@ function send(file: File, folder: string, progress: (fraction?: number) => void,
 }
 
 // The page title: root > folder > subfolder, each a link; the current folder last.
+// Past three entries after the root, only the last two show; the folders before them collapse to "…",
+// a link to the nearest of them.
 export function Crumbs({ path, current }: { path: Crumb[]; current?: ReactNode }) {
+  const hidden = path.length + (current ? 1 : 0) > 3 ? path.slice(0, current ? -1 : -2) : []
+  const shown = path.slice(hidden.length)
   return (
     <span className="crumbs">
       <Link to="/artifacts" aria-current={!path.length && !current ? 'page' : undefined}>artifacts</Link>
-      {path.map((crumb, index) => (
+      {hidden.length > 0 && (
+        <span className="crumb">
+          <Glyph name="chevron" />
+          <Link to={folderUrl(hidden.at(-1)!.id)} title={hidden.map(({ name }) => name).join(' / ')} aria-label={hidden.map(({ name }) => name).join(' / ')}>…</Link>
+        </span>
+      )}
+      {shown.map((crumb, index) => (
         <span key={crumb.id} className="crumb">
           <Glyph name="chevron" />
-          <Link to={folderUrl(crumb.id)} title={crumb.name} aria-current={index === path.length - 1 && !current ? 'page' : undefined}>{crumb.name}</Link>
+          <Link to={folderUrl(crumb.id)} title={crumb.name} aria-current={index === shown.length - 1 && !current ? 'page' : undefined}>{crumb.name}</Link>
         </span>
       ))}
       {current && <span className="crumb"><Glyph name="chevron" /><span aria-current="page" title={typeof current === 'string' ? current : undefined}>{current}</span></span>}
@@ -211,7 +221,8 @@ export function Component() {
   const [total, setTotal] = useState(data.listing?.total ?? 0)
   const [more, setMore] = useState<'idle' | 'loading' | string>('idle')
   // A row to focus once it renders, when the dialog that held focus closed with it (a new folder, a moved or deleted file).
-  const focusRow = useRef<string>(null)
+  // On arrival, the row the link selects (back from a file's page).
+  const focusRow = useRef<string>(params.get('id'))
   if (loaded !== data) {
     setLoaded(data)
     setItems(data.listing?.items ?? [])
@@ -490,7 +501,7 @@ export function Component() {
             ? <><Glyph name="folder" /><span className="row-title">{row.folder.name}</span></>
             : <><Glyph name={row.file.kind} /><span className="row-text"><span className="row-title">{row.file.name}</span>
               {/* A phone has no room for the "where" column: the folder goes under the name. */}
-              {data.everywhere && <span className="row-where">{where(row.file)}</span>}</span></>}
+              {data.everywhere && <span className="row-where"><span dir="ltr">{where(row.file)}</span></span>}</span></>}
           meta={(row) => row.folder ? <>
             <span className="cell kind">folder</span><span className="cell size" /><When iso={row.folder.created_at} />
           </> : <>
