@@ -6,7 +6,7 @@ import { ListDetail } from '../ListDetail'
 import { size } from '../size'
 import { Time } from '../Time'
 import { toast } from '../Toast'
-import { Glyph, ignoreHotkey, Menu } from '../ui'
+import { Glyph, ignoreHotkey, Menu, underModal } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 import { ArtifactView } from './artifact'
 
@@ -585,7 +585,7 @@ function FolderActions({ folder, empty, onRenamed, onDeleted }: { folder: Crumb;
   useEffect(() => {
     if (mode === 'idle' || busy) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (event.key !== 'Escape' || event.defaultPrevented || underModal()) return
       event.preventDefault()
       setMode('idle')
       setError('')

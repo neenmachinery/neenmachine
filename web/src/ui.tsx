@@ -3,9 +3,12 @@ import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 // Keys typed into a text field are text, and keys in an open menu (move picker, curl help) belong to it: not shortcuts.
 export const typing = (event: KeyboardEvent) => (event.target as HTMLElement).closest('input, textarea, select, [contenteditable=true], .menu') !== null
 
+// A modal dialog (the image viewer) is open: page layers under it (menus, forms, confirms) leave its escape alone.
+export const underModal = () => document.querySelector('dialog[open]') !== null
+
 // A window hotkey (`?`, `[`, the artifacts page keys) is off in text fields, with a modifier, once handled, and while a modal dialog is open.
 export const ignoreHotkey = (event: KeyboardEvent) =>
-  event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || typing(event) || document.querySelector('dialog[open]') !== null
+  event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || typing(event) || underModal()
 
 // Small 16px line icons for the artifacts pages: file kinds, folders and the header actions.
 const glyphs: Record<string, string> = {
@@ -62,7 +65,7 @@ export function Menu({ label, icon, text, hotkey, children }: { label: string; i
     if (!open) return
     pop.current?.querySelector<HTMLElement>('input, button, a, pre')?.focus()
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (event.key !== 'Escape' || event.defaultPrevented || underModal()) return
       event.preventDefault()
       setOpen(false)
       button.current?.focus()

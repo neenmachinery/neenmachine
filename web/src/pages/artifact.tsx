@@ -1,12 +1,13 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { Link, type LoaderFunctionArgs, useLoaderData, useNavigate, useRevalidator } from 'react-router'
 import { readJson } from '../api'
+import { ImagePreview, VideoPreview } from '../ImageViewer'
 import { PageHeader } from '../AppShell'
 import { parseCsv } from '../csv'
 import { size } from '../size'
 import { Time } from '../Time'
 import { toast } from '../Toast'
-import { Glyph, ignoreHotkey, Menu } from '../ui'
+import { Glyph, ignoreHotkey, Menu, underModal } from '../ui'
 import { type Artifact, type Crumb, type Listing, Crumbs, Curl, errorText, failure, folderUrl, isArtifact, kindLabel, list, mutate, selectIn, shellQuote } from './artifacts'
 
 const textCap = 1_000_000
@@ -209,7 +210,7 @@ export function ArtifactView({ artifact, onDeleted, onMoved, children }: { artif
   useEffect(() => {
     if (!confirming || deleting) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (event.key !== 'Escape' || event.defaultPrevented || underModal()) return
       event.preventDefault()
       setConfirming(false)
     }
@@ -267,15 +268,15 @@ export function ArtifactView({ artifact, onDeleted, onMoved, children }: { artif
 }
 
 function Preview({ artifact }: { artifact: Artifact }) {
-  const { kind, raw_url: src, name } = artifact
+  const { kind, raw_url: src } = artifact
   const [failed, setFailed] = useState(false)
   if (failed) return <p className="alert" role="alert">cannot load the preview. download the file to open it.</p>
   const onError = () => setFailed(true)
   switch (kind) {
     // SVG too: an <img> never runs its scripts.
-    case 'image': return <img src={src} alt={name} onError={onError} />
+    case 'image': return <ImagePreview artifact={artifact} onError={onError} />
     case 'audio': return <audio src={src} controls preload="metadata" onError={onError} />
-    case 'video': return <video src={src} controls preload="metadata" playsInline onError={onError} />
+    case 'video': return <VideoPreview artifact={artifact} onError={onError} />
     case 'pdf': return <Pdf artifact={artifact} />
     case 'text': case 'markdown': case 'json': case 'csv': return <TextPreview artifact={artifact} />
     default: return <p className="muted">no preview for this type. download it to open.</p>

@@ -529,6 +529,103 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .poll-status .menu p { margin: 0; color: var(--fg); white-space: normal; }
 @media (hover: hover) { .poll-status .button:hover:not(:disabled) { background: none; color: var(--fg); } }
 
+/* Slice 6a, shell interactions: the resizable and collapsible sidebar, the resizable preview panel and the
+   shortcuts popover. Widths come from ResizeHandle as root variables (--sidebar-width, --panel-width). */
+.sidebar-foot { position: relative; display: flex; align-items: center; gap: 8px; margin-top: auto; }
+.sidebar-foot .revision { margin-top: 0; }
+/* The popover opens upward from the sidebar's bottom left corner. */
+.sidebar-foot .menu-anchor { position: static; margin-left: auto; }
+.sidebar .menu { top: auto; right: auto; bottom: calc(100% + 4px); left: 0; }
+.shortcuts-title { margin: 0 0 10px; font-weight: 600; }
+.shortcuts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; }
+.shortcuts div { display: contents; }
+.shortcuts dt { display: flex; gap: 4px; }
+.shortcuts dd { color: var(--fg); }
+.shortcuts kbd {
+  box-sizing: border-box; min-width: 20px; padding: 0 5px; border: 1px solid var(--line-control); border-radius: 4px;
+  background: var(--bg-group); color: var(--fg); font-size: 11px; line-height: 18px; text-align: center;
+}
+
+/* A thin line shows on hover, focus and drag; the hit area is 8px wide, centered on the column edge. */
+.resize-handle { position: absolute; top: 0; right: -4px; bottom: 0; z-index: 5; width: 8px; cursor: col-resize; touch-action: none; }
+.resize-handle::after {
+  content: ''; position: absolute; inset: 0 3px; border-radius: 1px; background: var(--accent); opacity: 0; transition: opacity .12s ease;
+}
+@media (hover: hover) { .resize-handle:hover::after { opacity: 1; transition-delay: .15s; } }
+.resize-handle:focus-visible { outline: none; }
+.resize-handle:focus-visible::after, .resize-handle:active::after { opacity: 1; transition-delay: 0s; }
+:root.resizing { cursor: col-resize; user-select: none; }
+/* The panel's handle is a grid item over the whole row, pushed left by the panel width (--panel-w). */
+.list-detail > .resize-handle {
+  position: relative; inset: auto; grid-area: 1 / 1 / 2 / -1; justify-self: end; align-self: stretch; z-index: 4;
+  margin-right: calc(var(--panel-w) - 4px);
+}
+/* Explicit places, so the handle (a grid item over the row) does not push them to a new row. */
+@media (min-width: 1101px) {
+  .list-detail.open > .list-column { grid-area: 1 / 1; }
+  .list-detail.open > .detail-panel { grid-area: 1 / 2; }
+}
+/* Collapsed: an icon rail; the labels stay for screen readers. */
+@media (min-width: 701px) {
+  .app.collapsed { grid-template-columns: 52px minmax(0, 1fr); }
+  .collapsed .sidebar { padding-inline: 8px; }
+  .collapsed .sidebar-top { flex-direction: column; gap: 8px; height: auto; }
+  .collapsed .brand { padding: 6px; }
+  .collapsed .sidebar nav a { justify-content: center; padding: 0; }
+  .collapsed .sidebar-foot .menu-anchor { margin-inline: auto; }
+  .collapsed .nav-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+@media (max-width: 700px) {
+  .resize-handle, .collapse-button, .sidebar-foot { display: none; }
+}
+
+/* Artifacts: the full-screen image and video viewer (ImageViewer.tsx). Dark in both themes, like Linear's. */
+.preview-open { display: block; max-width: 100%; padding: 0; border: 0; border-radius: 4px; background: none; cursor: zoom-in; }
+.preview-larger { margin-top: 8px; }
+dialog.viewer[open] {
+  position: fixed; inset: 0; display: grid; grid-template-rows: auto 1fr; box-sizing: border-box;
+  width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0;
+  background: #0e0e10; color: #e4e5e9; overscroll-behavior: contain;
+}
+dialog.viewer::backdrop { background: none; }
+.viewer-bar {
+  display: flex; align-items: center; gap: 12px; min-width: 0; height: 48px; padding: 0 8px 0 16px;
+  padding-top: env(safe-area-inset-top); font-size: 13px;
+}
+.viewer-name { overflow: hidden; min-width: 0; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.viewer-count, .viewer-status { flex: none; color: #9b9ea6; font-variant-numeric: tabular-nums; }
+.viewer-tools { display: flex; flex: none; align-items: center; gap: 2px; margin-left: auto; }
+.viewer-button {
+  display: inline-grid; place-items: center; min-width: 32px; height: 32px; padding: 0 6px; border: 0; border-radius: 6px;
+  background: none; color: #c8cad0; font: inherit; font-variant-numeric: tabular-nums; cursor: pointer; touch-action: manipulation;
+}
+.viewer-zoom { min-width: 52px; }
+.viewer-button:disabled { opacity: .35; cursor: default; }
+.viewer :focus-visible { outline: 2px solid #7c86e6; outline-offset: -2px; }
+.viewer-stage { position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden; min-height: 0; padding: 8px 16px; }
+.viewer-stage.image { touch-action: none; user-select: none; }
+.viewer-stage video { width: 100%; height: 100%; object-fit: contain; }
+.viewer-stage img { max-width: 100%; max-height: 100%; cursor: zoom-in; transition: transform .16s ease; }
+.viewer-stage img.zoomed { cursor: grab; }
+.viewer-stage[data-dragging] img { cursor: grabbing; transition: none; }
+.viewer-error { color: #c8cad0; }
+.viewer-nav {
+  position: absolute; top: 50%; display: grid; place-items: center; width: 40px; height: 40px; margin-top: -20px;
+  border: 0; border-radius: 50%; background: rgb(28 28 32 / .82); color: #e4e5e9; cursor: pointer;
+}
+.viewer-nav.previous { left: 12px; }
+.viewer-nav.next { right: 12px; }
+.viewer-nav:disabled { opacity: 0; pointer-events: none; }
+@media (hover: hover) {
+  .viewer-button:hover:not(:disabled) { background: rgb(255 255 255 / .08); color: #fff; }
+  .viewer-nav:hover { background: rgb(48 48 54 / .92); }
+}
+@media (pointer: coarse) {
+  .viewer-button { min-width: var(--target); height: var(--target); }
+  .viewer-nav { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { .viewer-stage img { transition: none; } }
+
 /* ==== artifacts ux round 2 (/artifacts, /artifacts/:id, toasts) ==== */
 /* The header keeps one line: actions never shrink or wrap; the breadcrumb gives way, the current folder first. */
 .artifacts .page-header, .upload-strip { flex: none; }
@@ -599,54 +696,4 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .crumbs { gap: 4px; }
   .toasts { right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); left: 8px; }
   .toast { max-width: none; }
-}
-
-/* Slice 6a, shell interactions: the resizable and collapsible sidebar, the resizable preview panel and the
-   shortcuts popover. Widths come from ResizeHandle as root variables (--sidebar-width, --panel-width). */
-.sidebar-foot { position: relative; display: flex; align-items: center; gap: 8px; margin-top: auto; }
-.sidebar-foot .revision { margin-top: 0; }
-/* The popover opens upward from the sidebar's bottom left corner. */
-.sidebar-foot .menu-anchor { position: static; margin-left: auto; }
-.sidebar .menu { top: auto; right: auto; bottom: calc(100% + 4px); left: 0; }
-.shortcuts-title { margin: 0 0 10px; font-weight: 600; }
-.shortcuts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; }
-.shortcuts div { display: contents; }
-.shortcuts dt { display: flex; gap: 4px; }
-.shortcuts dd { color: var(--fg); }
-.shortcuts kbd {
-  box-sizing: border-box; min-width: 20px; padding: 0 5px; border: 1px solid var(--line-control); border-radius: 4px;
-  background: var(--bg-group); color: var(--fg); font-size: 11px; line-height: 18px; text-align: center;
-}
-
-/* A thin line shows on hover, focus and drag; the hit area is 8px wide, centered on the column edge. */
-.resize-handle { position: absolute; top: 0; right: -4px; bottom: 0; z-index: 5; width: 8px; cursor: col-resize; touch-action: none; }
-.resize-handle::after {
-  content: ''; position: absolute; inset: 0 3px; border-radius: 1px; background: var(--accent); opacity: 0; transition: opacity .12s ease;
-}
-@media (hover: hover) { .resize-handle:hover::after { opacity: 1; transition-delay: .15s; } }
-.resize-handle:focus-visible { outline: none; }
-.resize-handle:focus-visible::after, .resize-handle:active::after { opacity: 1; transition-delay: 0s; }
-:root.resizing { cursor: col-resize; user-select: none; }
-/* The panel's handle is a grid item over the whole row, pushed left by the panel width (--panel-w). */
-.list-detail > .resize-handle {
-  position: relative; inset: auto; grid-area: 1 / 1 / 2 / -1; justify-self: end; align-self: stretch; z-index: 4;
-  margin-right: calc(var(--panel-w) - 4px);
-}
-/* Explicit places, so the handle (a grid item over the row) does not push them to a new row. */
-@media (min-width: 1101px) {
-  .list-detail.open > .list-column { grid-area: 1 / 1; }
-  .list-detail.open > .detail-panel { grid-area: 1 / 2; }
-}
-/* Collapsed: an icon rail; the labels stay for screen readers. */
-@media (min-width: 701px) {
-  .app.collapsed { grid-template-columns: 52px minmax(0, 1fr); }
-  .collapsed .sidebar { padding-inline: 8px; }
-  .collapsed .sidebar-top { flex-direction: column; gap: 8px; height: auto; }
-  .collapsed .brand { padding: 6px; }
-  .collapsed .sidebar nav a { justify-content: center; padding: 0; }
-  .collapsed .sidebar-foot .menu-anchor { margin-inline: auto; }
-  .collapsed .nav-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-}
-@media (max-width: 700px) {
-  .resize-handle, .collapse-button, .sidebar-foot { display: none; }
 }
