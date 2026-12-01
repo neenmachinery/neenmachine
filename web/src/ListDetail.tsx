@@ -15,8 +15,8 @@ const sameFields = (a: object, b: object) => {
 }
 
 // A row redraws only when its item's fields, its link or its selection change, so a selection move
-// redraws two rows, not the list. So `title` and `meta` must render from the item alone: they are new
-// functions on every page render and are not compared. Rows are plain links (the list follows clicks),
+// redraws two rows, not the list. `title` and `meta` must therefore render from the item alone: they
+// are new functions on every page render and are not compared. Rows are plain links (the list follows clicks),
 // because a router link redraws on every URL change.
 const Row = memo(function Row({ item, href, selected, tabbable, title, meta }: RowProps<{ id: string }>) {
   return (
