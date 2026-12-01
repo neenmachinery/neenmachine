@@ -3,6 +3,7 @@
 import re
 import unicodedata
 from mimetypes import MimeTypes
+from os.path import splitext
 from urllib.parse import quote
 
 _TYPES = MimeTypes()
@@ -54,12 +55,24 @@ _INLINE = {
 }
 
 
+_SLASHES = str.maketrans(dict.fromkeys("\\／∕⁄⧸＼﹨∖⧵", "/"))
+
+
 def sanitize_name(name: str) -> str:
-    name = name.replace("\\", "/").rsplit("/", 1)[-1]
+    name = name.translate(_SLASHES).rsplit("/", 1)[-1]
     name = "".join(
         char for char in name if unicodedata.category(char) not in ("Cc", "Cf")
     )
-    name = name.strip()[:255].rstrip()
+    name = name.strip()
+    if len(name.encode("utf-8")) > 255:
+        stem, ext = splitext(name)
+        ext_bytes = len(ext.encode("utf-8"))
+        if ext_bytes > 16:
+            stem, ext, ext_bytes = name, "", 0
+        name = (
+            stem.encode("utf-8")[: 255 - ext_bytes].decode("utf-8", "ignore").rstrip()
+            + ext
+        )
     return name if name and name not in (".", "..") else "artifact"
 
 
@@ -108,11 +121,9 @@ def kind(mime: str) -> str:
     }.get(mime, "text" if family == "text" else "other")
 
 
-def raw_headers(mime: str, name: str, download: bool) -> dict[str, str]:
+def file_headers(mime: str, name: str, download: bool) -> dict[str, str]:
     disposition = "attachment" if download or mime not in _INLINE else "inline"
     return {
         "Content-Type": "text/plain; charset=utf-8" if _active_text(mime) else mime,
         "Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(name, safe='')}",
-        "X-Content-Type-Options": "nosniff",
-        "Content-Security-Policy": "sandbox",
     }

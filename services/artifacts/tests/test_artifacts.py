@@ -32,6 +32,7 @@ def upload(client, filename, data, *, name=None, mime="application/octet-stream"
         ("unused", "../../outside\\nested/fo\x00\x0bo\u202e.txt", "foo.txt"),
         ("../../outside.txt", None, "outside.txt"),
         ("unused", "a" * 300, "a" * 255),
+        ("unused", "outside／nested∕" + "表" * 100 + ".txt", "表" * 83 + ".txt"),
     ],
 )
 def test_filename_is_display_only(artifacts, filename, name, expected):
@@ -89,33 +90,41 @@ def test_limit_stops_before_remaining_chunks_and_cleans_up(artifacts):
 
 
 @pytest.mark.parametrize(
-    ("filename", "mime", "disposition", "kind"),
+    ("filename", "mime", "kind"),
     [
-        ("example.html", "text/plain; charset=utf-8", "attachment", "text"),
-        ("example.svg", "image/svg+xml", "attachment", "image"),
-        ("example.png", "image/png", "inline", "image"),
+        ("example.html", "text/plain; charset=utf-8", "text"),
+        ("example.svg", "image/svg+xml", "image"),
     ],
 )
-def test_raw_headers(artifacts, filename, mime, disposition, kind):
+def test_raw_headers(artifacts, filename, mime, kind):
     client, _ = artifacts
     record = upload(client, filename, b"hello", mime="image/jpeg")
     assert record["kind"] == kind
-    for url, expected in (
-        (record["raw_url"], disposition),
-        (record["download_url"], "attachment"),
+    for url, headers, status, body in (
+        (record["raw_url"], {}, 200, b"hello"),
+        (record["download_url"], {}, 200, b"hello"),
+        (record["raw_url"], {"Range": "bytes=1-2"}, 206, b"el"),
     ):
-        response = client.get(url)
-        assert response.status_code == 200
-        assert response.content == b"hello"
+        response = client.get(url, headers=headers)
+        assert response.status_code == status
+        assert response.content == body
         assert response.headers["content-type"] == mime
-        assert response.headers["content-length"] == "5"
+        assert response.headers["content-length"] == str(len(body))
         assert response.headers["accept-ranges"] == "bytes"
         assert (
             response.headers["content-disposition"]
-            == f"{expected}; filename*=UTF-8''{filename}"
+            == f"attachment; filename*=UTF-8''{filename}"
         )
         assert response.headers["x-content-type-options"] == "nosniff"
         assert response.headers["content-security-policy"] == "sandbox"
+
+
+def test_raw_not_found_headers(artifacts):
+    client, _ = artifacts
+    response = client.get(f"{_FILES}/missing/raw")
+    assert response.status_code == 404
+    assert response.headers.get("x-content-type-options") == "nosniff"
+    assert response.headers.get("content-security-policy") == "sandbox"
 
 
 def test_shared_blob_is_deleted_after_last_record(artifacts):

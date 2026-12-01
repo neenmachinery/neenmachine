@@ -1,22 +1,45 @@
 """Own the relationship between SQLite artifacts and content-addressed blobs."""
 
+import logging
+import os
+import re
 import sqlite3
+import stat
 from collections import Counter
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from uuid import uuid4
+
+_LOG = logging.getLogger(__name__)
+
+
+def _sync_dir(path: Path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _make_root(path: Path):
+    if not path.is_dir():
+        _make_root(path.parent)
+        path.mkdir(exist_ok=True)
+        _sync_dir(path.parent)
 
 
 class Storage:
-    # All calls stay on the single worker's event-loop thread. A mutation has
-    # no await between its SQLite and filesystem operations.
+    # The same storage thread owns SQLite, publication, and reader bookkeeping.
     def __init__(self, db: sqlite3.Connection, root: Path):
         self.db = db
         self.root = root
         self._readers = Counter()
         self._retired = set()
+        _make_root(root)
         db.row_factory = sqlite3.Row
+        db.execute("PRAGMA synchronous=FULL")
         db.create_function("casefold", 1, str.casefold, deterministic=True)
         db.executescript("""
             CREATE TABLE IF NOT EXISTS files (
@@ -33,7 +56,40 @@ class Storage:
     def blob_path(self, sha: str) -> Path:
         return self.root / sha[:2] / sha
 
-    def add(self, temp: Path, name: str, mime: str, size: int, sha: str):
+    def recover(self):
+        referenced = set()
+        for row in self.db.execute("SELECT id, sha256 FROM files"):
+            sha = row["sha256"]
+            referenced.add(sha)
+            if not self.blob_path(sha).is_file():
+                _LOG.error("Missing blob %s for artifact %s", sha, row["id"])
+
+        for entry in self.root.iterdir():
+            if entry.is_symlink():
+                continue
+            if re.fullmatch(r"\.upload-[a-z0-9_]{8}", entry.name) and entry.is_file():
+                entry.unlink()
+            elif re.fullmatch(r"[0-9a-f]{2}", entry.name) and entry.is_dir():
+                for blob in entry.iterdir():
+                    if (
+                        blob.name.startswith(entry.name)
+                        and re.fullmatch(r"[0-9a-f]{64}", blob.name)
+                        and blob.name not in referenced
+                        and not blob.is_symlink()
+                        and blob.is_file()
+                    ):
+                        blob.unlink()
+
+    @contextmanager
+    def stage(self):
+        file = NamedTemporaryFile(dir=self.root, prefix=".upload-", delete=False)
+        try:
+            with file:
+                yield file
+        finally:
+            Path(file.name).unlink(missing_ok=True)
+
+    def add(self, file, name: str, mime: str, size: int, sha: str):
         record = {
             "id": uuid4().hex,
             "name": name,
@@ -43,18 +99,33 @@ class Storage:
             "created_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
         }
         path = self.blob_path(sha)
+        if not path.exists():
+            file.flush()
+            os.fsync(file.fileno())
+            file.close()
+            new_shard = not path.parent.exists()
+            path.parent.mkdir(exist_ok=True)
+            try:
+                Path(file.name).replace(path)
+                _sync_dir(path.parent)
+                if new_shard:
+                    _sync_dir(self.root)
+            except OSError:
+                path.unlink(missing_ok=True)
+                if new_shard:
+                    path.parent.rmdir()
+                raise
         with self.db:
             self.db.execute(
                 "INSERT INTO files VALUES (:id, :name, :mime, :size, :sha256, :created_at)",
                 record,
             )
-            if not path.exists():
-                path.parent.mkdir(exist_ok=True)
-                temp.replace(path)
         self._retired.discard(sha)
         return record
 
     def list(self, q: str, limit: int, offset: int):
+        if "\0" in q:
+            return [], 0
         pattern = (
             q.casefold().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         )
@@ -68,12 +139,15 @@ class Storage:
             f"SELECT * FROM files {where} ORDER BY rowid DESC LIMIT ? OFFSET ?",
             (*params, limit, min(offset, total)),
         )
-        return rows, total
+        return rows.fetchall(), total
 
     def get(self, id: str):
         return self.db.execute("SELECT * FROM files WHERE id = ?", (id,)).fetchone()
 
-    def delete(self, row: sqlite3.Row):
+    def delete(self, id: str) -> bool:
+        row = self.get(id)
+        if row is None:
+            return False
         sha = row["sha256"]
         with self.db:
             self.db.execute("DELETE FROM files WHERE id = ?", (row["id"],))
@@ -85,13 +159,23 @@ class Storage:
                 self._retired.add(sha)
             else:
                 self.blob_path(sha).unlink(missing_ok=True)
+        return True
 
     @contextmanager
-    def pin_blob(self, sha: str):
+    def pin(self, id: str):
+        row = self.get(id)
+        if row is None:
+            yield None
+            return
+        sha = row["sha256"]
+        path = self.blob_path(sha)
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError(f"Not a regular blob: {sha}")
         # FileResponse opens the path asynchronously; keep it until readers finish.
         self._readers[sha] += 1
         try:
-            yield
+            yield row, path, info
         finally:
             self._readers[sha] -= 1
             if not self._readers[sha]:
