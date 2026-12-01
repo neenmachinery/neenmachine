@@ -80,7 +80,7 @@ def artifact(row):
     url = f"{_FILES}/{row['id']}/raw"
     return {
         **dict(row),
-        "kind": kind(row["mime"]),
+        "kind": kind(row["mime"], row["name"]),
         "raw_url": url,
         "download_url": f"{url}?download=1",
     }
