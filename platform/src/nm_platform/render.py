@@ -20,12 +20,14 @@ def caddyfile(manifests: list[Manifest], port: int, repo: Path) -> str:
         f"\tbind {LOOPBACK}",
         "\troute {",
     ]
-    # A bare prefix wildcard also matches siblings such as /tts-extra.
+    # Services serve only JSON; every other path is a page of the web app.
+    # Exact matchers, so /tts/apix and /tts-extra stay with the web app.
     for index, service in enumerate(sorted(manifests, key=lambda m: -len(m.route))):
         if service.route != "/":
             matcher = f"@service{index}"
+            api = f"{service.route}/api"
             lines += [
-                f"\t\t{matcher} path {service.route} {service.route}/*",
+                f"\t\t{matcher} path {api} {api}/* {service.route}/healthz",
                 f"\t\thandle {matcher} {{",
                 f"\t\t\treverse_proxy {LOOPBACK}:{service.port}",
                 "\t\t}",
@@ -45,8 +47,6 @@ def caddyfile(manifests: list[Manifest], port: int, repo: Path) -> str:
                 "\t\t}",
                 "\t\thandle {",
                 "\t\t\troute {",
-                # Legacy templates still link to the old manifest URL.
-                "\t\t\t\trewrite /pwa/manifest.webmanifest /manifest.webmanifest",
                 "\t\t\t\ttry_files {path} /index.html",
                 "\t\t\t\t@revalidate path / /index.html /sw.js /manifest.webmanifest",
                 "\t\t\t\theader @revalidate Cache-Control no-cache",

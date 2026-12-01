@@ -13,7 +13,7 @@ def generated_service(tmp_path, monkeypatch):
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path / "data"))
     directory = tmp_path / "services" / "digest"
     directory.parent.mkdir()
-    create(directory, "digest", 8123, [])
+    create(directory, tmp_path, "digest", 8123, [])
     module = run_path(str(directory / "src" / "nm_svc_digest" / "app.py"))
     return module["app"], Runs(module["manifest"])
 

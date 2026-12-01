@@ -8,17 +8,15 @@ from contextlib import closing
 from datetime import UTC, datetime
 
 from fastapi import FastAPI
-from nm_core.config import data_dir, load_env
+from nm_core.config import data_dir
 from nm_core.cron import parse_cron
 from nm_core.manifest import LOOPBACK, Manifest, ManifestError, discover
-from nm_core.trust import RequestGuard
-from nm_core.web import REPO_ROOT, REVISION
+from nm_core.web import REPO_ROOT, REVISION, install_guard
 
 PROBE_TIMEOUT = 1.0
 
 app = FastAPI(title="dashboard", docs_url=None, redoc_url=None, openapi_url=None)
-load_env(REPO_ROOT)
-app.add_middleware(RequestGuard, origin_exempt_paths=frozenset())
+install_guard(app)
 
 
 def probe(port: int, path: str, timeout: float = PROBE_TIMEOUT) -> dict:

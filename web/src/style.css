@@ -63,7 +63,7 @@ main { flex: 1; padding-block: var(--space-8) var(--space-12); }
 h1, h2 { margin: 0; line-height: 1.2; text-wrap: balance; }
 h1 { font-size: var(--text-xl); font-weight: 700; letter-spacing: -.03em; }
 h2 { font-size: var(--text-lg); font-weight: 600; }
-main > p[role="status"], h2 code, .jobs code, dt, .snapshot, .health span { color: var(--muted); }
+main > p[role="status"], h2 code, .jobs code, dt, .snapshot, .health span, .muted, .count, .keys, .status { color: var(--muted); }
 main > p[role="alert"], .error { padding: var(--space-3) var(--space-4); border: 2px solid var(--text); border-radius: var(--radius); font-weight: 500; }
 
 .page-heading, .service-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); }
@@ -114,6 +114,24 @@ dd { margin: 0; }
 
 footer { border-top: 1px solid var(--rule); color: var(--muted); }
 footer small { display: block; padding-block: var(--space-4); font-size: var(--text-sm); }
+
+/* text to speech */
+.tts button, .tts .button { display: inline-flex; align-items: center; justify-content: center; min-height: var(--target); min-width: 6rem; padding-inline: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius); color: var(--text); background: var(--background); font: 500 var(--text-base) var(--font); text-decoration: none; cursor: pointer; }
+.tts button:hover:not(:disabled), .tts .button:hover { border-color: var(--text); }
+.tts button:disabled { color: var(--muted); border-style: dashed; cursor: not-allowed; }
+.tts form { display: grid; gap: var(--space-4); margin-top: var(--space-4); }
+.tts label { display: block; font-weight: 600; }
+.tts textarea, .tts select { box-sizing: border-box; width: 100%; min-height: var(--target); padding: var(--space-2) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); color: inherit; background: var(--surface); font: inherit; }
+.tts textarea { resize: vertical; }
+.label-row, .speed, .actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); }
+.options { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: var(--space-4); }
+.speed { flex-wrap: nowrap; min-height: var(--target); }
+.speed input { flex: 1; }
+.over, .limit, .status.error { color: var(--down); font-weight: 600; }
+.limit:empty { display: none; }
+.status { min-height: 1.55em; }
+.result { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.result audio { flex: 1 1 16rem; }
 
 @media (prefers-reduced-motion: reduce) {
   .page-heading button { transition: none; }

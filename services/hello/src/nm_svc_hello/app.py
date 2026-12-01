@@ -6,15 +6,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event, Thread
 
-from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI
 from nm_core.config import load_env
 from nm_core.db import connect
 from nm_core.logging import configure_logging
 from nm_core.manifest import load_manifest
 from nm_core.notify import notify
 from nm_core.scheduler import run_scheduler
-from nm_core.web import mount_ui
+from nm_core.web import install_guard
 
 repo = Path(__file__).resolve().parents[4]
 load_env(repo)
@@ -58,23 +57,19 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan, openapi_url=None)
-templates = mount_ui(app, manifest.route, Path(__file__).parent / "templates")
+install_guard(app)
 
 
-@app.get(manifest.route, response_class=HTMLResponse)
-def page(request: Request):
+@app.get(f"{manifest.route}/api/status")
+def status():
     with closing(connect(manifest.name)) as db:
         last_run = db.execute(
             "SELECT recorded_at FROM heartbeats ORDER BY rowid DESC LIMIT 1"
         ).fetchone()
-    return templates.TemplateResponse(
-        request,
-        "index.html",
-        {
-            "server_time": datetime.now(UTC).isoformat(timespec="seconds"),
-            "last_run": last_run[0] if last_run else None,
-        },
-    )
+    return {
+        "server_time": datetime.now(UTC).isoformat(timespec="seconds"),
+        "last_run": last_run[0] if last_run else None,
+    }
 
 
 @app.get(f"{manifest.route}/healthz")

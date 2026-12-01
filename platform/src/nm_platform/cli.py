@@ -19,7 +19,7 @@ from nm_core.runs import Runs
 
 from .doctor import doctor
 from .render import ADMIN_PORT, agent_plist, caddyfile, label, log_paths, service_plist
-from .scaffold import create, next_port
+from .scaffold import create, next_port, register
 
 REPO = Path(__file__).resolve().parents[3]
 TAILSCALE = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
@@ -279,6 +279,9 @@ def _new(name: str, manifests: dict[str, Manifest], services: Path) -> None:
         raise ValueError(f"route /{name} is already in use")
 
     directory = local_path(services / name, services)
+    pages = local_path(REPO / "web/src/pages", REPO)
+    routes = local_path(REPO / "web/src/main.tsx", REPO)
+    registered = register(routes.read_text(encoding="utf-8"), name)
     _, reserved = _ports(manifests)
     port = next_port(reserved)
     created = []
@@ -286,8 +289,9 @@ def _new(name: str, manifests: dict[str, Manifest], services: Path) -> None:
         if not services.exists():
             services.mkdir()
             created.append(services)
-        package = create(directory, name, port, created)
+        package = create(directory, pages, name, port, created)
         _uv("add", "--workspace", "--no-sync", package)
+        replace(routes, registered.encode())
     except (OSError, ValueError, subprocess.CalledProcessError):
         for path in reversed(created):
             if path.is_dir() and not path.is_symlink():
@@ -295,7 +299,9 @@ def _new(name: str, manifests: dict[str, Manifest], services: Path) -> None:
             else:
                 path.unlink(missing_ok=True)
         raise
-    print(f"created services/{name} at /{name} on port {port}")
+    print(
+        f"created services/{name} and web/src/pages/{name}.tsx at /{name} on port {port}"
+    )
 
 
 def _selected(name: str | None, manifests: dict[str, Manifest]) -> list[str]:

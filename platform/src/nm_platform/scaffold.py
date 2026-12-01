@@ -1,4 +1,4 @@
-"""Create a small service that uses the core UI and in-process scheduler."""
+"""Create a small JSON service with an in-process scheduler and its web page."""
 
 import errno
 import socket
@@ -14,12 +14,11 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from threading import Event, Thread
 
-from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI
 from nm_core.config import load_env
 from nm_core.manifest import load_manifest
 from nm_core.scheduler import run_scheduler
-from nm_core.web import mount_ui
+from nm_core.web import install_guard
 
 repo = Path(__file__).resolve().parents[4]
 load_env(repo)
@@ -51,12 +50,12 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan, openapi_url=None)
-templates = mount_ui(app, manifest.route, Path(__file__).parent / "templates")
+install_guard(app)
 
 
-@app.get(manifest.route, response_class=HTMLResponse)
-def page(request: Request):
-    return templates.TemplateResponse(request, "index.html")
+@app.get(f"{{manifest.route}}/api/hello")
+def hello():
+    return {{"message": "hello from {name}"}}
 
 
 @app.get(f"{{manifest.route}}/healthz")
@@ -79,11 +78,40 @@ def next_port(reserved: set[int]) -> int:
     raise ValueError("no free service port")
 
 
-def create(directory: Path, name: str, port: int, created: list[Path]) -> str:
+_PAGE = """import {{ useLoaderData }} from 'react-router'
+
+export async function loader() {{
+  const response = await fetch('/{name}/api/hello', {{ cache: 'no-store' }})
+  if (!response.ok) throw new Error('{name} request failed')
+  return (await response.json()) as {{ message: string }}
+}}
+
+export function Component() {{
+  const {{ message }} = useLoaderData<typeof loader>()
+  return <main><title>{name} · neenmachine</title><h1>{name}</h1><p>{{message}}</p></main>
+}}
+"""
+
+_PAGES = "const pages: Page[] = [\n"
+
+
+def register(routes: str, name: str) -> str:
+    """Return web/src/main.tsx source with a nav and route entry for the page."""
+    head, found, tail = routes.partition(_PAGES)
+    entries, end, rest = tail.partition("]\n")
+    if not found or not end:
+        raise ValueError(f"cannot find `{_PAGES.strip()} ... ]` in web/src/main.tsx")
+    entry = f"  {{ path: '/{name}', name: '{name}', lazy: () => import('./pages/{name}') }},\n"
+    return head + found + entries + entry + end + rest
+
+
+def create(
+    directory: Path, pages: Path, name: str, port: int, created: list[Path]
+) -> str:
     package = f"neenmachine-service-{name}"
     module = module_name(name)
     source = directory / "src" / module
-    for path in (directory, source.parent, source, source / "templates"):
+    for path in (directory, source.parent, source):
         path.mkdir()
         created.append(path)
     files = {
@@ -107,11 +135,7 @@ module-name = "{module}"
 ''',
         source / "__init__.py": "",
         source / "app.py": _APP.format(name=name),
-        source / "templates/index.html": (
-            '{% extends "nm_base.html" %}\n'
-            f"{{% block title %}}{name}{{% endblock %}}\n"
-            f"{{% block content %}}<h1>{name}</h1>{{% endblock %}}\n"
-        ),
+        pages / f"{name}.tsx": _PAGE.format(name=name),
     }
     for path, content in files.items():
         with path.open("x", encoding="utf-8") as file:
