@@ -3,6 +3,10 @@ import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 // Keys typed into a text field are text, not shortcuts.
 export const typing = (event: KeyboardEvent) => (event.target as HTMLElement).closest('input, textarea, select, [contenteditable=true]') !== null
 
+// A window hotkey (`?`, `[`) is off in text fields, with a modifier, once handled, and while a modal dialog is open.
+export const ignoreHotkey = (event: KeyboardEvent) =>
+  event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || typing(event) || document.querySelector('dialog[open]') !== null
+
 // Small 16px line icons for the artifacts pages: file kinds, folders and the header actions.
 const glyphs: Record<string, string> = {
   folder: 'M1.75 4.25v8.5h12.5v-7H8l-1.5-1.5Z',
@@ -46,7 +50,7 @@ export function Menu({ label, icon, text, hotkey, children }: { label: string; i
   useEffect(() => {
     if (!hotkey) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== hotkey || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || typing(event)) return
+      if (event.key !== hotkey || ignoreHotkey(event)) return
       event.preventDefault()
       setOpen((open) => !open)
     }

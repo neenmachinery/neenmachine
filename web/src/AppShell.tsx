@@ -1,6 +1,6 @@
 import { type MouseEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router'
-import { Menu, typing } from './ui'
+import { ignoreHotkey, Menu } from './ui'
 
 // 16px line icons, drawn with currentColor so they follow the nav text color.
 export const paths: Record<string, string> = {
@@ -33,6 +33,23 @@ export function PageHeader({ title, children }: { title: ReactNode; children?: R
   )
 }
 
+// localStorage that may throw (blocked site data): reads give null, writes are skipped.
+const stored = (key: string) => {
+  try {
+    return localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+const store = (key: string, value: string | null) => {
+  try {
+    if (value === null) localStorage.removeItem(key)
+    else localStorage.setItem(key, value)
+  } catch {
+    // The setting lasts until a reload.
+  }
+}
+
 // A drag handle on one edge of a resizable column (the sidebar, the preview panel). The width is the
 // root CSS variable `--<name>-width`, saved in localStorage; CSS clamps it and places the column.
 // It is set in a layout effect, so the first paint already has the saved width. Double-click resets.
@@ -47,7 +64,10 @@ export function ResizeHandle({ name, label, edge, min, max, column }: {
   column: () => HTMLElement | null
 }) {
   const key = `nm.${name}-width`
-  const [width, setWidth] = useState(() => Number(localStorage.getItem(key)) || null)
+  const [width, setWidth] = useState(() => {
+    const saved = Number(stored(key))
+    return Number.isFinite(saved) && saved > 0 ? saved : null
+  })
   // The CSS default width when nothing is saved, for aria-valuenow.
   const [fallback, setFallback] = useState(0)
   // The pointer x and the width when a drag started; the width follows the pointer's travel from there.
@@ -67,8 +87,7 @@ export function ResizeHandle({ name, label, edge, min, max, column }: {
   const clamp = (value: number) => Math.round(Math.min(Math.max(value, min), Math.max(max(), min)))
   const save = (value: number | null) => {
     setWidth(value)
-    if (value) localStorage.setItem(key, String(value))
-    else localStorage.removeItem(key)
+    store(key, value ? String(value) : null)
   }
   const sign = edge === 'right' ? 1 : -1
   const end = (event: PointerEvent) => {
@@ -114,7 +133,7 @@ const collapsedKey = 'nm.sidebar-collapsed'
 // At phone width the sidebar is a top bar whose menu button opens the nav.
 export function AppShell({ pages, revision }: { pages: { path: string; name: string }[]; revision?: string }) {
   const [open, setOpen] = useState(false)
-  const [collapsed, setCollapsed] = useState(() => localStorage.getItem(collapsedKey) === '1')
+  const [collapsed, setCollapsed] = useState(() => stored(collapsedKey) === '1')
   const sidebar = useRef<HTMLElement>(null)
   const { pathname } = useLocation()
   useEffect(() => setOpen(false), [pathname])
@@ -134,12 +153,12 @@ export function AppShell({ pages, revision }: { pages: { path: string; name: str
   }, [open])
 
   const toggle = () => {
-    localStorage.setItem(collapsedKey, collapsed ? '0' : '1')
+    store(collapsedKey, collapsed ? '0' : '1')
     setCollapsed(!collapsed)
   }
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== '[' || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || typing(event)) return
+      if (event.key !== '[' || ignoreHotkey(event)) return
       event.preventDefault()
       toggle()
     }

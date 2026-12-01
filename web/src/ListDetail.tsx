@@ -1,8 +1,11 @@
 import { memo, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router'
 import { Icon, ResizeHandle } from './AppShell'
+import { typing } from './ui'
 
 const phone = '(max-width: 700px)'
+// The panel overlays the list here; style.css uses the same width and the same caps (85%, else 60%).
+const overlay = '(max-width: 1100px)'
 
 // The list's scroll position per history entry, so browser back returns to the same place.
 const scrolled = new Map<string, number>()
@@ -89,9 +92,8 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || typing(event)) return
       const target = event.target as HTMLElement
-      if (target.closest('input, textarea, select, [contenteditable=true]')) return
       if (event.key === 'Escape') {
         if (!chosen.current) return
         event.preventDefault()
@@ -198,7 +200,7 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
       </div>
       {selected && (
         <ResizeHandle name="panel" label="resize preview" edge="left" min={320}
-          max={() => (root.current?.clientWidth ?? 0) * 0.6} column={() => side.current} />
+          max={() => (root.current?.clientWidth ?? 0) * (window.matchMedia(overlay).matches ? 0.85 : 0.6)} column={() => side.current} />
       )}
       {selected && (
         <section ref={side} className="detail-panel" aria-label="preview">
