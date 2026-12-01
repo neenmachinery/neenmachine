@@ -213,7 +213,7 @@ function MachinePanel({ row, revoke }: { row?: MachineRow; revoke: (row: Machine
     <Facts rows={[
       ['enrolled', <Time iso={machine.created_at} />], ['revoked', machine.revoked_at && <Time iso={machine.revoked_at} />], ['id', <code>{machine.id}</code>],
     ]} />
-    {machine.revoked_at ? <p className="muted">this machine and its joins can no longer reach the relay. enroll it again with a new token and a new name.</p>
+    {machine.revoked_at ? <p className="muted">this machine and its joins can no longer reach the relay. to bring it back, enroll it again with a new token: the same name gets a fresh credential.</p>
       : <>
         <p className="muted">revoking ends this machine's credential and makes all its joins stale.</p>
         <Revoke key={row.id} what="machine" run={() => revoke(row)} />
