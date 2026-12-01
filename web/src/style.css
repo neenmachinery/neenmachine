@@ -281,7 +281,7 @@ dd { margin: 0; }
 .facts dt { font-size: inherit; }
 .facts div { display: contents; }
 .facts dd { overflow-wrap: break-word; }
-.markdown { margin-top: 1.25rem; overflow-wrap: break-word; }
+.markdown { position: relative; margin-top: 1.25rem; overflow-wrap: break-word; } /* holds its absolute .sr-only footnote label inside the scroll pane */
 .markdown :is(p, ul, ol, blockquote, pre) { margin: 0 0 .75rem; }
 .markdown p { white-space: pre-line; }
 .markdown :is(h3, h4, h5, h6) { margin: 1.25rem 0 .4rem; font-size: 1em; }
@@ -556,7 +556,6 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .markdown kbd { padding: .05em .35em; border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 4px; font-size: .85em; }
 .markdown del { color: var(--muted); }
 .markdown .footnotes { padding-top: .5rem; border-top: 1px solid var(--line-soft); color: var(--muted); font-size: .9em; }
-.markdown .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .markdown .mermaid { overflow-x: auto; }
 .markdown .mermaid svg { display: block; max-width: 100%; height: auto; margin-inline: auto; }
 .markdown .image-fallback { color: var(--muted); }
@@ -565,7 +564,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .markdown .markdown-loading { margin: 0; animation: markdown-loading 0s 300ms both; }
 @keyframes markdown-loading { from { visibility: hidden; } }
 .preview .markdown { margin-top: 0; }
-.preview .markdown pre { white-space: pre; overflow-wrap: normal; }
+.preview .markdown pre { margin: 0 0 .75rem; white-space: pre; overflow-wrap: normal; }
 .preview-mode { margin: 0 0 .75rem; font-size: 13px; }
 .review-state { display: inline-block; padding: .1rem .5rem; border: 1px solid currentColor; border-radius: 999px; font-size: 12px; font-weight: 500; }
 .review-state.approved { color: var(--green); }
@@ -579,6 +578,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .json-tree details { display: inline; }
 .json-tree summary { display: inline; color: var(--muted); cursor: pointer; }
 .json-tree details[open] > summary { color: var(--fg); }
+.json-tree summary::before { content: '▸ '; }
+.json-tree details[open] > summary::before { content: '▾ '; }
 .json-key, .hljs-attr, .hljs-attribute, .hljs-property { color: var(--hl-attr); }
 .json-string, .hljs-string, .hljs-regexp, .hljs-addition { color: var(--hl-string); }
 .json-number, .json-boolean, .json-null, .hljs-number, .hljs-literal, .hljs-symbol, .hljs-bullet { color: var(--hl-literal); }
