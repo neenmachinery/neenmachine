@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
-import { selectId } from '../src/ListDetail'
+import { diffLines } from '../src/highlight'
+import { panelKeeps, selectId } from '../src/ListDetail'
 import { kindUnder, mergeNewest, prTab, readFilters } from '../src/pages/activity'
 import { listStep, typeahead } from '../src/ui'
 
@@ -65,4 +66,21 @@ test('type-ahead jumps to the next option starting with the letter and wraps', (
   const options = ['all sources', 'github', 'Linear', 'linked', 'neenmachine'].map((label) => ({ value: label, label }))
   expect([typeahead(options, 0, 'l'), typeahead(options, 2, 'L'), typeahead(options, 3, 'l'), typeahead(options, 4, 'a')]).toEqual([2, 3, 2, 0])
   expect([typeahead(options, 0, 'z'), typeahead(options, 0, ' '), typeahead(options, 0, 'Enter')]).toEqual([null, null, null])
+})
+
+test('a patch cut after a newline does not end in an empty diff line', () => {
+  expect(diffLines('@@ -1 +1 @@\n-a\n+b\n').map(({ text }) => text)).toEqual(['@@ -1 +1 @@', '-a', '+b'])
+})
+
+// A stand-in element that matches only the given selectors from panelKeeps' list.
+const focused = (...matches: string[]) => ({ matches: (list: string) => list.split(', ').some((selector) => matches.includes(selector)) }) as unknown as Element
+
+test('list keys reach the list from the panel tabs and buttons, not from its media and scroll boxes', () => {
+  const tab = focused('[role=tab]')
+  for (const key of ['j', 'k', 'ArrowDown', 'ArrowUp']) expect(panelKeeps(tab, key)).toBe(false)
+  expect(panelKeeps(tab, 'Enter')).toBe(true)
+  for (const box of [focused('video'), focused('pre'), focused('[role=tabpanel]')]) {
+    expect(panelKeeps(box, 'ArrowDown')).toBe(true)
+    expect(panelKeeps(box, 'j')).toBe(false)
+  }
 })

@@ -9,7 +9,7 @@ import { textWorker, usePrefetchTextWorker, useTextWorker } from '../textWorker'
 import type { MarkdownProps } from '../Markdown'
 import { Ago, date, Time } from '../Time'
 import { readJson } from '../api'
-import { FilterMenu, ignoreHotkey, Menu, type Option } from '../ui'
+import { FilterMenu, Menu, type Option, SearchField } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 
 const sourceNames = ['github', 'linear', 'neenmachine'] as const
@@ -333,6 +333,10 @@ function noPatch({ filename, status, additions, deletions }: PrFile) {
   return 'diff too large to show.'
 }
 
+function Counts({ file }: { file: PrFile }) {
+  return <span className="counts"><span className="added">+{file.additions ?? '?'}</span> <span className="deleted">−{file.deletions ?? '?'}</span></span>
+}
+
 const priorities = ['none', 'urgent', 'high', 'medium', 'low']
 const external = { target: '_blank', rel: 'noreferrer noopener' }
 
@@ -383,11 +387,19 @@ function PrDetail({ detail, markdown }: { detail: Extract<Detail, { type: 'githu
         <BodyText text={detail.body} truncated={detail.body_truncated} empty="no description." markdown={markdown} />
       </> : <>
         {files === 0 && <p className="muted">no changed files.</p>}
-        {detail.files.map((file, n) => <section key={n} className="diff-file">
+        {files > 3 && <ul className="file-list" aria-label="changed files">{detail.files.map((file, n) => <li key={n}>
+          <a href={`#${id}-file-${n}`} onClick={event => {
+            event.preventDefault()
+            const section = document.getElementById(`${id}-file-${n}`)
+            section?.scrollIntoView({ block: 'start' })
+            section?.focus({ preventScroll: true })
+          }}><span className="file-name"><bdi>{file.filename ?? 'unnamed file'}</bdi></span><Counts file={file} /></a>
+        </li>)}</ul>}
+        {detail.files.map((file, n) => <section key={n} id={`${id}-file-${n}`} tabIndex={-1} className="diff-file">
           <p className="meta">
             <code className="filename">{file.previous_filename && <>{file.previous_filename} → </>}{file.filename ?? 'unnamed file'}</code>
             {file.status && <span>{file.status}</span>}
-            <span>+{file.additions ?? '?'} −{file.deletions ?? '?'}</span>
+            <Counts file={file} />
           </p>
           {file.patch ? <Diff patch={file.patch} language={languageOf(file.filename)} /> : <p className="muted">{noPatch(file)}</p>}
           {file.patch_truncated && <p className="muted">diff cut at 300 lines.</p>}
@@ -556,18 +568,7 @@ export function Component() {
     return () => controller.abort()
   }, [tick])
 
-  // "/" focuses search; escape in search clears it and gives the keys back to the list.
-  const searchField = useRef<HTMLInputElement>(null)
   const filterBar = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== '/' || ignoreHotkey(event)) return
-      event.preventDefault()
-      searchField.current?.focus()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [])
 
   // The source menu carries each source's poll status, so it stays reachable on a phone.
   const sourceOptions: Option[] = [{ value: '', label: 'all sources' }, ...sources.map(row =>
@@ -596,17 +597,7 @@ export function Component() {
         e.currentTarget.parentElement?.querySelector('button')?.focus()
         setFilter({ source: null, kind: null })
       }}>clear</button>}
-      <label className="search-field">
-        <svg className="glyph" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><g {...stroke}><circle cx="7" cy="7" r="4.25" /><path d="m10.25 10.25 3 3" /></g></svg>
-        <input ref={searchField} className="input" type="search" aria-label="search titles" placeholder="search titles" title="search (/)"
-          value={search} onChange={e => setSearch(e.target.value)} onKeyDown={e => {
-            if (e.key !== 'Escape') return
-            e.preventDefault()
-            setSearch('')
-            e.currentTarget.blur()
-          }} />
-        <kbd aria-hidden="true">/</kbd>
-      </label>
+      <SearchField value={search} onChange={setSearch} label="search titles" placeholder="search titles" />
     </div>
     <Timeline key={filter} query={filter} tick={tick} initial={filter === initialQuery && tick === 0 ? initial : undefined}
       onClear={source || kind !== keyActivity || q ? () => {

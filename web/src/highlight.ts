@@ -31,10 +31,10 @@ export function highlight(code: string, language: string): string | null {
 export type DiffLine = { kind?: 'add' | 'del' | 'hunk'; text: string; html?: string }
 
 // A patch as lines. Each line is highlighted on its own, so no span crosses a line (a comment or string
-// across lines loses its color).
+// across lines loses its color). A final newline (a patch cut at 300 lines ends in one) is not a line.
 export function diffLines(patch: string, language?: string): DiffLine[] {
   const known = !!language && !!hljs.getLanguage(language)
-  return patch.split('\n').map((text): DiffLine => {
+  return patch.replace(/\n$/, '').split('\n').map((text): DiffLine => {
     if (text.startsWith('@@')) return { kind: 'hunk', text }
     const kind = text[0] === '+' ? 'add' : text[0] === '-' ? 'del' : undefined
     return { kind, text, html: known && text.length > 1 ? highlight(text.slice(1), language!)! : undefined }

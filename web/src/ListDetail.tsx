@@ -21,6 +21,12 @@ export function selectId(params: URLSearchParams, id: string | null) {
   return next
 }
 
+// The keys the focused element in the panel handles itself: Enter activates its links and buttons, and
+// arrows seek media or scroll a focused text box. Its other keys (j/k, arrows on a tab or a button) move
+// the list, as in Linear; text fields and menus are already left alone (ignoreHotkey).
+export const panelKeeps = (target: Element, key: string) =>
+  key === 'Enter' || (key.startsWith('Arrow') && target.matches('audio, video, pre, [role=region], [role=tabpanel]'))
+
 const sameFields = (a: object, b: object) => {
   const keys = Object.keys(a)
   return a === b || (keys.length === Object.keys(b).length && keys.every((key) => a[key as keyof object] === b[key as keyof object]))
@@ -104,8 +110,7 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
         replace(null)
         return
       }
-      // Media controls, scrollable text and buttons in the panel keep their own keys.
-      if (side.current?.contains(target)) return
+      if (side.current?.contains(target) && panelKeeps(target, event.key)) return
       const index = items.findIndex(({ id }) => id === chosen.current)
       if (event.key === 'Enter') {
         const link = target.closest('a, button')

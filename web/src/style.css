@@ -30,6 +30,9 @@
   --orange: #d9731a;
   --indigo: #5e6ad2;
   --grey: #8a8d94;
+  /* Added and deleted line counts as text: darker than --green and --red, so 12px text keeps 5:1 on the page. */
+  --added: #1a7f37;
+  --deleted: #c4302b;
   --sidebar-width: 224px;
   --header-height: 48px;
   --row-height: 36px;
@@ -66,6 +69,8 @@
     --orange: #f2994a;
     --indigo: #8a92f0;
     --grey: #858891;
+    --added: #4cb782;
+    --deleted: #eb5757;
   }
 }
 
@@ -106,9 +111,10 @@ code, kbd { font: .9em ui-monospace, 'SF Mono', Menlo, monospace; }
 /* Pages not yet laid out for the shell get a padded, left-aligned column. */
 .content > main { box-sizing: border-box; max-width: 60rem; padding: 24px 32px 64px; }
 
-/* Page header: one slim bar with the title left and actions right. */
+/* Page header: one slim bar with the title left and actions right. Above the list and its panel (z 2 to 4),
+   so the header's menus open over an open panel. On a phone the top bar (z 8) and the sheet (z 9) cover it. */
 .page-header {
-  position: sticky; top: 0; z-index: 3; display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  position: sticky; top: 0; z-index: 5; display: flex; align-items: center; justify-content: space-between; gap: 16px;
   box-sizing: border-box; height: var(--header-height); padding: 0 var(--gutter); border-bottom: 1px solid var(--line-soft); background: var(--bg);
 }
 .page-header h1 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: 0; }
@@ -212,26 +218,24 @@ dd { margin: 0; }
 .panel-bar { z-index: 1; display: flex; justify-content: flex-end; align-items: center; height: 40px; padding: 0 12px; }
 .panel-body { padding: 0 28px 40px; }
 .detail-panel h2 { margin: 0 0 .35rem; font-size: 18px; font-weight: 600; letter-spacing: -.01em; }
+/* Every list page fills the page area: the list and the panel scroll on their own (a sheet on a phone). */
 @media (min-width: 701px) {
-  .detail-panel { position: sticky; top: 0; max-height: 100dvh; overflow: auto; overscroll-behavior: contain; }
+  .detail-panel { height: 100%; overflow: auto; overscroll-behavior: contain; }
 }
 
 /* Activity fills the page area: header and filters stay put, the list and the panel scroll on their own. */
 .content > main.activity { display: flex; flex-direction: column; max-width: none; height: 100%; padding: 0; }
 .activity .list-detail { flex: 1; min-height: 0; }
 .activity .list-column { height: 100%; overflow: auto; }
-.activity .detail-panel { position: static; height: 100%; max-height: none; }
 .filter-bar {
   position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px var(--gutter);
   border-bottom: 1px solid var(--line-soft);
 }
-.search-field { position: relative; display: flex; align-items: center; margin-left: auto; color: var(--faint); }
-.search-field > .glyph { position: absolute; left: 8px; pointer-events: none; }
+.search-field { position: relative; display: flex; align-items: center; }
+.filter-bar .search-field { margin-left: auto; }
+.search-field > .glyph { position: absolute; left: 8px; width: 14px; height: 14px; color: var(--faint); pointer-events: none; }
 .search-field .input { width: 16rem; padding-left: 28px; }
-.search-field kbd {
-  position: absolute; right: 6px; padding: 0 5px; border: 1px solid var(--line-control); border-radius: 3px;
-  font-size: 11px; line-height: 16px; pointer-events: none;
-}
+.search-field kbd { position: absolute; right: 6px; pointer-events: none; }
 .search-field:is(:focus-within, :has(input:not(:placeholder-shown))) kbd { display: none; }
 @media (pointer: coarse) { .search-field kbd { display: none; } }
 .poll-status { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 16px; color: var(--muted); font-size: 12px; }
@@ -255,7 +259,7 @@ dd { margin: 0; }
 @media (max-width: 700px) {
   /* The sidebar becomes a top bar; its menu button opens the nav as a popover. */
   .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-  .sidebar { position: relative; z-index: 4; padding: calc(4px + env(safe-area-inset-top)) 8px 4px 10px; border-right: 0; border-bottom: 1px solid var(--line-soft); }
+  .sidebar { position: relative; z-index: 8; padding: calc(4px + env(safe-area-inset-top)) 8px 4px 10px; border-right: 0; border-bottom: 1px solid var(--line-soft); }
   .sidebar-top { height: var(--target); }
   .sidebar .menu-button { display: inline-grid; }
   .sidebar nav {
@@ -269,7 +273,7 @@ dd { margin: 0; }
   :root { --gutter: 16px; }
   /* Phone: only failed sources stay in the header. */
   .poll-status span:not(:has(.failed)) { display: none; }
-  .search-field { flex: 1 1 100%; margin-left: 0; order: -1; }
+  .filter-bar .search-field { flex: 1 1 100%; margin-left: 0; order: -1; }
   .search-field .input { flex: 1; width: auto; }
   .filter-menu { flex: 1 1 0; min-width: 0; }
   .filter-menu .filter { flex: 1; min-width: 0; }
@@ -277,8 +281,8 @@ dd { margin: 0; }
   .menu.filter-pop { max-height: 60dvh; }
   .cell.scope { display: none; }
   .list-detail.open { grid-template-columns: minmax(0, 1fr); }
-  .detail-panel, .activity .detail-panel {
-    position: fixed; inset: 0; z-index: 5; height: auto; overflow: auto; overscroll-behavior: contain; border-left: 0;
+  .detail-panel {
+    position: fixed; inset: 0; z-index: 9; height: auto; overflow: auto; overscroll-behavior: contain; border-left: 0;
     padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); transition: translate .3s cubic-bezier(.32, .72, 0, 1);
   }
   @starting-style { .detail-panel { translate: 100% 0; } }
@@ -311,7 +315,20 @@ dd { margin: 0; }
   font: .82rem/1.5 ui-monospace, 'SF Mono', Menlo, monospace; white-space: pre; tab-size: 4;
 }
 .markdown pre code { font-size: 1em; }
-.diff-file { margin-top: 1.25rem; }
+.diff-file { margin-top: 1.25rem; scroll-margin-top: 48px; }
+.diff-file:focus { outline: none; }
+@media (pointer: coarse) { .diff-file { scroll-margin-top: 64px; } }
+.counts { white-space: nowrap; }
+.counts .added { color: var(--added); }
+.counts .deleted { color: var(--deleted); }
+.file-list { margin: 1rem 0 0; padding: 0; border: 1px solid var(--line-soft); border-radius: 4px; font-size: 12px; list-style: none; }
+.file-list li + li { border-top: 1px solid var(--line-soft); }
+.file-list a { display: flex; gap: 12px; align-items: center; min-height: 28px; padding: 0 10px; text-decoration: none; }
+/* Long paths are cut at their start, so the file name shows. */
+.file-list .file-name { flex: 1; min-width: 0; overflow: hidden; font-family: ui-monospace, 'SF Mono', Menlo, monospace; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.file-list a:focus-visible { outline-offset: -2px; }
+@media (hover: hover) { .file-list a:hover { background: var(--bg-hover); } }
+@media (pointer: coarse) { .file-list a { min-height: var(--target); } }
 .diff-file .filename { color: var(--fg); overflow-wrap: anywhere; }
 .diff { margin: .4rem 0 0; padding-inline: 0; }
 .diff code { display: inline-block; min-width: 100%; font-size: 1em; }
@@ -337,7 +354,6 @@ dd { margin: 0; }
 .content > main.home { display: flex; flex-direction: column; height: 100%; }
 .home .list-detail { flex: 1; min-height: 0; }
 .home .list-column { height: 100%; overflow: auto; }
-@media (min-width: 701px) { .home .detail-panel { position: static; height: 100%; max-height: none; } }
 .home .route { overflow: hidden; color: var(--faint); font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
 .cell.run { width: 11rem; padding-right: 16px; text-align: left; }
 .cell.next { width: 7rem; padding-right: 16px; text-align: left; }
@@ -390,7 +406,6 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .content > main.artifacts { display: flex; flex-direction: column; max-width: none; height: 100%; padding: 0; }
 .artifacts .list-detail { flex: 1; min-height: 0; }
 .artifacts .list-column { height: 100%; overflow: auto; }
-.artifacts .detail-panel { position: static; height: 100%; max-height: none; }
 .artifacts .page-header h1 { display: flex; align-items: center; gap: 4px; min-width: 0; }
 
 /* Breadcrumb: muted ancestors, the current folder in full text. */
@@ -402,8 +417,12 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 @media (hover: hover) { .crumbs a:hover { background: var(--bg-hover); color: var(--fg); } }
 
 .artifact-search { display: flex; align-items: center; gap: 4px; }
-.artifact-search .input { width: 15rem; }
-.pr-tabs { display: flex; gap: 4px; margin-top: .5rem; }
+.artifact-search .search-field .input { width: 15rem; }
+.pr-tabs {
+  position: sticky; top: 0; z-index: 1; display: flex; gap: 4px; margin: .5rem -28px 0; padding: 6px 28px;
+  border-bottom: 1px solid var(--line-soft); background: var(--bg);
+}
+@media (max-width: 700px) { .pr-tabs { top: calc(var(--target) + 16px); margin-inline: -16px; padding-inline: 16px; } }
 /* No transition: a tab switch by key shows at once. */
 .pr-tabs [role=tab] { transition: none; }
 .button.toggle:is([aria-pressed=true], [aria-selected=true]) { background: var(--bg-selected); color: var(--fg); }
@@ -539,13 +558,12 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .artifacts .page-actions { display: contents; }
   .artifacts .page-header h1 { flex: 1 1 0; }
   .artifact-search { order: 1; flex: 1 1 100%; }
-  .artifact-search .input { flex: 1; width: auto; }
+  .artifact-search .search-field { flex: 1; }
   .page-actions .label { display: none; }
   .page-actions .button:has(.label) { width: var(--target); padding: 0; }
   .cell.kind, .cell.where { display: none; }
   .cell.size { width: 4.5rem; }
   .artifact-page { padding: 16px; }
-  .artifacts .detail-panel { position: fixed; height: auto; }
   /* The second shadow is the scrim; a tap on it lands on the page, where closeOnOutsidePress swallows it. */
   .menu { position: fixed; top: auto; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); left: 8px; width: auto; max-width: none; box-shadow: var(--shadow-pop), 0 0 0 100vmax var(--scrim); }
 }
@@ -664,13 +682,15 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .shortcuts div { display: contents; }
 .shortcuts dt { display: flex; gap: 4px; }
 .shortcuts dd { color: var(--fg); }
-.shortcuts kbd {
-  box-sizing: border-box; min-width: 20px; padding: 0 5px; border: 1px solid var(--line-control); border-radius: 4px;
-  background: var(--bg-group); color: var(--fg); font-size: 11px; line-height: 18px; text-align: center;
+/* Key caps (help, palette foot, search hint): the system font, so ↑ ↓ ↵ ⌘ are full size and centered. */
+:is(.shortcuts, .palette-foot, .search-field) kbd {
+  display: inline-grid; place-items: center; box-sizing: border-box; min-width: 18px; height: 18px; padding: 0 4px;
+  border: 1px solid var(--line-control); border-radius: 4px; background: var(--bg-group); color: var(--muted);
+  font: 500 11px/1 -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif;
 }
 
 /* A thin line shows on hover, focus and drag; the hit area is 8px wide, centered on the column edge. */
-.resize-handle { position: absolute; top: 0; right: -4px; bottom: 0; z-index: 5; width: 8px; cursor: col-resize; touch-action: none; }
+.resize-handle { position: absolute; top: 0; right: -4px; bottom: 0; z-index: 6; width: 8px; cursor: col-resize; touch-action: none; }
 .resize-handle::after {
   content: ''; position: absolute; inset: 0 3px; border-radius: 1px; background: var(--accent); opacity: 0; transition: opacity .12s ease;
 }
@@ -767,11 +787,11 @@ dialog.viewer::backdrop { background: none; }
 @media (min-width: 701px) and (max-width: 1180px) {
   .artifacts .page-actions .label { display: none; }
   .artifacts .page-actions .button:has(> .label) { width: 28px; padding: 0; }
-  .artifact-search .input { width: 11rem; }
+  .artifact-search .search-field .input { width: 11rem; }
 }
 
 /* A folder or search on its way: a thin moving line under the header; the old list dims after a beat. */
-.nav-progress { position: relative; z-index: 4; flex: none; height: 2px; margin-top: -2px; overflow: hidden; }
+.nav-progress { position: relative; z-index: 6; flex: none; height: 2px; margin-top: -2px; overflow: hidden; }
 .nav-progress::after {
   content: ''; position: absolute; inset: 0 auto 0 0; width: 30%; background: var(--accent);
   animation: nav-progress 1s ease-in-out infinite, nav-progress-in .15s .15s both;
@@ -825,11 +845,15 @@ dialog.viewer::backdrop { background: none; }
 .content > main.relay { display: flex; flex-direction: column; max-width: none; height: 100%; padding: 0; }
 .relay .list-detail { flex: 1; min-height: 0; }
 .relay .list-column { height: 100%; overflow: auto; }
-.relay .detail-panel { position: static; height: 100%; max-height: none; }
 .relay .filter-bar { gap: 4px; }
 .relay .cell.state { width: 9rem; padding-right: 16px; text-align: left; }
 .relay .cell.state.pending { color: var(--fg); }
 .relay .cell.state.stale { color: var(--faint); }
+/* A phone-wide list: the title gives way to the state and time instead of pushing them off screen. */
+@container (max-width: 480px) {
+  .relay .row { grid-template-columns: minmax(0, 1fr); }
+  .relay .cell.state { width: auto; padding-right: 12px; }
+}
 .token-notice { padding: 12px var(--gutter); border-bottom: 1px solid var(--line-soft); background: var(--bg-group); font-size: 13px; }
 .token-notice h2 { margin: 0 0 4px; font-size: 13px; }
 .token-notice p { margin: 0 0 8px; }
@@ -862,9 +886,6 @@ dialog.palette::backdrop { background: var(--scrim); }
   display: flex; gap: 16px; margin: 0; padding: 8px 16px; border-top: 1px solid var(--line-soft); color: var(--faint); font-size: 12px;
 }
 .palette-foot span { display: inline-flex; align-items: center; gap: 4px; }
-.palette-foot kbd {
-  min-width: 16px; padding: 0 4px; border: 1px solid var(--line-control); border-radius: 3px; font-size: 11px; line-height: 16px; text-align: center;
-}
 @media (pointer: coarse) {
   .palette-input { height: var(--target); font-size: 16px; }
   .palette .option { height: var(--target); }

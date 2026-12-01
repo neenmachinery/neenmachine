@@ -7,7 +7,7 @@ import { usePrefetchTextWorker } from '../textWorker'
 import { size } from '../size'
 import { Time } from '../Time'
 import { toast } from '../Toast'
-import { Glyph, ignoreHotkey, Menu, underModal } from '../ui'
+import { Glyph, ignoreHotkey, Menu, SearchField, underModal } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 import { ArtifactView } from './artifact'
 
@@ -415,19 +415,8 @@ export function Component() {
         )}
       </>}>
         <span className="artifact-search" role="search">
-          <input
-            className="input" type="search" aria-label={data.everywhere ? 'search all file names' : 'search file names in this folder'}
-            placeholder={data.everywhere ? 'search everywhere' : current ? `search in ${current.name}` : 'search files'}
-            value={query} onChange={(event) => setQuery(event.target.value)} autoComplete="off" spellCheck={false}
-            onKeyDown={(event) => {
-              if (event.key !== 'ArrowDown') return
-              // Down from the search goes into the results: the list's one tab stop.
-              const row = document.querySelector<HTMLElement>('.list-column a[tabindex="0"]')
-              if (!row) return
-              event.preventDefault()
-              row.focus()
-            }}
-          />
+          <SearchField value={query} onChange={setQuery} label={data.everywhere ? 'search all file names' : 'search file names in this folder'}
+            placeholder={data.everywhere ? 'search everywhere' : current ? `search in ${current.name}` : 'search files'} />
           <button type="button" className="button ghost toggle" aria-pressed={data.everywhere} disabled={!data.q}
             title="search every folder, not only this one" onClick={() => setEverywhere(!data.everywhere)}>everywhere</button>
         </span>
