@@ -1,8 +1,10 @@
 import plistlib
 from pathlib import Path
 
+import pytest
 from nm_core.manifest import Manifest
-from nm_platform.render import agent_plist, caddyfile, service_args
+from nm_platform.cli import activation_args
+from nm_platform.render import caddyfile, service_plist
 
 
 def manifest(name: str, route: str, port: int) -> Manifest:
@@ -49,9 +51,25 @@ def test_gateway_without_dashboard_returns_not_found():
 def test_service_agent_uses_repo_python_and_loopback(tmp_path):
     repo, logs = tmp_path / "repo", tmp_path / "logs"
     service = manifest("tts-admin", "/tts/admin", 8103)
-    job = plistlib.loads(
-        agent_plist(service.name, service_args(repo, service), repo, logs, {})
-    )
+    data = tmp_path / "data"
+    exported = {
+        "PATH": "/example/bin:/usr/bin",
+        "NM_TZ": "UTC",
+        "NM_EXAMPLE_SETTING": "enabled",
+        "NM_HOME": "~/repo",
+        "NM_LOG_DIR": "~/logs",
+        "NM_DATA_DIR": "~/data",
+        "SECRET_X": "not-for-launchd",
+    }
+    job = plistlib.loads(service_plist(service, repo, logs, data, repo, exported))
+    assert job["EnvironmentVariables"] == {
+        "PATH": exported["PATH"],
+        "NM_TZ": "UTC",
+        "NM_EXAMPLE_SETTING": "enabled",
+        "NM_HOME": str(repo),
+        "NM_LOG_DIR": str(logs),
+        "NM_DATA_DIR": str(data),
+    }
     assert job["Label"] == "dev.neenmachine.tts-admin"
     assert job["ProgramArguments"] == [
         str(repo / ".venv/bin/python"),
@@ -69,3 +87,15 @@ def test_service_agent_uses_repo_python_and_loopback(tmp_path):
     assert job["ThrottleInterval"] > 0
     assert job["StandardOutPath"] == str(logs / "tts-admin.out.log")
     assert job["StandardErrorPath"] == str(logs / "tts-admin.err.log")
+
+
+@pytest.mark.parametrize(
+    ("loaded", "expected"),
+    [
+        (True, ["kickstart", "-k", "gui/501/dev.neenmachine.example"]),
+        (False, ["bootstrap", "gui/501", "/agents/dev.neenmachine.example.plist"]),
+    ],
+)
+def test_activation_args(loaded, expected):
+    path = Path("/agents/dev.neenmachine.example.plist")
+    assert activation_args("gui/501", "example", path, loaded) == expected

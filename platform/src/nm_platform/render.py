@@ -83,3 +83,18 @@ def agent_plist(
             "StandardErrorPath": str(stderr),
         }
     )
+
+
+def service_plist(
+    service: Manifest,
+    repo: Path,
+    logs: Path,
+    data: Path,
+    home: Path,
+    exported: dict[str, str],
+) -> bytes:
+    env = {key: value for key, value in exported.items() if key.startswith("NM_")}
+    if "PATH" in exported:
+        env["PATH"] = exported["PATH"]
+    env.update(NM_HOME=str(home), NM_LOG_DIR=str(logs), NM_DATA_DIR=str(data))
+    return agent_plist(service.name, service_args(repo, service), repo, logs, env)

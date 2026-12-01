@@ -66,17 +66,17 @@ def next_port(reserved: set[int]) -> int:
     raise ValueError("no free service port")
 
 
-def create(directory: Path, name: str, port: int) -> str:
+def create(directory: Path, name: str, port: int, created: list[Path]) -> str:
     package = f"neenmachine-service-{name}"
     module = module_name(name)
     source = directory / "src" / module
-    directory.mkdir()
-    (source / "templates").mkdir(parents=True)
-    (directory / "service.toml").write_text(
-        f'name = "{name}"\nroute = "/{name}"\nport = {port}\n', encoding="utf-8"
-    )
-    (directory / "pyproject.toml").write_text(
-        f'''[project]
+    for path in (directory, source.parent, source, source / "templates"):
+        path.mkdir()
+        created.append(path)
+    files = {
+        directory
+        / "service.toml": f'name = "{name}"\nroute = "/{name}"\nport = {port}\n',
+        directory / "pyproject.toml": f'''[project]
 name = "{package}"
 version = "0.1.0"
 requires-python = ">=3.12"
@@ -92,14 +92,16 @@ neenmachine-core = {{ workspace = true }}
 [tool.uv.build-backend]
 module-name = "{module}"
 ''',
-        encoding="utf-8",
-    )
-    (source / "__init__.py").touch()
-    (source / "app.py").write_text(_APP.format(name=name), encoding="utf-8")
-    (source / "templates/index.html").write_text(
-        '{% extends "nm_base.html" %}\n'
-        f"{{% block title %}}{name}{{% endblock %}}\n"
-        f"{{% block content %}}<h1>{name}</h1>{{% endblock %}}\n",
-        encoding="utf-8",
-    )
+        source / "__init__.py": "",
+        source / "app.py": _APP.format(name=name),
+        source / "templates/index.html": (
+            '{% extends "nm_base.html" %}\n'
+            f"{{% block title %}}{name}{{% endblock %}}\n"
+            f"{{% block content %}}<h1>{name}</h1>{{% endblock %}}\n"
+        ),
+    }
+    for path, content in files.items():
+        with path.open("x", encoding="utf-8") as file:
+            created.append(path)
+            file.write(content)
     return package
