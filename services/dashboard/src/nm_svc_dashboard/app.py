@@ -2,10 +2,13 @@
 
 import asyncio
 import http.client
+import os
+import shutil
 import sqlite3
 import time
 from contextlib import closing
 from datetime import UTC, datetime
+from pathlib import Path
 
 from fastapi import FastAPI
 from nm_core.config import data_dir
@@ -85,6 +88,32 @@ def service_status(manifest: Manifest, now: datetime) -> dict:
     }
 
 
+def disk(path: Path) -> tuple[int, dict] | None:
+    """(device, {total, free} bytes) from filesystem metadata; None if missing or unreadable.
+
+    A missing root is unknown rather than its parent, which may be the boot disk
+    while an external drive is unmounted.
+    """
+    try:
+        device = os.stat(path).st_dev
+        usage = shutil.disk_usage(path)
+    except OSError:
+        return None
+    return device, {"total": usage.total, "free": usage.free}
+
+
+def storage() -> dict:
+    """Free space for the data and artifacts roots, without their paths."""
+    # Same default as the artifacts service.
+    blobs = os.getenv("NM_ARTIFACTS_DIR") or data_dir() / "artifacts" / "blobs"
+    data, artifacts = disk(data_dir()), disk(Path(blobs).expanduser())
+    return {
+        "data": data and data[1],
+        "artifacts": artifacts and artifacts[1],
+        "shared": data[0] == artifacts[0] if data and artifacts else None,
+    }
+
+
 async def collect() -> dict:
     now = datetime.now(UTC)
     try:
@@ -104,4 +133,8 @@ def healthz() -> dict:
 
 @app.get("/api/services")
 async def api_services() -> dict:
-    return {**await collect(), "revision": REVISION}
+    return {
+        **await collect(),
+        "storage": await asyncio.to_thread(storage),
+        "revision": REVISION,
+    }

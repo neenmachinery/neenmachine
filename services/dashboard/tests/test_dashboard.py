@@ -3,7 +3,7 @@ import sqlite3
 from contextlib import closing
 
 from nm_core.db import connect
-from nm_svc_dashboard.app import last_runs, probe
+from nm_svc_dashboard.app import last_runs, probe, storage
 
 
 def test_last_runs_never_crashes(tmp_path, monkeypatch):
@@ -39,3 +39,20 @@ def test_probe_reports_down_on_timeout_and_refusal():
         result = probe(port, "/healthz", timeout=0.2)
     assert result == {"state": "down", "latency_ms": None, "detail": "timed out"}
     assert probe(port, "/healthz", timeout=0.2)["state"] == "down"
+
+
+def test_storage_reports_bytes_without_paths(tmp_path, monkeypatch):
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("NM_ARTIFACTS_DIR", raising=False)
+    result = storage()
+    assert result["data"] and result["artifacts"] is None and result["shared"] is None
+    assert not (tmp_path / "artifacts").exists(), "never create the artifacts root"
+
+    (tmp_path / "artifacts" / "blobs").mkdir(parents=True)
+    result = storage()
+    assert result["shared"] is True
+    assert 0 <= result["data"]["free"] <= result["data"]["total"]
+    assert str(tmp_path) not in str(result)
+
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path / "missing"))
+    assert storage() == {"data": None, "artifacts": None, "shared": None}
