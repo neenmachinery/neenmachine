@@ -1,0 +1,32 @@
+{
+  "pull": {
+    "number": 9,
+    "title": "Fix the preview",
+    "state": "closed",
+    "user": {"login": "octocat"},
+    "head": {"ref": "preview"},
+    "base": {"ref": "main"},
+    "body": "## Preview\n<em>Raw text</em>",
+    "created_at": "2026-12-01T02:00:00Z",
+    "merged_at": "2026-12-01T03:00:00Z",
+    "closed_at": "2026-12-01T03:00:00Z",
+    "labels": [{"name": "bug"}],
+    "comments": 3,
+    "review_comments": 2,
+    "changed_files": 23
+  },
+  "files": [
+    {"filename": "preview.ts", "status": "modified", "additions": 1, "deletions": 1, "patch": "@@ -1 +1 @@\n-old\n+new\n"},
+    {"filename": "icon.png", "status": "added", "additions": 0, "deletions": 0}
+  ],
+  "issue": {"number": 7, "title": "Broken preview", "body": "**Steps:** open the list"},
+  "comment": {"id": 123, "body": "I can reproduce this."},
+  "review": {"id": 456, "body": "Looks good."},
+  "compare": {
+    "total_commits": 25,
+    "commits": [
+      {"sha": "f7fd1a40773db4717919575599ba10b4196bd745", "commit": {"message": "Add a preview", "author": {"name": "Example"}}, "author": {"login": "octocat"}},
+      {"sha": "1c94467cee2bac1d3ed5c0db99ec9eb630c2ba36", "commit": {"message": "Add a fixture", "author": {"name": "Example contributor"}}, "author": null}
+    ]
+  }
+}

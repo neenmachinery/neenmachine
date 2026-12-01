@@ -5,12 +5,13 @@ from pathlib import Path
 from threading import Event, Thread
 
 from fastapi import FastAPI, HTTPException, Query, Response
+from fastapi.responses import JSONResponse
 from nm_core.config import load_env
 from nm_core.manifest import load_manifest
 from nm_core.scheduler import run_scheduler
 from nm_core.web import install_guard
 
-from . import linear, store
+from . import detail, linear, store
 from .model import KINDS
 
 KNOWN_KINDS = frozenset(kind for kinds in KINDS.values() for kind in kinds)
@@ -67,6 +68,22 @@ def events(
     response.headers["Cache-Control"] = "no-store"
     return store.list_events(
         source=source, kinds=kinds, q=q, before=event_id, limit=limit
+    )
+
+
+@app.get(f"{manifest.route}/api/events/{{id}}/detail")
+def event_detail(id: str):
+    event_id = int(id) if len(id) <= 19 and id.isascii() and id.isdecimal() else 0
+    event = store.get_event(event_id) if 0 < event_id < 2**63 else None
+    if event is None:
+        status, payload = (
+            404,
+            {"event": None, "detail": None, "error": "Activity event not found"},
+        )
+    else:
+        status, payload = detail.resolve(event, repo)
+    return JSONResponse(
+        payload, status_code=status, headers={"Cache-Control": "no-store"}
     )
 
 
