@@ -585,6 +585,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 @keyframes toast-in { from { opacity: 0; translate: 0 6px; } }
 @media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
 @media (pointer: coarse) { .picker-list button { height: var(--target); } }
+/* Inset, so the scrolling list does not clip the ring. */
+.picker-list button:focus-visible { outline-offset: -2px; }
 
 @media (max-width: 700px) {
   /* The move picker is a bottom sheet like every other phone menu. */
