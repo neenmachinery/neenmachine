@@ -3,6 +3,7 @@ import { Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLo
 import { readJson } from '../api'
 import { Icon, PageHeader } from '../AppShell'
 import { ListDetail } from '../ListDetail'
+import { size } from '../size'
 import { Time } from '../Time'
 import { Glyph, Menu } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
@@ -69,14 +70,6 @@ export function shouldRevalidate({ currentUrl, nextUrl, defaultShouldRevalidate 
     return `${url.pathname}?${params}`
   }
   return currentUrl.search !== nextUrl.search && rest(currentUrl) === rest(nextUrl) ? false : defaultShouldRevalidate
-}
-
-const units = ['kilobyte', 'megabyte', 'gigabyte', 'terabyte']
-// Decimal units, as Finder shows them: "820 B", "3.8 kB", "2.1 GB".
-export function size(bytes: number) {
-  if (bytes < 1000) return `${bytes} B`
-  const power = Math.min(Math.floor(Math.log10(bytes) / 3), units.length)
-  return new Intl.NumberFormat(undefined, { style: 'unit', unit: units[power - 1], unitDisplay: 'short', maximumFractionDigits: 1 }).format(bytes / 1000 ** power)
 }
 
 // The API error detail when there is one, else the status.
