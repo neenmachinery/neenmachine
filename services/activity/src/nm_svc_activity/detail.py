@@ -99,9 +99,11 @@ def _pull(github, scope, number, url):
     for file in files[:_ITEM_LIMIT]:
         file = _record(file)
         patch, truncated = _text(file.get("patch"), _PATCH_LINES)
+        previous = _string(file, "previous_filename")
         preview.append(
             {
                 "filename": _string(file, "filename"),
+                **({"previous_filename": previous} if previous else {}),
                 "status": _string(file, "status"),
                 "additions": _count(file, "additions"),
                 "deletions": _count(file, "deletions"),
@@ -131,23 +133,21 @@ def _pull(github, scope, number, url):
     }
 
 
-def _discussion(github, scope, kind, path, url):
-    match = re.fullmatch(
-        rf"(pull|issues)/({_NUMBER})(?:#(issuecomment-|discussion_r|pullrequestreview-)({_NUMBER}))?",
-        path,
-    )
+_DISCUSSION = re.compile(
+    rf"(pull|issues)/({_NUMBER})(?:#(issuecomment-|discussion_r|pullrequestreview-)({_NUMBER}))?"
+)
+_REVIEW_STATES = ("approved", "changes_requested", "commented", "dismissed")
+
+
+def _discussion_target(kind, path):
+    """The (target, number, anchor, item id) an event URL names, or None."""
+    match = _DISCUSSION.fullmatch(path)
     if not match:
         return None
-    target, number, anchor, item_id = match.groups()
-    if kind.startswith("pr_") and target == "pull" and not anchor:
-        return _pull(github, scope, number, url)
-    routes = {
-        "issuecomment-": ("issues", "comments", item_id),
-        "discussion_r": ("pulls", "comments", item_id),
-        "pullrequestreview-": ("pulls", number, "reviews", item_id),
-    }
-    if not (
-        (kind == "review" and target == "pull" and anchor == "pullrequestreview-")
+    target, _, anchor, _ = match.groups()
+    if (
+        (kind.startswith("pr_") and target == "pull" and not anchor)
+        or (kind == "review" and target == "pull" and anchor == "pullrequestreview-")
         or (
             kind == "comment"
             and (
@@ -157,11 +157,33 @@ def _discussion(github, scope, kind, path, url):
         )
         or (kind.startswith("issue_") and target == "issues" and not anchor)
     ):
+        return match.groups()
+    return None
+
+
+def _item_route(target, number, anchor, item_id):
+    if not anchor:
+        return ("pulls" if target == "pull" else "issues", number)
+    return {
+        "issuecomment-": ("issues", "comments", item_id),
+        "discussion_r": ("pulls", "comments", item_id),
+        "pullrequestreview-": ("pulls", number, "reviews", item_id),
+    }[anchor]
+
+
+def _discussion(github, scope, kind, path, url):
+    found = _discussion_target(kind, path)
+    if not found:
         return None
-    context = _record(
-        github.repo_json(scope, "pulls" if target == "pull" else "issues", number)
-    )
-    item = _record(github.repo_json(scope, *routes[anchor])) if anchor else context
+    target, number, anchor, _ = found
+    if kind.startswith("pr_"):
+        return _pull(github, scope, number, url)
+    context = _record(github.repo_json(scope, *_item_route(target, number, None, None)))
+    item = _record(github.repo_json(scope, *_item_route(*found))) if anchor else context
+    review = {}
+    if anchor == "pullrequestreview-":
+        state = (_string(item, "state") or "").lower()
+        review = {"review": {"state": state if state in _REVIEW_STATES else None}}
     return {
         "type": "github_issue" if not anchor else f"github_{kind}",
         "context": {
@@ -170,6 +192,7 @@ def _discussion(github, scope, kind, path, url):
             "title": _string(context, "title"),
             "url": url.partition("#")[0],
         },
+        **review,
         **_body(item),
     }
 
@@ -206,19 +229,47 @@ def _push(github, scope, path, url):
     }
 
 
-def _github(event, repo_root):
-    scope, url, kind = event["scope"], event["url"], event["kind"]
+def _github_path(event):
+    scope, url = event["scope"], event["url"]
     if not scope or not url or not url.startswith(f"https://github.com/{scope}/"):
         return None
-    path = url.removeprefix(f"https://github.com/{scope}/")
+    return url.removeprefix(f"https://github.com/{scope}/")
+
+
+def _release_tag(path):
+    if not (m := re.fullmatch(r"releases/tag/([^/#?]+)", path)):
+        return None
+    tag = unquote(m[1])
+    if not tag or any(part in {".", ".."} for part in tag.split("/")):
+        return None
+    return tag
+
+
+def body_item(event):
+    """The GitHub record whose body the detail shows, as path segments, or None."""
+    path = _github_path(event)
+    if path is None:
+        return None
+    if event["kind"] == "release":
+        tag = _release_tag(path)
+        return ("releases", "tags", tag) if tag else None
+    found = _discussion_target(event["kind"], path)
+    return _item_route(*found) if found else None
+
+
+def _github(event, repo_root):
+    scope, url, kind = event["scope"], event["url"], event["kind"]
+    path = _github_path(event)
+    if path is None:
+        return None
     github = GitHub(repo_root)
     if kind == "push":
         return _push(github, scope, path, url)
     if kind == "create" and (m := re.fullmatch(r"tree/([^/#?]+)", path)):
         return {"type": "github_create", "ref": _text(unquote(m[1]))[0], "url": url}
-    if kind == "release" and (m := re.fullmatch(r"releases/tag/([^/#?]+)", path)):
-        tag = unquote(m[1])
-        if not tag or any(part in {".", ".."} for part in tag.split("/")):
+    if kind == "release":
+        tag = _release_tag(path)
+        if tag is None:
             return None
         release = _record(github.repo_json(scope, "releases", "tags", tag))
         return {

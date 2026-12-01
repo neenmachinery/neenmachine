@@ -68,7 +68,7 @@ def request_detail(tmp_path, monkeypatch):
 
 
 def _github_responses(monkeypatch, responses):
-    def get(path):
+    def get(path, accept=None):
         return responses[path.removeprefix(f"repos/{_REPO}/")]
 
     monkeypatch.setattr(github, "_get", get)
@@ -80,6 +80,7 @@ def test_pr_files_and_caps(request_detail, monkeypatch):
     pr = fixture["pull"]
     pr["body"] += "\nfake-credential\n" + "é" * 32768
     file, binary = fixture["files"]
+    binary.update(status="renamed", previous_filename="old-icon.png")
     file["patch"] *= 110
     files = [file, binary, *[{**file, "filename": f"{i}.ts"} for i in range(19)]]
     links = b'<https://api.github.com/example?per_page=1&page=2>; rel="next", <https://api.github.com/example?per_page=1&page=12>; rel="last"'
@@ -121,6 +122,7 @@ def test_pr_files_and_caps(request_detail, monkeypatch):
     assert (
         detail["files"][1]["patch"] is None
         and not detail["files"][1]["patch_truncated"]
+        and detail["files"][1]["previous_filename"] == "old-icon.png"
     )
 
 
@@ -160,6 +162,7 @@ def test_github_issue_comment_and_review_context(request_detail, monkeypatch):
                 "title": "Fix the preview",
                 "url": f"{_GH}/pull/9",
             },
+            **({"review": {"state": "approved"}} if body == "review" else {}),
         }
 
 
@@ -272,7 +275,7 @@ def test_unknown_event(request_detail):
 
 
 def test_upstream_errors_keep_the_event(request_detail, monkeypatch):
-    def failed(path):
+    def failed(path, accept=None):
         raise github.GitHubError(
             "http", "upstream body with fake credential", status=401
         )
@@ -311,7 +314,7 @@ def test_detail_cache(request_detail, monkeypatch):
     fixture = _fixture("github")
     calls, now, upstream_ok = [], [1000.0], [False]
 
-    def get(path):
+    def get(path, accept=None):
         calls.append(path)
         if not upstream_ok[0]:
             raise github.GitHubError("http", "upstream failed", status=500)
@@ -375,7 +378,7 @@ def test_detail_cache_lifetime(
     fixture = _fixture("github")
     calls, now = [], [1000.0]
 
-    def get(path):
+    def get(path, accept=None):
         calls.append(path)
         path = path.removeprefix(f"repos/{_REPO}/")
         if path.startswith("compare/"):
@@ -428,7 +431,7 @@ def test_poll_warms_newest_github_details(request_detail, monkeypatch):
 
     calls, upstream_ok, batch = [], [True], []
 
-    def get(path):
+    def get(path, accept=None):
         calls.append(path)
         if not upstream_ok[0]:
             raise github.GitHubError(
