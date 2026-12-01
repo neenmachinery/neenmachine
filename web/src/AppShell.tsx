@@ -1,7 +1,7 @@
 import { type KeyboardEvent as KeyEvent, type MouseEvent, type PointerEvent, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router'
 import { Toaster } from './Toast'
-import { composing, ignoreHotkey, listStep, Menu, type Option, OptionList, underModal } from './ui'
+import { caretKey, composing, ignoreHotkey, listStep, Menu, type Option, OptionList, underModal } from './ui'
 
 // 16px line icons, drawn with currentColor so they follow the nav text color.
 export const paths: Record<string, string> = {
@@ -10,6 +10,7 @@ export const paths: Record<string, string> = {
   artifacts: 'M1.75 4.25v8.5h12.5v-7H8l-1.5-1.5Z',
   tts: 'M3 6.5v3M5.5 4.5v7M8 2.5v11M10.5 5v6M13 7v2',
   hello: 'M2.25 3.25h11.5v7.5H7l-3 2.5v-2.5H2.25Z',
+  relay: 'M2.5 5.5h10.5M10.5 3l2.5 2.5-2.5 2.5M13.5 10.5H3M5.5 8 3 10.5 5.5 13',
   page: 'M3.5 1.75h6l3 3v9.5h-9Z',
   menu: 'M2.5 4.5h11M2.5 8h11M2.5 11.5h11',
   close: 'M4 4l8 8M12 4l-8 8',
@@ -224,15 +225,16 @@ export function AppShell({ pages, revision }: { pages: { path: string; name: str
   )
 }
 
-const shortcuts: [string[], string][] = [
+// ⌘ on a Mac, ctrl elsewhere (the palette key and tts take either).
+const shortcuts = (mod: string): [string[], string][] => [
   [['j', 'k'], 'next or previous row (or ↓ ↑)'],
   [['enter'], 'open the selected row'],
   [['esc'], 'close the preview'],
-  [['/'], 'search activity'],
+  [['/'], 'search activity or artifacts'],
   [['backspace'], 'up one folder in artifacts'],
   [['['], 'collapse or expand the sidebar'],
-  [['⌘', 'enter'], 'speak, in text to speech'],
-  [['⌘', 'k'], 'go to a page or search (ctrl k off a Mac)'],
+  [[mod, 'enter'], 'speak, in text to speech'],
+  [[mod, 'k'], 'go to a page or search'],
   [['?'], 'show these shortcuts'],
 ]
 
@@ -241,7 +243,7 @@ function Shortcuts() {
     <>
       <p className="shortcuts-title">keyboard shortcuts</p>
       <dl className="shortcuts">
-        {shortcuts.map(([keys, what]) => (
+        {shortcuts(mac() ? '⌘' : 'ctrl').map(([keys, what]) => (
           <div key={what}><dt>{keys.map((key) => <kbd key={key}>{key}</kbd>)}</dt><dd>{what}</dd></div>
         ))}
       </dl>
@@ -283,7 +285,8 @@ export function paletteOptions(pages: { path: string; name: string }[], text: st
 }
 
 // The command palette: a modal dialog with a filter box over a listbox of pages and searches. Focus stays in the
-// box; arrows move the active row. Escape, a click outside or ⌘K closes it, and focus goes back where it was.
+// box (Tab does nothing); arrows move the active row, and Home/End do when the box is empty. Escape, a click
+// outside or ⌘K closes it, and focus goes back where it was.
 function Palette({ pages, onClose }: { pages: { path: string; name: string }[]; onClose: () => void }) {
   const [text, setText] = useState('')
   const [index, setIndex] = useState(0)
@@ -307,12 +310,13 @@ function Palette({ pages, onClose }: { pages: { path: string; name: string }[]; 
   }
   // On the dialog, not the input: a click on a group label or the foot moves focus to the dialog itself.
   const onKeyDown = (event: KeyEvent) => {
-    if (composing(event)) return
+    if (composing(event) || caretKey(event)) return
     const next = listStep(event.key, index, options.length)
     if (next !== null) setIndex(Math.max(next, 0))
     else if (event.key === 'Enter' && options[index]) pick(options[index])
     else if (event.key === 'Escape') onClose()
-    else return
+    // Focus stays in the box: the dialog has nothing else to tab to.
+    else if (event.key !== 'Tab') return
     event.preventDefault()
   }
 
