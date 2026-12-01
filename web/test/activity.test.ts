@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { selectId } from '../src/ListDetail'
-import { mergeNewest, prTab } from '../src/pages/activity'
+import { kindUnder, mergeNewest, prTab, readFilters } from '../src/pages/activity'
+import { listStep } from '../src/ui'
 
 const event = (id: number, minute: number) => ({
   id, source: 'github' as const, kind: 'push', title: `e${id}`, url: null, scope: null, actor: null,
@@ -31,4 +32,31 @@ test('the PR panel opens on description unless the URL says files, and a new row
   expect(selectId(open, null).toString()).toBe('q=fix')
   // A tab left in the URL with no panel open does not reach the next row.
   expect(selectId(new URLSearchParams('tab=files'), '8').toString()).toBe('id=8')
+})
+
+const kinds = { github: ['pr_merged', 'comment'], linear: ['comment'], neenmachine: ['deploy'] }
+const read = (search: string) => readFilters(new URLSearchParams(search), kinds, 'kind=pr_merged,comment,deploy')
+
+test('changing source keeps a kind valid for it and resets another source kind to key activity', () => {
+  expect(kindUnder('linear', 'github:comment')).toBe('key')
+  expect(kindUnder('github', 'github:comment')).toBe('github:comment')
+  expect(kindUnder('', 'linear:comment')).toBe('linear:comment')
+  expect(kindUnder('neenmachine', 'all')).toBe('all')
+  expect(kindUnder('neenmachine', 'key')).toBe('key')
+})
+
+test('filters read from the URL keep their param names and values', () => {
+  expect(read('')).toEqual({ source: '', kind: 'key', q: '', query: 'kind=pr_merged%2Ccomment%2Cdeploy' })
+  expect(read('source=linear&q=bug')).toEqual({ source: 'linear', kind: 'key', q: 'bug', query: 'kind=pr_merged%2Ccomment%2Cdeploy&source=linear&q=bug' })
+  expect(read('source=github&kind=github:comment').query).toBe('source=github&kind=comment')
+  expect(read('kind=linear:comment').query).toBe('source=linear&kind=comment')
+  expect(read('kind=all&source=neenmachine').query).toBe('source=neenmachine')
+  // Unknown values and a kind of another source read as the default.
+  expect(read('source=gitlab&kind=github:nope')).toMatchObject({ source: '', kind: 'key' })
+  expect(read('source=linear&kind=github:comment')).toMatchObject({ source: 'linear', kind: 'key' })
+})
+
+test('list keys move the active option and stop at the ends', () => {
+  expect([listStep('ArrowDown', 0, 3), listStep('ArrowDown', 2, 3), listStep('ArrowUp', 0, 3)]).toEqual([1, 2, 0])
+  expect([listStep('Home', 2, 3), listStep('End', 0, 3), listStep('a', 0, 3)]).toEqual([0, 2, null])
 })

@@ -9,7 +9,7 @@ import { textWorker, usePrefetchTextWorker, useTextWorker } from '../textWorker'
 import type { MarkdownProps } from '../Markdown'
 import { Ago, date, Time } from '../Time'
 import { readJson } from '../api'
-import { ignoreHotkey, Menu } from '../ui'
+import { FilterMenu, ignoreHotkey, Menu, type Option } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 
 const sourceNames = ['github', 'linear', 'neenmachine'] as const
@@ -118,11 +118,16 @@ async function loadSources(signal: AbortSignal) {
   )
 }
 
+// A kind (`key`, `all` or `source:kind`) kept under a source, or key activity when it is another source's kind.
+export function kindUnder(source: string, kind: string) {
+  return !source || !kind.includes(':') || kind.startsWith(`${source}:`) ? kind : keyActivity
+}
+
 // The filters in the URL, with unknown values read as the default, and the events query they make.
-function readFilters(params: URLSearchParams, kinds: Sources['kinds'], defaultQuery: string) {
+export function readFilters(params: URLSearchParams, kinds: Sources['kinds'], defaultQuery: string) {
   const source = sourceNames.find(name => name === params.get('source')) ?? ''
   const wanted = params.get('kind')
-  const kind = wanted === 'all' || sourceNames.some(name => kinds[name].some(value => wanted === `${name}:${value}`)) ? wanted! : keyActivity
+  const kind = kindUnder(source, wanted === 'all' || sourceNames.some(name => kinds[name].some(value => wanted === `${name}:${value}`)) ? wanted! : keyActivity)
   const q = params.get('q') ?? ''
   const query = new URLSearchParams(kind === keyActivity ? defaultQuery : '')
   const [kindSource, individualKind] = kind.split(':')
@@ -160,17 +165,21 @@ export function ErrorBoundary() {
 }
 
 // A failed source is a button: its popover gives the reason, for touch and keyboard too.
-function PollStatus({ source: { name, status, last_polled_at, last_success_at, error } }: { source: Source }) {
-  const dot = <i className={`status-dot ${status}`} aria-hidden="true" />
+function PollStatus({ source }: { source: Source }) {
+  const { name, status, last_polled_at, last_success_at, error } = source
+  const dot = <StatusDot source={source} />
   if (status === 'failed') return <Menu label={`${name} poll failed`} text={<>{dot}{name}<span>· <strong className="failed">failed</strong></span></>}>
     {() => <p>{error ?? 'unknown error'}. last success: {last_success_at ? date.format(new Date(last_success_at)) : 'never'}.</p>}
   </Menu>
-  let text: ReactNode = 'not polled yet'
-  if (status === 'not_configured') text = 'not configured'
-  else if (last_polled_at) text = <>polled <Ago iso={last_polled_at} /></>
   return <span title={last_polled_at ? `polled ${date.format(new Date(last_polled_at))}` : undefined}>
-    {dot}{name}<span className="poll-when">· {text}</span>
+    {dot}{name}<span className="poll-when">· {pollText(source)}</span>
   </span>
+}
+const StatusDot = ({ source }: { source: Source }) => <i className={`status-dot ${source.status}`} aria-hidden="true" />
+function pollText({ status, last_polled_at }: Source): ReactNode {
+  if (status === 'failed') return <strong className="failed">failed</strong>
+  if (status === 'not_configured') return 'not configured'
+  return last_polled_at ? <>polled <Ago iso={last_polled_at} /></> : 'not polled yet'
 }
 
 const dayFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
@@ -318,8 +327,9 @@ const binary = /\.(png|jpe?g|gif|webp|avif|heic|ico|bmp|tiff?|pdf|zip|gz|tgz|bz2
 
 // Why GitHub sent no patch, as far as the counts and name tell (only the name's last 100 characters are read).
 function noPatch({ filename, status, additions, deletions }: PrFile) {
-  if (filename && binary.test(filename.slice(-100))) return 'binary file.'
-  if (additions === 0 && deletions === 0) return status === 'renamed' ? 'renamed without changes.' : status === 'added' || status === 'removed' ? 'empty file.' : 'no changes in this file.'
+  if (filename && binary.test(filename.slice(-100))) return status === 'renamed' ? 'renamed binary file.' : 'binary file.'
+  if (status === 'renamed' && additions === 0 && deletions === 0) return 'renamed without changes.'
+  if (additions === 0 && deletions === 0) return status === 'added' || status === 'removed' ? 'empty file.' : 'no changes in this file.'
   return 'diff too large to show.'
 }
 
@@ -512,7 +522,6 @@ export function Component() {
   // Filters and search live in the URL, so a reload or a shared link keeps them. Changing one closes the panel.
   const [params, setParams] = useSearchParams()
   const { source, kind, query: filter } = readFilters(params, kinds, defaultQuery)
-  const [kindSource, individualKind] = kind.split(':')
   const setFilter = (changes: Record<string, string | null>) => setParams(previous => {
     const next = new URLSearchParams(previous)
     for (const [name, value] of Object.entries(changes)) {
@@ -561,9 +570,13 @@ export function Component() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
-  const groups = sources.filter(({ name, status }) =>
-    status !== 'not_configured' && (!source || name === source),
-  )
+  // The source menu carries each source's poll status, so it stays reachable on a phone.
+  const sourceOptions: Option[] = [{ value: '', label: 'all sources' }, ...sources.map(row =>
+    ({ value: row.name, label: row.name, icon: <StatusDot source={row} />, hint: pollText(row) }))]
+  // One source shows only its kinds; all sources group them, so "comment" says whose it is.
+  const kindOptions: Option[] = [{ value: keyActivity, label: 'key activity' }, { value: 'all', label: 'all kinds' },
+    ...sources.filter(({ name, status }) => status !== 'not_configured' && (!source || name === source)).flatMap(({ name }) =>
+      kinds[name].map(value => ({ value: `${name}:${value}`, label: label(value), group: source ? undefined : name, icon: <Glyph source={name} kind={value} /> })))]
 
   return <main className="activity">
     <title>activity · neenmachine</title>
@@ -573,29 +586,27 @@ export function Component() {
       </div>
     </PageHeader>
     <div className="filter-bar" role="search" aria-label="activity">
-      <select className="select" aria-label="source" value={source} onChange={e => {
-        const next = e.target.value
-        setFilter({ source: next, ...(next && individualKind && kindSource !== next ? { kind: null } : {}) })
-      }}>
-        <option value="">all sources</option>
-        {sourceNames.map(name => <option key={name}>{name}</option>)}
-      </select>
-      <select className="select" aria-label="event kind" value={kind} onChange={e => setFilter({ kind: e.target.value === keyActivity ? null : e.target.value })}>
-        <option value={keyActivity}>key activity</option>
-        <option value="all">all kinds</option>
-        {groups.map(({ name }) => <optgroup key={name} label={name}>
-          {kinds[name].map(value => <option key={value} value={`${name}:${value}`}>
-            {label(value)}
-          </option>)}
-        </optgroup>)}
-      </select>
-      <input ref={searchField} className="input" type="search" aria-label="search titles" placeholder="search titles" title="search (/)"
-        value={search} onChange={e => setSearch(e.target.value)} onKeyDown={e => {
-          if (e.key !== 'Escape') return
-          e.preventDefault()
-          setSearch('')
-          e.currentTarget.blur()
-        }} />
+      <FilterMenu label="source" value={source} options={sourceOptions} active={!!source} onChange={next => {
+        const nextKind = kindUnder(next, kind)
+        setFilter({ source: next, kind: nextKind === keyActivity ? null : nextKind })
+      }} />
+      <FilterMenu label="kind" value={kind} options={kindOptions} active={kind !== keyActivity} onChange={next => setFilter({ kind: next === keyActivity ? null : next })} />
+      {(source || kind !== keyActivity) && <button type="button" className="button ghost filter-clear" onClick={e => {
+        // The button goes away: focus moves to the first filter, not the page.
+        e.currentTarget.parentElement?.querySelector('button')?.focus()
+        setFilter({ source: null, kind: null })
+      }}>clear</button>}
+      <label className="search-field">
+        <svg className="glyph" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><g {...stroke}><circle cx="7" cy="7" r="4.25" /><path d="m10.25 10.25 3 3" /></g></svg>
+        <input ref={searchField} className="input" type="search" aria-label="search titles" placeholder="search titles" title="search (/)"
+          value={search} onChange={e => setSearch(e.target.value)} onKeyDown={e => {
+            if (e.key !== 'Escape') return
+            e.preventDefault()
+            setSearch('')
+            e.currentTarget.blur()
+          }} />
+        <kbd aria-hidden="true">/</kbd>
+      </label>
     </div>
     <Timeline key={filter} query={filter} tick={tick} initial={filter === initialQuery && tick === 0 ? initial : undefined} />
   </main>

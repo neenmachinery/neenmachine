@@ -11,7 +11,7 @@ import { textWorker, useTextWorker } from '../textWorker'
 import { Time } from '../Time'
 import { toast } from '../Toast'
 import { Glyph, ignoreHotkey, Menu, underModal } from '../ui'
-import { type Artifact, type Crumb, type Listing, Crumbs, Curl, errorText, failure, folderUrl, isArtifact, kindLabel, list, mutate, selectIn, shellQuote } from './artifacts'
+import { type Artifact, type Crumb, type Listing, Crumbs, Curl, errorText, failure, folderUrl, isArtifact, isTsv, kindLabel, list, mutate, selectIn, shellQuote } from './artifacts'
 
 const textCap = 1_000_000
 
@@ -312,7 +312,6 @@ function decode(bytes: Uint8Array, truncated: boolean) {
   }
 }
 
-const isTsv = ({ name, mime }: Artifact) => /\.tsv$/i.test(name) || mime === 'text/tab-separated-values'
 // Above this, JSON shows as a folding tree instead of one long block.
 const jsonTreeFrom = 20_000
 
