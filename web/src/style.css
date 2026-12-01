@@ -389,7 +389,7 @@ dd { margin: 0; }
     padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); transition: translate .3s cubic-bezier(.32, .72, 0, 1);
   }
   @starting-style { .detail-panel { translate: 100% 0; } }
-  .panel-bar { position: sticky; top: 0; height: var(--target); padding: 0 8px; background: var(--bg); }
+  .panel-bar { position: sticky; top: 0; height: calc(var(--target) + 16px); padding: 8px 16px 0; background: var(--bg); }
   .panel-body { padding: 0 16px 32px; }
   :root:has(.detail-panel) body { overflow: hidden; }
 }

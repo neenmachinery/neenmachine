@@ -254,7 +254,7 @@ function DetailView({ detail }: { detail: Detail }) {
   switch (detail.type) {
     case 'github_pr': return <>
       <Facts rows={[
-        ['pull request', `#${detail.number}`], ['state', detail.state], ['author', detail.author],
+        ['pull request', `#${detail.number}`], ['state', detail.merged_at ? 'merged' : detail.state], ['author', detail.author],
         ['branch', detail.head && detail.base && <code>{detail.head} → {detail.base}</code>],
         ['opened', when(detail.created_at)], ['merged', when(detail.merged_at)],
         ['closed', !detail.merged_at && when(detail.closed_at)], ['labels', detail.labels.join(', ')],
