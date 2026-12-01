@@ -318,6 +318,49 @@ async def test_replace_same_session_closes_stream_and_retains_ack(db):
                 assert (await message(new_frame))[1]["id"] == second["id"]
 
 
+@pytest.mark.parametrize("terminal", ["replace", "leave", "revoke", "expiry"])
+async def test_terminal_join_discards_fetched_frame(db, monkeypatch, terminal):
+    fetched, release = Event(), Event()
+    async with server(db) as (app, client):
+        machine = await enroll(client, "first")
+        session = uuid4().hex
+        target = await join(client, machine, session=session)
+        queued = await send(client, target, target)
+        next_event = db.next_event
+
+        def hold_fetched_row(*args):
+            event = next_event(*args)
+            if event is not None and event[3]["id"] == queued["id"]:
+                fetched.set()
+                assert release.wait(5)
+            return event
+
+        monkeypatch.setattr(db, "next_event", hold_fetched_row)
+        async with sse(app, target) as frame:
+            try:
+                assert await asyncio.wait_for(asyncio.to_thread(fetched.wait, 2), 3)
+                async with asyncio.timeout(2):
+                    if terminal == "replace":
+                        await join(client, machine, session=session)
+                    elif terminal == "leave":
+                        await api(client, "POST", "/leave", headers=auth(target))
+                    elif terminal == "revoke":
+                        await api(
+                            client,
+                            "DELETE",
+                            f"/admin/machines/{machine['machine_id']}",
+                            headers=ADMIN,
+                        )
+                    else:
+                        db.clock.now += storage.LEASE
+            finally:
+                release.set()
+            chunk = await frame()
+            assert chunk == "", (
+                f"{terminal}: expected EOF, got {chunk.splitlines()[:2]!r}"
+            )
+
+
 async def test_address_presence_bearer_types_lease_and_join_limit(db):
     async with server(db) as (_, client):
         machine = await enroll(client, "first")

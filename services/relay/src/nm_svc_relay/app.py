@@ -210,10 +210,10 @@ def create_app(store=None):
         return {"ok": True}
 
     @admin.delete("/machines/{id}")
-    def revoke_machine(id: str):
-        for recipient in store.revoke_machine(path_id(id)):
-            app.state.notifier.notify(recipient)
-        return {"ok": True}
+    async def revoke_machine(id: str):
+        return await app.state.notifier.terminal_write(
+            store.revoke_machine, path_id(id)
+        )
 
     @admin.get("/enrollment-tokens")
     def tokens(request: Request):
@@ -238,22 +238,18 @@ def create_app(store=None):
         return store.enroll(payload.slug, digest(payload.token))
 
     @api.post("/join", status_code=201)
-    def join(secret: Bearer, payload: JoinBody):
-        recipient, replaced, joined = store.join(secret, **payload.model_dump())
-        if replaced is not None:
-            app.state.notifier.end(recipient, replaced)
-        return joined
+    async def join(secret: Bearer, payload: JoinBody):
+        return await app.state.notifier.terminal_write(
+            store.join, secret, **payload.model_dump()
+        )
 
     @api.post("/renew")
     def renew(secret: Bearer):
-        _, lease = store.lease(secret)
-        return lease
+        return store.renew(secret)
 
     @api.post("/leave")
-    def leave(secret: Bearer):
-        recipient, _ = store.lease(secret, leave=True)
-        app.state.notifier.notify(recipient)
-        return {"ok": True}
+    async def leave(secret: Bearer):
+        return await app.state.notifier.terminal_write(store.leave, secret)
 
     @api.get("/addresses")
     def addresses(request: Request, secret: Bearer):

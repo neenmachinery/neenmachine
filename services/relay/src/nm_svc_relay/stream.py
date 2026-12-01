@@ -5,6 +5,7 @@ import json
 from contextlib import aclosing, suppress
 
 from anyio import CancelScope
+from starlette.concurrency import run_in_threadpool
 from starlette.responses import StreamingResponse
 
 from .store import RelayError
@@ -24,6 +25,7 @@ class Notifier:
         self.loop = asyncio.get_running_loop()
         self.waiters = {}
         self.closing = False
+        self._terminal = asyncio.Lock()
 
     def notify(self, recipient):
         self.loop.call_soon_threadsafe(self.set, recipient)
@@ -32,24 +34,36 @@ class Notifier:
         for wake in self.waiters.get(recipient, {}).values():
             wake.set()
 
-    def end(self, recipient, join_id):
-        self.loop.call_soon_threadsafe(self._end, recipient, join_id)
+    async def terminal_write(self, write, *args, **kwargs):
+        async def commit_and_end():
+            # No cached frame can pass between a worker's commit and waiter removal.
+            async with self._terminal:
+                response, ended = await run_in_threadpool(write, *args, **kwargs)
+                for recipient, join_id in ended:
+                    self.end(recipient, join_id)
+                return response
 
-    def _end(self, recipient, join_id):
-        if (wake := self.waiters.get(recipient, {}).pop(join_id, None)) is not None:
+        # If the request is cancelled, a write that commits still ends its streams.
+        return await asyncio.shield(commit_and_end())
+
+    def end(self, recipient, join_id):
+        group = self.waiters.get(recipient)
+        if group is not None and (wake := group.pop(join_id, None)) is not None:
             wake.set()
+            if not group:
+                del self.waiters[recipient]
 
     def close(self):
         self.closing = True
-        for recipient in self.waiters:
-            self.set(recipient)
+        for recipient, group in list(self.waiters.items()):
+            for join_id in list(group):
+                self.end(recipient, join_id)
 
     async def events(self, store, secret, recipient, join_id):
         if self.closing:
             return
+        self.end(recipient, join_id)
         group = self.waiters.setdefault(recipient, {})
-        if (old := group.get(join_id)) is not None:
-            old.set()
         wake = group[join_id] = asyncio.Event()
         after = 0
         heartbeat = self.loop.time() + HEARTBEAT
@@ -68,10 +82,11 @@ class Notifier:
                     done, _ = await asyncio.wait(
                         {query}, timeout=max(0, heartbeat - self.loop.time())
                     )
-                    if done or not current():
+                    if done:
                         break
                     heartbeat = self.loop.time() + HEARTBEAT
-                    yield ": heartbeat\n\n"
+                    if current():
+                        yield ": heartbeat\n\n"
                 if not current():
                     return
                 try:
@@ -84,29 +99,34 @@ class Notifier:
                     query = None
                 if event is not None:
                     cursor, expiry, lease_expiry, message = event
-                    now = store.clock()
-                    if lease_expiry <= now:
-                        continue  # Renew may have committed concurrently; recheck the lease.
-                    after = cursor
-                    if expiry > now:
-                        frame = f"id: {after}\nevent: message\ndata: {json.dumps(message)}\n\n"
-                        if expiry > store.clock():
-                            heartbeat = self.loop.time() + HEARTBEAT
-                            yield frame
+                    frame = (
+                        f"id: {cursor}\nevent: message\ndata: {json.dumps(message)}\n\n"
+                    )
+                    async with self._terminal:
+                        if not current():
+                            return
+                        now = store.clock()
+                        if lease_expiry <= now:
+                            continue  # Requery in case a concurrent renewal extended the lease.
+                        after = cursor
+                        if expiry <= now:
+                            continue
+                    # Lock release does not suspend; the next write cannot start before yield.
+                    heartbeat = self.loop.time() + HEARTBEAT
+                    if current():
+                        yield frame
                     continue
                 try:
                     await asyncio.wait_for(
                         wake.wait(), timeout=max(0, heartbeat - self.loop.time())
                     )
                 except TimeoutError:
+                    heartbeat = self.loop.time() + HEARTBEAT
                     if current():
-                        heartbeat = self.loop.time() + HEARTBEAT
                         yield ": heartbeat\n\n"
         finally:
             if group.get(join_id) is wake:
-                del group[join_id]
-            if not group and self.waiters.get(recipient) is group:
-                del self.waiters[recipient]
+                self.end(recipient, join_id)
             if query is not None:
                 # AnyIO disconnect cancellation is level-triggered; drain inside a shield.
                 with CancelScope(shield=True), suppress(Exception):

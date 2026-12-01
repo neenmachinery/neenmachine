@@ -174,10 +174,10 @@ class Store:
             )
             if not changed.rowcount:
                 raise RelayError(404, "machine_not_found")
-            recipients = db.execute(
-                "SELECT recipient FROM presence WHERE machine_id = ?", (id,)
+            joins = db.execute(
+                "SELECT recipient, id FROM presence WHERE machine_id = ?", (id,)
             ).fetchall()
-        return [row["recipient"] for row in recipients]
+        return {"ok": True}, joins
 
     def join(self, machine_hash, project_id, session_id, name):
         bearer = secrets.token_urlsafe(32)
@@ -233,18 +233,11 @@ class Store:
                     cursor["acked_cursor"],
                 ),
             )
-        return (
-            cursor["key"],
-            replaced["id"] if replaced else None,
-            record(
-                {
-                    "join_id": join_id,
-                    "address": address,
-                    "lease_expires_at": now + LEASE,
-                },
-                bearer=bearer,
-            ),
+        joined = record(
+            {"join_id": join_id, "address": address, "lease_expires_at": now + LEASE},
+            bearer=bearer,
         )
+        return joined, [(cursor["key"], replaced["id"])] if replaced else []
 
     @staticmethod
     def _join(db, now, secret):
@@ -260,7 +253,15 @@ class Store:
             join = self._join(db, now, secret)
             return join["id"], join["recipient"]
 
-    def lease(self, secret, *, leave=False):
+    def renew(self, secret):
+        _, expiry = self._set_lease(secret, leave=False)
+        return record({"lease_expires_at": expiry})
+
+    def leave(self, secret):
+        join, _ = self._set_lease(secret, leave=True)
+        return {"ok": True}, [(join["recipient"], join["id"])]
+
+    def _set_lease(self, secret, *, leave):
         with self._transaction(write=True, prune=True) as (db, now):
             join = self._join(db, now, secret)
             expiry = now if leave else now + LEASE
@@ -268,7 +269,7 @@ class Store:
                 "UPDATE joins SET lease_expires_at = ? WHERE id = ?",
                 (expiry, join["id"]),
             )
-        return join["recipient"], record({"lease_expires_at": expiry})
+        return join, expiry
 
     def send(self, secret, *, id, to, kind, title, body, in_reply_to):
         content = (to, kind, title, body, in_reply_to)
