@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import { paletteKey, paletteOptions } from '../src/AppShell'
+import { paletteOptions } from '../src/AppShell'
 import { shellQuote } from '../src/pages/artifacts'
 
 test('shellQuote makes any filename one inert shell word', () => {
@@ -26,15 +26,4 @@ test('palette searches hand the exact trimmed text to activity and artifacts eve
   expect([...activity.searchParams]).toEqual([['q', 'a&b #1 ü+?']])
   expect(artifacts.pathname).toBe('/artifacts')
   expect([...artifacts.searchParams]).toEqual([['q', 'a&b #1 ü+?'], ['everywhere', '1']])
-})
-
-test('⌘K or ctrl+K opens the palette, with no other modifier', () => {
-  const key = (key: string, mods: Partial<Record<'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey', boolean>>) =>
-    paletteKey({ key, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...mods })
-  expect(key('k', { metaKey: true })).toBe(true)
-  expect(key('K', { ctrlKey: true })).toBe(true)
-  expect(key('k', {})).toBe(false)
-  expect(key('k', { metaKey: true, shiftKey: true })).toBe(false)
-  expect(key('k', { ctrlKey: true, altKey: true })).toBe(false)
-  expect(key('j', { metaKey: true })).toBe(false)
 })

@@ -339,10 +339,6 @@ const external = { target: '_blank', rel: 'noreferrer noopener' }
 // The PR panel's view, from `?tab=`; anything else is the description.
 export const prTab = (params: URLSearchParams) => params.get('tab') === 'files' ? 'files' : 'description'
 const prTabs = ['description', 'files'] as const
-// shortcut: inline styles, as style.css is owned by another lane now; move them there (`.tabs`, `[role=tab]`).
-// No transition: a tab switch by key shows at once.
-const tabStyle = { transition: 'none' }
-const selectedTab = { ...tabStyle, background: 'var(--bg-selected)', color: 'var(--fg)' }
 
 // Description and files as tabs. `?tab=files` keeps the files view in links, reload and history:
 // a click adds a history entry and arrow keys replace it, like row selection.
@@ -368,14 +364,14 @@ function PrDetail({ detail, markdown }: { detail: Extract<Detail, { type: 'githu
   }
   const files = detail.files.length
   return <>
-    <div role="tablist" aria-label="pull request" style={{ display: 'flex', gap: 4, marginTop: '.5rem' }} onKeyDown={onKeyDown}>
+    <div role="tablist" className="pr-tabs" aria-label="pull request" onKeyDown={onKeyDown}>
       {prTabs.map(name => <button key={name} ref={button => { buttons.current[name] = button }} type="button" role="tab"
         id={`${id}-${name}`} className="button ghost toggle" aria-selected={name === tab} aria-controls={name === tab ? `${id}-panel` : undefined}
-        tabIndex={name === tab ? 0 : -1} style={name === tab ? selectedTab : tabStyle} onClick={() => name !== tab && show(name, false)}>
+        tabIndex={name === tab ? 0 : -1} onClick={() => name !== tab && show(name, false)}>
         {name === 'files' ? <>files <span className="muted">{detail.files_truncated ? `${files}+` : files}</span></> : name}
       </button>)}
     </div>
-    <div role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-${tab}`}>
+    <div role="tabpanel" tabIndex={0} id={`${id}-panel`} aria-labelledby={`${id}-${tab}`}>
       {tab === 'description' ? <>
         <Facts rows={[
           ['pull request', `#${detail.number}`], ['state', detail.merged_at ? 'merged' : detail.state], ['author', detail.author],
@@ -529,9 +525,10 @@ export function Component() {
       else next.delete(name)
     }
     next.delete('id')
+    next.delete('tab')
     return next
   }, { replace: true, preventScrollReset: true })
-  const [search, setSearch] = useUrlSearch({ drop: ['id'], trim: true })
+  const [search, setSearch] = useUrlSearch({ drop: ['id', 'tab'], trim: true })
   usePrefetchTextWorker()
 
   // Quiet refresh: once a minute while the tab is visible, and at once when it comes back after that.

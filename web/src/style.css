@@ -396,7 +396,10 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 
 .artifact-search { display: flex; align-items: center; gap: 4px; }
 .artifact-search .input { width: 15rem; }
-.button.toggle[aria-pressed=true] { background: var(--bg-selected); color: var(--fg); }
+.pr-tabs { display: flex; gap: 4px; margin-top: .5rem; }
+/* No transition: a tab switch by key shows at once. */
+.pr-tabs [role=tab] { transition: none; }
+.button.toggle:is([aria-pressed=true], [aria-selected=true]) { background: var(--bg-selected); color: var(--fg); }
 .button.danger { color: var(--red); }
 .button .glyph { margin-left: -2px; color: inherit; }
 
@@ -832,6 +835,7 @@ dialog.viewer::backdrop { background: none; }
 /* Command palette (⌘K): a modal dialog high in the window, a large filter box over the shared option rows,
    and a quiet key hint at the foot. */
 .sidebar-top .brand { margin-right: auto; }
+.collapsed .sidebar-top .brand { margin-right: 0; }
 dialog.palette {
   box-sizing: border-box; width: min(40rem, calc(100vw - 24px)); max-width: none; max-height: none; margin: 12vh auto auto; padding: 0;
   border: 0; border-radius: 8px; background: var(--bg); color: var(--fg); box-shadow: var(--shadow-pop); font-size: 13px;
