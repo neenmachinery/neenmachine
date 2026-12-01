@@ -9,6 +9,9 @@ from nm_platform import cli
 
 def test_agents_operations_match_cli(monkeypatch):
     instructions = (cli.REPO / "AGENTS.md").read_text(encoding="utf-8")
+    assert "origin/dev" not in instructions and "against `dev`" not in instructions, (
+        "use main for deploys and PRs in AGENTS.md"
+    )
     assert not re.search(
         r"\btailscale[ \t]+(?:serve|funnel)\b", instructions, re.IGNORECASE
     ), "use bin/nm for tailnet operations in AGENTS.md"
