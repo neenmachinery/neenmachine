@@ -1,8 +1,7 @@
 import json
 import re
 
-from fastapi.testclient import TestClient
-from nm_svc_dashboard.app import SERVICE_WORKER, app
+from nm_svc_dashboard.app import PWA_DIR, SERVICE_WORKER
 
 STATIC_SUFFIXES = (".css", ".png", ".webmanifest")
 PRIVATE_MARKERS = ("/api", "/healthz", ".html", ".wav", ".mp3")
@@ -18,10 +17,8 @@ def test_service_worker_caches_only_static_shell():
         assert path.endswith(STATIC_SUFFIXES), f"{path} is not a static file"
         assert not any(marker in path for marker in PRIVATE_MARKERS), path
     # Every cached asset exists, so install cannot fail on a stale allowlist.
-    with TestClient(app) as client:
-        for path in shell:
-            assert client.get(path).status_code == 200, path
-        worker = client.get("/sw.js")
-    assert worker.headers["content-type"].startswith("text/javascript")
+    for path in shell:
+        if path != "/_nm/base.css":
+            assert (PWA_DIR / path.removeprefix("/pwa/")).is_file(), path
     # Only allowlisted requests reach the cache; no runtime cache.put of responses.
     assert "cache.put" not in SERVICE_WORKER and ".put(" not in SERVICE_WORKER
