@@ -30,10 +30,16 @@ test('nested and unclosed markup renders without throwing', () => {
 })
 
 test('unmatched link markup at the 64 KiB field cap renders in linear time', () => {
-  for (const unit of ['[', '![', '[a](', '*', '`']) {
-    const text = unit.repeat(Math.ceil(65536 / unit.length))
+  // ratio instead of wall clock, so a slow CI runner cannot trip it: linear is ~8x, the old quadratic scan was ~60x
+  const units = ['[', '![', '[a](', '*', '`']
+  const run = (bytes: number) => {
+    const texts = units.map((unit) => unit.repeat(Math.ceil(bytes / unit.length)))
     const start = performance.now()
-    html(text)
-    expect(`${JSON.stringify(unit)} ${performance.now() - start < 250 ? 'fast' : 'slow'}`).toBe(`${JSON.stringify(unit)} fast`)
+    for (const text of texts) html(text)
+    return performance.now() - start
   }
-})
+  const median = (bytes: number) => [run(bytes), run(bytes), run(bytes), run(bytes), run(bytes)].sort((a, b) => a - b)[2]
+  run(8192)
+  const ratio = median(65536) / median(8192)
+  expect(ratio).toBeLessThan(24)
+}, 60_000)
