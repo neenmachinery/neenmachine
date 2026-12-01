@@ -18,7 +18,7 @@ from nm_core.manifest import LOOPBACK, Manifest, discover
 from nm_core.runs import Runs
 
 from .doctor import doctor
-from .render import ADMIN_PORT, agent_plist, caddyfile, label, log_paths, service_plist
+from .render import admin_port, agent_plist, caddyfile, label, log_paths, service_plist
 from .scaffold import create, next_port, register
 
 REPO = Path(__file__).resolve().parents[3]
@@ -248,11 +248,12 @@ def _tailscale_serve(*args: str) -> None:
 
 def _ports(manifests: dict[str, Manifest]) -> tuple[int, set[int]]:
     gateway_port = int(os.environ.get("NM_GATEWAY_PORT") or 8080)
-    if not 1 <= gateway_port <= 65535 or gateway_port == ADMIN_PORT:
+    admin = admin_port()
+    if not 1 <= gateway_port <= 65535 or gateway_port == admin:
         raise ValueError(
             "NM_GATEWAY_PORT must be a port other than the Caddy admin port"
         )
-    reserved = {gateway_port, ADMIN_PORT}
+    reserved = {gateway_port} | ({admin} if admin else set())
     service_ports = {m.port for m in manifests.values()}
     if reserved & service_ports:
         raise ValueError("a service port conflicts with a Caddy port")
@@ -437,12 +438,10 @@ def _up(
     for name, plist in plists.items():
         jobs.up(name, *inspected[name], plist)
     # Caddy skips an unchanged config. Reload even on retry after a failed activation.
-    jobs.up(
-        "caddy",
-        *inspected["caddy"],
-        gateway,
-        reload=[caddy, "reload", *caddy_args, "--address", f"{LOOPBACK}:{ADMIN_PORT}"],
-    )
+    # Without an admin endpoint, launchd restarts the running gateway instead.
+    admin = admin_port()
+    reload = [caddy, "reload", *caddy_args, "--address", f"{LOOPBACK}:{admin}"]
+    jobs.up("caddy", *inspected["caddy"], gateway, reload=reload if admin else None)
     _wait_for_health(names, manifests)
 
 
