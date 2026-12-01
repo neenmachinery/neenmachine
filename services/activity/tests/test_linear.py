@@ -18,6 +18,14 @@ def responses(monkeypatch):
     data = json.loads(
         (Path(__file__).parent / "fixtures/linear_activity.json").read_text()
     )
+    data["notifications"] = {
+        "data": {
+            "notifications": {
+                "nodes": [],
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+            }
+        }
+    }
     calls = []
 
     class FixtureConnection:
@@ -91,10 +99,10 @@ def test_poll_maps_viewer_activity_and_replays_stable_ids(responses):
     assert len({event.external_id for event in events}) == len(events)
     assert calls[1][1]["window"] == {"gte": "2026-11-30T11:02:00Z"}
     assert calls[1][1]["until"] == cursor == _NOW
-    assert calls[2][1]["viewer"] == data["viewer"]["data"]["viewer"]["id"]
+    assert calls[3][1]["viewer"] == data["viewer"]["data"]["viewer"]["id"]
 
     replay, _ = linear.poll(cursor)
-    assert calls[4][1]["window"] == {"gte": "2026-12-01T10:57:00Z"}
+    assert calls[5][1]["window"] == {"gte": "2026-12-01T10:57:00Z"}
     assert {event.external_id for event in replay} == {
         events[0].external_id,
         events[-1].external_id,
@@ -139,8 +147,43 @@ def test_issue_updated_past_watermark_keeps_earlier_transition(responses):
         "viewer",
         "issues",
         "issues",
+        "notifications",
         "comments",
     ]
+
+
+def test_assignment_and_unassignment_between_polls(responses):
+    data, calls = responses
+    issues = data["issues"]["data"]["issues"]["nodes"]
+    issue = issues.pop(0)
+    issue["creator"] = issue["assignee"]
+    issue["assignee"] = None
+    unassignment, *_, assignment = issue["history"]["nodes"]
+    unassignment.update(toAssigneeId=None, toAssignee=None)
+    assignment["createdAt"] = "2026-12-01T10:59:00Z"
+    issue["history"]["nodes"] = [unassignment, assignment]
+    data["notifications"]["data"]["notifications"]["nodes"] = [
+        {"issue": issue},
+        {"issue": issue},
+    ]
+    expected = [f"assignee:{unassignment['id']}", f"assignee:{assignment['id']}"]
+
+    def assignment_ids(events):
+        return [
+            event.external_id
+            for event in events
+            if event.kind == "issue_assigned" and "ENG-12" in event.title
+        ]
+
+    events, cursor = linear.poll("2026-12-01T10:57:00Z")
+    assert assignment_ids(events) == expected, "notifications recover both changes"
+    assert (
+        "notifications",
+        {"after": None, "window": {"gte": "2026-12-01T10:52:00Z", "lt": cursor}},
+    ) in calls
+    issues.append(issue)  # A later poll may discover the issue via both queries.
+    replay, _ = linear.poll(cursor)
+    assert assignment_ids(replay) == expected
 
 
 def test_creation_history_prevents_duplicate_initial_assignment(responses):
@@ -194,6 +237,33 @@ def test_state_changes_on_former_assignment_use_history_pages(responses):
         "comment",
     ]
     assert calls[2] == ("history", {"issue": issue["id"], "after": "opaque-history"})
+
+
+def test_run_request_budget_keeps_cursor(responses, monkeypatch, tmp_path):
+    data, calls = responses
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
+    store.initialize()
+    old_cursor = "2026-12-01T10:57:00Z"
+    with closing(store.open_db()) as db, db:
+        db.execute(
+            "UPDATE source_state SET cursor = ? WHERE name = 'linear'", (old_cursor,)
+        )
+    issue = data["issues"]["data"]["issues"]["nodes"][0]
+    history = issue["history"]
+    issue["history"] = {
+        "nodes": history["nodes"][:1],
+        "pageInfo": {"hasNextPage": True, "endCursor": "opaque-history"},
+    }
+    data["history"] = {"data": {"issue": {"history": history}}}
+    monkeypatch.setattr(linear, "_REQUEST_LIMIT", 3, raising=False)
+    with pytest.raises(RuntimeError, match="^linear poll failed$"):
+        runner.poll_linear()
+    assert [operation for operation, _ in calls] == ["viewer", "issues", "history"]
+    with closing(store.open_db()) as db:
+        state = db.execute(
+            "SELECT cursor, status FROM source_state WHERE name = 'linear'"
+        ).fetchone()
+    assert tuple(state) == (old_cursor, "failed")
 
 
 def test_missing_key_is_not_configured(monkeypatch):

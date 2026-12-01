@@ -2,10 +2,12 @@ import json
 import os
 from datetime import UTC, datetime, timedelta
 from http.client import HTTPException, HTTPSConnection
+from itertools import chain
 
 from .model import Event, NotConfigured, utc_timestamp
 
 _PAGE_LIMIT = 5
+_REQUEST_LIMIT = 50
 _OVERLAP = timedelta(minutes=5)
 _ISSUE_LABEL = "identifier title team { key }"
 _HISTORY = """
@@ -16,6 +18,11 @@ _HISTORY = """
     }
     pageInfo { hasNextPage endCursor }
 """
+_ISSUE_FIELDS = f"""
+    id createdAt url {_ISSUE_LABEL}
+    creator {{ id displayName }} assignee {{ id displayName }}
+    history(first: 1) {{ {_HISTORY} }}
+"""
 _ISSUES = f"""
 query ActivityIssues($window: DateComparator!, $until: DateTimeOrDuration!,
                      $after: String, $viewer: ID!) {{
@@ -25,11 +32,18 @@ query ActivityIssues($window: DateComparator!, $until: DateTimeOrDuration!,
                {{assignee: {{id: {{eq: $viewer}}}}}},
                {{activity: {{some: {{user: {{id: {{eq: $viewer}}}}}}}}}}
            ]}}) {{
-        nodes {{
-            id createdAt url {_ISSUE_LABEL}
-            creator {{ id displayName }} assignee {{ id displayName }}
-            history(first: 1) {{ {_HISTORY} }}
-        }}
+        nodes {{ {_ISSUE_FIELDS} }}
+        pageInfo {{ hasNextPage endCursor }}
+    }}
+}}
+"""
+_NOTIFICATIONS = f"""
+query ActivityNotifications($window: DateComparator!, $after: String) {{
+    notifications(first: 250, after: $after, orderBy: createdAt, includeArchived: true,
+                  filter: {{createdAt: $window, type: {{in: [
+                      "issueAssignedToYou", "issueUnassignedFromYou"
+                  ]}}}}) {{
+        nodes {{ ... on IssueNotification {{ issue {{ {_ISSUE_FIELDS} }} }} }}
         pageInfo {{ hasNextPage endCursor }}
     }}
 }}
@@ -213,8 +227,23 @@ def _poll(cursor, query):
         "until": _stamp(until),
         "viewer": viewer,
     }
+    notifications = _nodes(
+        query,
+        "notifications",
+        _NOTIFICATIONS,
+        {"window": {"gte": _stamp(since), "lt": _stamp(until)}},
+    )
+    # The inbox identifies the affected user; history supplies the same IDs for both paths.
+    issues = chain(
+        _nodes(query, "issues", _ISSUES, variables),
+        (node["issue"] for node in notifications),
+    )
     events = []
-    for issue in _nodes(query, "issues", _ISSUES, variables):
+    seen = set()
+    for issue in issues:
+        if issue["id"] in seen:
+            continue
+        seen.add(issue["id"])
         events.extend(
             _issue_events(issue, _history(issue, since, query), since, until, viewer)
         )
@@ -246,11 +275,17 @@ def poll(cursor: str | None) -> tuple[list[Event], str]:
     if not key:
         raise NotConfigured
     conn = HTTPSConnection("api.linear.app", timeout=10)
+    remaining = _REQUEST_LIMIT
+
+    def query(document, **variables):
+        nonlocal remaining
+        if remaining == 0:
+            raise _PollFailure("Linear poll exceeds request budget")
+        remaining -= 1
+        return _query(conn, key, document, **variables)
+
     try:
-        return _poll(
-            cursor,
-            lambda document, **variables: _query(conn, key, document, **variables),
-        )
+        return _poll(cursor, query)
     except (
         OSError,
         HTTPException,
