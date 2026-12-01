@@ -1,4 +1,4 @@
-import { memo, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useRef } from 'react'
+import { memo, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router'
 import { Icon, ResizeHandle } from './AppShell'
 
@@ -169,12 +169,16 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
   }
 
   const tabbable = items.some(({ id }) => id === selected) ? selected : items[0]?.id
-  const groups: [string, T[]][] = []
-  for (const item of items) {
-    const name = group?.(item) ?? ''
-    if (groups.length && groups[groups.length - 1][0] === name) groups[groups.length - 1][1].push(item)
-    else groups.push([name, [item]])
-  }
+  // Like `title` and `meta`, `group` must depend on the item alone: groups are redone only for new items.
+  const groups = useMemo(() => {
+    const groups: [string, T[]][] = []
+    for (const item of items) {
+      const name = group?.(item) ?? ''
+      if (groups.length && groups[groups.length - 1][0] === name) groups[groups.length - 1][1].push(item)
+      else groups.push([name, [item]])
+    }
+    return groups
+  }, [items])
 
   return (
     <div ref={root} className={selected ? 'list-detail open' : 'list-detail'}>
