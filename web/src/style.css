@@ -371,7 +371,7 @@ dd { margin: 0; }
 .artifacts .page-header h1 { display: flex; align-items: center; gap: 4px; min-width: 0; }
 
 /* Breadcrumb: muted ancestors, the current folder in full text. */
-.crumbs { display: flex; align-items: center; gap: 2px; min-width: 0; overflow: hidden; white-space: nowrap; }
+.crumbs { margin-left: -6px; display: flex; align-items: center; gap: 2px; min-width: 0; overflow: hidden; white-space: nowrap; }
 .crumbs a, .crumbs [aria-current] { padding: 2px 6px; border-radius: 4px; color: var(--muted); text-decoration: none; }
 .crumbs [aria-current] { overflow: hidden; color: var(--fg); text-overflow: ellipsis; }
 .crumb { display: flex; align-items: center; gap: 2px; min-width: 0; }
@@ -382,7 +382,7 @@ dd { margin: 0; }
 .artifact-search .input { width: 15rem; }
 .button.toggle[aria-pressed=true] { background: var(--bg-selected); color: var(--fg); }
 .button.danger { color: var(--red); }
-.button .glyph { margin-left: -2px; }
+.button .glyph { margin-left: -2px; color: inherit; }
 
 /* Popovers under a header or panel button: one surface with the popover shadow. */
 .menu-anchor { position: relative; display: inline-flex; }
@@ -475,8 +475,9 @@ dd { margin: 0; }
 
 @media (max-width: 700px) {
   /* The header wraps: breadcrumb and actions on the first line, the search on its own line. */
-  .artifacts .page-header { flex-wrap: wrap; height: auto; padding-block: 6px; row-gap: 6px; }
-  .artifacts .page-actions { flex: 1 1 auto; justify-content: flex-end; flex-wrap: wrap; }
+  .artifacts .page-header { flex-wrap: wrap; height: auto; padding-block: 6px; gap: 6px 8px; }
+  .artifacts .page-actions { display: contents; }
+  .artifacts .page-header h1 { flex: 1 1 0; }
   .artifact-search { order: 1; flex: 1 1 100%; }
   .artifact-search .input { flex: 1; width: auto; }
   .page-actions .label { display: none; }
@@ -484,5 +485,7 @@ dd { margin: 0; }
   .cell.kind, .cell.where { display: none; }
   .cell.size { width: 4.5rem; }
   .artifact-page { padding: 16px; }
+  .artifacts .detail-panel { position: fixed; height: auto; }
   .menu { position: fixed; top: auto; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); left: 8px; width: auto; max-width: none; }
 }
+.artifact-page h2 { margin: 0 0 .35rem; font-size: 18px; font-weight: 600; letter-spacing: -.01em; }

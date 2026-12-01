@@ -321,7 +321,8 @@ export function Component() {
   })
 
   const rows: Row[] = [
-    ...(data.listing?.folders ?? []).map((folder) => ({ id: `folder-${folder.id}`, folder })),
+    // The search matches file names only, so its results leave the folders out.
+    ...(data.q ? [] : data.listing?.folders ?? []).map((folder) => ({ id: `folder-${folder.id}`, folder })),
     ...items.map((file) => ({ id: file.id, file })),
   ]
 

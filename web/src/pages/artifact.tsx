@@ -111,10 +111,11 @@ export function Menu({ label, icon, text, children }: { label: string; icon: str
     const onPointerDown = (event: PointerEvent) => {
       if (!anchor.current?.contains(event.target as Node)) setOpen(false)
     }
-    window.addEventListener('keydown', onKeyDown)
+    // Capture: escape closes the menu before the panel around it sees the key and closes too.
+    window.addEventListener('keydown', onKeyDown, true)
     window.addEventListener('pointerdown', onPointerDown)
     return () => {
-      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keydown', onKeyDown, true)
       window.removeEventListener('pointerdown', onPointerDown)
     }
   }, [open])
