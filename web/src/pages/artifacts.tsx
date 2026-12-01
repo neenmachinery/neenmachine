@@ -132,8 +132,10 @@ export function Curl({ copy, children }: { copy: string; children: ReactNode }) 
 // The folders that hold a search-everywhere result, top first.
 const where = (file: Artifact) => file.folder_path?.map(({ name }) => name).join(' / ') || 'artifacts'
 
+export const isTsv = ({ name, mime }: Artifact) => /\.tsv$/i.test(name) || mime === 'text/tab-separated-values'
+
 // The type label of a file: its kind, or the extension for other files.
-export const kindLabel = (item: Artifact) => (item.kind === 'other' ? /\.(\w{1,8})$/.exec(item.name)?.[1].toLowerCase() ?? 'file' : item.kind)
+export const kindLabel = (item: Artifact) => (isTsv(item) ? 'tsv' : item.kind === 'other' ? /\.(\w{1,8})$/.exec(item.name)?.[1].toLowerCase() ?? 'file' : item.kind)
 
 const day = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })
 const dayYear = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
