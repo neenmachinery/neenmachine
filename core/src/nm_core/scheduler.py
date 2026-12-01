@@ -26,7 +26,7 @@ def _resolve(target: str):
 def run_scheduler(manifest: Manifest, stop: Event) -> None:
     """Block until stop is set; a service may call this on a dedicated thread.
 
-    Run synchronous jobs serially at UTC cron times, with no replay on restart
+    Run synchronous jobs serially at local cron times, with no replay on restart
     or catch-up after a job overruns. Use only one runner per service. Setting
     stop interrupts the wait but lets any running callback finish. Startup
     errors propagate; callback exceptions log an error and do not stop the loop.
@@ -45,7 +45,7 @@ def run_scheduler(manifest: Manifest, stop: Event) -> None:
             "(name TEXT PRIMARY KEY, last_run_at TEXT NOT NULL, status TEXT NOT NULL)"
         )
         now = datetime.now(UTC)
-        deadlines = [cron.next_run(now) for _, cron, _ in jobs]
+        deadlines = [cron.next_run(now).astimezone(UTC) for _, cron, _ in jobs]
         while not stop.is_set():
             index = min(range(len(jobs)), key=deadlines.__getitem__)
             now = datetime.now(UTC)
@@ -72,4 +72,4 @@ def run_scheduler(manifest: Manifest, stop: Event) -> None:
                     "status=excluded.status",
                     (name, now.isoformat(), status),
                 )
-            deadlines[index] = cron.next_run(datetime.now(UTC))
+            deadlines[index] = cron.next_run(datetime.now(UTC)).astimezone(UTC)
