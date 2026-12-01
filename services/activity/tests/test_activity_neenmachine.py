@@ -90,7 +90,6 @@ def test_artifact_listing_maps_uploads_with_stable_ids():
         "2026-12-01T05:30:00.000000Z",
         f"/artifacts/{second_id}",
     )
-    assert len(_artifact_events({"items": [uploaded] * 51}, "/artifacts")) == 50
 
 
 _GONE = (404, {"detail": "Artifact not found"})
@@ -158,3 +157,50 @@ def test_upload_events_of_deleted_artifacts_are_pruned(
     assert remaining == [
         f"artifact_uploaded:{ids[name]}" for name in "ba" if name in kept
     ]
+
+
+def test_upload_burst_between_polls_is_paged_back_to_the_last_seen_upload(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
+    store.initialize()
+    # Newest first, like the artifacts listing; the oldest one was seen last poll.
+    files = [
+        {"id": f"{i:032x}", "name": f"f{i}", "created_at": "2026-12-01T06:30:00+00:00"}
+        for i in range(400, -1, -1)
+    ]
+
+    class Connection:
+        def __init__(self, host, port, timeout):
+            pass
+
+        def request(self, method, path):
+            query = dict(p.split("=") for p in path.split("?")[1].split("&"))
+            offset = int(query.get("offset", 0))
+            self.items = files[offset : offset + int(query["limit"])]
+
+        def getresponse(self):
+            response = io.BytesIO(json.dumps({"items": self.items}).encode())
+            response.status = 200
+            return response
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(neenmachine.http.client, "HTTPConnection", Connection)
+    # The first run takes only the newest page and does not backfill history.
+    assert len(neenmachine._poll_artifacts()) == 50
+    with closing(store.open_db()) as db, db:
+        store.upsert_events(db, _artifact_events({"items": files[-1:]}, "/artifacts"))
+
+    events = neenmachine._poll_artifacts()
+    with closing(store.open_db()) as db, db:
+        store.upsert_events(db, events)
+    stored = store.external_ids("neenmachine", "artifact_uploaded", 1000)
+    assert len(stored) == len(set(stored)) == 401
+
+    # The next poll sees nothing new and adds no duplicates.
+    events = neenmachine._poll_artifacts()
+    with closing(store.open_db()) as db, db:
+        store.upsert_events(db, events)
+    assert len(store.external_ids("neenmachine", "artifact_uploaded", 1000)) == 401

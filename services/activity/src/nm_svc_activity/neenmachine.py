@@ -19,6 +19,8 @@ _ARTIFACTS_MANIFEST = (
     Path(__file__).resolve().parents[4] / "services/artifacts/service.toml"
 )
 _ARTIFACT_LIMIT = 50
+# Pages back through a burst of uploads; older ones past the bound are skipped.
+_ARTIFACT_PAGE, _ARTIFACT_BOUND = 200, 1000
 # shortcut: checks only the newest upload events each poll; page through them if
 # uploads ever outgrow this.
 _PRUNE_LIMIT = 500
@@ -37,7 +39,7 @@ def _artifact_events(body: object, route: str) -> list[Event]:
     if not isinstance(body, dict) or not isinstance(body.get("items"), list):
         raise TypeError("invalid artifacts listing")
     events = []
-    for item in body["items"][:_ARTIFACT_LIMIT]:
+    for item in body["items"]:
         if not isinstance(item, dict):
             continue
         artifact_id, name, created_at = (
@@ -73,19 +75,36 @@ def _artifact_events(body: object, route: str) -> list[Event]:
 
 
 def _poll_artifacts() -> list[Event]:
+    seen = set(store.external_ids("neenmachine", "artifact_uploaded", _PRUNE_LIMIT))
+    # The first run takes only the newest uploads; it does not backfill history.
+    limit = _ARTIFACT_PAGE if seen else _ARTIFACT_LIMIT
+    events: list[Event] = []
     try:
         manifest = load_manifest(_ARTIFACTS_MANIFEST)
         with closing(
             http.client.HTTPConnection(LOOPBACK, manifest.port, timeout=5)
         ) as conn:
-            conn.request("GET", f"{manifest.route}/api/files?limit={_ARTIFACT_LIMIT}")
-            response = conn.getresponse()
-            if response.status != 200:
-                raise ValueError("artifacts is unavailable")
-            return _artifact_events(json.load(response), manifest.route)
+            for offset in range(0, _ARTIFACT_BOUND, limit):
+                conn.request(
+                    "GET", f"{manifest.route}/api/files?limit={limit}&offset={offset}"
+                )
+                response = conn.getresponse()
+                if response.status != 200:
+                    raise ValueError("artifacts is unavailable")
+                body = json.load(response)
+                page = _artifact_events(body, manifest.route)
+                events += page
+                if (
+                    not seen
+                    or len(body["items"]) < limit
+                    or any(event.external_id in seen for event in page)
+                ):
+                    break
     except (OSError, http.client.HTTPException, TypeError, ValueError):
+        # A partial burst would hide its older pages behind the newer ones next poll.
         _LOG.warning("skipping artifacts activity: could not read artifacts listing")
         return []
+    return events
 
 
 def _artifact_gone(conn: http.client.HTTPConnection, route: str, artifact_id: str):
