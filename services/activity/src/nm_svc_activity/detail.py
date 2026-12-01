@@ -1,6 +1,9 @@
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Lock
+from time import monotonic
 from urllib.parse import unquote
 
 from nm_core.github import GitHub, GitHubError
@@ -13,6 +16,11 @@ _PATCH_LINES = 300
 _ITEM_LIMIT = 20
 _SHA = r"[0-9a-fA-F]{40}"
 _NUMBER = r"[1-9][0-9]{0,18}"
+# A uniform few minutes: repeat opens are instant, open PRs and tickets still refresh.
+_CACHE_SECONDS = 300
+_CACHE_SIZE = 256
+_cache: dict[int, tuple[float, dict | None]] = {}
+_cache_lock = Lock()
 _TOKEN_NAMES = (
     "GH_TOKEN",
     "GITHUB_TOKEN",
@@ -77,8 +85,14 @@ def _body(record, key="body"):
 
 def _pull(github, scope, number, url):
     path = ("pulls", number)
-    pr = _record(github.repo_json(scope, *path))
-    files = _items(github.repo_json(scope, *path, "files", per_page=_ITEM_LIMIT + 1))
+    # The three reads are independent; run them at once instead of in sequence.
+    with ThreadPoolExecutor(3) as pool:
+        pr = pool.submit(github.repo_json, scope, *path)
+        files = pool.submit(
+            github.repo_json, scope, *path, "files", per_page=_ITEM_LIMIT + 1
+        )
+        reviews = pool.submit(github.pull_review_count, scope, int(number))
+    pr, files = _record(pr.result()), _items(files.result())
     preview = []
     for file in files[:_ITEM_LIMIT]:
         file = _record(file)
@@ -106,7 +120,7 @@ def _pull(github, scope, number, url):
         "base": _string(pr, "base", "ref"),
         "labels": _labels(pr.get("labels", [])),
         **_body(pr),
-        "review_count": github.pull_review_count(scope, int(number)),
+        "review_count": reviews.result(),
         "comment_count": _count(pr, "comments"),
         "review_comment_count": _count(pr, "review_comments"),
         "files": preview,
@@ -275,6 +289,23 @@ def _local(event):
 
 
 def resolve(event: dict, repo_root: Path) -> tuple[int, dict]:
+    """Fetch a preview for a stored event, reusing a recent successful fetch."""
+    with _cache_lock:
+        expires, cached = _cache.get(event["id"], (0, None))
+    if expires > monotonic():
+        return 200, {"event": event, "detail": cached, "error": None}
+    # Concurrent misses for one id may each fetch; the last success wins.
+    status, payload = _fetch(event, repo_root)
+    if status == 200:
+        with _cache_lock:
+            _cache.pop(event["id"], None)
+            _cache[event["id"]] = (monotonic() + _CACHE_SECONDS, payload["detail"])
+            while len(_cache) > _CACHE_SIZE:
+                del _cache[next(iter(_cache))]
+    return status, payload
+
+
+def _fetch(event: dict, repo_root: Path) -> tuple[int, dict]:
     """Fetch a preview for a stored event without changing the activity feed."""
     source = event["source"]
     payload = {"event": event, "detail": None, "error": None}

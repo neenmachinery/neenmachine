@@ -18,6 +18,8 @@ def caddyfile(manifests: list[Manifest], port: int, repo: Path) -> str:
         "",
         f"http://:{port} {{",
         f"\tbind {LOOPBACK}",
+        # Caddy leaves 206 range responses unencoded, so artifact seeking still works.
+        "\tencode zstd gzip",
         "\troute {",
     ]
     # Services serve only JSON; every other path is a page of the web app.
