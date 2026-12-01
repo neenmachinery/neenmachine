@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+repo=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
+if [ ! -x "$repo/.venv/bin/python" ]; then
+    echo 'nm: run uv sync --locked from the repo first' >&2
+    exit 1
+fi
+exec "$repo/.venv/bin/python" -I -m nm_platform.cli "$@"

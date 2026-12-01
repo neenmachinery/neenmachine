@@ -6,6 +6,7 @@ requires-python = ">=3.12"
 members = [
     "neenmachine",
     "neenmachine-core",
+    "neenmachine-platform",
     "neenmachine-tts",
     "nm-svc-dashboard",
 ]
@@ -764,6 +765,7 @@ version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
     { name = "neenmachine-core" },
+    { name = "neenmachine-platform" },
     { name = "neenmachine-tts" },
     { name = "nm-svc-dashboard" },
 ]
@@ -777,6 +779,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "neenmachine-core", editable = "core" },
+    { name = "neenmachine-platform", editable = "platform" },
     { name = "neenmachine-tts", editable = "services/tts" },
     { name = "nm-svc-dashboard", editable = "services/dashboard" },
 ]
@@ -802,6 +805,21 @@ requires-dist = [
     { name = "croniter", specifier = ">=7" },
     { name = "fastapi" },
     { name = "jinja2" },
+]
+
+[[package]]
+name = "neenmachine-platform"
+version = "0.1.0"
+source = { editable = "platform" }
+dependencies = [
+    { name = "neenmachine-core" },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "neenmachine-core", editable = "core" },
+    { name = "uvicorn" },
 ]
 
 [[package]]

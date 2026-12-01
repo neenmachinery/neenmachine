@@ -2,7 +2,12 @@
 name = "neenmachine"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = ["neenmachine-core", "neenmachine-tts", "nm-svc-dashboard"]
+dependencies = [
+    "neenmachine-core",
+    "neenmachine-platform",
+    "neenmachine-tts",
+    "nm-svc-dashboard",
+]
 
 [dependency-groups]
 dev = ["ruff", "pytest"]
@@ -12,6 +17,7 @@ package = false
 
 [tool.uv.sources]
 neenmachine-core = { workspace = true }
+neenmachine-platform = { workspace = true }
 neenmachine-tts = { workspace = true }
 nm-svc-dashboard = { workspace = true }
 
