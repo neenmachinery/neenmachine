@@ -16,6 +16,7 @@ _REPO = re.compile(
 )
 _HEX_SHA = re.compile(r"[0-9a-fA-F]{40}")
 _EVENT_ID = re.compile(r"[0-9]+")
+_LOGIN = re.compile(r"[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*")
 _PAGE_CAP = 10
 _TIMEOUT = 10
 
@@ -216,6 +217,26 @@ def _pages(
         if not re.search(rb';\s*rel="next"', headers.get(b"link", b"")):
             return
     raise GitHubError("page_cap", "GitHub query exceeded the page limit")
+
+
+def user_events(cursor: str | None = None) -> tuple[list[dict], str | None]:
+    """Read the authenticated user's retained activity, without a repository query."""
+    user, _ = _get("user")
+    login = _field(user, "login", str)
+    if len(login) > 39 or not _LOGIN.fullmatch(login):
+        raise _invalid_response()
+
+    # If the old ID aged out, take the remaining window and let the store deduplicate.
+    events: dict[str, dict] = {}
+    for page in _pages(f"users/{login}/events"):
+        for row in page:
+            event_id = _field(row, "id", str)
+            if not _EVENT_ID.fullmatch(event_id):
+                raise _invalid_response()
+            if event_id == cursor:
+                return list(events.values()), next(iter(events), cursor)
+            events.setdefault(event_id, row)
+    return list(events.values()), next(iter(events), cursor)
 
 
 class GitHub:

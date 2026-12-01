@@ -1,0 +1,14 @@
+name = "activity"
+route = "/activity"
+port = 8103
+secrets = ["GH_TOKEN"]
+
+[[schedule]]
+name = "github"
+cron = "*/5 * * * *"
+target = "nm_svc_activity.runner:poll_github"
+
+[[schedule]]
+name = "neenmachine"
+cron = "*/5 * * * *"
+target = "nm_svc_activity.runner:poll_neenmachine"
