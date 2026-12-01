@@ -1,9 +1,9 @@
+import os
 import plistlib
 from pathlib import Path
 
-import pytest
 from nm_core.manifest import Manifest
-from nm_platform.cli import activation_args
+from nm_platform.cli import Jobs
 from nm_platform.render import caddyfile, service_plist
 
 
@@ -89,13 +89,20 @@ def test_service_agent_uses_repo_python_and_loopback(tmp_path):
     assert job["StandardErrorPath"] == str(logs / "tts-admin.err.log")
 
 
-@pytest.mark.parametrize(
-    ("loaded", "expected"),
-    [
-        (True, ["kickstart", "-k", "gui/501/dev.neenmachine.example"]),
-        (False, ["bootstrap", "gui/501", "/agents/dev.neenmachine.example.plist"]),
-    ],
-)
-def test_activation_args(loaded, expected):
-    path = Path("/agents/dev.neenmachine.example.plist")
-    assert activation_args("gui/501", "example", path, loaded) == expected
+def test_jobs_up_restarts_unchanged_running_service(tmp_path, monkeypatch):
+    calls = []
+
+    def record(*args, **kwargs):
+        calls.append(args)
+
+    monkeypatch.setattr(Jobs, "call", staticmethod(record))
+    jobs = Jobs(tmp_path)
+    calls.clear()  # Ignore the constructor's GUI domain check.
+    label = "dev.neenmachine.example"
+    path = tmp_path / f"{label}.plist"
+    content = plistlib.dumps({"Label": label})
+    path.write_bytes(content)
+
+    jobs.up("example", path, "running", content)
+
+    assert calls == [("kickstart", "-k", f"gui/{os.getuid()}/{label}")]
