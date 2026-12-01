@@ -28,3 +28,12 @@ test('nested and unclosed markup renders without throwing', () => {
   expect(html('**a *b* c**')).toBe('<div class="markdown"><p><strong>a <em>b</em> c</strong></p></div>')
   expect(html('snake_case_name')).toBe('<div class="markdown"><p>snake_case_name</p></div>')
 })
+
+test('unmatched link markup at the 64 KiB field cap renders in linear time', () => {
+  for (const unit of ['[', '![', '[a](', '*', '`']) {
+    const text = unit.repeat(Math.ceil(65536 / unit.length))
+    const start = performance.now()
+    html(text)
+    expect(`${JSON.stringify(unit)} ${performance.now() - start < 250 ? 'fast' : 'slow'}`).toBe(`${JSON.stringify(unit)} fast`)
+  }
+})

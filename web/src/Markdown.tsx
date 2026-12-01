@@ -22,9 +22,10 @@ function safeUrl(url: string) {
 }
 
 // Code, images and links, autolinks, bold, then italic; the first match from the left wins.
+// The capped link label and the URL stopping at "(" keep each scan bounded, so unmatched "[" or "[a](" runs stay linear.
 const inlinePattern = new RegExp([
   /`([^`\n]+)`/.source,
-  /!?\[([^\]\n]*)\]\(\s*([^)\s]+)(?:\s+"[^"\n]*")?\s*\)/.source,
+  /!?\[([^\]\n]{0,300})\]\(\s*([^()\s]+)(?:\s+"[^"\n]*")?\s*\)/.source,
   /(https?:\/\/[^\s<>()[\]]*[^\s<>()[\].,;:!?'"])/.source,
   /\*\*(.+?)\*\*|__(.+?)__/.source,
   /\*([^*\s](?:[^*\n]*[^*\s])?)\*|(?<![\w])_([^_\s](?:[^_\n]*[^_\s])?)_(?![\w])/.source,

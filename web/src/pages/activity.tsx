@@ -161,8 +161,14 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
 
   const event = (typeof reply === 'object' && reply.event) || item
   const href = event && itemHref(event.url)
+  // The PR title can change after the event; prefer the current one.
+  const title = (typeof reply === 'object' && reply.detail?.type === 'github_pr' && reply.detail.title) || event?.title
+  const retry = <button type="button" className="text-action" onClick={() => {
+    setReply('loading')
+    setAttempt(attempt + 1)
+  }}>retry</button>
   return <article className="event-detail" aria-busy={reply === 'loading'}>
-    <h2>{event?.title ?? 'activity event'}</h2>
+    <h2>{title ?? 'activity event'}</h2>
     {event && <p className="meta">
       <span>{event.source}</span>
       <span>{kindLabels.get(event.kind) ?? event.kind.replaceAll('_', ' ')}</span>
@@ -174,13 +180,9 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
       {event.source === 'neenmachine' ? 'open' : `open on ${event.source}`}
     </a></p>}
     {reply === 'loading' ? <p className="muted" role="status">loading details…</p>
-      : reply === 'failed' ? <p role="alert">details are unavailable.{' '}
-        <button type="button" className="text-action" onClick={() => {
-          setReply('loading')
-          setAttempt(attempt + 1)
-        }}>retry</button>
-      </p>
-      : reply.error ? <p role="alert">details are unavailable: {reply.error.toLowerCase()}.</p>
+      : reply === 'failed' ? <p role="alert">details are unavailable. {retry}</p>
+      // A missing event (404) has no event to retry; provider errors (403, 502, 503) can pass on a later try.
+      : reply.error ? <p role="alert">details are unavailable: {reply.error.toLowerCase()}.{reply.event && <> {retry}</>}</p>
       : reply.detail ? <DetailView detail={reply.detail} />
       : <p className="muted">no details for this event.</p>}
   </article>
@@ -246,6 +248,7 @@ function DetailView({ detail }: { detail: Detail }) {
     case 'github_push': return <>
       <ul className="commits">{detail.commits.map((commit, n) => <li key={n}>
         <code>{commit.sha?.slice(0, 7) ?? '???????'}</code> {commit.message?.split('\n')[0] ?? ''}
+        {commit.message_truncated && <span className="muted"> (message cut)</span>}
         {commit.author && <span className="muted"> · {commit.author}</span>}
       </li>)}</ul>
       {detail.commits_truncated && <p className="muted">some commits are not shown. <a href={detail.url} {...external}>view on github</a></p>}
