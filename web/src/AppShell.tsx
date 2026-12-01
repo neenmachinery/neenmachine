@@ -50,17 +50,20 @@ export function ResizeHandle({ name, label, edge, min, max, column }: {
   const [width, setWidth] = useState(() => Number(localStorage.getItem(key)) || null)
   // The CSS default width when nothing is saved, for aria-valuenow.
   const [fallback, setFallback] = useState(0)
-  const dragging = useRef(false)
+  // The pointer x and the width when a drag started; the width follows the pointer's travel from there.
+  const dragging = useRef<{ x: number; width: number }>(null)
 
   useLayoutEffect(() => {
     const root = document.documentElement.style
     if (width) root.setProperty(`--${name}-width`, `${width}px`)
     else {
       root.removeProperty(`--${name}-width`)
-      setFallback(Math.round(column()?.getBoundingClientRect().width ?? 0))
+      setFallback(shown())
     }
   }, [width])
 
+  // The shown width: CSS clamps the saved one, and the default depends on the window.
+  const shown = () => Math.round(column()?.getBoundingClientRect().width ?? width ?? fallback)
   const clamp = (value: number) => Math.round(Math.min(Math.max(value, min), Math.max(max(), min)))
   const save = (value: number | null) => {
     setWidth(value)
@@ -70,7 +73,7 @@ export function ResizeHandle({ name, label, edge, min, max, column }: {
   const sign = edge === 'right' ? 1 : -1
   const end = (event: PointerEvent) => {
     if (!dragging.current) return
-    dragging.current = false
+    dragging.current = null
     document.documentElement.classList.remove('resizing')
     save(width)
     event.currentTarget.releasePointerCapture?.(event.pointerId)
@@ -83,18 +86,18 @@ export function ResizeHandle({ name, label, edge, min, max, column }: {
       onPointerDown={(event) => {
         if (event.button !== 0) return
         event.preventDefault()
-        dragging.current = true
+        dragging.current = { x: event.clientX, width: shown() }
         document.documentElement.classList.add('resizing')
         event.currentTarget.setPointerCapture(event.pointerId)
       }}
       onPointerMove={(event) => {
-        const rect = dragging.current && column()?.getBoundingClientRect()
-        if (rect) setWidth(clamp(edge === 'right' ? event.clientX - rect.left : rect.right - event.clientX))
+        const start = dragging.current
+        if (start) setWidth(clamp(start.width + (event.clientX - start.x) * sign))
       }}
       onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end}
       onDoubleClick={() => save(null)}
       onKeyDown={(event) => {
-        const now = width ?? fallback
+        const now = shown()
         const next = { ArrowRight: now + 16 * sign, ArrowLeft: now - 16 * sign, Home: min, End: max() }[event.key]
         if (next === undefined) return
         event.preventDefault()
@@ -193,11 +196,14 @@ const shortcuts: [string[], string][] = [
 
 function Shortcuts() {
   return (
-    <dl className="shortcuts">
-      {shortcuts.map(([keys, what]) => (
-        <div key={what}><dt>{keys.map((key) => <kbd key={key}>{key}</kbd>)}</dt><dd>{what}</dd></div>
-      ))}
-    </dl>
+    <>
+      <p className="shortcuts-title">keyboard shortcuts</p>
+      <dl className="shortcuts">
+        {shortcuts.map(([keys, what]) => (
+          <div key={what}><dt>{keys.map((key) => <kbd key={key}>{key}</kbd>)}</dt><dd>{what}</dd></div>
+        ))}
+      </dl>
+    </>
   )
 }
 

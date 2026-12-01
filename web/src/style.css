@@ -531,12 +531,16 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 
 /* Slice 6a, shell interactions: the resizable and collapsible sidebar, the resizable preview panel and the
    shortcuts popover. Widths come from ResizeHandle as root variables (--sidebar-width, --panel-width). */
-.app { grid-template-columns: clamp(180px, var(--sidebar-width), 360px) minmax(0, 1fr); }
-.sidebar { position: relative; }
-.sidebar-foot { display: flex; align-items: center; gap: 8px; margin-top: auto; }
+@media (min-width: 701px) {
+  .app { grid-template-columns: clamp(180px, var(--sidebar-width), 360px) minmax(0, 1fr); }
+  .sidebar { position: relative; }
+}
+.sidebar-foot { position: relative; display: flex; align-items: center; gap: 8px; margin-top: auto; }
 .sidebar-foot .revision { margin-top: 0; }
-.sidebar-foot .menu-anchor { margin-left: auto; }
+/* The popover opens upward from the sidebar's bottom left corner. */
+.sidebar-foot .menu-anchor { position: static; margin-left: auto; }
 .sidebar .menu { top: auto; right: auto; bottom: calc(100% + 4px); left: 0; }
+.shortcuts-title { margin: 0 0 10px; font-weight: 600; }
 .shortcuts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; }
 .shortcuts div { display: contents; }
 .shortcuts dt { display: flex; gap: 4px; }
