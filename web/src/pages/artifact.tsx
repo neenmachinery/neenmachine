@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { Link, type LoaderFunctionArgs, useLoaderData, useNavigate } from 'react-router'
 import { readJson } from '../api'
 import { parseCsv } from '../csv'
@@ -17,33 +17,6 @@ export async function loader({ params, request }: LoaderFunctionArgs): Promise<A
 export function Component() {
   const artifact = useLoaderData<typeof loader>()
   const navigate = useNavigate()
-  const [confirming, setConfirming] = useState(false)
-  const [deleting, setDeleting] = useState(false)
-  const [error, setError] = useState('')
-  const deleteButton = useRef<HTMLButtonElement>(null)
-  const cancelButton = useRef<HTMLButtonElement>(null)
-  const restoreFocus = useRef(false)
-
-  useEffect(() => {
-    if (confirming) {
-      cancelButton.current?.focus()
-      restoreFocus.current = true
-    } else if (restoreFocus.current) {
-      deleteButton.current?.focus()
-      restoreFocus.current = false
-    }
-  }, [confirming])
-
-  useEffect(() => {
-    if (!confirming || deleting) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return
-      event.preventDefault()
-      setConfirming(false)
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [confirming, deleting])
 
   // Uploads happen on the list page; here a dropped file must not make the browser leave the app.
   useEffect(() => {
@@ -68,13 +41,55 @@ export function Component() {
     )
   }
 
+  return (
+    <main className="artifacts">
+      <title>{`${artifact.name} · neenmachine`}</title>
+      <p className="back"><Link to="/artifacts" viewTransition>all files</Link></p>
+      <h1 className="artifact-name">{artifact.name}</h1>
+      <ArtifactView key={artifact.id} artifact={artifact} onDeleted={() => navigate('/artifacts', { replace: true, viewTransition: true })} />
+    </main>
+  )
+}
+
+// Facts, download and delete, curl help and the preview of one file: the full page and the list's panel.
+// `children` are extra actions placed after download.
+export function ArtifactView({ artifact, onDeleted, children }: { artifact: Artifact; onDeleted: () => void; children?: ReactNode }) {
+  const [confirming, setConfirming] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const [error, setError] = useState('')
+  const deleteButton = useRef<HTMLButtonElement>(null)
+  const cancelButton = useRef<HTMLButtonElement>(null)
+  const restoreFocus = useRef(false)
+
+  useEffect(() => {
+    if (confirming) {
+      cancelButton.current?.focus()
+      restoreFocus.current = true
+    } else if (restoreFocus.current) {
+      deleteButton.current?.focus()
+      restoreFocus.current = false
+    }
+  }, [confirming])
+
+  useEffect(() => {
+    if (!confirming || deleting) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      event.preventDefault()
+      setConfirming(false)
+    }
+    // Capture: escape cancels the confirm before the list's panel sees it and closes.
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [confirming, deleting])
+
   async function remove() {
     setDeleting(true)
     setError('')
     try {
-      const response = await fetch(`/artifacts/api/files/${encodeURIComponent(artifact!.id)}`, { method: 'DELETE' })
+      const response = await fetch(`/artifacts/api/files/${encodeURIComponent(artifact.id)}`, { method: 'DELETE' })
       if (!response.ok && response.status !== 404) throw new Error(errorText(response.status, await response.text()))
-      navigate('/artifacts', { replace: true, viewTransition: true })
+      onDeleted()
     } catch (error) {
       setError(error instanceof TypeError ? 'cannot reach the artifacts service. check the connection and try again.' : (error as Error).message)
       setDeleting(false)
@@ -82,10 +97,7 @@ export function Component() {
   }
 
   return (
-    <main className="artifacts">
-      <title>{`${artifact.name} · neenmachine`}</title>
-      <p className="back"><Link to="/artifacts" viewTransition>all files</Link></p>
-      <h1 className="artifact-name">{artifact.name}</h1>
+    <>
       <p className="meta">
         <span>{artifact.mime}</span>
         <span>{size(artifact.size)}</span>
@@ -95,6 +107,7 @@ export function Component() {
 
       <div className="artifact-actions">
         <a className="button" href={artifact.download_url} download={artifact.name}>download</a>
+        {children}
         {confirming ? (
           <span className="confirm" role="alert">
             <span>delete this file? this cannot be undone.</span>
@@ -111,17 +124,20 @@ export function Component() {
       <div className="preview">
         <Preview artifact={artifact} />
       </div>
-    </main>
+    </>
   )
 }
 
 function Preview({ artifact }: { artifact: Artifact }) {
   const { kind, raw_url: src, name } = artifact
+  const [failed, setFailed] = useState(false)
+  if (failed) return <p className="alert" role="alert">cannot load the preview. download the file to open it.</p>
+  const onError = () => setFailed(true)
   switch (kind) {
     // SVG too: an <img> never runs its scripts.
-    case 'image': return <img src={src} alt={name} />
-    case 'audio': return <audio src={src} controls preload="metadata" />
-    case 'video': return <video src={src} controls preload="metadata" playsInline />
+    case 'image': return <img src={src} alt={name} onError={onError} />
+    case 'audio': return <audio src={src} controls preload="metadata" onError={onError} />
+    case 'video': return <video src={src} controls preload="metadata" playsInline onError={onError} />
     case 'pdf': return <Pdf artifact={artifact} />
     case 'text': case 'markdown': case 'json': case 'csv': return <TextPreview artifact={artifact} />
     default: return <p className="muted">no preview for this type. download it to open.</p>

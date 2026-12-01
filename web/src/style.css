@@ -203,6 +203,41 @@ dd { margin: 0; }
 @media (pointer: coarse) { .artifacts input[type=search] { font-size: 16px; } }
 @media (prefers-reduced-motion: reduce) { .artifacts :is(button, .button) { transition: none; scale: none !important; } }
 
+/* List and detail (artifacts): rows on the left, the selected row's preview on the right.
+   A phone shows the preview as a full-screen sheet over the list. */
+.list-detail .entries li { position: relative; margin-inline: -.6rem; padding-inline: .6rem; border-radius: 4px; }
+.list-detail .entries li.selected { background: var(--line-soft); }
+.list-detail .entries li.selected > a { color: var(--accent); }
+/* The whole row is the target, meta line included. */
+.list-detail .entries li > a { position: static; }
+.list-detail .entries li > a::after { inset: 0; width: auto; height: auto; translate: none; }
+.detail-panel h2 { margin: 0 0 .35rem; font-size: 1.35rem; font-weight: 600; letter-spacing: -.01em; }
+.detail-panel .preview { margin-top: 1.5rem; }
+.detail-panel .preview :is(img, video, pre, iframe, .table-scroll) { max-height: 60vh; }
+.artifact-actions > a:not(.button) { color: var(--muted); }
+@media (hover: hover) { .artifact-actions > a:not(.button):hover { color: var(--accent); } }
+@media (min-width: 701px) {
+  /* A wider page, so the list and the preview both fit; header and footer stay aligned with it. */
+  :root:has(.list-detail) { --main-width: 76rem; }
+  .list-detail { display: grid; grid-template-columns: minmax(16rem, 24rem) minmax(0, 1fr); gap: 2.5rem; align-items: start; }
+  .detail-panel { position: sticky; top: 1rem; max-height: calc(100dvh - 2rem); overflow: auto; padding-left: 2.5rem; border-left: 1px solid var(--line-soft); }
+  .panel-close { float: right; margin-left: 1rem; }
+  .phone-only { display: none; }
+}
+@media (max-width: 700px) {
+  .detail-panel:not(.open) { display: none; }
+  .detail-panel {
+    position: fixed; inset: 0; z-index: 2; overflow: auto; overscroll-behavior: contain; box-sizing: border-box;
+    padding: calc(1rem + env(safe-area-inset-top)) 1.25rem calc(2rem + env(safe-area-inset-bottom)); background: var(--bg);
+    transition: translate .3s cubic-bezier(.32, .72, 0, 1);
+  }
+  @starting-style { .detail-panel.open { translate: 100% 0; } }
+  :root:has(.detail-panel.open) body { overflow: hidden; }
+  .detail-panel h2 { margin-top: 1rem; }
+  .wide-only { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { .detail-panel { transition: none; } }
+
 /* Activity: a dated index, with quiet native filters and aligned row metadata. */
 .activity-sources { column-gap: 1.5rem; }
 .activity-filters { display: flex; flex-wrap: wrap; gap: .25rem 1rem; margin-top: 1.5rem; }
