@@ -1,6 +1,7 @@
 import re
 import sys
 from pathlib import Path
+from subprocess import CompletedProcess
 from unittest.mock import Mock, call
 
 import pytest
@@ -70,3 +71,37 @@ def test_expose_and_unexpose_use_only_tailscale_serve(monkeypatch, tmp_path, cap
         ),
         call(["/example/Tailscale", "serve", "reset"], check=True),
     ]
+
+
+def test_changed_job_waits_for_bootout_before_bootstrap(monkeypatch, tmp_path):
+    loaded = CompletedProcess([], 0, "", "")
+    gone = CompletedProcess([], 1, "", "Could not find service")
+    launchctl = Mock(side_effect=[loaded, loaded, loaded, gone, loaded])
+    monkeypatch.setattr(cli.Jobs, "call", launchctl)
+    jobs = cli.Jobs(tmp_path)
+    target = jobs.target("example")
+    path = tmp_path / "example.plist"
+    path.write_bytes(b"old")
+
+    jobs.up("example", path, "running", b"new")
+
+    assert [entry.args for entry in launchctl.call_args_list] == [
+        ("print", jobs.domain),
+        ("bootout", target),
+        ("print", target),
+        ("print", target),
+        ("bootstrap", jobs.domain, str(path)),
+    ], "bootstrap must wait until print reports the service is gone"
+
+    launchctl.reset_mock(side_effect=True)
+    launchctl.return_value = loaded
+    clock = Mock()
+    clock.monotonic.side_effect = [0, 0, 10]
+    monkeypatch.setattr(cli, "time", clock)
+    with pytest.raises(TimeoutError, match=r"dev\.neenmachine\.example"):
+        jobs.up("example", path, "running", b"another update")
+    assert [entry.args for entry in launchctl.call_args_list] == [
+        ("bootout", target),
+        ("print", target),
+    ]
+    assert path.read_bytes() == b"new"

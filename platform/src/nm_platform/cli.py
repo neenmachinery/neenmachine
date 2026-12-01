@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
@@ -107,7 +108,28 @@ class Jobs:
     ) -> None:
         if not path.exists() or path.read_bytes() != content:
             # launchd only reads changed plist settings at bootstrap.
-            self.down(name, state)
+            if state is not None:
+                self.down(name, state)
+                # bootout can return before the service disappears from the domain.
+                target = self.target(name)
+                deadline = time.monotonic() + 10
+                message = f"timed out waiting for {label(name)} to unload after bootout"
+                while (remaining := deadline - time.monotonic()) > 0:
+                    try:
+                        result = self.call(
+                            "print",
+                            target,
+                            check=False,
+                            capture_output=True,
+                            timeout=remaining,
+                        )
+                    except subprocess.TimeoutExpired as exc:
+                        raise TimeoutError(message) from exc
+                    if result.returncode and "Could not find service" in result.stderr:
+                        break
+                    time.sleep(min(0.1, remaining))
+                else:
+                    raise TimeoutError(message)
             replace(path, content)
             state = None
         if state == "running" and reload is not None:
