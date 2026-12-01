@@ -318,8 +318,8 @@ const binary = /\.(png|jpe?g|gif|webp|avif|heic|ico|bmp|tiff?|pdf|zip|gz|tgz|bz2
 
 // Why GitHub sent no patch, as far as the counts and name tell (only the name's last 100 characters are read).
 function noPatch({ filename, status, additions, deletions }: PrFile) {
+  if (filename && binary.test(filename.slice(-100))) return status === 'renamed' ? 'renamed binary file.' : 'binary file.'
   if (status === 'renamed' && additions === 0 && deletions === 0) return 'renamed without changes.'
-  if (filename && binary.test(filename.slice(-100))) return 'binary file.'
   if (additions === 0 && deletions === 0) return status === 'added' || status === 'removed' ? 'empty file.' : 'no changes in this file.'
   return 'diff too large to show.'
 }
