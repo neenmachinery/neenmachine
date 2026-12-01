@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent as KeyEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useRevalidator, useSearchParams } from 'react-router'
 import { PageHeader } from '../AppShell'
 import { ListDetail } from '../ListDetail'
@@ -336,32 +336,77 @@ function noPatch({ filename, status, additions, deletions }: PrFile) {
 const priorities = ['none', 'urgent', 'high', 'medium', 'low']
 const external = { target: '_blank', rel: 'noreferrer noopener' }
 
+// The PR panel's view, from `?tab=`; anything else is the description.
+export const prTab = (params: URLSearchParams) => params.get('tab') === 'files' ? 'files' : 'description'
+const prTabs = ['description', 'files'] as const
+// shortcut: inline styles, as style.css is owned by another lane now; move them there (`.tabs`, `[role=tab]`).
+// No transition: a tab switch by key shows at once.
+const tabStyle = { transition: 'none' }
+const selectedTab = { ...tabStyle, background: 'var(--bg-selected)', color: 'var(--fg)' }
+
+// Description and files as tabs. `?tab=files` keeps the files view in links, reload and history:
+// a click adds a history entry and arrow keys replace it, like row selection.
+function PrDetail({ detail, markdown }: { detail: Extract<Detail, { type: 'github_pr' }>; markdown: Context }) {
+  const [params, setParams] = useSearchParams()
+  const tab = prTab(params)
+  const id = useId()
+  const buttons = useRef<Record<string, HTMLButtonElement | null>>({})
+  const show = (name: typeof prTabs[number], replace: boolean) => setParams(previous => {
+    const next = new URLSearchParams(previous)
+    if (name === 'files') next.set('tab', name)
+    else next.delete('tab')
+    return next
+  }, { replace, preventScrollReset: true })
+  const onKeyDown = (event: KeyEvent<HTMLDivElement>) => {
+    const index = prTabs.indexOf(tab)
+    const to = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: prTabs.length - 1 }[event.key]
+    if (to === undefined) return
+    event.preventDefault()
+    const name = prTabs[(to + prTabs.length) % prTabs.length]
+    buttons.current[name]?.focus()
+    if (name !== tab) show(name, true)
+  }
+  const files = detail.files.length
+  return <>
+    <div role="tablist" aria-label="pull request" style={{ display: 'flex', gap: 4, marginTop: '.5rem' }} onKeyDown={onKeyDown}>
+      {prTabs.map(name => <button key={name} ref={button => { buttons.current[name] = button }} type="button" role="tab"
+        id={`${id}-${name}`} className="button ghost toggle" aria-selected={name === tab} aria-controls={name === tab ? `${id}-panel` : undefined}
+        tabIndex={name === tab ? 0 : -1} style={name === tab ? selectedTab : tabStyle} onClick={() => name !== tab && show(name, false)}>
+        {name === 'files' ? <>files <span className="muted">{detail.files_truncated ? `${files}+` : files}</span></> : name}
+      </button>)}
+    </div>
+    <div role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-${tab}`}>
+      {tab === 'description' ? <>
+        <Facts rows={[
+          ['pull request', `#${detail.number}`], ['state', detail.merged_at ? 'merged' : detail.state], ['author', detail.author],
+          ['branch', detail.head && detail.base && <code>{detail.head} → {detail.base}</code>],
+          ['opened', when(detail.created_at)], ['merged', when(detail.merged_at)],
+          ['closed', !detail.merged_at && when(detail.closed_at)], ['labels', detail.labels.join(', ')],
+          ['reviews', detail.review_count], ['comments', detail.comment_count], ['inline comments', detail.review_comment_count],
+        ]} />
+        <BodyText text={detail.body} truncated={detail.body_truncated} empty="no description." markdown={markdown} />
+      </> : <>
+        {files === 0 && <p className="muted">no changed files.</p>}
+        {detail.files.map((file, n) => <section key={n} className="diff-file">
+          <p className="meta">
+            <code className="filename">{file.previous_filename && <>{file.previous_filename} → </>}{file.filename ?? 'unnamed file'}</code>
+            {file.status && <span>{file.status}</span>}
+            <span>+{file.additions ?? '?'} −{file.deletions ?? '?'}</span>
+          </p>
+          {file.patch ? <Diff patch={file.patch} language={languageOf(file.filename)} /> : <p className="muted">{noPatch(file)}</p>}
+          {file.patch_truncated && <p className="muted">diff cut at 300 lines.</p>}
+        </section>)}
+        {(detail.files_truncated || detail.files.some(file => file.patch_truncated || !file.patch)) && <p>
+          {detail.files_truncated && 'showing the first 20 files. '}<a href={`${detail.url}/files`} {...external}>view all files on github</a>
+        </p>}
+      </>}
+    </div>
+  </>
+}
+
 function DetailView({ detail, markdown }: { detail: Detail; markdown: Context }) {
   switch (detail.type) {
-    case 'github_pr': return <>
-      <Facts rows={[
-        ['pull request', `#${detail.number}`], ['state', detail.merged_at ? 'merged' : detail.state], ['author', detail.author],
-        ['branch', detail.head && detail.base && <code>{detail.head} → {detail.base}</code>],
-        ['opened', when(detail.created_at)], ['merged', when(detail.merged_at)],
-        ['closed', !detail.merged_at && when(detail.closed_at)], ['labels', detail.labels.join(', ')],
-        ['reviews', detail.review_count], ['comments', detail.comment_count], ['inline comments', detail.review_comment_count],
-      ]} />
-      <BodyText text={detail.body} truncated={detail.body_truncated} empty="no description." markdown={markdown} />
-      <h3>files changed</h3>
-      {detail.files.length === 0 && <p className="muted">no changed files.</p>}
-      {detail.files.map((file, n) => <section key={n} className="diff-file">
-        <p className="meta">
-          <code className="filename">{file.previous_filename && <>{file.previous_filename} → </>}{file.filename ?? 'unnamed file'}</code>
-          {file.status && <span>{file.status}</span>}
-          <span>+{file.additions ?? '?'} −{file.deletions ?? '?'}</span>
-        </p>
-        {file.patch ? <Diff patch={file.patch} language={languageOf(file.filename)} /> : <p className="muted">{noPatch(file)}</p>}
-        {file.patch_truncated && <p className="muted">diff cut at 300 lines.</p>}
-      </section>)}
-      {(detail.files_truncated || detail.files.some(file => file.patch_truncated || !file.patch)) && <p>
-        {detail.files_truncated && 'showing the first 20 files. '}<a href={`${detail.url}/files`} {...external}>view all files on github</a>
-      </p>}
-    </>
+    case 'github_pr': return <PrDetail detail={detail} markdown={markdown} />
     case 'github_issue': case 'github_comment': case 'github_review': return <>
       <p><a href={detail.context.url} {...external}>{detail.context.type === 'pr' ? 'PR' : 'issue'} #{detail.context.number}</a>
         {detail.context.title && <> · {detail.context.title}</>}</p>
