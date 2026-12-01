@@ -12,6 +12,15 @@ const scrolled = new Map<string, number>()
 
 type RowProps<T> = { item: T; href: string; selected: boolean; tabbable: boolean; title: (item: T) => ReactNode; meta: (item: T) => ReactNode }
 
+// `?tab=` is the open panel's view. It belongs to the selected row, so choosing another row (or none) drops it.
+export function selectId(params: URLSearchParams, id: string | null) {
+  const next = new URLSearchParams(params)
+  if (id !== params.get('id')) next.delete('tab')
+  if (id) next.set('id', id)
+  else next.delete('id')
+  return next
+}
+
 const sameFields = (a: object, b: object) => {
   const keys = Object.keys(a)
   return a === b || (keys.length === Object.keys(b).length && keys.every((key) => a[key as keyof object] === b[key as keyof object]))
@@ -67,13 +76,7 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
   const side = useRef<HTMLElement>(null)
   const close = useRef<HTMLButtonElement>(null)
 
-  const withId = (id: string | null) => {
-    const next = new URLSearchParams(params)
-    if (id) next.set('id', id)
-    else next.delete('id')
-    return next
-  }
-  const replace = (id: string | null) => setParams(withId(id), { replace: true, preventScrollReset: true })
+  const replace = (id: string | null) => setParams(selectId(params, id), { replace: true, preventScrollReset: true })
   const row = (id: string) => list.current?.querySelector<HTMLAnchorElement>(`a[data-id="${CSS.escape(id)}"]`)
 
   // Keep the selected row in view; on a phone, move focus into the sheet that now covers the list.
@@ -163,12 +166,7 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
     const to = link.getAttribute('href')!
     navigate(to, { preventScrollReset: true, replace: to === window.location.pathname + window.location.search })
   }
-  const rest = new URLSearchParams(params)
-  rest.delete('id')
-  const select = (id: string) => {
-    rest.set('id', id)
-    return `${pathname}?${rest}`
-  }
+  const select = (id: string) => `${pathname}?${selectId(params, id)}`
 
   const tabbable = items.some(({ id }) => id === selected) ? selected : items[0]?.id
   // Like `title` and `meta`, `group` must depend on the item alone: groups are redone only for new items.
