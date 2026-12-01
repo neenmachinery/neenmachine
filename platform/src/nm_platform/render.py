@@ -91,6 +91,8 @@ def service_args(repo: Path, service: Manifest) -> list[str]:
         "--port",
         str(service.port),
         "--no-access-log",
+        "--timeout-graceful-shutdown",
+        "3",
     ]
 
 
