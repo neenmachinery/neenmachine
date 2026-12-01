@@ -1,11 +1,14 @@
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 
-// Keys typed into a text field are text, not shortcuts.
-export const typing = (event: KeyboardEvent) => (event.target as HTMLElement).closest('input, textarea, select, [contenteditable=true]') !== null
+// Keys typed into a text field are text, and keys in an open menu (move picker, curl help) belong to it: not shortcuts.
+export const typing = (event: KeyboardEvent) => (event.target as HTMLElement).closest('input, textarea, select, [contenteditable=true], .menu') !== null
 
-// A window hotkey (`?`, `[`) is off in text fields, with a modifier, once handled, and while a modal dialog is open.
+// A modal dialog (the image viewer) is open: page layers under it (menus, forms, confirms) leave its escape alone.
+export const underModal = () => document.querySelector('dialog[open]') !== null
+
+// A window hotkey (`?`, `[`, the artifacts page keys) is off in text fields, with a modifier, once handled, and while a modal dialog is open.
 export const ignoreHotkey = (event: KeyboardEvent) =>
-  event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || typing(event) || document.querySelector('dialog[open]') !== null
+  event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || typing(event) || underModal()
 
 // Small 16px line icons for the artifacts pages: file kinds, folders and the header actions.
 const glyphs: Record<string, string> = {
@@ -38,9 +41,9 @@ export function Glyph({ name }: { name: string }) {
 }
 
 // A button that opens a small popover under it. Escape or a click outside closes it; focus moves in on open
-// and back to the button when escape closes it. `children` get a close function.
+// and back to the button when escape or `close` closes it (`close(false)` when the caller moves focus itself).
 // `hotkey` (one key, outside text fields) also toggles it.
-export function Menu({ label, icon, text, hotkey, children }: { label: string; icon?: string; text?: ReactNode; hotkey?: string; children: (close: () => void) => ReactNode }) {
+export function Menu({ label, icon, text, hotkey, children }: { label: string; icon?: string; text?: ReactNode; hotkey?: string; children: (close: (refocus?: boolean) => void) => ReactNode }) {
   const [open, setOpen] = useState(false)
   const anchor = useRef<HTMLSpanElement>(null)
   const button = useRef<HTMLButtonElement>(null)
@@ -62,7 +65,7 @@ export function Menu({ label, icon, text, hotkey, children }: { label: string; i
     if (!open) return
     pop.current?.querySelector<HTMLElement>('input, button, a, pre')?.focus()
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (event.key !== 'Escape' || event.defaultPrevented || underModal()) return
       event.preventDefault()
       setOpen(false)
       button.current?.focus()
@@ -85,7 +88,10 @@ export function Menu({ label, icon, text, hotkey, children }: { label: string; i
         aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(!open)}>
         {icon && <Glyph name={icon} />}{text && <span className="label">{text}</span>}
       </button>
-      {open && <div ref={pop} id={id} className="menu" role="dialog" aria-label={label}>{children(() => setOpen(false))}</div>}
+      {open && <div ref={pop} id={id} className="menu" role="dialog" aria-label={label}>{children((refocus = true) => {
+        setOpen(false)
+        if (refocus) button.current?.focus()
+      })}</div>}
     </span>
   )
 }

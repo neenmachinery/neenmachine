@@ -8,7 +8,7 @@ import { usePrefetchTextWorker } from '../textWorker'
 import type { MarkdownProps } from '../Markdown'
 import { Ago, date, Time } from '../Time'
 import { readJson } from '../api'
-import { Menu } from '../ui'
+import { ignoreHotkey, Menu } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 
 const sourceNames = ['github', 'linear', 'neenmachine'] as const
@@ -511,8 +511,7 @@ export function Component() {
   const searchField = useRef<HTMLInputElement>(null)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return
-      if ((event.target as HTMLElement).closest('input, textarea, select, [contenteditable=true]')) return
+      if (event.key !== '/' || ignoreHotkey(event)) return
       event.preventDefault()
       searchField.current?.focus()
     }
