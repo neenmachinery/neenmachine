@@ -29,21 +29,19 @@ function Layout() {
   return (
     <>
       <header>
-        <nav aria-label="services">
-          <NavLink to="/" end>neenmachine</NavLink>
-          {pages.map(({ path, name }) => <NavLink key={path} to={path}>{name}</NavLink>)}
+        <nav aria-label="pages">
+          <NavLink to="/" end viewTransition>neenmachine</NavLink>
+          {pages.map(({ path, name }) => <NavLink key={path} to={path} viewTransition>{name}</NavLink>)}
         </nav>
       </header>
       <Outlet />
-      <footer>
-        <small>neenmachine{revision && <> <span>·</span> <code title="deployed git revision">{revision}</code></>}</small>
-      </footer>
+      {revision && <footer><small title="deployed git revision">deployed <code>{revision}</code></small></footer>}
     </>
   )
 }
 
 function Loading() {
-  return <main><p role="status">loading…</p></main>
+  return <main><p className="muted" role="status">loading…</p></main>
 }
 
 function Unavailable() {
@@ -51,7 +49,7 @@ function Unavailable() {
 }
 
 function NotFound() {
-  return <main><title>not found · neenmachine</title><h1>page not found</h1><Link to="/">back to neenmachine</Link></main>
+  return <main><title>not found · neenmachine</title><h1 className="muted">page not found</h1><Link to="/">back to neenmachine</Link></main>
 }
 
 createRoot(document.getElementById('root')!).render(<RouterProvider router={router} />)

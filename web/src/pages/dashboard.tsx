@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { Link, type LoaderFunctionArgs, useLoaderData, useRevalidator } from 'react-router'
 import { readJson } from '../api'
-import { Time } from '../Time'
+import { Ago, date } from '../Time'
 
 type Job = {
   name: string
@@ -30,37 +30,31 @@ export async function loader({ request }: LoaderFunctionArgs): Promise<Snapshot>
   return readJson(response, (body) => Array.isArray(body?.services))
 }
 
-function ServiceCard({ service }: { service: Service }) {
+// One entry per service, like a post in a blog index: the name, then one plain-language line.
+// Healthy lines are muted; a down service or failed job switches to full text with the word in bold.
+function ServiceEntry({ service }: { service: Service }) {
   const { name, route, health, schedule } = service
-  const label = <><span>{name}</span> <code>{route}</code></>
+  const down = health.state === 'down'
   return (
-    <li className="service-card">
-      <div className="service-row">
-        <h2><Link to={route}>{label}</Link></h2>
-        <span className={`health ${health.state}`}>
-          {health.state} <span>{health.latency_ms === null ? health.detail : `${health.latency_ms} ms`}</span>
-        </span>
-      </div>
-      {schedule.length > 0 && (
-        <ul className="jobs">
-          {schedule.map((job) => (
-            <li key={job.name}>
-              <strong>{job.name}</strong> <code>{job.cron}</code>
-              <dl>
-                <div>
-                  <dt>last run</dt>
-                  <dd>
-                    {job.last_run_at ? <><Time iso={job.last_run_at} /> <span className={job.status === 'ok' ? 'up' : 'down'}>{job.status}</span></>
-                      : job.status === 'unreadable' ? 'history unreadable' : 'never run'}
-                  </dd>
-                </div>
-                <div><dt>next run</dt><dd><Time iso={job.next_run_at} /></dd></div>
-              </dl>
-            </li>
-          ))}
-        </ul>
-      )}
+    <li className={down ? 'down' : undefined}>
+      <Link to={route}>{name}</Link>
+      <p className="meta">
+        {down ? <span className="down"><strong>down</strong>{health.detail && <> {health.detail}</>}</span>
+          : <span title={health.latency_ms === null ? undefined : `answered in ${health.latency_ms} ms`}>up</span>}
+        <span>{route}</span>
+        {schedule.map((job) => <JobLine key={job.name} job={job} />)}
+      </p>
     </li>
+  )
+}
+
+function JobLine({ job }: { job: Job }) {
+  const failed = job.last_run_at !== null && job.status !== 'ok'
+  return (
+    <span className={failed ? 'failed' : undefined} title={`runs on cron ${job.cron}, next ${date.format(new Date(job.next_run_at))}`}>
+      {job.last_run_at ? <>{job.name} ran <Ago iso={job.last_run_at} />{failed && <>, <strong>{job.status}</strong></>}</>
+        : job.status === 'unreadable' ? `${job.name} history unreadable` : `${job.name} has not run yet`}
+    </span>
   )
 }
 
@@ -71,28 +65,22 @@ export function Component() {
     const timer = window.setInterval(() => void revalidate(), 30_000)
     return () => window.clearInterval(timer)
   }, [revalidate])
+  const down = services.filter(({ health }) => health.state === 'down').length
 
   return (
-    <>
-      <main>
-        <title>neenmachine</title>
-        <div className="page-heading">
-          <h1>services</h1>
-          <button type="button" onClick={() => void revalidate()} disabled={state === 'loading'}>
-            {state === 'loading' ? 'checking…' : 'refresh'}
-          </button>
-        </div>
-        {error ? <p className="error" role="alert">cannot read the service manifests: {error}. fix the manifest, then refresh.</p> : (
-          <>
-            <p className="snapshot">
-              {services.filter(({ health }) => health.state === 'up').length} of {services.length} up <span>·</span> checked <Time iso={checked_at} />
-            </p>
-            {services.length === 0 ? <p>no services yet. add one under <code>services/&lt;name&gt;/service.toml</code>.</p> : (
-              <ul className="services">{services.map((service) => <ServiceCard key={service.name} service={service} />)}</ul>
-            )}
-          </>
-        )}
-      </main>
-    </>
+    <main>
+      <title>neenmachine</title>
+      <h1 className="sr-only">services</h1>
+      <div className="summary">
+        {error ? <span>services unknown</span> : down ? <span><strong>{down} down</strong>, {services.length - down} up</span> : <span>all {services.length} up</span>}
+        <span>checked <Ago iso={checked_at} /></span>
+        <button type="button" className="text-action" onClick={() => void revalidate()} disabled={state === 'loading'}>
+          {state === 'loading' ? 'checking…' : 'refresh'}
+        </button>
+      </div>
+      {error ? <p className="alert" role="alert">cannot read the service manifests: {error}. fix the manifest, then refresh.</p>
+        : services.length === 0 ? <p className="muted">no services yet. add one under <code>services/&lt;name&gt;/service.toml</code>.</p>
+        : <ul className="entries">{services.map((service) => <ServiceEntry key={service.name} service={service} />)}</ul>}
+    </main>
   )
 }
