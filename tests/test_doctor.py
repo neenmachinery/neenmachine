@@ -4,6 +4,7 @@ import plistlib
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from nm_platform import cli
@@ -185,3 +186,78 @@ def test_doctor_uses_service_environment(
         assert "hello secret NM_KEY" not in output.out
     else:
         assert f"hello secret NM_KEY: {expected}" in output.out
+
+
+@pytest.mark.parametrize(
+    ("root_state", "code", "device"),
+    [
+        ("absent", 1, None),
+        ("file", 1, None),
+        ("same", 0, "same device"),
+        ("different", 0, "different devices"),
+        (None, 0, None),
+    ],
+)
+def test_doctor_checks_artifacts_root(
+    root_state, code, device, monkeypatch, tmp_path, capsys
+):
+    root = tmp_path / "private-blob-root"
+    data = tmp_path / "private-data-dir"
+    data.mkdir()
+    for key in ("NM_ARTIFACTS_DIR", "NM_DATA_DIR"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("NM_GITHUB_REPOS", "")
+    env = tmp_path / ".env"
+    configured_root = root / "absent" if root_state == "different" else root
+    env.write_text(
+        f'NM_DATA_DIR="{data}"\n'
+        + (f'NM_ARTIFACTS_DIR="{configured_root}"\n' if root_state else "")
+    )
+    env.chmod(0o600)
+    if root_state == "file":
+        root.touch()
+    elif device:
+        root.mkdir()
+    if root_state == "different":
+        monkeypatch.setenv("NM_ARTIFACTS_DIR", str(root))
+        real_stat = Path.stat
+
+        def stat(path, **kwargs):
+            result = real_stat(path, **kwargs)
+            if path == root:
+                return SimpleNamespace(
+                    st_mode=result.st_mode, st_dev=data.stat().st_dev + 1
+                )
+            return result
+
+        monkeypatch.setattr(Path, "stat", stat)
+
+    config = tmp_path / "Caddyfile"
+    job = tmp_path / "caddy.plist"
+    args = ["caddy", "run", "--config", str(config), "--adapter", "caddyfile"]
+    job.write_bytes(plistlib.dumps({"ProgramArguments": args}))
+    monkeypatch.setattr("nm_platform.doctor._read_json", lambda *_: {})
+    monkeypatch.setattr("nm_platform.doctor._caddy_loopback", lambda _: True)
+    result = cli.doctor(
+        tmp_path,
+        tmp_path,
+        {},
+        config,
+        "/example/Tailscale",
+        lambda: lambda _: (job, "running"),
+    )
+    output = capsys.readouterr()
+    assert result == code
+    assert str(root) not in output.out + output.err
+    assert str(data) not in output.out + output.err
+    if root_state:
+        message = "directory exists" if not code else "expected an existing directory"
+        assert f"NM_ARTIFACTS_DIR: {message}" in output.out
+    else:
+        assert "NM_ARTIFACTS_DIR" not in output.out
+    if device:
+        assert f"artifact storage: {device}" in output.out
+    if root_state == "absent":
+        assert not root.exists()
+    if root_state is None:
+        assert not (data / "artifacts" / "blobs").exists()

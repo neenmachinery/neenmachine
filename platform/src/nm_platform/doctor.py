@@ -88,6 +88,37 @@ def doctor(
         file_values = {}
         report(".env", False, "", "could not load configuration")
 
+    artifacts_dir = os.environ.get(
+        "NM_ARTIFACTS_DIR", file_values.get("NM_ARTIFACTS_DIR")
+    )
+    if artifacts_dir:
+        try:
+            root = (repo / Path(artifacts_dir).expanduser()).stat()
+            is_directory = stat.S_ISDIR(root.st_mode)
+        except (OSError, ValueError, RuntimeError):
+            is_directory = False
+        report(
+            "NM_ARTIFACTS_DIR",
+            is_directory,
+            "directory exists",
+            "expected an existing directory",
+        )
+        if is_directory:
+            try:
+                data_dir = os.environ.get("NM_DATA_DIR", file_values.get("NM_DATA_DIR"))
+                data_device = (
+                    (repo / Path(data_dir or "~/.neenmachine/data").expanduser())
+                    .stat()
+                    .st_dev
+                )
+            except (OSError, ValueError, RuntimeError):
+                device = "could not compare devices"
+            else:
+                device = (
+                    "same device" if data_device == root.st_dev else "different devices"
+                )
+            print(f"artifact storage: {device} (data dir and artifacts root)")
+
     try:
         github_status = GitHub(repo).credential_status()
     except GitHubError:
