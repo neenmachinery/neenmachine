@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { Link, type LoaderFunctionArgs, useLoaderData, useNavigate, useRevalidator } from 'react-router'
 import { readJson } from '../api'
+import { ImagePreview, VideoPreview } from '../ImageViewer'
 import { PageHeader } from '../AppShell'
 import { Code, languageOf } from '../Code'
 import { parseCsv } from '../csv'
@@ -205,7 +206,7 @@ export function ArtifactView({ artifact, onDeleted, onMoved, children }: { artif
 }
 
 function Preview({ artifact }: { artifact: Artifact }) {
-  const { kind, raw_url: src, name } = artifact
+  const { kind, raw_url: src } = artifact
   const [failed, setFailed] = useState(false)
   if (artifact.size === 0) return <p className="muted">empty file.</p>
   // Only Safari decodes HEIC: elsewhere this is expected, not an error.
@@ -216,9 +217,9 @@ function Preview({ artifact }: { artifact: Artifact }) {
   const onError = () => setFailed(true)
   switch (kind) {
     // SVG too: an <img> never runs its scripts.
-    case 'image': return <img src={src} alt={name} onError={onError} />
+    case 'image': return <ImagePreview artifact={artifact} onError={onError} />
     case 'audio': return <audio src={src} controls preload="metadata" onError={onError} />
-    case 'video': return <video src={src} controls preload="metadata" playsInline onError={onError} />
+    case 'video': return <VideoPreview artifact={artifact} onError={onError} />
     case 'pdf': return <Pdf artifact={artifact} />
     case 'text': case 'markdown': case 'json': case 'csv': return <TextPreview artifact={artifact} />
     default: return <p className="muted">no preview for this type. download it to open.</p>
