@@ -26,6 +26,11 @@ export function Component() {
   const { revalidate } = useRevalidator()
   const heading = useRef<HTMLHeadingElement>(null)
   const id = data?.artifact.id
+  // The files in this file's folder, fetched once per file on the first j/k or delete.
+  // shortcut: only the folder's first 200 files (the API page limit); page through them if folders grow past that.
+  const siblings = useRef<Promise<Artifact[]>>(undefined)
+  const loadSiblings = (folder: string | null | undefined) =>
+    (siblings.current ??= list(folder ?? '', '', false, 0, 200).then((listing) => listing?.items ?? []))
 
   // A new file's page starts with focus on its name, not on the body.
   useEffect(() => heading.current?.focus({ preventScroll: true }), [id])
@@ -34,7 +39,7 @@ export function Component() {
   useEffect(() => {
     if (!data) return
     const { artifact } = data
-    let siblings: Promise<Artifact[]> | undefined
+    siblings.current = undefined
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
       if ((event.target as HTMLElement).closest('input, textarea, select, [contenteditable=true], .menu')) return
@@ -46,9 +51,7 @@ export function Component() {
       const step = { j: 1, k: -1 }[event.key]
       if (!step) return
       event.preventDefault()
-      // shortcut: only the folder's first 200 files (the API page limit); page through them if folders grow past that.
-      siblings ??= list(artifact.folder_id ?? '', '', false, 0, 200).then((listing) => listing?.items ?? [])
-      void siblings.then((items) => {
+      void loadSiblings(artifact.folder_id).then((items) => {
         const next = items[items.findIndex((item) => item.id === artifact.id) + step]
         if (next) navigate(`/artifacts/${next.id}`, { replace: true })
       }, () => toast('cannot reach the artifacts service.'))
@@ -91,7 +94,13 @@ export function Component() {
         <ArtifactView key={artifact.id} artifact={artifact} onMoved={() => void revalidate()}
           onDeleted={() => {
             toast(`deleted ${artifact.name}.`)
-            navigate(folderUrl(artifact.folder_id), { replace: true, viewTransition: true })
+            // Back to the folder with the next file selected and focused (the previous at the end, the first
+            // when the list was fetched after the delete).
+            const back = (next?: Artifact) => navigate(next ? selectIn(artifact.folder_id, next.id) : folderUrl(artifact.folder_id), { replace: true, viewTransition: true })
+            loadSiblings(artifact.folder_id).then((items) => {
+              const index = items.findIndex((item) => item.id === artifact.id)
+              back(index < 0 ? items[0] : items[index + 1] ?? items[index - 1])
+            }, () => back())
           }} />
       </article>
     </main>

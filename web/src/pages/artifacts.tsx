@@ -84,7 +84,7 @@ export function size(bytes: number) {
 
 // API details in the page's own words; others are shown lowercased.
 const copy: [RegExp, string][] = [
-  [/Use 1–100 characters/, 'use 1–100 characters, no slashes or leading or trailing spaces.'],
+  [/Use 1–100 characters/, 'use 1–100 characters: no slashes, no leading or trailing spaces, not . or ..'],
   [/already exists/, 'a folder with that name is already here.'],
   [/not empty/, 'only an empty folder can be deleted.'],
 ]
@@ -135,10 +135,10 @@ export function Curl({ copy, children }: { copy: string; children: ReactNode }) 
   )
 }
 
-// The type label of a file: its kind, or the extension for other files.
 // The folders that hold a search-everywhere result, top first.
 const where = (file: Artifact) => file.folder_path?.map(({ name }) => name).join(' / ') || 'artifacts'
 
+// The type label of a file: its kind, or the extension for other files.
 export const kindLabel = (item: Artifact) => (item.kind === 'other' ? /\.(\w{1,8})$/.exec(item.name)?.[1].toLowerCase() ?? 'file' : item.kind)
 
 const day = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })
