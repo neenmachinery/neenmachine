@@ -52,7 +52,7 @@ def test_gateway_proxies_only_service_api_before_web_app(tmp_path):
     )
     assert config.startswith(
         "{\n\tauto_https off\n\tadmin off\n}\n\n"
-        "http://:8080 {\n\tbind 127.0.0.1\n\troute {\n"
+        "http://:8080 {\n\tbind 127.0.0.1\n\tencode zstd gzip\n\troute {\n"
     )
     routes = [
         "path /tts/admin/api /tts/admin/api/* /tts/admin/healthz",
