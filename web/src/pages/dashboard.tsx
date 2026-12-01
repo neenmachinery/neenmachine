@@ -32,8 +32,18 @@ type Snapshot = {
 
 export async function loader({ request }: LoaderFunctionArgs): Promise<Snapshot> {
   const response = await fetch('/api/services', { signal: request.signal, cache: 'no-store' })
-  return readJson(response, (body) => Array.isArray(body?.services))
+  const body = await readJson<Snapshot>(response, (body) => Array.isArray(body?.services))
+  return { ...body, storage: storageOf(body.storage) }
 }
+
+// An older backend (mid-deploy) sends no storage; bad values must not take the whole page down.
+const diskOf = (disk: any): Disk =>
+  Number.isFinite(disk?.total) && Number.isFinite(disk?.free) ? { total: disk.total, free: disk.free } : null
+const storageOf = (storage: any): Storage => ({
+  data: diskOf(storage?.data),
+  artifacts: diskOf(storage?.artifacts),
+  shared: typeof storage?.shared === 'boolean' ? storage.shared : null,
+})
 
 // One entry per service, like a post in a blog index: the name, then one plain-language line.
 // Healthy lines are muted; a down service or failed job switches to full text with the word in bold.
