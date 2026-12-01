@@ -107,7 +107,57 @@ def _active_text(mime: str) -> bool:
     )
 
 
-def kind(mime: str) -> str:
+# Text files that browsers and uploaders often label with a generic or
+# non-text type. Only the preview kind changes; the raw response keeps the
+# stored type.
+_TEXT_SUFFIXES = (
+    ".log",
+    ".txt",
+    ".text",
+    ".yaml",
+    ".yml",
+    ".toml",
+    ".ini",
+    ".cfg",
+    ".conf",
+    ".env",
+    ".example",
+    ".sh",
+    ".bash",
+    ".zsh",
+    ".py",
+    ".ts",
+    ".tsx",
+    ".js",
+    ".jsx",
+    ".mjs",
+    ".css",
+    ".sql",
+    ".go",
+    ".rs",
+    ".rb",
+    ".java",
+    ".c",
+    ".h",
+    ".cpp",
+    ".swift",
+    ".kt",
+    ".lua",
+    ".diff",
+    ".patch",
+    ".xml",
+    ".tex",
+)
+
+
+def kind(mime: str, name: str) -> str:
+    found = _kind(mime)
+    if found == "other" and name.lower().endswith(_TEXT_SUFFIXES):
+        return "text"
+    return found
+
+
+def _kind(mime: str) -> str:
     if _active_text(mime):
         return "text"
     family = mime.split("/", 1)[0]
