@@ -248,16 +248,49 @@ dd { margin: 0; }
 .activity-filters input { flex: 1 1 12rem; min-width: 0; }
 .activity-filters input::placeholder { color: var(--muted); }
 .activity-filters select option { background: var(--bg); }
-.activity h2 { margin: 1.75rem 0 .5rem; }
-.activity-entries { margin: 0; padding: 0; list-style: none; border-bottom: 1px solid var(--line-soft); }
-.activity-entries li {
-  display: grid; grid-template-columns: 6rem minmax(0, 1fr) auto; align-items: baseline;
-  gap: .75rem; border-top: 1px solid var(--line-soft);
+/* Rows stay one line: source, title, time. The source comes first visually; the title link stays first for keys. */
+.activity .list-column h2 { margin: 1.75rem 0 .5rem; }
+.activity .list-column .entries { border-bottom: 1px solid var(--line-soft); }
+.activity .list-column .entries li {
+  display: grid; grid-template-columns: 5.5rem minmax(0, 1fr) auto; align-items: baseline;
+  gap: .75rem; padding-block: 0; border-top: 1px solid var(--line-soft);
 }
-.activity-entries :is(.activity-source, time) { color: var(--muted); font-size: .85em; }
-.activity-entries time { white-space: nowrap; }
-.activity-title { padding-block: .65rem; overflow-wrap: anywhere; text-decoration-color: var(--line-strong); }
-@media (hover: hover) { .activity-title:hover { text-decoration-color: currentColor; } }
+.activity .list-column .entries li > a { padding-block: .65rem; font-weight: 400; overflow-wrap: anywhere; }
+.activity .list-column :is(.activity-source, time) { color: var(--muted); font-size: .85em; }
+.activity .list-column .activity-source { order: -1; }
+.activity .list-column time { white-space: nowrap; }
+@media (min-width: 701px) { .activity .list-detail { grid-template-columns: minmax(20rem, 30rem) minmax(0, 1fr); } }
+
+/* Event detail: stored facts, then the upstream text and diff. Added and removed diff lines keep their
+   +/- and differ by a soft or stronger grey band, so they read without color. */
+.event-detail .meta { margin-top: .35rem; }
+.event-detail h3 { margin: 1.75rem 0 .5rem; font-size: 1rem; }
+.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .2rem 1.5rem; margin: 1.25rem 0; }
+.facts div { display: contents; }
+.facts dd { overflow-wrap: anywhere; }
+.markdown { margin-top: 1.25rem; overflow-wrap: anywhere; }
+.markdown :is(p, ul, ol, blockquote, pre) { margin: 0 0 .75rem; }
+.markdown p { white-space: pre-line; }
+.markdown :is(h3, h4, h5, h6) { margin: 1.25rem 0 .4rem; font-size: 1em; }
+.markdown blockquote { padding-left: 1rem; border-left: 2px solid var(--line-strong); color: var(--muted); }
+.markdown :not(pre) > code { padding: .05em .3em; border-radius: 3px; background: var(--line-soft); }
+.markdown pre, .diff {
+  padding: .6rem .8rem; overflow-x: auto; border: 1px solid var(--line-soft); border-radius: 4px;
+  font: .82rem/1.5 ui-monospace, 'SF Mono', Menlo, monospace; white-space: pre; tab-size: 4;
+}
+.markdown pre code { font-size: 1em; }
+.diff-file { margin-top: 1.25rem; }
+.diff-file .filename { color: var(--fg); overflow-wrap: anywhere; }
+.diff { margin: .4rem 0 0; padding-inline: 0; }
+.diff code { display: inline-block; min-width: 100%; font-size: 1em; }
+.diff span { display: block; padding-inline: .8rem; }
+.diff .add { background: color-mix(in srgb, var(--fg) 6%, transparent); }
+.diff .del { background: color-mix(in srgb, var(--fg) 13%, transparent); }
+.diff .hunk { color: var(--muted); }
+.commits { margin: 1.25rem 0 0; padding: 0; list-style: none; }
+.commits li { padding-block: .3rem; border-top: 1px solid var(--line-soft); overflow-wrap: anywhere; }
+.comment { margin-top: 1rem; padding-top: .75rem; border-top: 1px solid var(--line-soft); }
+.comment .markdown { margin-top: .4rem; }
 @media (max-width: 32rem) {
   .activity-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .activity-filters input { grid-column: 1 / -1; }
