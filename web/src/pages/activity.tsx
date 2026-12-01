@@ -2,7 +2,9 @@ import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useRevalidator, useSearchParams } from 'react-router'
 import { PageHeader } from '../AppShell'
 import { ListDetail } from '../ListDetail'
+import { highlightCap, languageOf, useHighlighter } from '../Code'
 import { Markdown } from '../Markdown'
+import type { MarkdownProps } from '../MarkdownView'
 import { Ago, date, Time } from '../Time'
 import { readJson } from '../api'
 import { Menu } from '../ui'
@@ -193,7 +195,7 @@ function itemHref(url: string | null) {
 type Text = string | null
 type Count = number | null
 type Body = { body: Text; body_truncated: boolean }
-type PrFile = { filename: Text; status: Text; additions: Count; deletions: Count; patch: Text; patch_truncated: boolean }
+type PrFile = { filename: Text; previous_filename?: Text; status: Text; additions: Count; deletions: Count; patch: Text; patch_truncated: boolean }
 type Detail =
   | Body & {
     type: 'github_pr'; number: number; url: string; title: Text; state: Text; author: Text; head: Text; base: Text
@@ -203,6 +205,7 @@ type Detail =
   | Body & {
     type: 'github_issue' | 'github_comment' | 'github_review'
     context: { type: 'issue' | 'pr'; number: number; title: Text; url: string }
+    review?: { state: Text } | null
   }
   | {
     type: 'github_push'; url: string; commits_truncated: boolean
@@ -273,7 +276,9 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
       // 403: the repo is outside NM_GITHUB_REPOS. Not a failure; the original page is one click away.
       : reply.status === 403 ? <p className="muted">details are not enabled for {event?.scope ?? 'this repository'}.</p>
       : reply.error ? <p role="alert">details are unavailable: {reply.error.toLowerCase()}.{reply.event && <> {retry}</>}</p>
-      : reply.detail ? <DetailView detail={reply.detail} />
+      : reply.detail ? <DetailView detail={reply.detail} markdown={{
+        repo: event?.source === 'github' ? event.scope ?? undefined : undefined, event: id, itemUrl: href ?? undefined,
+      }} />
       : <p className="muted">no details for this event.</p>}
   </article>
 }
@@ -288,23 +293,42 @@ function when(text: Text) {
   return text && (timestamp(text) ? <Time iso={text} /> : text)
 }
 
-function BodyText({ text, truncated, empty }: { text: Text; truncated: boolean; empty: string }) {
+type Context = Omit<MarkdownProps, 'text'>
+
+function BodyText({ text, truncated, empty, markdown }: { text: Text; truncated: boolean; empty: string; markdown: Context }) {
   return <>
-    {text ? <Markdown text={text} /> : <p className="muted">{empty}</p>}
+    {text ? <Markdown text={text} {...markdown} /> : <p className="muted">{empty}</p>}
     {truncated && <p className="muted">the text is cut here; the rest is on the original page.</p>}
   </>
 }
 
-function Diff({ patch }: { patch: string }) {
-  return <pre className="diff"><code>{patch.split('\n').map((line, n) =>
-    <span key={n} className={line.startsWith('@@') ? 'hunk' : line[0] === '+' ? 'add' : line[0] === '-' ? 'del' : undefined}>{line || ' '}</span>,
-  )}</code></pre>
+// Each line is highlighted on its own (a comment or string across lines loses its color); the +/- stays plain.
+function Diff({ patch, language }: { patch: string; language?: string }) {
+  const highlighter = useHighlighter(!!language && patch.length <= highlightCap)
+  return <pre className="diff"><code>{patch.split('\n').map((line, n) => {
+    if (line.startsWith('@@')) return <span key={n} className="hunk">{line}</span>
+    const html = language && line.length > 1 && highlighter?.highlight(line.slice(1), language)
+    return <span key={n} className={line[0] === '+' ? 'add' : line[0] === '-' ? 'del' : undefined}>
+      {html ? <>{line[0]}<span className="hljs" dangerouslySetInnerHTML={{ __html: html }} /></> : line || ' '}
+    </span>
+  })}</code></pre>
 }
+
+const binary = /\.(png|jpe?g|gif|webp|avif|heic|ico|bmp|tiff?|pdf|zip|gz|tgz|bz2|xz|7z|jar|woff2?|ttf|otf|eot|mp3|mp4|m4a|mov|webm|wav|ogg|flac|wasm|so|dylib|dll|exe|bin|db|sqlite3?|pyc)$/i
+
+// Why GitHub sent no patch, as far as the counts and name tell.
+function noPatch({ filename, status, additions, deletions }: PrFile) {
+  if (filename && binary.test(filename)) return 'binary file.'
+  if (additions === 0 && deletions === 0) return status === 'renamed' ? 'renamed without changes.' : status === 'added' || status === 'removed' ? 'empty file.' : 'no changes in this file.'
+  return 'diff too large to show.'
+}
+
+const reviewStates: Record<string, string> = { approved: 'approved', changes_requested: 'changes requested', commented: 'commented', dismissed: 'dismissed' }
 
 const priorities = ['none', 'urgent', 'high', 'medium', 'low']
 const external = { target: '_blank', rel: 'noreferrer noopener' }
 
-function DetailView({ detail }: { detail: Detail }) {
+function DetailView({ detail, markdown }: { detail: Detail; markdown: Context }) {
   switch (detail.type) {
     case 'github_pr': return <>
       <Facts rows={[
@@ -314,16 +338,16 @@ function DetailView({ detail }: { detail: Detail }) {
         ['closed', !detail.merged_at && when(detail.closed_at)], ['labels', detail.labels.join(', ')],
         ['reviews', detail.review_count], ['comments', detail.comment_count], ['inline comments', detail.review_comment_count],
       ]} />
-      <BodyText text={detail.body} truncated={detail.body_truncated} empty="no description." />
+      <BodyText text={detail.body} truncated={detail.body_truncated} empty="no description." markdown={markdown} />
       <h3>files changed</h3>
       {detail.files.length === 0 && <p className="muted">no changed files.</p>}
       {detail.files.map((file, n) => <section key={n} className="diff-file">
         <p className="meta">
-          <code className="filename">{file.filename ?? 'unnamed file'}</code>
+          <code className="filename">{file.previous_filename && <>{file.previous_filename} → </>}{file.filename ?? 'unnamed file'}</code>
           {file.status && <span>{file.status}</span>}
           <span>+{file.additions ?? '?'} −{file.deletions ?? '?'}</span>
         </p>
-        {file.patch ? <Diff patch={file.patch} /> : <p className="muted">no diff to show (binary or too large).</p>}
+        {file.patch ? <Diff patch={file.patch} language={languageOf(file.filename)} /> : <p className="muted">{noPatch(file)}</p>}
         {file.patch_truncated && <p className="muted">diff cut at 300 lines.</p>}
       </section>)}
       {(detail.files_truncated || detail.files.some(file => file.patch_truncated || !file.patch)) && <p>
@@ -333,11 +357,13 @@ function DetailView({ detail }: { detail: Detail }) {
     case 'github_issue': case 'github_comment': case 'github_review': return <>
       <p><a href={detail.context.url} {...external}>{detail.context.type === 'pr' ? 'PR' : 'issue'} #{detail.context.number}</a>
         {detail.context.title && <> · {detail.context.title}</>}</p>
-      <BodyText text={detail.body} truncated={detail.body_truncated} empty="no text." />
+      {detail.review?.state && <p><span className={`review-state ${detail.review.state}`}>{reviewStates[detail.review.state] ?? detail.review.state.replaceAll('_', ' ')}</span></p>}
+      <BodyText text={detail.body} truncated={detail.body_truncated} empty="no text." markdown={markdown} />
     </>
     case 'github_push': return <>
       <ul className="commits">{detail.commits.map((commit, n) => <li key={n}>
-        <code>{commit.sha?.slice(0, 7) ?? '???????'}</code> {commit.message?.split('\n')[0] ?? ''}
+        {commit.sha && markdown.repo ? <a href={`https://github.com/${markdown.repo}/commit/${commit.sha}`} {...external}><code>{commit.sha.slice(0, 7)}</code></a>
+          : <code>{commit.sha?.slice(0, 7) ?? '???????'}</code>} {commit.message?.split('\n')[0] ?? ''}
         {commit.message_truncated && <span className="muted"> (message cut)</span>}
         {commit.author && <span className="muted"> · {commit.author}</span>}
       </li>)}</ul>
@@ -346,7 +372,7 @@ function DetailView({ detail }: { detail: Detail }) {
     case 'github_create': return <Facts rows={[['ref', detail.ref && <code>{detail.ref}</code>]]} />
     case 'github_release': return <>
       <Facts rows={[['tag', detail.tag && <code>{detail.tag}</code>], ['name', detail.name]]} />
-      <BodyText text={detail.body} truncated={detail.body_truncated} empty="no release notes." />
+      <BodyText text={detail.body} truncated={detail.body_truncated} empty="no release notes." markdown={markdown} />
     </>
     case 'linear_issue': return <>
       <Facts rows={[
@@ -354,11 +380,11 @@ function DetailView({ detail }: { detail: Detail }) {
         ['priority', detail.priority !== null && (priorities[detail.priority] ?? detail.priority)], ['labels', detail.labels.join(', ')],
         ['project', detail.project], ['cycle', detail.cycle ?? (detail.cycle_number !== null && `cycle ${detail.cycle_number}`)],
       ]} />
-      <BodyText text={detail.description} truncated={detail.description_truncated} empty="no description." />
+      <BodyText text={detail.description} truncated={detail.description_truncated} empty="no description." markdown={markdown} />
       {detail.comments.length > 0 && <h3>latest comments</h3>}
       {detail.comments.map((comment, n) => <section key={n} className="comment">
         <p className="meta"><span>{comment.author ?? 'someone'}</span>{when(comment.created_at)}</p>
-        <BodyText text={comment.body} truncated={comment.body_truncated} empty="no text." />
+        <BodyText text={comment.body} truncated={comment.body_truncated} empty="no text." markdown={markdown} />
       </section>)}
     </>
     case 'neenmachine': return <Facts rows={[
