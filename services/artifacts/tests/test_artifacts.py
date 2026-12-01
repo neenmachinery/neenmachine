@@ -1,3 +1,5 @@
+import sqlite3
+from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
 
@@ -6,6 +8,7 @@ from fastapi.testclient import TestClient
 from nm_svc_artifacts.app import app
 
 _FILES = "/artifacts/api/files"
+_FOLDERS = "/artifacts/api/folders"
 
 
 @pytest.fixture
@@ -200,3 +203,164 @@ def test_startup_recovery(blob_root, caplog, monkeypatch):
         assert response.status_code == 200
         assert response.json() == missing
         assert f"Missing blob {missing_sha} for artifact {missing['id']}" in caplog.text
+
+
+def create_folder(client, name, parent_id=None):
+    response = client.post(_FOLDERS, json={"name": name, "parent_id": parent_id})
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "",
+        "a" * 101,
+        "a/b",
+        " leading",
+        "trailing ",
+        ".",
+        "..",
+        "a\x00b",
+        "a\x85b",
+        "a\u202eb",
+    ],
+)
+def test_folder_name_validation(artifacts, name):
+    client, _ = artifacts
+    assert client.post(_FOLDERS, json={"name": name}).status_code == 422
+    folder = create_folder(client, "é" * 100)
+    assert (
+        client.patch(f"{_FOLDERS}/{folder['id']}", json={"name": name}).status_code
+        == 422
+    )
+    assert client.get(_FILES, params={"folder": ""}).json()["folders"] == [folder]
+
+
+def test_folder_conflicts_and_moves(artifacts):
+    client, _ = artifacts
+    parent = create_folder(client, "boxes")
+    url = f"{_FOLDERS}/{parent['id']}"
+    child = create_folder(client, "boxes", parent["id"])
+    assert client.post(_FOLDERS, json={"name": "boxes"}).status_code == 409
+    assert client.delete(url).status_code == 409
+    for target in (parent, child):
+        assert client.patch(url, json={"parent_id": target["id"]}).status_code == 409
+    child_url = f"{_FOLDERS}/{child['id']}"
+    assert client.patch(child_url, json={"parent_id": None}).status_code == 409
+    renamed = client.patch(child_url, json={"name": "archive", "parent_id": None})
+    assert renamed.status_code == 200
+    assert renamed.json() == {**child, "name": "archive", "parent_id": None}
+    assert client.delete(url).status_code == 204
+
+
+def test_upload_and_move_between_folders(artifacts):
+    client, root = artifacts
+    parent = create_folder(client, "docs")
+    child = create_folder(client, "drafts", parent["id"])
+    folder_id = child["id"]
+    folder_url = f"{_FOLDERS}/{folder_id}"
+    file = upload(client, "report.txt", b"first")
+    response = client.post(
+        _FILES, params={"folder": folder_id}, files={"file": ("report2.txt", b"second")}
+    )
+    assert response.status_code == 201
+    nested = response.json()
+    assert nested["folder_id"] == folder_id
+    assert client.delete(folder_url).status_code == 409
+    assert client.get(_FILES, params={"folder": parent["id"]}).json()["folders"] == [
+        child
+    ]
+    path = [{"id": folder["id"], "name": folder["name"]} for folder in (parent, child)]
+    scoped = client.get(_FILES, params={"folder": folder_id, "q": "REPORT"}).json()
+    assert scoped == {
+        "folders": [],
+        "path": path,
+        "items": [nested],
+        "total": 1,
+        "limit": 50,
+        "offset": 0,
+    }
+    assert client.get(_FILES, params={"folder": "", "q": "report"}).json()["items"] == [
+        file
+    ]
+    assert client.get(_FILES, params={"limit": 1}).json()["items"] == [nested]
+    everywhere = client.get(
+        _FILES,
+        params={"folder": folder_id, "everywhere": "1", "q": "report", "limit": 1},
+    ).json()
+    assert everywhere["items"] == [{**nested, "folder_path": path}]
+    assert everywhere["total"] == 2
+    blobs = set(root.rglob("*"))
+    response = client.patch(f"{_FILES}/{file['id']}", json={"folder_id": folder_id})
+    assert response.status_code == 200
+    assert response.json() == {**file, "folder_id": folder_id}
+    assert client.get(
+        _FILES, params={"folder": folder_id, "limit": 1, "offset": 1}
+    ).json()["items"] == [response.json()]
+    for item in (file, nested):
+        moved = client.patch(f"{_FILES}/{item['id']}", json={"folder_id": None})
+        assert moved.status_code == 200
+        assert moved.json()["folder_id"] is None
+    assert set(root.rglob("*")) == blobs
+    assert client.delete(folder_url).status_code == 204
+    assert (
+        client.post(
+            _FILES,
+            params={"folder": folder_id},
+            files={"file": ("missing.txt", b"third")},
+        ).status_code
+        == 404
+    )
+    assert set(root.rglob("*")) == blobs
+
+
+def test_startup_migrates_old_artifacts_in_place(blob_root):
+    data = b"legacy"
+    digest = sha256(data).hexdigest()
+    blob = blob_root / digest[:2] / digest
+    blob.parent.mkdir(parents=True)
+    blob.write_bytes(data)
+    records = [
+        ("a" * 32, "old.txt", "text/plain", len(data), digest, "2026-01-01T00:00:00Z"),
+        (
+            "b" * 32,
+            "older.txt",
+            "text/plain",
+            len(data),
+            digest,
+            "2026-01-01T00:00:00Z",
+        ),
+    ]
+    with closing(sqlite3.connect(blob_root.parent / "artifacts.db")) as db, db:
+        db.execute("""CREATE TABLE files (id TEXT PRIMARY KEY, name TEXT NOT NULL,
+            mime TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL,
+            created_at TEXT NOT NULL)""")
+        db.execute("CREATE INDEX files_sha256 ON files (sha256)")
+        db.executemany("INSERT INTO files VALUES (?, ?, ?, ?, ?, ?)", records)
+
+    for _ in range(2):
+        with TestClient(app) as client:
+            response = client.get(_FILES, params={"folder": ""})
+            assert response.status_code == 200
+            listing = response.json()
+            assert listing["total"] == len(records)
+            for artifact, record in zip(
+                listing["items"], reversed(records), strict=True
+            ):
+                assert (
+                    tuple(
+                        artifact[key]
+                        for key in (
+                            "id",
+                            "name",
+                            "mime",
+                            "size",
+                            "sha256",
+                            "created_at",
+                        )
+                    )
+                    == record
+                )
+                assert artifact["folder_id"] is None
+                assert client.get(artifact["raw_url"]).content == data
