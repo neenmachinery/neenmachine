@@ -210,7 +210,7 @@ function Preview({ artifact }: { artifact: Artifact }) {
   const [failed, setFailed] = useState(false)
   if (artifact.size === 0) return <p className="muted">empty file.</p>
   // Only Safari decodes HEIC: elsewhere this is expected, not an error.
-  if (failed && kind === 'image' && (/\.hei[cf]$/i.test(name) || /^image\/hei[cf]$/i.test(artifact.mime))) {
+  if (failed && kind === 'image' && (/\.hei[cf]$/i.test(artifact.name) || /^image\/hei[cf]$/i.test(artifact.mime))) {
     return <p className="muted">this browser cannot show HEIC images. download it to view.</p>
   }
   if (failed) return <p className="alert" role="alert">cannot load the preview. download the file to open it.</p>
