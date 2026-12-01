@@ -1,10 +1,20 @@
 import re
+import sqlite3
+from collections.abc import Callable
+from contextlib import closing
 from datetime import datetime
+from pathlib import Path
 from urllib.parse import quote
 
-from nm_core.github import user_events
+from nm_core.github import GitHub, GitHubError, user_events
 
+from . import store
 from .model import Event, utc_timestamp
+
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+# The events payload has no PR title, so each new PR costs one GET; cap them per poll.
+_TITLE_FETCHES = 20
+_TITLE_CHARS = 200
 
 _REPO = re.compile(r"[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*/[a-zA-Z0-9_.-]{1,100}")
 _SHA = re.compile(r"[a-fA-F0-9]{40}")
@@ -18,8 +28,57 @@ def _commit(value: object) -> bool:
     return isinstance(value, str) and bool(_SHA.fullmatch(value)) and value != "0" * 40
 
 
+def _subject(number: int, title: object, fallback: str) -> str:
+    """Return "#<number> <title>" with control characters removed, or the fallback."""
+    if not isinstance(title, str):
+        return fallback
+    text = " ".join("".join(c if c.isprintable() else " " for c in title).split())
+    if len(text) > _TITLE_CHARS:
+        text = text[: _TITLE_CHARS - 1].rstrip() + "\u2026"
+    return f"#{number} {text}" if text else fallback
+
+
+class _PullTitles:
+    """PR titles cached in sqlite by repo and number, fetched at most _TITLE_FETCHES times."""
+
+    def __init__(self, db: sqlite3.Connection):
+        self._db = db
+        self._github: GitHub | None = None
+        self._fetches = 0
+        self._failed: set[tuple[str, int]] = set()
+
+    def __call__(self, repo: str, number: int) -> str | None:
+        key = (repo.lower(), number)
+        row = self._db.execute(
+            "SELECT title FROM pr_titles WHERE repo = ? AND number = ?", key
+        ).fetchone()
+        if row is not None:
+            return row[0]
+        if key in self._failed or self._fetches >= _TITLE_FETCHES:
+            return None
+        title = None
+        try:
+            if self._github is None:
+                self._github = GitHub(_REPO_ROOT)
+            pull = self._github.repo_json(repo, "pulls", str(number))
+            self._fetches += 1
+            title = pull.get("title") if isinstance(pull, dict) else None
+        except GitHubError as exc:
+            # Config and allowlist rejections happen before any request is sent.
+            self._fetches += exc.kind not in ("config", "allowlist", "repository")
+        if not isinstance(title, str):
+            self._failed.add(key)
+            return None
+        with self._db:
+            self._db.execute(
+                "INSERT OR REPLACE INTO pr_titles (repo, number, title) VALUES (?, ?, ?)",
+                (*key, title),
+            )
+        return title
+
+
 def _describe(
-    event_type: str, payload: dict, base: str
+    event_type: str, payload: dict, base: str, pr_title: Callable[[int], str | None]
 ) -> tuple[str, str, str, dict] | None:
     action = payload.get("action")
     if event_type == "PullRequestEvent" and action in (
@@ -35,13 +94,16 @@ def _describe(
             action = "merged"
         number = payload.get("number")
         if _positive_int(number):
-            return f"pr_{action}", f"{action} PR #{number}", f"{base}/pull/{number}", {}
+            title = _subject(number, pr_title(number), f"{action} PR #{number}")
+            return f"pr_{action}", title, f"{base}/pull/{number}", {}
     elif event_type == "IssuesEvent" and action in ("opened", "closed"):
         number = payload["issue"]["number"]
         if _positive_int(number):
             return (
                 f"issue_{action}",
-                f"{action} issue #{number}",
+                _subject(
+                    number, payload["issue"].get("title"), f"{action} issue #{number}"
+                ),
                 f"{base}/issues/{number}",
                 {},
             )
@@ -58,12 +120,13 @@ def _describe(
         event_type in ("IssueCommentEvent", "PullRequestReviewCommentEvent")
         and action == "created"
     ):
+        title = None
         if event_type == "PullRequestReviewCommentEvent":
             number = payload["pull_request"]["number"]
             label, path, anchor = "PR", "pull", "discussion_r"
         else:
             issue = payload["issue"]
-            number = issue["number"]
+            number, title = issue["number"], issue.get("title")
             label, path = (
                 ("PR", "pull") if "pull_request" in issue else ("issue", "issues")
             )
@@ -72,7 +135,7 @@ def _describe(
         if _positive_int(number) and _positive_int(comment_id):
             return (
                 "comment",
-                f"commented on {label} #{number}",
+                _subject(number, title, f"commented on {label} #{number}"),
                 f"{base}/{path}/{number}#{anchor}{comment_id}",
                 {},
             )
@@ -109,13 +172,16 @@ def _describe(
     return None
 
 
-def _map_event(row: dict) -> Event | None:
+def _map_event(row: dict, pr_titles: _PullTitles) -> Event | None:
     try:
         repo = row["repo"]["name"]
         if not _REPO.fullmatch(repo) or repo.endswith(("/.", "/..")):
             return None
         description = _describe(
-            row["type"], row["payload"], f"https://github.com/{repo}"
+            row["type"],
+            row["payload"],
+            f"https://github.com/{repo}",
+            lambda number: pr_titles(repo, number),
         )
         if description is None:
             return None
@@ -130,7 +196,8 @@ def _map_event(row: dict) -> Event | None:
     return Event(
         "github",
         kind,
-        f"{title} in {repo.split('/')[1]}",
+        # A "#<number> <title>" subject names the item; fallbacks name the repo.
+        title if title.startswith("#") else f"{title} in {repo.split('/')[1]}",
         url,
         repo,
         actor,
@@ -142,4 +209,7 @@ def _map_event(row: dict) -> Event | None:
 
 def poll(cursor: str | None) -> tuple[list[Event], str | None]:
     rows, cursor = user_events(cursor)
-    return [event for row in rows if (event := _map_event(row)) is not None], cursor
+    with closing(store.open_db()) as db:
+        titles = _PullTitles(db)
+        events = [e for row in rows if (e := _map_event(row, titles)) is not None]
+    return events, cursor
