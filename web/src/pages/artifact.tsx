@@ -1,22 +1,28 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { Link, type LoaderFunctionArgs, useLoaderData, useNavigate } from 'react-router'
+import { Link, type LoaderFunctionArgs, useLoaderData, useNavigate, useRevalidator } from 'react-router'
 import { readJson } from '../api'
+import { PageHeader } from '../AppShell'
 import { parseCsv } from '../csv'
 import { Time } from '../Time'
-import { type Artifact, Curl, errorText, isArtifact, shellQuote, size } from './artifacts'
+import { Glyph, Menu } from '../ui'
+import { type Artifact, type Crumb, type Listing, Crumbs, Curl, errorText, failure, folderUrl, isArtifact, kindLabel, list, mutate, shellQuote, size } from './artifacts'
 
 const textCap = 1_000_000
 const rowCap = 200
 
-export async function loader({ params, request }: LoaderFunctionArgs): Promise<Artifact | null> {
+export async function loader({ params, request }: LoaderFunctionArgs): Promise<{ artifact: Artifact; path: Crumb[] } | null> {
   const response = await fetch(`/artifacts/api/files/${encodeURIComponent(params.id!)}`, { signal: request.signal, cache: 'no-store' })
   if (response.status === 404) return null
-  return readJson(response, isArtifact)
+  const artifact = await readJson<Artifact>(response, isArtifact)
+  // The folder's listing names the folders above the file, for the breadcrumb.
+  const folder = artifact.folder_id ? await list(artifact.folder_id, '', false, 0, 1, request.signal) : null
+  return { artifact, path: folder?.path ?? [] }
 }
 
 export function Component() {
-  const artifact = useLoaderData<typeof loader>()
+  const data = useLoaderData<typeof loader>()
   const navigate = useNavigate()
+  const { revalidate } = useRevalidator()
 
   // Uploads happen on the list page; here a dropped file must not make the browser leave the app.
   useEffect(() => {
@@ -31,29 +37,95 @@ export function Component() {
     }
   }, [])
 
-  if (!artifact) {
+  if (!data) {
     return (
       <main className="artifacts">
         <title>not found · neenmachine</title>
-        <h1 className="muted">file not found</h1>
-        <p>it was deleted, or the link is wrong. <Link to="/artifacts">all files</Link></p>
+        <PageHeader title={<Crumbs path={[]} current="not found" />} />
+        <p className="list-note">file not found. it was deleted, or the link is wrong. <Link to="/artifacts">all files</Link></p>
       </main>
     )
   }
 
+  const { artifact, path } = data
   return (
     <main className="artifacts">
       <title>{`${artifact.name} · neenmachine`}</title>
-      <p className="back"><Link to="/artifacts" viewTransition>all files</Link></p>
-      <h1 className="artifact-name">{artifact.name}</h1>
-      <ArtifactView key={artifact.id} artifact={artifact} onDeleted={() => navigate('/artifacts', { replace: true, viewTransition: true })} />
+      <PageHeader title={<Crumbs path={path} current={artifact.name} />} />
+      <article className="artifact-page">
+        <p className="event-kind"><Glyph name={artifact.kind} />{kindLabel(artifact)}</p>
+        <h2 className="artifact-name">{artifact.name}</h2>
+        <ArtifactView key={artifact.id} artifact={artifact} onMoved={() => void revalidate()}
+          onDeleted={() => navigate(folderUrl(artifact.folder_id), { replace: true, viewTransition: true })} />
+      </article>
     </main>
+  )
+}
+
+// Move a file: browse the folders from the top, then move it into the folder shown.
+function MoveTo({ artifact, onMoved }: { artifact: Artifact; onMoved: (artifact: Artifact, to: string) => void }) {
+  return (
+    <Menu label="move to folder" icon="move" text="move to">
+      {(close) => <FolderPicker artifact={artifact} onMoved={(moved, to) => { close(); onMoved(moved, to) }} />}
+    </Menu>
+  )
+}
+
+function FolderPicker({ artifact, onMoved }: { artifact: Artifact; onMoved: (artifact: Artifact, to: string) => void }) {
+  const [at, setAt] = useState('')
+  const [listing, setListing] = useState<Listing | { error: string } | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    const controller = new AbortController()
+    setListing(null)
+    list(at, '', false, 0, 1, controller.signal)
+      .then((found) => setListing(found ?? { error: 'this folder was deleted.' }))
+      .catch((error) => controller.signal.aborted || setListing({ error: failure(error) }))
+    return () => controller.abort()
+  }, [at])
+
+  const loaded = listing && !('error' in listing)
+  const path = loaded ? listing.path : []
+  const name = path.at(-1)?.name ?? 'top folder'
+  const here = (artifact.folder_id ?? '') === at
+  async function move() {
+    setBusy(true)
+    setError('')
+    try {
+      onMoved(await mutate('PATCH', `/files/${encodeURIComponent(artifact.id)}`, { folder_id: at || null }), name)
+    } catch (error) {
+      setError(failure(error))
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="picker">
+      <p className="picker-head">
+        {at ? <button type="button" className="icon-button" aria-label="up one folder" title="up one folder"
+          onClick={() => setAt(path.at(-2)?.id ?? '')}><Glyph name="up" /></button> : <Glyph name="folder" />}
+        <span className="row-title">{at ? path.map(({ name }) => name).join(' / ') || '…' : 'top folder'}</span>
+      </p>
+      {!listing ? <p className="muted picker-note" role="status">loading…</p>
+        : 'error' in listing ? <p className="form-error" role="alert">{listing.error}</p>
+        : listing.folders.length === 0 ? <p className="muted picker-note">no folders inside.</p>
+        : <ul className="picker-list">{listing.folders.map((folder) => <li key={folder.id}>
+          <button type="button" onClick={() => setAt(folder.id)}><Glyph name="folder" /><span className="row-title">{folder.name}</span><Glyph name="chevron" /></button>
+        </li>)}</ul>}
+      <p className="form-error" role="alert">{error}</p>
+      {here && loaded ? <p className="muted picker-note">already in {name}</p> : (
+        <button type="button" className="button primary" disabled={busy || !loaded} onClick={() => void move()}>
+          {busy ? 'moving…' : `move to ${name}`}
+        </button>
+      )}
+    </div>
   )
 }
 
 // Facts, download and delete, curl help and the preview of one file: the full page and the list's panel.
 // `children` are extra actions placed after download.
-export function ArtifactView({ artifact, onDeleted, children }: { artifact: Artifact; onDeleted: () => void; children?: ReactNode }) {
+export function ArtifactView({ artifact, onDeleted, onMoved, children }: { artifact: Artifact; onDeleted: () => void; onMoved: (artifact: Artifact, to: string) => void; children?: ReactNode }) {
   const [confirming, setConfirming] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState('')
@@ -91,7 +163,7 @@ export function ArtifactView({ artifact, onDeleted, children }: { artifact: Arti
       if (!response.ok && response.status !== 404) throw new Error(errorText(response.status, await response.text()))
       onDeleted()
     } catch (error) {
-      setError(error instanceof TypeError ? 'cannot reach the artifacts service. check the connection and try again.' : (error as Error).message)
+      setError(failure(error))
       setDeleting(false)
     }
   }
@@ -106,19 +178,20 @@ export function ArtifactView({ artifact, onDeleted, children }: { artifact: Arti
       </p>
 
       <div className="artifact-actions">
-        <a className="button" href={artifact.download_url} download={artifact.name}>download</a>
+        <a className="button primary" href={artifact.download_url} download={artifact.name}>download</a>
+        <MoveTo artifact={artifact} onMoved={onMoved} />
         {children}
         {confirming ? (
           <span className="confirm" role="alert">
             <span>delete this file? this cannot be undone.</span>
-            <button type="button" onClick={() => void remove()} disabled={deleting}>{deleting ? 'deleting…' : 'delete'}</button>
-            <button ref={cancelButton} type="button" className="text-action" onClick={() => setConfirming(false)} disabled={deleting}>cancel</button>
+            <button type="button" className="button danger" onClick={() => void remove()} disabled={deleting}>{deleting ? 'deleting…' : 'delete'}</button>
+            <button ref={cancelButton} type="button" className="button ghost" onClick={() => setConfirming(false)} disabled={deleting}>cancel</button>
           </span>
         ) : (
-          <button ref={deleteButton} type="button" onClick={() => setConfirming(true)}>delete</button>
+          <button ref={deleteButton} type="button" className="button ghost" onClick={() => setConfirming(true)}>delete</button>
         )}
       </div>
-      <p className="alert" role="alert">{error}</p>
+      <p className="form-error" role="alert">{error}</p>
       <Curl>curl -o {shellQuote(artifact.name)} {shellQuote(`${window.location.origin}${artifact.download_url}`)}</Curl>
 
       <div className="preview">
