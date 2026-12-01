@@ -139,6 +139,62 @@ dd { margin: 0; }
   .tts button:active:not(:disabled), .tts .button:active { scale: none; }
 }
 
+/* Artifacts: search and upload, the file list, upload progress, and the detail page with its preview. */
+.artifacts :is(input[type=search], button:not(.text-action), .button) {
+  box-sizing: border-box; min-height: var(--target); padding: .45rem .65rem;
+  border: 1px solid var(--line-control); border-radius: 4px; background: none; color: inherit; font: inherit;
+}
+.artifacts :is(button, .button):not(.text-action) {
+  display: inline-flex; align-items: center; padding-inline: 1rem; text-decoration: none; cursor: pointer;
+  touch-action: manipulation; transition: border-color .15s, scale .1s;
+}
+.artifacts :is(button, .button):not(.text-action):hover:not(:disabled) { border-color: var(--fg); }
+.artifacts :is(button, .button):not(.text-action):active:not(:disabled) { scale: .97; }
+.artifacts button:disabled { opacity: .5; cursor: default; }
+.artifacts input[type=search]:focus-visible { border-color: var(--fg); outline-offset: 0; border-radius: 4px; }
+.artifacts input::placeholder { color: var(--faint); }
+.artifact-tools { display: flex; gap: .75rem; margin: 2rem 0 0; }
+.artifact-tools input { flex: 1; min-width: 0; }
+.upload-panel { position: sticky; top: 0; z-index: 1; background: var(--bg); }
+.upload-panel:has(li) { padding-bottom: .75rem; border-bottom: 1px solid var(--line-soft); }
+.uploads { display: grid; gap: .4rem; margin: 1rem 0 0; padding: 0; list-style: none; }
+.uploads li { display: grid; grid-template-columns: minmax(0, 1fr) 8rem 3.5rem; align-items: center; gap: 1rem; font-size: .9em; }
+.uploads span:last-child { text-align: right; }
+.upload-name, .artifacts .entries a, .artifact-name { overflow-wrap: anywhere; }
+.upload-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.artifacts progress { width: 100%; height: .35rem; accent-color: var(--fg); }
+.upload-status { min-height: 1.6em; margin: .75rem 0 0; font-size: .9em; }
+.upload-status:empty { min-height: 0; margin: 0; }
+.upload-errors { margin: .75rem 0 0; padding: 0; list-style: none; }
+.artifacts .summary { margin: 1.5rem 0 1rem; }
+.more { margin: 1.25rem 0 0; }
+.drop-target {
+  position: fixed; inset: .75rem; display: grid; place-items: center; pointer-events: none;
+  border: 1px dashed var(--line-strong); border-radius: 6px; background: color-mix(in srgb, var(--bg) 88%, transparent);
+  color: var(--muted); font-size: 1.1rem;
+}
+.back { margin: 0 0 1.25rem; font-size: .9em; }
+.back a { color: var(--muted); }
+.artifact-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.25rem; margin-top: 1.5rem; }
+.confirm { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.25rem; }
+.artifacts .alert:empty { margin: 0; }
+.preview { margin-top: 2rem; }
+.preview :is(img, video, iframe) { display: block; max-width: 100%; border-radius: 4px; outline: 1px solid rgb(0 0 0 / .1); outline-offset: -1px; }
+.preview img, .preview video { max-height: 75vh; }
+.preview audio { width: 100%; }
+.preview iframe { width: 100%; height: 75vh; border: 0; }
+.preview pre {
+  max-height: 75vh; margin: 0; padding: .75rem 1rem; overflow: auto; border: 1px solid var(--line-soft); border-radius: 4px;
+  font: .85rem/1.55 ui-monospace, 'SF Mono', Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4;
+}
+.table-scroll { max-height: 75vh; overflow: auto; border: 1px solid var(--line-soft); border-radius: 4px; }
+.preview table { border-collapse: collapse; font-size: .85rem; }
+.preview :is(th, td) { padding: .3rem .75rem; border-bottom: 1px solid var(--line-soft); text-align: left; vertical-align: top; white-space: pre-wrap; }
+.preview th { position: sticky; top: 0; background: var(--bg); font-weight: 600; }
+@media (prefers-color-scheme: dark) { .preview :is(img, video, iframe) { outline-color: rgb(255 255 255 / .1); } }
+@media (pointer: coarse) { .artifacts input[type=search] { font-size: 16px; } }
+@media (prefers-reduced-motion: reduce) { .artifacts :is(button, .button) { transition: none; scale: none !important; } }
+
 /* Activity: a dated index, with quiet native filters and aligned row metadata. */
 .activity-sources { column-gap: 1.5rem; }
 .activity-filters { display: flex; flex-wrap: wrap; gap: .25rem 1rem; margin-top: 1.5rem; }

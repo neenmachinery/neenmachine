@@ -1,0 +1,290 @@
+import { useEffect, useRef, useState } from 'react'
+import { Link, type LoaderFunctionArgs, useLoaderData, useNavigation, useSearchParams } from 'react-router'
+import { readJson } from '../api'
+import { Ago } from '../Time'
+
+export type Artifact = {
+  id: string
+  name: string
+  mime: string
+  kind: 'image' | 'audio' | 'video' | 'pdf' | 'text' | 'markdown' | 'json' | 'csv' | 'other'
+  size: number
+  sha256: string
+  created_at: string
+  raw_url: string
+  download_url: string
+}
+
+type Listing = { items: Artifact[]; total: number }
+type Upload = { key: number; file: File; loaded: number; state: 'waiting' | 'uploading' | 'error'; error?: string }
+
+const api = '/artifacts/api'
+const pageSize = 50
+
+export const isArtifact = (body: any) => typeof body?.id === 'string' && typeof body?.name === 'string' && typeof body?.raw_url === 'string' && typeof body?.size === 'number' && typeof body?.sha256 === 'string'
+const isListing = (body: any) => Array.isArray(body?.items) && body.items.every(isArtifact) && typeof body?.total === 'number'
+
+async function list(q: string, offset: number, signal?: AbortSignal): Promise<Listing> {
+  const params = new URLSearchParams({ q, limit: String(pageSize), offset: String(offset) })
+  return readJson(await fetch(`${api}/files?${params}`, { signal, cache: 'no-store' }), isListing)
+}
+
+export async function loader({ request }: LoaderFunctionArgs) {
+  const q = new URL(request.url).searchParams.get('q') ?? ''
+  const [listing, limits] = await Promise.all([
+    list(q, 0, request.signal),
+    fetch(`${api}/limits`, { signal: request.signal, cache: 'no-store' }).then((r) => readJson<{ max_bytes: number }>(r, (b) => typeof b?.max_bytes === 'number')),
+  ])
+  return { q, ...listing, maxBytes: limits.max_bytes }
+}
+
+const units = ['kilobyte', 'megabyte', 'gigabyte', 'terabyte']
+// Decimal units, as Finder shows them: "820 B", "3.8 kB", "2.1 GB".
+export function size(bytes: number) {
+  if (bytes < 1000) return `${bytes} B`
+  const power = Math.min(Math.floor(Math.log10(bytes) / 3), units.length)
+  return new Intl.NumberFormat(undefined, { style: 'unit', unit: units[power - 1], unitDisplay: 'short', maximumFractionDigits: 1 }).format(bytes / 1000 ** power)
+}
+
+// The API error detail when there is one, else the status.
+export function errorText(status: number, body: string) {
+  try {
+    const detail = JSON.parse(body).detail
+    if (typeof detail === 'string' && detail) return detail
+  } catch {}
+  return `request failed (${status})`
+}
+
+// One XMLHttpRequest per file: fetch cannot report upload progress.
+function send(file: File, progress: (loaded: number) => void, signal: AbortSignal): Promise<Artifact> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', `${api}/files`)
+    xhr.upload.onprogress = (event) => progress(event.loaded)
+    xhr.onload = () => {
+      let body: unknown = null
+      try {
+        body = JSON.parse(xhr.responseText)
+      } catch {}
+      if (xhr.status === 201 && isArtifact(body)) resolve(body as Artifact)
+      else reject(new Error(errorText(xhr.status, xhr.responseText)))
+    }
+    xhr.onerror = () => reject(new Error('cannot reach the artifacts service. check the connection and try again.'))
+    xhr.onabort = () => reject(new Error('upload stopped.'))
+    const abort = () => xhr.abort()
+    signal.addEventListener('abort', abort, { once: true })
+    xhr.onloadend = () => signal.removeEventListener('abort', abort)
+    const form = new FormData()
+    form.append('file', file)
+    xhr.send(form)
+  })
+}
+
+export function Component() {
+  const data = useLoaderData<typeof loader>()
+  const [params, setParams] = useSearchParams()
+  const navigation = useNavigation()
+  const [query, setQuery] = useState(data.q)
+  // The q this page last put in the URL, and the q of the results on screen.
+  const pushed = useRef(data.q)
+  const shownQ = useRef(data.q)
+  shownQ.current = data.q
+  // The loader gives the first page; "more" pages and new uploads are added here until the next load.
+  const [loaded, setLoaded] = useState(data)
+  const [items, setItems] = useState(data.items)
+  const [total, setTotal] = useState(data.total)
+  if (loaded !== data) {
+    setLoaded(data)
+    setItems(data.items)
+    setTotal(data.total)
+    // A URL change from elsewhere (nav link, back) wins over the search box.
+    if (data.q !== pushed.current) {
+      pushed.current = data.q
+      setQuery(data.q)
+    }
+  }
+  const [more, setMore] = useState<'idle' | 'loading' | string>('idle')
+  const [uploads, setUploads] = useState<Upload[]>([])
+  const [status, setStatus] = useState('')
+  const [dragging, setDragging] = useState(false)
+  const picker = useRef<HTMLInputElement>(null)
+  const queue = useRef<Upload[]>([])
+  const nextKey = useRef(0)
+  const stop = useRef<AbortController>(null)
+
+  // Leaving the page stops the upload in flight and drops the rest of the queue.
+  useEffect(() => {
+    const controller = new AbortController()
+    stop.current = controller
+    return () => {
+      queue.current.length = 0
+      controller.abort()
+    }
+  }, [])
+
+  // Debounced search: the URL keeps the query, so reload and back keep it too.
+  useEffect(() => {
+    if (query === (params.get('q') ?? '')) return
+    const timer = window.setTimeout(() => {
+      pushed.current = query
+      setParams(query ? { q: query } : {}, { replace: true, preventScrollReset: true })
+    }, 250)
+    return () => window.clearTimeout(timer)
+  }, [query, params, setParams])
+
+  async function loadMore() {
+    setMore('loading')
+    try {
+      const q = data.q
+      const page = await list(q, items.length)
+      if (shownQ.current !== q) return setMore('idle')
+      setItems((current) => [...current, ...page.items.filter((item) => !current.some(({ id }) => id === item.id))])
+      setTotal(page.total)
+      setMore('idle')
+    } catch (error) {
+      setMore(error instanceof TypeError ? 'cannot reach the artifacts service. check the connection and try again.' : (error as Error).message)
+    }
+  }
+
+  function update(key: number, change: Partial<Upload>) {
+    setUploads((current) => current.map((upload) => (upload.key === key ? { ...upload, ...change } : upload)))
+  }
+
+  async function upload(files: File[]) {
+    if (!files.length) return
+    const batch: Upload[] = files.map((file) => ({
+      key: nextKey.current++, file, loaded: 0,
+      ...(file.size > data.maxBytes ? { state: 'error', error: `larger than the ${size(data.maxBytes)} limit` } : { state: 'waiting' }),
+    }))
+    // A new batch clears the errors of the last one.
+    setUploads((current) => [...current.filter(({ state }) => state !== 'error'), ...batch])
+    const idle = queue.current.length === 0
+    queue.current.push(...batch.filter(({ state }) => state === 'waiting'))
+    if (!idle) return
+    // Upload one file at a time, so each gets the full connection and a clear progress bar.
+    let done = 0
+    while (queue.current.length) {
+      const { key, file } = queue.current[0]
+      update(key, { state: 'uploading' })
+      setStatus(`uploading ${file.name}`)
+      try {
+        const artifact = await send(file, (loaded) => update(key, { loaded }), stop.current!.signal)
+        setUploads((current) => current.filter((upload) => upload.key !== key))
+        if (artifact.name.toLowerCase().includes(shownQ.current.toLowerCase())) {
+          setItems((current) => [artifact, ...current])
+          setTotal((current) => current + 1)
+        }
+        done++
+      } catch (error) {
+        update(key, { state: 'error', error: (error as Error).message })
+      }
+      queue.current.shift()
+    }
+    setStatus(done ? `uploaded ${done} file${done === 1 ? '' : 's'}.` : '')
+  }
+
+  // Files dropped anywhere on the page upload; the browser must not open them instead.
+  useEffect(() => {
+    const hasFiles = (event: DragEvent) => event.dataTransfer?.types.includes('Files') ?? false
+    const over = (event: DragEvent) => {
+      if (!hasFiles(event)) return
+      event.preventDefault()
+      setDragging(true)
+    }
+    const leave = (event: DragEvent) => {
+      if (event.relatedTarget === null) setDragging(false)
+    }
+    const drop = (event: DragEvent) => {
+      if (!hasFiles(event)) return
+      event.preventDefault()
+      setDragging(false)
+      void upload([...event.dataTransfer!.files])
+    }
+    window.addEventListener('dragover', over)
+    window.addEventListener('dragleave', leave)
+    window.addEventListener('drop', drop)
+    return () => {
+      window.removeEventListener('dragover', over)
+      window.removeEventListener('dragleave', leave)
+      window.removeEventListener('drop', drop)
+    }
+  })
+
+  const searching = navigation.state === 'loading' && navigation.location.pathname === '/artifacts'
+  const errors = uploads.filter(({ state }) => state === 'error')
+
+  return (
+    <main className="artifacts">
+      <title>artifacts · neenmachine</title>
+      <div className="page-heading">
+        <h1>artifacts</h1>
+        <p className="muted">files on this machine. upload with the button, or drop files on the page.</p>
+      </div>
+
+      <div className="artifact-tools">
+        <input
+          type="search" aria-label="search by name" placeholder="search by name" value={query}
+          onChange={(event) => setQuery(event.target.value)} autoComplete="off" spellCheck={false}
+        />
+        <button type="button" onClick={() => picker.current?.click()}>upload</button>
+        <input ref={picker} type="file" multiple hidden onChange={(event) => {
+          void upload([...(event.target.files ?? [])])
+          event.target.value = ''
+        }} />
+      </div>
+
+      {/* Sticky, so progress and errors stay in view while the list is scrolled. */}
+      <div className="upload-panel">
+        {uploads.some(({ state }) => state !== 'error') && (
+          <ul className="uploads">
+            {uploads.filter(({ state }) => state !== 'error').map(({ key, file, loaded, state }) => (
+              <li key={key}>
+                <span className="upload-name">{file.name}</span>
+                <progress max={file.size || 1} value={state === 'waiting' ? 0 : loaded} aria-label={`${file.name} upload`} />
+                <span className="muted">{state === 'waiting' ? 'waiting' : `${Math.floor((loaded / (file.size || 1)) * 100)}%`}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        <p className="muted upload-status" role="status">{status}</p>
+        <div role="alert">
+          {errors.length > 0 && (
+            <ul className="upload-errors">
+              {errors.map(({ key, file, error }) => <li key={key}><strong>{file.name}</strong> was not uploaded: {error}</li>)}
+            </ul>
+          )}
+        </div>
+      </div>
+
+      <p className="summary" aria-live="polite">
+        {searching ? 'searching…' : data.q ? `${total} match${total === 1 ? '' : 'es'} for “${data.q}”` : `${total} file${total === 1 ? '' : 's'}`}
+      </p>
+      {items.length === 0 ? (
+        <p className="muted">{data.q ? 'no file names match. try a shorter search.' : 'no files yet. drop a file here or choose upload.'}</p>
+      ) : (
+        <ul className="entries">
+          {items.map((item) => (
+            <li key={item.id}>
+              <Link to={`/artifacts/${item.id}`} viewTransition>{item.name}</Link>
+              <p className="meta">
+                <span>{item.kind === 'other' ? item.mime : item.kind}</span>
+                <span>{size(item.size)}</span>
+                <Ago iso={item.created_at} />
+              </p>
+            </li>
+          ))}
+        </ul>
+      )}
+      {items.length < total && (
+        <p className="more">
+          <button type="button" className="text-action" onClick={() => void loadMore()} disabled={more === 'loading'}>
+            {more === 'loading' ? 'loading…' : `show more (${total - items.length} left)`}
+          </button>
+          {more !== 'idle' && more !== 'loading' && <span role="alert"> {more}</span>}
+        </p>
+      )}
+
+      {dragging && <div className="drop-target" aria-hidden="true">drop to upload</div>}
+    </main>
+  )
+}
