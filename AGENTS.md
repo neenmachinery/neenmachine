@@ -1,0 +1,81 @@
+# neenmachine
+
+## layout
+
+- `core/`: shared python package (`nm_core`).
+- `platform/`: gateway and process supervision tooling (`nm_platform`).
+- `services/<name>/`: one directory per service, with a `service.toml` manifest. it is a workspace member listed in the root `dependencies` with a workspace source.
+- `services/dashboard/`: the `/` page on port 8100. it lists every discovered service with its health (`GET <route>/healthz` on loopback, 1 s timeout) and its schedule (last run read-only from the service's `schedule_runs` table, next run from the cron). `/api/services` returns the same data as JSON.
+- `bin/nm`: platform cli.
+
+## architecture
+
+one platform, many services: one surface for pipelines and tools, not a separate host or gateway for each.
+
+- launchd supervises each FastAPI service and Caddy. Caddy routes requests by path using config generated from service manifests. the gateway, its admin endpoint, and every service bind only to `127.0.0.1`. only the Caddy gateway may be shared on the tailnet. do not enable public exposure without approval.
+- services run as a single uvicorn process (launchd plists use one worker); do not run with `--workers`.
+- shared core provides manifest validation, config and secrets, per-service SQLite, in-process scheduling, JSON logs, log-only notifications, and a shared HTML base and stylesheet.
+- small models load on demand and unload when idle to fit within 16 GB of ram. no local llms.
+
+## add a service
+
+run `uv sync --locked`, then `bin/nm new <name>` from the checkout. this creates the manifest, workspace package, page, and health endpoint, selects a free loopback port, and updates the root project's workspace dependencies and `uv.lock`. the entry point is `nm_svc_<name>.app:app`, with hyphens replaced by underscores. keep scheduling in the app process. `caddy` and `dashboard` are reserved names for scaffolding.
+
+`nm_core.manifest.discover(repo_root)` reads `services/*/service.toml` in path order. use this format:
+
+```toml
+name = "digest"
+route = "/digest"
+port = 8123
+host = "127.0.0.1"
+public = false
+
+[[schedule]]
+name = "morning"
+cron = "0 8 * * *"
+target = "digest.jobs:send"
+```
+
+- `name`, `route`, and `port` are required and must each be unique across discovered services. `name` uses lowercase ASCII letters and digits, with single hyphens allowed between groups. it must match the service directory name. the manifest's `directory` field is the path to that directory.
+- `route` is an absolute path with one or more slash-separated segments containing ASCII letters, digits, underscores, dots or hyphens. no `.` or `..` segments, trailing slash, or empty segments. only the `dashboard` service in `services/dashboard/` may use `/`.
+- `port` is an integer from 1 to 65535. `host` is optional, defaults to `127.0.0.1`, and can only be `127.0.0.1`.
+- `public` is an optional boolean, default `false`. do not set it to `true` without approval from the orchestrator.
+- `schedule` defaults to empty. repeat `[[schedule]]` for each job. all three keys are required: `name` is a non-blank string unique within the service; `cron` is a numeric five-field expression (minute, hour, day of month, month, day of week) evaluated in the host's local time zone by default. set `NM_TZ` to an IANA time zone to override it. `target` is `module:function`, with dotted module names allowed. the function must be synchronous and callable without arguments.
+- cron fields support numbers, `*`, lists, ranges and steps. sunday is `0` or `7`. if both day fields are restricted, either can match. during a clock change, skipped times move to the first valid minute, and repeated wall-clock minutes run only on their first occurrence (`fold=0`). unknown manifest keys are rejected.
+
+each service app serves pages under its full route prefix, as `mount_ui` does. Caddy does not strip the prefix. each app exposes `GET <route>/healthz` with a 200 JSON response (the dashboard uses `GET /healthz`).
+
+## manage services
+
+only run these commands for live jobs from the deploy checkout, on macOS with Caddy on `PATH` and an active user GUI session:
+
+- `bin/nm up [name]`: sync the workspace, render the gateway, and load or update the selected service (all if omitted) and Caddy. the gateway uses `NM_GATEWAY_PORT` (default `8080`).
+- `bin/nm down [name]`: stop the selected service and remove its LaunchAgent. omit the name to also stop Caddy. run `down` before removing a service from the checkout.
+- `bin/nm status`: show each job's launchd state and probe service health directly on loopback.
+- `bin/nm logs <name> [-f]`: show stdout and stderr from `NM_LOG_DIR` (`~/.neenmachine/logs` by default). use `caddy` for gateway logs.
+
+use absolute paths under your home directory for custom `NM_HOME`, `NM_LOG_DIR`, and `NM_DATA_DIR`. only the deploy checkout should own the `dev.neenmachine.*` LaunchAgents in your user's `~/Library/LaunchAgents`.
+
+## operations
+
+- first deploy (after merge): from a repo worktree, `git fetch origin` and `git worktree add --detach ~/fun/machine/.worktrees/deploy origin/dev`. use that deploy checkout, never the primary checkout. from deploy, run `uv sync --locked && bin/nm up`.
+- tailnet only: from deploy, run `bin/nm expose` with the same `NM_GATEWAY_PORT` as `bin/nm up` (default `8080`). the cli defaults to `/Applications/Tailscale.app/Contents/MacOS/Tailscale`; override it with `NM_TAILSCALE` if needed. funnel is forbidden.
+- update: `deploy=~/fun/machine/.worktrees/deploy; git -C "$deploy" fetch && git -C "$deploy" checkout --detach origin/dev && (cd "$deploy" && bin/nm up)`. save the previous sha before updating.
+- check from deploy: `bin/nm status`. from a tailnet client: `curl https://<machine>.<tailnet>.ts.net/`, replacing the placeholders.
+- rollback: from deploy, `git checkout --detach <previous-sha> && bin/nm up`. if rolling back removes a service, run `bin/nm down <name>` before changing revisions.
+- stop: from deploy, run `bin/nm unexpose` to reset this host's entire Serve configuration, then `bin/nm down`.
+
+## checks and git
+
+```sh
+uv sync --locked
+uv run ruff check .
+uv run ruff format --check .
+uv run pytest
+```
+
+list core, platform, and each service in the root project's dependencies and workspace sources so `uv sync --locked` installs them into the repo `.venv`.
+
+ci runs on GitHub Actions on ubuntu only. open prs against `dev`; never push directly to `dev` or `main`.
+
+never commit secrets, phone numbers, Apple IDs, home addresses, location data, or Tailscale hostnames or IP addresses. do not use `sudo` or change system settings. keep local values in gitignored `.env` or `secrets/`.

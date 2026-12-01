@@ -1,0 +1,368 @@
+"""Manage this checkout's services in the current user's launchd GUI domain."""
+
+import argparse
+import os
+import plistlib
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+from http.client import HTTPConnection, HTTPException
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from nm_core.config import data_dir, load_env, log_dir
+from nm_core.manifest import LOOPBACK, Manifest, discover
+from nm_core.runs import Runs
+
+from .render import ADMIN_PORT, agent_plist, caddyfile, label, log_paths, service_plist
+from .scaffold import create, next_port
+
+REPO = Path(__file__).resolve().parents[3]
+TAILSCALE = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+
+
+def local_path(path: Path, root: Path) -> Path:
+    if not path.is_absolute():
+        path = REPO / path
+    if not path.is_relative_to(root) or path.resolve() != path:
+        raise ValueError(f"expected a local path under {root}: {path}")
+    return path
+
+
+def replace(path: Path, content: bytes) -> None:
+    with NamedTemporaryFile(dir=path.parent, delete=False) as file:
+        tmp = Path(file.name)
+        try:
+            file.write(content)
+            file.close()
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def tool(name: str) -> str:
+    executable = shutil.which(name)
+    if not executable:
+        raise ValueError(f"install {name} first")
+    return str(Path(executable).resolve())
+
+
+def activation_args(domain: str, name: str, path: Path, loaded: bool) -> list[str]:
+    if loaded:
+        return ["kickstart", "-k", f"{domain}/{label(name)}"]
+    return ["bootstrap", domain, str(path)]
+
+
+class Jobs:
+    def __init__(self, agents: Path):
+        self.agents = agents
+        self.domain = f"gui/{os.getuid()}"
+        self.call("print", self.domain, stdout=subprocess.DEVNULL, check=True)
+
+    @staticmethod
+    def call(*args, check=True, **kwargs):
+        return subprocess.run(
+            ["/bin/launchctl", *args], check=check, text=True, **kwargs
+        )
+
+    def inspect(self, name: str) -> tuple[Path, str | None]:
+        path = local_path(self.agents / f"{label(name)}.plist", self.agents)
+        if path.exists():
+            with path.open("rb") as file:
+                job = plistlib.load(file)
+            if job.get("WorkingDirectory") != str(REPO) or job.get("Label") != label(
+                name
+            ):
+                raise ValueError(f"not an agent owned by this checkout: {path}")
+        result = self.call("print", self.target(name), check=False, capture_output=True)
+        if result.returncode:
+            if "Could not find service" not in result.stderr:
+                raise ValueError(
+                    f"could not inspect {label(name)}: {result.stderr.strip()}"
+                )
+            return path, None
+        if not path.exists() or f"\n\tpath = {path}\n" not in result.stdout:
+            raise ValueError(f"not an agent loaded from this checkout: {label(name)}")
+        match = re.search(r"^\tstate = (.+)$", result.stdout, re.MULTILINE)
+        return path, match[1] if match else "loaded"
+
+    def target(self, name: str) -> str:
+        return f"{self.domain}/{label(name)}"
+
+    def up(
+        self,
+        name: str,
+        path: Path,
+        state: str | None,
+        content: bytes,
+        *,
+        reload: list[str] | None = None,
+    ) -> None:
+        if not path.exists() or path.read_bytes() != content:
+            # launchd only reads changed plist settings at bootstrap.
+            self.down(name, state)
+            replace(path, content)
+            state = None
+        if state == "running" and reload is not None:
+            subprocess.run(reload, check=True)
+        else:
+            self.call(*activation_args(self.domain, name, path, state is not None))
+
+    def down(self, name: str, state: str | None):
+        if state is not None:
+            self.call("bootout", self.target(name), check=True)
+
+
+def health(service: Manifest) -> str:
+    connection = HTTPConnection(LOOPBACK, service.port, timeout=1)
+    try:
+        connection.request("GET", f"{service.route.rstrip('/')}/healthz")
+        return "ok" if connection.getresponse().status == 200 else "failed"
+    except (OSError, HTTPException):
+        return "failed"
+    finally:
+        connection.close()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="nm")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("new").add_argument("name")
+    for command in ("up", "down"):
+        commands.add_parser(command).add_argument("name", nargs="?")
+    commands.add_parser("status")
+    commands.add_parser("expose", help="share the Caddy gateway on the tailnet")
+    commands.add_parser("unexpose", help="reset this host's Serve configuration")
+    runs = commands.add_parser("runs", help="show recent run receipts")
+    runs.add_argument("service")
+    runs.add_argument("--limit", type=int, default=20)
+    logs = commands.add_parser("logs")
+    logs.add_argument("name")
+    logs.add_argument("-f", action="store_true")
+    try:
+        run(parser.parse_args())
+    except (OSError, ValueError, sqlite3.Error, subprocess.CalledProcessError) as exc:
+        print(f"nm: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+def run(args: argparse.Namespace) -> None:
+    if os.getuid() == 0:
+        raise ValueError("run as your user, not root")
+    # Snapshot exports before load_env adds settings and secrets from .env.
+    exported = dict(os.environ) if args.command == "up" else {}
+    home = Path.home().resolve()
+    nm_home = local_path(Path(os.environ.get("NM_HOME") or REPO).expanduser(), home)
+    local_path(nm_home / ".env", nm_home)
+    os.environ["NM_HOME"] = str(nm_home)
+    load_env(REPO)
+
+    if args.command == "unexpose":
+        _tailscale_serve("reset")
+        return
+
+    services = local_path(REPO / "services", REPO)
+    for path in services.glob("*/service.toml"):
+        local_path(path, services)
+    manifests = {m.name: m for m in discover(REPO)}
+    if "caddy" in manifests:
+        raise ValueError("service name 'caddy' is reserved")
+
+    match args.command:
+        case "new":
+            _new(args.name, manifests, services)
+        case "up":
+            _up(args.name, manifests, home, nm_home, exported)
+        case "down":
+            _down(args.name, manifests, home)
+        case "status":
+            _status(manifests, home)
+        case "runs":
+            _selected(args.service, manifests)
+            _runs(manifests[args.service], args.limit, home)
+        case "logs":
+            _logs(args.name, args.f, manifests, home)
+        case "expose":
+            gateway_port, _ = _ports(manifests)
+            _tailscale_serve("--bg", "--https=443", f"http://{LOOPBACK}:{gateway_port}")
+
+
+def _tailscale_serve(*args: str) -> None:
+    subprocess.run(
+        [os.environ.get("NM_TAILSCALE") or TAILSCALE, "serve", *args], check=True
+    )
+
+
+def _ports(manifests: dict[str, Manifest]) -> tuple[int, set[int]]:
+    gateway_port = int(os.environ.get("NM_GATEWAY_PORT") or 8080)
+    if not 1 <= gateway_port <= 65535 or gateway_port == ADMIN_PORT:
+        raise ValueError(
+            "NM_GATEWAY_PORT must be a port other than the Caddy admin port"
+        )
+    reserved = {gateway_port, ADMIN_PORT}
+    service_ports = {m.port for m in manifests.values()}
+    if reserved & service_ports:
+        raise ValueError("a service port conflicts with a Caddy port")
+    return gateway_port, reserved | service_ports
+
+
+def _uv(*args: str) -> None:
+    uv = [tool("uv"), "--directory", str(REPO), "--project", str(REPO)]
+    uv_env = os.environ | {
+        "UV_PROJECT_ENVIRONMENT": str(local_path(REPO / ".venv", REPO)),
+    }
+    uv_env.pop("VIRTUAL_ENV", None)
+    for filename in ("pyproject.toml", "uv.lock"):
+        local_path(REPO / filename, REPO)
+    subprocess.run([*uv, *args], cwd=REPO, env=uv_env, check=True)
+
+
+def _new(name: str, manifests: dict[str, Manifest], services: Path) -> None:
+    if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name):
+        raise ValueError("service name must be a lowercase slug")
+    if name in {"dashboard", "caddy"} or name in manifests:
+        raise ValueError(f"service name {name!r} is already in use or reserved")
+    if any(m.route.lower() == f"/{name}" for m in manifests.values()):
+        raise ValueError(f"route /{name} is already in use")
+
+    directory = local_path(services / name, services)
+    _, reserved = _ports(manifests)
+    port = next_port(reserved)
+    created = []
+    try:
+        if not services.exists():
+            services.mkdir()
+            created.append(services)
+        package = create(directory, name, port, created)
+        _uv("add", "--workspace", "--no-sync", package)
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        for path in reversed(created):
+            if path.is_dir() and not path.is_symlink():
+                path.rmdir()
+            else:
+                path.unlink(missing_ok=True)
+        raise
+    print(f"created services/{name} at /{name} on port {port}")
+
+
+def _selected(name: str | None, manifests: dict[str, Manifest]) -> list[str]:
+    if name is None:
+        return list(manifests)
+    if name not in manifests:
+        raise ValueError(f"unknown service {name!r}")
+    return [name]
+
+
+def _down(selected: str | None, manifests: dict[str, Manifest], home: Path) -> None:
+    names = _selected(selected, manifests)
+    if selected is None:
+        names.append("caddy")
+    jobs = Jobs(local_path(home / "Library/LaunchAgents", home))
+    inspected = {name: jobs.inspect(name) for name in names}
+    for name in reversed(names):
+        path, state = inspected[name]
+        jobs.down(name, state)
+        path.unlink(missing_ok=True)
+
+
+def _status(manifests: dict[str, Manifest], home: Path) -> None:
+    jobs = Jobs(local_path(home / "Library/LaunchAgents", home))
+    inspected = {name: jobs.inspect(name) for name in (*manifests, "caddy")}
+    for name, (_, state) in inspected.items():
+        suffix = f"; healthz: {health(manifests[name])}" if name in manifests else ""
+        print(f"{name}: {state or 'not loaded'}{suffix}")
+
+
+def _runs(manifest: Manifest, limit: int, home: Path) -> None:
+    directory = local_path(data_dir(), home) / manifest.name
+    local_path(directory / f"{manifest.name}.db", directory.parent)
+    receipts = Runs(manifest).recent(limit)
+    if not receipts:
+        print("no run receipts")
+    for receipt in receipts:
+        trigger = (
+            f"schedule:{receipt.schedule!r}"
+            if receipt.trigger == "schedule"
+            else receipt.trigger
+        )
+        line = f"{receipt.id}  {receipt.queued_at}  {receipt.status}  {trigger}"
+        if receipt.summary:
+            line += f"  {receipt.summary!r}"
+        if receipt.log_pointer:
+            line += f"  log={receipt.log_pointer!r}"
+        print(line)
+
+
+def _logs(name: str, follow: bool, manifests: dict[str, Manifest], home: Path) -> None:
+    if name != "caddy":
+        _selected(name, manifests)
+    logs = local_path(log_dir(), home)
+    paths = [local_path(path, logs) for path in log_paths(logs, name)]
+    paths = [path for path in paths if path.is_file()]
+    if not paths:
+        raise ValueError(f"no logs for {name!r} in {logs}")
+    flags = ["-F"] if follow else []
+    subprocess.run(["/usr/bin/tail", "-n", "100", *flags, *paths], check=True)
+
+
+def _up(
+    selected: str | None,
+    manifests: dict[str, Manifest],
+    home: Path,
+    nm_home: Path,
+    exported: dict[str, str],
+) -> None:
+    names = _selected(selected, manifests)
+    gateway_port, _ = _ports(manifests)
+    caddy = tool("caddy")
+    agents = local_path(home / "Library/LaunchAgents", home)
+    jobs = Jobs(agents)
+    inspected = {name: jobs.inspect(name) for name in (*names, "caddy")}
+    state_dir = local_path(REPO / ".nm", REPO)
+    config = local_path(state_dir / "Caddyfile", state_dir)
+    caddy_data = local_path(state_dir / "caddy-data", state_dir)
+    caddy_config = local_path(state_dir / "caddy-config", state_dir)
+    logs = local_path(log_dir(), home)
+    data = local_path(data_dir(), home)
+    for name in (*names, "caddy"):
+        for path in log_paths(logs, name):
+            local_path(path, logs)
+            if path.exists() and not path.is_file():
+                raise ValueError(f"not a log file: {path}")
+
+    content = caddyfile(list(manifests.values()), gateway_port).encode()
+    caddy_args = ["--config", str(config), "--adapter", "caddyfile"]
+    gateway = agent_plist(
+        "caddy",
+        [caddy, "run", *caddy_args],
+        REPO,
+        logs,
+        {"XDG_DATA_HOME": str(caddy_data), "XDG_CONFIG_HOME": str(caddy_config)},
+    )
+    plists = {
+        name: service_plist(manifests[name], REPO, logs, data, nm_home, exported)
+        for name in names
+    }
+    _uv("sync")
+    for directory in (agents, logs, data, state_dir):
+        directory.mkdir(parents=True, exist_ok=True)
+    if not config.exists() or config.read_bytes() != content:
+        replace(config, content)
+    for name, plist in plists.items():
+        jobs.up(name, *inspected[name], plist)
+    # Caddy skips an unchanged config. Reload even on retry after a failed activation.
+    jobs.up(
+        "caddy",
+        *inspected["caddy"],
+        gateway,
+        reload=[caddy, "reload", *caddy_args, "--address", f"{LOOPBACK}:{ADMIN_PORT}"],
+    )
+
+
+if __name__ == "__main__":
+    sys.exit(main())

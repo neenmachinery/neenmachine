@@ -1,0 +1,8 @@
+name = "hello"
+route = "/hello"
+port = 8101
+
+[[schedule]]
+name = "heartbeat"
+cron = "*/5 * * * *"
+target = "nm_svc_hello.app:heartbeat"

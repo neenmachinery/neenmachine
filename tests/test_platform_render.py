@@ -1,0 +1,208 @@
+import os
+import plistlib
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import pytest
+from nm_core.manifest import LOOPBACK, Manifest
+from nm_platform.cli import Jobs
+from nm_platform.render import caddyfile, service_plist
+from nm_platform.scaffold import create
+
+
+def test_scaffold_generates_formatted_app(tmp_path):
+    directory = tmp_path / "sample-app"
+    create(directory, "sample-app", 8103, [])
+    source = directory / "src/nm_svc_sample_app/app.py"
+    result = subprocess.run(
+        [sys.executable, "-m", "ruff", "format", "--check", str(source)],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def manifest(name: str, route: str, port: int) -> Manifest:
+    return Manifest(name, route, port, Path("services") / name)
+
+
+def test_gateway_matches_full_prefix_before_dashboard():
+    config = caddyfile(
+        [
+            manifest("dashboard", "/", 8100),
+            manifest("tts", "/tts", 8101),
+            manifest("ttsx", "/ttsx", 8102),
+            manifest("tts-admin", "/tts/admin", 8103),
+        ],
+        8080,
+    )
+    assert config.startswith(
+        "{\n\tauto_https off\n\tadmin 127.0.0.1:2019\n}\n\n"
+        "http://:8080 {\n\tbind 127.0.0.1\n\troute {\n"
+    )
+    routes = [
+        "path /tts/admin /tts/admin/*",
+        "path /ttsx /ttsx/*",
+        "path /tts /tts/*",
+        "handle {\n\t\t\treverse_proxy 127.0.0.1:8100",
+    ]
+    offsets = [config.index(route) for route in routes]
+    assert offsets == sorted(offsets)
+    for index, port in enumerate((8103, 8102, 8101)):
+        assert (
+            f"handle @service{index} {{\n\t\t\treverse_proxy 127.0.0.1:{port}" in config
+        )
+    for directive in ("0.0.0.0", "handle_path", "strip_prefix", "rewrite", "header_up"):
+        assert directive not in config
+
+
+def test_gateway_without_dashboard_returns_not_found():
+    config = caddyfile([], 8180)
+    assert "http://:8180 {" in config
+    assert 'respond "Not found" 404' in config
+    assert "reverse_proxy" not in config
+
+
+CADDY = shutil.which("caddy")
+
+
+@pytest.mark.skipif(CADDY is None, reason="caddy is not installed")
+def test_gateway_proxies_requests_with_tailnet_host(tmp_path):
+    body = b"hello from the upstream"
+
+    class Upstream(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(body)
+
+    def request(path):
+        connection = HTTPConnection(LOOPBACK, gateway_port, timeout=2)
+        try:
+            connection.request(
+                "GET", path, headers={"Host": "example-machine.example-tailnet.ts.net"}
+            )
+            response = connection.getresponse()
+            return response.status, response.read()
+        finally:
+            connection.close()
+
+    with HTTPServer((LOOPBACK, 0), Upstream) as upstream:
+        with socket.socket() as listener:
+            listener.bind((LOOPBACK, 0))
+            gateway_port = listener.getsockname()[1]
+        config = tmp_path / "Caddyfile"
+        rendered = caddyfile(
+            [manifest("hello", "/hello", upstream.server_port)], gateway_port
+        )
+        # Leave the live gateway's admin endpoint alone.
+        isolated = rendered.replace("\tadmin 127.0.0.1:2019\n", "\tadmin off\n")
+        assert "\tadmin off\n" in isolated
+        config.write_text(isolated)
+        server = threading.Thread(target=upstream.serve_forever)
+        server.start()
+        try:
+            log = tmp_path / "caddy.log"
+            with (
+                log.open("w") as output,
+                subprocess.Popen(
+                    [CADDY, "run", "--config", str(config)],
+                    stdout=output,
+                    stderr=subprocess.STDOUT,
+                    env={
+                        **os.environ,
+                        "XDG_CONFIG_HOME": str(tmp_path),
+                        "XDG_DATA_HOME": str(tmp_path),
+                    },
+                ) as gateway,
+            ):
+                try:
+                    deadline = time.monotonic() + 5
+                    while True:
+                        try:
+                            status, received = request("/hello")
+                            break
+                        except ConnectionRefusedError:
+                            if (
+                                gateway.poll() is not None
+                                or time.monotonic() >= deadline
+                            ):
+                                pytest.fail(log.read_text())
+                            time.sleep(0.05)
+                    assert status == 200
+                    assert received == body
+                    assert request("/hello-extra") == (404, b"Not found")
+                finally:
+                    gateway.kill()
+        finally:
+            upstream.shutdown()
+            server.join()
+
+
+def test_service_agent_uses_repo_python_and_loopback(tmp_path):
+    repo, logs = tmp_path / "repo", tmp_path / "logs"
+    service = manifest("tts-admin", "/tts/admin", 8103)
+    data = tmp_path / "data"
+    exported = {
+        "PATH": "/example/bin:/usr/bin",
+        "NM_TZ": "UTC",
+        "NM_EXAMPLE_SETTING": "enabled",
+        "NM_HOME": "~/repo",
+        "NM_LOG_DIR": "~/logs",
+        "NM_DATA_DIR": "~/data",
+        "SECRET_X": "not-for-launchd",
+    }
+    job = plistlib.loads(service_plist(service, repo, logs, data, repo, exported))
+    assert job["EnvironmentVariables"] == {
+        "PATH": exported["PATH"],
+        "NM_TZ": "UTC",
+        "NM_EXAMPLE_SETTING": "enabled",
+        "NM_HOME": str(repo),
+        "NM_LOG_DIR": str(logs),
+        "NM_DATA_DIR": str(data),
+    }
+    assert job["Label"] == "dev.neenmachine.tts-admin"
+    assert job["ProgramArguments"] == [
+        str(repo / ".venv/bin/python"),
+        "-m",
+        "uvicorn",
+        "nm_svc_tts_admin.app:app",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8103",
+    ]
+    assert job["WorkingDirectory"] == str(repo)
+    assert job["RunAtLoad"] is True
+    assert job["KeepAlive"] is True
+    assert job["ThrottleInterval"] > 0
+    assert job["StandardOutPath"] == str(logs / "tts-admin.out.log")
+    assert job["StandardErrorPath"] == str(logs / "tts-admin.err.log")
+
+
+def test_jobs_up_restarts_unchanged_running_service(tmp_path, monkeypatch):
+    calls = []
+
+    def record(*args, **kwargs):
+        calls.append(args)
+
+    monkeypatch.setattr(Jobs, "call", staticmethod(record))
+    jobs = Jobs(tmp_path)
+    calls.clear()  # Ignore the constructor's GUI domain check.
+    label = "dev.neenmachine.example"
+    path = tmp_path / f"{label}.plist"
+    content = plistlib.dumps({"Label": label})
+    path.write_bytes(content)
+
+    jobs.up("example", path, "running", content)
+
+    assert calls == [("kickstart", "-k", f"gui/{os.getuid()}/{label}")]

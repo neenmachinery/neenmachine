@@ -1,0 +1,95 @@
+:root {
+  color-scheme: light dark;
+  --nm-background: #fafafa;
+  --nm-text: #202124;
+  --nm-line: #c7c9cc;
+  --nm-link: #154db0;
+  font: 100% / 1.55 system-ui, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --nm-background: #17191c;
+    --nm-text: #e9ebee;
+    --nm-line: #4c5159;
+    --nm-link: #a2c4ff;
+  }
+}
+
+body {
+  margin: 0;
+  background: var(--nm-background);
+  color: var(--nm-text);
+}
+
+a { color: var(--nm-link); }
+
+:focus-visible {
+  outline: 2px solid var(--nm-link);
+  outline-offset: 3px;
+}
+
+/* Safe-area insets keep the header and content clear of the notch in standalone mode. */
+.nm-header {
+  border-bottom: 1px solid var(--nm-line);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+}
+
+.nm-nav {
+  display: flex;
+  align-items: center;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  padding-inline: 0.5rem;
+}
+
+.nm-nav a,
+.nm-back {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 0.6rem;
+  text-decoration: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.nm-nav a[aria-current="page"] {
+  color: var(--nm-text);
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 0.3em;
+}
+
+.nm-nav .nm-home { font-weight: 650; }
+
+/* No browser chrome in standalone mode, so offer back navigation here. */
+.nm-back {
+  display: none;
+  justify-content: center;
+  min-width: 44px;
+  padding: 0;
+  font: inherit;
+  font-size: 1.5rem;
+  line-height: 1;
+  color: var(--nm-link);
+  background: none;
+  border: 0;
+  cursor: pointer;
+  user-select: none;
+}
+
+@media (display-mode: standalone) {
+  .nm-back { display: inline-flex; }
+  html { overscroll-behavior-y: none; }
+}
+
+.nm-content {
+  max-width: 72ch;
+  margin-inline: auto;
+  padding: 1.5rem max(1rem, env(safe-area-inset-right))
+    calc(3rem + env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+  overflow-wrap: break-word;
+}
