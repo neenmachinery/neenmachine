@@ -35,13 +35,16 @@ class Cron:
         """Return an aware run time strictly after an aware datetime.
 
         Use the supplied zone, NM_TZ, or the host zone, in that order. At DST
-        transitions, skipped times move to the first valid minute and repeated
-        times can run twice.
+        transitions, skipped times move to the first valid minute. Repeated
+        wall-clock minutes run only on their first occurrence (fold=0).
         """
         if after.utcoffset() is None:
             raise ValueError("after must be a timezone-aware datetime")
         zone = tz if tz is not None else _schedule_zone()
-        return croniter(self.expression, after.astimezone(zone)).get_next(datetime)
+        runs = croniter(self.expression, after.astimezone(zone))
+        while (run := runs.get_next(datetime)).fold:
+            continue
+        return run
 
 
 def parse_cron(expression: str) -> Cron:
