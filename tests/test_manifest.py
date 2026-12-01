@@ -10,7 +10,7 @@ def test_load_manifest(tmp_path: Path):
     path = tmp_path / "service.toml"
     path.write_text(
         _VALID
-        + '\n[[schedule]]\nname = "morning"\ncron = "0 8 * * *"\ntarget = "jobs:send"\n'
+        + 'secrets = ["DIGEST_KEY"]\n\n[[schedule]]\nname = "morning"\ncron = "0 8 * * *"\ntarget = "jobs:send"\n'
     )
     result = load_manifest(path)
     assert (result.name, result.route, result.port, result.host, result.public) == (
@@ -21,6 +21,7 @@ def test_load_manifest(tmp_path: Path):
         False,
     )
     assert result.run_retention == 100
+    assert result.secrets == ("DIGEST_KEY",)
     assert result.schedule == (Schedule("morning", "0 8 * * *", "jobs:send"),)
 
 
@@ -37,6 +38,9 @@ def test_load_manifest(tmp_path: Path):
         ("8123", '8123\npublic = "false"', "public"),
         ("8123", "8123\nrun_retention = true", "run_retention"),
         ("8123", "8123\nrun_retention = 0", "run_retention"),
+        ("8123", '8123\nsecrets = "NAME"', "secrets"),
+        ("8123", '8123\nsecrets = ["NAME", "NAME"]', "secrets"),
+        ("8123", '8123\nsecrets = ["NAME=value"]', "secrets"),
         ("8123", "8123\nunknown = true", "unknown manifest keys"),
     ],
 )

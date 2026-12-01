@@ -16,7 +16,7 @@ def test_agents_operations_match_cli(monkeypatch):
         r"\btailscale[ \t]+(?:serve|funnel)\b", instructions, re.IGNORECASE
     ), "use bin/nm for tailnet operations in AGENTS.md"
     commands = set(re.findall(r"\bbin/nm ([a-z][a-z0-9-]*)\b", instructions))
-    assert {"expose", "unexpose"} <= commands
+    assert {"doctor", "expose", "unexpose"} <= commands
     for command in sorted(commands):
         monkeypatch.setattr(sys, "argv", ["nm", command, "--help"])
         with pytest.raises(SystemExit) as result:
