@@ -1,7 +1,7 @@
 name = "activity"
 route = "/activity"
 port = 8103
-secrets = ["GH_TOKEN"]
+secrets = ["GH_TOKEN", "LINEAR_API_KEY"]
 
 [[schedule]]
 name = "github"
@@ -12,3 +12,8 @@ target = "nm_svc_activity.runner:poll_github"
 name = "neenmachine"
 cron = "*/5 * * * *"
 target = "nm_svc_activity.runner:poll_neenmachine"
+
+[[schedule]]
+name = "linear"
+cron = "*/5 * * * *"
+target = "nm_svc_activity.runner:poll_linear"

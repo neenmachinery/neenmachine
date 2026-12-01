@@ -1,10 +1,13 @@
 import io
 import json
+from contextlib import closing
+from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from nm_svc_activity import linear
+from nm_svc_activity import linear, runner, store
+from nm_svc_activity.model import NotConfigured
 
 _FAKE_KEY = "fixture-placeholder-not-a-credential"
 _NOW = "2026-12-01T11:02:00Z"
@@ -61,7 +64,7 @@ def responses(monkeypatch):
 def test_poll_maps_viewer_activity_and_replays_stable_ids(responses):
     data, calls = responses
     events, cursor = linear.poll(None)
-    assert [(event["kind"], event["title"]) for event in events] == [
+    assert [(event.kind, event.title) for event in events] == [
         ("issue_assigned", "assigned to Sam Example ENG-12 Fix login"),
         ("issue_closed", "closed ENG-12 Fix login"),
         ("issue_state", "changed state to In Progress on ENG-12 Fix login"),
@@ -72,29 +75,29 @@ def test_poll_maps_viewer_activity_and_replays_stable_ids(responses):
         ("issue_assigned", "assigned to Sam Example ENG-14 Fix footer"),
         ("comment", "commented on ENG-12 Fix login"),
     ]
-    assert events[3]["occurred_at"] == "2026-12-01T10:50:00Z"
-    assert events[1]["actor"] is None
-    assert events[-1] == {
+    assert events[3].occurred_at == "2026-12-01T10:50:00.000000Z"
+    assert events[1].actor is None
+    assert asdict(events[-1]) == {
         "source": "linear",
         "kind": "comment",
         "title": "commented on ENG-12 Fix login",
         "url": "https://linear.app/example/issue/ENG-12/fix-login#comment-494631e0-4b3f-4bdb-beac-d67262f24397",
         "scope": "ENG",
         "actor": "Alex Example",
-        "occurred_at": "2026-12-01T10:51:23Z",
+        "occurred_at": "2026-12-01T10:51:23.000000Z",
         "external_id": "comment:494631e0-4b3f-4bdb-beac-d67262f24397",
         "extra": {},
     }
-    assert len({event["external_id"] for event in events}) == len(events)
+    assert len({event.external_id for event in events}) == len(events)
     assert calls[1][1]["window"] == {"gte": "2026-11-30T11:02:00Z"}
     assert calls[1][1]["until"] == cursor == _NOW
     assert calls[2][1]["viewer"] == data["viewer"]["data"]["viewer"]["id"]
 
     replay, _ = linear.poll(cursor)
     assert calls[4][1]["window"] == {"gte": "2026-12-01T10:57:00Z"}
-    assert {event["external_id"] for event in replay} == {
-        events[0]["external_id"],
-        events[-1]["external_id"],
+    assert {event.external_id for event in replay} == {
+        events[0].external_id,
+        events[-1].external_id,
     }
 
 
@@ -128,7 +131,7 @@ def test_issue_updated_past_watermark_keeps_earlier_transition(responses):
     data["issues"] = issues
     events, cursor = linear.poll(None)
     assert any(
-        event["external_id"] == "state:83ce4147-cd72-42ef-bab7-ec5e108b7802"
+        event.external_id == "state:83ce4147-cd72-42ef-bab7-ec5e108b7802"
         for event in events
     ), "an edit beyond the watermark must not hide the earlier closure"
     assert cursor == _NOW
@@ -143,9 +146,9 @@ def test_issue_updated_past_watermark_keeps_earlier_transition(responses):
 def test_creation_history_prevents_duplicate_initial_assignment(responses):
     events, _ = linear.poll(None)
     assert [
-        event["external_id"]
+        event.external_id
         for event in events
-        if event["kind"] == "issue_assigned" and "ENG-13" in event["title"]
+        if event.kind == "issue_assigned" and "ENG-13" in event.title
     ] == ["assignee:83ce4147-cd72-42ef-bab7-ec5e108b7807"], (
         "the issue has one initial assignment, represented by its history record"
     )
@@ -182,7 +185,7 @@ def test_state_changes_on_former_assignment_use_history_pages(responses):
         }
     }
     events, _ = linear.poll(None)
-    assert [event["kind"] for event in events if "ENG-12" in event["title"]] == [
+    assert [event.kind for event in events if "ENG-12" in event.title] == [
         "issue_assigned",
         "issue_closed",
         "issue_state",
@@ -200,7 +203,7 @@ def test_missing_key_is_not_configured(monkeypatch):
         pytest.fail("missing key must not open a connection")
 
     monkeypatch.setattr(linear, "HTTPSConnection", unexpected_connection)
-    with pytest.raises(linear.NotConfigured):
+    with pytest.raises(NotConfigured):
         linear.poll(None)
 
 
@@ -212,3 +215,40 @@ def test_graphql_error_does_not_expose_key(responses, caplog):
     assert _FAKE_KEY not in str(failure.value)
     assert _FAKE_KEY not in caplog.text
     assert failure.value.__context__ is None
+
+
+def test_failed_linear_poll_keeps_cursor_and_stored_events(
+    responses, monkeypatch, tmp_path
+):
+    data, _ = responses
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
+    store.initialize()
+    runner.poll_linear()
+    runner.poll_linear()
+    before = store.list_events(
+        source="linear", kind=None, q=None, before=None, limit=50
+    )
+    assert len(before["events"]) == 9
+
+    class LaterClock(datetime):
+        @classmethod
+        def now(cls, tz=UTC):
+            return cls.fromisoformat("2026-12-01T11:07:00Z").astimezone(tz)
+
+    monkeypatch.setattr(linear, "datetime", LaterClock)
+    monkeypatch.setattr(linear, "_PAGE_LIMIT", 1)
+    data["comments"]["data"]["comments"]["pageInfo"] = {
+        "hasNextPage": True,
+        "endCursor": "opaque-comments",
+    }
+    with pytest.raises(RuntimeError, match="^linear poll failed$"):
+        runner.poll_linear()
+    assert (
+        store.list_events(source="linear", kind=None, q=None, before=None, limit=50)
+        == before
+    )
+    with closing(store.open_db()) as db:
+        state = db.execute(
+            "SELECT cursor, status FROM source_state WHERE name = 'linear'"
+        ).fetchone()
+    assert tuple(state) == (_NOW, "failed")

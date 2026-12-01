@@ -3,8 +3,8 @@ from dataclasses import replace
 
 import pytest
 from nm_svc_activity import store
-from nm_svc_activity.model import Event
-from nm_svc_activity.runner import NotConfigured, run_poll
+from nm_svc_activity.model import Event, NotConfigured
+from nm_svc_activity.runner import run_poll
 
 
 def test_poll_isolation_and_idempotence(monkeypatch, tmp_path):

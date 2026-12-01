@@ -3,6 +3,8 @@ import os
 from datetime import UTC, datetime, timedelta
 from http.client import HTTPException, HTTPSConnection
 
+from .model import Event, NotConfigured, utc_timestamp
+
 _PAGE_LIMIT = 5
 _OVERLAP = timedelta(minutes=5)
 _ISSUE_LABEL = "identifier title team { key }"
@@ -50,10 +52,6 @@ query ActivityHistory($issue: String!, $after: String!) {{
 """
 
 
-class NotConfigured(Exception):
-    pass
-
-
 class _PollFailure(RuntimeError):
     """A failure message safe to put in a run receipt."""
 
@@ -93,17 +91,17 @@ def _stamp(date):
 
 def _event(issue, kind, action, record, actor, external_id):
     url = record["url"] if kind == "comment" else issue["url"]
-    return {
-        "source": "linear",
-        "kind": kind,
-        "title": f"{action} {issue['identifier']} {issue['title']}",
-        "url": url if url.startswith("https://linear.app/") else None,
-        "scope": issue["team"]["key"],
-        "actor": (actor or {}).get("displayName"),
-        "occurred_at": _stamp(_date(record["createdAt"])),
-        "external_id": external_id,
-        "extra": {},
-    }
+    return Event(
+        source="linear",
+        kind=kind,
+        title=f"{action} {issue['identifier']} {issue['title']}",
+        url=url if url.startswith("https://linear.app/") else None,
+        scope=issue["team"]["key"],
+        actor=(actor or {}).get("displayName"),
+        occurred_at=utc_timestamp(_date(record["createdAt"])),
+        external_id=external_id,
+        extra={},
+    )
 
 
 def _assignment_action(assignee_id, assignee):
@@ -235,8 +233,16 @@ def _poll(cursor, query):
     return events, _stamp(until)
 
 
-def poll(cursor: str | None) -> tuple[list[dict], str]:
-    key = os.environ.get("LINEAR_API_KEY", "").strip()
+def _api_key() -> str:
+    return os.environ.get("LINEAR_API_KEY", "").strip()
+
+
+def is_configured() -> bool:
+    return bool(_api_key())
+
+
+def poll(cursor: str | None) -> tuple[list[Event], str]:
+    key = _api_key()
     if not key:
         raise NotConfigured
     conn = HTTPSConnection("api.linear.app", timeout=10)
