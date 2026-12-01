@@ -67,6 +67,7 @@ use absolute paths under your home directory for custom `NM_HOME`, `NM_LOG_DIR`,
 - update: `deploy=~/fun/machine/.worktrees/deploy; git -C "$deploy" fetch && git -C "$deploy" checkout --detach origin/main && (cd "$deploy" && bin/nm up)`. save the previous sha before updating.
 - check from deploy: `bin/nm status`. from a tailnet client: `curl https://<machine>.<tailnet>.ts.net/`, replacing the placeholders.
 - rollback: from deploy, `git checkout --detach <previous-sha> && bin/nm up`. if rolling back removes a service, run `bin/nm down <name>` before changing revisions.
+- rolling back artifacts to a revision before the folders release breaks uploads: the old code inserts by position, and the table now has a `folder_id` column. forward-fix instead.
 - stop: from deploy, run `bin/nm unexpose` to reset this host's entire Serve configuration, then `bin/nm down`.
 
 ## artifacts

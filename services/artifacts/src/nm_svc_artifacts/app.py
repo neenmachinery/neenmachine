@@ -7,7 +7,7 @@ from contextlib import ExitStack, asynccontextmanager, closing, contextmanager
 from functools import partial
 from pathlib import Path
 from typing import Annotated, Literal
-from unicodedata import category
+from unicodedata import category, normalize
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -106,6 +106,7 @@ async def folder_conflict(request: Request, exc: FolderConflict):
 
 
 def validate_folder_name(name: str) -> str:
+    name = normalize("NFC", name)
     if (
         not 1 <= len(name) <= 100
         or name != name.strip()

@@ -243,6 +243,9 @@ def test_folder_conflicts_and_moves(artifacts):
     url = f"{_FOLDERS}/{parent['id']}"
     child = create_folder(client, "boxes", parent["id"])
     assert client.post(_FOLDERS, json={"name": "boxes"}).status_code == 409
+    create_folder(client, "caf\u00e9")
+    nfd = client.post(_FOLDERS, json={"name": "cafe\u0301"})
+    assert nfd.status_code == 409, "NFD name duplicates its NFC sibling"
     assert client.delete(url).status_code == 409
     for target in (parent, child):
         assert client.patch(url, json={"parent_id": target["id"]}).status_code == 409
