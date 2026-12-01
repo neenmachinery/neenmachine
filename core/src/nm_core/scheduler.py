@@ -3,6 +3,7 @@
 import inspect
 import logging
 from collections.abc import Callable
+from concurrent.futures import Future
 from datetime import UTC, datetime
 from importlib import import_module
 from threading import Event
@@ -27,28 +28,42 @@ def run_scheduler(
     manifest: Manifest,
     stop: Event,
     *,
+    ready: Future[None] | None = None,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> None:
     """Block until stop is set; a service may call this on a dedicated thread.
 
     Run synchronous jobs serially at local cron times, with no replay on restart
     or catch-up after a job overruns. Use only one runner per service. Setting
-    stop interrupts the wait but lets any running callback finish. Startup
-    errors propagate; callback exceptions log an error and do not stop the loop.
-    Reconcile interrupted receipts before scheduling any jobs. Each job writes
-    a run receipt. With no schedules, return after reconciliation.
+    stop interrupts the wait but lets any running callback finish. Callback
+    exceptions log an error and do not stop the loop. Each job writes a receipt.
+    Pass a fresh future in ready to receive startup success after reconciliation
+    commits and jobs are initialized, or the startup exception. Without a future,
+    startup errors raise directly. With no schedules, return after reconciliation.
     The clock returns the current time as an aware UTC datetime.
     """
-    runs = Runs(manifest, clock=clock)
-    runs.reconcile_interrupted()
-    if not manifest.schedule or stop.is_set():
+    try:
+        runs = Runs(manifest, clock=clock)
+        runs.reconcile_interrupted()
+        jobs = []
+        if not stop.is_set():
+            jobs = [
+                (job.name, parse_cron(job.cron), _resolve(job.target))
+                for job in manifest.schedule
+            ]
+        deadlines = []
+        if jobs:
+            now = clock()
+            deadlines = [cron.next_run(now).astimezone(UTC) for _, cron, _ in jobs]
+    except BaseException as exc:
+        if ready is None:
+            raise
+        ready.set_exception(exc)
         return
-    jobs = [
-        (job.name, parse_cron(job.cron), _resolve(job.target))
-        for job in manifest.schedule
-    ]
-    now = clock()
-    deadlines = [cron.next_run(now).astimezone(UTC) for _, cron, _ in jobs]
+    if ready is not None:
+        ready.set_result(None)
+    if not jobs:
+        return
     while not stop.is_set():
         index = min(range(len(jobs)), key=deadlines.__getitem__)
         now = clock()
