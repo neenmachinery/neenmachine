@@ -44,9 +44,9 @@ h1 { font-size: 1.75rem; letter-spacing: -.025em; }
 h2 { font-size: 1.125rem; }
 h2 a { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 .65rem; padding-block: .625rem; text-decoration: none; }
 code { font-size: .875rem; font-weight: 400; }
-h2 code, .jobs code, dt, .snapshot, .health span { color: var(--muted); }
+h2 code, .jobs code, dt, .snapshot, .health span, .muted, .count, .keys, .status { color: var(--muted); }
 .page-heading, .service-row { display: flex; align-items: center; justify-content: space-between; gap: .5rem 1rem; }
-.page-heading button {
+.page-heading button, .tts button, .tts .button {
   min-height: 2.75rem;
   min-width: 6rem;
   padding-inline: .75rem;
@@ -57,8 +57,8 @@ h2 code, .jobs code, dt, .snapshot, .health span { color: var(--muted); }
   font: inherit;
   cursor: pointer;
 }
-.page-heading button:hover:not(:disabled) { border-color: var(--link); }
-.page-heading button:disabled { color: var(--muted); cursor: wait; }
+.page-heading button:hover:not(:disabled), .tts .button:hover { border-color: var(--link); }
+.page-heading button:disabled, .tts button:disabled { color: var(--muted); cursor: wait; }
 .snapshot { margin: .25rem 0 1.25rem; }
 .snapshot span, footer span { margin-inline: .25em; }
 .services, .jobs { list-style: none; margin: 0; padding: 0; }
@@ -76,3 +76,19 @@ h2 code, .jobs code, dt, .snapshot, .health span { color: var(--muted); }
 .jobs code { margin-inline-start: .5rem; }
 dl { display: flex; flex-wrap: wrap; gap: .5rem 2rem; margin: .35rem 0 0; }
 dd { margin: 0; }
+
+/* text to speech */
+.tts .button { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
+.tts form { display: grid; gap: 1rem; margin-top: 1rem; }
+.tts label { display: block; font-weight: 600; }
+.tts textarea, .tts select { box-sizing: border-box; width: 100%; min-height: 2.75rem; padding: .5rem .65rem; border: 1px solid var(--line); border-radius: 4px; color: inherit; background: var(--surface); font: inherit; }
+.tts textarea { resize: vertical; }
+.label-row, .speed, .actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; }
+.options { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 1rem; }
+.speed { flex-wrap: nowrap; min-height: 2.75rem; }
+.speed input { flex: 1; }
+.over, .limit, .status.error { color: var(--down); font-weight: 600; }
+.limit:empty { display: none; }
+.status { min-height: 1.55em; }
+.result { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+.result audio { flex: 1 1 16rem; }

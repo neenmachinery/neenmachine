@@ -1,20 +1,48 @@
 import { createRoot } from 'react-dom/client'
-import { createBrowserRouter, Link } from 'react-router'
+import { createBrowserRouter, Link, NavLink, Outlet } from 'react-router'
 import { RouterProvider } from 'react-router/dom'
-import { Dashboard, loadDashboard } from './Dashboard'
 import './style.css'
 
+type Page = { path: string; name: string; lazy: () => Promise<object> }
+
+// Each page module exports `Component` and an optional `loader`. `bin/nm new` appends here.
+const pages: Page[] = [
+  { path: '/tts', name: 'tts', lazy: () => import('./pages/tts') },
+  { path: '/hello', name: 'hello', lazy: () => import('./pages/hello') },
+]
+
 const router = createBrowserRouter([
-  { path: '/', Component: Dashboard, loader: loadDashboard, HydrateFallback: Loading, ErrorBoundary: Unavailable },
-  { path: '*', Component: NotFound },
+  {
+    Component: Layout,
+    children: [
+      ...[{ path: '/', lazy: () => import('./pages/dashboard') }, ...pages].map(({ path, lazy }) => (
+        { path, lazy, HydrateFallback: Loading, ErrorBoundary: Unavailable }
+      )),
+      { path: '*', Component: NotFound },
+    ],
+  },
 ])
 
+function Layout() {
+  return (
+    <>
+      <header>
+        <nav aria-label="services">
+          <NavLink to="/" end>neenmachine</NavLink>
+          {pages.map(({ path, name }) => <NavLink key={path} to={path}>{name}</NavLink>)}
+        </nav>
+      </header>
+      <Outlet />
+    </>
+  )
+}
+
 function Loading() {
-  return <main><h1>services</h1><p role="status">checking services…</p></main>
+  return <main><p role="status">loading…</p></main>
 }
 
 function Unavailable() {
-  return <main><h1>services</h1><p role="alert">cannot reach the dashboard. check the connection and <a href="/">retry</a>.</p></main>
+  return <main><h1>unavailable</h1><p role="alert">cannot reach this service. check the connection and <a href="">retry</a>.</p></main>
 }
 
 function NotFound() {

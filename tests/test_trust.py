@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 from fastapi import FastAPI
-from nm_core.web import mount_ui
+from nm_core.web import install_guard
 from nm_svc_tts.app import app as tts_app
 
 HOST = ("host", "machine.example.invalid")
@@ -38,7 +38,7 @@ CROSS_SITE = ("sec-fetch-site", "cross-site")
         ("POST", [OTHER_ORIGIN, OTHER_LOGIN], True, "/hook", 403, False),
     ],
 )
-def test_mount_ui_guards_mutations(
+def test_install_guard_guards_mutations(
     method, headers, allowlist, path, status, log_missing, monkeypatch, tmp_path, caplog
 ):
     monkeypatch.setenv("NM_HOME", str(tmp_path))
@@ -50,7 +50,7 @@ def test_mount_ui_guards_mutations(
         )
     caplog.set_level(logging.INFO, logger="nm_core.trust")
     app = FastAPI()
-    mount_ui(app, "/", tmp_path, origin_exempt_paths=frozenset({"/hook"}))
+    install_guard(app, origin_exempt_paths=frozenset({"/hook"}))
     seen = []
 
     @app.api_route(

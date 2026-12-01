@@ -1,7 +1,7 @@
 """TTS HTTP interface; all URLs include the /tts prefix.
 
 GET /tts/api/voices -> {"voices": [{"id": "af_heart", "label": "..."}, ...],
-    "default_voice": "af_heart"}. This does not load weights.
+    "default_voice": "af_heart", "max_text": 2000}. This does not load weights.
 POST /tts/api/synthesize accepts JSON {"text": "...", "voice": "af_heart",
     "speed": 1.0, "format": "wav"}. Text is non-blank and at most 2,000
     characters. Voice must be an ID from the voice list. Speed (0.5–2.0)
@@ -12,6 +12,7 @@ POST /tts/api/synthesize accepts JSON {"text": "...", "voice": "af_heart",
     weights from Hugging Face. Text and audio are not saved by the service.
 GET /tts/healthz -> {"status": "ok", "model": "loaded" | "unloaded"}.
     This reports process health and a model snapshot, not GPU readiness.
+GET /tts/api/docs -> interactive API docs. The page itself is in web/.
 
 Start with `uv run uvicorn nm_svc_tts.app:app --host 127.0.0.1 --port 8110`.
 Set NM_TTS_IDLE_SECONDS to change the idle timeout (default 600 seconds).
@@ -20,14 +21,13 @@ Synthesis requires Apple silicon; other hosts can use the model-free routes.
 
 import os
 from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import JSONResponse
 from nm_core.logging import configure_logging
-from nm_core.web import mount_ui
+from nm_core.web import install_guard
 from pydantic import BaseModel, Field, field_validator
 
 from .model import DEFAULT_VOICE, VOICES, ModelUnavailable, NoSpeech, Synthesizer, log
@@ -72,12 +72,12 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="neenmachine tts",
     lifespan=lifespan,
-    docs_url="/tts/docs",
+    docs_url="/tts/api/docs",
     swagger_ui_oauth2_redirect_url=None,
     redoc_url=None,
-    openapi_url="/tts/openapi.json",
+    openapi_url="/tts/api/openapi.json",
 )
-templates = mount_ui(app, "/tts", Path(__file__).with_name("templates"))
+install_guard(app)
 
 
 @app.exception_handler(RequestValidationError)
@@ -88,15 +88,6 @@ async def invalid_request(
     return JSONResponse(
         {"detail": [{"loc": e["loc"], "msg": e["msg"]} for e in exc.errors()]},
         status_code=422,
-    )
-
-
-@app.get("/tts", response_class=HTMLResponse)
-def page(request: Request) -> Response:
-    return templates.TemplateResponse(
-        request,
-        "index.html",
-        {"max_text": MAX_TEXT, "voices": VOICES, "default_voice": DEFAULT_VOICE},
     )
 
 
@@ -113,6 +104,7 @@ async def voices() -> dict:
     return {
         "voices": [{"id": voice, "label": label} for voice, label in VOICES.items()],
         "default_voice": DEFAULT_VOICE,
+        "max_text": MAX_TEXT,
     }
 
 

@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import Mock, call
 
 import pytest
+from nm_core.manifest import Manifest
 from nm_platform import cli
 
 
@@ -70,3 +71,48 @@ def test_expose_and_unexpose_use_only_tailscale_serve(monkeypatch, tmp_path, cap
         ),
         call(["/example/Tailscale", "serve", "reset"], check=True),
     ]
+
+
+def test_up_deploys_dashboard_with_web_once(monkeypatch, tmp_path):
+    home = tmp_path.resolve()
+    repo = home / "repo"
+    repo.mkdir()
+    monkeypatch.setattr(cli, "REPO", repo)
+    monkeypatch.setenv("NM_LOG_DIR", str(home / "logs"))
+    monkeypatch.setenv("NM_DATA_DIR", str(home / "data"))
+    monkeypatch.delenv("NM_GATEWAY_PORT", raising=False)
+    monkeypatch.setattr(cli, "tool", lambda name: f"/example/{name}")
+    monkeypatch.setattr(cli, "_build_web", Mock())
+    monkeypatch.setattr(cli, "_uv", Mock())
+    inspected, activated = [], []
+
+    class Jobs:
+        def __init__(self, agents):
+            self.agents = agents
+
+        def inspect(self, name):
+            inspected.append(name)
+            return self.agents / f"{name}.plist", None
+
+        def up(self, name, path, state, content, **kwargs):
+            activated.append(name)
+
+    monkeypatch.setattr(cli, "Jobs", Jobs)
+    manifests = {
+        name: Manifest(name, route, port, Path("services") / name)
+        for name, route, port in [
+            ("hello", "/hello", 8101),
+            ("tts", "/tts", 8102),
+            ("dashboard", "/", 8100),
+        ]
+    }
+    for selected, expected in [
+        ("tts", ["dashboard", "tts", "caddy"]),
+        (None, ["hello", "tts", "dashboard", "caddy"]),
+        ("dashboard", ["dashboard", "caddy"]),
+    ]:
+        inspected.clear()
+        activated.clear()
+        cli._up(selected, manifests, home, home, {})
+        assert inspected == expected, selected
+        assert activated == expected, selected

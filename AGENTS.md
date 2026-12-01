@@ -5,7 +5,7 @@
 - `core/`: shared python package (`nm_core`).
 - `platform/`: gateway and process supervision tooling (`nm_platform`).
 - `services/<name>/`: one directory per service, with a `service.toml` manifest. it is a workspace member listed in the root `dependencies` with a workspace source.
-- `web/`: the React + TypeScript app. Caddy serves its build and PWA files from `web/dist`, with `index.html` as the fallback for app routes.
+- `web/`: the React + TypeScript app with every page (`web/src/pages/<name>.tsx`, registered in `web/src/main.tsx`). Caddy serves its build and PWA files from `web/dist`, with `index.html` as the fallback for app routes.
 - `services/dashboard/`: FastAPI on port 8100. `/api/services` reports discovered services, health, schedule, and deployed revision; `/healthz` reports dashboard health.
 - `bin/nm`: platform cli.
 
@@ -15,12 +15,13 @@ one platform, many services: one surface for pipelines and tools, not a separate
 
 - launchd supervises each FastAPI service and Caddy. Caddy routes requests by path using config generated from service manifests. the gateway, its admin endpoint, and every service bind only to `127.0.0.1`. only the Caddy gateway may be shared on the tailnet. do not enable public exposure without approval.
 - services run as a single uvicorn process (launchd plists use one worker); do not run with `--workers`.
-- shared core provides manifest validation, config and secrets, per-service SQLite, in-process scheduling, JSON logs, log-only notifications, and a shared HTML base and stylesheet for legacy service pages.
+- services are JSON-only FastAPI apps; all pages live in `web/`.
+- shared core provides manifest validation, config and secrets, per-service SQLite, in-process scheduling, JSON logs, log-only notifications, and `nm_core.web.install_guard` (env loading and the request guard) for every app.
 - small models load on demand and unload when idle to fit within 16 GB of ram. no local llms.
 
 ## add a service
 
-run `uv sync --locked`, then `bin/nm new <name>` from the checkout. this creates the manifest, workspace package, page, and health endpoint, selects a free loopback port, and updates the root project's workspace dependencies and `uv.lock`. the entry point is `nm_svc_<name>.app:app`, with hyphens replaced by underscores. keep scheduling in the app process. `caddy` and `dashboard` are reserved names for scaffolding.
+run `uv sync --locked`, then `bin/nm new <name>` from the checkout. this creates the manifest, workspace package, a JSON example at `<route>/api/hello`, the health endpoint, and a page at `web/src/pages/<name>.tsx` registered in `web/src/main.tsx`, selects a free loopback port, and updates the root project's workspace dependencies and `uv.lock`. the entry point is `nm_svc_<name>.app:app`, with hyphens replaced by underscores. keep scheduling in the app process. `caddy` and `dashboard` are reserved names for scaffolding.
 
 `nm_core.manifest.discover(repo_root)` reads `services/*/service.toml` in path order. use this format:
 
@@ -45,7 +46,7 @@ target = "digest.jobs:send"
 - `schedule` defaults to empty. repeat `[[schedule]]` for each job. all three keys are required: `name` is a non-blank string unique within the service; `cron` is a numeric five-field expression (minute, hour, day of month, month, day of week) evaluated in the host's local time zone by default. set `NM_TZ` to an IANA time zone to override it. `target` is `module:function`, with dotted module names allowed. the function must be synchronous and callable without arguments.
 - cron fields support numbers, `*`, lists, ranges and steps. sunday is `0` or `7`. if both day fields are restricted, either can match. during a clock change, skipped times move to the first valid minute, and repeated wall-clock minutes run only on their first occurrence (`fold=0`). unknown manifest keys are rejected.
 
-legacy services such as `/hello` and `/tts` still serve pages under their full prefix with `mount_ui`; Caddy does not strip it. each app exposes `GET <route>/healthz` with a 200 JSON response. Caddy sends `/api/*` and `/healthz` to the dashboard.
+each service serves only `<route>/api`, `<route>/api/*`, and `GET <route>/healthz` (a 200 JSON response) under its full prefix; Caddy does not strip it and sends every other path to the web app. Caddy sends `/api/*` and `/healthz` to the dashboard.
 
 ## manage services
 
@@ -71,7 +72,7 @@ use absolute paths under your home directory for custom `NM_HOME`, `NM_LOG_DIR`,
 ## security
 
 - tailnet access is the access control; there is no app login. keep Funnel off. Serve documents that it strips caller-supplied `Tailscale-User-*` identity fields and adds the authenticated user's fields when available. Caddy passes those fields through. local processes that can reach loopback (including same-user processes) are trusted and can supply arbitrary headers. never expose Caddy or uvicorn directly.
-- `RequestGuard` (installed by `mount_ui` on legacy services) rejects cross-origin `POST`, `PUT`, `PATCH`, and `DELETE`. scripts that send neither `Origin` nor `Sec-Fetch-Site` are allowed through the origin check. only independently authenticated webhooks should use `origin_exempt_paths`.
+- `RequestGuard` (installed by `install_guard` on every app) rejects cross-origin `POST`, `PUT`, `PATCH`, and `DELETE`. scripts that send neither `Origin` nor `Sec-Fetch-Site` are allowed through the origin check. only independently authenticated webhooks should use `origin_exempt_paths`.
 - optional `NM_ALLOWED_LOGINS` is a comma-separated list in the process environment or `.env`. it checks mutations with Serve user identity; requests without identity (such as tagged devices) still pass this check and are logged without personal data when the list is enabled. keep it unset until the header check succeeds through the deployed Serve endpoint. protect `.env` with `chmod 600`.
 
 ## read-only github integration

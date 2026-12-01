@@ -12,14 +12,18 @@ from pathlib import Path
 
 import pytest
 from nm_core.manifest import LOOPBACK, Manifest
-from nm_platform.cli import Jobs
+from nm_platform.cli import REPO, Jobs
 from nm_platform.render import caddyfile, service_plist
-from nm_platform.scaffold import create
+from nm_platform.scaffold import create, register
 
 
-def test_scaffold_generates_formatted_app(tmp_path):
+def test_scaffold_generates_formatted_app_and_registered_page(tmp_path):
     directory = tmp_path / "sample-app"
-    create(directory, "sample-app", 8103, [])
+    create(directory, tmp_path, "sample-app", 8103, [])
+    assert "fetch('/sample-app/api/hello'" in (tmp_path / "sample-app.tsx").read_text()
+    routes = (REPO / "web/src/main.tsx").read_text()
+    entry = "{ path: '/sample-app', name: 'sample-app', lazy: () => import('./pages/sample-app') },\n]"
+    assert entry in register(routes, "sample-app")
     source = directory / "src/nm_svc_sample_app/app.py"
     result = subprocess.run(
         [sys.executable, "-m", "ruff", "format", "--check", str(source)],
@@ -35,7 +39,7 @@ def manifest(name: str, route: str, port: int) -> Manifest:
     return Manifest(name, route, port, Path("services") / name)
 
 
-def test_gateway_matches_full_prefix_before_dashboard(tmp_path):
+def test_gateway_proxies_only_service_api_before_web_app(tmp_path):
     config = caddyfile(
         [
             manifest("dashboard", "/", 8100),
@@ -51,9 +55,9 @@ def test_gateway_matches_full_prefix_before_dashboard(tmp_path):
         "http://:8080 {\n\tbind 127.0.0.1\n\troute {\n"
     )
     routes = [
-        "path /tts/admin /tts/admin/*",
-        "path /ttsx /ttsx/*",
-        "path /tts /tts/*",
+        "path /tts/admin/api /tts/admin/api/* /tts/admin/healthz",
+        "path /ttsx/api /ttsx/api/* /ttsx/healthz",
+        "path /tts/api /tts/api/* /tts/healthz",
         "@dashboard path /api /api/* /healthz",
         "handle @dashboard {\n\t\t\treverse_proxy 127.0.0.1:8100",
         f'root * "{tmp_path / "checkout with spaces/web/dist"}"',
@@ -65,7 +69,7 @@ def test_gateway_matches_full_prefix_before_dashboard(tmp_path):
         assert (
             f"handle @service{index} {{\n\t\t\treverse_proxy 127.0.0.1:{port}" in config
         )
-    for directive in ("0.0.0.0", "handle_path", "strip_prefix", "header_up"):
+    for directive in ("0.0.0.0", "handle_path", "strip_prefix", "header_up", "/tts/*"):
         assert directive not in config
 
 
@@ -133,7 +137,7 @@ def test_gateway_proxies_requests_with_tailnet_host(tmp_path):
                     deadline = time.monotonic() + 5
                     while True:
                         try:
-                            status, received = request("/hello")
+                            status, received = request("/hello/api/status")
                             break
                         except ConnectionRefusedError:
                             if (
@@ -144,7 +148,9 @@ def test_gateway_proxies_requests_with_tailnet_host(tmp_path):
                             time.sleep(0.05)
                     assert status == 200
                     assert received == body
-                    assert request("/hello-extra") == (404, b"Not found")
+                    assert request("/hello/healthz") == (200, body)
+                    for page in ("/hello", "/hello/apix", "/hello-extra"):
+                        assert request(page) == (404, b"Not found"), page
                 finally:
                     gateway.kill()
         finally:

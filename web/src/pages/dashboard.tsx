@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { Link, type LoaderFunctionArgs, useLoaderData, useRevalidator } from 'react-router'
+import { Time } from '../Time'
 
 type Job = {
   name: string
@@ -23,18 +24,10 @@ type Snapshot = {
   revision: string
 }
 
-export async function loadDashboard({ request }: LoaderFunctionArgs): Promise<Snapshot> {
+export async function loader({ request }: LoaderFunctionArgs): Promise<Snapshot> {
   const response = await fetch('/api/services', { signal: request.signal, cache: 'no-store' })
   if (!response.ok) throw new Error('dashboard request failed')
   return response.json()
-}
-
-const date = new Intl.DateTimeFormat(undefined, {
-  weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
-})
-
-function Time({ iso }: { iso: string }) {
-  return <time dateTime={iso}>{date.format(new Date(iso))}</time>
 }
 
 function ServiceCard({ service }: { service: Service }) {
@@ -43,7 +36,7 @@ function ServiceCard({ service }: { service: Service }) {
   return (
     <li className="service-card">
       <div className="service-row">
-        <h2>{route === '/' ? <Link to="/">{label}</Link> : <a href={route}>{label}</a>}</h2>
+        <h2><Link to={route}>{label}</Link></h2>
         <span className={`health ${health.state}`}>
           {health.state} <span>{health.latency_ms === null ? health.detail : `${health.latency_ms} ms`}</span>
         </span>
@@ -71,8 +64,8 @@ function ServiceCard({ service }: { service: Service }) {
   )
 }
 
-export function Dashboard() {
-  const { checked_at, error, services, revision } = useLoaderData<typeof loadDashboard>()
+export function Component() {
+  const { checked_at, error, services, revision } = useLoaderData<typeof loader>()
   const { revalidate, state } = useRevalidator()
   useEffect(() => {
     const timer = window.setInterval(() => void revalidate(), 30_000)
@@ -81,13 +74,8 @@ export function Dashboard() {
 
   return (
     <>
-      <header>
-        <nav aria-label="services">
-          <Link to="/" aria-current="page">neenmachine</Link>
-          {services.filter(({ route }) => route !== '/').map(({ name, route }) => <a key={name} href={route}>{name}</a>)}
-        </nav>
-      </header>
       <main>
+        <title>neenmachine</title>
         <div className="page-heading">
           <h1>services</h1>
           <button type="button" onClick={() => void revalidate()} disabled={state === 'loading'}>
