@@ -139,7 +139,7 @@ export function ErrorBoundary() {
 function PollStatus({ source: { name, status, last_polled_at, last_success_at, error } }: { source: Source }) {
   const why = status === 'failed' ? `${error ?? 'unknown error'}. last success: ${last_success_at ? date.format(new Date(last_success_at)) : 'never'}`
     : last_polled_at ? `polled ${date.format(new Date(last_polled_at))}` : undefined
-  return <span title={why}><i className={`status-dot ${status}`} aria-hidden="true" />{name}<span className={status === 'failed' ? undefined : 'poll-when'}> · {status === 'failed' ? <strong className="failed">failed</strong>
+  return <span title={why}><i className={`status-dot ${status}`} aria-hidden="true" />{name}<span className={status === 'failed' ? undefined : 'poll-when'}>· {status === 'failed' ? <strong className="failed">failed</strong>
     : status === 'not_configured' ? 'not configured'
     : last_polled_at ? <>polled <Ago iso={last_polled_at} /></> : 'not polled yet'}</span></span>
 }
@@ -191,7 +191,7 @@ type Detail =
     comments: (Body & { author: Text; created_at: Text })[]
   }
   | { type: 'neenmachine'; revision: Text; run_error: Text; service: Text; disk_free_pct: number | null }
-type DetailReply = { event: Activity | null; detail: Detail | null; error: string | null }
+type DetailReply = { event: Activity | null; detail: Detail | null; error: string | null; status?: number }
 
 // Fetched details for this page session, so going back to a row shows it at once. Errors are not kept.
 const details = new Map<string, DetailReply>()
@@ -211,7 +211,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
         typeof body.event.title === 'string' && timestamp(body.event.occurred_at))) && (body.error === null || typeof body.error === 'string') &&
         (body.detail === null || typeof body.detail?.type === 'string'))) throw new Error('unexpected response')
       if (response.ok) details.set(id, body)
-      setReply(body)
+      setReply({ ...body, status: response.status })
     }).catch(() => {
       if (!controller.signal.aborted) setReply('failed')
     }), 150)
@@ -245,6 +245,8 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
     {reply === 'loading' ? <p className="muted" role="status">loading details…</p>
       : reply === 'failed' ? <p role="alert">details are unavailable. {retry}</p>
       // A missing event (404) has no event to retry; provider errors (403, 502, 503) can pass on a later try.
+      // 403: the repo is outside NM_GITHUB_REPOS. Not a failure; the original page is one click away.
+      : reply.status === 403 ? <p className="muted">details are not enabled for {event?.scope ?? 'this repository'}.</p>
       : reply.error ? <p role="alert">details are unavailable: {reply.error.toLowerCase()}.{reply.event && <> {retry}</>}</p>
       : reply.detail ? <DetailView detail={reply.detail} />
       : <p className="muted">no details for this event.</p>}
@@ -394,7 +396,8 @@ function Timeline({ query, initial, tick }: { query: string; initial?: EventPage
       items={page.events.map(event => ({ ...event, id: String(event.id) }))}
       group={event => dayLabel(event.occurred_at)}
       // The glyph says "uploaded"; the file name alone tells upload rows apart.
-      title={event => <><Glyph source={event.source} kind={event.kind} /><span className="row-title">
+      // The glyph is decoration; screen readers hear the kind word instead.
+      title={event => <><Glyph source={event.source} kind={event.kind} /><span className="sr-only">{label(event.kind)}: </span><span className="row-title">
         {event.kind === 'artifact_uploaded' ? event.title.replace(/^uploaded /, '') : event.title}
       </span></>}
       meta={event => <>
