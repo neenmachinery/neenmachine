@@ -9,13 +9,17 @@ type Page = { path: string; name: string; lazy: () => Promise<object> }
 const pages: Page[] = [
   { path: '/tts', name: 'tts', lazy: () => import('./pages/tts') },
   { path: '/hello', name: 'hello', lazy: () => import('./pages/hello') },
+  { path: '/artifacts', name: 'artifacts', lazy: () => import('./pages/artifacts') },
 ]
+
+// Detail routes: pages that are not in the nav.
+const details = [{ path: '/artifacts/:id', lazy: () => import('./pages/artifact') }]
 
 const router = createBrowserRouter([
   {
     Component: Layout,
     children: [
-      ...[{ path: '/', lazy: () => import('./pages/dashboard') }, ...pages].map(({ path, lazy }) => (
+      ...[{ path: '/', lazy: () => import('./pages/dashboard') }, ...pages, ...details].map(({ path, lazy }) => (
         { id: path, path, lazy, HydrateFallback: Loading, ErrorBoundary: Unavailable }
       )),
       { path: '*', Component: NotFound },
