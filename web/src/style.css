@@ -15,7 +15,8 @@
   --line-strong: rgb(0 0 0 / .16);
   /* Form field and button edges. */
   --line-control: rgb(0 0 0 / .14);
-  /* The one accent: focus rings and the primary button. */
+  /* The one accent: focus rings and the primary button, in both modes. White text on it keeps 4.7:1;
+     a focus ring keeps 3.7:1 on the dark page. As text on the dark page it is only 3.7:1: use --fg there. */
   --accent: #5e6ad2;
   --on-accent: #ffffff;
   --shadow-pop: 0 4px 16px rgb(0 0 0 / .12), 0 0 0 1px rgb(0 0 0 / .06);
@@ -51,7 +52,6 @@
     --line-soft: rgb(255 255 255 / .07);
     --line-strong: rgb(255 255 255 / .16);
     --line-control: rgb(255 255 255 / .12);
-    --accent: #7c86e6;
     --on-accent: #ffffff;
     --shadow-pop: 0 4px 16px rgb(0 0 0 / .5), 0 0 0 1px rgb(255 255 255 / .08);
     --green: #4cb782;
@@ -435,8 +435,6 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .uploads span:last-child { text-align: right; }
 .upload-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .artifacts progress { width: 100%; height: 4px; accent-color: var(--accent); }
-.upload-status { margin: 0; font-size: 12px; }
-.upload-status:empty { display: none; }
 .upload-errors { margin: 0; padding: 0; color: var(--red); font-size: 12px; list-style: none; }
 .drop-target {
   position: fixed; inset: 12px; z-index: 20; display: grid; place-items: center; pointer-events: none;
@@ -627,3 +625,75 @@ dialog.viewer::backdrop { background: none; }
   .viewer-nav { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { .viewer-stage img { transition: none; } }
+
+/* ==== artifacts ux round 2 (/artifacts, /artifacts/:id, toasts) ==== */
+/* The header keeps one line: actions never shrink or wrap; the breadcrumb gives way, the current folder first. */
+.artifacts .page-header, .upload-strip { flex: none; }
+.artifacts .page-actions { flex: none; }
+.artifacts .page-header .button { white-space: nowrap; }
+.crumbs > a { flex: none; }
+.crumb { flex: 0 1 auto; }
+/* Folders above keep their place, each cut at a fixed width; the current one takes the rest. */
+.crumb:not(:last-child) { flex-shrink: 0; max-width: 10rem; }
+@media (max-width: 1180px) {
+  /* Folders above give way first, so the current one keeps a readable name. */
+  .crumb:not(:last-child) { flex-shrink: 1; min-width: 2.5rem; max-width: 5rem; }
+  .crumb:last-child:not(:first-child) { min-width: 6rem; }
+}
+.crumb > :is(a, [aria-current]) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@media (min-width: 701px) and (max-width: 1180px) {
+  .artifacts .page-actions .label { display: none; }
+  .artifacts .page-actions .button:has(> .label) { width: 28px; padding: 0; }
+  .artifact-search .input { width: 11rem; }
+}
+
+/* A folder or search on its way: a thin moving line under the header; the old list dims after a beat. */
+.nav-progress { position: relative; z-index: 4; flex: none; height: 2px; margin-top: -2px; overflow: hidden; }
+.nav-progress::after {
+  content: ''; position: absolute; inset: 0 auto 0 0; width: 30%; background: var(--accent);
+  animation: nav-progress 1s ease-in-out infinite, nav-progress-in .15s .15s both;
+}
+@keyframes nav-progress { from { translate: -100% 0; } to { translate: 340% 0; } }
+@keyframes nav-progress-in { from { opacity: 0; } }
+.artifacts[aria-busy=true] .list-column { opacity: .6; transition: opacity .15s .15s; }
+@media (prefers-reduced-motion: reduce) { .nav-progress::after { width: 100%; animation: nav-progress-in .15s .15s both; } }
+
+/* Search everywhere: the folder path is cut at its start, so the nearest folder shows. */
+.cell.where { direction: rtl; text-align: right; }
+.row-text { display: flex; flex-direction: column; min-width: 0; }
+.row-where { display: none; overflow: hidden; color: var(--muted); font-size: 12px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.where-links { margin-top: 2px; }
+/* When the list is too narrow for the "where" column (the panel is open, a phone), the folder goes under the name. */
+@container (max-width: 680px) {
+  .row-where { display: block; }
+  .row:has(.row-where) > a { padding-block: 4px; }
+}
+
+/* Curl commands keep one line and scroll, so a URL is not broken at its hyphens. */
+.curl-help pre, .curl pre { white-space: pre; overflow-x: auto; overflow-wrap: normal; }
+.button.copy { margin-top: 4px; height: 24px; padding: 0 6px; font-size: 12px; }
+.artifacts .name-limit { margin: 0; font-size: 12px; flex-basis: 100%; }
+.artifact-page .artifact-name:focus { outline: none; }
+
+/* Toasts: small notes bottom left, above everything; the page under them stays usable. */
+.toasts { position: fixed; bottom: 16px; left: 16px; z-index: 40; display: grid; gap: 8px; pointer-events: none; }
+.toast {
+  display: flex; align-items: center; gap: 8px; max-width: min(26rem, calc(100vw - 32px)); padding: 6px 6px 6px 12px; border-radius: 6px;
+  background: var(--bg); box-shadow: var(--shadow-pop); font-size: 13px; pointer-events: auto;
+  animation: toast-in .15s ease-out;
+}
+.toast > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.toast .button { height: 24px; padding: 0 8px; color: var(--fg); font-weight: 600; }
+@keyframes toast-in { from { opacity: 0; translate: 0 6px; } }
+@media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
+@media (pointer: coarse) { .picker-list button { height: var(--target); } }
+/* Inset, so the scrolling list does not clip the ring. */
+.picker-list button:focus-visible { outline-offset: -2px; }
+
+@media (max-width: 700px) {
+  /* The move picker is a bottom sheet like every other phone menu. */
+  .artifact-actions .menu { right: 8px; left: 8px; }
+  .crumbs { gap: 4px; }
+  .toasts { right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); left: 8px; }
+  .toast { max-width: none; }
+}

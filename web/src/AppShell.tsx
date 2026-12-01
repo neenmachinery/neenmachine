@@ -1,5 +1,6 @@
 import { type MouseEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router'
+import { Toaster } from './Toast'
 import { ignoreHotkey, Menu } from './ui'
 
 // 16px line icons, drawn with currentColor so they follow the nav text color.
@@ -198,6 +199,7 @@ export function AppShell({ pages, revision }: { pages: { path: string; name: str
       <div className="content">
         <Outlet />
       </div>
+      <Toaster />
     </div>
   )
 }
