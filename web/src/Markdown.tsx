@@ -1,108 +1,101 @@
-import { type ReactNode } from 'react'
+import { toJsxRuntime } from 'hast-util-to-jsx-runtime'
+import { type ComponentType, type JSX, useEffect, useMemo, useState } from 'react'
+import { Fragment, jsx, jsxs } from 'react/jsx-runtime'
+import type { Hast } from './markdownParse'
+import { textWorker, useTextWorker } from './textWorker'
 
-// A small markdown subset for untrusted text (PR, issue and ticket bodies), built as React elements:
-// paragraphs, headings, lists, quotes, fenced and inline code, bold, italic and http(s) links.
-// Raw HTML stays literal text. shortcut: no tables, nested lists or reference links; they read as text.
+// Untrusted markdown (PR, issue, comment and ticket bodies, markdown files) the way GitHub shows it.
+// `repo` (owner/name) is the GitHub repository the text belongs to: it links @user, #123, owner/repo#123
+// and commit shas, and resolves relative links and images. `event` is the activity event the text comes
+// from: images on auth-gated hosts load through its image proxy. `itemUrl` is the original page.
+export type MarkdownProps = { text: string; repo?: string; event?: number | string; itemUrl?: string }
 
-const fence = /^\s*(```|~~~)/
-const heading = /^\s*(#{1,6})\s+(.*?)\s*#*\s*$/
-const quote = /^\s*>\s?/
-const bullet = /^\s*([-*+]|\d{1,9}[.)])\s+/
-
-function isBlockStart(line: string) {
-  return fence.test(line) || heading.test(line) || quote.test(line) || bullet.test(line)
+// The parse runs in the text worker with a deadline (see textWorker.ts); a body it cannot finish shows as text.
+export function Markdown({ text, repo, event, itemUrl }: MarkdownProps) {
+  const tree = useTextWorker<Hast>((done) => textWorker.parse(text, { repo, event }, done), text, repo, event)
+  const content = useMemo(() => tree && renderTree(tree, { itemUrl }), [tree, itemUrl])
+  // One wrapper in every state, so the body never remounts (an opened <details> stays open).
+  return <div className="markdown" aria-busy={tree === undefined}>
+    {tree === undefined && <p className="muted markdown-loading">loading…</p>}
+    {tree === null ? <><p className="muted">cannot render this text right now; showing it as text.</p><pre className="markdown-plain">{text}</pre></> : content}
+  </div>
 }
 
-function safeUrl(url: string) {
-  try {
-    const parsed = new URL(url)
-    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.href
-  } catch { /* Not an absolute URL: the text stays plain. */ }
-  return null
+type Context = { itemUrl?: string }
+
+// The sanitized tree as React elements with this page's components (what react-markdown does inside).
+// The worker has already decided everything that reads the text (see markdownParse.ts).
+export function renderTree(tree: Hast, context: Context) {
+  const components = makeComponents(context) as never
+  return toJsxRuntime(tree as never, { Fragment, jsx, jsxs, components, ignoreInvalidStyle: true, passKeys: true, passNode: true })
 }
 
-// Code, images and links, autolinks, bold, then italic; the first match from the left wins.
-// The capped link label and the URL stopping at "(" keep each scan bounded, so unmatched "[" or "[a](" runs stay linear.
-const inlinePattern = new RegExp([
-  /`([^`\n]+)`/.source,
-  /!?\[([^\]\n]{0,300})\]\(\s*([^()\s]+)(?:\s+"[^"\n]*")?\s*\)/.source,
-  /(https?:\/\/[^\s<>()[\]]*[^\s<>()[\].,;:!?'"])/.source,
-  /\*\*(.+?)\*\*|__(.+?)__/.source,
-  /\*([^*\s](?:[^*\n]*[^*\s])?)\*|(?<![\w])_([^_\s](?:[^_\n]*[^_\s])?)_(?![\w])/.source,
-].join('|'), 'g')
+type Components = { [Key in keyof JSX.IntrinsicElements]?: ComponentType<JSX.IntrinsicElements[Key] & { node?: Hast }> | keyof JSX.IntrinsicElements }
 
-function inline(text: string): ReactNode[] {
-  const out: ReactNode[] = []
-  let last = 0
-  for (const match of text.matchAll(inlinePattern)) {
-    const [whole, code, label, href, auto, bold1, bold2, em1, em2] = match
-    if (match.index > last) out.push(text.slice(last, match.index))
-    last = match.index + whole.length
-    const key = out.length
-    if (code !== undefined) out.push(<code key={key}>{code}</code>)
-    else if (href !== undefined) {
-      const url = safeUrl(href)
-      const content = inline(label || href)
-      out.push(url ? <a key={key} href={url} target="_blank" rel="noreferrer noopener">{content}</a> : whole)
-    } else if (auto !== undefined) {
-      const url = safeUrl(auto)
-      out.push(url ? <a key={key} href={url} target="_blank" rel="noreferrer noopener">{auto}</a> : auto)
-    } else if (bold1 !== undefined || bold2 !== undefined) out.push(<strong key={key}>{inline(bold1 ?? bold2)}</strong>)
-    else out.push(<em key={key}>{inline(em1 ?? em2)}</em>)
+// An image inline; when it cannot load (an auth-gated host without the proxy, a private repo), its alt
+// text and a link to where it can be seen.
+function Image({ src, alt, title, width, height, node, itemUrl }: { src?: string; alt?: string; title?: string; width?: string | number; height?: string | number; node?: Hast; itemUrl?: string }) {
+  const [failed, setFailed] = useState(false)
+  useEffect(() => setFailed(false), [src])
+  if (src && !failed) return <img src={src} alt={alt ?? ''} title={title} width={width} height={height} loading="lazy" onError={() => setFailed(true)} />
+  const href = node?.host === 'linear' && itemUrl ? itemUrl : node?.link
+  return <span className="image-fallback">
+    {alt || 'image'}{href && <> · <a href={href} target="_blank" rel="noreferrer noopener">{node?.host ? `open on ${node.host}` : 'open image'}</a></>}
+  </span>
+}
+
+let mermaidCount = 0
+let mermaidQueue: Promise<unknown> = Promise.resolve()
+
+// A mermaid diagram as SVG. Mermaid parses and lays out on the main thread (it needs the DOM) and its cost
+// grows faster than the source, so the worker lets only the first two diagrams of a body (each at most
+// 2 000 characters) draw by themselves; the others show their source and draw when asked. Mermaid loads
+// only when a diagram is on the page; strict security sanitizes labels and turns off click handlers.
+// Diagrams draw one at a time (mermaid keeps global state), with a yield to the browser before each.
+function Mermaid({ code, auto }: { code: string; auto: boolean }) {
+  const [svg, setSvg] = useState<string>()
+  const [failed, setFailed] = useState(false)
+  const [asked, setAsked] = useState(false)
+  const draw = auto || asked
+  useEffect(() => {
+    if (!draw) return
+    let live = true
+    const dark = window.matchMedia('(prefers-color-scheme: dark)').matches
+    mermaidQueue = mermaidQueue.then(async () => {
+      await new Promise((resolve) => setTimeout(resolve))
+      if (!live) return
+      const { default: mermaid } = await import('mermaid')
+      mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: dark ? 'dark' : 'neutral', fontFamily: 'inherit' })
+      await mermaid.parse(code)
+      const drawn = await mermaid.render(`mermaid-${++mermaidCount}`, code)
+      if (live) setSvg(drawn.svg)
+    }).catch(() => live && setFailed(true))
+    return () => { live = false }
+  }, [code, draw])
+  if (svg) return <div className="mermaid" role="img" aria-label="diagram" dangerouslySetInnerHTML={{ __html: svg }} />
+  return <>
+    {!draw && <p className="muted">diagram not drawn; showing its source. <button type="button" className="text-action" onClick={() => setAsked(true)}>draw diagram</button></p>}
+    <pre><code>{code}</code></pre>
+    {failed && <p className="muted">cannot draw this mermaid diagram; showing its source.</p>}
+  </>
+}
+
+function makeComponents({ itemUrl }: Context): Components {
+  return {
+    // Headings sit under the page's own h1 and the panel's h2.
+    h1: 'h3', h2: 'h4', h3: 'h5', h4: 'h6', h5: 'h6',
+    // The worker resolved every href, or removed it.
+    a({ href, children, ...rest }) {
+      const props = { ...rest, node: undefined } // The hast node is not an attribute.
+      if (!href) return <>{children}</>
+      return href[0] === '#' ? <a href={href} {...props}>{children}</a> : <a href={href} target="_blank" rel="noreferrer noopener" {...props}>{children}</a>
+    },
+    img: ({ src, alt, title, width, height, node }) => <Image src={typeof src === 'string' ? src : undefined} alt={alt} title={title} width={width} height={height} node={node} itemUrl={itemUrl} />,
+    pre({ node, children }) {
+      const code = (node as Hast | undefined)?.children?.[0]
+      if (code?.source === undefined) return <pre>{children}</pre>
+      if (code.mermaid) return <Mermaid code={code.source} auto={code.mermaid === 'draw'} />
+      return <pre>{code.html ? <code className="hljs" dangerouslySetInnerHTML={{ __html: code.html }} /> : <code>{code.source}</code>}</pre>
+    },
   }
-  if (last < text.length) out.push(text.slice(last))
-  return out
-}
-
-function blocks(lines: string[]): ReactNode[] {
-  const out: ReactNode[] = []
-  let i = 0
-  while (i < lines.length) {
-    const line = lines[i]
-    const key = out.length
-    if (!line.trim()) { i++; continue }
-    const open = line.match(fence)
-    if (open) {
-      const body: string[] = []
-      for (i++; i < lines.length && !lines[i].trim().startsWith(open[1]); i++) body.push(lines[i])
-      i++ // The closing fence; an unclosed fence runs to the end.
-      out.push(<pre key={key}><code>{body.join('\n')}</code></pre>)
-      continue
-    }
-    const title = line.match(heading)
-    if (title) {
-      const Tag = `h${Math.min(title[1].length + 2, 6)}` as 'h3'
-      out.push(<Tag key={key}>{inline(title[2])}</Tag>)
-      i++
-      continue
-    }
-    if (quote.test(line)) {
-      const body: string[] = []
-      for (; i < lines.length && quote.test(lines[i]); i++) body.push(lines[i].replace(quote, ''))
-      out.push(<blockquote key={key}>{blocks(body)}</blockquote>)
-      continue
-    }
-    const item = line.match(bullet)
-    if (item) {
-      const ordered = /\d/.test(item[1])
-      const items: string[] = []
-      for (; i < lines.length; i++) {
-        const next = lines[i].match(bullet)
-        if (next) items.push(lines[i].slice(next[0].length))
-        else if (lines[i].trim() && !isBlockStart(lines[i]) && /^\s/.test(lines[i])) items[items.length - 1] += `\n${lines[i].trim()}`
-        else break
-      }
-      const children = items.map((text, n) => <li key={n}>{inline(text)}</li>)
-      out.push(ordered ? <ol key={key} start={Number.parseInt(item[1], 10)}>{children}</ol> : <ul key={key}>{children}</ul>)
-      continue
-    }
-    const body: string[] = []
-    for (; i < lines.length && lines[i].trim() && (body.length === 0 || !isBlockStart(lines[i])); i++) body.push(lines[i])
-    out.push(<p key={key}>{inline(body.join('\n'))}</p>)
-  }
-  return out
-}
-
-export function Markdown({ text }: { text: string }) {
-  return <div className="markdown">{blocks(text.replace(/\r\n?/g, '\n').split('\n'))}</div>
 }

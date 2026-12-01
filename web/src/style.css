@@ -296,7 +296,7 @@ dd { margin: 0; }
 .diff-file .filename { color: var(--fg); overflow-wrap: anywhere; }
 .diff { margin: .4rem 0 0; padding-inline: 0; }
 .diff code { display: inline-block; min-width: 100%; font-size: 1em; }
-.diff span { display: block; padding-inline: .8rem; }
+.diff > code > span { display: block; padding-inline: .8rem; }
 .diff .add { background: color-mix(in srgb, var(--green) 12%, transparent); }
 .diff .del { background: color-mix(in srgb, var(--red) 12%, transparent); }
 .diff .hunk { color: var(--muted); }
@@ -528,6 +528,70 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .poll-status .button .label { display: inline-flex; align-items: center; gap: 6px; }
 .poll-status .menu p { margin: 0; color: var(--fg); white-space: normal; }
 @media (hover: hover) { .poll-status .button:hover:not(:disabled) { background: none; color: var(--fg); } }
+
+/* Rendered markdown (activity bodies, markdown files), syntax highlighting and JSON folding (slice 8). */
+.markdown :is(table, details, hr, .mermaid, .footnotes) { margin: 0 0 .75rem; }
+.markdown h3 { font-size: 1.15em; }
+.markdown h4 { font-size: 1.05em; }
+.markdown :is(ul, ol) { padding-left: 1.5rem; }
+.markdown li > :is(ul, ol) { margin: .15rem 0 0; }
+.markdown li + li { margin-top: .15rem; }
+.markdown .contains-task-list { padding-left: .25rem; list-style: none; }
+.markdown .task-list-item input { margin: 0 .4rem 0 0; vertical-align: -.1em; }
+.markdown table { display: block; width: max-content; max-width: 100%; overflow-x: auto; border-collapse: collapse; font-size: .92em;
+  /* A wide table scrolls; edge shadows show there is more (macOS hides the scrollbar until you scroll). */
+  background: linear-gradient(to right, var(--bg) 30%, transparent) left / 2rem 100% no-repeat local,
+    linear-gradient(to left, var(--bg) 30%, transparent) right / 2rem 100% no-repeat local,
+    radial-gradient(farthest-side at 0 50%, var(--edge-shadow), transparent) left / 1rem 100% no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, var(--edge-shadow), transparent) right / 1rem 100% no-repeat scroll;
+  --edge-shadow: rgb(0 0 0 / .25); }
+@media (prefers-color-scheme: dark) { .markdown table { --edge-shadow: rgb(255 255 255 / .16); } }
+.markdown :is(th, td) { padding: .3rem .7rem; border: 1px solid var(--line-soft); vertical-align: top; }
+.markdown th { background: var(--bg-group); font-weight: 600; text-align: left; }
+.markdown hr { height: 0; border: 0; border-top: 1px solid var(--line-strong); }
+.markdown img { max-width: 100%; height: auto; border-radius: 4px; vertical-align: middle; }
+.markdown details { padding: .4rem .7rem; border: 1px solid var(--line-soft); border-radius: 4px; }
+.markdown summary { cursor: pointer; font-weight: 500; }
+.markdown details[open] > summary { margin-bottom: .5rem; }
+.markdown kbd { padding: .05em .35em; border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 4px; font-size: .85em; }
+.markdown del { color: var(--muted); }
+.markdown .footnotes { padding-top: .5rem; border-top: 1px solid var(--line-soft); color: var(--muted); font-size: .9em; }
+.markdown .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.markdown .mermaid { overflow-x: auto; }
+.markdown .mermaid svg { display: block; max-width: 100%; height: auto; margin-inline: auto; }
+.markdown .image-fallback { color: var(--muted); }
+.markdown .markdown-plain { white-space: pre-wrap; }
+/* Shown only when a body takes a moment (a fast parse never flashes it). */
+.markdown .markdown-loading { margin: 0; animation: markdown-loading 0s 300ms both; }
+@keyframes markdown-loading { from { visibility: hidden; } }
+.preview .markdown { margin-top: 0; }
+.preview .markdown pre { white-space: pre; overflow-wrap: normal; }
+.preview-mode { margin: 0 0 .75rem; font-size: 13px; }
+.review-state { display: inline-block; padding: .1rem .5rem; border: 1px solid currentColor; border-radius: 999px; font-size: 12px; font-weight: 500; }
+.review-state.approved { color: var(--green); }
+.review-state.changes_requested { color: var(--red); }
+.review-state:is(.commented, .dismissed) { color: var(--muted); }
+.json-tree {
+  max-height: 70vh; overflow: auto; padding: 10px 12px; border: 1px solid var(--line-soft); border-radius: 4px;
+  font: 12px/1.55 ui-monospace, 'SF Mono', Menlo, monospace; overflow-wrap: anywhere;
+}
+.json-body { padding-left: 1.25rem; }
+.json-tree details { display: inline; }
+.json-tree summary { display: inline; color: var(--muted); cursor: pointer; }
+.json-tree details[open] > summary { color: var(--fg); }
+.json-key, .hljs-attr, .hljs-attribute, .hljs-property { color: var(--hl-attr); }
+.json-string, .hljs-string, .hljs-regexp, .hljs-addition { color: var(--hl-string); }
+.json-number, .json-boolean, .json-null, .hljs-number, .hljs-literal, .hljs-symbol, .hljs-bullet { color: var(--hl-literal); }
+.hljs-keyword, .hljs-selector-tag, .hljs-built_in, .hljs-meta .hljs-keyword, .hljs-deletion { color: var(--hl-keyword); }
+.hljs-title, .hljs-section, .hljs-type, .hljs-selector-class, .hljs-selector-id, .hljs-name, .hljs-tag { color: var(--hl-title); }
+.hljs-comment, .hljs-quote, .hljs-meta { color: var(--muted); }
+.hljs-variable, .hljs-template-variable, .hljs-params, .hljs-subst { color: var(--fg); }
+.hljs-emphasis { font-style: italic; }
+.hljs-strong { font-weight: 600; }
+:root { --hl-keyword: #cf222e; --hl-string: #0a3069; --hl-literal: #0550ae; --hl-title: #8250df; --hl-attr: #0550ae; }
+@media (prefers-color-scheme: dark) {
+  :root { --hl-keyword: #ff7b72; --hl-string: #a5d6ff; --hl-literal: #79c0ff; --hl-title: #d2a8ff; --hl-attr: #79c0ff; }
+}
 
 /* Slice 6a, shell interactions: the resizable and collapsible sidebar, the resizable preview panel and the
    shortcuts popover. Widths come from ResizeHandle as root variables (--sidebar-width, --panel-width). */
