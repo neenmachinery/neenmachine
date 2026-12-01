@@ -21,7 +21,7 @@ export function Markdown({ text, ...context }: MarkdownProps) {
   const content = useMemo(() => tree && renderTree(tree, { repo, event, itemUrl }), [tree, repo, event, itemUrl])
   // One wrapper in every state, so the body never remounts (an opened <details> stays open).
   return <div className="markdown" aria-busy={tree === undefined}>
-    {tree === null ? <><pre className="markdown-plain">{text}</pre><p className="muted">too complex to render; showing the text.</p></> : content}
+    {tree === null ? <><p className="muted">too complex to render; showing the text.</p><pre className="markdown-plain">{text}</pre></> : content}
   </div>
 }
 
