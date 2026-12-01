@@ -21,7 +21,7 @@
   ],
   "issue": {"number": 7, "title": "Broken preview", "body": "**Steps:** open the list"},
   "comment": {"id": 123, "body": "I can reproduce this."},
-  "review": {"id": 456, "body": "Looks good."},
+  "review": {"id": 456, "body": "Looks good.", "state": "APPROVED"},
   "compare": {
     "total_commits": 25,
     "commits": [

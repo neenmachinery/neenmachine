@@ -287,16 +287,16 @@ def _poll(cursor, query):
     return events, _stamp(until)
 
 
-def _api_key() -> str:
+def api_key() -> str:
     return os.environ.get("LINEAR_API_KEY", "").strip()
 
 
 def is_configured() -> bool:
-    return bool(_api_key())
+    return bool(api_key())
 
 
 def issue_detail(identifier: str) -> dict | None:
-    key = _api_key()
+    key = api_key()
     if not key:
         raise NotConfigured
     conn = HTTPSConnection("api.linear.app", timeout=10)
@@ -320,7 +320,7 @@ def issue_detail(identifier: str) -> dict | None:
 
 
 def poll(cursor: str | None) -> tuple[list[Event], str]:
-    key = _api_key()
+    key = api_key()
     if not key:
         raise NotConfigured
     conn = HTTPSConnection("api.linear.app", timeout=10)

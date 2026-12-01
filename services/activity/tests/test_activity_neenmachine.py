@@ -1,3 +1,10 @@
+import io
+import json
+from contextlib import closing
+
+import pytest
+from nm_svc_activity import neenmachine, store
+from nm_svc_activity.model import Event
 from nm_svc_activity.neenmachine import _artifact_events, _diff
 
 
@@ -84,3 +91,70 @@ def test_artifact_listing_maps_uploads_with_stable_ids():
         f"/artifacts/{second_id}",
     )
     assert len(_artifact_events({"items": [uploaded] * 51}, "/artifacts")) == 50
+
+
+_GONE = (404, {"detail": "Artifact not found"})
+
+
+# (artifacts API reply per id, or an exception for the whole service; ids kept)
+@pytest.mark.parametrize(
+    "replies, kept",
+    [
+        ({"a": _GONE, "b": (200, {"id": "b"})}, {"b"}),
+        # A different 404 (wrong route, another app on the port) proves nothing.
+        ({"a": (404, {"detail": "Not Found"}), "b": _GONE}, {"a"}),
+        # Artifacts is down: every event stays.
+        ({"a": (500, {}), "b": (503, {})}, {"a", "b"}),
+        (ConnectionRefusedError(), {"a", "b"}),
+    ],
+)
+def test_upload_events_of_deleted_artifacts_are_pruned(
+    tmp_path, monkeypatch, replies, kept
+):
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
+    store.initialize()
+    ids = {name: name * 32 for name in "ab"}
+    with closing(store.open_db()) as db, db:
+        store.upsert_events(
+            db,
+            [
+                Event(
+                    "neenmachine",
+                    "artifact_uploaded",
+                    f"uploaded {name}",
+                    f"/artifacts/{artifact_id}",
+                    "artifacts",
+                    None,
+                    f"2026-12-01T0{i}:00:00Z",
+                    f"artifact_uploaded:{artifact_id}",
+                    {},
+                )
+                for i, (name, artifact_id) in enumerate(ids.items())
+            ],
+        )
+
+    class Connection:
+        def __init__(self, host, port, timeout):
+            pass
+
+        def request(self, method, path):
+            assert method == "GET"
+            if isinstance(replies, Exception):
+                raise replies
+            name = path.rsplit("/", 1)[1][0]
+            self.status, self.body = replies[name]
+
+        def getresponse(self):
+            response = io.BytesIO(json.dumps(self.body).encode())
+            response.status = self.status
+            return response
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(neenmachine.http.client, "HTTPConnection", Connection)
+    neenmachine._prune_artifacts()
+    remaining = store.external_ids("neenmachine", "artifact_uploaded", 10)
+    assert remaining == [
+        f"artifact_uploaded:{ids[name]}" for name in "ba" if name in kept
+    ]

@@ -11,6 +11,7 @@ from pathlib import Path
 from nm_core.config import data_dir
 from nm_core.manifest import LOOPBACK, load_manifest
 
+from . import store
 from .model import Event, utc_timestamp
 
 _LOG = logging.getLogger(__name__)
@@ -18,6 +19,9 @@ _ARTIFACTS_MANIFEST = (
     Path(__file__).resolve().parents[4] / "services/artifacts/service.toml"
 )
 _ARTIFACT_LIMIT = 50
+# shortcut: checks only the newest upload events each poll; page through them if
+# uploads ever outgrow this.
+_PRUNE_LIMIT = 500
 
 
 def _dashboard() -> dict:
@@ -82,6 +86,48 @@ def _poll_artifacts() -> list[Event]:
     except (OSError, http.client.HTTPException, TypeError, ValueError):
         _LOG.warning("skipping artifacts activity: could not read artifacts listing")
         return []
+
+
+def _artifact_gone(conn: http.client.HTTPConnection, route: str, artifact_id: str):
+    """True only on the artifacts API's own 404; None when artifacts did not answer."""
+    conn.request("GET", f"{route}/api/files/{artifact_id}")
+    response = conn.getresponse()
+    body = response.read()
+    if response.status == 200:
+        return False
+    if response.status == 404:
+        try:
+            # Any other 404 (wrong route, another app on the port) proves nothing.
+            if json.loads(body) == {"detail": "Artifact not found"}:
+                return True
+        except ValueError:
+            pass
+    return None
+
+
+def _prune_artifacts() -> None:
+    """Drop upload events whose file is gone; an artifacts outage keeps them all."""
+    prefix, deleted = "artifact_uploaded:", []
+    try:
+        manifest = load_manifest(_ARTIFACTS_MANIFEST)
+        with closing(
+            http.client.HTTPConnection(LOOPBACK, manifest.port, timeout=5)
+        ) as conn:
+            for external_id in store.external_ids(
+                "neenmachine", "artifact_uploaded", _PRUNE_LIMIT
+            ):
+                artifact_id = external_id.removeprefix(prefix)
+                if not re.fullmatch(r"[0-9a-f]{32}", artifact_id):
+                    continue
+                gone = _artifact_gone(conn, manifest.route, artifact_id)
+                if gone is None:
+                    break
+                if gone:
+                    deleted.append(external_id)
+    except (OSError, http.client.HTTPException, ValueError):
+        # Unchecked events wait for the next poll; only proven deletions go.
+        _LOG.warning("artifact pruning stopped: could not reach artifacts")
+    store.delete_events("neenmachine", deleted)
 
 
 def _diff(
@@ -190,4 +236,6 @@ def poll(cursor: str | None) -> tuple[list[Event], str | None]:
         cursor,
         utc_timestamp(datetime.now(UTC)),
     )
-    return events + _poll_artifacts(), next_cursor
+    events += _poll_artifacts()
+    _prune_artifacts()
+    return events, next_cursor

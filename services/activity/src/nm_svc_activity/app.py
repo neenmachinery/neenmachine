@@ -5,13 +5,13 @@ from pathlib import Path
 from threading import Event, Thread
 
 from fastapi import FastAPI, HTTPException, Query, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from nm_core.config import load_env
 from nm_core.manifest import load_manifest
 from nm_core.scheduler import run_scheduler
 from nm_core.web import install_guard
 
-from . import detail, linear, store
+from . import detail, image, linear, store
 from .model import KINDS
 
 KNOWN_KINDS = frozenset(kind for kinds in KINDS.values() for kind in kinds)
@@ -71,10 +71,14 @@ def events(
     )
 
 
+def _stored_event(id: str) -> dict | None:
+    event_id = int(id) if len(id) <= 19 and id.isascii() and id.isdecimal() else 0
+    return store.get_event(event_id) if 0 < event_id < 2**63 else None
+
+
 @app.get(f"{manifest.route}/api/events/{{id}}/detail")
 def event_detail(id: str):
-    event_id = int(id) if len(id) <= 19 and id.isascii() and id.isdecimal() else 0
-    event = store.get_event(event_id) if 0 < event_id < 2**63 else None
+    event = _stored_event(id)
     if event is None:
         status, payload = (
             404,
@@ -85,6 +89,29 @@ def event_detail(id: str):
     return JSONResponse(
         payload, status_code=status, headers={"Cache-Control": "no-store"}
     )
+
+
+@app.get(f"{manifest.route}/api/events/{{id}}/image")
+def event_image(id: str, url: str = Query(max_length=4096)):
+    try:
+        event = _stored_event(id)
+        if event is None:
+            raise image.ImageError(404, "Activity event not found")
+        content_type, length, chunks = image.fetch(event, url, repo)
+    except image.ImageError as exc:
+        return JSONResponse(
+            {"error": exc.message},
+            status_code=exc.status,
+            headers={"Cache-Control": "no-store"},
+        )
+    headers = {
+        "Cache-Control": "private, max-age=3600",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'",
+    }
+    if length is not None:
+        headers["Content-Length"] = str(length)
+    return StreamingResponse(chunks, media_type=content_type, headers=headers)
 
 
 @app.get(f"{manifest.route}/api/sources")
