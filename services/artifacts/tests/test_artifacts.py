@@ -1,4 +1,5 @@
 from hashlib import sha256
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -156,7 +157,7 @@ def test_shared_blob_is_deleted_after_last_record(artifacts):
     assert not path.exists()
 
 
-def test_startup_recovery(blob_root, caplog):
+def test_startup_recovery(blob_root, caplog, monkeypatch):
     with TestClient(app) as client:
         kept = upload(client, "kept.txt", b"keep me")
         missing = upload(client, "missing.txt", b"lost blob")
@@ -167,14 +168,23 @@ def test_startup_recovery(blob_root, caplog):
     (blob_root / missing_sha[:2] / missing_sha).unlink()
     temp = blob_root / ".upload-abcdefgh"
     orphan = retained.with_name(sha[:2] + "0" * 62)
+    blocked = retained.with_name(sha[:2] + "1" * 62)
     unrelated = retained.with_name("notes.txt")
-    for path in (temp, orphan, unrelated):
+    for path in (temp, orphan, blocked, unrelated):
         path.write_bytes(b"test data")
 
+    unlink = Path.unlink
+
+    def deny_one_unlink(path, *args, **kwargs):
+        if path == blocked:
+            raise PermissionError(path)
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", deny_one_unlink)
     with TestClient(app) as client:
         assert not temp.exists()
         assert not orphan.exists()
-        assert retained.read_bytes() == b"keep me"
+        assert client.get(kept["raw_url"]).content == b"keep me"
         assert unrelated.read_bytes() == b"test data"
         response = client.get(f"{_FILES}/{missing['id']}")
         assert response.status_code == 200

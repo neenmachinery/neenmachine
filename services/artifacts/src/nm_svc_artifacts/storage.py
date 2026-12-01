@@ -30,6 +30,13 @@ def _make_root(path: Path):
         _sync_dir(path.parent)
 
 
+def _unlink_best_effort(path: Path):
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        _LOG.exception("Cannot remove %s", path)
+
+
 def _shard_blobs(shard: Path):
     if not re.fullmatch(r"[0-9a-f]{2}", shard.name) or not shard.is_dir():
         return
@@ -81,10 +88,10 @@ class Storage:
             if entry.is_symlink():
                 continue
             if re.fullmatch(r"\.upload-[a-z0-9_]{8}", entry.name) and entry.is_file():
-                entry.unlink()
+                _unlink_best_effort(entry)
             for blob in _shard_blobs(entry):
                 if blob.name not in referenced:
-                    blob.unlink()
+                    _unlink_best_effort(blob)
 
     @contextmanager
     def stage(self):
@@ -154,12 +161,6 @@ class Storage:
     def get(self, id: str):
         return self.db.execute("SELECT * FROM files WHERE id = ?", (id,)).fetchone()
 
-    def _unlink_retired_blob(self, sha: str):
-        try:
-            self.blob_path(sha).unlink(missing_ok=True)
-        except OSError:
-            _LOG.exception("Cannot remove retired blob %s", sha)
-
     def delete(self, id: str) -> bool:
         row = self.get(id)
         if row is None:
@@ -174,7 +175,7 @@ class Storage:
             if self._readers[sha]:
                 self._retired.add(sha)
             else:
-                self._unlink_retired_blob(sha)
+                _unlink_best_effort(self.blob_path(sha))
         return True
 
     @contextmanager
@@ -198,4 +199,4 @@ class Storage:
                 del self._readers[sha]
                 if sha in self._retired:
                     self._retired.remove(sha)
-                    self._unlink_retired_blob(sha)
+                    _unlink_best_effort(path)
