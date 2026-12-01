@@ -25,7 +25,8 @@ REPO = Path(__file__).resolve().parents[3]
 TAILSCALE = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 # The one checkout that owns the live launchd jobs, Caddy admin, and Serve config.
 DEPLOY = Path("fun/machine/.worktrees/deploy")
-LIVE_COMMANDS = {"up", "down", "expose", "unexpose"}
+# Default-deny: every other command may change live state and runs only from DEPLOY.
+READ_ONLY = {"new", "status", "doctor", "runs", "logs"}
 
 
 def local_path(path: Path, root: Path) -> Path:
@@ -165,7 +166,7 @@ def health(service: Manifest, *, timeout: float = 1) -> str:
         connection.close()
 
 
-def main() -> int:
+def parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="nm")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("new").add_argument("name")
@@ -181,8 +182,12 @@ def main() -> int:
     logs = commands.add_parser("logs")
     logs.add_argument("name")
     logs.add_argument("-f", action="store_true")
+    return parser
+
+
+def main() -> int:
     try:
-        return run(parser.parse_args()) or 0
+        return run(parser().parse_args()) or 0
     except (OSError, ValueError, sqlite3.Error, subprocess.CalledProcessError) as exc:
         print(f"nm: {exc}", file=sys.stderr)
         return 1
@@ -196,7 +201,7 @@ def run(args: argparse.Namespace) -> int | None:
     # Snapshot exports before load_env adds settings and secrets from .env.
     exported = dict(os.environ) if args.command == "up" else {}
     home = Path.home().resolve()
-    if args.command in LIVE_COMMANDS:
+    if args.command not in READ_ONLY:
         require_deploy_checkout(home)
     nm_home = local_path(Path(os.environ.get("NM_HOME") or REPO).expanduser(), home)
     local_path(nm_home / ".env", nm_home)

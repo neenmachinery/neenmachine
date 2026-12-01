@@ -278,7 +278,16 @@ def test_changed_job_waits_for_bootout_before_bootstrap(monkeypatch, tmp_path):
     assert path.read_bytes() == b"new"
 
 
-@pytest.mark.parametrize("command", ["up", "down", "expose", "unexpose"])
+SUBCOMMANDS = next(a.choices for a in cli.parser()._actions if a.dest == "command")
+
+
+def test_read_only_commands_exist():
+    assert cli.READ_ONLY < SUBCOMMANDS.keys()
+
+
+# Every unclassified subcommand lands here: it must reach live state from deploy
+# and be refused elsewhere, or be added to cli.READ_ONLY.
+@pytest.mark.parametrize("command", sorted(SUBCOMMANDS.keys() - cli.READ_ONLY))
 @pytest.mark.parametrize("checkout", ["fun/machine/.worktrees/deploy", "fun/machine"])
 def test_only_the_deploy_checkout_changes_live_state(
     monkeypatch, tmp_path, capsys, command, checkout
