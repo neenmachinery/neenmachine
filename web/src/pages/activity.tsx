@@ -37,6 +37,8 @@ const kindLabels: ReadonlyMap<string, string> = new Map(Object.entries({
   comment: 'comment', push: 'push', create: 'branch or tag created', release: 'release', deploy: 'deploy',
   run_failed: 'run failed', service_down: 'service down', service_up: 'service recovered', disk_low: 'low disk space',
   artifact_uploaded: 'artifact uploaded',
+  ticket_created: 'ticket created', ticket_status_changed: 'ticket status changed',
+  ticket_commented: 'ticket comment', project_deleted: 'project deleted',
 }))
 
 const label = (kind: string) => kindLabels.get(kind) ?? kind.replaceAll('_', ' ')
@@ -50,6 +52,8 @@ const glyphs: Record<string, [Shape, string]> = {
   push: ['commit', 'grey'], create: ['commit', 'grey'], release: ['tag', 'grey'], deploy: ['up', 'green'],
   run_failed: ['failed', 'red'], service_down: ['down', 'red'], service_up: ['up', 'green'], disk_low: ['down', 'orange'],
   artifact_uploaded: ['file', 'grey'],
+  ticket_created: ['circle', 'green'], ticket_status_changed: ['half', 'yellow'],
+  ticket_commented: ['comment', 'grey'], project_deleted: ['failed', 'red'],
 }
 const stroke = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' } as const
 const shapes: Record<Shape, ReactNode> = {
