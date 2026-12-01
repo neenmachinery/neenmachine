@@ -132,6 +132,16 @@ def test_raw_headers(artifacts, filename, mime, kind):
         )
 
 
+def test_generic_type_text_file_previews_as_text(artifacts):
+    client, _ = artifacts
+    record = upload(client, "server.log", b"started")
+    assert record["kind"] == "text"
+    response = client.get(record["raw_url"])
+    assert response.headers["content-type"] == "application/octet-stream"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert upload(client, "data.bin", b"x")["kind"] == "other"
+
+
 def test_raw_error_headers(artifacts):
     client, _ = artifacts
     for method, status in (("GET", 404), ("HEAD", 405)):

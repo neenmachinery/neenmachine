@@ -315,7 +315,7 @@ export function Component() {
           title={(item) => item.name}
           meta={(item) => (
             <p className="meta">
-              <span>{item.kind === 'other' ? item.mime : item.kind}</span>
+              <span>{item.kind === 'other' ? /\.(\w{1,8})$/.exec(item.name)?.[1].toLowerCase() ?? 'file' : item.kind}</span>
               <span>{size(item.size)}</span>
               <Ago iso={item.created_at} />
             </p>
