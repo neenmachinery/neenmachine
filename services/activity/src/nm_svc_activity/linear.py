@@ -15,22 +15,29 @@ _HISTORY = """
     pageInfo { hasNextPage endCursor }
 """
 _ISSUES = f"""
-query ActivityIssues($window: DateComparator!, $after: String) {{
-    issues(first: 10, after: $after, orderBy: updatedAt, includeArchived: true,
-           filter: {{updatedAt: $window}}) {{
+query ActivityIssues($window: DateComparator!, $until: DateTimeOrDuration!,
+                     $after: String, $viewer: ID!) {{
+    issues(first: 250, after: $after, orderBy: createdAt, includeArchived: true,
+           filter: {{updatedAt: $window, createdAt: {{lt: $until}}, or: [
+               {{creator: {{id: {{eq: $viewer}}}}}},
+               {{assignee: {{id: {{eq: $viewer}}}}}},
+               {{activity: {{some: {{user: {{id: {{eq: $viewer}}}}}}}}}}
+           ]}}) {{
         nodes {{
             id createdAt url {_ISSUE_LABEL}
             creator {{ id displayName }} assignee {{ id displayName }}
-            history(first: 20) {{ {_HISTORY} }}
+            history(first: 1) {{ {_HISTORY} }}
         }}
         pageInfo {{ hasNextPage endCursor }}
     }}
 }}
 """
 _COMMENTS = f"""
-query ActivityComments($window: DateComparator!, $after: String, $viewer: ID!) {{
-    comments(first: 50, after: $after, orderBy: updatedAt, includeArchived: true,
-             filter: {{updatedAt: $window, user: {{id: {{eq: $viewer}}}}, issue: {{null: false}}}}) {{
+query ActivityComments($window: DateComparator!, $until: DateTimeOrDuration!,
+                       $after: String, $viewer: ID!) {{
+    comments(first: 250, after: $after, orderBy: createdAt, includeArchived: true,
+             filter: {{updatedAt: $window, createdAt: {{lt: $until}},
+                       user: {{id: {{eq: $viewer}}}}, issue: {{null: false}}}}) {{
         nodes {{ id createdAt url user {{ id displayName }} issue {{ {_ISSUE_LABEL} }} }}
         pageInfo {{ hasNextPage endCursor }}
     }}
@@ -99,62 +106,77 @@ def _event(issue, kind, action, record, actor, external_id):
     }
 
 
-def _issue_events(issue, history, since, viewer):
+def _assignment_action(assignee_id, assignee):
+    if not assignee_id:
+        return "unassigned"
+    name = (assignee or {}).get("displayName")
+    return f"assigned to {name}" if name else "assigned"
+
+
+def _change_events(issue, change, viewer, assignee_id, initial):
+    old, new = change["fromAssigneeId"], change["toAssigneeId"]
+    actor = change["actor"] or {}
+    creator_id = (issue["creator"] or {}).get("id")
+    if old != new and (
+        viewer in (old, new, actor.get("id")) or initial and creator_id == viewer
+    ):
+        action = _assignment_action(new, change["toAssignee"])
+        yield _event(
+            issue, "issue_assigned", action, change, actor, f"assignee:{change['id']}"
+        )
+    if change["toStateId"] and viewer in (
+        creator_id,
+        assignee_id,
+        old,
+        new,
+        actor.get("id"),
+    ):
+        state = change["toState"] or {}
+        closed = state.get("type") in ("completed", "canceled")
+        kind = "issue_closed" if closed else "issue_state"
+        action = (
+            "closed"
+            if closed
+            else f"changed state to {state.get('name', 'unknown')} on"
+        )
+        yield _event(issue, kind, action, change, actor, f"state:{change['id']}")
+
+
+def _creation_events(issue, viewer, assignee_id, assignee, has_initial_history):
     creator = issue["creator"] or {}
-    assigned = issue["assignee"] or {}
-    assignee = assigned.get("id")
-    assignee_name = assigned.get("displayName")
+    created = creator.get("id") == viewer
+    if created:
+        yield _event(
+            issue, "issue_created", "created", issue, creator, f"created:{issue['id']}"
+        )
+    if not has_initial_history and assignee_id and (assignee_id == viewer or created):
+        action = _assignment_action(assignee_id, assignee)
+        yield _event(
+            issue, "issue_assigned", action, issue, creator, f"initial:{issue['id']}"
+        )
+
+
+def _issue_events(issue, history, since, until, viewer):
+    created = _date(issue["createdAt"])
+    assignee = issue["assignee"] or {}
+    assignee_id = assignee.get("id")
+    has_initial_history = False
     for change in history:
-        if _date(change["createdAt"]) < since:
+        when = _date(change["createdAt"])
+        if when < since:
             break
         old, new = change["fromAssigneeId"], change["toAssigneeId"]
-        actor = change["actor"] or {}
-        actor_id = actor.get("id")
-        history_id = change["id"]
-        if old != new and viewer in (old, new, actor_id):
-            target = change["toAssignee"] or {}
-            name = target.get("displayName")
-            action = (
-                f"assigned to {name}" if name else "assigned" if new else "unassigned"
-            )
-            yield _event(
-                issue, "issue_assigned", action, change, actor, f"assignee:{history_id}"
-            )
-        if change["toStateId"] and viewer in (
-            creator.get("id"),
-            assignee,
-            old,
-            new,
-            actor_id,
-        ):
-            state = change["toState"] or {}
-            closed = state.get("type") in ("completed", "canceled")
-            kind = "issue_closed" if closed else "issue_state"
-            action = (
-                "closed"
-                if closed
-                else f"changed state to {state.get('name', 'unknown')} on"
-            )
-            yield _event(issue, kind, action, change, actor, f"state:{history_id}")
+        initial = when == created and old is None and new is not None
+        has_initial_history |= initial
+        if when < until:
+            yield from _change_events(issue, change, viewer, assignee_id, initial)
+        # Rewind even changes after the watermark to recover the assignee at each event.
         if old != new:
-            assignee = old
-            if old:
-                assignee_name = (change["fromAssignee"] or {}).get("displayName")
-            else:
-                assignee_name = None
-
-    if _date(issue["createdAt"]) >= since:
-        issue_id = issue["id"]
-        created = creator.get("id") == viewer
-        if created:
-            yield _event(
-                issue, "issue_created", "created", issue, creator, f"created:{issue_id}"
-            )
-        if assignee and (assignee == viewer or created):
-            action = f"assigned to {assignee_name}" if assignee_name else "assigned"
-            yield _event(
-                issue, "issue_assigned", action, issue, creator, f"initial:{issue_id}"
-            )
+            assignee_id, assignee = old, change["fromAssignee"]
+    if since <= created < until:
+        yield from _creation_events(
+            issue, viewer, assignee_id, assignee, has_initial_history
+        )
 
 
 def _history(issue, since, query):
@@ -163,7 +185,7 @@ def _history(issue, since, query):
     for page_number in range(1, _PAGE_LIMIT + 1):
         history.extend(page["nodes"])
         after = _next(page)
-        if after is None or _date(history[-1]["createdAt"]) < since:
+        if after is None or (history and _date(history[-1]["createdAt"]) < since):
             return history
         if page_number == _PAGE_LIMIT:
             break
@@ -171,52 +193,46 @@ def _history(issue, since, query):
     raise _PollFailure("Linear issue history exceeds page limit")
 
 
+def _nodes(query, name, document, variables):
+    after = None
+    for _ in range(_PAGE_LIMIT):
+        page = query(document, after=after, **variables)[name]
+        yield from page["nodes"]
+        after = _next(page)
+        if after is None:
+            return
+    raise _PollFailure(f"Linear {name} exceeds page limit")
+
+
 def _poll(cursor, query):
-    if cursor:
-        since, until, pages = json.loads(cursor)
-    else:
-        since, until, pages = _stamp(datetime.now(UTC) - timedelta(days=1)), None, {}
-    if until is None:
-        # Freeze the window while paging so a busy workspace can resume without dropping rows.
-        until = _stamp(datetime.now(UTC))
+    until = datetime.now(UTC)
+    since = _date(cursor) - _OVERLAP if cursor else until - timedelta(days=1)
     viewer = query("query ActivityViewer { viewer { id } }")["viewer"]["id"]
-    cutoff = _date(since)
+    # Never cap mutable updatedAt: an edit during pagination would eject the issue.
+    # Bound by creation time, page count, and the watermark on emitted issue history.
+    variables = {
+        "window": {"gte": _stamp(since)},
+        "until": _stamp(until),
+        "viewer": viewer,
+    }
     events = []
-    for name, document in (("issues", _ISSUES), ("comments", _COMMENTS)):
-        if name in pages and pages[name] is None:
-            continue
-        after = pages.get(name)
-        variables = {"window": {"gte": since, "lt": until}}
-        if name == "comments":
-            variables["viewer"] = viewer
-        for _ in range(_PAGE_LIMIT):
-            page = query(document, after=after, **variables)[name]
-            for node in page["nodes"]:
-                if name == "issues":
-                    events.extend(
-                        _issue_events(
-                            node, _history(node, cutoff, query), cutoff, viewer
-                        )
-                    )
-                elif node["issue"] and (node["user"] or {}).get("id") == viewer:
-                    events.append(
-                        _event(
-                            node["issue"],
-                            "comment",
-                            "commented on",
-                            node,
-                            node["user"],
-                            f"comment:{node['id']}",
-                        )
-                    )
-            after = _next(page)
-            if after is None:
-                break
-        pages[name] = after
-    if all(after is None for after in pages.values()):
-        # Replay a small overlap for issues edited while paging. IDs make replay safe.
-        return events, json.dumps([_stamp(_date(until) - _OVERLAP), None, {}])
-    return events, json.dumps([since, until, pages])
+    for issue in _nodes(query, "issues", _ISSUES, variables):
+        events.extend(
+            _issue_events(issue, _history(issue, since, query), since, until, viewer)
+        )
+    for comment in _nodes(query, "comments", _COMMENTS, variables):
+        if comment["issue"] and (comment["user"] or {}).get("id") == viewer:
+            events.append(
+                _event(
+                    comment["issue"],
+                    "comment",
+                    "commented on",
+                    comment,
+                    comment["user"],
+                    f"comment:{comment['id']}",
+                )
+            )
+    return events, _stamp(until)
 
 
 def poll(cursor: str | None) -> tuple[list[dict], str]:

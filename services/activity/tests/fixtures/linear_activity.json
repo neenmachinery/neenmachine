@@ -132,11 +132,25 @@
               "displayName": "Alex Example"
             },
             "assignee": {
-              "id": "69a345ae-f3e5-4f67-b7dc-50e07181c9b2",
-              "displayName": "Alex Example"
+              "id": "a13b615f-cf69-4ae5-b31f-8eda57e7eaf7",
+              "displayName": "Sam Example"
             },
             "history": {
-              "nodes": [],
+              "nodes": [
+                {
+                  "id": "83ce4147-cd72-42ef-bab7-ec5e108b7807",
+                  "createdAt": "2026-12-01T10:45:00.000Z",
+                  "actor": null,
+                  "fromAssigneeId": null,
+                  "fromAssignee": null,
+                  "toAssigneeId": "a13b615f-cf69-4ae5-b31f-8eda57e7eaf7",
+                  "toAssignee": {
+                    "displayName": "Sam Example"
+                  },
+                  "toStateId": null,
+                  "toState": null
+                }
+              ],
               "pageInfo": {
                 "hasNextPage": false,
                 "endCursor": null
@@ -178,6 +192,22 @@
                     "name": "Done",
                     "type": "completed"
                   }
+                },
+                {
+                  "id": "83ce4147-cd72-42ef-bab7-ec5e108b7808",
+                  "createdAt": "2026-12-01T10:43:00.000Z",
+                  "actor": {
+                    "id": "69a345ae-f3e5-4f67-b7dc-50e07181c9b2",
+                    "displayName": "Alex Example"
+                  },
+                  "fromAssigneeId": null,
+                  "fromAssignee": null,
+                  "toAssigneeId": "a13b615f-cf69-4ae5-b31f-8eda57e7eaf7",
+                  "toAssignee": {
+                    "displayName": "Sam Example"
+                  },
+                  "toStateId": null,
+                  "toState": null
                 }
               ],
               "pageInfo": {

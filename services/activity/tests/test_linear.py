@@ -36,7 +36,11 @@ def responses(monkeypatch):
             calls.append((operation, request["variables"]))
 
         def getresponse(self):
-            response = io.BytesIO(json.dumps(data[calls[-1][0]]).encode())
+            operation, variables = calls[-1]
+            payload = data[operation]
+            if callable(payload):
+                payload = payload(variables)
+            response = io.BytesIO(json.dumps(payload).encode())
             response.status = 200
             return response
 
@@ -63,8 +67,9 @@ def test_poll_maps_viewer_activity_and_replays_stable_ids(responses):
         ("issue_state", "changed state to In Progress on ENG-12 Fix login"),
         ("issue_closed", "closed ENG-12 Fix login"),
         ("issue_assigned", "assigned to Alex Example ENG-12 Fix login"),
+        ("issue_assigned", "assigned to Sam Example ENG-13 Fix signout"),
         ("issue_created", "created ENG-13 Fix signout"),
-        ("issue_assigned", "assigned to Alex Example ENG-13 Fix signout"),
+        ("issue_assigned", "assigned to Sam Example ENG-14 Fix footer"),
         ("comment", "commented on ENG-12 Fix login"),
     ]
     assert events[3]["occurred_at"] == "2026-12-01T10:50:00Z"
@@ -81,42 +86,80 @@ def test_poll_maps_viewer_activity_and_replays_stable_ids(responses):
         "extra": {},
     }
     assert len({event["external_id"] for event in events}) == len(events)
-    assert calls[1][1]["window"] == {"gte": "2026-11-30T11:02:00Z", "lt": _NOW}
+    assert calls[1][1]["window"] == {"gte": "2026-11-30T11:02:00Z"}
+    assert calls[1][1]["until"] == cursor == _NOW
     assert calls[2][1]["viewer"] == data["viewer"]["data"]["viewer"]["id"]
 
     replay, _ = linear.poll(cursor)
-    assert calls[4][1]["window"] == {"gte": "2026-12-01T10:57:00Z", "lt": _NOW}
+    assert calls[4][1]["window"] == {"gte": "2026-12-01T10:57:00Z"}
     assert {event["external_id"] for event in replay} == {
         events[0]["external_id"],
         events[-1]["external_id"],
     }
 
 
-def test_poll_resumes_at_page_limit_without_advancing_window(responses, monkeypatch):
+def test_issue_updated_past_watermark_keeps_earlier_transition(responses):
     data, calls = responses
+    moving, first, _ = data["issues"]["data"]["issues"]["nodes"]
+    moving["updatedAt"] = "2026-12-01T11:00:00Z"
+
+    def issues(variables):
+        if variables["after"] is None:
+            nodes, after = [first], "opaque-issues"
+            moving["updatedAt"] = "2026-12-01T11:03:00Z"
+        else:
+            assert variables["after"] == "opaque-issues"
+            window = variables["window"]
+            nodes = (
+                [moving]
+                if window["gte"] <= moving["updatedAt"] < window.get("lt", "9999")
+                else []
+            )
+            after = None
+        return {
+            "data": {
+                "issues": {
+                    "nodes": nodes,
+                    "pageInfo": {"hasNextPage": after is not None, "endCursor": after},
+                }
+            }
+        }
+
+    data["issues"] = issues
+    events, cursor = linear.poll(None)
+    assert any(
+        event["external_id"] == "state:83ce4147-cd72-42ef-bab7-ec5e108b7802"
+        for event in events
+    ), "an edit beyond the watermark must not hide the earlier closure"
+    assert cursor == _NOW
+    assert [operation for operation, _ in calls] == [
+        "viewer",
+        "issues",
+        "issues",
+        "comments",
+    ]
+
+
+def test_creation_history_prevents_duplicate_initial_assignment(responses):
+    events, _ = linear.poll(None)
+    assert [
+        event["external_id"]
+        for event in events
+        if event["kind"] == "issue_assigned" and "ENG-13" in event["title"]
+    ] == ["assignee:83ce4147-cd72-42ef-bab7-ec5e108b7807"], (
+        "the issue has one initial assignment, represented by its history record"
+    )
+
+
+def test_poll_fails_instead_of_returning_partial_page(responses, monkeypatch):
+    data, _ = responses
     monkeypatch.setattr(linear, "_PAGE_LIMIT", 1)
     data["issues"]["data"]["issues"]["pageInfo"] = {
         "hasNextPage": True,
         "endCursor": "opaque-issues",
     }
-    _, cursor = linear.poll(None)
-
-    data["issues"]["data"]["issues"] = {
-        "nodes": [],
-        "pageInfo": {"hasNextPage": False, "endCursor": None},
-    }
-    events, cursor = linear.poll(cursor)
-    assert events == []
-    assert calls[1][1]["window"] == calls[4][1]["window"]
-    assert calls[4][1]["after"] == "opaque-issues"
-    assert [operation for operation, _ in calls] == [
-        "viewer",
-        "issues",
-        "comments",
-        "viewer",
-        "issues",
-    ]
-    assert json.loads(cursor) == ["2026-12-01T10:57:00Z", None, {}]
+    with pytest.raises(RuntimeError, match="Linear issues exceeds page limit"):
+        linear.poll(None)
 
 
 def test_state_changes_on_former_assignment_use_history_pages(responses):
