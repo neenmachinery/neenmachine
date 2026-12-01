@@ -58,6 +58,8 @@ only run these commands for live jobs from the deploy checkout, on macOS with Bu
 - `bin/nm doctor`: check secret names (present or missing), `.env` permissions, rendered listener config, launchd jobs, and whether Funnel is off. read-only; exits nonzero on problems.
 - `bin/nm logs <name> [-f]`: show stdout and stderr from `NM_LOG_DIR` (`~/.neenmachine/logs` by default). use `caddy` for gateway logs.
 
+only the deploy checkout may talk to the live Caddy admin port (`127.0.0.1:2019`) or the `dev.neenmachine.*` launchd jobs. everywhere else, set `NM_CADDY_ADMIN_PORT` to `off` or a free port before rendering, starting, or reloading Caddy; the test suite sets `off`.
+
 use absolute paths under your home directory for custom `NM_HOME`, `NM_LOG_DIR`, and `NM_DATA_DIR`. only the deploy checkout should own the `dev.neenmachine.*` LaunchAgents in your user's `~/Library/LaunchAgents`.
 
 ## operations

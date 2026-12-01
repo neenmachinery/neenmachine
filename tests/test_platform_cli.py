@@ -43,7 +43,8 @@ def test_expose_and_unexpose_use_only_tailscale_serve(monkeypatch, tmp_path, cap
     monkeypatch.setenv("NM_GATEWAY_PORT", "8180")
     assert cli.main() == 0
 
-    monkeypatch.setenv("NM_GATEWAY_PORT", "2019")
+    monkeypatch.setenv("NM_CADDY_ADMIN_PORT", "8191")
+    monkeypatch.setenv("NM_GATEWAY_PORT", "8191")
     assert cli.main() == 1
     assert "Caddy admin port" in capsys.readouterr().err
 
