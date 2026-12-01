@@ -184,8 +184,9 @@ function dayLabel(iso: string) {
   return label === today ? 'today' : label === dayFormat.format(day) ? 'yesterday' : label
 }
 
+// The server builds item links (GitHub) or takes them from Linear; past 2 048 characters one is not parsed.
 function itemHref(url: string | null) {
-  if (!url) return null
+  if (!url || url.length > 2048) return null
   try {
     const parsed = new URL(url, window.location.origin)
     if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.href
