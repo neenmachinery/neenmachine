@@ -4,7 +4,8 @@ import { readJson } from '../api'
 import { Icon, PageHeader } from '../AppShell'
 import { ListDetail } from '../ListDetail'
 import { Time } from '../Time'
-import { ArtifactView, Glyph, Menu } from './artifact'
+import { Glyph, Menu } from '../ui'
+import { ArtifactView } from './artifact'
 
 export type Crumb = { id: string; name: string }
 export type Folder = Crumb & { parent_id: string | null; created_at: string }
@@ -112,7 +113,7 @@ export function Curl({ children }: { children: ReactNode }) {
 }
 
 // The type label of a file: its kind, or the extension for other files.
-const kindLabel = (item: Artifact) => (item.kind === 'other' ? /\.(\w{1,8})$/.exec(item.name)?.[1].toLowerCase() ?? 'file' : item.kind)
+export const kindLabel = (item: Artifact) => (item.kind === 'other' ? /\.(\w{1,8})$/.exec(item.name)?.[1].toLowerCase() ?? 'file' : item.kind)
 
 const day = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })
 const dayYear = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
@@ -222,12 +223,26 @@ export function Component() {
       setParams((current) => {
         const next = new URLSearchParams(current)
         if (query) next.set('q', query)
-        else next.delete('q')
+        else {
+          next.delete('q')
+          next.delete('everywhere')
+        }
+        // The selected row may not be in the new results (folders are left out of a search).
+        next.delete('id')
         return next
       }, { replace: true, preventScrollReset: true })
     }, 250)
     return () => window.clearTimeout(timer)
   }, [query, params, setParams])
+
+  // A row to focus once it renders, when the dialog that held focus closed with it (a new folder, a moved or deleted file).
+  const focusRow = useRef<string>(null)
+  useEffect(() => {
+    const row = focusRow.current && document.querySelector<HTMLElement>(`.list-column a[data-id="${CSS.escape(focusRow.current)}"]`)
+    if (!row) return
+    focusRow.current = null
+    if (document.activeElement === document.body) row.focus()
+  })
 
   // Backspace goes up one folder, as in Finder.
   useEffect(() => {
@@ -334,6 +349,7 @@ export function Component() {
       setItems(items.filter((item) => item.id !== id))
       setTotal(total - 1)
     }
+    focusRow.current = index >= 0 && next ? next.id : null
     setParams((current) => {
       const params = new URLSearchParams(current)
       if (index >= 0 && next) params.set('id', next.id)
@@ -379,9 +395,10 @@ export function Component() {
       <PageHeader title={<>
         <Crumbs path={path} />
         {current && (
-          <Menu label={`${current.name} folder actions`} icon="more">
+          // The key resets the menu when the folder changes: it must not stay open, mid-confirm, on the parent.
+          <Menu key={current.id} label={`${current.name} folder actions`} icon="more">
             {(close) => <FolderActions folder={current} onRenamed={() => { close(); void revalidate() }}
-              onDeleted={() => navigate(folderUrl(path.at(-2)?.id), { replace: true })} />}
+              onDeleted={() => { close(); navigate(folderUrl(path.at(-2)?.id), { replace: true }) }} />}
           </Menu>
         )}
       </>}>
@@ -403,6 +420,7 @@ export function Component() {
         <Menu label="new folder" icon="folder-plus" text="new folder">
           {(close) => <NewFolder parent={data.folder} onCreated={(folder) => {
             close()
+            focusRow.current = `folder-${folder.id}`
             setStatus(`created folder ${folder.name}.`)
             void revalidate()
           }} />}
