@@ -558,6 +558,7 @@ export function Component() {
 
   // "/" focuses search; escape in search clears it and gives the keys back to the list.
   const searchField = useRef<HTMLInputElement>(null)
+  const filterBar = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== '/' || ignoreHotkey(event)) return
@@ -584,7 +585,7 @@ export function Component() {
         {sources.map(source => <PollStatus key={source.name} source={source} />)}
       </div>
     </PageHeader>
-    <div className="filter-bar" role="search" aria-label="activity">
+    <div ref={filterBar} className="filter-bar" role="search" aria-label="activity">
       <FilterMenu label="source" value={source} options={sourceOptions} active={!!source} onChange={next => {
         const nextKind = kindUnder(next, kind)
         setFilter({ source: next, kind: nextKind === keyActivity ? null : nextKind })
@@ -610,7 +611,7 @@ export function Component() {
     <Timeline key={filter} query={filter} tick={tick} initial={filter === initialQuery && tick === 0 ? initial : undefined}
       onClear={source || kind !== keyActivity || q ? () => {
         // The button goes away with the empty state: focus moves to the first filter, not the page.
-        document.querySelector<HTMLElement>('.filter-bar button')?.focus()
+        filterBar.current?.querySelector('button')?.focus()
         setFilter({ source: null, kind: null, q: null })
       } : undefined} />
   </main>

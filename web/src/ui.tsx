@@ -45,9 +45,15 @@ export function Glyph({ name }: { name: string }) {
 
 // A press outside an open menu closes it and does nothing else, as in Linear: the click that ends the press
 // is swallowed, so it does not also open a row or press a button. A scroll, a key or the next press disarms it.
+// A modal dialog (the palette) that opens over the menu closes it too, and presses in that modal are its own.
 export function closeOnOutsidePress(inside: () => Node | null | undefined, close: () => void) {
+  const inOtherModal = (target: EventTarget | null) => {
+    const modal = (target as Element | null)?.closest?.('dialog[open]')
+    return !!modal && !modal.contains(inside() ?? null)
+  }
+  const onFocusIn = (event: FocusEvent) => inOtherModal(event.target) && close()
   const onPointerDown = (event: PointerEvent) => {
-    if (inside()?.contains(event.target as Node)) return
+    if (inside()?.contains(event.target as Node) || inOtherModal(event.target)) return
     close()
     const swallow = (event: Event) => {
       if (event.type === 'click') {
@@ -61,7 +67,11 @@ export function closeOnOutsidePress(inside: () => Node | null | undefined, close
     for (const type of disarm) window.addEventListener(type, swallow, true)
   }
   window.addEventListener('pointerdown', onPointerDown, true)
-  return () => window.removeEventListener('pointerdown', onPointerDown, true)
+  window.addEventListener('focusin', onFocusIn, true)
+  return () => {
+    window.removeEventListener('pointerdown', onPointerDown, true)
+    window.removeEventListener('focusin', onFocusIn, true)
+  }
 }
 
 // A button that opens a small popover under it. Escape or a click outside closes it; focus moves in on open
