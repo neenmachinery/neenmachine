@@ -1,0 +1,119 @@
+import json
+import sqlite3
+from contextlib import closing
+from datetime import datetime
+
+from nm_core.db import connect
+
+from .model import KINDS, Event, utc_timestamp
+
+
+def open_db() -> sqlite3.Connection:
+    db = connect("activity")
+    db.row_factory = sqlite3.Row
+    return db
+
+
+def initialize() -> None:
+    with closing(open_db()) as db, db:
+        db.executescript("""
+            CREATE TABLE IF NOT EXISTS events (
+                id INTEGER PRIMARY KEY,
+                source TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                title TEXT NOT NULL,
+                url TEXT,
+                scope TEXT,
+                actor TEXT,
+                occurred_at TEXT NOT NULL,
+                external_id TEXT NOT NULL,
+                extra TEXT NOT NULL,
+                UNIQUE (source, external_id)
+            );
+            CREATE INDEX IF NOT EXISTS events_timeline ON events (occurred_at, id);
+            CREATE TABLE IF NOT EXISTS source_state (
+                name TEXT PRIMARY KEY,
+                cursor TEXT,
+                last_polled_at TEXT,
+                last_success_at TEXT,
+                status TEXT NOT NULL,
+                error TEXT
+            );
+        """)
+        db.executemany(
+            "INSERT INTO source_state (name, status) VALUES (?, ?) ON CONFLICT(name) DO NOTHING",
+            [
+                (name, "not_configured" if name == "linear" else "never")
+                for name in KINDS
+            ],
+        )
+
+
+def upsert_events(db: sqlite3.Connection, events: list[Event]) -> None:
+    db.executemany(
+        """
+        INSERT INTO events (source, kind, title, url, scope, actor, occurred_at, external_id, extra)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(source, external_id) DO NOTHING
+        """,
+        [
+            (
+                e.source,
+                e.kind,
+                e.title,
+                e.url,
+                e.scope,
+                e.actor,
+                utc_timestamp(datetime.fromisoformat(e.occurred_at)),
+                e.external_id,
+                json.dumps(e.extra, separators=(",", ":"), allow_nan=False),
+            )
+            for e in events
+        ],
+    )
+
+
+def list_events(
+    *,
+    source: str | None,
+    kind: str | None,
+    q: str | None,
+    before: int | None,
+    limit: int,
+) -> dict:
+    filters, params = [], []
+    with closing(open_db()) as db:
+        if source:
+            filters.append("source = ?")
+            params.append(source)
+        if kind:
+            filters.append("kind = ?")
+            params.append(kind)
+        if q:
+            db.create_function("casefold", 1, str.casefold, deterministic=True)
+            filters.append("instr(casefold(title), ?) > 0")
+            params.append(q.casefold())
+        if before is not None:
+            filters.append(
+                "(occurred_at, id) < (SELECT occurred_at, id FROM events WHERE id = ?)"
+            )
+            params.append(before)
+        where = "WHERE " + " AND ".join(filters) if filters else ""
+        rows = db.execute(
+            f"""
+            SELECT id, source, kind, title, url, scope, actor, occurred_at
+            FROM events {where} ORDER BY occurred_at DESC, id DESC LIMIT ?
+            """,
+            (*params, limit + 1),
+        ).fetchall()
+    return {
+        "events": [dict(row) for row in rows[:limit]],
+        "next": str(rows[limit - 1]["id"]) if len(rows) > limit else None,
+    }
+
+
+def list_sources() -> dict:
+    with closing(open_db()) as db:
+        rows = db.execute(
+            "SELECT name, status, last_polled_at, last_success_at, error FROM source_state ORDER BY name"
+        ).fetchall()
+    return {"sources": [dict(row) for row in rows], "kinds": KINDS}
