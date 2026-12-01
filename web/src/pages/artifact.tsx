@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, type LoaderFunctionArgs, useLoaderData, useNavigate } from 'react-router'
 import { readJson } from '../api'
 import { parseCsv } from '../csv'
@@ -20,6 +20,30 @@ export function Component() {
   const [confirming, setConfirming] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState('')
+  const deleteButton = useRef<HTMLButtonElement>(null)
+  const cancelButton = useRef<HTMLButtonElement>(null)
+  const restoreFocus = useRef(false)
+
+  useEffect(() => {
+    if (confirming) {
+      cancelButton.current?.focus()
+      restoreFocus.current = true
+    } else if (restoreFocus.current) {
+      deleteButton.current?.focus()
+      restoreFocus.current = false
+    }
+  }, [confirming])
+
+  useEffect(() => {
+    if (!confirming || deleting) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      event.preventDefault()
+      setConfirming(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [confirming, deleting])
 
   // Uploads happen on the list page; here a dropped file must not make the browser leave the app.
   useEffect(() => {
@@ -72,13 +96,13 @@ export function Component() {
       <div className="artifact-actions">
         <a className="button" href={artifact.download_url} download={artifact.name}>download</a>
         {confirming ? (
-          <span className="confirm">
+          <span className="confirm" role="alert">
             <span>delete this file? this cannot be undone.</span>
             <button type="button" onClick={() => void remove()} disabled={deleting}>{deleting ? 'deleting…' : 'delete'}</button>
-            <button type="button" className="text-action" onClick={() => setConfirming(false)} disabled={deleting}>cancel</button>
+            <button ref={cancelButton} type="button" className="text-action" onClick={() => setConfirming(false)} disabled={deleting}>cancel</button>
           </span>
         ) : (
-          <button type="button" onClick={() => setConfirming(true)}>delete</button>
+          <button ref={deleteButton} type="button" onClick={() => setConfirming(true)}>delete</button>
         )}
       </div>
       <p className="alert" role="alert">{error}</p>

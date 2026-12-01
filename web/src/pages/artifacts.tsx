@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link, type LoaderFunctionArgs, useLoaderData, useNavigation, useSearchParams } from 'react-router'
+import { Link, type LoaderFunctionArgs, useLoaderData, useNavigation, useRevalidator, useSearchParams } from 'react-router'
 import { readJson } from '../api'
 import { Ago } from '../Time'
 
@@ -16,7 +16,7 @@ export type Artifact = {
 }
 
 type Listing = { items: Artifact[]; total: number }
-type Upload = { key: number; file: File; loaded: number; state: 'waiting' | 'uploading' | 'error'; error?: string }
+type Upload = { key: number; file: File; progress?: number; state: 'waiting' | 'uploading' | 'error'; error?: string }
 
 const api = '/artifacts/api'
 const pageSize = 50
@@ -56,17 +56,19 @@ export function errorText(status: number, body: string) {
 }
 
 // One XMLHttpRequest per file: fetch cannot report upload progress.
-function send(file: File, progress: (loaded: number) => void, signal: AbortSignal): Promise<Artifact> {
+function send(file: File, progress: (fraction?: number) => void, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     xhr.open('POST', `${api}/files`)
-    xhr.upload.onprogress = (event) => progress(event.loaded)
+    xhr.upload.onprogress = ({ lengthComputable, loaded, total }) => {
+      progress(lengthComputable && total > 0 ? Math.min(loaded / total, 1) : undefined)
+    }
     xhr.onload = () => {
       let body: unknown = null
       try {
         body = JSON.parse(xhr.responseText)
       } catch {}
-      if (xhr.status === 201 && isArtifact(body)) resolve(body as Artifact)
+      if (xhr.status === 201 && isArtifact(body)) resolve()
       else reject(new Error(errorText(xhr.status, xhr.responseText)))
     }
     xhr.onerror = () => reject(new Error('cannot reach the artifacts service. check the connection and try again.'))
@@ -84,12 +86,13 @@ export function Component() {
   const data = useLoaderData<typeof loader>()
   const [params, setParams] = useSearchParams()
   const navigation = useNavigation()
+  const { revalidate } = useRevalidator()
   const [query, setQuery] = useState(data.q)
-  // The q this page last put in the URL, and the q of the results on screen.
+  // The q this page last put in the URL.
   const pushed = useRef(data.q)
-  const shownQ = useRef(data.q)
-  shownQ.current = data.q
-  // The loader gives the first page; "more" pages and new uploads are added here until the next load.
+  const shown = useRef(data)
+  shown.current = data
+  // The loader gives the first page; "more" pages are added here until the next load.
   const [loaded, setLoaded] = useState(data)
   const [items, setItems] = useState(data.items)
   const [total, setTotal] = useState(data.total)
@@ -135,9 +138,8 @@ export function Component() {
   async function loadMore() {
     setMore('loading')
     try {
-      const q = data.q
-      const page = await list(q, items.length)
-      if (shownQ.current !== q) return setMore('idle')
+      const page = await list(data.q, items.length)
+      if (shown.current !== data) return setMore('idle')
       setItems((current) => [...current, ...page.items.filter((item) => !current.some(({ id }) => id === item.id))])
       setTotal(page.total)
       setMore('idle')
@@ -153,7 +155,7 @@ export function Component() {
   async function upload(files: File[]) {
     if (!files.length) return
     const batch: Upload[] = files.map((file) => ({
-      key: nextKey.current++, file, loaded: 0,
+      key: nextKey.current++, file,
       ...(file.size > data.maxBytes ? { state: 'error', error: `larger than the ${size(data.maxBytes)} limit` } : { state: 'waiting' }),
     }))
     // A new batch clears the errors of the last one.
@@ -162,25 +164,24 @@ export function Component() {
     queue.current.push(...batch.filter(({ state }) => state === 'waiting'))
     if (!idle) return
     // Upload one file at a time, so each gets the full connection and a clear progress bar.
+    const signal = stop.current!.signal
     let done = 0
     while (queue.current.length) {
       const { key, file } = queue.current[0]
       update(key, { state: 'uploading' })
       setStatus(`uploading ${file.name}`)
       try {
-        const artifact = await send(file, (loaded) => update(key, { loaded }), stop.current!.signal)
+        await send(file, (progress) => update(key, { progress }), signal)
         setUploads((current) => current.filter((upload) => upload.key !== key))
-        if (artifact.name.toLowerCase().includes(shownQ.current.toLowerCase())) {
-          setItems((current) => [artifact, ...current])
-          setTotal((current) => current + 1)
-        }
         done++
       } catch (error) {
         update(key, { state: 'error', error: (error as Error).message })
       }
       queue.current.shift()
     }
+    if (signal.aborted) return
     setStatus(done ? `uploaded ${done} file${done === 1 ? '' : 's'}.` : '')
+    if (done) void revalidate()
   }
 
   // Files dropped anywhere on the page upload; the browser must not open them instead.
@@ -237,11 +238,11 @@ export function Component() {
       <div className="upload-panel">
         {uploads.some(({ state }) => state !== 'error') && (
           <ul className="uploads">
-            {uploads.filter(({ state }) => state !== 'error').map(({ key, file, loaded, state }) => (
+            {uploads.filter(({ state }) => state !== 'error').map(({ key, file, progress, state }) => (
               <li key={key}>
                 <span className="upload-name">{file.name}</span>
-                <progress max={file.size || 1} value={state === 'waiting' ? 0 : loaded} aria-label={`${file.name} upload`} />
-                <span className="muted">{state === 'waiting' ? 'waiting' : `${Math.floor((loaded / (file.size || 1)) * 100)}%`}</span>
+                <progress value={state === 'waiting' ? 0 : progress} aria-label={`${file.name} upload`} />
+                <span className="muted">{state === 'waiting' ? 'waiting' : progress === undefined ? 'uploading…' : `${Math.floor(progress * 100)}%`}</span>
               </li>
             ))}
           </ul>
