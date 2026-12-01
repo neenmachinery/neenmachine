@@ -11,7 +11,7 @@ const phone = '(max-width: 700px)'
 // Keys: up/down or j/k move, enter opens the row's href, escape closes the panel.
 // With `group`, consecutive rows with the same group name sit under one sticky heading.
 // `children` follow the rows in the list column (load more, errors).
-export function ListDetail<T extends { id: string }>({ items, title, meta, panel, href, group, children }: {
+export function ListDetail<T extends { id: string }>({ items, title, meta, panel, href, link, group, children }: {
   items: T[]
   title: (item: T) => ReactNode
   meta: (item: T) => ReactNode
@@ -19,6 +19,8 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
   panel: (id: string, item: T | undefined) => ReactNode
   // Enter opens this: an app path in place, or an http(s) URL in a new tab. null does nothing.
   href: (item: T) => string | null
+  // Where a click on the row goes instead of selecting it (a folder opens). Keys still select it.
+  link?: (item: T) => string | null
   group?: (item: T) => string
   children?: ReactNode
 }) {
@@ -108,7 +110,7 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
             <ul className="rows">
               {rows.map((item) => (
                 <li key={item.id} className={item.id === selected ? 'row selected' : 'row'}>
-                  <Link to={`?${withId(item.id)}`} preventScrollReset data-id={item.id} aria-current={item.id === selected || undefined}>{title(item)}</Link>
+                  <Link to={link?.(item) ?? `?${withId(item.id)}`} preventScrollReset data-id={item.id} aria-current={item.id === selected || undefined}>{title(item)}</Link>
                   {meta(item)}
                 </li>
               ))}
