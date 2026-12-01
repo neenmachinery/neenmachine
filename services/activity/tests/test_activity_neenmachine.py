@@ -1,4 +1,4 @@
-from nm_svc_activity.neenmachine import _diff
+from nm_svc_activity.neenmachine import _artifact_events, _diff
 
 
 def test_snapshot_transitions():
@@ -34,6 +34,8 @@ def test_snapshot_transitions():
         "run_failed",
         "disk_low",
     ]
+    assert events[0].url is None
+
     assert events[2].occurred_at == "2026-11-30T10:00:00.000000Z"
     events, cursor = _diff(after, 8, 10, cursor, observed)
     assert events == []
@@ -50,3 +52,34 @@ def test_snapshot_transitions():
         "2026-11-30T10:20:00.000000Z",
     )
     assert [event.kind for event in events] == ["disk_low"]
+
+
+def test_artifact_listing_maps_uploads_with_stable_ids():
+    # Two uploads of the same content are distinct events.
+    uploaded = {
+        "id": "first-upload",
+        "name": "notes.pdf",
+        "sha256": "same-content",
+        "created_at": "2026-12-01T06:30:00+01:00",
+        "raw_url": "/artifacts/api/files/first-upload/raw",
+    }
+    second = {**uploaded, "id": "second-upload"}
+    listing = {"items": [second, {**uploaded, "created_at": "invalid"}, uploaded]}
+    events = _artifact_events(listing)
+    assert [event.external_id for event in events] == [
+        "artifact_uploaded:second-upload",
+        "artifact_uploaded:first-upload",
+    ]
+    assert _artifact_events({"items": [uploaded]}) == events[1:]
+    event = events[0]
+    assert (event.source, event.kind, event.scope) == (
+        "neenmachine",
+        "artifact_uploaded",
+        "artifacts",
+    )
+    assert (event.title, event.occurred_at, event.url) == (
+        "uploaded notes.pdf",
+        "2026-12-01T05:30:00.000000Z",
+        None,
+    )
+    assert len(_artifact_events({"items": [uploaded] * 51})) == 50
