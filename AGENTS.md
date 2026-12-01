@@ -59,7 +59,7 @@ use absolute paths under your home directory for custom `NM_HOME`, `NM_LOG_DIR`,
 ## operations
 
 - first deploy (after merge): from a repo worktree, `git fetch origin` and `git worktree add --detach ~/fun/machine/.worktrees/deploy origin/dev`. use that deploy checkout, never the primary checkout. from deploy, run `uv sync --locked && bin/nm up`.
-- tailnet only: from deploy, run `bin/nm expose` with the same `NM_GATEWAY_PORT` as `bin/nm up` (default `8080`). the cli defaults to `/Applications/Tailscale.app/Contents/MacOS/Tailscale`; override it with `NM_TAILSCALE` if needed. funnel is forbidden without approval.
+- tailnet only: from deploy, run `bin/nm expose` with the same `NM_GATEWAY_PORT` as `bin/nm up` (default `8080`). the cli defaults to `/Applications/Tailscale.app/Contents/MacOS/Tailscale`; override it with `NM_TAILSCALE` if needed. funnel is forbidden.
 - update: `deploy=~/fun/machine/.worktrees/deploy; git -C "$deploy" fetch && git -C "$deploy" checkout --detach origin/dev && (cd "$deploy" && bin/nm up)`. save the previous sha before updating.
 - check from deploy: `bin/nm status`. from a tailnet client: `curl https://<machine>.<tailnet>.ts.net/`, replacing the placeholders.
 - rollback: from deploy, `git checkout --detach <previous-sha> && bin/nm up`. if rolling back removes a service, run `bin/nm down <name>` before changing revisions.

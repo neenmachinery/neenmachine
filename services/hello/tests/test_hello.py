@@ -15,7 +15,8 @@ def test_lifespan_renders_persisted_heartbeat_and_stops_scheduler(
 
     stopped = []
 
-    def wait_for_shutdown(manifest, stop):
+    def wait_for_shutdown(manifest, stop, *, ready):
+        ready.set_result(None)
         if stop.wait(5):
             stopped.append(current_thread())
 

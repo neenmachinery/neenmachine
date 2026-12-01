@@ -9,6 +9,7 @@ from nm_core.manifest import LOOPBACK
 from .render import module_name
 
 _APP = """from asyncio import to_thread
+from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from pathlib import Path
 from threading import Event, Thread
@@ -28,8 +29,17 @@ manifest = load_manifest(repo / "services" / "{name}" / "service.toml")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     stop = Event()
-    scheduler = Thread(target=run_scheduler, args=(manifest, stop))
+    ready: Future[None] = Future()
+    scheduler = Thread(
+        target=run_scheduler, args=(manifest, stop), kwargs={{"ready": ready}}, daemon=True
+    )
     scheduler.start()
+    try:
+        await to_thread(ready.result, timeout=10)
+    except BaseException:
+        # Startup timed out or failed; do not wait for a stuck scheduler.
+        stop.set()
+        raise
     try:
         yield
     finally:

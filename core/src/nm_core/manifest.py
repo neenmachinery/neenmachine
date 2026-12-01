@@ -32,6 +32,7 @@ class Manifest:
     directory: Path
     public: bool = False
     schedule: tuple[Schedule, ...] = ()
+    run_retention: int = 100
     host: Literal["127.0.0.1"] = field(default=LOOPBACK, init=False)
 
 
@@ -67,7 +68,8 @@ def load_manifest(path: Path) -> Manifest:
     """Load one service.toml, or raise ManifestError with its path and the problem.
 
     Top-level keys: name, route, port, optional host (loopback only), public
-    (default False), and schedule (default empty). Unknown keys are errors.
+    (default False), schedule (default empty), and run_retention (default 100).
+    Unknown keys are errors.
     This validates target syntax only; it does not import service code.
     """
     try:
@@ -77,7 +79,15 @@ def load_manifest(path: Path) -> Manifest:
         raise ManifestError(f"{path}: cannot read manifest as UTF-8 TOML") from None
 
     try:
-        unknown = data.keys() - {"name", "route", "port", "host", "public", "schedule"}
+        unknown = data.keys() - {
+            "name",
+            "route",
+            "port",
+            "host",
+            "public",
+            "schedule",
+            "run_retention",
+        }
         if unknown:
             raise ValueError(f"unknown manifest keys: {', '.join(sorted(unknown))}")
         name = service_slug(data.get("name"))
@@ -92,8 +102,17 @@ def load_manifest(path: Path) -> Manifest:
         public = data.get("public", False)
         if not isinstance(public, bool):
             raise TypeError("public must be a boolean")
+        run_retention = data.get("run_retention", 100)
+        if type(run_retention) is not int or run_retention < 1:
+            raise ValueError("run_retention must be a positive integer")
         return Manifest(
-            name, route, port, path.parent, public, _schedules(data.get("schedule", []))
+            name,
+            route,
+            port,
+            path.parent,
+            public,
+            _schedules(data.get("schedule", [])),
+            run_retention,
         )
     except (TypeError, ValueError) as exc:
         raise ManifestError(f"{path}: {exc}") from None
