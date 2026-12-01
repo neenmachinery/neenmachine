@@ -10,9 +10,9 @@ type Page = { path: string; name: string; lazy: () => Promise<object> }
 const pages: Page[] = [
   { path: '/activity', name: 'activity', lazy: () => import('./pages/activity') },
   { path: '/artifacts', name: 'artifacts', lazy: () => import('./pages/artifacts') },
-  { path: '/relay', name: 'relay', lazy: () => import('./pages/relay') },
   { path: '/tts', name: 'tts', lazy: () => import('./pages/tts') },
   { path: '/hello', name: 'hello', lazy: () => import('./pages/hello') },
+  { path: '/relay', name: 'relay', lazy: () => import('./pages/relay') },
 ]
 
 // Detail routes: pages that are not in the nav.
