@@ -7,6 +7,7 @@ members = [
     "neenmachine",
     "neenmachine-core",
     "neenmachine-platform",
+    "neenmachine-service-activity",
     "neenmachine-service-artifacts",
     "neenmachine-service-hello",
     "neenmachine-tts",
@@ -685,6 +686,7 @@ source = { virtual = "." }
 dependencies = [
     { name = "neenmachine-core" },
     { name = "neenmachine-platform" },
+    { name = "neenmachine-service-activity" },
     { name = "neenmachine-service-artifacts" },
     { name = "neenmachine-service-hello" },
     { name = "neenmachine-tts" },
@@ -702,6 +704,7 @@ dev = [
 requires-dist = [
     { name = "neenmachine-core", editable = "core" },
     { name = "neenmachine-platform", editable = "platform" },
+    { name = "neenmachine-service-activity", editable = "services/activity" },
     { name = "neenmachine-service-artifacts", editable = "services/artifacts" },
     { name = "neenmachine-service-hello", editable = "services/hello" },
     { name = "neenmachine-tts", editable = "services/tts" },
@@ -744,6 +747,17 @@ requires-dist = [
     { name = "neenmachine-core", editable = "core" },
     { name = "uvicorn" },
 ]
+
+[[package]]
+name = "neenmachine-service-activity"
+version = "0.1.0"
+source = { editable = "services/activity" }
+dependencies = [
+    { name = "neenmachine-core" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "neenmachine-core", editable = "core" }]
 
 [[package]]
 name = "neenmachine-service-artifacts"

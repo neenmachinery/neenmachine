@@ -90,7 +90,9 @@ move blobs to an ssd from the deploy checkout: stop the service with `bin/nm dow
 
 ## read-only github integration
 
-use `nm_core.github` for pull requests, workflow runs, and repository events. set `NM_GITHUB_REPOS` to a comma-separated list of `owner/name` entries in the environment or `.env`. only allowlisted repositories can be queried, and the module uses `gh api` with GET only. `bin/nm doctor` checks whether the current shell can use the `gh` credential. the module relies on the `gh` login; `gh` may refresh an expiring credential itself, which is not a repository write.
+use `nm_core.github` for pull requests, workflow runs, and events. services authenticate with `GH_TOKEN` from the gitignored `.env`; `gh` login is only a fallback for local development. `bin/nm doctor` reports whether the manifest's required token is present. every request uses `gh api` with GET only, even if the token has write scopes.
+
+set `NM_GITHUB_REPOS` to a comma-separated list of `owner/name` entries in the environment or `.env` for repo-scoped queries. those queries require an allowlisted repo. the authenticated user's event feed is not repo-scoped.
 
 ## checks and git
 

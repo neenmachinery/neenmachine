@@ -9,6 +9,7 @@ type Page = { path: string; name: string; lazy: () => Promise<object> }
 const pages: Page[] = [
   { path: '/tts', name: 'tts', lazy: () => import('./pages/tts') },
   { path: '/hello', name: 'hello', lazy: () => import('./pages/hello') },
+  { path: '/activity', name: 'activity', lazy: () => import('./pages/activity') },
 ]
 
 const router = createBrowserRouter([

@@ -5,6 +5,7 @@ requires-python = ">=3.12"
 dependencies = [
     "neenmachine-core",
     "neenmachine-platform",
+    "neenmachine-service-activity",
     "neenmachine-service-artifacts",
     "neenmachine-service-hello",
     "neenmachine-tts",
@@ -23,6 +24,7 @@ neenmachine-platform = { workspace = true }
 neenmachine-tts = { workspace = true }
 nm-svc-dashboard = { workspace = true }
 neenmachine-service-hello = { workspace = true }
+neenmachine-service-activity = { workspace = true }
 neenmachine-service-artifacts = { workspace = true }
 
 [tool.uv.workspace]
