@@ -76,6 +76,7 @@ def service_args(repo: Path, service: Manifest) -> list[str]:
         LOOPBACK,
         "--port",
         str(service.port),
+        "--no-access-log",
     ]
 
 
