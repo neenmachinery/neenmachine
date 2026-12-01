@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { Link, type LoaderFunctionArgs, useLoaderData, useRevalidator } from 'react-router'
 import { readJson } from '../api'
 import { Ago, date } from '../Time'
+import { size } from './artifacts'
 
 type Job = {
   name: string
@@ -18,10 +19,14 @@ type Service = {
   schedule: Job[]
 }
 
+type Disk = { total: number; free: number } | null
+type Storage = { data: Disk; artifacts: Disk; shared: boolean | null }
+
 type Snapshot = {
   checked_at: string
   error: string | null
   services: Service[]
+  storage: Storage
   revision: string
 }
 
@@ -58,8 +63,17 @@ function JobLine({ job }: { job: Job }) {
   )
 }
 
+const free = (disk: Disk) => (disk ? `${size(disk.free)} free of ${size(disk.total)}` : 'unknown')
+
+// One volume reads as one value; separate devices get a label each.
+export function storageText({ data, artifacts, shared }: Storage) {
+  if (!data && !artifacts) return 'storage unknown'
+  if (shared) return `storage: ${free(data)}`
+  return `data ${free(data)} · artifacts ${free(artifacts)}`
+}
+
 export function Component() {
-  const { checked_at, error, services } = useLoaderData<typeof loader>()
+  const { checked_at, error, services, storage } = useLoaderData<typeof loader>()
   const { revalidate, state } = useRevalidator()
   useEffect(() => {
     const timer = window.setInterval(() => void revalidate(), 30_000)
@@ -73,6 +87,7 @@ export function Component() {
       <h1 className="sr-only">services</h1>
       <div className="summary">
         {error ? <span>services unknown</span> : down ? <span><strong>{down} down</strong>, {services.length - down} up</span> : <span>all {services.length} up</span>}
+        <span>{storageText(storage)}</span>
         <span>checked <Ago iso={checked_at} /></span>
         <button type="button" className="text-action" onClick={() => void revalidate()} disabled={state === 'loading'}>
           {state === 'loading' ? 'checking…' : 'refresh'}
