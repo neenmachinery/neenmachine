@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm'
 import remarkParse from 'remark-parse'
 import remarkRehype from 'remark-rehype'
 import { unified } from 'unified'
+import { highlight } from './highlight'
 
 // The parse of untrusted markdown (PR, issue, comment and ticket bodies, markdown files) the way GitHub
 // shows it: GFM, plus raw HTML that passes the sanitizer's GitHub schema (details, summary, img, br, sub,
@@ -20,14 +21,17 @@ export function parseMarkdown(text: string, repo?: string): Hast {
   return processor.runSync(processor.parse(text), text) as Hast
 }
 
-export type Hast = { type: string; tagName?: string; value?: string; properties?: { className?: unknown }; children?: Hast[] }
+// `html` is set on the `code` of a fence in a known language: highlight.js output (escaped text and <span class>).
+export type Hast = { type: string; tagName?: string; value?: string; properties?: { className?: unknown }; children?: Hast[]; html?: string }
 const maxDepth = 32
 
 // Elements nested deeper than `maxDepth` (a body of `> > > ...` or `1. 1. 1. ...`) become their plain
 // text, so rendering cannot run out of stack. The walks stop at the cap or use their own stack.
-// It also drops source positions, which the page does not use: the tree crosses to the page as a copy.
+// It also drops source positions, which the page does not use: the tree crosses to the page as a copy,
+// and highlights code fences.
 function flattenDeep(node: Hast & { position?: unknown }, depth = 0) {
   delete node.position
+  if (node.tagName === 'pre') highlightFence(node)
   if (!node.children) return
   if (depth < maxDepth) {
     for (const child of node.children) flattenDeep(child, depth + 1)
@@ -41,6 +45,15 @@ function flattenDeep(node: Hast & { position?: unknown }, depth = 0) {
     else if (next.children) stack.push(...[...next.children].reverse())
   }
   node.children = [{ type: 'text', value: text }]
+}
+
+function highlightFence(pre: Hast) {
+  const code = pre.children?.[0]
+  if (code?.tagName !== 'code' || !code.children?.every((child) => child.type === 'text')) return
+  const classes = Array.isArray(code.properties?.className) ? code.properties.className as string[] : []
+  const language = classes.find((name) => name.startsWith('language-'))?.slice(9).toLowerCase()
+  const html = language && highlight(code.children.map((child) => child.value).join('').replace(/\n$/, ''), language)
+  if (html) code.html = html
 }
 
 // A small mdast walk: text outside links and code gets GitHub references and emoji shortcodes, and

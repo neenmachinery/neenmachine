@@ -3,7 +3,7 @@ import { Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLo
 import { readJson } from '../api'
 import { Icon, PageHeader } from '../AppShell'
 import { ListDetail } from '../ListDetail'
-import { usePrefetchMarkdown } from '../Markdown'
+import { usePrefetchTextWorker } from '../textWorker'
 import { Time } from '../Time'
 import { Glyph, Menu } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
@@ -179,7 +179,7 @@ export function Component() {
   const { revalidate } = useRevalidator()
   // The selected row may not be in the new results (folders are left out of a search).
   const [query, setQuery] = useUrlSearch({ drop: ['id'], dropWhenCleared: ['everywhere'] })
-  usePrefetchMarkdown()
+  usePrefetchTextWorker()
   const shown = useRef(data)
   shown.current = data
   // The loader gives the first page; "more" pages are added here until the next load.

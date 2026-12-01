@@ -2,8 +2,9 @@ import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useRevalidator, useSearchParams } from 'react-router'
 import { PageHeader } from '../AppShell'
 import { ListDetail } from '../ListDetail'
-import { highlightCap, languageOf, useHighlighter } from '../Code'
-import { Markdown, usePrefetchMarkdown } from '../Markdown'
+import { languageOf, useHighlight } from '../Code'
+import { Markdown } from '../Markdown'
+import { usePrefetchTextWorker } from '../textWorker'
 import type { MarkdownProps } from '../Markdown'
 import { Ago, date, Time } from '../Time'
 import { readJson } from '../api'
@@ -302,12 +303,14 @@ function BodyText({ text, truncated, empty, markdown }: { text: Text; truncated:
   </>
 }
 
-// Each line is highlighted on its own (a comment or string across lines loses its color); the +/- stays plain.
+// One highlight request per diff, each line highlighted on its own (a comment or string across lines
+// loses its color); the +/- stays plain.
 function Diff({ patch, language }: { patch: string; language?: string }) {
-  const highlighter = useHighlighter(!!language && patch.length <= highlightCap)
-  return <pre className="diff"><code>{patch.split('\n').map((line, n) => {
+  const lines = patch.split('\n')
+  const highlighted = useHighlight(lines.map((line) => line.slice(1)).join('\n'), language, true)?.split('\n')
+  return <pre className="diff"><code>{lines.map((line, n) => {
     if (line.startsWith('@@')) return <span key={n} className="hunk">{line}</span>
-    const html = language && line.length > 1 && highlighter?.highlight(line.slice(1), language)
+    const html = line.length > 1 && highlighted?.[n]
     return <span key={n} className={line[0] === '+' ? 'add' : line[0] === '-' ? 'del' : undefined}>
       {html ? <>{line[0]}<span className="hljs" dangerouslySetInnerHTML={{ __html: html }} /></> : line || ' '}
     </span>
@@ -476,7 +479,7 @@ export function Component() {
     return next
   }, { replace: true, preventScrollReset: true })
   const [search, setSearch] = useUrlSearch({ drop: ['id'], trim: true })
-  usePrefetchMarkdown()
+  usePrefetchTextWorker()
 
   // Quiet refresh: once a minute while the tab is visible, and at once when it comes back after that.
   const [tick, setTick] = useState(0)

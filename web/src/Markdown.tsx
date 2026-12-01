@@ -1,8 +1,8 @@
 import { toJsxRuntime } from 'hast-util-to-jsx-runtime'
 import { type ComponentType, type JSX, useEffect, useMemo, useState } from 'react'
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime'
-import { Code } from './Code'
 import type { Hast } from './markdownParse'
+import { textWorker } from './textWorker'
 
 // Untrusted markdown (PR, issue, comment and ticket bodies, markdown files) the way GitHub shows it.
 // `repo` (owner/name) is the GitHub repository the text belongs to: it links @user, #123, owner/repo#123
@@ -12,16 +12,17 @@ type Context = { repo?: string; event?: number | string; itemUrl?: string }
 
 export type MarkdownProps = { text: string } & Context
 
-// The parse runs in a worker with a deadline (see `createParser`); a body it cannot finish shows as text.
+// The parse runs in the text worker with a deadline (see textWorker.ts); a body it cannot finish shows as text.
 export function Markdown({ text, ...context }: MarkdownProps) {
   const { repo, event, itemUrl } = context
   const [parsed, setParsed] = useState<{ text: string; repo?: string; tree: Hast | null }>()
-  useEffect(() => parser.parse(text, repo, (tree) => setParsed({ text, repo, tree })), [text, repo])
+  useEffect(() => textWorker.parse(text, repo, (tree) => setParsed({ text, repo, tree })), [text, repo])
   const tree = parsed && parsed.text === text && parsed.repo === repo ? parsed.tree : undefined
   const content = useMemo(() => tree && renderTree(tree, { repo, event, itemUrl }), [tree, repo, event, itemUrl])
   // One wrapper in every state, so the body never remounts (an opened <details> stays open).
   return <div className="markdown" aria-busy={tree === undefined}>
-    {tree === null ? <><p className="muted">too complex to render; showing the text.</p><pre className="markdown-plain">{text}</pre></> : content}
+    {tree === undefined && <p className="muted markdown-loading">loading…</p>}
+    {tree === null ? <><p className="muted">cannot render this text right now; showing it as text.</p><pre className="markdown-plain">{text}</pre></> : content}
   </div>
 }
 
@@ -29,76 +30,6 @@ export function Markdown({ text, ...context }: MarkdownProps) {
 export function renderTree(tree: Hast, context: Context) {
   const components = makeComponents(context) as never
   return toJsxRuntime(tree as never, { Fragment, jsx, jsxs, components, ignoreInvalidStyle: true, passKeys: true, passNode: true })
-}
-
-type Done = (tree: Hast | null) => void
-type Job = { id: number; text: string; repo?: string; done: Done }
-
-// Parses in a worker, one body at a time. Each parse has `deadline` ms once the worker has started;
-// past it, or when the worker fails, the worker is terminated, the body gets null (shown as text) and a
-// fresh worker takes the next body. A crafted body (quadratic emphasis, deep nesting, a huge table)
-// therefore costs at most `deadline` of a background thread, never the page.
-export function createParser(start: () => Worker, deadline = 1000) {
-  let worker: Worker | undefined
-  let ready = false
-  let current: (Job & { timer?: ReturnType<typeof setTimeout> }) | undefined
-  const queue: Job[] = []
-  let ids = 0
-  const settle = (tree: Hast | null) => {
-    const job = current!
-    clearTimeout(job.timer)
-    current = undefined
-    job.done(tree)
-    next()
-  }
-  const fail = () => {
-    worker?.terminate()
-    worker = undefined
-    if (current) settle(null)
-  }
-  // The clock starts when the worker has loaded, so a slow network on the first body is not a timeout.
-  const time = () => { if (current && ready) current.timer ??= setTimeout(fail, deadline) }
-  const warm = () => {
-    if (worker) return worker
-    worker = start()
-    ready = false
-    worker.onmessage = ({ data }: MessageEvent<{ id: number; tree?: Hast }>) => {
-      if (data.id === 0) { ready = true; time() } else if (data.id === current?.id) settle(data.tree ?? null)
-    }
-    worker.onerror = fail
-    return worker
-  }
-  const next = () => {
-    if (current || queue.length === 0) return
-    current = queue.shift()!
-    warm().postMessage({ id: current.id, text: current.text, repo: current.repo })
-    time()
-  }
-  return {
-    warm: () => void warm(),
-    // Returns a cancel function: a queued body drops; a running body's reply is ignored.
-    parse(text: string, repo: string | undefined, done: Done) {
-      const job: Job = { id: ++ids, text, repo, done }
-      queue.push(job)
-      next()
-      return () => {
-        if (queue.includes(job)) queue.splice(queue.indexOf(job), 1)
-        else if (current?.id === job.id) current.done = () => {}
-      }
-    },
-  }
-}
-
-// One worker for the page, kept for the life of the tab: bodies on a panel and on the next panels reuse
-// it, so only the first body pays its start. It is replaced only after a timeout or a failure.
-const parser = createParser(() => new Worker(new URL('./markdown.worker.ts', import.meta.url), { type: 'module' }))
-
-// Pages with a detail panel start the worker while the browser is idle, so the first panel opens at once.
-export function usePrefetchMarkdown() {
-  useEffect(() => {
-    const idle = window.requestIdleCallback ?? ((run: () => void) => setTimeout(run, 1)) // Safari has none.
-    idle(() => parser.warm())
-  }, [])
 }
 
 type Components = { [Key in keyof JSX.IntrinsicElements]?: ComponentType<JSX.IntrinsicElements[Key] & { node?: Hast }> | keyof JSX.IntrinsicElements }
@@ -151,13 +82,20 @@ function Image({ src, alt, title, width, height, context }: { src?: string; alt?
 
 let mermaidCount = 0
 let mermaidQueue: Promise<unknown> = Promise.resolve()
+// Mermaid parses and lays out on the main thread (it needs the DOM), and its cost grows about 4x per 2x
+// of a node-only flowchart. The largest real diagram seen is under 1 000 characters; at this size the
+// worst crafted one blocks the page for about NN ms. Larger diagrams draw only when asked.
+export const mermaidCap = 3000
 
 // A mermaid diagram as SVG. Mermaid loads only when a diagram is on the page; strict security sanitizes
 // labels and turns off click handlers. Diagrams render one at a time (mermaid keeps global state).
 function Mermaid({ code }: { code: string }) {
   const [svg, setSvg] = useState<string>()
   const [failed, setFailed] = useState(false)
+  const [asked, setAsked] = useState(false)
+  const draw = code.length <= mermaidCap || asked
   useEffect(() => {
+    if (!draw) return
     let live = true
     const dark = window.matchMedia('(prefers-color-scheme: dark)').matches
     mermaidQueue = mermaidQueue.then(async () => {
@@ -169,9 +107,10 @@ function Mermaid({ code }: { code: string }) {
       if (live) setSvg(drawn.svg)
     }).catch(() => live && setFailed(true))
     return () => { live = false }
-  }, [code])
+  }, [code, draw])
   if (svg) return <div className="mermaid" role="img" aria-label="diagram" dangerouslySetInnerHTML={{ __html: svg }} />
   return <>
+    {!draw && <p className="muted">diagram too large to draw; showing its source. <button type="button" className="text-action" onClick={() => setAsked(true)}>draw diagram</button></p>}
     <pre><code>{code}</code></pre>
     {failed && <p className="muted">cannot draw this mermaid diagram; showing its source.</p>}
   </>
@@ -193,8 +132,8 @@ function makeComponents(context: Context): Components {
       if (code?.tagName !== 'code' || !code.children?.every((child) => child.type === 'text')) return <pre>{children}</pre>
       const text = code.children.map((child) => child.value).join('').replace(/\n$/, '')
       const classes = Array.isArray(code.properties?.className) ? code.properties.className as string[] : []
-      const language = classes.find((name) => name.startsWith('language-'))?.slice(9).toLowerCase()
-      return language === 'mermaid' ? <Mermaid code={text} /> : <pre><Code text={text} language={language} /></pre>
+      if (classes.some((name) => name.toLowerCase() === 'language-mermaid')) return <Mermaid code={text} />
+      return <pre>{code.html ? <code className="hljs" dangerouslySetInnerHTML={{ __html: code.html }} /> : <code>{text}</code>}</pre>
     },
   }
 }

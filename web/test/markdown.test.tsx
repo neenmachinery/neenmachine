@@ -1,7 +1,8 @@
 import { expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { createParser, renderTree } from '../src/Markdown'
+import { renderTree } from '../src/Markdown'
 import { type Hast, parseMarkdown } from '../src/markdownParse'
+import { createTextWorker } from '../src/textWorker'
 
 // The worker's pipeline called directly, then the page's components.
 const html = (text: string, repo?: string) =>
@@ -44,7 +45,8 @@ const gfm: [string, string, string[], string[]?, string?][] = [
   ['task list', '- [ ] open\n- [x] done', ['<input type="checkbox" disabled=""/> open', '<input type="checkbox" disabled="" checked=""/> done']],
   ['table', '| a | b |\n|:-|-:|\n| 1 | **2** |', ['<th style="text-align:left">a</th>', '<td style="text-align:right"><strong>2</strong></td>']],
   ['nested quote', '> a\n> > b', ['<blockquote>\n<p>a</p>\n<blockquote>\n<p>b</p>']],
-  ['code fence keeps its text', '```python\ndef f(): pass\n```', ['<pre><code>def f(): pass</code></pre>']],
+  ['code fence is highlighted in the parse', '```python\ndef f(): pass\n```', ['<pre><code class="hljs"><span class="hljs-keyword">def</span> <span class="hljs-title function_">f</span>(): <span class="hljs-keyword">pass</span></code></pre>']],
+  ['code fence in an unknown language keeps its text', '```text\n<b>x</b>\n```', ['<pre><code>&lt;b&gt;x&lt;/b&gt;</code></pre>']],
   ['mermaid fence shows its source until drawn', '```mermaid\nflowchart LR\n  A --> B\n```', ['flowchart LR\n  A --&gt; B']],
   ['details and summary', '<details><summary>more</summary>\n\nhidden **text**\n\n</details>', ['<details><summary>more</summary>', '<strong>text</strong>']],
   ['inline html', 'a<br>b H<sub>2</sub>O x<sup>2</sup> <kbd>K</kbd>', ['a<br/>b', '<sub>2</sub>', '<sup>2</sup>', '<kbd>K</kbd>']],
@@ -111,59 +113,86 @@ test.each(slow)('the pipeline ends on %s', (_, text) => {
   if (tree) expect(tree.type).toBe('root')
 }, 60_000) // Not a speed bound: the CR row takes seconds (that is why the worker has a deadline).
 
-// A fake worker: answers each body with `answer`, or never when it returns undefined.
-function fakeWorkers(answer: (text: string) => Hast | 'error' | undefined) {
+// A fake worker: answers each request (its text or code) with `answer`, or never when it returns undefined.
+// With `load: false` the worker fails before it has loaded (its script is gone).
+type Answer = Hast | string | null | 'error' | undefined
+function fakeWorkers(answer: (input: string) => Answer, load = true) {
   const started: { terminated: boolean }[] = []
   const start = () => {
     const worker = {
       terminated: false, onmessage: null as ((event: { data: unknown }) => void) | null, onerror: null as (() => void) | null,
-      postMessage({ id, text }: { id: number; text: string }) {
-        const reply = answer(text)
+      postMessage({ id, text, code }: { id: number; text?: string; code?: string }) {
+        const reply = answer(text ?? code!)
         queueMicrotask(() => {
           if (worker.terminated) return
           if (reply === 'error') worker.onerror?.()
-          else if (reply) worker.onmessage?.({ data: { id, tree: reply } })
+          else if (reply !== undefined) worker.onmessage?.({ data: text === undefined ? { id, html: reply } : { id, tree: reply } })
         })
       },
       terminate() { worker.terminated = true },
     }
     started.push(worker)
-    queueMicrotask(() => worker.onmessage?.({ data: { id: 0 } })) // Loaded.
+    queueMicrotask(() => load ? worker.onmessage?.({ data: { id: 0 } }) : worker.onerror?.())
     return worker as unknown as Worker
   }
   return { start, started }
 }
-const parsed = (parser: ReturnType<typeof createParser>, text: string) => new Promise<Hast | null>((done) => parser.parse(text, undefined, done))
+type TextWorker = ReturnType<typeof createTextWorker>
+const parsed = (worker: TextWorker, text: string) => new Promise<Hast | null>((done) => worker.parse(text, undefined, done))
+const highlighted = (worker: TextWorker, code: string) => new Promise<string | null>((done) => worker.highlight(code, 'ts', false, done))
 const root: Hast = { type: 'root', children: [] }
 
 test('a body past the deadline shows as text, and a fresh worker parses the next body', async () => {
   const { start, started } = fakeWorkers((text) => text === 'slow' ? undefined : root)
-  const parser = createParser(start, 1)
-  expect(await parsed(parser, 'slow')).toBeNull()
+  const worker = createTextWorker(start, 1)
+  expect(await parsed(worker, 'slow')).toBeNull()
   expect(started[0].terminated).toBe(true)
-  expect(await parsed(parser, 'fast')).toBe(root)
+  expect(await parsed(worker, 'fast')).toBe(root)
   expect(started.length).toBe(2)
 })
 
 test('a worker failure shows the body as text and restarts the worker', async () => {
   const { start, started } = fakeWorkers((text) => text === 'boom' ? 'error' : root)
-  const parser = createParser(start, 60_000)
-  const [failed, next] = await Promise.all([parsed(parser, 'boom'), parsed(parser, 'next')])
+  const worker = createTextWorker(start, 60_000)
+  const [failed, next] = await Promise.all([parsed(worker, 'boom'), parsed(worker, 'next')])
   expect(failed).toBeNull()
   expect(next).toBe(root)
-  expect(started.map((worker) => worker.terminated)).toEqual([true, false])
+  expect(started.map((one) => one.terminated)).toEqual([true, false])
+})
+
+// [case, the worker's answer to the code, deadline]: code that is not highlighted in time shows as text.
+const plainCode: [string, Answer, number][] = [
+  ['past the deadline', undefined, 1],
+  ['worker error', 'error', 60_000],
+  ['unknown language', null, 60_000],
+]
+
+test.each(plainCode)('highlight: %s -> plain text, and the next request is highlighted', async (_, answer, deadline) => {
+  const { start } = fakeWorkers((code) => code === 'hostile' ? answer : '<span>ok</span>')
+  const worker = createTextWorker(start, deadline)
+  expect(await highlighted(worker, 'hostile')).toBeNull()
+  expect(await highlighted(worker, 'next')).toBe('<span>ok</span>')
+})
+
+test('a worker that fails before it loads is not started again; every request shows as text', async () => {
+  const { start, started } = fakeWorkers(() => root, false)
+  const worker = createTextWorker(start, 60_000)
+  expect(await parsed(worker, 'a')).toBeNull()
+  expect(await Promise.all([parsed(worker, 'b'), highlighted(worker, 'c')])).toEqual([null, null])
+  worker.warm()
+  expect(started.length).toBe(1)
 })
 
 test('a cancelled body is dropped or its reply ignored', async () => {
   const seen: string[] = []
   const { start } = fakeWorkers((text) => (seen.push(text), root))
-  const parser = createParser(start, 60_000)
+  const worker = createTextWorker(start, 60_000)
   const replies: string[] = []
-  const cancelRunning = parser.parse('running', undefined, () => replies.push('running'))
-  const cancelQueued = parser.parse('queued', undefined, () => replies.push('queued'))
+  const cancelRunning = worker.parse('running', undefined, () => replies.push('running'))
+  const cancelQueued = worker.parse('queued', undefined, () => replies.push('queued'))
   cancelRunning()
   cancelQueued()
-  expect(await parsed(parser, 'last')).toBe(root)
+  expect(await parsed(worker, 'last')).toBe(root)
   expect(replies).toEqual([])
   expect(seen).toEqual(['running', 'last'])
 })
@@ -172,9 +201,10 @@ test('mentions and refs link only for github text', () => {
   expect(html('@a #1 35c0db8')).not.toContain('<a ')
 })
 
-// Our own steps (references, the depth cap, the table cut) must stay linear. Inputs where upstream
-// micromark is super-linear (nesting, `*_`, `www.a_`) are bounded by the worker deadline instead.
-test('adversarial input at the 64 KiB field cap renders in linear time', () => {
+// Our own steps (references, the depth cap, the table cut) must stay linear. Upstream micromark and
+// highlight.js grammars are super-linear on some inputs (nesting, `*_`, `www.a_`, a ts fence of `_`):
+// those are bounded by the worker deadline instead, not by this test.
+test('our own steps at the 64 KiB field cap stay linear', () => {
   // ratio instead of wall clock, so a slow CI runner cannot trip it: linear is ~8x, quadratic is ~64x
   const units = ['[', '![', '[a](', '*', '`', '<', '_a', '#1 ', ':a', '<div>', '<details>', '|a|b\n|-|-\n' + 'x\n'.repeat(40)]
   const run = (bytes: number) => {

@@ -1,26 +1,18 @@
 import { useEffect, useState } from 'react'
+import { textWorker } from './textWorker'
 
-type Highlighter = typeof import('./highlight')
-let loading: Promise<Highlighter> | undefined
-let loaded: Highlighter | undefined
+// Text above this size stays plain: highlighting it would take longer than the worker's deadline.
+const highlightCap = 200_000
 
-// Text above this size stays plain: highlighting it would block the page.
-export const highlightCap = 200_000
-
-// The lazy highlighter once it has loaded, when `wanted`; undefined before that or if it fails to load.
-export function useHighlighter(wanted: boolean) {
-  const [module, setModule] = useState(loaded)
+// highlight.js HTML for `code` from the text worker (one request); null before it answers, for an
+// unknown language, past the deadline or on a failure: the caller shows plain text.
+export function useHighlight(code: string, language: string | undefined, lines = false) {
+  const [done, setDone] = useState<{ code: string; language: string; html: string | null }>()
   useEffect(() => {
-    if (!wanted || module) return
-    let live = true
-    loading ??= import('./highlight')
-    loading.then((found) => {
-      loaded = found
-      if (live) setModule(found)
-    }, () => { /* The text stays plain. */ })
-    return () => { live = false }
-  }, [wanted, module])
-  return wanted ? module : undefined
+    if (!language || code.length > highlightCap) return
+    return textWorker.highlight(code, language, lines, (html) => setDone({ code, language, html }))
+  }, [code, language, lines])
+  return done && done.code === code && done.language === language ? done.html : null
 }
 
 // The highlight.js language name for a file name: its extension, which highlight.js knows as an alias.
@@ -32,7 +24,6 @@ export function languageOf(name: string | null | undefined) {
 
 // One block of code, highlighted when the language is known and the text is not too large.
 export function Code({ text, language }: { text: string; language?: string }) {
-  const highlighter = useHighlighter(!!language && text.length <= highlightCap)
-  const html = language && highlighter?.highlight(text, language)
+  const html = useHighlight(text, language)
   return html ? <code className="hljs" dangerouslySetInnerHTML={{ __html: html }} /> : <code>{text}</code>
 }
