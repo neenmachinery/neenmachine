@@ -1,7 +1,9 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { Link, type LoaderFunctionArgs, useLoaderData, useNavigation, useRevalidator, useSearchParams } from 'react-router'
+import { Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useNavigation, useRevalidator, useSearchParams } from 'react-router'
 import { readJson } from '../api'
+import { ListDetail } from '../ListDetail'
 import { Ago } from '../Time'
+import { ArtifactView } from './artifact'
 
 export type Artifact = {
   id: string
@@ -36,6 +38,16 @@ export async function loader({ request }: LoaderFunctionArgs) {
     fetch(`${api}/limits`, { signal: request.signal, cache: 'no-store' }).then((r) => readJson<{ max_bytes: number }>(r, (b) => typeof b?.max_bytes === 'number')),
   ])
   return { q, ...listing, maxBytes: limits.max_bytes }
+}
+
+// Moving the selection (`?id=`) keeps the loaded rows and their "more" pages; other changes reload.
+export function shouldRevalidate({ currentUrl, nextUrl, defaultShouldRevalidate }: ShouldRevalidateFunctionArgs) {
+  const rest = (url: URL) => {
+    const params = new URLSearchParams(url.search)
+    params.delete('id')
+    return `${url.pathname}?${params}`
+  }
+  return currentUrl.search !== nextUrl.search && rest(currentUrl) === rest(nextUrl) ? false : defaultShouldRevalidate
 }
 
 const units = ['kilobyte', 'megabyte', 'gigabyte', 'terabyte']
@@ -143,7 +155,12 @@ export function Component() {
     if (query === (params.get('q') ?? '')) return
     const timer = window.setTimeout(() => {
       pushed.current = query
-      setParams(query ? { q: query } : {}, { replace: true, preventScrollReset: true })
+      setParams((current) => {
+        const next = new URLSearchParams(current)
+        if (query) next.set('q', query)
+        else next.delete('q')
+        return next
+      }, { replace: true, preventScrollReset: true })
     }, 250)
     return () => window.clearTimeout(timer)
   }, [query, params, setParams])
@@ -224,6 +241,22 @@ export function Component() {
     }
   })
 
+  // A deleted file leaves the list; the selection moves to the next row, or the previous at the end.
+  function removed(id: string) {
+    const index = items.findIndex((item) => item.id === id)
+    const next = items[index + 1] ?? items[index - 1]
+    if (index >= 0) {
+      setItems(items.filter((item) => item.id !== id))
+      setTotal(total - 1)
+    }
+    setParams((current) => {
+      const params = new URLSearchParams(current)
+      if (index >= 0 && next) params.set('id', next.id)
+      else params.delete('id')
+      return params
+    }, { replace: true, preventScrollReset: true })
+  }
+
   const searching = navigation.state === 'loading' && navigation.location.pathname === '/artifacts'
   const errors = uploads.filter(({ state }) => state === 'error')
 
@@ -277,18 +310,20 @@ export function Component() {
       {items.length === 0 ? (
         <p className="muted">{data.q ? 'no file names match. try a shorter search.' : 'no files yet. drop a file here or choose upload.'}</p>
       ) : (
-        <ul className="entries">
-          {items.map((item) => (
-            <li key={item.id}>
-              <Link to={`/artifacts/${item.id}`} viewTransition>{item.name}</Link>
-              <p className="meta">
-                <span>{item.kind === 'other' ? item.mime : item.kind}</span>
-                <span>{size(item.size)}</span>
-                <Ago iso={item.created_at} />
-              </p>
-            </li>
-          ))}
-        </ul>
+        <ListDetail
+          items={items}
+          title={(item) => item.name}
+          meta={(item) => (
+            <p className="meta">
+              <span>{item.kind === 'other' ? item.mime : item.kind}</span>
+              <span>{size(item.size)}</span>
+              <Ago iso={item.created_at} />
+            </p>
+          )}
+          href={(item) => `/artifacts/${item.id}`}
+          hint={<>choose a file to preview it here. <kbd>↑</kbd> <kbd>↓</kbd> or <kbd>j</kbd> <kbd>k</kbd> move, <kbd>enter</kbd> opens the full page.</>}
+          panel={(id, item) => <Panel key={id} id={id} item={item} onDeleted={() => removed(id)} />}
+        />
       )}
       {items.length < total && (
         <p className="more">
@@ -301,5 +336,36 @@ export function Component() {
 
       {dragging && <div className="drop-target" aria-hidden="true">drop to upload</div>}
     </main>
+  )
+}
+
+// The selected file: from the loaded rows, else fetched by id (a reload on a later page, or a shared link).
+function Panel({ id, item, onDeleted }: { id: string; item?: Artifact; onDeleted: () => void }) {
+  const [fetched, setFetched] = useState<Artifact | 'missing' | { error: string }>()
+  useEffect(() => {
+    if (item) return
+    const controller = new AbortController()
+    void (async () => {
+      try {
+        const response = await fetch(`${api}/files/${encodeURIComponent(id)}`, { signal: controller.signal, cache: 'no-store' })
+        setFetched(response.status === 404 ? 'missing' : await readJson<Artifact>(response, isArtifact))
+      } catch (error) {
+        if (!controller.signal.aborted) setFetched({ error: error instanceof TypeError ? 'cannot reach the artifacts service.' : (error as Error).message })
+      }
+    })()
+    return () => controller.abort()
+  }, [id, item])
+
+  const artifact = item ?? fetched
+  if (!artifact) return <p className="muted" role="status">loading…</p>
+  if (artifact === 'missing') return <p className="muted">file not found. it was deleted, or the link is wrong.</p>
+  if ('error' in artifact) return <p className="alert" role="alert">{artifact.error}</p>
+  return (
+    <>
+      <h2 className="artifact-name">{artifact.name}</h2>
+      <ArtifactView artifact={artifact} onDeleted={onDeleted}>
+        <Link to={`/artifacts/${artifact.id}`} viewTransition>open full page</Link>
+      </ArtifactView>
+    </>
   )
 }
