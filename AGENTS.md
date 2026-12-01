@@ -75,7 +75,7 @@ use absolute paths under your home directory for custom `NM_HOME`, `NM_LOG_DIR`,
 
 ## read-only github integration
 
-use `nm_core.github` for pull requests, workflow runs, and repository events. set `NM_GITHUB_REPOS` to a comma-separated list of `owner/name` entries in the environment or `.env`. only allowlisted repositories can be queried, and the module uses `gh api` with GET only. `bin/nm doctor` checks whether the current shell can use the `gh` credential.
+use `nm_core.github` for pull requests, workflow runs, and repository events. set `NM_GITHUB_REPOS` to a comma-separated list of `owner/name` entries in the environment or `.env`. only allowlisted repositories can be queried, and the module uses `gh api` with GET only. `bin/nm doctor` checks whether the current shell can use the `gh` credential. the module relies on the `gh` login; `gh` may refresh an expiring credential itself, which is not a repository write.
 
 ## checks and git
 

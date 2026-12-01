@@ -80,8 +80,29 @@ def _invalid_response() -> GitHubError:
 
 
 def _get(endpoint: str) -> tuple[object, dict[bytes, bytes]]:
-    env = dict(os.environ, GH_PROMPT_DISABLED="1")
-    env.pop("GH_DEBUG", None)
+    env = {
+        key: os.environ[key]
+        for key in (
+            "PATH",
+            "HOME",
+            "GH_CONFIG_DIR",
+            "GH_HOST",
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+            "XDG_CONFIG_HOME",
+            "XDG_RUNTIME_DIR",
+            "DBUS_SESSION_BUS_ADDRESS",
+        )
+        if key in os.environ
+    }
+    env.update(
+        GH_NO_UPDATE_NOTIFIER="1",
+        GH_PROMPT_DISABLED="1",
+        GH_NO_EXTENSION_UPDATE_NOTIFIER="1",
+        GH_TELEMETRY="0",
+    )
     try:
         result = subprocess.run(
             ("gh", "api", "--method", "GET", "--include", "--", endpoint),
@@ -93,8 +114,12 @@ def _get(endpoint: str) -> tuple[object, dict[bytes, bytes]]:
         )
     except subprocess.TimeoutExpired:
         raise GitHubError("timeout", "GitHub query timed out") from None
+    except FileNotFoundError:
+        raise GitHubError("cli_missing", "GitHub CLI is not installed") from None
     except OSError:
         raise GitHubError("cli", "could not run the GitHub CLI") from None
+    if result.returncode == 4:  # gh exit code for authentication required
+        raise GitHubError("auth", "GitHub CLI is not logged in")
 
     # Only fixed diagnostics and validated numeric metadata leave this function on errors.
     parts = re.split(rb"\r?\n\r?\n", result.stdout, maxsplit=1)
@@ -142,15 +167,6 @@ def _get(endpoint: str) -> tuple[object, dict[bytes, bytes]]:
         raise _invalid_response() from None
 
 
-def credential_available() -> bool:
-    """Check the current shell's gh credential without reporting account data."""
-    try:
-        user, _ = _get("user")
-        return bool(_field(user, "login", str))
-    except GitHubError:
-        return False
-
-
 def _repository(name: str) -> str:
     if not isinstance(name, str) or not _REPO.fullmatch(name):
         raise GitHubError("repository", "invalid GitHub repository name")
@@ -167,6 +183,16 @@ def _field[T](record: object, key: str, expected: type[T]) -> T:
     return value
 
 
+def _check_repo(record: object, key: str, repo: str) -> None:
+    name = _field(record, key, str)
+    if not name.isascii() or name.lower() != repo:
+        raise _invalid_response()
+
+
+def _pull_repo(data: object) -> dict:
+    return _field(_field(data, "base", dict), "repo", dict)
+
+
 def _nullable[T](record: dict, key: str, expected: type[T]) -> T | None:
     return (
         None if key in record and record[key] is None else _field(record, key, expected)
@@ -177,7 +203,10 @@ def _pages(
     endpoint: str, *, query: dict[str, str] | None = None, items_key: str | None = None
 ) -> Iterator[list]:
     for page in range(1, _PAGE_CAP + 1):
-        params = urlencode(dict(query or {}, per_page=100, page=page))
+        try:
+            params = urlencode(dict(query or {}, per_page=100, page=page))
+        except UnicodeEncodeError:
+            raise GitHubError("ref", "invalid GitHub branch encoding") from None
         payload, headers = _get(f"{endpoint}?{params}")
         items = _field(payload, items_key, list) if items_key else payload
         if not isinstance(items, list):
@@ -205,25 +234,44 @@ class GitHub:
             else frozenset()
         )
 
+    def credential_status(self) -> str:
+        """Probe the current shell's gh login only when configured; return a safe category."""
+        if not self._allowed:
+            return "not configured"
+        try:
+            user, _ = _get("user")
+            return "ok" if _field(user, "login", str) else "other"
+        except GitHubError as exc:
+            if exc.status == 401:
+                return "not logged in"
+            return {
+                "cli_missing": "gh missing",
+                "auth": "not logged in",
+                "timeout": "timeout",
+                "rate_limit": "rate limited",
+            }.get(exc.kind, "other")
+
     def _repo(self, name: str) -> str:
         repo = _repository(name)
         if repo not in self._allowed:
             raise GitHubError("allowlist", "GitHub repository is not allowlisted")
-        return f"repos/{repo}"
+        return repo
 
     def open_pull_requests(self, repo: str) -> list[PullRequest]:
         """Read open PRs and their mergeability (None while GitHub computes it)."""
-        endpoint = f"{self._repo(repo)}/pulls"
-        numbers = {
-            _field(pr, "number", int): None
-            for page in _pages(endpoint, query={"state": "open"})
-            for pr in page
-        }
+        repo = self._repo(repo)
+        endpoint = f"repos/{repo}/pulls"
+        numbers = {}
+        for page in _pages(endpoint, query={"state": "open"}):
+            for pr in page:
+                _check_repo(_pull_repo(pr), "full_name", repo)
+                numbers[_field(pr, "number", int)] = None
         pulls = []
         for number in numbers:
             if number <= 0:
                 raise _invalid_response()
             data, _ = _get(f"{endpoint}/{number}")
+            _check_repo(_pull_repo(data), "full_name", repo)
             if _field(data, "state", str) != "open":
                 continue
             pulls.append(
@@ -251,7 +299,8 @@ class GitHub:
         self, repo: str, *, head_sha: str | None = None, branch: str | None = None
     ) -> list[WorkflowRun]:
         """Read Actions run outcomes by exact head SHA or branch, not required-check policy."""
-        endpoint = f"{self._repo(repo)}/actions/runs"
+        repo = self._repo(repo)
+        endpoint = f"repos/{repo}/actions/runs"
         if (
             isinstance(head_sha, str)
             and branch is None
@@ -267,21 +316,25 @@ class GitHub:
             query = {"branch": branch}
         else:
             raise GitHubError("ref", "supply exactly one head SHA or branch")
-        return [
-            WorkflowRun(
-                id=_field(run, "id", int),
-                name=_field(run, "name", str),
-                head_sha=_field(run, "head_sha", str),
-                status=_field(run, "status", str),
-                conclusion=_nullable(run, "conclusion", str),
-            )
-            for page in _pages(endpoint, query=query, items_key="workflow_runs")
-            for run in page
-        ]
+        runs = []
+        for page in _pages(endpoint, query=query, items_key="workflow_runs"):
+            for run in page:
+                _check_repo(_field(run, "repository", dict), "full_name", repo)
+                runs.append(
+                    WorkflowRun(
+                        id=_field(run, "id", int),
+                        name=_field(run, "name", str),
+                        head_sha=_field(run, "head_sha", str),
+                        status=_field(run, "status", str),
+                        conclusion=_nullable(run, "conclusion", str),
+                    )
+                )
+        return runs
 
     def poll_events(self, repo: str, cursor: str | None = None) -> EventPoll:
         """Read retained events, stopping at the last seen ID. An absent old ID is a gap."""
-        endpoint = f"{self._repo(repo)}/events"
+        repo = self._repo(repo)
+        endpoint = f"repos/{repo}/events"
         if cursor is not None and (
             not isinstance(cursor, str) or not _EVENT_ID.fullmatch(cursor)
         ):
@@ -289,6 +342,7 @@ class GitHub:
         seen: dict[str, RepositoryEvent] = {}
         for page in _pages(endpoint):
             for row in page:
+                _check_repo(_field(row, "repo", dict), "name", repo)
                 event_id = _field(row, "id", str)
                 if not _EVENT_ID.fullmatch(event_id):
                     raise _invalid_response()

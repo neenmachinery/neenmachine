@@ -2,6 +2,7 @@ import json
 import subprocess
 import traceback
 from collections import deque
+from functools import partial
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -10,6 +11,7 @@ from nm_core.github import GitHub, GitHubError
 
 # Minimal REST response fixtures with account and repository data redacted.
 _PULL = {
+    "base": {"repo": {"full_name": "Example/Repo"}},
     "state": "open",
     "title": "Example pull request",
     "updated_at": "2026-11-30T10:00:00Z",
@@ -21,6 +23,7 @@ _PULL = {
     "mergeable_state": "unknown",
 }
 _RUN = {
+    "repository": {"full_name": "Example/Repo"},
     "id": 11,
     "name": "CI",
     "head_sha": "1" * 40,
@@ -44,6 +47,7 @@ def response(payload, headers=b"", *, status=200, stderr=b""):
 
 def event(number):
     return {
+        "repo": {"name": "Example/Repo"},
         "id": str(number),
         "type": "PushEvent",
         "created_at": f"2026-11-30T10:00:{number:02d}Z",
@@ -95,8 +99,8 @@ def test_pull_pages_follow_next_and_get_mergeability(fake_gh):
     client, calls, replies = fake_gh
     replies.extend(
         [
-            response([{"number": 2}], _NEXT),
-            response([{"number": 1}]),
+            response([dict(_PULL, number=2)], _NEXT),
+            response([dict(_PULL, number=1)]),
             response(_PULL),
             response(dict(_PULL, mergeable=False, mergeable_state="dirty")),
         ]
@@ -116,6 +120,27 @@ def test_pull_pages_follow_next_and_get_mergeability(fake_gh):
     assert pulls[0].updated_at == "2026-11-30T10:00:00Z"
     assert pulls[0].mergeable is None
     assert pulls[1].mergeable is False and pulls[1].mergeable_state == "dirty"
+
+
+@pytest.mark.parametrize("query", ["pull", "workflow", "event"])
+def test_rejects_renamed_repository_responses(fake_gh, query):
+    client, _, replies = fake_gh
+    renamed = "example/renamed"
+    pull = dict(_PULL, number=1, base={"repo": {"full_name": renamed}})
+    if query == "pull":
+        replies.extend([response([dict(_PULL, number=1)]), response(pull)])
+        read = client.open_pull_requests
+    elif query == "workflow":
+        replies.append(
+            response({"workflow_runs": [dict(_RUN, repository={"full_name": renamed})]})
+        )
+        read = partial(client.workflow_runs, branch="main")
+    else:
+        replies.append(response([dict(event(1), repo={"name": renamed})]))
+        read = client.poll_events
+    with pytest.raises(GitHubError, match="unexpected GitHub response") as error:
+        read("example/repo")
+    assert error.value.kind == "response"
 
 
 def test_workflow_filters_are_get_query_data_not_cli_arguments(fake_gh):
@@ -195,10 +220,13 @@ def test_errors_omit_headers_child_output_and_query_data(fake_gh, capsys):
         ("http", 404, None, None),
         ("response", None, None, None),
         ("timeout", None, None, None),
-        ("cli", None, None, None),
+        ("cli_missing", None, None, None),
+        ("ref", None, None, None),
     ]:
         with pytest.raises(GitHubError) as error:
-            client.workflow_runs("example/repo", branch=private)
+            client.workflow_runs(
+                "example/repo", branch=private + "\ud800" if kind == "ref" else private
+            )
         exc = error.value
         assert (exc.kind, exc.status, exc.retry_after, exc.reset_at) == (
             kind,
