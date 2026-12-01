@@ -1,0 +1,429 @@
+"""Durable presence, delivery cursors and paired message retention."""
+
+import secrets
+import sqlite3
+from contextlib import closing, contextmanager
+from datetime import UTC, datetime
+from hashlib import sha256
+from time import time
+from uuid import uuid4
+
+from nm_core.db import connect
+
+TTL = 86400
+LEASE = 90
+CAP = 100_000
+PRUNE_BATCH = 1000
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS machines (
+    id TEXT PRIMARY KEY, slug TEXT NOT NULL, secret BLOB NOT NULL UNIQUE,
+    created_at REAL NOT NULL, revoked_at REAL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS live_machine_slug ON machines(slug) WHERE revoked_at IS NULL;
+CREATE TABLE IF NOT EXISTS enrollment_tokens (
+    id TEXT PRIMARY KEY, secret BLOB NOT NULL UNIQUE,
+    created_at REAL NOT NULL, expires_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS recipient_cursors (
+    key INTEGER PRIMARY KEY,
+    machine_id TEXT NOT NULL REFERENCES machines(id), project_id TEXT NOT NULL,
+    session_id TEXT NOT NULL, name TEXT NOT NULL,
+    acked_cursor INTEGER NOT NULL, updated_at REAL NOT NULL,
+    UNIQUE (machine_id, project_id, session_id, name)
+);
+CREATE TABLE IF NOT EXISTS joins (
+    id TEXT PRIMARY KEY, secret BLOB NOT NULL UNIQUE,
+    recipient INTEGER NOT NULL UNIQUE REFERENCES recipient_cursors(key),
+    address TEXT NOT NULL, lease_expires_at REAL NOT NULL,
+    highest_issued_cursor INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS joins_address ON joins(address, lease_expires_at);
+CREATE TABLE IF NOT EXISTS messages (
+    id TEXT PRIMARY KEY, sender INTEGER NOT NULL REFERENCES recipient_cursors(key),
+    "from" TEXT NOT NULL, from_session_id TEXT NOT NULL,
+    "to" TEXT NOT NULL, to_session_id TEXT NOT NULL,
+    kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, in_reply_to TEXT,
+    created_at REAL NOT NULL, expires_at REAL NOT NULL, acknowledged_at REAL
+);
+CREATE TABLE IF NOT EXISTS replay (
+    cursor INTEGER PRIMARY KEY AUTOINCREMENT,
+    recipient INTEGER NOT NULL REFERENCES recipient_cursors(key),
+    message_id TEXT UNIQUE NOT NULL REFERENCES messages(id) ON DELETE RESTRICT,
+    created_at REAL NOT NULL, expires_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS replay_recipient ON replay(recipient, cursor);
+CREATE INDEX IF NOT EXISTS replay_expiry ON replay(expires_at, cursor);
+CREATE VIEW IF NOT EXISTS presence AS
+    SELECT j.rowid AS position, j.id, j.secret, j.address, j.lease_expires_at,
+        j.highest_issued_cursor, j.recipient, c.machine_id, c.session_id,
+        c.acked_cursor, m.revoked_at
+    FROM joins j JOIN recipient_cursors c ON c.key = j.recipient
+    JOIN machines m ON m.id = c.machine_id;
+"""
+ACTIVE = "revoked_at IS NULL AND lease_expires_at > ?"
+MESSAGE_FIELDS = (
+    'id, "from", from_session_id, "to", to_session_id, kind, title, body, '
+    "in_reply_to, created_at, expires_at"
+)
+
+
+class RelayError(Exception):
+    def __init__(self, status: int, code: str):
+        super().__init__(code)
+        self.status = status
+        self.code = code
+
+
+def digest(secret):
+    return sha256(secret.encode("utf-8")).digest()
+
+
+def record(row, **extra):
+    return {
+        key: datetime.fromtimestamp(value, UTC).isoformat().replace("+00:00", "Z")
+        if value is not None and key.endswith("_at")
+        else value
+        for key, value in {**dict(row), **extra}.items()
+    }
+
+
+class Store:
+    def __init__(self, clock=time):
+        self.clock = clock
+
+    @staticmethod
+    def _connect():
+        db = connect("relay")
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys = ON")
+        return db
+
+    @contextmanager
+    def _transaction(self, *, write=False, prune=False):
+        try:
+            with closing(self._connect()) as db, db:
+                if prune:
+                    with db:
+                        db.execute("BEGIN IMMEDIATE")
+                        self._prune(db, self.clock())
+                db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                yield db, self.clock()
+        except sqlite3.OperationalError as exc:
+            if getattr(exc, "sqlite_errorname", "").startswith(
+                ("SQLITE_BUSY", "SQLITE_LOCKED")
+            ):
+                raise RelayError(503, "busy") from None
+            raise
+
+    def initialize(self):
+        with closing(self._connect()) as db:
+            db.executescript(SCHEMA)
+        with self._transaction(prune=True):
+            pass
+
+    @staticmethod
+    def _prune(db, now):
+        pairs = db.execute(
+            "SELECT message_id FROM replay WHERE expires_at <= ? "
+            "ORDER BY expires_at, cursor LIMIT ?",
+            (now, PRUNE_BATCH),
+        ).fetchall()
+        db.executemany("DELETE FROM replay WHERE message_id = ?", pairs)
+        db.executemany("DELETE FROM messages WHERE id = ?", pairs)
+        db.execute("DELETE FROM enrollment_tokens WHERE expires_at <= ?", (now,))
+
+    def create_token(self):
+        token = secrets.token_urlsafe(32)
+        with self._transaction(write=True, prune=True) as (db, now):
+            row = db.execute(
+                "INSERT INTO enrollment_tokens VALUES (?, ?, ?, ?) RETURNING id, created_at, expires_at",
+                (uuid4().hex, digest(token), now, now + 300),
+            ).fetchone()
+        return record(row, token=token)
+
+    def revoke_token(self, id):
+        with self._transaction(write=True, prune=True) as (db, _):
+            db.execute("DELETE FROM enrollment_tokens WHERE id = ?", (id,))
+
+    def enroll(self, slug, token_hash):
+        bearer = secrets.token_urlsafe(32)
+        machine_id = uuid4().hex
+        with self._transaction(write=True, prune=True) as (db, now):
+            consumed = db.execute(
+                "DELETE FROM enrollment_tokens WHERE secret = ? AND expires_at > ?",
+                (token_hash, now),
+            )
+            if not consumed.rowcount:
+                raise RelayError(401, "unauthorized")
+            if db.execute(
+                "SELECT 1 FROM machines WHERE slug = ? AND revoked_at IS NULL", (slug,)
+            ).fetchone():
+                raise RelayError(409, "machine_slug_in_use")
+            db.execute(
+                "INSERT INTO machines VALUES (?, ?, ?, ?, NULL)",
+                (machine_id, slug, digest(bearer), now),
+            )
+        return {"machine_id": machine_id, "slug": slug, "bearer": bearer}
+
+    def revoke_machine(self, id):
+        with self._transaction(write=True, prune=True) as (db, now):
+            changed = db.execute(
+                "UPDATE machines SET revoked_at = coalesce(revoked_at, ?) WHERE id = ?",
+                (now, id),
+            )
+            if not changed.rowcount:
+                raise RelayError(404, "machine_not_found")
+            joins = db.execute(
+                "SELECT recipient, id FROM presence WHERE machine_id = ?", (id,)
+            ).fetchall()
+        return {"ok": True}, joins
+
+    def join(self, machine_hash, project_id, session_id, name):
+        bearer = secrets.token_urlsafe(32)
+        with self._transaction(write=True, prune=True) as (db, now):
+            machine = db.execute(
+                "SELECT id, slug FROM machines WHERE secret = ? AND revoked_at IS NULL",
+                (machine_hash,),
+            ).fetchone()
+            if machine is None:
+                raise RelayError(401, "unauthorized")
+            address = f"{machine['slug']}/{project_id}/{name}"
+            active = db.execute(
+                f"SELECT machine_id, session_id FROM presence WHERE address = ? AND {ACTIVE}",
+                (address, now),
+            ).fetchone()
+            if active is not None:
+                if (active["machine_id"], active["session_id"]) != (
+                    machine["id"],
+                    session_id,
+                ):
+                    raise RelayError(409, "address_in_use")
+            elif (
+                db.execute(
+                    f"SELECT count(*) FROM presence WHERE machine_id = ? AND {ACTIVE}",
+                    (machine["id"], now),
+                ).fetchone()[0]
+                >= 20
+            ):
+                raise RelayError(409, "join_limit")
+            key = (machine["id"], project_id, session_id, name)
+            db.execute(
+                "INSERT INTO recipient_cursors (machine_id, project_id, session_id, name, acked_cursor, updated_at) "
+                "VALUES (?, ?, ?, ?, (SELECT coalesce(max(cursor), 0) FROM replay), ?) ON CONFLICT DO NOTHING",
+                (*key, now),
+            )
+            cursor = db.execute(
+                "SELECT key, acked_cursor FROM recipient_cursors WHERE machine_id = ? AND project_id = ? "
+                "AND session_id = ? AND name = ?",
+                key,
+            ).fetchone()
+            replaced = db.execute(
+                "DELETE FROM joins WHERE recipient = ? RETURNING id", (cursor["key"],)
+            ).fetchone()
+            join_id = uuid4().hex
+            db.execute(
+                "INSERT INTO joins VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    join_id,
+                    digest(bearer),
+                    cursor["key"],
+                    address,
+                    now + LEASE,
+                    cursor["acked_cursor"],
+                ),
+            )
+        joined = record(
+            {"join_id": join_id, "address": address, "lease_expires_at": now + LEASE},
+            bearer=bearer,
+        )
+        return joined, [(cursor["key"], replaced["id"])] if replaced else []
+
+    @staticmethod
+    def _join(db, now, secret):
+        row = db.execute(
+            f"SELECT * FROM presence WHERE secret = ? AND {ACTIVE}", (secret, now)
+        ).fetchone()
+        if row is None:
+            raise RelayError(401, "unauthorized")
+        return row
+
+    def stream_join(self, secret):
+        with self._transaction() as (db, now):
+            join = self._join(db, now, secret)
+            return join["id"], join["recipient"]
+
+    def renew(self, secret):
+        _, expiry = self._set_lease(secret, leave=False)
+        return record({"lease_expires_at": expiry})
+
+    def leave(self, secret):
+        join, _ = self._set_lease(secret, leave=True)
+        return {"ok": True}, [(join["recipient"], join["id"])]
+
+    def _set_lease(self, secret, *, leave):
+        with self._transaction(write=True, prune=True) as (db, now):
+            join = self._join(db, now, secret)
+            expiry = now if leave else now + LEASE
+            db.execute(
+                "UPDATE joins SET lease_expires_at = ? WHERE id = ?",
+                (expiry, join["id"]),
+            )
+        return join, expiry
+
+    def send(self, secret, *, id, to, kind, title, body, in_reply_to):
+        content = (to, kind, title, body, in_reply_to)
+        with self._transaction(write=True, prune=True) as (db, now):
+            sender = self._join(db, now, secret)
+            existing = db.execute(
+                'SELECT sender, "to", kind, title, body, in_reply_to, expires_at FROM messages WHERE id = ? AND expires_at > ?',
+                (id, now),
+            ).fetchone()
+            if existing is not None:
+                if tuple(existing)[:-1] != (sender["recipient"], *content):
+                    raise RelayError(409, "id_conflict")
+                return None, record({"id": id, "expires_at": existing["expires_at"]})
+            target = db.execute(
+                f"SELECT recipient, session_id FROM presence WHERE address = ? AND {ACTIVE}",
+                (to, now),
+            ).fetchone()
+            if target is None:
+                raise RelayError(409, "recipient_not_joined")
+            db.execute(
+                "DELETE FROM replay WHERE message_id = ? AND expires_at <= ?", (id, now)
+            )
+            db.execute(
+                "DELETE FROM messages WHERE id = ? AND expires_at <= ?", (id, now)
+            )
+            if (
+                db.execute(
+                    "SELECT (SELECT count(*) FROM messages) + (SELECT count(*) FROM replay)"
+                ).fetchone()[0]
+                + 2
+                > CAP
+            ):
+                raise RelayError(503, "capacity")
+            expiry = now + TTL
+            db.execute(
+                f"INSERT INTO messages (sender, {MESSAGE_FIELDS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    sender["recipient"],
+                    id,
+                    sender["address"],
+                    sender["session_id"],
+                    to,
+                    target["session_id"],
+                    kind,
+                    title,
+                    body,
+                    in_reply_to,
+                    now,
+                    expiry,
+                ),
+            )
+            db.execute(
+                "INSERT INTO replay (recipient, message_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                (target["recipient"], id, now, expiry),
+            )
+        return target["recipient"], record({"id": id, "expires_at": expiry})
+
+    def ack(self, secret, cursor):
+        with self._transaction(write=True, prune=True) as (db, now):
+            join = self._join(db, now, secret)
+            if cursor > join["highest_issued_cursor"]:
+                raise RelayError(409, "cursor_not_issued")
+            previous = join["acked_cursor"]
+            if cursor > previous:
+                db.execute(
+                    "UPDATE messages SET acknowledged_at = ? WHERE expires_at > ? AND id IN "
+                    "(SELECT message_id FROM replay WHERE recipient = ? AND cursor > ? AND cursor <= ?)",
+                    (now, now, join["recipient"], previous, cursor),
+                )
+                db.execute(
+                    "UPDATE recipient_cursors SET acked_cursor = ?, updated_at = ? WHERE key = ?",
+                    (cursor, now, join["recipient"]),
+                )
+        return {"acked_cursor": max(previous, cursor)}
+
+    def next_event(self, secret, after):
+        with self._transaction() as (db, now):
+            join = self._join(db, now, secret)
+            row = db.execute(
+                f"SELECT r.cursor, {MESSAGE_FIELDS} FROM messages JOIN "
+                "(SELECT cursor, message_id FROM replay WHERE recipient = ? AND cursor > ? AND expires_at > ? "
+                "ORDER BY cursor LIMIT 1) r ON id = r.message_id WHERE expires_at > ?",
+                (join["recipient"], max(after, join["acked_cursor"]), now, now),
+            ).fetchone()
+        if row is None:
+            return None
+        cursor = row["cursor"]
+        with self._transaction(write=True) as (db, now):
+            join = self._join(db, now, secret)
+            if cursor <= join["acked_cursor"]:
+                return cursor, 0, join["lease_expires_at"], None
+            if row["expires_at"] > now:
+                db.execute(
+                    "UPDATE joins SET highest_issued_cursor = max(highest_issued_cursor, ?) WHERE id = ?",
+                    (cursor, join["id"]),
+                )
+        fields = dict(row)
+        fields.pop("cursor")
+        return cursor, row["expires_at"], join["lease_expires_at"], record(fields)
+
+    def list_addresses(self, secret, limit, cursor):
+        with self._transaction() as (db, now):
+            self._join(db, now, secret)
+            rows = db.execute(
+                f"SELECT address AS position, address FROM presence WHERE {ACTIVE} AND address > ? "
+                "ORDER BY address LIMIT ?",
+                (now, cursor, limit + 1),
+            ).fetchall()
+        return self._page(rows, limit)
+
+    def list_admin(self, collection, limit, cursor):
+        with self._transaction() as (db, now):
+            position = "position" if collection == "joins" else "rowid"
+            query, args = {
+                "machines": (
+                    "SELECT rowid AS position, id, slug, created_at, revoked_at FROM machines WHERE 1",
+                    (),
+                ),
+                "tokens": (
+                    "SELECT rowid AS position, id, created_at, expires_at FROM enrollment_tokens WHERE expires_at > ?",
+                    (now,),
+                ),
+                "joins": (
+                    (
+                        f"SELECT position, id, machine_id, address, session_id, lease_expires_at, "
+                        f"CASE WHEN {ACTIVE} THEN 'active' ELSE 'stale' END AS state FROM presence WHERE 1"
+                    ),
+                    (now,),
+                ),
+                "messages": (
+                    (
+                        f"SELECT rowid AS position, {MESSAGE_FIELDS}, acknowledged_at, "
+                        "CASE WHEN acknowledged_at IS NULL THEN 'pending import' ELSE 'acknowledged' END AS delivery_state "
+                        "FROM messages WHERE expires_at > ?"
+                    ),
+                    (now,),
+                ),
+            }[collection]
+            rows = db.execute(
+                f"{query} AND (? IS NULL OR {position} < ?) ORDER BY {position} DESC LIMIT ?",
+                (*args, cursor, cursor, limit + 1),
+            ).fetchall()
+        return self._page(rows, limit)
+
+    @staticmethod
+    def _page(rows, limit):
+        items = []
+        for row in rows[:limit]:
+            fields = dict(row)
+            fields.pop("position")
+            items.append(record(fields))
+        return {
+            "items": items,
+            "next_cursor": str(rows[limit - 1]["position"])
+            if len(rows) > limit
+            else None,
+        }

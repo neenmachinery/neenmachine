@@ -1,0 +1,6 @@
+name = "relay"
+route = "/relay"
+port = 8104
+host = "127.0.0.1"
+public = false
+secrets = ["NM_RELAY_ADMIN_LOGIN"]
