@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 from datetime import UTC, datetime, timedelta
 from http.client import HTTPException, HTTPSConnection
@@ -6,6 +7,7 @@ from itertools import chain
 
 from .model import Event, NotConfigured, utc_timestamp
 
+_LOG = logging.getLogger("nm_core.activity.linear")
 _PAGE_LIMIT = 5
 _REQUEST_LIMIT = 50
 _OVERLAP = timedelta(minutes=5)
@@ -68,6 +70,10 @@ query ActivityHistory($issue: String!, $after: String!) {{
 
 class _PollFailure(RuntimeError):
     """A failure message safe to put in a run receipt."""
+
+
+class _PollLimit(Exception):
+    """Stop collecting events without failing the poll."""
 
 
 def _query(conn, key, query, **variables):
@@ -185,35 +191,37 @@ def _issue_events(issue, history, since, until, viewer):
         # Rewind even changes after the watermark to recover the assignee at each event.
         if old != new:
             assignee_id, assignee = old, change["fromAssignee"]
+    # Creation needs a complete rewind; a truncated history skips this inference.
     if since <= created < until:
         yield from _creation_events(
             issue, viewer, assignee_id, assignee, has_initial_history
         )
 
 
-def _history(issue, since, query):
-    history = []
+def _history(issue, query):
     page = issue["history"]
-    for page_number in range(1, _PAGE_LIMIT + 1):
-        history.extend(page["nodes"])
+    after = None
+    for _ in range(_PAGE_LIMIT):
+        if after is not None:
+            page = query(_MORE_HISTORY, issue=issue["id"], after=after)["issue"][
+                "history"
+            ]
         after = _next(page)
-        if after is None or (history and _date(history[-1]["createdAt"]) < since):
-            return history
-        if page_number == _PAGE_LIMIT:
-            break
-        page = query(_MORE_HISTORY, issue=issue["id"], after=after)["issue"]["history"]
-    raise _PollFailure("Linear issue history exceeds page limit")
+        yield from page["nodes"]
+        if after is None:
+            return
+    raise _PollLimit("issue history page limit")
 
 
 def _nodes(query, name, document, variables):
     after = None
     for _ in range(_PAGE_LIMIT):
         page = query(document, after=after, **variables)[name]
-        yield from page["nodes"]
         after = _next(page)
+        yield from page["nodes"]
         if after is None:
             return
-    raise _PollFailure(f"Linear {name} exceeds page limit")
+    raise _PollLimit(f"{name} page limit")
 
 
 def _poll(cursor, query):
@@ -233,32 +241,35 @@ def _poll(cursor, query):
         _NOTIFICATIONS,
         {"window": {"gte": _stamp(since), "lt": _stamp(until)}},
     )
-    # The inbox identifies the affected user; history supplies the same IDs for both paths.
+    # Favor transient assignments in the inbox if the poll hits a limit.
     issues = chain(
-        _nodes(query, "issues", _ISSUES, variables),
         (node["issue"] for node in notifications),
+        _nodes(query, "issues", _ISSUES, variables),
     )
     events = []
     seen = set()
-    for issue in issues:
-        if issue["id"] in seen:
-            continue
-        seen.add(issue["id"])
-        events.extend(
-            _issue_events(issue, _history(issue, since, query), since, until, viewer)
-        )
-    for comment in _nodes(query, "comments", _COMMENTS, variables):
-        if comment["issue"] and (comment["user"] or {}).get("id") == viewer:
-            events.append(
-                _event(
-                    comment["issue"],
-                    "comment",
-                    "commented on",
-                    comment,
-                    comment["user"],
-                    f"comment:{comment['id']}",
-                )
+    try:
+        for issue in issues:
+            if issue["id"] in seen:
+                continue
+            seen.add(issue["id"])
+            events.extend(
+                _issue_events(issue, _history(issue, query), since, until, viewer)
             )
+        for comment in _nodes(query, "comments", _COMMENTS, variables):
+            if comment["issue"] and (comment["user"] or {}).get("id") == viewer:
+                events.append(
+                    _event(
+                        comment["issue"],
+                        "comment",
+                        "commented on",
+                        comment,
+                        comment["user"],
+                        f"comment:{comment['id']}",
+                    )
+                )
+    except _PollLimit as limit:
+        _LOG.warning("Linear poll truncated: %s", limit)
     return events, _stamp(until)
 
 
@@ -280,7 +291,7 @@ def poll(cursor: str | None) -> tuple[list[Event], str]:
     def query(document, **variables):
         nonlocal remaining
         if remaining == 0:
-            raise _PollFailure("Linear poll exceeds request budget")
+            raise _PollLimit("request budget")
         remaining -= 1
         return _query(conn, key, document, **variables)
 

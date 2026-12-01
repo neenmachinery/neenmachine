@@ -97,12 +97,12 @@ def test_poll_maps_viewer_activity_and_replays_stable_ids(responses):
         "extra": {},
     }
     assert len({event.external_id for event in events}) == len(events)
-    assert calls[1][1]["window"] == {"gte": "2026-11-30T11:02:00Z"}
-    assert calls[1][1]["until"] == cursor == _NOW
+    assert calls[2][1]["window"] == {"gte": "2026-11-30T11:02:00Z"}
+    assert calls[2][1]["until"] == cursor == _NOW
     assert calls[3][1]["viewer"] == data["viewer"]["data"]["viewer"]["id"]
 
     replay, _ = linear.poll(cursor)
-    assert calls[5][1]["window"] == {"gte": "2026-12-01T10:57:00Z"}
+    assert calls[6][1]["window"] == {"gte": "2026-12-01T10:57:00Z"}
     assert {event.external_id for event in replay} == {
         events[0].external_id,
         events[-1].external_id,
@@ -145,9 +145,9 @@ def test_issue_updated_past_watermark_keeps_earlier_transition(responses):
     assert cursor == _NOW
     assert [operation for operation, _ in calls] == [
         "viewer",
-        "issues",
-        "issues",
         "notifications",
+        "issues",
+        "issues",
         "comments",
     ]
 
@@ -197,15 +197,20 @@ def test_creation_history_prevents_duplicate_initial_assignment(responses):
     )
 
 
-def test_poll_fails_instead_of_returning_partial_page(responses, monkeypatch):
-    data, _ = responses
+def test_poll_returns_partial_results_at_page_limit(responses, monkeypatch):
+    data, calls = responses
     monkeypatch.setattr(linear, "_PAGE_LIMIT", 1)
     data["issues"]["data"]["issues"]["pageInfo"] = {
         "hasNextPage": True,
         "endCursor": "opaque-issues",
     }
-    with pytest.raises(RuntimeError, match="Linear issues exceeds page limit"):
-        linear.poll(None)
+    events, cursor = linear.poll(None)
+    assert len(events) == 8 and cursor == _NOW
+    assert [operation for operation, _ in calls] == [
+        "viewer",
+        "notifications",
+        "issues",
+    ]
 
 
 def test_state_changes_on_former_assignment_use_history_pages(responses):
@@ -236,10 +241,12 @@ def test_state_changes_on_former_assignment_use_history_pages(responses):
         "issue_assigned",
         "comment",
     ]
-    assert calls[2] == ("history", {"issue": issue["id"], "after": "opaque-history"})
+    assert calls[3] == ("history", {"issue": issue["id"], "after": "opaque-history"})
 
 
-def test_run_request_budget_keeps_cursor(responses, monkeypatch, tmp_path):
+def test_run_request_budget_commits_partial_poll(
+    responses, monkeypatch, tmp_path, caplog
+):
     data, calls = responses
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
     store.initialize()
@@ -255,15 +262,41 @@ def test_run_request_budget_keeps_cursor(responses, monkeypatch, tmp_path):
         "pageInfo": {"hasNextPage": True, "endCursor": "opaque-history"},
     }
     data["history"] = {"data": {"issue": {"history": history}}}
-    monkeypatch.setattr(linear, "_REQUEST_LIMIT", 3, raising=False)
-    with pytest.raises(RuntimeError, match="^linear poll failed$"):
+    data["notifications"]["data"]["notifications"]["nodes"] = [{"issue": issue}]
+    monkeypatch.setattr(linear, "_REQUEST_LIMIT", 3)
+    error = None
+    try:
         runner.poll_linear()
-    assert [operation for operation, _ in calls] == ["viewer", "issues", "history"]
+    except RuntimeError as exc:
+        error = exc  # Check the stored cursor even if the old poll raises.
     with closing(store.open_db()) as db:
-        state = db.execute(
+        cursor, status = db.execute(
             "SELECT cursor, status FROM source_state WHERE name = 'linear'"
         ).fetchone()
-    assert tuple(state) == (old_cursor, "failed")
+        ids = {row[0] for row in db.execute("SELECT external_id FROM events")}
+    assert cursor == _NOW, "a truncated poll must advance the stored cursor"
+    assert status == "ok" and error is None
+    assert ids == {
+        f"assignee:{history['nodes'][0]['id']}",
+        f"state:{history['nodes'][1]['id']}",
+        f"state:{history['nodes'][2]['id']}",
+    }
+    assert [operation for operation, _ in calls] == [
+        "viewer",
+        "notifications",
+        "history",
+    ]
+    assert (
+        sum("Linear poll truncated" in record.message for record in caplog.records) == 1
+    )
+
+    calls.clear()
+    monkeypatch.setattr(linear, "_REQUEST_LIMIT", 50)
+    runner.poll_linear()
+    assert calls[1] == (
+        "notifications",
+        {"after": None, "window": {"gte": "2026-12-01T10:57:00Z", "lt": _NOW}},
+    )
 
 
 def test_missing_key_is_not_configured(monkeypatch):
@@ -306,10 +339,9 @@ def test_failed_linear_poll_keeps_cursor_and_stored_events(
             return cls.fromisoformat("2026-12-01T11:07:00Z").astimezone(tz)
 
     monkeypatch.setattr(linear, "datetime", LaterClock)
-    monkeypatch.setattr(linear, "_PAGE_LIMIT", 1)
     data["comments"]["data"]["comments"]["pageInfo"] = {
         "hasNextPage": True,
-        "endCursor": "opaque-comments",
+        "endCursor": None,
     }
     with pytest.raises(RuntimeError, match="^linear poll failed$"):
         runner.poll_linear()
