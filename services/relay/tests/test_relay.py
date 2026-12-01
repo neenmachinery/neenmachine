@@ -3,6 +3,7 @@ import json
 import sqlite3
 from contextlib import asynccontextmanager, closing
 from datetime import datetime
+from hashlib import sha256
 from threading import Event
 from uuid import uuid4
 
@@ -321,6 +322,12 @@ async def test_address_presence_bearer_types_lease_and_join_limit(db):
     async with server(db) as (_, client):
         machine = await enroll(client, "first")
         sender = await join(client, machine)
+        with closing(connect("relay")) as conn:
+            secret = conn.execute(
+                "SELECT secret FROM joins WHERE id = ?", (sender["join_id"],)
+            ).fetchone()[0]
+            matches_hash = secret == sha256(sender["bearer"].encode()).digest()
+            assert matches_hash, "stored join secret must be SHA-256, not bearer text"
         await api(client, "POST", "/renew", 401, code="unauthorized")
         await api(
             client,
@@ -471,6 +478,8 @@ async def test_order_ack_and_replay_after_restart(db):
         first = await send(client, sender, target)
         second = await send(client, sender, target)
         third = await send(client, sender, target)
+        with closing(connect("relay")) as conn:
+            replay = dict(conn.execute("SELECT message_id, cursor FROM replay"))
         await ack(client, target, 1, status=409, code="cursor_not_issued")
         async with sse(app, target) as frame:
             one, before = await message(frame)
@@ -479,6 +488,7 @@ async def test_order_ack_and_replay_after_restart(db):
                 first["id"],
                 second["id"],
             ]
+            assert (one, two) == (replay[before["id"]], replay[after["id"]])
             assert await ack(client, target, two) == {"acked_cursor": two}
             assert await ack(client, target, one) == {"acked_cursor": two}
         by_id = {
@@ -493,6 +503,7 @@ async def test_order_ack_and_replay_after_restart(db):
     async with server(db) as (app, client), sse(app, target, last=2**63 - 1) as frame:
         cursor, delivered = await message(frame)
         assert cursor > two and delivered["id"] == third["id"]
+        assert cursor == replay[delivered["id"]]
         await ack(client, target, cursor + 1, status=409, code="cursor_not_issued")
 
 
