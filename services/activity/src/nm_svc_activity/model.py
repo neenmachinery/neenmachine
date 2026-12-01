@@ -1,0 +1,48 @@
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+KINDS = {
+    "github": (
+        "pr_opened",
+        "pr_closed",
+        "pr_merged",
+        "pr_reopened",
+        "review",
+        "issue_opened",
+        "issue_closed",
+        "comment",
+        "push",
+        "create",
+        "release",
+    ),
+    "linear": (
+        "issue_created",
+        "issue_assigned",
+        "issue_state",
+        "issue_closed",
+        "comment",
+    ),
+    "neenmachine": ("deploy", "run_failed", "service_down", "service_up", "disk_low"),
+}
+
+
+@dataclass(frozen=True)
+class Event:
+    source: str
+    kind: str
+    title: str
+    url: str | None
+    scope: str | None
+    actor: str | None
+    occurred_at: str
+    external_id: str
+    extra: dict
+
+
+def utc_timestamp(value: datetime) -> str:
+    if value.utcoffset() is None:
+        raise ValueError("activity timestamps need a timezone")
+    # Use a fixed precision so text ordering also works across source formats.
+    return (
+        value.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    )
