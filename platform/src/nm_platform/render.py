@@ -28,8 +28,10 @@ def caddyfile(manifests: list[Manifest], port: int, repo: Path) -> str:
         "",
         f"http://:{port} {{",
         f"\tbind {LOOPBACK}",
-        # Caddy leaves 206 range responses unencoded, so artifact seeking still works.
-        "\tencode zstd gzip",
+        # Caddy leaves 206 ranges unencoded; full raw artifact downloads stay unencoded
+        # too, so they keep Content-Length and Accept-Ranges (size shown, resumable).
+        "\t@encodable not path /artifacts/api/files/*/raw",
+        "\tencode @encodable zstd gzip",
         "\troute {",
     ]
     # Services serve only JSON; every other path is a page of the web app.

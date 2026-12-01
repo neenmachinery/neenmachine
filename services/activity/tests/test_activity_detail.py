@@ -308,49 +308,158 @@ def test_missing_lookup_data_is_not_an_upstream_error(request_detail):
 
 
 def test_detail_cache(request_detail, monkeypatch):
-    sha = "b" * 40
-    data = _fixture("github")["compare"]
+    fixture = _fixture("github")
     calls, now, upstream_ok = [], [1000.0], [False]
 
     def get(path):
         calls.append(path)
         if not upstream_ok[0]:
             raise github.GitHubError("http", "upstream failed", status=500)
-        return data, {}
+        return fixture["compare" if "/compare/" in path else "issue"], {}
 
     monkeypatch.setattr(github, "_get", get)
     monkeypatch.setattr(detail, "monotonic", lambda: now[0])
-    first = request_detail("github", "push", f"{_GH}/compare/{'a' * 40}...{sha}")
+    # An open issue can still change, so it gets the short lifetime.
+    first = request_detail("github", "issue_opened", f"{_GH}/issues/7")
     url = first.url
-    client = TestClient(app)
-    # (upstream ok, seconds later, expected status, total upstream calls)
-    steps = [
-        (True, 0, 200, 2),  # the 502 above was not cached
-        (False, 299, 200, 2),  # hit: no upstream call even while upstream fails
-        (False, 2, 502, 3),  # expired: refetch, and the error is returned
-        (True, 0, 200, 4),  # the error was not cached
-        (True, 1, 200, 4),
-    ]
-    assert first.status_code == 502 and len(calls) == 1
-    for ok, later, status, total in steps:
-        upstream_ok[0], now[0] = ok, now[0] + later
-        response = client.get(url)
-        assert (response.status_code, len(calls)) == (status, total)
-        if status == 200:
-            assert response.json()["detail"]["type"] == "github_push"
-            assert response.json()["event"]["id"] == 1
+    with closing(TestClient(app)) as client:
+        # (upstream ok, seconds later, expected status, total upstream calls)
+        steps = [
+            (True, 0, 200, 2),  # the 502 above was not cached
+            (False, 299, 200, 2),  # hit: no upstream call even while upstream fails
+            (False, 2, 502, 3),  # expired: refetch, and the error is returned
+            (True, 0, 200, 4),  # the error was not cached
+            (True, 1, 200, 4),
+        ]
+        assert first.status_code == 502 and len(calls) == 1
+        for ok, later, status, total in steps:
+            upstream_ok[0], now[0] = ok, now[0] + later
+            response = client.get(url)
+            assert (response.status_code, len(calls)) == (status, total)
+            if status == 200:
+                assert response.json()["detail"]["type"] == "github_issue"
+                assert response.json()["event"]["id"] == 1
 
-    # 403 is not cached: once the repo is allowlisted, the next open fetches.
-    monkeypatch.setenv("NM_GITHUB_REPOS", "different/project")
-    other = request_detail("github", "push", f"{_GH}/compare/{'c' * 40}...{sha}")
-    assert other.status_code == 403
-    monkeypatch.setenv("NM_GITHUB_REPOS", _REPO)
-    assert client.get(other.url).status_code == 200 and len(calls) == 5
+        # 403 is not cached: once the repo is allowlisted, the next open fetches.
+        sha = "b" * 40
+        monkeypatch.setenv("NM_GITHUB_REPOS", "different/project")
+        other = request_detail("github", "push", f"{_GH}/compare/{'c' * 40}...{sha}")
+        assert other.status_code == 403
+        monkeypatch.setenv("NM_GITHUB_REPOS", _REPO)
+        assert client.get(other.url).status_code == 200 and len(calls) == 5
 
-    # Concurrent misses for one id may fetch twice; every response is complete.
+        # Concurrent misses for one id may fetch twice; every response is complete.
+        now[0] += 301
+        with ThreadPoolExecutor(8) as pool:
+            responses = list(pool.map(lambda _: client.get(url), range(8)))
+        assert {r.status_code for r in responses} == {200}
+        assert all(r.json()["detail"]["body"] for r in responses)
+        assert 6 <= len(calls) <= 13
+
+
+@pytest.mark.parametrize(
+    ("kind", "path", "state", "lifetime"),
+    [
+        # SHA-named commits and a closed or merged PR's files no longer change.
+        ("push", f"compare/{'a' * 40}...{'b' * 40}", None, 24 * 3600),
+        ("pr_merged", "pull/9", "closed", 24 * 3600),
+        ("pr_closed", "pull/9", "closed", 24 * 3600),
+        # The PR state, not the event kind, decides: an opened PR may be merged later.
+        ("pr_opened", "pull/9", "open", 300),
+        ("issue_closed", "issues/7", "closed", 300),
+    ],
+)
+def test_detail_cache_lifetime(
+    request_detail, monkeypatch, kind, path, state, lifetime
+):
+    fixture = _fixture("github")
+    calls, now = [], [1000.0]
+
+    def get(path):
+        calls.append(path)
+        path = path.removeprefix(f"repos/{_REPO}/")
+        if path.startswith("compare/"):
+            return fixture["compare"], {}
+        if path.startswith("pulls/9/files"):
+            return fixture["files"], {}
+        if path.startswith("pulls/9/reviews"):
+            return [fixture["review"]], {}
+        return {**fixture["pull" if path == "pulls/9" else "issue"], "state": state}, {}
+
+    monkeypatch.setattr(github, "_get", get)
+    monkeypatch.setattr(detail, "monotonic", lambda: now[0])
+    first = request_detail("github", kind, f"{_GH}/{path}")
+    assert first.status_code == 200
+    fetches = len(calls)
+    with closing(TestClient(app)) as client:
+        now[0] += lifetime - 1
+        assert client.get(first.url).status_code == 200 and len(calls) == fetches
+        now[0] += 2
+        assert client.get(first.url).status_code == 200 and len(calls) == 2 * fetches
+
+
+def test_detail_cache_drops_expired_entries_on_store(request_detail, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(detail, "monotonic", lambda: now[0])
+    _github_responses(
+        monkeypatch,
+        {
+            "issues/7": (_fixture("github")["issue"], {}),
+            "issues/8": (_fixture("github")["issue"], {}),
+        },
+    )
+    request_detail("github", "issue_opened", f"{_GH}/issues/7")
+    request_detail("github", "issue_opened", f"{_GH}/issues/8")
+    assert set(detail._cache) == {1, 2}
     now[0] += 301
-    with ThreadPoolExecutor(8) as pool:
-        responses = list(pool.map(lambda _: client.get(url), range(8)))
-    assert {r.status_code for r in responses} == {200}
-    assert all(r.json()["detail"]["commits"] for r in responses)
-    assert 6 <= len(calls) <= 13
+    request_detail(
+        "neenmachine",
+        "deploy",
+        None,
+        scope=None,
+        title="deployed neenmachine at abc1234",
+    )
+    assert set(detail._cache) == {3}
+
+
+def test_poll_warms_newest_github_details(request_detail, monkeypatch):
+    from nm_svc_activity import github as activity_github
+    from nm_svc_activity import runner
+
+    calls, upstream_ok, batch = [], [True], []
+
+    def get(path):
+        calls.append(path)
+        if not upstream_ok[0]:
+            raise github.GitHubError(
+                "rate_limit", "GitHub rate limit reached", status=403
+            )
+        return _fixture("github")["compare"], {}
+
+    def push(n, repo=_REPO):
+        url = f"https://github.com/{repo}/compare/{'a' * 40}...{n:040x}"
+        return Event("github", "push", "pushed", url, repo, "example", _AT, f"p{n}", {})
+
+    monkeypatch.setattr(github, "_get", get)
+    monkeypatch.setattr(activity_github, "poll", lambda cursor: (batch, cursor))
+    # 21 pushes; the newest is in a repo outside the allowlist.
+    batch[:] = [push(n) for n in range(1, 22)] + [push(99, "other/project")]
+    runner.poll_github()
+    # Bounded to the newest 20: 19 allowlisted fetches, none for the other repo.
+    assert len(calls) == 19
+    assert not any("other/project" in call for call in calls)
+    assert f"{2:040x}" not in "".join(calls) and f"{3:040x}" in "".join(calls)
+
+    # Warm details are first-open cache hits; nothing is fetched again.
+    with closing(TestClient(app)) as client:
+        assert client.get(f"{_BASE}/21/detail").status_code == 200
+    batch[:] = []
+    runner.poll_github()
+    assert len(calls) == 19
+
+    # An upstream failure stops warming at once and never fails the poll.
+    upstream_ok[0] = False
+    batch[:] = [push(n) for n in (100, 101, 102)]
+    runner.poll_github()
+    assert len(calls) == 20
+    assert store.list_sources()["sources"][0]["status"] == "ok"
