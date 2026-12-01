@@ -5,6 +5,7 @@ import os
 import plistlib
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 from http.client import HTTPConnection, HTTPException
@@ -13,6 +14,7 @@ from tempfile import NamedTemporaryFile
 
 from nm_core.config import data_dir, load_env, log_dir
 from nm_core.manifest import LOOPBACK, Manifest, discover
+from nm_core.runs import Runs
 
 from .render import ADMIN_PORT, agent_plist, caddyfile, label, log_paths, service_plist
 from .scaffold import create, next_port
@@ -130,12 +132,15 @@ def main() -> int:
     for command in ("up", "down"):
         commands.add_parser(command).add_argument("name", nargs="?")
     commands.add_parser("status")
+    runs = commands.add_parser("runs", help="show recent run receipts")
+    runs.add_argument("service")
+    runs.add_argument("--limit", type=int, default=20)
     logs = commands.add_parser("logs")
     logs.add_argument("name")
     logs.add_argument("-f", action="store_true")
     try:
         run(parser.parse_args())
-    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+    except (OSError, ValueError, sqlite3.Error, subprocess.CalledProcessError) as exc:
         print(f"nm: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
@@ -170,6 +175,9 @@ def run(args: argparse.Namespace) -> None:
             _down(args.name, manifests, home)
         case "status":
             _status(manifests, home)
+        case "runs":
+            _selected(args.service, manifests)
+            _runs(manifests[args.service], args.limit, home)
         case "logs":
             _logs(args.name, args.f, manifests, home)
 
@@ -252,6 +260,26 @@ def _status(manifests: dict[str, Manifest], home: Path) -> None:
     for name, (_, state) in inspected.items():
         suffix = f"; healthz: {health(manifests[name])}" if name in manifests else ""
         print(f"{name}: {state or 'not loaded'}{suffix}")
+
+
+def _runs(manifest: Manifest, limit: int, home: Path) -> None:
+    directory = local_path(data_dir(), home) / manifest.name
+    local_path(directory / f"{manifest.name}.db", directory.parent)
+    receipts = Runs(manifest).recent(limit)
+    if not receipts:
+        print("no run receipts")
+    for receipt in receipts:
+        trigger = (
+            f"schedule:{receipt.schedule!r}"
+            if receipt.trigger == "schedule"
+            else receipt.trigger
+        )
+        line = f"{receipt.id}  {receipt.queued_at}  {receipt.status}  {trigger}"
+        if receipt.summary:
+            line += f"  {receipt.summary!r}"
+        if receipt.log_pointer:
+            line += f"  log={receipt.log_pointer!r}"
+        print(line)
 
 
 def _logs(name: str, follow: bool, manifests: dict[str, Manifest], home: Path) -> None:
