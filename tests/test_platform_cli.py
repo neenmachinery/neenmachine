@@ -103,6 +103,7 @@ def test_up(monkeypatch, tmp_path, capsys, selected, failure, expected):
     monkeypatch.setenv("NM_LOG_DIR", str(home / "logs"))
     monkeypatch.setenv("NM_DATA_DIR", str(home / "data"))
     monkeypatch.delenv("NM_GATEWAY_PORT", raising=False)
+    monkeypatch.delenv("NM_CADDY_ADMIN_PORT")
     monkeypatch.setattr(cli, "tool", lambda name: f"/example/{name}")
     manifests = [
         Manifest(name, route, port, Path("services") / name)
@@ -114,7 +115,7 @@ def test_up(monkeypatch, tmp_path, capsys, selected, failure, expected):
     ]
     monkeypatch.setattr(cli, "discover", lambda _: manifests)
     by_port = {service.port: service.name for service in manifests}
-    commands, activated, probes = [], [], []
+    commands, activated, probes, reloads = [], [], [], []
     now = 0.0
 
     def sleep(seconds):
@@ -132,6 +133,8 @@ def test_up(monkeypatch, tmp_path, capsys, selected, failure, expected):
 
         def up(self, name, path, state, content, **kwargs):
             activated.append(name)
+            if name == "caddy":
+                reloads.append(kwargs["reload"])
 
     def execute(args, **kwargs):
         if args[0] == "/example/uv":
@@ -175,6 +178,10 @@ def test_up(monkeypatch, tmp_path, capsys, selected, failure, expected):
     assert lock.read_text() == "locked", "up must sync without rewriting uv.lock"
     assert commands == (["sync"] if failure == "sync" else ["sync", "install", "build"])
     assert activated == expected
+    for reload in reloads:
+        assert reload and reload[-2:] == ["--address", "127.0.0.1:2019"], (
+            "deploy must reload live"
+        )
     assert {name for name, _ in probes} == set(expected) - {"caddy"}
     for name, connection in probes:
         route = "" if name == "dashboard" else f"/{name}"
