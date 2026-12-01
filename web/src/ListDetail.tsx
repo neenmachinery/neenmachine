@@ -1,14 +1,42 @@
-import { type ReactNode, useEffect, useLayoutEffect, useRef } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router'
-import { Icon } from './AppShell'
+import { memo, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router'
+import { Icon, ResizeHandle } from './AppShell'
+import { typing } from './ui'
 
 const phone = '(max-width: 700px)'
+// The panel overlays the list here; style.css uses the same width and the same caps (85%, else 60%).
+const overlay = '(max-width: 1100px)'
+
+// The list's scroll position per history entry, so browser back returns to the same place.
+const scrolled = new Map<string, number>()
+
+type RowProps<T> = { item: T; href: string; selected: boolean; tabbable: boolean; title: (item: T) => ReactNode; meta: (item: T) => ReactNode }
+
+const sameFields = (a: object, b: object) => {
+  const keys = Object.keys(a)
+  return a === b || (keys.length === Object.keys(b).length && keys.every((key) => a[key as keyof object] === b[key as keyof object]))
+}
+
+// A row redraws only when its item's fields, its link or its selection change, so a selection move
+// redraws two rows, not the list. `title` and `meta` must therefore render from the item alone: they
+// are new functions on every page render and are not compared. Rows are plain links (the list follows clicks),
+// because a router link redraws on every URL change.
+const Row = memo(function Row({ item, href, selected, tabbable, title, meta }: RowProps<{ id: string }>) {
+  return (
+    <li className={selected ? 'row selected' : 'row'}>
+      <a href={href} data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-current={selected || undefined}>{title(item)}</a>
+      {meta(item)}
+    </li>
+  )
+}, (a, b) => a.href === b.href && a.selected === b.selected && a.tabbable === b.tabbable && sameFields(a.item, b.item)) as
+  <T extends { id: string }>(props: RowProps<T>) => ReactNode
 
 // A list of single-line rows. Selecting a row opens a peek panel beside it (the list takes the full
 // width until then); on a phone the panel is a full-screen sheet.
 // The selected row is `?id=` in the URL, next to the page's own params. Opening a row with a
 // click adds a history entry; keyboard moves and closing replace it, so history is not flooded.
 // Keys: up/down or j/k move, enter opens the row's href, escape closes the panel.
+// The panel's left edge resizes it (one width for every page). Browser back restores the list's scroll.
 // The list is one tab stop (the selected row, else the first), so tab goes from the list to the panel.
 // With `group`, consecutive rows with the same group name sit under one sticky heading.
 // `children` follow the rows in the list column (load more, errors).
@@ -27,11 +55,15 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
 }) {
   const [params, setParams] = useSearchParams()
   const navigate = useNavigate()
+  const { pathname, key } = useLocation()
+  const navigation = useNavigationType()
   const selected = params.get('id')
   // Fast or repeated keys arrive before the URL change renders: move from the last chosen row.
   const chosen = useRef(selected)
   chosen.current = selected
+  const root = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
+  const top = useRef(0)
   const side = useRef<HTMLElement>(null)
   const close = useRef<HTMLButtonElement>(null)
 
@@ -60,9 +92,8 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || typing(event)) return
       const target = event.target as HTMLElement
-      if (target.closest('input, textarea, select, [contenteditable=true]')) return
       if (event.key === 'Escape') {
         if (!chosen.current) return
         event.preventDefault()
@@ -108,37 +139,69 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
       return link && link.getBoundingClientRect().top - column.getBoundingClientRect().top + column.scrollTop
     }
     const previous = first.current
+    if (previous && previous.id === items[0]?.id) return
     const moved = previous && column.scrollTop > 0 ? (at(previous.id) ?? previous.at) - previous.at : 0
     if (moved > 0) column.scrollTop += moved
     first.current = items.length ? { id: items[0].id, at: at(items[0].id) ?? 0 } : null
   }, [items])
 
-  const tabbable = items.some(({ id }) => id === selected) ? selected : items[0]?.id
-  const groups: [string, T[]][] = []
-  for (const item of items) {
-    const name = group?.(item) ?? ''
-    if (groups.length && groups[groups.length - 1][0] === name) groups[groups.length - 1][1].push(item)
-    else groups.push([name, [item]])
+  // Back or forward to an entry this list was showing: return to its scroll and focus the selected row.
+  useLayoutEffect(() => {
+    const saved = scrolled.get(key)
+    if (navigation === 'POP' && saved !== undefined && list.current) {
+      list.current.scrollTop = saved
+      if (selected) row(selected)?.focus({ preventScroll: true })
+    }
+    return () => void scrolled.set(key, top.current)
+  }, [key])
+
+  // Follow a plain click on a row link in place; modified clicks keep the browser's new tab or window.
+  const follow = (event: MouseEvent) => {
+    const link = (event.target as Element).closest<HTMLAnchorElement>('a[data-id]')
+    if (!link || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    event.preventDefault()
+    const to = link.getAttribute('href')!
+    navigate(to, { preventScrollReset: true, replace: to === window.location.pathname + window.location.search })
+  }
+  const rest = new URLSearchParams(params)
+  rest.delete('id')
+  const select = (id: string) => {
+    rest.set('id', id)
+    return `${pathname}?${rest}`
   }
 
+  const tabbable = items.some(({ id }) => id === selected) ? selected : items[0]?.id
+  // Like `title` and `meta`, `group` must depend on the item alone: groups are redone only for new items.
+  const groups = useMemo(() => {
+    const groups: [string, T[]][] = []
+    for (const item of items) {
+      const name = group?.(item) ?? ''
+      if (groups.length && groups[groups.length - 1][0] === name) groups[groups.length - 1][1].push(item)
+      else groups.push([name, [item]])
+    }
+    return groups
+  }, [items])
+
   return (
-    <div className={selected ? 'list-detail open' : 'list-detail'}>
-      <div ref={list} className="list-column">
+    <div ref={root} className={selected ? 'list-detail open' : 'list-detail'}>
+      <div ref={list} className="list-column" onClick={follow} onScroll={(event) => { top.current = event.currentTarget.scrollTop }}>
         {groups.map(([name, rows], index) => (
           <section key={index}>
             {group && <h2 className="group-label">{name}</h2>}
             <ul className="rows">
               {rows.map((item) => (
-                <li key={item.id} className={item.id === selected ? 'row selected' : 'row'}>
-                  <Link to={link?.(item) ?? `?${withId(item.id)}`} preventScrollReset data-id={item.id} tabIndex={item.id === tabbable ? 0 : -1} aria-current={item.id === selected || undefined}>{title(item)}</Link>
-                  {meta(item)}
-                </li>
+                <Row key={item.id} item={item} href={link?.(item) ?? select(item.id)} selected={item.id === selected}
+                  tabbable={item.id === tabbable} title={title} meta={meta} />
               ))}
             </ul>
           </section>
         ))}
         {children}
       </div>
+      {selected && (
+        <ResizeHandle name="panel" label="resize preview" edge="left" min={320}
+          max={() => (root.current?.clientWidth ?? 0) * (window.matchMedia(overlay).matches ? 0.85 : 0.6)} column={() => side.current} />
+      )}
       {selected && (
         <section ref={side} className="detail-panel" aria-label="preview">
           <div className="panel-bar">

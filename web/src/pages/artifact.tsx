@@ -5,9 +5,10 @@ import { PageHeader } from '../AppShell'
 import { Code, languageOf } from '../Code'
 import { parseCsv } from '../csv'
 import { Markdown } from '../Markdown'
+import { size } from '../size'
 import { Time } from '../Time'
 import { Glyph, Menu } from '../ui'
-import { type Artifact, type Crumb, type Listing, Crumbs, Curl, errorText, failure, folderUrl, isArtifact, kindLabel, list, mutate, shellQuote, size } from './artifacts'
+import { type Artifact, type Crumb, type Listing, Crumbs, Curl, errorText, failure, folderUrl, isArtifact, kindLabel, list, mutate, shellQuote } from './artifacts'
 
 const textCap = 1_000_000
 const rowCap = 200

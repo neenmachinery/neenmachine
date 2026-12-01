@@ -1,10 +1,10 @@
 import { useEffect } from 'react'
-import { Link, type LoaderFunctionArgs, useLoaderData, useRevalidator } from 'react-router'
+import { Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useRevalidator } from 'react-router'
 import { readJson } from '../api'
 import { PageHeader } from '../AppShell'
 import { ListDetail } from '../ListDetail'
 import { Ago, date, Time } from '../Time'
-import { size } from './artifacts'
+import { size } from '../size'
 
 type Job = {
   name: string
@@ -36,6 +36,11 @@ export async function loader({ request }: LoaderFunctionArgs): Promise<Snapshot>
   const response = await fetch('/api/services', { signal: request.signal, cache: 'no-store' })
   const body = await readJson<Snapshot>(response, (body) => Array.isArray(body?.services))
   return { ...body, storage: storageOf(body.storage) }
+}
+
+// Moving the selection (`?id=`) keeps the loaded snapshot; the refresh button and the timer reload it.
+export function shouldRevalidate({ currentUrl, nextUrl, defaultShouldRevalidate }: ShouldRevalidateFunctionArgs) {
+  return currentUrl.pathname === nextUrl.pathname && currentUrl.search !== nextUrl.search ? false : defaultShouldRevalidate
 }
 
 // An older backend (mid-deploy) sends no storage; bad values must not take the whole page down.

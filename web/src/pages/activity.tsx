@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useRevalidator, useSearchParams } from 'react-router'
 import { PageHeader } from '../AppShell'
 import { ListDetail } from '../ListDetail'
@@ -432,6 +432,8 @@ function Timeline({ query, initial, tick }: { query: string; initial?: EventPage
     setPending({ before: page?.next ?? undefined })
   }
 
+  // Same rows for a selection move, so the list does not redo its rows and day groups.
+  const items = useMemo(() => page?.events.map(event => ({ ...event, id: String(event.id) })) ?? [], [page?.events])
   const footer = <>
     {failed && <p className="list-note" role="alert">{page ? 'older activity is unavailable.' : 'activity is unavailable.'}{' '}
       <button type="button" className="text-action" onClick={loadMore}>retry</button>
@@ -445,7 +447,7 @@ function Timeline({ query, initial, tick }: { query: string; initial?: EventPage
     {page && (page.events.length === 0 ? <p className="list-note muted" role="status">
       {query ? 'no activity matches. try a different search or filter.' : 'no activity yet. events appear here after a source polls.'}
     </p> : <ListDetail
-      items={page.events.map(event => ({ ...event, id: String(event.id) }))}
+      items={items}
       group={event => dayLabel(event.occurred_at)}
       // The glyph says "uploaded"; the file name alone tells upload rows apart.
       // The glyph is decoration; screen readers hear the kind word instead.
