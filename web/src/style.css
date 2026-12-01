@@ -51,7 +51,8 @@
     --line-soft: rgb(255 255 255 / .07);
     --line-strong: rgb(255 255 255 / .16);
     --line-control: rgb(255 255 255 / .12);
-    --accent: #7c86e6;
+    /* White text on it keeps 4.7:1 (the primary button); a focus ring keeps 3.7:1 on the page. */
+    --accent: #5e6ad2;
     --on-accent: #ffffff;
     --shadow-pop: 0 4px 16px rgb(0 0 0 / .5), 0 0 0 1px rgb(255 255 255 / .08);
     --green: #4cb782;
@@ -528,3 +529,62 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .poll-status .button .label { display: inline-flex; align-items: center; gap: 6px; }
 .poll-status .menu p { margin: 0; color: var(--fg); white-space: normal; }
 @media (hover: hover) { .poll-status .button:hover:not(:disabled) { background: none; color: var(--fg); } }
+
+/* ==== artifacts ux round 2 (/artifacts, /artifacts/:id, toasts) ==== */
+/* The header keeps one line: actions never shrink or wrap; the breadcrumb gives way, middle folders first. */
+.artifacts .page-header, .upload-strip { flex: none; }
+.artifacts .page-actions { flex: none; }
+.artifacts .page-header .button { white-space: nowrap; }
+.crumbs > a { flex: none; }
+.crumb { flex: 0 1 auto; }
+.crumb:not(:last-child) { flex-shrink: 8; min-width: 2.75rem; }
+.crumb > :is(a, [aria-current]) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@media (min-width: 701px) and (max-width: 1180px) {
+  .artifacts .page-actions .label { display: none; }
+  .artifacts .page-actions .button:has(> .label) { width: 28px; padding: 0; }
+}
+
+/* A folder or search on its way: a thin moving line under the header; the old list dims after a beat. */
+.nav-progress { position: relative; z-index: 4; flex: none; height: 2px; margin-top: -2px; overflow: hidden; }
+.nav-progress::after {
+  content: ''; position: absolute; inset: 0 auto 0 0; width: 30%; background: var(--accent);
+  animation: nav-progress 1s ease-in-out infinite, nav-progress-in .15s .15s both;
+}
+@keyframes nav-progress { from { translate: -100% 0; } to { translate: 340% 0; } }
+@keyframes nav-progress-in { from { opacity: 0; } }
+.artifacts[aria-busy=true] .list-column { opacity: .6; transition: opacity .15s .15s; }
+@media (prefers-reduced-motion: reduce) { .nav-progress::after { width: 100%; animation: nav-progress-in .15s .15s both; } }
+
+/* Search everywhere: the "where" cell is cut at its start, so the nearest folder shows. */
+.cell.where { direction: rtl; text-align: right; }
+.row-text { display: flex; flex-direction: column; min-width: 0; }
+.row-where { display: none; overflow: hidden; color: var(--muted); font-size: 12px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+.where-links { margin-top: 2px; }
+
+/* Curl commands keep one line and scroll, so a URL is not broken at its hyphens. */
+.curl-help pre, .curl pre { white-space: pre; overflow-x: auto; overflow-wrap: normal; }
+.button.copy { margin-top: 4px; height: 24px; padding: 0 6px; font-size: 12px; }
+.artifacts .name-limit { margin: 0; font-size: 12px; flex-basis: 100%; }
+.artifact-page .artifact-name:focus { outline: none; }
+
+/* Toasts: small notes bottom left, above everything; the page under them stays usable. */
+.toasts { position: fixed; bottom: 16px; left: 16px; z-index: 40; display: grid; gap: 8px; pointer-events: none; }
+.toast {
+  display: flex; align-items: center; gap: 8px; max-width: min(26rem, calc(100vw - 32px)); padding: 6px 6px 6px 12px; border-radius: 6px;
+  background: var(--bg); box-shadow: var(--shadow-pop); font-size: 13px; pointer-events: auto;
+  animation: toast-in .15s ease-out;
+}
+.toast > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.toast .button { height: 24px; padding: 0 8px; color: var(--accent); }
+@keyframes toast-in { from { opacity: 0; translate: 0 6px; } }
+@media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
+
+@media (max-width: 700px) {
+  .row-where { display: block; }
+  .row:has(.row-where) > a { padding-block: 4px; }
+  /* The move picker is a bottom sheet like every other phone menu. */
+  .artifact-actions .menu { right: 8px; left: 8px; }
+  .crumbs { gap: 4px; }
+  .toasts { right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); left: 8px; }
+  .toast { max-width: none; }
+}

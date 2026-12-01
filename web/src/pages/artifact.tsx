@@ -4,8 +4,9 @@ import { readJson } from '../api'
 import { PageHeader } from '../AppShell'
 import { parseCsv } from '../csv'
 import { Time } from '../Time'
+import { toast } from '../Toast'
 import { Glyph, Menu } from '../ui'
-import { type Artifact, type Crumb, type Listing, Crumbs, Curl, errorText, failure, folderUrl, isArtifact, kindLabel, list, mutate, shellQuote, size } from './artifacts'
+import { type Artifact, type Crumb, type Listing, Crumbs, Curl, errorText, failure, folderUrl, isArtifact, kindLabel, list, mutate, selectIn, shellQuote, size } from './artifacts'
 
 const textCap = 1_000_000
 const rowCap = 200
@@ -23,6 +24,38 @@ export function Component() {
   const data = useLoaderData<typeof loader>()
   const navigate = useNavigate()
   const { revalidate } = useRevalidator()
+  const heading = useRef<HTMLHeadingElement>(null)
+  const id = data?.artifact.id
+
+  // A new file's page starts with focus on its name, not on the body.
+  useEffect(() => heading.current?.focus({ preventScroll: true }), [id])
+
+  // Escape goes back to the file's folder with the file selected; j/k open the next or previous file there.
+  useEffect(() => {
+    if (!data) return
+    const { artifact } = data
+    let siblings: Promise<Artifact[]> | undefined
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
+      if ((event.target as HTMLElement).closest('input, textarea, select, [contenteditable=true], .menu')) return
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        navigate(selectIn(artifact.folder_id, artifact.id), { viewTransition: true })
+        return
+      }
+      const step = { j: 1, k: -1 }[event.key]
+      if (!step) return
+      event.preventDefault()
+      // shortcut: only the folder's first 200 files (the API page limit); page through them if folders grow past that.
+      siblings ??= list(artifact.folder_id ?? '', '', false, 0, 200).then((listing) => listing?.items ?? [])
+      void siblings.then((items) => {
+        const next = items[items.findIndex((item) => item.id === artifact.id) + step]
+        if (next) navigate(`/artifacts/${next.id}`, { replace: true })
+      }, () => toast('cannot reach the artifacts service.'))
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [data, navigate])
 
   // Uploads happen on the list page; here a dropped file must not make the browser leave the app.
   useEffect(() => {
@@ -54,25 +87,39 @@ export function Component() {
       <PageHeader title={<Crumbs path={path} current={artifact.name} />} />
       <article className="artifact-page">
         <p className="event-kind"><Glyph name={artifact.kind} />{kindLabel(artifact)}</p>
-        <h2 className="artifact-name">{artifact.name}</h2>
+        <h2 ref={heading} tabIndex={-1} className="artifact-name">{artifact.name}</h2>
         <ArtifactView key={artifact.id} artifact={artifact} onMoved={() => void revalidate()}
-          onDeleted={() => navigate(folderUrl(artifact.folder_id), { replace: true, viewTransition: true })} />
+          onDeleted={() => {
+            toast(`deleted ${artifact.name}.`)
+            navigate(folderUrl(artifact.folder_id), { replace: true, viewTransition: true })
+          }} />
       </article>
     </main>
   )
 }
 
-// Move a file: browse the folders from the top, then move it into the folder shown.
-function MoveTo({ artifact, onMoved }: { artifact: Artifact; onMoved: (artifact: Artifact, to: string) => void }) {
+// Move a file: browse the folders from the file's own, then move it into the folder shown.
+// The note offers undo: the file moves back to where it was.
+function MoveTo({ artifact, onMoved }: { artifact: Artifact; onMoved: (artifact: Artifact) => void }) {
+  // The router's revalidate: it still works after this panel is gone.
+  const { revalidate } = useRevalidator()
   return (
     <Menu label="move to folder" icon="move" text="move to">
-      {(close) => <FolderPicker artifact={artifact} onMoved={(moved, to) => { close(); onMoved(moved, to) }} />}
+      {(close) => <FolderPicker artifact={artifact} onMoved={(moved, to) => {
+        close()
+        onMoved(moved)
+        toast(`moved ${artifact.name} to ${to}.`, { label: 'undo', run: () => {
+          mutate('PATCH', `/files/${encodeURIComponent(artifact.id)}`, { folder_id: artifact.folder_id })
+            .then(() => { toast(`moved ${artifact.name} back.`); void revalidate() }, (error) => toast(failure(error)))
+        } })
+      }} />}
     </Menu>
   )
 }
 
 function FolderPicker({ artifact, onMoved }: { artifact: Artifact; onMoved: (artifact: Artifact, to: string) => void }) {
-  const [at, setAt] = useState('')
+  const [at, setAt] = useState(artifact.folder_id ?? '')
+  const picker = useRef<HTMLDivElement>(null)
   const [listing, setListing] = useState<Listing | { error: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -87,7 +134,12 @@ function FolderPicker({ artifact, onMoved }: { artifact: Artifact; onMoved: (art
 
   const loaded = listing && !('error' in listing)
   const path = loaded ? listing.path : []
-  const name = path.at(-1)?.name ?? 'top folder'
+  const name = path.at(-1)?.name ?? 'artifacts'
+
+  // Each folder shown takes focus at its first entry, so the keys keep their place while browsing.
+  useEffect(() => {
+    if (listing) picker.current?.querySelector<HTMLElement>('.picker-list button, .picker-head button, .button.primary:not(:disabled)')?.focus()
+  }, [listing])
   const here = (artifact.folder_id ?? '') === at
   async function move() {
     setBusy(true)
@@ -101,11 +153,11 @@ function FolderPicker({ artifact, onMoved }: { artifact: Artifact; onMoved: (art
   }
 
   return (
-    <div className="picker">
+    <div ref={picker} className="picker">
       <p className="picker-head">
         {at ? <button type="button" className="icon-button" aria-label="up one folder" title="up one folder"
           onClick={() => setAt(path.at(-2)?.id ?? '')}><Glyph name="up" /></button> : <Glyph name="folder" />}
-        <span className="row-title">{at ? path.map(({ name }) => name).join(' / ') || '…' : 'top folder'}</span>
+        <span className="row-title">{at ? path.map(({ name }) => name).join(' / ') || '…' : 'artifacts'}</span>
       </p>
       {!listing ? <p className="muted picker-note" role="status">loading…</p>
         : 'error' in listing ? <p className="form-error" role="alert">{listing.error}</p>
@@ -125,7 +177,7 @@ function FolderPicker({ artifact, onMoved }: { artifact: Artifact; onMoved: (art
 
 // Facts, download and delete, curl help and the preview of one file: the full page and the list's panel.
 // `children` are extra actions placed after download.
-export function ArtifactView({ artifact, onDeleted, onMoved, children }: { artifact: Artifact; onDeleted: () => void; onMoved: (artifact: Artifact, to: string) => void; children?: ReactNode }) {
+export function ArtifactView({ artifact, onDeleted, onMoved, children }: { artifact: Artifact; onDeleted: () => void; onMoved: (artifact: Artifact) => void; children?: ReactNode }) {
   const [confirming, setConfirming] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState('')
@@ -192,7 +244,9 @@ export function ArtifactView({ artifact, onDeleted, onMoved, children }: { artif
         )}
       </div>
       <p className="form-error" role="alert">{error}</p>
-      <Curl>curl -o {shellQuote(artifact.name)} {shellQuote(`${window.location.origin}${artifact.download_url}`)}</Curl>
+      <Curl copy={`curl -o ${shellQuote(artifact.name)} ${shellQuote(`${window.location.origin}${artifact.download_url}`)}`}>
+        curl -o {shellQuote(artifact.name)} {shellQuote(`${window.location.origin}${artifact.download_url}`)}
+      </Curl>
 
       <div className="preview">
         <Preview artifact={artifact} />

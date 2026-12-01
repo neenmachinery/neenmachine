@@ -31,8 +31,8 @@ export function Glyph({ name }: { name: string }) {
 }
 
 // A button that opens a small popover under it. Escape or a click outside closes it; focus moves in on open
-// and back to the button when escape closes it. `children` get a close function.
-export function Menu({ label, icon, text, children }: { label: string; icon?: string; text?: ReactNode; children: (close: () => void) => ReactNode }) {
+// and back to the button when escape or `close` closes it (`close(false)` when the caller moves focus itself).
+export function Menu({ label, icon, text, children }: { label: string; icon?: string; text?: ReactNode; children: (close: (refocus?: boolean) => void) => ReactNode }) {
   const [open, setOpen] = useState(false)
   const anchor = useRef<HTMLSpanElement>(null)
   const button = useRef<HTMLButtonElement>(null)
@@ -66,7 +66,10 @@ export function Menu({ label, icon, text, children }: { label: string; icon?: st
         aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(!open)}>
         {icon && <Glyph name={icon} />}{text && <span className="label">{text}</span>}
       </button>
-      {open && <div ref={pop} id={id} className="menu" role="dialog" aria-label={label}>{children(() => setOpen(false))}</div>}
+      {open && <div ref={pop} id={id} className="menu" role="dialog" aria-label={label}>{children((refocus = true) => {
+        setOpen(false)
+        if (refocus) button.current?.focus()
+      })}</div>}
     </span>
   )
 }

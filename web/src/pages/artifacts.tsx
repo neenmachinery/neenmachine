@@ -1,9 +1,10 @@
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { Fragment, type ReactNode, useEffect, useRef, useState } from 'react'
 import { Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useNavigate, useNavigation, useRevalidator, useSearchParams } from 'react-router'
 import { readJson } from '../api'
 import { Icon, PageHeader } from '../AppShell'
 import { ListDetail } from '../ListDetail'
 import { Time } from '../Time'
+import { toast } from '../Toast'
 import { Glyph, Menu } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 import { ArtifactView } from './artifact'
@@ -48,6 +49,8 @@ export async function list(folder: string, q: string, everywhere: boolean, offse
 }
 
 export const folderUrl = (id: string | null | undefined) => (id ? `/artifacts?folder=${encodeURIComponent(id)}` : '/artifacts')
+// A folder's list with one row selected: the file or folder the user came from.
+export const selectIn = (folder: string | null | undefined, row: string) => `${folderUrl(folder)}${folder ? '&' : '?'}id=${encodeURIComponent(row)}`
 
 export async function loader({ request }: LoaderFunctionArgs) {
   const params = new URL(request.url).searchParams
@@ -79,11 +82,20 @@ export function size(bytes: number) {
   return new Intl.NumberFormat(undefined, { style: 'unit', unit: units[power - 1], unitDisplay: 'short', maximumFractionDigits: 1 }).format(bytes / 1000 ** power)
 }
 
+// API details in the page's own words; others are shown lowercased.
+const copy: [RegExp, string][] = [
+  [/Use 1–100 characters/, 'use 1–100 characters, no slashes or leading or trailing spaces.'],
+  [/already exists/, 'a folder with that name is already here.'],
+  [/not empty/, 'only an empty folder can be deleted.'],
+]
+
 // The API error detail when there is one, else the status.
 export function errorText(status: number, body: string) {
   try {
     const detail = JSON.parse(body).detail
-    if (typeof detail === 'string' && detail) return detail
+    if (typeof detail === 'string' && detail) {
+      return copy.find(([pattern]) => pattern.test(detail))?.[1] ?? detail.charAt(0).toLowerCase() + detail.slice(1)
+    }
   } catch {}
   return `request failed (${status})`
 }
@@ -103,17 +115,30 @@ export async function mutate(method: string, path: string, body?: object) {
 // One POSIX shell word: single quotes, each embedded quote as '\''.
 export const shellQuote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`
 
-// Quiet, collapsed curl help for sending files from another machine.
-export function Curl({ children }: { children: ReactNode }) {
+// Copy a command; the note says whether it worked.
+export function CopyButton({ text }: { text: string }) {
+  return (
+    <button type="button" className="button ghost copy" onClick={() => {
+      navigator.clipboard.writeText(text).then(() => toast('copied.'), () => toast('cannot copy here. select the text and copy it.'))
+    }}>copy</button>
+  )
+}
+
+// Quiet, collapsed curl help for sending files from another machine. `copy` is the command as plain text.
+export function Curl({ copy, children }: { copy: string; children: ReactNode }) {
   return (
     <details className="curl">
       <summary>use curl</summary>
       <pre><code>{children}</code></pre>
+      <CopyButton text={copy} />
     </details>
   )
 }
 
 // The type label of a file: its kind, or the extension for other files.
+// The folders that hold a search-everywhere result, top first.
+const where = (file: Artifact) => file.folder_path?.map(({ name }) => name).join(' / ') || 'artifacts'
+
 export const kindLabel = (item: Artifact) => (item.kind === 'other' ? /\.(\w{1,8})$/.exec(item.name)?.[1].toLowerCase() ?? 'file' : item.kind)
 
 const day = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })
@@ -162,17 +187,17 @@ export function Crumbs({ path, current }: { path: Crumb[]; current?: ReactNode }
       {path.map((crumb, index) => (
         <span key={crumb.id} className="crumb">
           <Glyph name="chevron" />
-          <Link to={folderUrl(crumb.id)} aria-current={index === path.length - 1 && !current ? 'page' : undefined}>{crumb.name}</Link>
+          <Link to={folderUrl(crumb.id)} title={crumb.name} aria-current={index === path.length - 1 && !current ? 'page' : undefined}>{crumb.name}</Link>
         </span>
       ))}
-      {current && <span className="crumb"><Glyph name="chevron" /><span aria-current="page">{current}</span></span>}
+      {current && <span className="crumb"><Glyph name="chevron" /><span aria-current="page" title={typeof current === 'string' ? current : undefined}>{current}</span></span>}
     </span>
   )
 }
 
 export function Component() {
   const data = useLoaderData<typeof loader>()
-  const [, setParams] = useSearchParams()
+  const [params, setParams] = useSearchParams()
   const navigation = useNavigation()
   const navigate = useNavigate()
   const { revalidate } = useRevalidator()
@@ -192,11 +217,11 @@ export function Component() {
     setItems(data.listing?.items ?? [])
     setTotal(data.listing?.total ?? 0)
     setMore('idle')
-    // Another folder or search: a row still waiting for focus from the last one is not coming.
-    if (data.folder !== loaded.folder || data.q !== loaded.q) focusRow.current = null
+    // Another folder or search: a row still waiting for focus from the last one is not coming; the row the
+    // link selects (the folder or file the user came back from) takes focus instead.
+    if (data.folder !== loaded.folder || data.q !== loaded.q) focusRow.current = params.get('id')
   }
   const [uploads, setUploads] = useState<Upload[]>([])
-  const [status, setStatus] = useState('')
   const [dragging, setDragging] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
   const queue = useRef<Upload[]>([])
@@ -219,7 +244,8 @@ export function Component() {
     const row = focusRow.current && document.querySelector<HTMLElement>(`.list-column a[data-id="${CSS.escape(focusRow.current)}"]`)
     if (!row) return
     focusRow.current = null
-    if (document.activeElement === document.body) row.focus()
+    // Not when the user has moved on to another control; the panel's controls were replaced with the row's next file.
+    if (document.activeElement === document.body || document.activeElement?.closest('.detail-panel')) row.focus()
   })
 
   // Backspace goes up one folder, as in Finder.
@@ -228,7 +254,7 @@ export function Component() {
       if (event.key !== 'Backspace' || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || !data.folder) return
       if ((event.target as HTMLElement).closest('input, textarea, select, [contenteditable=true], .menu')) return
       event.preventDefault()
-      navigate(folderUrl(path.at(-2)?.id))
+      navigate(selectIn(path.at(-2)?.id, `folder-${data.folder}`))
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
@@ -271,7 +297,6 @@ export function Component() {
     while (queue.current.length) {
       const { key, file, folder } = queue.current[0]
       update(key, { state: 'uploading' })
-      setStatus(`uploading ${file.name}`)
       try {
         await send(file, folder, (progress) => update(key, { progress }), signal)
         setUploads((current) => current.filter((upload) => upload.key !== key))
@@ -281,9 +306,9 @@ export function Component() {
       }
       queue.current.shift()
     }
-    if (signal.aborted) return
-    setStatus(done ? `uploaded ${done} file${done === 1 ? '' : 's'}.` : '')
-    if (done) void revalidate()
+    if (signal.aborted || !done) return
+    toast(`uploaded ${done} file${done === 1 ? '' : 's'}.`)
+    void revalidate()
   }
 
   // Files dropped anywhere on the page upload; the browser must not open them instead.
@@ -337,8 +362,7 @@ export function Component() {
     if (index >= 0 && rows[index].folder) void revalidate()
   }
 
-  function moved(artifact: Artifact, to: string) {
-    setStatus(`moved ${artifact.name} to ${to}.`)
+  function moved(artifact: Artifact) {
     if (data.everywhere) void revalidate()
     else if ((artifact.folder_id ?? '') !== data.folder) removed(artifact.id)
   }
@@ -354,6 +378,9 @@ export function Component() {
   }
 
   const searching = navigation.state === 'loading' && navigation.location.pathname === '/artifacts'
+  // A folder, search or file on its way: a progress line under the header and a dimmed list.
+  const pending = navigation.state === 'loading' && navigation.location.pathname.startsWith('/artifacts')
+  const folderCount = rows.length - items.length
   const errors = uploads.filter(({ state }) => state === 'error')
   const uploadUrl = `${window.location.origin}${api}/files${data.folder ? `?folder=${data.folder}` : ''}`
 
@@ -368,15 +395,15 @@ export function Component() {
   }
 
   return (
-    <main className="artifacts">
+    <main className="artifacts" aria-busy={pending || undefined}>
       <title>{`${current ? current.name : 'artifacts'} · neenmachine`}</title>
       <PageHeader title={<>
         <Crumbs path={path} />
         {current && (
           // The key resets the menu when the folder changes: it must not stay open, mid-confirm, on the parent.
           <Menu key={current.id} label={`${current.name} folder actions`} icon="more">
-            {(close) => <FolderActions folder={current} onRenamed={() => { close(); void revalidate() }}
-              onDeleted={() => { close(); navigate(folderUrl(path.at(-2)?.id), { replace: true }) }} />}
+            {(close) => <FolderActions folder={current} empty={data.q ? undefined : !folderCount && !total} onRenamed={() => { close(); void revalidate() }}
+              onDeleted={() => { close(); toast(`deleted folder ${current.name}.`); navigate(folderUrl(path.at(-2)?.id), { replace: true }) }} />}
           </Menu>
         )}
       </>}>
@@ -385,25 +412,35 @@ export function Component() {
             className="input" type="search" aria-label={data.everywhere ? 'search all file names' : 'search file names in this folder'}
             placeholder={data.everywhere ? 'search everywhere' : current ? `search in ${current.name}` : 'search files'}
             value={query} onChange={(event) => setQuery(event.target.value)} autoComplete="off" spellCheck={false}
+            onKeyDown={(event) => {
+              if (event.key !== 'ArrowDown') return
+              // Down from the search goes into the results: the list's one tab stop.
+              const row = document.querySelector<HTMLElement>('.list-column a[tabindex="0"]')
+              if (!row) return
+              event.preventDefault()
+              row.focus()
+            }}
           />
           <button type="button" className="button ghost toggle" aria-pressed={data.everywhere} disabled={!data.q}
             title="search every folder, not only this one" onClick={() => setEverywhere(!data.everywhere)}>everywhere</button>
         </span>
         <Menu label="upload with curl" icon="terminal">
           {() => <div className="curl-help">
-            <p>upload into {current ? <strong>{current.name}</strong> : 'the top folder'} from another machine:</p>
+            <p>upload into {current ? <strong>{current.name}</strong> : 'artifacts'} from another machine:</p>
             <pre><code>curl -F file=@<var>path</var> {shellQuote(uploadUrl)}</code></pre>
+            <CopyButton text={`curl -F file=@path ${shellQuote(uploadUrl)}`} />
           </div>}
         </Menu>
         <Menu key={data.folder} label="new folder" icon="folder-plus" text="new folder">
           {(close) => <NewFolder parent={data.folder} onCreated={(folder) => {
-            close()
+            // Focus goes to the new row, not back to this button.
+            close(false)
             focusRow.current = `folder-${folder.id}`
-            setStatus(`created folder ${folder.name}.`)
+            toast(`created folder ${folder.name}.`)
             void revalidate()
           }} />}
         </Menu>
-        <button type="button" className="button primary" onClick={() => picker.current?.click()}>
+        <button type="button" className="button primary" aria-label="upload" onClick={() => picker.current?.click()}>
           <Glyph name="upload" /><span className="label">upload</span>
         </button>
         <input ref={picker} type="file" multiple hidden onChange={(event) => {
@@ -411,6 +448,7 @@ export function Component() {
           event.target.value = ''
         }} />
       </PageHeader>
+      {pending && <div className="nav-progress" aria-hidden="true" />}
 
       <div className="upload-strip">
         {uploads.some(({ state }) => state !== 'error') && (
@@ -424,7 +462,6 @@ export function Component() {
             ))}
           </ul>
         )}
-        <p className="muted upload-status" role="status">{status}</p>
         <div role="alert">
           {errors.length > 0 && (
             <ul className="upload-errors">
@@ -435,7 +472,8 @@ export function Component() {
       </div>
 
       <p className="sr-only" aria-live="polite">
-        {searching ? 'searching…' : data.q ? `${total} match${total === 1 ? '' : 'es'} for “${data.q}”` : `${rows.length - items.length} folders, ${total} files`}
+        {searching ? 'searching…' : data.q ? `${total} match${total === 1 ? '' : 'es'} for “${data.q}”`
+          : `${folderCount} folder${folderCount === 1 ? '' : 's'}, ${total} file${total === 1 ? '' : 's'}`}
       </p>
       {rows.length === 0 ? (
         <p className="list-note muted">
@@ -450,11 +488,14 @@ export function Component() {
           group={(row) => (row.folder ? 'folders' : data.q ? (data.everywhere ? 'matches everywhere' : 'matches') : 'files')}
           title={(row) => row.folder
             ? <><Glyph name="folder" /><span className="row-title">{row.folder.name}</span></>
-            : <><Glyph name={row.file.kind} /><span className="row-title">{row.file.name}</span></>}
+            : <><Glyph name={row.file.kind} /><span className="row-text"><span className="row-title">{row.file.name}</span>
+              {/* A phone has no room for the "where" column: the folder goes under the name. */}
+              {data.everywhere && <span className="row-where">{where(row.file)}</span>}</span></>}
           meta={(row) => row.folder ? <>
             <span className="cell kind">folder</span><span className="cell size" /><When iso={row.folder.created_at} />
           </> : <>
-            {data.everywhere && <span className="cell where">{row.file.folder_path?.map(({ name }) => name).join(' / ') || 'top folder'}</span>}
+            {/* Cut from the start, so the nearest folder stays in view. */}
+            {data.everywhere && <span className="cell where" title={where(row.file)}><span dir="ltr">{where(row.file)}</span></span>}
             <span className="cell kind">{kindLabel(row.file)}</span>
             <span className="cell size">{size(row.file.size)}</span>
             <When iso={row.file.created_at} />
@@ -465,7 +506,7 @@ export function Component() {
             ? row?.folder
               ? <FolderPanel key={id} folder={row.folder} onRenamed={() => void revalidate()} onDeleted={() => removed(id)} />
               : <p className="muted">folder not found. it was deleted, or the link is wrong.</p>
-            : <Panel key={id} id={id} item={row?.file} onDeleted={() => removed(id)} onMoved={moved} />}
+            : <Panel key={id} id={id} item={row?.file} onDeleted={(name) => { toast(`deleted ${name}.`); removed(id) }} onMoved={moved} />}
         >
           {items.length < total && (
             <p className="list-note">
@@ -501,18 +542,42 @@ function NewFolder({ parent, onCreated }: { parent: string; onCreated: (folder: 
       }
     }}>
       <label htmlFor="new-folder-name">folder name</label>
-      <input id="new-folder-name" className="input" name="name" required maxLength={100} autoComplete="off" spellCheck={false} aria-invalid={!!error || undefined} aria-describedby="new-folder-error" />
+      <NameInput id="new-folder-name" invalid={!!error} describedBy="new-folder-error" />
       <p id="new-folder-error" className="form-error" role="alert">{error}</p>
       <button type="submit" className="button primary" disabled={busy}>{busy ? 'creating…' : 'create folder'}</button>
     </form>
   )
 }
 
+const nameLimit = 100
+
+// A folder name field. The browser stops typing at the limit, so a note says why.
+function NameInput({ id, defaultValue, invalid, describedBy, label }: { id?: string; defaultValue?: string; invalid?: boolean; describedBy?: string; label?: string }) {
+  const [length, setLength] = useState(defaultValue?.length ?? 0)
+  return (
+    <>
+      <input id={id} className="input" name="name" aria-label={label} defaultValue={defaultValue} required maxLength={nameLimit} autoFocus={!!defaultValue}
+        autoComplete="off" spellCheck={false} aria-invalid={invalid || undefined} aria-describedby={describedBy}
+        onFocus={(event) => defaultValue && event.target.select()} onInput={(event) => setLength(event.currentTarget.value.length)} />
+      {length >= nameLimit && <p className="muted name-limit" role="status">{nameLimit} characters is the limit.</p>}
+    </>
+  )
+}
+
 // Rename, or delete when empty: the panel of a selected folder and the menu of the current folder.
-function FolderActions({ folder, onRenamed, onDeleted }: { folder: Crumb; onRenamed: () => void; onDeleted: () => void }) {
+// `empty` is known in the folder's own menu; false offers no delete. Undefined leaves it to the API.
+function FolderActions({ folder, empty, onRenamed, onDeleted }: { folder: Crumb; empty?: boolean; onRenamed: () => void; onDeleted: () => void }) {
   const [mode, setMode] = useState<'idle' | 'rename' | 'confirm'>('idle')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const renameButton = useRef<HTMLButtonElement>(null)
+  const renamed = useRef(false)
+  // After a save the form goes away: focus goes back to "rename", where the user started.
+  useEffect(() => {
+    if (mode !== 'idle' || !renamed.current) return
+    renamed.current = false
+    renameButton.current?.focus()
+  }, [mode])
 
   useEffect(() => {
     if (mode === 'idle' || busy) return
@@ -546,31 +611,37 @@ function FolderActions({ folder, onRenamed, onDeleted }: { folder: Crumb; onRena
           event.preventDefault()
           const name = new FormData(event.currentTarget).get('name') as string
           void run(async () => {
-            if (name !== folder.name) await mutate('PATCH', path, { name })
+            if (name !== folder.name) {
+              await mutate('PATCH', path, { name })
+              toast(`renamed to ${name}.`)
+            }
+            renamed.current = true
             setMode('idle')
             onRenamed()
           })
         }}>
-          <input className="input" name="name" aria-label="folder name" defaultValue={folder.name} required maxLength={100} autoFocus
-            autoComplete="off" spellCheck={false} onFocus={(event) => event.target.select()} />
+          <NameInput label="folder name" defaultValue={folder.name} invalid={!!error} />
           <button type="submit" className="button primary" disabled={busy}>{busy ? 'saving…' : 'save'}</button>
           <button type="button" className="button ghost" onClick={() => { setMode('idle'); setError('') }} disabled={busy}>cancel</button>
         </form>
       ) : mode === 'confirm' ? (
         <span className="confirm">
           <span>delete this folder?</span>
-          <button type="button" className="button danger" disabled={busy} autoFocus onClick={() => void run(async () => {
+          <button type="button" className="button danger" disabled={busy} onClick={() => void run(async () => {
             await mutate('DELETE', path)
             onDeleted()
           })}>{busy ? 'deleting…' : 'delete'}</button>
-          <button type="button" className="button ghost" onClick={() => { setMode('idle'); setError('') }} disabled={busy}>cancel</button>
+          {/* Focus on cancel, so enter does not delete. */}
+          <button type="button" className="button ghost" autoFocus onClick={() => { setMode('idle'); setError('') }} disabled={busy}>cancel</button>
         </span>
       ) : (
         <span className="actions">
-          <button type="button" className="button" onClick={() => setMode('rename')}>rename</button>
-          <button type="button" className="button" onClick={() => setMode('confirm')}>delete</button>
+          <button ref={renameButton} type="button" className="button" onClick={() => setMode('rename')}>rename</button>
+          <button type="button" className="button" disabled={empty === false} aria-describedby={empty === false ? 'folder-not-empty' : undefined}
+            onClick={() => setMode('confirm')}>delete</button>
         </span>
       )}
+      {mode === 'idle' && empty === false && <p id="folder-not-empty" className="muted hint">only an empty folder can be deleted.</p>}
       <p className="form-error" role="alert">{error}</p>
     </div>
   )
@@ -583,14 +654,14 @@ function FolderPanel({ folder, onRenamed, onDeleted }: { folder: Folder; onRenam
       <h2 className="artifact-name">{folder.name}</h2>
       <p className="meta"><span>created <Time iso={folder.created_at} /></span></p>
       <p className="artifact-actions"><Link className="button primary" to={folderUrl(folder.id)}>open folder</Link></p>
-      <FolderActions folder={folder} onRenamed={onRenamed} onDeleted={onDeleted} />
+      <FolderActions folder={folder} onRenamed={onRenamed} onDeleted={() => { toast(`deleted folder ${folder.name}.`); onDeleted() }} />
       <p className="muted hint">only an empty folder can be deleted.</p>
     </>
   )
 }
 
 // The selected file: from the loaded rows, else fetched by id (a reload on a later page, or a shared link).
-function Panel({ id, item, onDeleted, onMoved }: { id: string; item?: Artifact; onDeleted: () => void; onMoved: (artifact: Artifact, to: string) => void }) {
+function Panel({ id, item, onDeleted, onMoved }: { id: string; item?: Artifact; onDeleted: (name: string) => void; onMoved: (artifact: Artifact) => void }) {
   const [fetched, setFetched] = useState<Artifact | 'missing' | { error: string }>()
   useEffect(() => {
     if (item) return
@@ -614,7 +685,12 @@ function Panel({ id, item, onDeleted, onMoved }: { id: string; item?: Artifact; 
     <>
       <p className="event-kind"><Glyph name={artifact.kind} />{kindLabel(artifact)}</p>
       <h2 className="artifact-name">{artifact.name}</h2>
-      <ArtifactView artifact={artifact} onDeleted={onDeleted} onMoved={onMoved}>
+      {artifact.folder_path && (
+        <p className="meta where-links">
+          <span>in <Link to="/artifacts">artifacts</Link>{artifact.folder_path.map(({ id, name }) => <Fragment key={id}> / <Link to={folderUrl(id)}>{name}</Link></Fragment>)}</span>
+        </p>
+      )}
+      <ArtifactView artifact={artifact} onDeleted={() => onDeleted(artifact.name)} onMoved={onMoved}>
         <Link className="button ghost" to={`/artifacts/${artifact.id}`} viewTransition><Icon name="page" />full page</Link>
       </ArtifactView>
     </>

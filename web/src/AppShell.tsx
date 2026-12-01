@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router'
+import { Toaster } from './Toast'
 
 // 16px line icons, drawn with currentColor so they follow the nav text color.
 export const paths: Record<string, string> = {
@@ -72,6 +73,7 @@ export function AppShell({ pages, revision }: { pages: { path: string; name: str
       <div className="content">
         <Outlet />
       </div>
+      <Toaster />
     </div>
   )
 }
