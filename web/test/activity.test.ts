@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { diffLines } from '../src/highlight'
-import { panelKeeps, selectId } from '../src/ListDetail'
+import { listSkips, selectId } from '../src/ListDetail'
 import { kindUnder, mergeNewest, prTab, readFilters } from '../src/pages/activity'
 import { listStep, typeahead } from '../src/ui'
 
@@ -70,17 +70,24 @@ test('type-ahead jumps to the next option starting with the letter and wraps', (
 
 test('a patch cut after a newline does not end in an empty diff line', () => {
   expect(diffLines('@@ -1 +1 @@\n-a\n+b\n').map(({ text }) => text)).toEqual(['@@ -1 +1 @@', '-a', '+b'])
+  expect(diffLines('@@ -1 +1 @@\r\n-a\r\n').map(({ text }) => text)).toEqual(['@@ -1 +1 @@\r', '-a'])
 })
 
-// A stand-in element that matches only the given selectors from panelKeeps' list.
-const focused = (...matches: string[]) => ({ matches: (list: string) => list.split(', ').some((selector) => matches.includes(selector)) }) as unknown as Element
+// A key event on a stand-in element inside the panel, whose ancestors (itself included) match only the given selectors.
+const keyOn = (key: string, ...within: string[]) => {
+  const target = { closest: (list: string) => (list.split(', ').some((selector) => within.includes(selector)) ? target : null) }
+  return { key, target } as unknown as KeyboardEvent
+}
+const panel = { contains: () => true } as unknown as Element
 
 test('list keys reach the list from the panel tabs and buttons, not from its media and scroll boxes', () => {
-  const tab = focused('[role=tab]')
-  for (const key of ['j', 'k', 'ArrowDown', 'ArrowUp']) expect(panelKeeps(tab, key)).toBe(false)
-  expect(panelKeeps(tab, 'Enter')).toBe(true)
-  for (const box of [focused('video'), focused('pre'), focused('[role=tabpanel]')]) {
-    expect(panelKeeps(box, 'ArrowDown')).toBe(true)
-    expect(panelKeeps(box, 'j')).toBe(false)
+  globalThis.document ??= { querySelector: () => null } as unknown as Document
+  for (const key of ['j', 'k', 'ArrowDown', 'ArrowUp']) expect(listSkips(keyOn(key, '[role=tab]'), panel)).toBe(false)
+  expect(listSkips(keyOn('Enter', '[role=tab]'), panel)).toBe(true)
+  // A file link in the PR tabpanel, a json fold in a scroll region, a video: arrows stay theirs, j still moves the list.
+  for (const box of ['[role=tabpanel]', '[role=region]', 'video', 'pre']) {
+    expect(listSkips(keyOn('ArrowDown', box), panel)).toBe(true)
+    expect(listSkips(keyOn('j', box), panel)).toBe(false)
   }
+  expect(listSkips(keyOn('j', 'input'), null)).toBe(true)
 })

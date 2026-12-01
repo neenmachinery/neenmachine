@@ -567,6 +567,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .artifacts .page-header h1 { flex: 1 1 0; }
   .artifact-search { order: 1; flex: 1 1 100%; }
   .artifact-search .search-field { flex: 1; }
+  .artifact-search .search-field .input { width: auto; }
   .page-actions .label { display: none; }
   .page-actions .button:has(.label) { width: var(--target); padding: 0; }
   .cell.kind, .cell.where { display: none; }
