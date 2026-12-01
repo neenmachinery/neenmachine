@@ -190,6 +190,7 @@ def test_service_agent_uses_repo_python_and_loopback(tmp_path):
         "127.0.0.1",
         "--port",
         "8103",
+        "--no-access-log",
     ]
     assert job["WorkingDirectory"] == str(repo)
     assert job["RunAtLoad"] is True
