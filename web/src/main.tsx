@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client'
-import { createBrowserRouter, Link, NavLink, Outlet } from 'react-router'
+import { createBrowserRouter, Link, NavLink, Outlet, useRouteLoaderData } from 'react-router'
 import { RouterProvider } from 'react-router/dom'
 import './style.css'
 
@@ -16,7 +16,7 @@ const router = createBrowserRouter([
     Component: Layout,
     children: [
       ...[{ path: '/', lazy: () => import('./pages/dashboard') }, ...pages].map(({ path, lazy }) => (
-        { path, lazy, HydrateFallback: Loading, ErrorBoundary: Unavailable }
+        { id: path, path, lazy, HydrateFallback: Loading, ErrorBoundary: Unavailable }
       )),
       { path: '*', Component: NotFound },
     ],
@@ -24,6 +24,8 @@ const router = createBrowserRouter([
 ])
 
 function Layout() {
+  // The dashboard reports the deployed revision; other pages show no revision.
+  const revision = (useRouteLoaderData('/') as { revision: string } | undefined)?.revision
   return (
     <>
       <header>
@@ -33,6 +35,9 @@ function Layout() {
         </nav>
       </header>
       <Outlet />
+      <footer>
+        <small>neenmachine{revision && <> <span>·</span> <code title="deployed git revision">{revision}</code></>}</small>
+      </footer>
     </>
   )
 }
@@ -46,7 +51,7 @@ function Unavailable() {
 }
 
 function NotFound() {
-  return <main><h1>page not found</h1><Link to="/">back to neenmachine</Link></main>
+  return <main><title>not found · neenmachine</title><h1>page not found</h1><Link to="/">back to neenmachine</Link></main>
 }
 
 createRoot(document.getElementById('root')!).render(<RouterProvider router={router} />)

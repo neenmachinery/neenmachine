@@ -65,7 +65,7 @@ function ServiceCard({ service }: { service: Service }) {
 }
 
 export function Component() {
-  const { checked_at, error, services, revision } = useLoaderData<typeof loader>()
+  const { checked_at, error, services } = useLoaderData<typeof loader>()
   const { revalidate, state } = useRevalidator()
   useEffect(() => {
     const timer = window.setInterval(() => void revalidate(), 30_000)
@@ -93,7 +93,6 @@ export function Component() {
           </>
         )}
       </main>
-      <footer><small>neenmachine <span>·</span> <code title="deployed git revision">{revision}</code></small></footer>
     </>
   )
 }
