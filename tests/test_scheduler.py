@@ -1,0 +1,65 @@
+import sys
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from threading import Event
+from types import ModuleType
+
+import pytest
+from nm_core.db import connect
+from nm_core.manifest import Manifest, Schedule
+from nm_core.scheduler import run_scheduler
+
+
+def test_scheduler_records_runs_and_continues_after_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("NM_TZ", "UTC")
+    stop = Event()
+    now = datetime(2024, 1, 1, tzinfo=UTC)
+    first = now + timedelta(minutes=1)
+    second = now + timedelta(minutes=2)
+    calls = []
+
+    def advance(seconds: float) -> bool:
+        nonlocal now
+        assert now < second
+        assert seconds == 60
+        now += timedelta(seconds=seconds)
+        return False
+
+    def fail():
+        calls.append("fail")
+        raise RuntimeError("test failure")
+
+    def succeed():
+        calls.append("succeed")
+        stop.set()
+
+    jobs = ModuleType("scheduler_test_jobs")
+    jobs.fail = fail
+    jobs.succeed = succeed
+    monkeypatch.setitem(sys.modules, jobs.__name__, jobs)
+    monkeypatch.setattr(stop, "wait", advance)
+    manifest = Manifest(
+        "digest",
+        "/digest",
+        8123,
+        tmp_path,
+        schedule=(
+            Schedule("failing", "1 * * * *", f"{jobs.__name__}:fail"),
+            Schedule("healthy", "2 * * * *", f"{jobs.__name__}:succeed"),
+        ),
+    )
+
+    run_scheduler(manifest, stop, clock=lambda: now)
+
+    assert calls == ["fail", "succeed"]
+    with closing(connect(manifest.name)) as db:
+        assert db.execute(
+            "SELECT name, last_run_at, status FROM schedule_runs ORDER BY name"
+        ).fetchall() == [
+            ("failing", first.isoformat(), "error"),
+            ("healthy", second.isoformat(), "ok"),
+        ]
