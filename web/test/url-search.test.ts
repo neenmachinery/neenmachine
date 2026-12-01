@@ -2,36 +2,40 @@ import { expect, test } from 'bun:test'
 import { followUrl, type SearchSync } from '../src/useUrlSearch'
 
 // One step of the search box: a key ("type"), the 250 ms timer writing the box to the URL ("write"),
-// or a page render with the URL q at that moment ("render"; a write commits a little after the timer fires).
-type Step = ['type', string] | ['write'] | ['render', string]
+// a page render of the same location with URL q ("render"), or a render of a new location with URL q
+// ("nav": our own write committing, back, forward or a link; a write commits a little after the timer fires).
+type Step = ['type', string] | ['write'] | ['render', string] | ['nav', string]
 
 function run(q: string, steps: Step[]) {
-  let state: SearchSync = { box: q, seen: q, written: q }
+  let key = 0
+  let state: SearchSync = { box: q, seen: String(key), written: q }
   for (const step of steps) {
     if (step[0] === 'type') state = { ...state, box: step[1] }
     else if (step[0] === 'write') state = { ...state, written: state.box }
-    else state = followUrl(state, step[1])
+    else state = followUrl(state, step[1], String(step[0] === 'nav' ? ++key : key))
   }
   return state.box
 }
 
 const cases: [string, string, Step[], string][] = [
   ['a key between the write and its commit stays', '',
-    [['type', 'abc'], ['write'], ['type', 'abcd'], ['render', ''], ['render', 'abc']], 'abcd'],
+    [['type', 'abc'], ['write'], ['type', 'abcd'], ['render', ''], ['nav', 'abc']], 'abcd'],
   ['our own write coming back does not reset the box', '',
-    [['type', 'abc'], ['write'], ['render', 'abc'], ['type', 'abcd'], ['render', 'abc']], 'abcd'],
+    [['type', 'abc'], ['write'], ['nav', 'abc'], ['type', 'abcd'], ['render', 'abc']], 'abcd'],
   ['back to an older q wins', 'deploy',
-    [['render', 'deploy'], ['render', '']], ''],
+    [['render', 'deploy'], ['nav', '']], ''],
   ['a link from elsewhere wins over a pending write', 'deploy',
-    [['type', 'deploy fix'], ['render', 'deploy'], ['render', '']], ''],
+    [['type', 'deploy fix'], ['render', 'deploy'], ['nav', '']], ''],
   ['forward to a q wins', '',
-    [['render', 'deploy']], 'deploy'],
+    [['nav', 'deploy']], 'deploy'],
   ['clearing the box empties it and stays empty', 'abc',
-    [['type', ''], ['render', 'abc'], ['write'], ['render', 'abc'], ['render', '']], ''],
+    [['type', ''], ['render', 'abc'], ['write'], ['render', 'abc'], ['nav', '']], ''],
   ['rapid typing across several debounce windows keeps every key', '',
-    [['type', 'a'], ['write'], ['type', 'ab'], ['render', ''], ['render', 'a'],
-      ['type', 'abc'], ['write'], ['type', 'abcd'], ['render', 'a'], ['render', 'abc'],
-      ['type', 'abcde'], ['write'], ['type', 'abcdef'], ['render', 'abc'], ['type', 'abcdefg'], ['render', 'abcde']], 'abcdefg'],
+    [['type', 'a'], ['write'], ['type', 'ab'], ['render', ''], ['nav', 'a'],
+      ['type', 'abc'], ['write'], ['type', 'abcd'], ['render', 'a'], ['nav', 'abc'],
+      ['type', 'abcde'], ['write'], ['type', 'abcdef'], ['render', 'abc'], ['type', 'abcdefg'], ['nav', 'abcde']], 'abcdefg'],
+  ['a link to the same q during our in-flight write wins', '',
+    [['type', 'abc'], ['write'], ['nav', '']], ''],
 ]
 
 for (const [name, q, steps, box] of cases) {
