@@ -500,7 +500,7 @@ export function Component() {
           title={(row) => row.folder
             ? <><Glyph name="folder" /><span className="row-title">{row.folder.name}</span></>
             : <><Glyph name={row.file.kind} /><span className="row-text"><span className="row-title">{row.file.name}</span>
-              {/* A phone has no room for the "where" column: the folder goes under the name. */}
+              {/* Where a narrow list has no room for the "where" column, the folder goes under the name. */}
               {data.everywhere && <span className="row-where"><span dir="ltr">{where(row.file)}</span></span>}</span></>}
           meta={(row) => row.folder ? <>
             <span className="cell kind">folder</span><span className="cell size" /><When iso={row.folder.created_at} />

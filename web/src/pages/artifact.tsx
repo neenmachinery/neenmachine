@@ -209,6 +209,8 @@ export function ArtifactView({ artifact, onDeleted, onMoved, children }: { artif
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [confirming, deleting])
 
+  const download = `curl -o ${shellQuote(artifact.name)} ${shellQuote(`${window.location.origin}${artifact.download_url}`)}`
+
   async function remove() {
     setDeleting(true)
     setError('')
@@ -246,9 +248,7 @@ export function ArtifactView({ artifact, onDeleted, onMoved, children }: { artif
         )}
       </div>
       <p className="form-error" role="alert">{error}</p>
-      <Curl copy={`curl -o ${shellQuote(artifact.name)} ${shellQuote(`${window.location.origin}${artifact.download_url}`)}`}>
-        curl -o {shellQuote(artifact.name)} {shellQuote(`${window.location.origin}${artifact.download_url}`)}
-      </Curl>
+      <Curl copy={download}>{download}</Curl>
 
       <div className="preview">
         <Preview artifact={artifact} />
