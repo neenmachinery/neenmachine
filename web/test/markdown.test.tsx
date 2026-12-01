@@ -86,10 +86,19 @@ test('deep nesting past the cap renders as text instead of running out of stack'
   expect(html('> '.repeat(32) + 'ok')).toContain('<blockquote>\nok\n</blockquote>')
 })
 
-test('a long wide table keeps the rows that fit in 10 000 cells and says so', () => {
-  const out = html('|a'.repeat(500) + '\n' + '|-'.repeat(500) + '\n' + 'x\n'.repeat(31_000))
-  expect(out.split('<td>').length - 1).toBe(19 * 500)
-  expect(out).toContain('<em>table cut: showing 19 of 31000 rows.</em>')
+// Same caps as the csv/tsv preview: 100 columns, then the rows that fit in 10 000 cells.
+const wideTables: [string, string, number, string][] = [
+  ['500 columns, 31 000 rows', '|a'.repeat(500) + '\n' + '|-'.repeat(500) + '\n' + 'x\n'.repeat(31_000), 99 * 100,
+    'table cut: showing 99 of 31000 rows and 100 of 500 columns.'],
+  ['62 000 columns, header only', '|a'.repeat(62_000) + '\n' + '|-'.repeat(62_000), 0,
+    'table cut: showing 0 of 0 rows and 100 of 62000 columns.'],
+]
+
+test.each(wideTables)('a table of %s is cut and says so', (_, input, cells, note) => {
+  const out = html(input)
+  expect(out.split('<th>').length - 1).toBe(100)
+  expect(out.split('<td>').length - 1).toBe(cells)
+  expect(out).toContain(`<em>${note}</em>`)
 })
 
 // Crafted bodies that make the parser (upstream micromark) slow or overflow its stack. The page bounds

@@ -386,7 +386,8 @@ function TablePreview({ name, text, delimiter, notes }: { name: string; text: st
           <tbody>{body.map((row, r) => <tr key={r}>{row.map((cell, i) => <td key={i}>{cell}</td>)}</tr>)}</tbody>
         </table>
       </div>
-      {table.cut ? <p className="muted">showing the first {table.cells.toLocaleString('en')} cells ({body.length} rows, {head.length} columns). download the file to see all of it.</p> : notes}
+      {table.cut && <p className="muted">showing the first {table.cells.toLocaleString('en')} cells ({body.length} rows, {head.length} columns). download the file to see all of it.</p>}
+      {notes}
     </>
   )
 }

@@ -4,7 +4,7 @@ import remarkGfm from 'remark-gfm'
 import remarkParse from 'remark-parse'
 import remarkRehype from 'remark-rehype'
 import { unified } from 'unified'
-import { maxCells } from './csv'
+import { maxCells, maxColumns } from './csv'
 import { highlight } from './highlight'
 
 // The parse of untrusted markdown (PR, issue, comment and ticket bodies, markdown files) the way GitHub
@@ -178,13 +178,18 @@ function remarkRefs(repo?: string) {
 }
 
 // Every row of a table becomes as many cells as the header has columns, so a wide header over many
-// short lines makes millions of elements. Keep the rows that fit in `maxCells`; returns the note.
+// short lines makes millions of elements. Keep `maxColumns` columns and the rows that fit in `maxCells`
+// (the csv/tsv caps); returns the note.
 function cutTable(table: MdNode): MdNode | undefined {
   const rows = table.children!
-  const keep = Math.max(1, Math.floor(maxCells / Math.max(1, table.align?.length ?? 0)))
-  if (rows.length <= keep) return undefined
+  const width = table.align?.length ?? 0
+  const columns = Math.min(width, maxColumns)
+  const keep = Math.max(1, Math.floor(maxCells / Math.max(1, columns)))
+  if (rows.length <= keep && width <= columns) return undefined
+  table.align = table.align?.slice(0, columns)
   table.children = rows.slice(0, keep)
-  const value = `table cut: showing ${keep - 1} of ${rows.length - 1} rows.`
+  for (const row of table.children) row.children = row.children?.slice(0, columns)
+  const value = `table cut: showing ${table.children.length - 1} of ${rows.length - 1} rows and ${columns} of ${width} columns.`
   return { type: 'paragraph', children: [{ type: 'emphasis', children: [{ type: 'text', value }] }] }
 }
 
