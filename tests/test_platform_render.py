@@ -35,7 +35,7 @@ def manifest(name: str, route: str, port: int) -> Manifest:
     return Manifest(name, route, port, Path("services") / name)
 
 
-def test_gateway_matches_full_prefix_before_dashboard():
+def test_gateway_matches_full_prefix_before_dashboard(tmp_path):
     config = caddyfile(
         [
             manifest("dashboard", "/", 8100),
@@ -44,6 +44,7 @@ def test_gateway_matches_full_prefix_before_dashboard():
             manifest("tts-admin", "/tts/admin", 8103),
         ],
         8080,
+        tmp_path / "checkout with spaces",
     )
     assert config.startswith(
         "{\n\tauto_https off\n\tadmin 127.0.0.1:2019\n}\n\n"
@@ -53,7 +54,10 @@ def test_gateway_matches_full_prefix_before_dashboard():
         "path /tts/admin /tts/admin/*",
         "path /ttsx /ttsx/*",
         "path /tts /tts/*",
-        "handle {\n\t\t\treverse_proxy 127.0.0.1:8100",
+        "@dashboard path /api /api/* /healthz",
+        "handle @dashboard {\n\t\t\treverse_proxy 127.0.0.1:8100",
+        f'root * "{tmp_path / "checkout with spaces/web/dist"}"',
+        "try_files {path} /index.html",
     ]
     offsets = [config.index(route) for route in routes]
     assert offsets == sorted(offsets)
@@ -61,12 +65,12 @@ def test_gateway_matches_full_prefix_before_dashboard():
         assert (
             f"handle @service{index} {{\n\t\t\treverse_proxy 127.0.0.1:{port}" in config
         )
-    for directive in ("0.0.0.0", "handle_path", "strip_prefix", "rewrite", "header_up"):
+    for directive in ("0.0.0.0", "handle_path", "strip_prefix", "header_up"):
         assert directive not in config
 
 
-def test_gateway_without_dashboard_returns_not_found():
-    config = caddyfile([], 8180)
+def test_gateway_without_dashboard_returns_not_found(tmp_path):
+    config = caddyfile([], 8180, tmp_path)
     assert "http://:8180 {" in config
     assert 'respond "Not found" 404' in config
     assert "reverse_proxy" not in config
@@ -102,7 +106,7 @@ def test_gateway_proxies_requests_with_tailnet_host(tmp_path):
             gateway_port = listener.getsockname()[1]
         config = tmp_path / "Caddyfile"
         rendered = caddyfile(
-            [manifest("hello", "/hello", upstream.server_port)], gateway_port
+            [manifest("hello", "/hello", upstream.server_port)], gateway_port, tmp_path
         )
         # Leave the live gateway's admin endpoint alone.
         isolated = rendered.replace("\tadmin 127.0.0.1:2019\n", "\tadmin off\n")

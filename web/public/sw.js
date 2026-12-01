@@ -1,12 +1,6 @@
-// neenmachine service worker. The dashboard serves it at /sw.js (scope /) and
-// replaces the VERSION placeholder with a hash of the shell files, so any change installs a
-// fresh cache. Only the immutable, non-private shell below is ever cached.
-// Pages, API data, and audio always go to the network and are never stored.
-const VERSION = "__VERSION__";
-const CACHE = `nm-shell-${VERSION}`;
+// Cache only the bundled icons. Pages, API data, and audio stay on the network.
+const CACHE = "nm-shell-icons-v1";
 const SHELL = [
-  "/_nm/base.css",
-  "/pwa/manifest.webmanifest",
   "/pwa/icon-192.png",
   "/pwa/icon-512.png",
   "/pwa/icon-maskable-512.png",
@@ -20,12 +14,12 @@ const OFFLINE = `<!doctype html>
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta http-equiv="refresh" content="30">
   <title>offline · neenmachine</title>
-  <link rel="stylesheet" href="/_nm/base.css">
+  <style>html { color-scheme: light dark; font: 100%/1.55 system-ui, sans-serif; } body { margin: 2rem auto; padding: 0 1rem; max-width: 48rem; }</style>
 </head>
 <body>
-  <header class="nm-header"><nav class="nm-nav"><a class="nm-home" href="/">neenmachine</a></nav></header>
-  <main class="nm-content">
-    <h1 style="font-size: 1.5rem; letter-spacing: -0.02em">offline</h1>
+  <header><nav><a href="/">neenmachine</a></nav></header>
+  <main>
+    <h1>offline</h1>
     <p>cannot reach neenmachine. check the network and tailscale, then retry.
     nothing from the server is stored on this device, so no old data is shown.</p>
     <p><a href="">retry</a></p>
@@ -46,7 +40,7 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key))))
+      .then((keys) => Promise.all(keys.filter((key) => key.startsWith("nm-shell-") && key !== CACHE).map((key) => caches.delete(key))))
       .then(() => self.clients.claim())
   );
 });

@@ -49,7 +49,7 @@ def mount_ui(
     Call once per app. Pass the manifest route (or '/' for the dashboard), as
     seen by the browser. Register service page routes separately. The base
     template exposes title and content blocks, a nav to every discovered
-    service, and the PWA head tags; the dashboard serves the PWA files.
+    service, and PWA head tags for the gateway's static files.
     For independently authenticated webhooks only, pass exact full paths in
     origin_exempt_paths to skip the browser-origin check (not the login check).
     """

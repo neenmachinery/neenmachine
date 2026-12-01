@@ -12,3 +12,6 @@ secrets/
 __pycache__/
 
 /.nm/
+
+node_modules/
+/web/dist/

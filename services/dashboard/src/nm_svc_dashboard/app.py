@@ -1,49 +1,24 @@
-"""The dashboard: one page with the health and schedules of every service."""
+"""Report service health and schedules as JSON."""
 
 import asyncio
-import hashlib
 import http.client
 import sqlite3
 import time
 from contextlib import closing
 from datetime import UTC, datetime
-from importlib.resources import files
-from pathlib import Path
 
-from fastapi import FastAPI, Request, Response
-from fastapi.staticfiles import StaticFiles
-from nm_core.config import data_dir
+from fastapi import FastAPI
+from nm_core.config import data_dir, load_env
 from nm_core.cron import parse_cron
 from nm_core.manifest import LOOPBACK, Manifest, ManifestError, discover
-from nm_core.web import REVISION, mount_ui
+from nm_core.trust import RequestGuard
+from nm_core.web import REPO_ROOT, REVISION
 
-# The workspace installs this package editable, so the source tree locates the repo.
-REPO_ROOT = Path(__file__).resolve().parents[4]
 PROBE_TIMEOUT = 1.0
-REFRESH_SECONDS = 30
 
 app = FastAPI(title="dashboard", docs_url=None, redoc_url=None, openapi_url=None)
-templates = mount_ui(app, "/", Path(__file__).parent / "templates")
-
-# The installable app shell: manifest and icons under /pwa, the worker at /sw.js.
-PWA_DIR = Path(__file__).with_name("pwa")
-app.mount("/pwa", StaticFiles(directory=PWA_DIR), name="pwa")
-_shell_hash = hashlib.sha256(
-    b"".join(path.read_bytes() for path in sorted(PWA_DIR.iterdir()))
-    + files("nm_core").joinpath("static", "base.css").read_bytes()
-).hexdigest()[:12]
-SERVICE_WORKER = (
-    Path(__file__).with_name("sw.js").read_text().replace("__VERSION__", _shell_hash)
-)
-
-
-@app.get("/sw.js", include_in_schema=False)
-def service_worker() -> Response:
-    return Response(
-        SERVICE_WORKER,
-        media_type="text/javascript",
-        headers={"Cache-Control": "no-cache"},
-    )
+load_env(REPO_ROOT)
+app.add_middleware(RequestGuard, origin_exempt_paths=frozenset())
 
 
 def probe(port: int, path: str, timeout: float = PROBE_TIMEOUT) -> dict:
@@ -124,27 +99,6 @@ async def collect() -> dict:
     return {"checked_at": now.isoformat(), "error": None, "services": services}
 
 
-def relative(iso: str, now: str) -> str:
-    """Render the time from now to iso as 'in 2h 5m' or '3m ago'."""
-    seconds = round(
-        (datetime.fromisoformat(iso) - datetime.fromisoformat(now)).total_seconds()
-    )
-    minutes = abs(seconds) // 60
-    if minutes < 1:
-        return "just now"
-    days, hours, minutes = minutes // 1440, minutes // 60 % 24, minutes % 60
-    if days:
-        text = f"{days}d {hours}h" if hours else f"{days}d"
-    elif hours:
-        text = f"{hours}h {minutes}m" if minutes else f"{hours}h"
-    else:
-        text = f"{minutes}m"
-    return f"in {text}" if seconds > 0 else f"{text} ago"
-
-
-templates.env.globals["relative"] = relative
-
-
 @app.get("/healthz")
 def healthz() -> dict:
     return {"status": "ok"}
@@ -153,15 +107,3 @@ def healthz() -> dict:
 @app.get("/api/services")
 async def api_services() -> dict:
     return {**await collect(), "revision": REVISION}
-
-
-@app.get("/", include_in_schema=False)
-async def index(request: Request):
-    data = await collect()
-    up = sum(service["health"]["state"] == "up" for service in data["services"])
-    return templates.TemplateResponse(
-        request,
-        "dashboard.html",
-        {**data, "up": up},
-        headers={"Refresh": str(REFRESH_SECONDS)},
-    )
