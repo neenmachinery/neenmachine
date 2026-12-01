@@ -23,7 +23,7 @@ def test_lifespan_renders_persisted_heartbeat_and_stops_scheduler(
     monkeypatch.setattr(hello, "configure_logging", lambda service: None)
 
     async def exercise():
-        request = Request({"type": "http", "path": "/hello"})
+        request = Request({"type": "http", "path": "/hello", "headers": []})
         async with hello.app.router.lifespan_context(hello.app):
             assert b"not yet run" in hello.page(request).body
             hello.heartbeat()
