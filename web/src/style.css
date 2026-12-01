@@ -217,10 +217,18 @@ dd { margin: 0; }
 .activity .list-column { height: 100%; overflow: auto; }
 .activity .detail-panel { position: static; height: 100%; max-height: none; }
 .filter-bar {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px var(--gutter);
+  position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px var(--gutter);
   border-bottom: 1px solid var(--line-soft);
 }
-.filter-bar .input { width: 16rem; margin-left: auto; }
+.search-field { position: relative; display: flex; align-items: center; margin-left: auto; color: var(--faint); }
+.search-field > .glyph { position: absolute; left: 8px; pointer-events: none; }
+.search-field .input { width: 16rem; padding-left: 28px; }
+.search-field kbd {
+  position: absolute; right: 6px; padding: 0 5px; border: 1px solid var(--line-control); border-radius: 3px;
+  font-size: 11px; line-height: 16px; pointer-events: none;
+}
+.search-field:is(:focus-within, :has(input:not(:placeholder-shown))) kbd { display: none; }
+@media (pointer: coarse) { .search-field kbd { display: none; } }
 .poll-status { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 16px; color: var(--muted); font-size: 12px; }
 .poll-status span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .poll-status .failed { color: var(--red); }
@@ -256,8 +264,12 @@ dd { margin: 0; }
   :root { --gutter: 16px; }
   /* Phone: only failed sources stay in the header. */
   .poll-status span:not(:has(.failed)) { display: none; }
-  .filter-bar .input { flex: 1 1 100%; width: auto; margin-left: 0; order: -1; }
-  .filter-bar .select { flex: 1 1 0; min-width: 0; }
+  .search-field { flex: 1 1 100%; margin-left: 0; order: -1; }
+  .search-field .input { flex: 1; width: auto; }
+  .filter-menu { flex: 1 1 0; min-width: 0; }
+  .filter-menu .filter { flex: 1; min-width: 0; }
+  /* Phone: like every menu, the popover is a sheet at the bottom of the screen, in thumb reach. */
+  .menu.filter-pop { max-height: 60dvh; }
   .cell.scope { display: none; }
   .list-detail.open { grid-template-columns: minmax(0, 1fr); }
   .detail-panel, .activity .detail-panel {
@@ -405,6 +417,42 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .curl-help var { color: var(--muted); }
 .form-error { margin: 0; color: var(--red); font-size: 12px; }
 .form-error:empty { display: none; }
+
+/* Filter chips (activity): "name value" with a chevron; a set (non-default) filter reads darker on a tint. */
+.button.filter { gap: 5px; padding: 0 8px; color: var(--muted); font-weight: 400; }
+.button.filter .filter-name { color: var(--muted); }
+.button.filter .filter-value { overflow: hidden; color: var(--fg); text-overflow: ellipsis; white-space: nowrap; }
+.button.filter:not(.active) .filter-value { color: var(--muted); }
+.button.filter .glyph { flex: none; margin-left: auto; color: var(--faint); }
+.button.filter.active { border-color: var(--line-strong); background: var(--bg-selected); }
+.button.filter[aria-expanded=true] { border-color: var(--line-strong); }
+.button.filter-clear { padding: 0 6px; font-weight: 400; }
+/* Popover listbox: filter menus now, the command palette later. 28px rows, 44px on touch. */
+.filter-pop {
+  left: 0; right: auto; display: flex; flex-direction: column; min-width: 15rem; max-height: min(24rem, 70dvh); padding: 4px;
+}
+.option-filter {
+  flex: none; height: 32px; margin: -4px -4px 4px; padding: 0 12px; border: 0; border-bottom: 1px solid var(--line-soft);
+  border-radius: 6px 6px 0 0; background: none; color: var(--fg); font: inherit; outline: none;
+}
+.option-filter::placeholder { color: var(--faint); }
+.option-list { overflow: auto; overscroll-behavior: contain; outline: none; }
+.option-group { padding: 8px 8px 4px; color: var(--faint); font-size: 11px; font-weight: 500; }
+.option {
+  display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px; border-radius: 4px; color: var(--fg); cursor: default; user-select: none;
+}
+.option.active { background: var(--bg-selected); }
+.option-icon { display: inline-grid; flex: none; place-items: center; width: 16px; }
+.option-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.option-hint { color: var(--faint); font-size: 12px; white-space: nowrap; }
+.option-hint .failed { color: var(--red); font-weight: 500; }
+.option-check { flex: none; visibility: hidden; color: var(--fg); }
+.option[aria-selected=true] .option-check { visibility: visible; }
+.option-empty { margin: 0; padding: 6px 8px; color: var(--faint); }
+@media (pointer: coarse) {
+  .option { height: var(--target); font-size: 16px; }
+  .option-filter { height: var(--target); font-size: 16px; }
+}
 
 /* Folder picker for "move to": one level at a time, the way up at the top. */
 .picker { display: grid; gap: 6px; }
