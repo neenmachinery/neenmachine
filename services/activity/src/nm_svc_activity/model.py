@@ -1,6 +1,13 @@
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+TASK_KINDS = (
+    "ticket_created",
+    "ticket_status_changed",
+    "ticket_commented",
+    "project_deleted",
+)
+
 KINDS = {
     "github": (
         "pr_opened",
@@ -29,6 +36,7 @@ KINDS = {
         "service_up",
         "disk_low",
         "artifact_uploaded",
+        *TASK_KINDS,
     ),
 }
 
