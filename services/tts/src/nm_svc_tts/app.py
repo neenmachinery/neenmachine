@@ -94,7 +94,9 @@ async def invalid_request(
 @app.get("/tts", response_class=HTMLResponse)
 def page(request: Request) -> Response:
     return templates.TemplateResponse(
-        request, "index.html", {"max_text": MAX_TEXT, "voice": DEFAULT_VOICE}
+        request,
+        "index.html",
+        {"max_text": MAX_TEXT, "voices": VOICES, "default_voice": DEFAULT_VOICE},
     )
 
 
