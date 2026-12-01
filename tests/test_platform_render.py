@@ -51,8 +51,8 @@ def test_gateway_proxies_only_service_api_before_web_app(tmp_path):
         tmp_path / "checkout with spaces",
     )
     assert config.startswith(
-        "{\n\tauto_https off\n\tadmin 127.0.0.1:2019\n}\n\n"
-        "http://:8080 {\n\tbind 127.0.0.1\n\troute {\n"
+        "{\n\tauto_https off\n\tadmin off\n}\n\n"
+        "http://:8080 {\n\tbind 127.0.0.1\n\tencode zstd gzip\n\troute {\n"
     )
     routes = [
         "path /tts/admin/api /tts/admin/api/* /tts/admin/healthz",
@@ -78,6 +78,23 @@ def test_gateway_without_dashboard_returns_not_found(tmp_path):
     assert "http://:8180 {" in config
     assert 'respond "Not found" 404' in config
     assert "reverse_proxy" not in config
+
+
+def test_tests_never_render_the_live_caddy_admin(tmp_path):
+    config = caddyfile([manifest("dashboard", "/", 8100)], 8080, tmp_path)
+    assert "127.0.0.1:2019" not in config, "tests must not render the live admin"
+    assert "\tadmin off\n" in config
+
+
+def test_caddy_admin_port_defaults_to_the_live_gateway(monkeypatch, tmp_path):
+    monkeypatch.delenv("NM_CADDY_ADMIN_PORT")
+    assert "\tadmin 127.0.0.1:2019\n" in caddyfile([], 8080, tmp_path)
+    monkeypatch.setenv("NM_CADDY_ADMIN_PORT", "8191")
+    assert "\tadmin 127.0.0.1:8191\n" in caddyfile([], 8080, tmp_path)
+    for value in ("0", "70000", "127.0.0.1:2019", "-1"):
+        monkeypatch.setenv("NM_CADDY_ADMIN_PORT", value)
+        with pytest.raises(ValueError, match="NM_CADDY_ADMIN_PORT"):
+            caddyfile([], 8080, tmp_path)
 
 
 CADDY = shutil.which("caddy")
@@ -109,13 +126,13 @@ def test_gateway_proxies_requests_with_tailnet_host(tmp_path):
             listener.bind((LOOPBACK, 0))
             gateway_port = listener.getsockname()[1]
         config = tmp_path / "Caddyfile"
-        rendered = caddyfile(
-            [manifest("hello", "/hello", upstream.server_port)], gateway_port, tmp_path
+        config.write_text(
+            caddyfile(
+                [manifest("hello", "/hello", upstream.server_port)],
+                gateway_port,
+                tmp_path,
+            )
         )
-        # Leave the live gateway's admin endpoint alone.
-        isolated = rendered.replace("\tadmin 127.0.0.1:2019\n", "\tadmin off\n")
-        assert "\tadmin off\n" in isolated
-        config.write_text(isolated)
         server = threading.Thread(target=upstream.serve_forever)
         server.start()
         try:

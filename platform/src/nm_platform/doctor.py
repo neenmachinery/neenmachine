@@ -34,7 +34,7 @@ def _caddy_loopback(config: dict) -> bool:
         return False
     servers = config["apps"]["http"]["servers"]
     return (
-        _loopback(config["admin"]["listen"])
+        (config["admin"].get("disabled") or _loopback(config["admin"]["listen"]))
         and bool(servers)
         and all(
             server["automatic_https"]["disable"] is True

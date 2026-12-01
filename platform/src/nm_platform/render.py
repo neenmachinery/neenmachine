@@ -1,23 +1,35 @@
 """Render launchd jobs and the single local Caddy gateway."""
 
 import json
+import os
 import plistlib
 from pathlib import Path
 
 from nm_core.manifest import LOOPBACK, Manifest
 
-ADMIN_PORT = 2019
+
+def admin_port() -> int | None:
+    """The Caddy admin port, or None for `off`. 2019 is the live gateway's."""
+    value = os.environ.get("NM_CADDY_ADMIN_PORT") or "2019"
+    if value == "off":
+        return None
+    if not (value.isascii() and value.isdigit()) or not 1 <= int(value) <= 65535:
+        raise ValueError("NM_CADDY_ADMIN_PORT must be a port number or off")
+    return int(value)
 
 
 def caddyfile(manifests: list[Manifest], port: int, repo: Path) -> str:
+    admin = admin_port()
     lines = [
         "{",
         "\tauto_https off",
-        f"\tadmin {LOOPBACK}:{ADMIN_PORT}",
+        f"\tadmin {'off' if admin is None else f'{LOOPBACK}:{admin}'}",
         "}",
         "",
         f"http://:{port} {{",
         f"\tbind {LOOPBACK}",
+        # Caddy leaves 206 range responses unencoded, so artifact seeking still works.
+        "\tencode zstd gzip",
         "\troute {",
     ]
     # Services serve only JSON; every other path is a page of the web app.

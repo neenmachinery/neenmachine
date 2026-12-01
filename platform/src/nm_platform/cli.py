@@ -18,11 +18,15 @@ from nm_core.manifest import LOOPBACK, Manifest, discover
 from nm_core.runs import Runs
 
 from .doctor import doctor
-from .render import ADMIN_PORT, agent_plist, caddyfile, label, log_paths, service_plist
+from .render import admin_port, agent_plist, caddyfile, label, log_paths, service_plist
 from .scaffold import create, next_port, register
 
 REPO = Path(__file__).resolve().parents[3]
 TAILSCALE = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+# The one checkout that owns the live launchd jobs, Caddy admin, and Serve config.
+DEPLOY = Path("fun/machine/.worktrees/deploy")
+# Default-deny: every other command may change live state and runs only from DEPLOY.
+READ_ONLY = {"new", "status", "doctor", "runs", "logs"}
 
 
 def local_path(path: Path, root: Path) -> Path:
@@ -162,7 +166,7 @@ def health(service: Manifest, *, timeout: float = 1) -> str:
         connection.close()
 
 
-def main() -> int:
+def parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="nm")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("new").add_argument("name")
@@ -178,8 +182,12 @@ def main() -> int:
     logs = commands.add_parser("logs")
     logs.add_argument("name")
     logs.add_argument("-f", action="store_true")
+    return parser
+
+
+def main() -> int:
     try:
-        return run(parser.parse_args()) or 0
+        return run(parser().parse_args()) or 0
     except (OSError, ValueError, sqlite3.Error, subprocess.CalledProcessError) as exc:
         print(f"nm: {exc}", file=sys.stderr)
         return 1
@@ -193,6 +201,8 @@ def run(args: argparse.Namespace) -> int | None:
     # Snapshot exports before load_env adds settings and secrets from .env.
     exported = dict(os.environ) if args.command == "up" else {}
     home = Path.home().resolve()
+    if args.command not in READ_ONLY:
+        require_deploy_checkout(home)
     nm_home = local_path(Path(os.environ.get("NM_HOME") or REPO).expanduser(), home)
     local_path(nm_home / ".env", nm_home)
     os.environ["NM_HOME"] = str(nm_home)
@@ -240,6 +250,14 @@ def run(args: argparse.Namespace) -> int | None:
             _tailscale_serve("--bg", "--https=443", f"http://{LOOPBACK}:{gateway_port}")
 
 
+def require_deploy_checkout(home: Path) -> None:
+    deploy = home / DEPLOY
+    if REPO != deploy.resolve():
+        raise ValueError(
+            f"only the deploy checkout {deploy} may change live state; this is {REPO}"
+        )
+
+
 def _tailscale_serve(*args: str) -> None:
     subprocess.run(
         [os.environ.get("NM_TAILSCALE") or TAILSCALE, "serve", *args], check=True
@@ -248,11 +266,12 @@ def _tailscale_serve(*args: str) -> None:
 
 def _ports(manifests: dict[str, Manifest]) -> tuple[int, set[int]]:
     gateway_port = int(os.environ.get("NM_GATEWAY_PORT") or 8080)
-    if not 1 <= gateway_port <= 65535 or gateway_port == ADMIN_PORT:
+    admin = admin_port()
+    if not 1 <= gateway_port <= 65535 or gateway_port == admin:
         raise ValueError(
             "NM_GATEWAY_PORT must be a port other than the Caddy admin port"
         )
-    reserved = {gateway_port, ADMIN_PORT}
+    reserved = {gateway_port} | ({admin} if admin else set())
     service_ports = {m.port for m in manifests.values()}
     if reserved & service_ports:
         raise ValueError("a service port conflicts with a Caddy port")
@@ -437,12 +456,10 @@ def _up(
     for name, plist in plists.items():
         jobs.up(name, *inspected[name], plist)
     # Caddy skips an unchanged config. Reload even on retry after a failed activation.
-    jobs.up(
-        "caddy",
-        *inspected["caddy"],
-        gateway,
-        reload=[caddy, "reload", *caddy_args, "--address", f"{LOOPBACK}:{ADMIN_PORT}"],
-    )
+    # Without an admin endpoint, launchd restarts the running gateway instead.
+    admin = admin_port()
+    reload = [caddy, "reload", *caddy_args, "--address", f"{LOOPBACK}:{admin}"]
+    jobs.up("caddy", *inspected["caddy"], gateway, reload=reload if admin else None)
     _wait_for_health(names, manifests)
 
 

@@ -1,12 +1,13 @@
 import io
 import json
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 from nm_core import github
-from nm_svc_activity import linear, store
+from nm_svc_activity import detail, linear, store
 from nm_svc_activity.app import app
 from nm_svc_activity.model import Event
 
@@ -33,6 +34,7 @@ def request_detail(tmp_path, monkeypatch):
     monkeypatch.setenv("LINEAR_API_KEY", "")
     monkeypatch.setattr(github, "_get", no_network)
     monkeypatch.setattr(linear, "HTTPSConnection", no_network)
+    monkeypatch.setattr(detail, "_cache", {})
     store.initialize()
     with closing(TestClient(app)) as client:
 
@@ -303,3 +305,52 @@ def test_missing_lookup_data_is_not_an_upstream_error(request_detail):
     payload = response.json()
     assert payload == {"event": payload["event"], "detail": None, "error": None}
     assert payload["event"]["id"] == 1
+
+
+def test_detail_cache(request_detail, monkeypatch):
+    sha = "b" * 40
+    data = _fixture("github")["compare"]
+    calls, now, upstream_ok = [], [1000.0], [False]
+
+    def get(path):
+        calls.append(path)
+        if not upstream_ok[0]:
+            raise github.GitHubError("http", "upstream failed", status=500)
+        return data, {}
+
+    monkeypatch.setattr(github, "_get", get)
+    monkeypatch.setattr(detail, "monotonic", lambda: now[0])
+    first = request_detail("github", "push", f"{_GH}/compare/{'a' * 40}...{sha}")
+    url = first.url
+    client = TestClient(app)
+    # (upstream ok, seconds later, expected status, total upstream calls)
+    steps = [
+        (True, 0, 200, 2),  # the 502 above was not cached
+        (False, 299, 200, 2),  # hit: no upstream call even while upstream fails
+        (False, 2, 502, 3),  # expired: refetch, and the error is returned
+        (True, 0, 200, 4),  # the error was not cached
+        (True, 1, 200, 4),
+    ]
+    assert first.status_code == 502 and len(calls) == 1
+    for ok, later, status, total in steps:
+        upstream_ok[0], now[0] = ok, now[0] + later
+        response = client.get(url)
+        assert (response.status_code, len(calls)) == (status, total)
+        if status == 200:
+            assert response.json()["detail"]["type"] == "github_push"
+            assert response.json()["event"]["id"] == 1
+
+    # 403 is not cached: once the repo is allowlisted, the next open fetches.
+    monkeypatch.setenv("NM_GITHUB_REPOS", "different/project")
+    other = request_detail("github", "push", f"{_GH}/compare/{'c' * 40}...{sha}")
+    assert other.status_code == 403
+    monkeypatch.setenv("NM_GITHUB_REPOS", _REPO)
+    assert client.get(other.url).status_code == 200 and len(calls) == 5
+
+    # Concurrent misses for one id may fetch twice; every response is complete.
+    now[0] += 301
+    with ThreadPoolExecutor(8) as pool:
+        responses = list(pool.map(lambda _: client.get(url), range(8)))
+    assert {r.status_code for r in responses} == {200}
+    assert all(r.json()["detail"]["commits"] for r in responses)
+    assert 6 <= len(calls) <= 13

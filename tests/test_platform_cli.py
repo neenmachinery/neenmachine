@@ -31,6 +31,8 @@ def test_agents_operations_match_cli(monkeypatch):
 def test_expose_and_unexpose_use_only_tailscale_serve(monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("NM_HOME", str(tmp_path))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(cli, "REPO", tmp_path)
+    monkeypatch.setattr(cli, "DEPLOY", Path())
     monkeypatch.setattr(cli.os, "getuid", lambda: 501)
     monkeypatch.delenv("NM_TAILSCALE", raising=False)
     monkeypatch.delenv("NM_GATEWAY_PORT", raising=False)
@@ -43,7 +45,8 @@ def test_expose_and_unexpose_use_only_tailscale_serve(monkeypatch, tmp_path, cap
     monkeypatch.setenv("NM_GATEWAY_PORT", "8180")
     assert cli.main() == 0
 
-    monkeypatch.setenv("NM_GATEWAY_PORT", "2019")
+    monkeypatch.setenv("NM_CADDY_ADMIN_PORT", "8191")
+    monkeypatch.setenv("NM_GATEWAY_PORT", "8191")
     assert cli.main() == 1
     assert "Caddy admin port" in capsys.readouterr().err
 
@@ -95,6 +98,7 @@ def test_up(monkeypatch, tmp_path, capsys, selected, failure, expected):
     lock = repo / "uv.lock"
     lock.write_text("locked")
     monkeypatch.setattr(cli, "REPO", repo)
+    monkeypatch.setattr(cli, "DEPLOY", Path("repo"))
     monkeypatch.setattr(Path, "home", lambda: home)
     monkeypatch.setattr(cli.os, "getuid", lambda: 501)
     monkeypatch.setattr(cli, "load_env", Mock())
@@ -102,6 +106,7 @@ def test_up(monkeypatch, tmp_path, capsys, selected, failure, expected):
     monkeypatch.setenv("NM_LOG_DIR", str(home / "logs"))
     monkeypatch.setenv("NM_DATA_DIR", str(home / "data"))
     monkeypatch.delenv("NM_GATEWAY_PORT", raising=False)
+    monkeypatch.delenv("NM_CADDY_ADMIN_PORT")
     monkeypatch.setattr(cli, "tool", lambda name: f"/example/{name}")
     manifests = [
         Manifest(name, route, port, Path("services") / name)
@@ -113,7 +118,7 @@ def test_up(monkeypatch, tmp_path, capsys, selected, failure, expected):
     ]
     monkeypatch.setattr(cli, "discover", lambda _: manifests)
     by_port = {service.port: service.name for service in manifests}
-    commands, activated, probes = [], [], []
+    commands, activated, probes, reloads = [], [], [], []
     now = 0.0
 
     def sleep(seconds):
@@ -131,6 +136,8 @@ def test_up(monkeypatch, tmp_path, capsys, selected, failure, expected):
 
         def up(self, name, path, state, content, **kwargs):
             activated.append(name)
+            if name == "caddy":
+                reloads.append(kwargs["reload"])
 
     def execute(args, **kwargs):
         if args[0] == "/example/uv":
@@ -174,6 +181,10 @@ def test_up(monkeypatch, tmp_path, capsys, selected, failure, expected):
     assert lock.read_text() == "locked", "up must sync without rewriting uv.lock"
     assert commands == (["sync"] if failure == "sync" else ["sync", "install", "build"])
     assert activated == expected
+    for reload in reloads:
+        assert reload and reload[-2:] == ["--address", "127.0.0.1:2019"], (
+            "deploy must reload live"
+        )
     assert {name for name, _ in probes} == set(expected) - {"caddy"}
     for name, connection in probes:
         route = "" if name == "dashboard" else f"/{name}"
@@ -265,3 +276,47 @@ def test_changed_job_waits_for_bootout_before_bootstrap(monkeypatch, tmp_path):
         ("print", target),
     ]
     assert path.read_bytes() == b"new"
+
+
+SUBCOMMANDS = next(a.choices for a in cli.parser()._actions if a.dest == "command")
+
+
+def test_read_only_commands_exist():
+    assert cli.READ_ONLY < SUBCOMMANDS.keys()
+
+
+# Every unclassified subcommand lands here: it must reach live state from deploy
+# and be refused elsewhere, or be added to cli.READ_ONLY.
+@pytest.mark.parametrize("command", sorted(SUBCOMMANDS.keys() - cli.READ_ONLY))
+@pytest.mark.parametrize("checkout", ["fun/machine/.worktrees/deploy", "fun/machine"])
+def test_only_the_deploy_checkout_changes_live_state(
+    monkeypatch, tmp_path, capsys, command, checkout
+):
+    home = tmp_path.resolve()
+    deploy = home / "fun/machine/.worktrees/deploy"
+    repo = home / checkout
+    repo.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(cli, "REPO", repo)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setattr(cli.os, "getuid", lambda: 501)
+    monkeypatch.setattr(cli, "load_env", Mock())
+    monkeypatch.setattr(cli, "discover", lambda _: [])
+    monkeypatch.setattr(cli, "tool", lambda name: f"/example/{name}")
+    monkeypatch.setenv("NM_HOME", str(repo))
+    live = []
+
+    def jobs(agents):
+        live.append("launchd")
+        raise OSError("stop after reaching launchd")
+
+    monkeypatch.setattr(cli, "Jobs", jobs)
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: live.append(a[0][0]))
+    monkeypatch.setattr(sys, "argv", ["nm", command])
+
+    cli.main()
+
+    if repo == deploy:
+        assert live, f"nm {command} must run from the deploy checkout"
+    else:
+        assert live == [], f"nm {command} changed live state from {repo}"
+        assert str(deploy) in capsys.readouterr().err, "the error names the deploy path"
