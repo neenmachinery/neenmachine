@@ -18,7 +18,7 @@ def requests(tmp_path, monkeypatch):
     store.initialize()
     sent, titles = [], {}
 
-    def get(endpoint):
+    def get(endpoint, accept=None):
         sent.append(endpoint)
         title = titles[int(endpoint.rsplit("/", 1)[1])]
         if isinstance(title, Exception):

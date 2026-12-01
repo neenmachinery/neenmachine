@@ -3,9 +3,10 @@ import { Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLo
 import { readJson } from '../api'
 import { Icon, PageHeader } from '../AppShell'
 import { ListDetail } from '../ListDetail'
+import { size } from '../size'
 import { Time } from '../Time'
 import { toast } from '../Toast'
-import { Glyph, Menu } from '../ui'
+import { Glyph, ignoreHotkey, Menu } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 import { ArtifactView } from './artifact'
 
@@ -72,14 +73,6 @@ export function shouldRevalidate({ currentUrl, nextUrl, defaultShouldRevalidate 
     return `${url.pathname}?${params}`
   }
   return currentUrl.search !== nextUrl.search && rest(currentUrl) === rest(nextUrl) ? false : defaultShouldRevalidate
-}
-
-const units = ['kilobyte', 'megabyte', 'gigabyte', 'terabyte']
-// Decimal units, as Finder shows them: "820 B", "3.8 kB", "2.1 GB".
-export function size(bytes: number) {
-  if (bytes < 1000) return `${bytes} B`
-  const power = Math.min(Math.floor(Math.log10(bytes) / 3), units.length)
-  return new Intl.NumberFormat(undefined, { style: 'unit', unit: units[power - 1], unitDisplay: 'short', maximumFractionDigits: 1 }).format(bytes / 1000 ** power)
 }
 
 // API details in the page's own words; others are shown lowercased.
@@ -262,8 +255,7 @@ export function Component() {
   // Backspace goes up one folder, as in Finder.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Backspace' || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || !data.folder) return
-      if ((event.target as HTMLElement).closest('input, textarea, select, [contenteditable=true], .menu')) return
+      if (event.key !== 'Backspace' || !data.folder || ignoreHotkey(event)) return
       event.preventDefault()
       navigate(selectIn(path.at(-2)?.id, `folder-${data.folder}`))
     }

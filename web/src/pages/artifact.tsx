@@ -3,10 +3,11 @@ import { Link, type LoaderFunctionArgs, useLoaderData, useNavigate, useRevalidat
 import { readJson } from '../api'
 import { PageHeader } from '../AppShell'
 import { parseCsv } from '../csv'
+import { size } from '../size'
 import { Time } from '../Time'
 import { toast } from '../Toast'
-import { Glyph, Menu } from '../ui'
-import { type Artifact, type Crumb, type Listing, Crumbs, Curl, errorText, failure, folderUrl, isArtifact, kindLabel, list, mutate, selectIn, shellQuote, size } from './artifacts'
+import { Glyph, ignoreHotkey, Menu } from '../ui'
+import { type Artifact, type Crumb, type Listing, Crumbs, Curl, errorText, failure, folderUrl, isArtifact, kindLabel, list, mutate, selectIn, shellQuote } from './artifacts'
 
 const textCap = 1_000_000
 const rowCap = 200
@@ -41,8 +42,7 @@ export function Component() {
     const { artifact } = data
     siblings.current = undefined
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
-      if ((event.target as HTMLElement).closest('input, textarea, select, [contenteditable=true], .menu')) return
+      if (ignoreHotkey(event)) return
       if (event.key === 'Escape') {
         event.preventDefault()
         navigate(selectIn(artifact.folder_id, artifact.id), { viewTransition: true })
