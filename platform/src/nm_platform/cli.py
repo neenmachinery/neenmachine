@@ -10,7 +10,7 @@ import subprocess
 import sys
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from nm_core.config import data_dir, load_env, log_dir
 from nm_core.manifest import LOOPBACK, Manifest, discover
@@ -327,6 +327,30 @@ def _logs(name: str, follow: bool, manifests: dict[str, Manifest], home: Path) -
     subprocess.run(["/usr/bin/tail", "-n", "100", *flags, *paths], check=True)
 
 
+def _build_web() -> None:
+    web = local_path(REPO / "web", REPO)
+    dist = local_path(web / "dist", web)
+    bun = tool("bun")
+    subprocess.run([bun, "install", "--frozen-lockfile"], cwd=web, check=True)
+    # Caddy reads dist directly, so never let the build overwrite the live files.
+    with TemporaryDirectory(dir=web) as directory:
+        staged = Path(directory) / "dist"
+        previous = Path(directory) / "previous"
+        subprocess.run(
+            [bun, "run", "--bun", "build", "--outDir", str(staged)],
+            cwd=web,
+            check=True,
+        )
+        if dist.exists():
+            dist.rename(previous)
+        try:
+            staged.rename(dist)
+        except OSError:
+            if previous.exists():
+                previous.rename(dist)
+            raise
+
+
 def _up(
     selected: str | None,
     manifests: dict[str, Manifest],
@@ -352,7 +376,7 @@ def _up(
             if path.exists() and not path.is_file():
                 raise ValueError(f"not a log file: {path}")
 
-    content = caddyfile(list(manifests.values()), gateway_port).encode()
+    content = caddyfile(list(manifests.values()), gateway_port, REPO).encode()
     caddy_args = ["--config", str(config), "--adapter", "caddyfile"]
     gateway = agent_plist(
         "caddy",
@@ -365,6 +389,7 @@ def _up(
         name: service_plist(manifests[name], REPO, logs, data, nm_home, exported)
         for name in names
     }
+    _build_web()
     _uv("sync")
     for directory in (agents, logs, data, state_dir):
         directory.mkdir(parents=True, exist_ok=True)

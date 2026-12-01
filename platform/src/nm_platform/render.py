@@ -1,5 +1,6 @@
 """Render launchd jobs and the single local Caddy gateway."""
 
+import json
 import plistlib
 from pathlib import Path
 
@@ -8,7 +9,7 @@ from nm_core.manifest import LOOPBACK, Manifest
 ADMIN_PORT = 2019
 
 
-def caddyfile(manifests: list[Manifest], port: int) -> str:
+def caddyfile(manifests: list[Manifest], port: int, repo: Path) -> str:
     lines = [
         "{",
         "\tauto_https off",
@@ -26,12 +27,36 @@ def caddyfile(manifests: list[Manifest], port: int) -> str:
             lines += [
                 f"\t\t{matcher} path {service.route} {service.route}/*",
                 f"\t\thandle {matcher} {{",
+                f"\t\t\treverse_proxy {LOOPBACK}:{service.port}",
+                "\t\t}",
             ]
         elif service.name == "dashboard":
-            lines += ["\t\thandle {"]
+            lines += [
+                "\t\t@dashboard path /api /api/* /healthz",
+                "\t\thandle @dashboard {",
+                f"\t\t\treverse_proxy {LOOPBACK}:{service.port}",
+                "\t\t}",
+                f"\t\troot * {json.dumps(str(repo.resolve() / 'web/dist'), ensure_ascii=False)}",
+                "\t\thandle /assets/* {",
+                '\t\t\theader Cache-Control "public, max-age=31536000, immutable" {',
+                "\t\t\t\tmatch status 2xx 304",
+                "\t\t\t}",
+                "\t\t\tfile_server",
+                "\t\t}",
+                "\t\thandle {",
+                "\t\t\troute {",
+                # Legacy templates still link to the old manifest URL.
+                "\t\t\t\trewrite /pwa/manifest.webmanifest /manifest.webmanifest",
+                "\t\t\t\ttry_files {path} /index.html",
+                "\t\t\t\t@revalidate path / /index.html /sw.js /manifest.webmanifest",
+                "\t\t\t\theader @revalidate Cache-Control no-cache",
+                "\t\t\t\theader /manifest.webmanifest Content-Type application/manifest+json",
+                "\t\t\t\tfile_server",
+                "\t\t\t}",
+                "\t\t}",
+            ]
         else:
             raise ValueError("the root route is reserved for the dashboard")
-        lines += [f"\t\t\treverse_proxy {LOOPBACK}:{service.port}", "\t\t}"]
     if not any(service.route == "/" for service in manifests):
         lines += ['\t\trespond "Not found" 404']
     return "\n".join([*lines, "\t}", "}", ""])
