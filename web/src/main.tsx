@@ -1,7 +1,7 @@
 import { createRoot } from 'react-dom/client'
 import { createBrowserRouter, Link, useRouteLoaderData } from 'react-router'
 import { RouterProvider } from 'react-router/dom'
-import { AppShell } from './AppShell'
+import { AppShell, PageHeader } from './AppShell'
 import './style.css'
 
 type Page = { path: string; name: string; lazy: () => Promise<object> }
@@ -36,15 +36,19 @@ function Layout() {
 }
 
 function Loading() {
-  return <main><p className="muted" role="status">loading…</p></main>
+  return <main className="page"><p className="list-note muted" role="status">loading…</p></main>
 }
 
 function Unavailable() {
-  return <main><h1>unavailable</h1><p role="alert">cannot reach this service. check the connection and <a href="">retry</a>.</p></main>
+  return <main className="page"><PageHeader title="unavailable" />
+    <div className="page-body"><p role="alert">cannot reach this service. check the connection, then retry.</p>
+      <a className="button" href="">retry</a></div></main>
 }
 
 function NotFound() {
-  return <main><title>not found · neenmachine</title><h1 className="muted">page not found</h1><Link to="/">back to neenmachine</Link></main>
+  return <main className="page"><title>not found · neenmachine</title><PageHeader title="not found" />
+    <div className="page-body"><p className="muted">there is no page at this address.</p>
+      <Link className="button" to="/">go to home</Link></div></main>
 }
 
 createRoot(document.getElementById('root')!).render(<RouterProvider router={router} />)
