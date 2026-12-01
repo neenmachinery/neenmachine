@@ -1,14 +1,17 @@
 """The dashboard: one page with the health and schedules of every service."""
 
 import asyncio
+import hashlib
 import http.client
 import sqlite3
 import time
 from contextlib import closing
 from datetime import UTC, datetime
+from importlib.resources import files
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
+from fastapi.staticfiles import StaticFiles
 from nm_core.config import data_dir
 from nm_core.cron import parse_cron
 from nm_core.manifest import LOOPBACK, Manifest, ManifestError, discover
@@ -21,6 +24,26 @@ REFRESH_SECONDS = 30
 
 app = FastAPI(title="dashboard", docs_url=None, redoc_url=None, openapi_url=None)
 templates = mount_ui(app, "/", Path(__file__).parent / "templates")
+
+# The installable app shell: manifest and icons under /pwa, the worker at /sw.js.
+PWA_DIR = Path(__file__).with_name("pwa")
+app.mount("/pwa", StaticFiles(directory=PWA_DIR), name="pwa")
+_shell_hash = hashlib.sha256(
+    b"".join(path.read_bytes() for path in sorted(PWA_DIR.iterdir()))
+    + files("nm_core").joinpath("static", "base.css").read_bytes()
+).hexdigest()[:12]
+SERVICE_WORKER = (
+    Path(__file__).with_name("sw.js").read_text().replace("__VERSION__", _shell_hash)
+)
+
+
+@app.get("/sw.js", include_in_schema=False)
+def service_worker() -> Response:
+    return Response(
+        SERVICE_WORKER,
+        media_type="text/javascript",
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 def probe(port: int, path: str, timeout: float = PROBE_TIMEOUT) -> dict:
