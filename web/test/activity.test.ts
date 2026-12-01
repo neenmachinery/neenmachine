@@ -73,9 +73,12 @@ test('a patch cut after a newline does not end in an empty diff line', () => {
   expect(diffLines('@@ -1 +1 @@\r\n-a\r\n').map(({ text }) => text)).toEqual(['@@ -1 +1 @@\r', '-a'])
 })
 
-// A key event on a stand-in element inside the panel, whose ancestors (itself included) match only the given selectors.
+// A key event on a stand-in element inside the panel, whose ancestors match only the given selectors; the element itself matches none.
 const keyOn = (key: string, ...within: string[]) => {
-  const target = { closest: (list: string) => (list.split(', ').some((selector) => within.includes(selector)) ? target : null) }
+  const target = {
+    closest: (list: string) => (list.split(', ').some((selector) => within.includes(selector)) ? target : null),
+    matches: () => false,
+  }
   return { key, target } as unknown as KeyboardEvent
 }
 const panel = { contains: () => true } as unknown as Element
@@ -93,6 +96,10 @@ test('list keys reach the list from the panel tabs and buttons, not from its med
       expect(listSkips(keyOn('j', box), panel)).toBe(false)
     }
     expect(listSkips(keyOn('j', 'input'), null)).toBe(true)
+    expect(listSkips(keyOn('j', '.menu'), null)).toBe(true)
+    // An open modal dialog (the image viewer) takes every key.
+    globalThis.document = { querySelector: () => ({}) } as unknown as Document
+    expect(listSkips(keyOn('j'), null)).toBe(true)
   } finally {
     globalThis.document = page
   }
