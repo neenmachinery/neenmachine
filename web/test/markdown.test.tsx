@@ -82,13 +82,23 @@ test('deep nesting renders as text instead of running out of stack', () => {
   expect(html('> '.repeat(32) + 'ok')).toContain('<blockquote>\nok\n</blockquote>')
 })
 
+// The nesting check must be linear: a regex with ambiguous whitespace backtracked for seconds to
+// minutes per line (`>  ` x32), and quotes without spaces (`>>>`) slipped past it. A hang fails here.
+test('the nesting check is fast on lines just under and far over the cap', () => {
+  expect(html('>  '.repeat(40) + 'x')).toContain('<p>&gt;  &gt;  ')
+  expect(html('>'.repeat(30_000))).toContain('<p>&gt;&gt;&gt;')
+  expect(html(('>  '.repeat(32) + 'x\n').repeat(4))).toContain('<blockquote>\nx\nx')
+  expect(html('> - 1. '.repeat(12) + 'x')).toContain('<p>&gt; - 1. ')
+  expect(html('-'.repeat(80))).toContain('<hr')
+}, 500)
+
 test('mentions and refs link only for github text', () => {
   expect(html('@a #1 35c0db8')).not.toContain('<a ')
 })
 
 test('adversarial input at the 64 KiB field cap renders in linear time', () => {
   // ratio instead of wall clock, so a slow CI runner cannot trip it: linear is ~8x, quadratic is ~64x
-  const units = ['[', '![', '[a](', '*', '`', '<', '_a', '#1 ', ':a', '> ', '1. ', '<div>', '<details>']
+  const units = ['[', '![', '[a](', '*', '`', '<', '_a', '#1 ', ':a', '> ', '1. ', '<div>', '<details>', '>', '>  ']
   const run = (bytes: number) => {
     const texts = units.map((unit) => unit.repeat(Math.ceil(bytes / unit.length)))
     const start = performance.now()

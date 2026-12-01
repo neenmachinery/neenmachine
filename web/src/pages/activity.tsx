@@ -3,7 +3,7 @@ import { type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderDa
 import { PageHeader } from '../AppShell'
 import { ListDetail } from '../ListDetail'
 import { highlightCap, languageOf, useHighlighter } from '../Code'
-import { Markdown } from '../Markdown'
+import { Markdown, usePrefetchMarkdown } from '../Markdown'
 import type { MarkdownProps } from '../MarkdownView'
 import { Ago, date, Time } from '../Time'
 import { readJson } from '../api'
@@ -476,6 +476,7 @@ export function Component() {
     return next
   }, { replace: true, preventScrollReset: true })
   const [search, setSearch] = useUrlSearch({ drop: ['id'], trim: true })
+  usePrefetchMarkdown()
 
   // Quiet refresh: once a minute while the tab is visible, and at once when it comes back after that.
   const [tick, setTick] = useState(0)

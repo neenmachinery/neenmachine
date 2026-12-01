@@ -237,10 +237,10 @@ function Pdf({ artifact }: { artifact: Artifact }) {
 type Loaded = { text: string; truncated: boolean; latin1: boolean } | { error: string }
 
 // Text not valid as UTF-8 is read as Windows-1252, the usual superset of Latin-1.
-function decode(bytes: Uint8Array) {
+function decode(bytes: Uint8Array, truncated: boolean) {
   try {
-    // stream: a multibyte character cut at the 1 MB cap is not an error.
-    return { text: new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: true }), latin1: false }
+    // stream: a multibyte character cut at the 1 MB cap is not an error; at the real end of a file it is.
+    return { text: new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: truncated }), latin1: false }
   } catch {
     return { text: new TextDecoder('windows-1252').decode(bytes), latin1: true }
   }
@@ -253,7 +253,6 @@ const jsonTreeFrom = 20_000
 // Text-like kinds read at most the first megabyte, with a range request.
 function TextPreview({ artifact }: { artifact: Artifact }) {
   const [loaded, setLoaded] = useState<Loaded | null>(null)
-  const [source, setSource] = useState(false)
   useEffect(() => {
     const controller = new AbortController()
     void (async () => {
@@ -262,7 +261,7 @@ function TextPreview({ artifact }: { artifact: Artifact }) {
         if (!response.ok) throw new Error(`cannot load the preview (${response.status})`)
         const bytes = new Uint8Array(await response.arrayBuffer()).subarray(0, textCap)
         const truncated = artifact.size > textCap
-        let { text, latin1 } = decode(bytes)
+        let { text, latin1 } = decode(bytes, truncated)
         // A cut file ends mid-line: drop the partial last line.
         const end = text.lastIndexOf('\n')
         if (truncated && end > 0) text = text.slice(0, end + 1)
@@ -283,32 +282,9 @@ function TextPreview({ artifact }: { artifact: Artifact }) {
 
   if (artifact.kind === 'csv' || isTsv(artifact)) {
     const rows = parseCsv(loaded.text, rowCap + 2, isTsv(artifact) ? '\t' : ',')
-    if (rows.length > 0) {
-      const [head, ...body] = rows
-      const capped = body.length > rowCap
-      return (
-        <>
-          <div className="table-scroll" tabIndex={0} role="region" aria-label={`${artifact.name} preview`}>
-            <table>
-              <thead><tr>{head.map((cell, i) => <th key={i} scope="col">{cell}</th>)}</tr></thead>
-              <tbody>{body.slice(0, rowCap).map((row, r) => <tr key={r}>{row.map((cell, i) => <td key={i}>{cell}</td>)}</tr>)}</tbody>
-            </table>
-          </div>
-          {capped ? <p className="muted">showing the first {rowCap} rows. download the file to see all of them.</p> : notes}
-        </>
-      )
-    }
+    if (rows.length > 0) return <TablePreview name={artifact.name} rows={rows} notes={notes} />
   }
-
-  if (artifact.kind === 'markdown') {
-    return <>
-      <p className="preview-mode">
-        <button type="button" className="text-action" aria-pressed={source} onClick={() => setSource(!source)}>{source ? 'show rendered' : 'show source'}</button>
-      </p>
-      {source ? <pre tabIndex={0} aria-label={`${artifact.name} source`}><Code text={loaded.text} language="markdown" /></pre> : <Markdown text={loaded.text} />}
-      {notes}
-    </>
-  }
+  if (artifact.kind === 'markdown') return <MarkdownPreview name={artifact.name} text={loaded.text} notes={notes} />
 
   let text = loaded.text
   let language = languageOf(artifact.name)
@@ -328,21 +304,51 @@ function TextPreview({ artifact }: { artifact: Artifact }) {
   )
 }
 
+function TablePreview({ name, rows, notes }: { name: string; rows: string[][]; notes: ReactNode }) {
+  const [head, ...body] = rows
+  const capped = body.length > rowCap
+  return (
+    <>
+      <div className="table-scroll" tabIndex={0} role="region" aria-label={`${name} preview`}>
+        <table>
+          <thead><tr>{head.map((cell, i) => <th key={i} scope="col">{cell}</th>)}</tr></thead>
+          <tbody>{body.slice(0, rowCap).map((row, r) => <tr key={r}>{row.map((cell, i) => <td key={i}>{cell}</td>)}</tr>)}</tbody>
+        </table>
+      </div>
+      {capped ? <p className="muted">showing the first {rowCap} rows. download the file to see all of them.</p> : notes}
+    </>
+  )
+}
+
+function MarkdownPreview({ name, text, notes }: { name: string; text: string; notes: ReactNode }) {
+  const [source, setSource] = useState(false)
+  return <>
+    <p className="preview-mode">
+      <button type="button" className="text-action" aria-pressed={source} onClick={() => setSource(!source)}>{source ? 'show rendered' : 'show source'}</button>
+    </p>
+    {source ? <pre tabIndex={0} aria-label={`${name} source`}><Code text={text} language="markdown" /></pre> : <Markdown text={text} />}
+    {notes}
+  </>
+}
+
 const entryCap = 500
+// The first two levels render open: below the root, fewer entries, so a 500 x 500 array stays small.
+const openEntryCap = 100
 
 // One JSON value. Objects and arrays below the second level fold, closed, and render their entries only
-// when opened, so a large file stays fast. Each container shows at most `entryCap` entries.
+// when opened, so a large file stays fast. Each container shows at most `entryCap` entries (`openEntryCap` at depth 1).
 function JsonValue({ value, depth }: { value: unknown; depth: number }): ReactNode {
   if (value === null || typeof value !== 'object') return <span className={`json-${value === null ? 'null' : typeof value}`}>{JSON.stringify(value)}</span>
   const array = Array.isArray(value)
   const entries = array ? value.map((item, i) => [i, item] as const) : Object.entries(value)
   const [open, close] = array ? ['[', ']'] : ['{', '}']
   if (entries.length === 0) return `${open}${close}`
+  const cap = depth === 1 ? openEntryCap : entryCap
   const body = () => <div className="json-body">
-    {entries.slice(0, entryCap).map(([key, item]) => <div key={key}>
+    {entries.slice(0, cap).map(([key, item]) => <div key={key}>
       {!array && <><span className="json-key">{JSON.stringify(key)}</span>: </>}<JsonValue value={item} depth={depth + 1} />
     </div>)}
-    {entries.length > entryCap && <div className="muted">… {entries.length - entryCap} more</div>}
+    {entries.length > cap && <div className="muted">… {entries.length - cap} more</div>}
   </div>
   if (depth < 2) return <>{open}{body()}{close}</>
   return <Fold summary={`${open} ${entries.length} ${array ? (entries.length === 1 ? 'item' : 'items') : (entries.length === 1 ? 'key' : 'keys')} ${close}`}>{body}</Fold>

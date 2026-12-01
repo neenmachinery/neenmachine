@@ -19,15 +19,17 @@ export function Markdown({ text, ...context }: MarkdownProps) {
   const { repo, event, itemUrl } = context
   const components = useMemo(() => makeComponents({ repo, event, itemUrl }), [repo, event, itemUrl])
   const remarkPlugins = useMemo(() => [remarkGfm, [remarkRefs, repo] as const], [repo])
-  let content
-  try {
-    if (deeplyNested.test(text)) throw new Error('nested too deeply')
-    // A plain call, not an element: ReactMarkdown has no hooks, and its errors can be caught here.
-    content = ReactMarkdown({ children: text, remarkPlugins: remarkPlugins as never, rehypePlugins, remarkRehypeOptions, components })
-  } catch {
-    // The parser's tree walks recurse: thousands of nested quotes or lists run out of stack. Show the text.
-    content = <p>{text}</p>
-  }
+  // Parse once per text, not on every parent render (a large body takes tens of milliseconds).
+  const content = useMemo(() => {
+    try {
+      if (deeplyNested(text)) throw new Error('nested too deeply')
+      // A plain call, not an element: ReactMarkdown has no hooks, and its errors can be caught here.
+      return ReactMarkdown({ children: text, remarkPlugins: remarkPlugins as never, rehypePlugins, remarkRehypeOptions, components })
+    } catch {
+      // The parser's tree walks recurse: thousands of nested quotes or lists run out of stack. Show the text.
+      return <p>{text}</p>
+    }
+  }, [text, components, remarkPlugins])
   return <div className="markdown">{content}</div>
 }
 
@@ -35,8 +37,30 @@ const rehypePlugins = [rehypeRaw, rehypeSanitize, () => (tree: Hast) => flattenD
 
 type Hast = { type: string; tagName?: string; value?: string; properties?: { className?: unknown }; children?: Hast[] }
 const maxDepth = 32
-// A line that opens more than 32 quotes or lists: the parser slows down with the square of the depth.
-const deeplyNested = /^(?:[ \t]*(?:>|[-*+]|\d{1,9}[.)])[ \t]+){33}/m
+// A line that opens more than `maxDepth` quotes or lists: the parser slows down with the square of the
+// depth. A hand scan, not a regex, so it reads each character once (a regex here backtracked for minutes).
+function deeplyNested(text: string) {
+  const blank = (i: number) => text[i] === ' ' || text[i] === '\t'
+  let depth = 0
+  let i = 0
+  while (i < text.length) {
+    while (blank(i)) i++
+    const start = i
+    while (i - start < 9 && text[i] >= '0' && text[i] <= '9') i++
+    const ordered = i > start && (text[i] === '.' || text[i] === ')')
+    const bullet = i === start && (text[i] === '-' || text[i] === '*' || text[i] === '+')
+    // A quote marker needs no space after it (`>>>` nests); a list marker does.
+    if (text[i] === '>' && i === start) i++
+    else if ((ordered || bullet) && blank(i + 1)) i += 2
+    else {
+      depth = -1 // Not a marker: skip to the next line.
+      while (i < text.length && text[i] !== '\n') i++
+    }
+    if (++depth > maxDepth) return true
+    if (text[i] === '\n') { depth = 0; i++ }
+  }
+  return false
+}
 
 // Elements nested deeper than `maxDepth` (a body of `> > > ...` or `1. 1. 1. ...`) become their plain
 // text, so rendering cannot run out of stack. The walks stop at the cap or use their own stack.

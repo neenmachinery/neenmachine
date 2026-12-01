@@ -538,7 +538,12 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .markdown li + li { margin-top: .15rem; }
 .markdown .contains-task-list { padding-left: .25rem; list-style: none; }
 .markdown .task-list-item input { margin: 0 .4rem 0 0; vertical-align: -.1em; }
-.markdown table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; font-size: .92em; }
+.markdown table { display: block; width: max-content; max-width: 100%; overflow-x: auto; border-collapse: collapse; font-size: .92em;
+  /* A wide table scrolls; edge shadows show there is more (macOS hides the scrollbar until you scroll). */
+  background: linear-gradient(to right, var(--bg) 30%, transparent) left / 2rem 100% no-repeat local,
+    linear-gradient(to left, var(--bg) 30%, transparent) right / 2rem 100% no-repeat local,
+    radial-gradient(farthest-side at 0 50%, rgb(0 0 0 / .18), transparent) left / .75rem 100% no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, rgb(0 0 0 / .18), transparent) right / .75rem 100% no-repeat scroll; }
 .markdown :is(th, td) { padding: .3rem .7rem; border: 1px solid var(--line-soft); vertical-align: top; }
 .markdown th { background: var(--bg-group); font-weight: 600; text-align: left; }
 .markdown hr { height: 0; border: 0; border-top: 1px solid var(--line-strong); }
