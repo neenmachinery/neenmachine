@@ -43,6 +43,27 @@ export function Glyph({ name }: { name: string }) {
   )
 }
 
+// A press outside an open menu closes it and does nothing else, as in Linear: the click that ends the press
+// is swallowed, so it does not also open a row or press a button. A scroll, a key or the next press disarms it.
+export function closeOnOutsidePress(inside: () => Node | null | undefined, close: () => void) {
+  const onPointerDown = (event: PointerEvent) => {
+    if (inside()?.contains(event.target as Node)) return
+    close()
+    const swallow = (event: Event) => {
+      if (event.type === 'click') {
+        event.preventDefault()
+        event.stopPropagation()
+      }
+      for (const type of disarm) window.removeEventListener(type, swallow, true)
+    }
+    // Added during this pointerdown's dispatch, so this pointerdown does not reach it.
+    const disarm = ['click', 'pointerdown', 'pointercancel', 'keydown']
+    for (const type of disarm) window.addEventListener(type, swallow, true)
+  }
+  window.addEventListener('pointerdown', onPointerDown, true)
+  return () => window.removeEventListener('pointerdown', onPointerDown, true)
+}
+
 // A button that opens a small popover under it. Escape or a click outside closes it; focus moves in on open
 // and back to the button when escape or `close` closes it (`close(false)` when the caller moves focus itself).
 // `hotkey` (one key, outside text fields) also toggles it.
@@ -73,15 +94,12 @@ export function Menu({ label, icon, text, hotkey, children }: { label: string; i
       setOpen(false)
       button.current?.focus()
     }
-    const onPointerDown = (event: PointerEvent) => {
-      if (!anchor.current?.contains(event.target as Node)) setOpen(false)
-    }
     // Capture: escape closes the menu before the panel around it sees the key and closes too.
     window.addEventListener('keydown', onKeyDown, true)
-    window.addEventListener('pointerdown', onPointerDown)
+    const release = closeOnOutsidePress(() => anchor.current, () => setOpen(false))
     return () => {
       window.removeEventListener('keydown', onKeyDown, true)
-      window.removeEventListener('pointerdown', onPointerDown)
+      release()
     }
   }, [open])
 
@@ -111,6 +129,17 @@ export function listStep(key: string, active: number, count: number): number | n
   return null
 }
 
+// Type-ahead: the next option after `active` (wrapping) whose label starts with the typed character, or null.
+export function typeahead(options: Option[], active: number, key: string): number | null {
+  if (key.length !== 1 || key === ' ') return null
+  const letter = key.toLowerCase()
+  for (let step = 1; step <= options.length; step++) {
+    const index = (active + step) % options.length
+    if (options[index].label.toLowerCase().startsWith(letter)) return index
+  }
+  return null
+}
+
 // A listbox of options, with section labels where the group changes. Focus stays on the element that owns
 // `aria-activedescendant` (the listbox itself or a filter input); `${id}-${index}` names each option.
 export function OptionList({ id, options, active, selected, onActive, onPick, ...focus }: {
@@ -126,11 +155,12 @@ export function OptionList({ id, options, active, selected, onActive, onPick, ..
   return (
     <div ref={list} id={id} role="listbox" className="option-list" {...focus}>
       {options.map((option, index) => <div key={option.value} role="presentation">
-        {option.group && option.group !== options[index - 1]?.group && <div role="presentation" className="option-group">{option.group}</div>}
+        {option.group && option.group !== options[index - 1]?.group && <div aria-hidden="true" className="option-group">{option.group}</div>}
         <div id={`${id}-${index}`} role="option" aria-selected={option.value === selected} className={index === active ? 'option active' : 'option'}
           onPointerMove={() => index !== active && onActive(index)} onPointerDown={(event) => event.preventDefault()} onClick={() => onPick(option)}>
-          {icons && <span className="option-icon">{option.icon}</span>}<span className="option-label">{option.group && <span className="sr-only">{option.group} </span>}{option.label}</span>{option.hint && <span className="option-hint">{option.hint}</span>}
+          {icons && <span className="option-icon">{option.icon}</span>}<span className="option-label">{option.group && <span className="sr-only">{option.group} </span>}{option.label}</span>
           <svg className="option-check" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+          {option.hint && <span className="option-hint">{option.hint}</span>}
         </div>
       </div>)}
     </div>
@@ -138,7 +168,7 @@ export function OptionList({ id, options, active, selected, onActive, onPick, ..
 }
 
 // A Linear-style filter chip: "label value", a popover listbox to pick another value. Lists past 10 options get
-// a type-to-filter box. `active` marks a value that is not the default.
+// a type-to-filter box; the list itself takes type-ahead and Space. `active` marks a value that is not the default.
 export function FilterMenu({ label, value, options, onChange, active }: { label: string; value: string; options: Option[]; onChange: (value: string) => void; active?: boolean }) {
   const [open, setOpen] = useState(false)
   const [text, setText] = useState('')
@@ -151,10 +181,11 @@ export function FilterMenu({ label, value, options, onChange, active }: { label:
   const needle = text.trim().toLowerCase()
   const shown = needle ? options.filter((option) => `${option.group ?? ''} ${option.label}`.toLowerCase().includes(needle)) : options
 
-  // A tap on a touch screen leaves focus on the button, so the filter box does not pull up the on-screen keyboard.
-  const focusIn = useRef(true)
+  // Focus always moves in, so a hardware Escape reaches the menu. A tap focuses the list, not the filter box,
+  // so the on-screen keyboard stays down.
+  const focusText = useRef(true)
   const show = (byKey: boolean) => {
-    focusIn.current = byKey || matchMedia('(pointer: fine)').matches
+    focusText.current = byKey || matchMedia('(pointer: fine)').matches
     setText('')
     setIndex(Math.max(0, options.findIndex((option) => option.value === value)))
     setOpen(true)
@@ -170,20 +201,19 @@ export function FilterMenu({ label, value, options, onChange, active }: { label:
 
   useEffect(() => {
     if (!open) return
-    if (focusIn.current) anchor.current?.querySelector<HTMLElement>('.menu input, .menu [role=listbox]')?.focus()
-    const onPointerDown = (event: PointerEvent) => {
-      if (!anchor.current?.contains(event.target as Node)) setOpen(false)
-    }
-    window.addEventListener('pointerdown', onPointerDown)
-    return () => window.removeEventListener('pointerdown', onPointerDown)
+    anchor.current?.querySelector<HTMLElement>(focusText.current ? '.menu input, .menu [role=listbox]' : '.menu [role=listbox]')?.focus({ preventScroll: true })
+    return closeOnOutsidePress(() => anchor.current, () => setOpen(false))
   }, [open])
 
   // Escape closes this layer only; Tab closes and lets focus move on from the button.
   const onKeyDown = (event: KeyEvent) => {
     if (composing(event)) return
-    const next = listStep(event.key, index, shown.length)
+    // Keys in the list itself, not in the filter box: a letter jumps, Space picks.
+    const inList = event.currentTarget.getAttribute('role') === 'listbox'
+    const plain = inList && !event.ctrlKey && !event.metaKey && !event.altKey
+    const next = listStep(event.key, index, shown.length) ?? (plain ? typeahead(shown, index, event.key) : null)
     if (next !== null) setIndex(Math.max(next, 0))
-    else if (event.key === 'Enter' && shown[index]) pick(shown[index])
+    else if ((event.key === 'Enter' || (plain && event.key === ' ')) && shown[index]) pick(shown[index])
     else if (event.key === 'Escape') close(true)
     else if (event.key === 'Tab') return close(true)
     else return
@@ -210,7 +240,7 @@ export function FilterMenu({ label, value, options, onChange, active }: { label:
           aria-expanded="true" aria-controls={id} aria-autocomplete="list" aria-activedescendant={descendant} autoComplete="off" spellCheck={false}
           value={text} onChange={(event) => { setText(event.target.value); setIndex(0) }} onKeyDown={onKeyDown} />}
         <OptionList id={id} options={shown} active={index} selected={value} onActive={setIndex} onPick={pick} aria-label={label}
-          {...(filterable ? {} : { tabIndex: -1, 'aria-activedescendant': descendant, onKeyDown })} />
+          tabIndex={-1} aria-activedescendant={descendant} onKeyDown={onKeyDown} />
         {shown.length === 0 && <p className="option-empty">no match</p>}
       </div>}
     </span>
