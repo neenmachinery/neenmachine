@@ -96,7 +96,7 @@ function Viewer({ artifact, start = 0, onClose }: { artifact: Artifact; start?: 
       // Without the folder, the viewer still shows this image; next/previous stay hidden.
       .catch(() => {})
     return () => controller.abort()
-  }, [artifact, isImage])
+  }, [artifact.id, artifact.folder_id, isImage])
 
   // The point under the pointer, from the stage's center (the image's resting center).
   const point = (event: { clientX: number; clientY: number }): Point => {
@@ -111,10 +111,15 @@ function Viewer({ artifact, start = 0, onClose }: { artifact: Artifact; start?: 
     const x = limit(image.offsetWidth, box.clientWidth), y = limit(image.offsetHeight, box.clientHeight)
     return { scale: next.scale, x: Math.min(x, Math.max(-x, next.x)), y: Math.min(y, Math.max(-y, next.y)) }
   }
+  // The largest zoom: 8x fit, or more if that is needed to reach the image's own pixels.
+  const most = () => {
+    const image = media.current
+    return Math.max(maxScale, image?.naturalWidth ? image.naturalWidth / image.offsetWidth : 0)
+  }
   // Zoom keeping the point `at` still on screen.
   const zoom = (scale: (from: number) => number, at: Point = { x: 0, y: 0 }) =>
     setView((from) => {
-      const to = Math.min(maxScale, Math.max(1, scale(from.scale)))
+      const to = Math.min(most(), Math.max(1, scale(from.scale)))
       const ratio = to / from.scale
       return bound({ scale: to, x: at.x - (at.x - from.x) * ratio, y: at.y - (at.y - from.y) * ratio })
     })
@@ -143,6 +148,13 @@ function Viewer({ artifact, start = 0, onClose }: { artifact: Artifact; start?: 
     element.addEventListener('wheel', onWheel, { passive: false })
     return () => element.removeEventListener('wheel', onWheel)
   }, [isImage])
+
+  // A resize changes the fit size: re-bound the view (and re-render the zoom label).
+  useEffect(() => {
+    const onResize = () => setView((from) => latest.current.bound(from))
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
 
   // Drag pans, two fingers pinch, a horizontal swipe at fit goes to the next/previous image.
   // A press that barely moves is a click: on the image it zooms in or back to fit, on the backdrop it closes.
@@ -234,11 +246,11 @@ function Viewer({ artifact, start = 0, onClose }: { artifact: Artifact; start?: 
               <button type="button" className="viewer-button viewer-zoom" aria-label="fit to screen" title="fit to screen (0)" onClick={() => setView(fit)}>
                 {actual === null ? 'fit' : `${Math.round(actual * 100)}%`}
               </button>
-              <button type="button" className="viewer-button" aria-label="zoom in" title="zoom in (+)" disabled={view.scale >= maxScale} onClick={() => zoom((scale) => scale * 1.5)}><Svg name="plus" /></button>
+              <button type="button" className="viewer-button" aria-label="zoom in" title="zoom in (+)" disabled={view.scale >= most()} onClick={() => zoom((scale) => scale * 1.5)}><Svg name="plus" /></button>
             </>
           )}
           <a className="viewer-button" href={current.download_url} download={current.name} aria-label="download" title="download"><Svg name="download" /></a>
-          <button type="button" className="viewer-button" aria-label="close" title="close (esc)" autoFocus onClick={close}><Svg name="close" /></button>
+          <button type="button" className="viewer-button" aria-label="close" title="close (esc)" onClick={close}><Svg name="close" /></button>
         </span>
       </div>
       <div ref={stage} className={isImage ? 'viewer-stage image' : 'viewer-stage'}
