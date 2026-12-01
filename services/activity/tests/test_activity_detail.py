@@ -1,0 +1,305 @@
+import io
+import json
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from nm_core import github
+from nm_svc_activity import linear, store
+from nm_svc_activity.app import app
+from nm_svc_activity.model import Event
+
+_BASE = "/activity/api/events"
+_REPO = "example/project"
+_GH = f"https://github.com/{_REPO}"
+_LINEAR = "https://linear.app/example/issue/ENG-12/fix-the-preview"
+_AT = "2026-12-01T03:00:00Z"
+
+
+def _fixture(name):
+    return json.loads(
+        (Path(__file__).parent / "fixtures" / f"{name}-detail.json").read_text()
+    )
+
+
+@pytest.fixture
+def request_detail(tmp_path, monkeypatch):
+    def no_network(*args, **kwargs):
+        pytest.fail("unexpected upstream call")
+
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("NM_GITHUB_REPOS", _REPO)
+    monkeypatch.setenv("LINEAR_API_KEY", "")
+    monkeypatch.setattr(github, "_get", no_network)
+    monkeypatch.setattr(linear, "HTTPSConnection", no_network)
+    store.initialize()
+    with closing(TestClient(app)) as client:
+
+        def request(source=None, kind=None, url=None, *, scope=_REPO, title="summary"):
+            if source is not None:
+                with closing(store.open_db()) as db, db:
+                    event_id = db.execute("SELECT count(*) + 1 FROM events").fetchone()[
+                        0
+                    ]
+                    store.upsert_events(
+                        db,
+                        [
+                            Event(
+                                source,
+                                kind,
+                                title,
+                                url,
+                                scope,
+                                "example",
+                                _AT,
+                                str(event_id),
+                                {},
+                            )
+                        ],
+                    )
+            else:
+                event_id = 999
+            return client.get(f"{_BASE}/{event_id}/detail")
+
+        yield request
+
+
+def _github_responses(monkeypatch, responses):
+    def get(path):
+        return responses[path.removeprefix(f"repos/{_REPO}/")]
+
+    monkeypatch.setattr(github, "_get", get)
+
+
+def test_pr_files_and_caps(request_detail, monkeypatch):
+    fixture = _fixture("github")
+    monkeypatch.setenv("GH_TOKEN", "fake-credential")
+    pr = fixture["pull"]
+    pr["body"] += "\nfake-credential\n" + "é" * 32768
+    file, binary = fixture["files"]
+    file["patch"] *= 110
+    files = [file, binary, *[{**file, "filename": f"{i}.ts"} for i in range(19)]]
+    links = b'<https://api.github.com/example?per_page=1&page=2>; rel="next", <https://api.github.com/example?per_page=1&page=12>; rel="last"'
+    _github_responses(
+        monkeypatch,
+        {
+            "pulls/9": (pr, {}),
+            "pulls/9/files?per_page=21": (files, {}),
+            "pulls/9/reviews?per_page=1": ([fixture["review"]], {b"link": links}),
+        },
+    )
+    response = request_detail("github", "pr_merged", f"{_GH}/pull/9")
+    assert response.status_code == 200
+    result = response.json()
+    detail = result["detail"]
+    assert result["event"]["kind"] == "pr_merged" and result["error"] is None
+    assert detail["type"] == "github_pr" and detail["url"] == f"{_GH}/pull/9"
+    assert detail["author"] == "octocat" and (detail["head"], detail["base"]) == (
+        "preview",
+        "main",
+    )
+    assert detail["labels"] == ["bug"] and detail["merged_at"] == _AT
+    assert (
+        detail["review_count"],
+        detail["comment_count"],
+        detail["review_comment_count"],
+    ) == (12, 3, 2)
+    assert detail["body"].startswith("## Preview\n<em>Raw text</em>\n[redacted]\n")
+    assert detail["body_truncated"] and len(detail["body"].encode()) <= 65536
+    assert len(detail["files"]) == 20 and detail["files_truncated"]
+    assert detail["files"][0] == {
+        "filename": "preview.ts",
+        "status": "modified",
+        "additions": 1,
+        "deletions": 1,
+        "patch": "@@ -1 +1 @@\n-old\n+new\n" * 100,
+        "patch_truncated": True,
+    }
+    assert (
+        detail["files"][1]["patch"] is None
+        and not detail["files"][1]["patch_truncated"]
+    )
+
+
+def test_github_issue_comment_and_review_context(request_detail, monkeypatch):
+    fixture = _fixture("github")
+    _github_responses(
+        monkeypatch,
+        {
+            "issues/7": (fixture["issue"], {}),
+            "issues/comments/123": (fixture["comment"], {}),
+            "pulls/9": (fixture["pull"], {}),
+            "pulls/9/reviews/456": (fixture["review"], {}),
+        },
+    )
+    context = {
+        "type": "issue",
+        "number": 7,
+        "title": "Broken preview",
+        "url": f"{_GH}/issues/7",
+    }
+    for kind, path, body in (
+        ("issue_opened", "issues/7", "issue"),
+        ("comment", "issues/7#issuecomment-123", "comment"),
+        ("review", "pull/9#pullrequestreview-456", "review"),
+    ):
+        response = request_detail("github", kind, f"{_GH}/{path}")
+        assert response.status_code == 200
+        assert response.json()["detail"] == {
+            "type": f"github_{body}",
+            "body": fixture[body]["body"],
+            "body_truncated": False,
+            "context": context
+            if body != "review"
+            else {
+                "type": "pr",
+                "number": 9,
+                "title": "Fix the preview",
+                "url": f"{_GH}/pull/9",
+            },
+        }
+
+
+def test_github_push_commits(request_detail, monkeypatch):
+    data = _fixture("github")["compare"]
+    first, second = data["commits"]
+    refs = f"{'a' * 40}...{second['sha']}"
+    data["commits"] += [second] * 20
+    _github_responses(monkeypatch, {f"compare/{refs}?per_page=20": (data, {})})
+    response = request_detail("github", "push", f"{_GH}/compare/{refs}")
+    assert response.status_code == 200
+    detail = response.json()["detail"]
+    assert detail["type"] == "github_push"
+    assert len(detail["commits"]) == 20 and detail["commits_truncated"]
+    assert detail["commits"][0] == {
+        "sha": first["sha"],
+        "message": "Add a preview",
+        "message_truncated": False,
+        "author": "octocat",
+    }
+    assert detail["commits"][1]["author"] == "Example contributor"
+
+
+def test_linear_issue_with_comments(request_detail, monkeypatch):
+    data = _fixture("linear")
+    nodes = data["data"]["issue"]["comments"]["nodes"]
+    nodes.extend([nodes[-1]] * 4)
+    monkeypatch.setenv("LINEAR_API_KEY", "fixture-only-key")
+
+    class Connection:
+        def __init__(self, host, timeout):
+            assert host == "api.linear.app"
+
+        def request(self, method, path, body, headers):
+            assert (method, path) == ("POST", "/graphql")
+            request = json.loads(body)
+            assert request["variables"] == {"issue": "ENG-12"}
+            assert request["query"].strip().startswith("query ActivityIssueDetail")
+            assert "comments(first: 5, orderBy: createdAt)" in request["query"]
+
+        def getresponse(self):
+            response = io.StringIO(json.dumps(data))
+            response.status = 200
+            return response
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(linear, "HTTPSConnection", Connection)
+    response = request_detail(
+        "linear", "comment", f"{_LINEAR}#comment-123", scope="ENG"
+    )
+    assert response.status_code == 200
+    detail = response.json()["detail"]
+    comments = detail.pop("comments")
+    assert detail == {
+        "type": "linear_issue",
+        "identifier": "ENG-12",
+        "title": "Fix the preview",
+        "state": "In Progress",
+        "assignee": "Example contributor",
+        "priority": 2,
+        "labels": ["Bug"],
+        "project": "App polish",
+        "cycle": None,
+        "cycle_number": 4,
+        "description": "**Steps:** open the list",
+        "description_truncated": False,
+        "url": _LINEAR,
+    }
+    assert len(comments) == 5
+    assert comments[0] == {
+        "author": "Example contributor",
+        "created_at": _AT,
+        "body": "I can reproduce this.",
+        "body_truncated": False,
+    }
+    assert (
+        comments[1]["author"] is None
+        and comments[1]["body"] == "<em>Untrusted text</em>"
+    )
+
+
+def test_neenmachine_uses_stored_summary(request_detail):
+    response = request_detail(
+        "neenmachine",
+        "disk_low",
+        "/",
+        scope=None,
+        title="data volume has 9.2% free space",
+    )
+    assert response.status_code == 200
+    assert response.json()["detail"] == {
+        "type": "neenmachine",
+        "revision": None,
+        "run_error": None,
+        "service": None,
+        "disk_free_pct": 9.2,
+    }
+
+
+def test_unknown_event(request_detail):
+    response = request_detail()
+    assert response.status_code == 404
+    assert response.json() == {
+        "event": None,
+        "detail": None,
+        "error": "Activity event not found",
+    }
+
+
+def test_upstream_errors_keep_the_event(request_detail, monkeypatch):
+    def failed(path):
+        raise github.GitHubError(
+            "http", "upstream body with fake credential", status=401
+        )
+
+    monkeypatch.setattr(github, "_get", failed)
+    response = request_detail("github", "issue_opened", f"{_GH}/issues/7")
+    assert response.status_code == 502
+    payload = response.json()
+    assert payload == {
+        "event": payload["event"],
+        "detail": None,
+        "error": "GitHub detail request failed",
+    }
+    assert payload["event"]["id"] == 1 and "fake credential" not in response.text
+    response = request_detail("linear", "issue_created", _LINEAR, scope="ENG")
+    assert response.status_code == 503
+    assert (
+        response.json()["event"]["id"] == 2
+        and response.json()["error"] == "Linear is not configured"
+    )
+    monkeypatch.setenv("NM_GITHUB_REPOS", "different/project")
+    response = request_detail("github", "issue_opened", f"{_GH}/issues/7")
+    assert response.status_code == 403
+    assert response.json()["event"]["id"] == 3 and response.json()["detail"] is None
+
+
+def test_missing_lookup_data_is_not_an_upstream_error(request_detail):
+    response = request_detail("github", "push", _GH)
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload == {"event": payload["event"], "detail": None, "error": None}
+    assert payload["event"]["id"] == 1

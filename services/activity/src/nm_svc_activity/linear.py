@@ -68,6 +68,20 @@ query ActivityHistory($issue: String!, $after: String!) {{
 """
 
 
+_DETAIL = """
+query ActivityIssueDetail($issue: String!) {
+    issue(id: $issue) {
+        identifier title state { name } assignee { displayName } priority
+        labels(first: 50) { nodes { name } }
+        project { name } cycle { name number } description url
+        comments(first: 5, orderBy: createdAt) {
+            nodes { user { displayName } createdAt body }
+        }
+    }
+}
+"""
+
+
 class _PollFailure(RuntimeError):
     """A failure message safe to put in a run receipt."""
 
@@ -279,6 +293,30 @@ def _api_key() -> str:
 
 def is_configured() -> bool:
     return bool(_api_key())
+
+
+def issue_detail(identifier: str) -> dict | None:
+    key = _api_key()
+    if not key:
+        raise NotConfigured
+    conn = HTTPSConnection("api.linear.app", timeout=10)
+    try:
+        issue = _query(conn, key, _DETAIL, issue=identifier)["issue"]
+        if issue is not None and not isinstance(issue, dict):
+            raise TypeError
+        return issue
+    except (
+        OSError,
+        HTTPException,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        RecursionError,
+    ):
+        raise _PollFailure("Linear detail query failed") from None
+    finally:
+        conn.close()
 
 
 def poll(cursor: str | None) -> tuple[list[Event], str]:

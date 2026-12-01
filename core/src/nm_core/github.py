@@ -7,7 +7,7 @@ import subprocess
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from .config import load_env
 
@@ -277,6 +277,33 @@ class GitHub:
         if repo not in self._allowed:
             raise GitHubError("allowlist", "GitHub repository is not allowlisted")
         return repo
+
+    def repo_json(self, repo: str, *segments: str, **query: int) -> object:
+        """Read one JSON response from an allowlisted repo, with escaped path segments."""
+        repo = self._repo(repo)
+        if any(
+            not part or {".", ".."}.intersection(part.split("/")) for part in segments
+        ):
+            raise GitHubError("ref", "invalid GitHub path segment")
+        path = "/".join(quote(part, safe="") for part in segments)
+        payload, _ = _get(
+            f"repos/{repo}/{path}" + (f"?{urlencode(query)}" if query else "")
+        )
+        return payload
+
+    def pull_review_count(self, repo: str, number: int) -> int | None:
+        """Use the last page number at one review per page, without following links."""
+        repo = self._repo(repo)
+        if type(number) is not int or number < 1:
+            raise GitHubError("ref", "invalid GitHub pull request number")
+        payload, headers = _get(f"repos/{repo}/pulls/{number}/reviews?per_page=1")
+        if not isinstance(payload, list) or len(payload) > 1:
+            raise _invalid_response()
+        link = headers.get(b"link", b"")
+        if not re.search(rb';\s*rel="next"', link):
+            return len(payload)
+        last = re.search(rb'[?&]page=([0-9]{1,12})(?=[&>])[^>]*>;\s*rel="last"', link)
+        return int(last[1]) if last else None
 
     def open_pull_requests(self, repo: str) -> list[PullRequest]:
         """Read open PRs and their mergeability (None while GitHub computes it)."""

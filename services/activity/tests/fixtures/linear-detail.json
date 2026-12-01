@@ -1,0 +1,20 @@
+{
+  "data": {
+    "issue": {
+      "identifier": "ENG-12",
+      "title": "Fix the preview",
+      "state": {"name": "In Progress"},
+      "assignee": {"displayName": "Example contributor"},
+      "priority": 2,
+      "labels": {"nodes": [{"name": "Bug"}]},
+      "project": {"name": "App polish"},
+      "cycle": {"name": null, "number": 4},
+      "description": "**Steps:** open the list",
+      "url": "https://linear.app/example/issue/ENG-12/fix-the-preview",
+      "comments": {"nodes": [
+        {"user": {"displayName": "Example contributor"}, "createdAt": "2026-12-01T03:00:00Z", "body": "I can reproduce this."},
+        {"user": null, "createdAt": "2026-12-01T02:00:00Z", "body": "<em>Untrusted text</em>"}
+      ]}
+    }
+  }
+}
