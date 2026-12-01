@@ -61,9 +61,9 @@ def test_poll_isolation_and_idempotence(monkeypatch, tmp_path):
         ),
     )
     run_poll("linear", not_configured)
-    rows = store.list_events(source="github", kind=None, q=None, before=None, limit=50)[
-        "events"
-    ]
+    rows = store.list_events(
+        source="github", kinds=set(), q=None, before=None, limit=50
+    )["events"]
     assert [row["title"] for row in rows] == [event.title]
     current = state("github")
     assert current["cursor"] == previous["cursor"]

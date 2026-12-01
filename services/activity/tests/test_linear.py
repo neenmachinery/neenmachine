@@ -329,7 +329,7 @@ def test_failed_linear_poll_keeps_cursor_and_stored_events(
     runner.poll_linear()
     runner.poll_linear()
     before = store.list_events(
-        source="linear", kind=None, q=None, before=None, limit=50
+        source="linear", kinds=set(), q=None, before=None, limit=50
     )
     assert len(before["events"]) == 9
 
@@ -346,7 +346,7 @@ def test_failed_linear_poll_keeps_cursor_and_stored_events(
     with pytest.raises(RuntimeError, match="^linear poll failed$"):
         runner.poll_linear()
     assert (
-        store.list_events(source="linear", kind=None, q=None, before=None, limit=50)
+        store.list_events(source="linear", kinds=set(), q=None, before=None, limit=50)
         == before
     )
     with closing(store.open_db()) as db:

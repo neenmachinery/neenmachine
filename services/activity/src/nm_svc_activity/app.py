@@ -11,6 +11,9 @@ from nm_core.scheduler import run_scheduler
 from nm_core.web import install_guard
 
 from . import linear, store
+from .model import KINDS
+
+KNOWN_KINDS = frozenset(kind for kinds in KINDS.values() for kind in kinds)
 
 repo = Path(__file__).resolve().parents[4]
 load_env(repo)
@@ -58,9 +61,12 @@ def events(
     event_id = int(before) if before is not None else None
     if event_id is not None and event_id > 2**63 - 1:
         raise HTTPException(422, "invalid activity cursor")
+    kinds = {value.strip() for value in kind.split(",")} if kind else set()
+    if not kinds <= KNOWN_KINDS:
+        raise HTTPException(400, "unknown activity kind")
     response.headers["Cache-Control"] = "no-store"
     return store.list_events(
-        source=source, kind=kind, q=q, before=event_id, limit=limit
+        source=source, kinds=kinds, q=q, before=event_id, limit=limit
     )
 
 

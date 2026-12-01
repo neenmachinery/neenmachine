@@ -208,7 +208,7 @@ dd { margin: 0; }
 .activity h2 { margin: 1.75rem 0 .5rem; }
 .activity-entries { margin: 0; padding: 0; list-style: none; border-bottom: 1px solid var(--line-soft); }
 .activity-entries li {
-  display: grid; grid-template-columns: 6ch minmax(0, 1fr) auto; align-items: baseline;
+  display: grid; grid-template-columns: 6rem minmax(0, 1fr) auto; align-items: baseline;
   gap: .75rem; border-top: 1px solid var(--line-soft);
 }
 .activity-entries :is(.activity-source, time) { color: var(--muted); font-size: .85em; }

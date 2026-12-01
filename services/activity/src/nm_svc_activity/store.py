@@ -75,7 +75,7 @@ def upsert_events(db: sqlite3.Connection, events: list[Event]) -> None:
 def list_events(
     *,
     source: str | None,
-    kind: str | None,
+    kinds: set[str],
     q: str | None,
     before: int | None,
     limit: int,
@@ -85,9 +85,10 @@ def list_events(
         if source:
             filters.append("source = ?")
             params.append(source)
-        if kind:
-            filters.append("kind = ?")
-            params.append(kind)
+        if kinds:
+            placeholders = ",".join("?" for _ in kinds)
+            filters.append(f"kind IN ({placeholders})")
+            params.extend(kinds)
         if q:
             db.create_function("casefold", 1, str.casefold, deterministic=True)
             filters.append("instr(casefold(title), ?) > 0")

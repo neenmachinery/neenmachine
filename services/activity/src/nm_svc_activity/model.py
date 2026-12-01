@@ -22,7 +22,14 @@ KINDS = {
         "issue_closed",
         "comment",
     ),
-    "neenmachine": ("deploy", "run_failed", "service_down", "service_up", "disk_low"),
+    "neenmachine": (
+        "deploy",
+        "run_failed",
+        "service_down",
+        "service_up",
+        "disk_low",
+        "artifact_uploaded",
+    ),
 }
 
 
