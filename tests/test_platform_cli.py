@@ -1,7 +1,7 @@
 import re
 import sys
 from pathlib import Path
-from subprocess import CompletedProcess
+from subprocess import CalledProcessError, CompletedProcess
 from unittest.mock import Mock, call
 
 import pytest
@@ -74,49 +74,147 @@ def test_expose_and_unexpose_use_only_tailscale_serve(monkeypatch, tmp_path, cap
     ]
 
 
-def test_up_deploys_dashboard_with_web_once(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("selected", "failure", "expected"),
+    [
+        ("artifacts", None, ["dashboard", "artifacts", "caddy"]),
+        (None, None, ["artifacts", "tts", "dashboard", "caddy"]),
+        ("dashboard", None, ["dashboard", "caddy"]),
+        ("artifacts", "health", ["dashboard", "artifacts", "caddy"]),
+        ("artifacts", "sync", []),
+        ("artifacts", "build", []),
+    ],
+)
+def test_up(monkeypatch, tmp_path, capsys, selected, failure, expected):
     home = tmp_path.resolve()
     repo = home / "repo"
-    repo.mkdir()
+    web = repo / "web"
+    dist = web / "dist" / "index.html"
+    dist.parent.mkdir(parents=True)
+    dist.write_text("old")
+    lock = repo / "uv.lock"
+    lock.write_text("locked")
     monkeypatch.setattr(cli, "REPO", repo)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setattr(cli.os, "getuid", lambda: 501)
+    monkeypatch.setattr(cli, "load_env", Mock())
+    monkeypatch.setenv("NM_HOME", str(repo))
     monkeypatch.setenv("NM_LOG_DIR", str(home / "logs"))
     monkeypatch.setenv("NM_DATA_DIR", str(home / "data"))
     monkeypatch.delenv("NM_GATEWAY_PORT", raising=False)
     monkeypatch.setattr(cli, "tool", lambda name: f"/example/{name}")
-    monkeypatch.setattr(cli, "_build_web", Mock())
-    monkeypatch.setattr(cli, "_uv", Mock())
-    inspected, activated = [], []
+    manifests = [
+        Manifest(name, route, port, Path("services") / name)
+        for name, route, port in [
+            ("artifacts", "/artifacts", 8101),
+            ("tts", "/tts", 8102),
+            ("dashboard", "/", 8100),
+        ]
+    ]
+    monkeypatch.setattr(cli, "discover", lambda _: manifests)
+    by_port = {service.port: service.name for service in manifests}
+    commands, activated, probes = [], [], []
+    now = 0.0
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(cli, "time", Mock(monotonic=lambda: now, sleep=sleep))
 
     class Jobs:
         def __init__(self, agents):
             self.agents = agents
 
         def inspect(self, name):
-            inspected.append(name)
             return self.agents / f"{name}.plist", None
 
         def up(self, name, path, state, content, **kwargs):
             activated.append(name)
 
+    def execute(args, **kwargs):
+        if args[0] == "/example/uv":
+            command = "sync"
+            if "--locked" not in args:
+                lock.write_text("rewritten")
+        else:
+            command = "build" if "build" in args else "install"
+            if command == "build":
+                staged = Path(args[args.index("--outDir") + 1])
+                staged.mkdir()
+                (staged / "index.html").write_text("new")
+        commands.append(command)
+        if command == failure:
+            raise CalledProcessError(1, args)
+
+    def connect(host, port, *, timeout):
+        name = by_port[port]
+        assert activated == expected, "probe only after all selected jobs activate"
+        assert host == "127.0.0.1" and 0 < timeout <= 1
+        assert len(probes) < 100, "health checks must not busy-loop"
+        connection = Mock()
+        connection.getresponse.return_value.status = (
+            503 if name == "artifacts" and (failure == "health" or now == 0) else 200
+        )
+        probes.append((name, connection))
+        return connection
+
     monkeypatch.setattr(cli, "Jobs", Jobs)
-    manifests = {
-        name: Manifest(name, route, port, Path("services") / name)
-        for name, route, port in [
-            ("hello", "/hello", 8101),
-            ("tts", "/tts", 8102),
-            ("dashboard", "/", 8100),
-        ]
-    }
-    for selected, expected in [
-        ("tts", ["dashboard", "tts", "caddy"]),
-        (None, ["hello", "tts", "dashboard", "caddy"]),
-        ("dashboard", ["dashboard", "caddy"]),
-    ]:
-        inspected.clear()
-        activated.clear()
-        cli._up(selected, manifests, home, home, {})
-        assert inspected == expected, selected
-        assert activated == expected, selected
+    monkeypatch.setattr(cli.subprocess, "run", execute)
+    monkeypatch.setattr(cli, "HTTPConnection", connect)
+    monkeypatch.setattr(sys, "argv", ["nm", "up", *([selected] if selected else [])])
+
+    result = cli.main()
+
+    assert result == int(failure is not None), "only a healthy deploy can succeed"
+    if failure in ("sync", "build"):
+        assert dist.read_text() == "old", "preparation failure must preserve web/dist"
+    else:
+        assert dist.read_text() == "new"
+    assert lock.read_text() == "locked", "up must sync without rewriting uv.lock"
+    assert commands == (["sync"] if failure == "sync" else ["sync", "install", "build"])
+    assert activated == expected
+    assert {name for name, _ in probes} == set(expected) - {"caddy"}
+    for name, connection in probes:
+        route = "" if name == "dashboard" else f"/{name}"
+        connection.request.assert_called_once_with("GET", f"{route}/healthz")
+    if failure == "health":
+        assert capsys.readouterr().err.strip().endswith("/healthz: artifacts")
+        assert 0 < now <= 30
+    elif "artifacts" in expected:
+        assert [name for name, _ in probes].count("artifacts") == 2
+
+
+def test_web_swap_preserves_old_dist_on_interrupt(monkeypatch, tmp_path):
+    repo = tmp_path.resolve()
+    dist = repo / "web" / "dist"
+    dist.mkdir(parents=True)
+    index = dist / "index.html"
+    index.write_text("old")
+    monkeypatch.setattr(cli, "REPO", repo)
+    monkeypatch.setattr(cli, "tool", lambda name: name)
+    rename = Path.rename
+
+    def execute(args, **kwargs):
+        if "--outDir" in args:
+            staged = Path(args[-1])
+            staged.mkdir()
+            (staged / "index.html").write_text("new")
+
+            def interrupt_swap(path, target):
+                if path == staged and target == dist:
+                    raise KeyboardInterrupt
+                return rename(path, target)
+
+            monkeypatch.setattr(Path, "rename", interrupt_swap)
+
+    monkeypatch.setattr(cli.subprocess, "run", execute)
+    with pytest.raises(KeyboardInterrupt):
+        cli._build_web()
+
+    assert index.is_file() and index.read_text() == "old", (
+        "an interrupted swap must preserve the previous web build"
+    )
 
 
 def test_changed_job_waits_for_bootout_before_bootstrap(monkeypatch, tmp_path):
