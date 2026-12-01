@@ -69,6 +69,19 @@ use absolute paths under your home directory for custom `NM_HOME`, `NM_LOG_DIR`,
 - rollback: from deploy, `git checkout --detach <previous-sha> && bin/nm up`. if rolling back removes a service, run `bin/nm down <name>` before changing revisions.
 - stop: from deploy, run `bin/nm unexpose` to reset this host's entire Serve configuration, then `bin/nm down`.
 
+## artifacts
+
+replace the host and id placeholders with your tailnet host and the artifact's `id`. the upload limit defaults to 2 GiB per file (`NM_ARTIFACTS_MAX_BYTES`).
+
+```sh
+curl -F file=@path 'https://<machine>.<tailnet>.ts.net/artifacts/api/files'
+curl 'https://<machine>.<tailnet>.ts.net/artifacts/api/files'
+curl -G --data-urlencode 'q=report' 'https://<machine>.<tailnet>.ts.net/artifacts/api/files'
+curl -o artifact 'https://<machine>.<tailnet>.ts.net/artifacts/api/files/<id>/raw?download=1'
+```
+
+move blobs to an ssd from the deploy checkout: stop the service with `bin/nm down artifacts`, move the current blob directory (default `$NM_DATA_DIR/artifacts/blobs`) to the ssd, set `NM_ARTIFACTS_DIR` in `.env` to its absolute path, then run `bin/nm up artifacts`. leave `NM_DATA_DIR` and the artifacts sqlite database on the internal disk.
+
 ## security
 
 - tailnet access is the access control; there is no app login. keep Funnel off. Serve documents that it strips caller-supplied `Tailscale-User-*` identity fields and adds the authenticated user's fields when available. Caddy passes those fields through. local processes that can reach loopback (including same-user processes) are trusted and can supply arbitrary headers. never expose Caddy or uvicorn directly.
