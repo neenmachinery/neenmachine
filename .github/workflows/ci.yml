@@ -19,4 +19,4 @@ jobs:
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
-      - run: uv run pytest || test "$?" -eq 5  # The skeleton has no tests yet.
+      - run: uv run pytest

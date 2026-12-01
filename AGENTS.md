@@ -34,7 +34,7 @@ uv run ruff format --check .
 uv run pytest
 ```
 
-pytest reports exit code 5 until the first test is added. ci accepts that code, but not test failures.
+the root project depends on `neenmachine-core` from the workspace, so `uv sync --locked` installs it. the pytest smoke test checks that `nm_core` imports.
 
 ci runs on GitHub Actions on ubuntu only. open prs against `dev`; never push directly to `dev` or `main`.
 
