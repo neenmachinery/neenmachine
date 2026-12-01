@@ -185,6 +185,38 @@ def test_up(monkeypatch, tmp_path, capsys, selected, failure, expected):
         assert [name for name, _ in probes].count("artifacts") == 2
 
 
+def test_web_swap_preserves_old_dist_on_interrupt(monkeypatch, tmp_path):
+    repo = tmp_path.resolve()
+    dist = repo / "web" / "dist"
+    dist.mkdir(parents=True)
+    index = dist / "index.html"
+    index.write_text("old")
+    monkeypatch.setattr(cli, "REPO", repo)
+    monkeypatch.setattr(cli, "tool", lambda name: name)
+    rename = Path.rename
+
+    def execute(args, **kwargs):
+        if "--outDir" in args:
+            staged = Path(args[-1])
+            staged.mkdir()
+            (staged / "index.html").write_text("new")
+
+            def interrupt_swap(path, target):
+                if path == staged and target == dist:
+                    raise KeyboardInterrupt
+                return rename(path, target)
+
+            monkeypatch.setattr(Path, "rename", interrupt_swap)
+
+    monkeypatch.setattr(cli.subprocess, "run", execute)
+    with pytest.raises(KeyboardInterrupt):
+        cli._build_web()
+
+    assert index.is_file() and index.read_text() == "old", (
+        "an interrupted swap must preserve the previous web build"
+    )
+
+
 def test_changed_job_waits_for_bootout_before_bootstrap(monkeypatch, tmp_path):
     loaded = CompletedProcess([], 0, "", "")
     gone = CompletedProcess([], 1, "", "Could not find service")

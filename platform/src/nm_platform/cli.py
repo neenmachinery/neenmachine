@@ -378,14 +378,13 @@ def _build_web() -> None:
             cwd=web,
             check=True,
         )
-        if dist.exists():
-            dist.rename(previous)
         try:
+            if dist.exists():
+                dist.rename(previous)
             staged.rename(dist)
-        except OSError:
-            if previous.exists():
+        finally:
+            if not dist.exists() and previous.exists():
                 previous.rename(dist)
-            raise
 
 
 def _up(
@@ -444,7 +443,10 @@ def _up(
         gateway,
         reload=[caddy, "reload", *caddy_args, "--address", f"{LOOPBACK}:{ADMIN_PORT}"],
     )
+    _wait_for_health(names, manifests)
 
+
+def _wait_for_health(names: list[str], manifests: dict[str, Manifest]) -> None:
     pending = names.copy()
     deadline = time.monotonic() + 30
     while pending and time.monotonic() < deadline:
