@@ -1,0 +1,69 @@
+import re
+import sys
+from pathlib import Path
+from unittest.mock import Mock, call
+
+import pytest
+from nm_platform import cli
+
+
+def test_agents_operations_match_cli(monkeypatch):
+    instructions = (cli.REPO / "AGENTS.md").read_text(encoding="utf-8")
+    assert not re.search(
+        r"\btailscale[ \t]+(?:serve|funnel)\b", instructions, re.IGNORECASE
+    ), "use bin/nm for tailnet operations in AGENTS.md"
+    commands = set(re.findall(r"\bbin/nm ([a-z][a-z0-9-]*)\b", instructions))
+    assert {"expose", "unexpose"} <= commands
+    for command in sorted(commands):
+        monkeypatch.setattr(sys, "argv", ["nm", command, "--help"])
+        with pytest.raises(SystemExit) as result:
+            cli.main()
+        assert result.value.code == 0, (
+            f"AGENTS.md names unknown command: bin/nm {command}"
+        )
+
+
+def test_expose_and_unexpose_use_only_tailscale_serve(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("NM_HOME", str(tmp_path))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(cli.os, "getuid", lambda: 501)
+    monkeypatch.delenv("NM_TAILSCALE", raising=False)
+    monkeypatch.delenv("NM_GATEWAY_PORT", raising=False)
+    execute = Mock()
+    monkeypatch.setattr(cli.subprocess, "run", execute)
+
+    monkeypatch.setattr(sys, "argv", ["nm", "expose"])
+    assert cli.main() == 0
+    monkeypatch.setenv("NM_TAILSCALE", "/example/Tailscale")
+    monkeypatch.setenv("NM_GATEWAY_PORT", "8180")
+    assert cli.main() == 0
+
+    monkeypatch.setenv("NM_GATEWAY_PORT", "2019")
+    assert cli.main() == 1
+    assert "Caddy admin port" in capsys.readouterr().err
+
+    monkeypatch.setattr(sys, "argv", ["nm", "unexpose"])
+    assert cli.main() == 0
+    assert execute.call_args_list == [
+        call(
+            [
+                "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+                "serve",
+                "--bg",
+                "--https=443",
+                "http://127.0.0.1:8080",
+            ],
+            check=True,
+        ),
+        call(
+            [
+                "/example/Tailscale",
+                "serve",
+                "--bg",
+                "--https=443",
+                "http://127.0.0.1:8180",
+            ],
+            check=True,
+        ),
+        call(["/example/Tailscale", "serve", "reset"], check=True),
+    ]

@@ -12,7 +12,8 @@
 
 one platform, many services: one surface for pipelines and tools, not a separate host or gateway for each.
 
-- launchd supervises each FastAPI service and Caddy. Caddy routes requests by path using config generated from service manifests. the gateway, its admin endpoint, and every service bind only to `127.0.0.1`. Tailscale Serve belongs in the deploy slice, not in `nm`. do not enable public exposure without approval.
+- launchd supervises each FastAPI service and Caddy. Caddy routes requests by path using config generated from service manifests. the gateway, its admin endpoint, and every service bind only to `127.0.0.1`. only the Caddy gateway may be shared on the tailnet. do not enable public exposure without approval.
+- services run as a single uvicorn process (launchd plists use one worker); do not run with `--workers`.
 - shared core provides manifest validation, config and secrets, per-service SQLite, in-process scheduling, JSON logs, log-only notifications, and a shared HTML base and stylesheet.
 - small models load on demand and unload when idle to fit within 16 GB of ram. no local llms.
 
@@ -58,11 +59,11 @@ use absolute paths under your home directory for custom `NM_HOME`, `NM_LOG_DIR`,
 ## operations
 
 - first deploy (after merge): from a repo worktree, `git fetch origin` and `git worktree add --detach ~/fun/machine/.worktrees/deploy origin/dev`. use that deploy checkout, never the primary checkout. from deploy, run `uv sync --locked && bin/nm up`.
-- tailnet only: run `tailscale serve --bg --https=443 http://127.0.0.1:<NM_GATEWAY_PORT>` with the actual gateway port (default `8080`). funnel is forbidden without approval.
+- tailnet only: from deploy, run `bin/nm expose` with the same `NM_GATEWAY_PORT` as `bin/nm up` (default `8080`). the cli defaults to `/Applications/Tailscale.app/Contents/MacOS/Tailscale`; override it with `NM_TAILSCALE` if needed. funnel is forbidden without approval.
 - update: `deploy=~/fun/machine/.worktrees/deploy; git -C "$deploy" fetch && git -C "$deploy" checkout --detach origin/dev && (cd "$deploy" && bin/nm up)`. save the previous sha before updating.
 - check from deploy: `bin/nm status`. from a tailnet client: `curl https://<machine>.<tailnet>.ts.net/`, replacing the placeholders.
 - rollback: from deploy, `git checkout --detach <previous-sha> && bin/nm up`. if rolling back removes a service, run `bin/nm down <name>` before changing revisions.
-- stop: from deploy, `bin/nm down`.
+- stop: from deploy, run `bin/nm unexpose` to reset this host's entire Serve configuration, then `bin/nm down`.
 
 ## checks and git
 
