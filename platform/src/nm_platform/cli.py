@@ -23,6 +23,9 @@ from .scaffold import create, next_port, register
 
 REPO = Path(__file__).resolve().parents[3]
 TAILSCALE = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+# The one checkout that owns the live launchd jobs, Caddy admin, and Serve config.
+DEPLOY = Path("fun/machine/.worktrees/deploy")
+LIVE_COMMANDS = {"up", "down", "expose", "unexpose"}
 
 
 def local_path(path: Path, root: Path) -> Path:
@@ -193,6 +196,8 @@ def run(args: argparse.Namespace) -> int | None:
     # Snapshot exports before load_env adds settings and secrets from .env.
     exported = dict(os.environ) if args.command == "up" else {}
     home = Path.home().resolve()
+    if args.command in LIVE_COMMANDS:
+        require_deploy_checkout(home)
     nm_home = local_path(Path(os.environ.get("NM_HOME") or REPO).expanduser(), home)
     local_path(nm_home / ".env", nm_home)
     os.environ["NM_HOME"] = str(nm_home)
@@ -238,6 +243,14 @@ def run(args: argparse.Namespace) -> int | None:
         case "expose":
             gateway_port, _ = _ports(manifests)
             _tailscale_serve("--bg", "--https=443", f"http://{LOOPBACK}:{gateway_port}")
+
+
+def require_deploy_checkout(home: Path) -> None:
+    deploy = home / DEPLOY
+    if REPO != deploy.resolve():
+        raise ValueError(
+            f"only the deploy checkout {deploy} may change live state; this is {REPO}"
+        )
 
 
 def _tailscale_serve(*args: str) -> None:
