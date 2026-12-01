@@ -905,7 +905,6 @@ dialog.palette::backdrop { background: var(--scrim); }
 .content > main.tasks { display: flex; flex-direction: column; max-width: none; height: 100%; padding: 0; }
 .tasks .list-detail { flex: 1; min-height: 0; }
 .tasks .list-column { height: 100%; overflow: auto; }
-@media (min-width: 701px) { .tasks .detail-panel { position: static; height: 100%; max-height: none; } }
 .tasks-views { display: flex; gap: 2px; }
 .tasks-views a[aria-current] { background: var(--bg-selected); color: var(--fg); }
 .tasks-label-filter { width: 8rem; }

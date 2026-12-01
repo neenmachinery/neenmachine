@@ -5,7 +5,7 @@ import { ListDetail, selectId } from '../ListDetail'
 import { Markdown } from '../Markdown'
 import { Ago, Time } from '../Time'
 import { toast } from '../Toast'
-import { FilterMenu, Glyph, Menu, type Option } from '../ui'
+import { FilterMenu, Glyph, Menu, type Option, SearchField } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 import {
   ApiError, type Author, type Comment, type Doc, docPath, failure, formatLinks, get, invalidField, isComment, isCommentAdded, isDoc, isPage,
@@ -207,11 +207,7 @@ export function Component() {
           <button type="button" className="button ghost toggle" aria-pressed={filters.archived} onClick={() => setFilter({ archived: filters.archived ? null : 'all' })}>include archived</button>
         )}
         {(view !== 'docs' || project) && (
-          <label className="search-field">
-            <svg className="glyph" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><g {...stroke}><circle cx="7" cy="7" r="4.25" /><path d="m10.25 10.25 3 3" /></g></svg>
-            <input className="input" type="search" aria-label={`search ${view}`} placeholder={`search ${view}`} value={search} autoComplete="off" spellCheck={false}
-              onChange={(event) => setSearch(event.target.value)} />
-          </label>
+          <SearchField label={`search ${view}`} placeholder={`search ${view}`} value={search} onChange={setSearch} />
         )}
       </div>
 
