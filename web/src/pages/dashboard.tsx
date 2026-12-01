@@ -1,7 +1,9 @@
 import { useEffect } from 'react'
 import { Link, type LoaderFunctionArgs, useLoaderData, useRevalidator } from 'react-router'
 import { readJson } from '../api'
-import { Ago, date } from '../Time'
+import { PageHeader } from '../AppShell'
+import { ListDetail } from '../ListDetail'
+import { Ago, date, Time } from '../Time'
 import { size } from './artifacts'
 
 type Job = {
@@ -9,13 +11,13 @@ type Job = {
   cron: string
   last_run_at: string | null
   status: string | null
-  next_run_at: string
+  next_run_at: string | null
 }
 
 type Service = {
   name: string
   route: string
-  health: { state: 'up' | 'down'; latency_ms: number | null; detail: string | null }
+  health: { state: string; latency_ms: number | null; detail: string | null }
   schedule: Job[]
 }
 
@@ -45,31 +47,68 @@ const storageOf = (storage: any): Storage => ({
   shared: typeof storage?.shared === 'boolean' ? storage.shared : null,
 })
 
-// One entry per service, like a post in a blog index: the name, then one plain-language line.
-// Healthy lines are muted; a down service or failed job switches to full text with the word in bold.
-function ServiceEntry({ service }: { service: Service }) {
-  const { name, route, health, schedule } = service
-  const down = health.state === 'down'
+const failed = (job: Job) => job.last_run_at !== null && job.status !== 'ok'
+
+// "in 4 min", "in 3 h", then the date; the full time is on hover.
+function Until({ iso }: { iso: string }) {
+  const minutes = Math.ceil((new Date(iso).getTime() - Date.now()) / 60_000)
+  const text = minutes < 1 ? 'now' : minutes < 60 ? `in ${minutes} min` : minutes < 24 * 60 ? `in ${Math.round(minutes / 60)} h` : date.format(new Date(iso))
+  return <time dateTime={iso} title={date.format(new Date(iso))}>{text}</time>
+}
+
+function StatusGlyph({ state }: { state: string }) {
+  const [tone, shape] = state === 'up' ? ['green', <circle cx="8" cy="8" r="4" fill="currentColor" />]
+    : state === 'down' ? ['red', <><circle cx="8" cy="8" r="6.25" fill="currentColor" /><path d="M6 6l4 4M10 6l-4 4" stroke="var(--bg)" strokeWidth="1.5" strokeLinecap="round" /></>]
+    : ['grey', <circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeDasharray="2.5 2" />]
+  return <svg className={`glyph ${tone}`} viewBox="0 0 16 16" width="16" height="16" role="img" aria-label={state}>{shape}</svg>
+}
+
+// The row's last-run cell: a failed job wins; otherwise the most recent run of any job.
+function LastRun({ schedule }: { schedule: Job[] }) {
+  if (schedule.length === 0) return <span className="cell run faint">no schedule</span>
+  const bad = schedule.find(failed)
+  if (bad) return <span className="cell run failed">{bad.name} {bad.status}</span>
+  const runs = schedule.flatMap(({ last_run_at }) => (last_run_at ? [last_run_at] : []))
+    .sort((a, b) => Date.parse(a) - Date.parse(b))
+  if (runs.length) return <span className="cell run">ran <Ago iso={runs[runs.length - 1]} /></span>
+  return <span className="cell run">{schedule.some(({ status }) => status === 'unreadable') ? 'history unreadable' : 'not run yet'}</span>
+}
+
+function NextRun({ schedule }: { schedule: Job[] }) {
+  const next = schedule.flatMap(({ next_run_at }) => (next_run_at ? [next_run_at] : []))
+    .sort((a, b) => Date.parse(a) - Date.parse(b))[0]
+  return <span className="cell next">{next && <>next <Until iso={next} /></>}</span>
+}
+
+function JobFacts({ job }: { job: Job }) {
   return (
-    <li className={down ? 'down' : undefined}>
-      <Link to={route}>{name}</Link>
-      <p className="meta">
-        {down ? <span className="down"><strong>down</strong>{health.detail && <> {health.detail}</>}</span>
-          : <span title={health.latency_ms === null ? undefined : `answered in ${health.latency_ms} ms`}>up</span>}
-        <span>{route}</span>
-        {schedule.map((job) => <JobLine key={job.name} job={job} />)}
-      </p>
-    </li>
+    <section className="job">
+      <h3>{job.name}</h3>
+      <dl className="facts">
+        <div><dt>cron</dt><dd><code>{job.cron}</code></dd></div>
+        <div><dt>last run</dt><dd>{job.last_run_at ? <><Time iso={job.last_run_at} />{failed(job) ? <strong className="failed"> {job.status}</strong> : ' ok'}</>
+          : job.status === 'unreadable' ? 'history unreadable' : 'not run yet'}</dd></div>
+        {job.next_run_at && <div><dt>next run</dt><dd><Time iso={job.next_run_at} /></dd></div>}
+      </dl>
+    </section>
   )
 }
 
-function JobLine({ job }: { job: Job }) {
-  const failed = job.last_run_at !== null && job.status !== 'ok'
+function ServicePanel({ service, revision }: { service: Service | undefined; revision: string }) {
+  if (!service) return <p className="muted">this service is no longer in the manifest list.</p>
+  const { name, route, health, schedule } = service
   return (
-    <span className={failed ? 'failed' : undefined} title={`runs on cron ${job.cron}, next ${date.format(new Date(job.next_run_at))}`}>
-      {job.last_run_at ? <>{job.name} ran <Ago iso={job.last_run_at} />{failed && <>, <strong>{job.status}</strong></>}</>
-        : job.status === 'unreadable' ? `${job.name} history unreadable` : `${job.name} has not run yet`}
-    </span>
+    <div className="service-detail">
+      <h2>{name}</h2>
+      <dl className="facts">
+        <div><dt>health</dt><dd>{health.state === 'down' ? <strong className="failed">down{health.detail && <>: {health.detail}</>}</strong>
+          : <>{health.state}{health.latency_ms !== null && <span className="muted">, answered in {health.latency_ms} ms</span>}</>}</dd></div>
+        <div><dt>route</dt><dd><code>{route}</code></dd></div>
+        {name === 'dashboard' && revision && <div><dt>deployed</dt><dd><code>{revision}</code></dd></div>}
+      </dl>
+      {schedule.length ? schedule.map((job) => <JobFacts key={job.name} job={job} />) : <p className="muted">no scheduled jobs.</p>}
+      <Link className="button" to={route} viewTransition>open {route}</Link>
+    </div>
   )
 }
 
@@ -83,7 +122,7 @@ export function storageText({ data, artifacts, shared }: Storage) {
 }
 
 export function Component() {
-  const { checked_at, error, services, storage } = useLoaderData<typeof loader>()
+  const { checked_at, error, services, storage, revision } = useLoaderData<typeof loader>()
   const { revalidate, state } = useRevalidator()
   useEffect(() => {
     const timer = window.setInterval(() => void revalidate(), 30_000)
@@ -92,20 +131,31 @@ export function Component() {
   const down = services.filter(({ health }) => health.state === 'down').length
 
   return (
-    <main>
+    <main className="home">
       <title>neenmachine</title>
-      <h1 className="sr-only">services</h1>
-      <div className="summary">
-        {error ? <span>services unknown</span> : down ? <span><strong>{down} down</strong>, {services.length - down} up</span> : <span>all {services.length} up</span>}
-        <span>{storageText(storage)}</span>
-        <span>checked <Ago iso={checked_at} /></span>
-        <button type="button" className="text-action" onClick={() => void revalidate()} disabled={state === 'loading'}>
+      <PageHeader title="home">
+        <span className="checked">checked <Ago iso={checked_at} /></span>
+        <button type="button" className="button ghost" onClick={() => void revalidate()} disabled={state === 'loading'}>
           {state === 'loading' ? 'checking…' : 'refresh'}
         </button>
-      </div>
-      {error ? <p className="alert" role="alert">cannot read the service manifests: {error}. fix the manifest, then refresh.</p>
-        : services.length === 0 ? <p className="muted">no services yet. add one under <code>services/&lt;name&gt;/service.toml</code>.</p>
-        : <ul className="entries">{services.map((service) => <ServiceEntry key={service.name} service={service} />)}</ul>}
+      </PageHeader>
+      {error ? <p className="list-note" role="alert">cannot read the service manifests: {error}. fix the manifest, then refresh.</p>
+        : services.length === 0 ? <p className="list-note muted">no services yet. add one under <code>services/&lt;name&gt;/service.toml</code>.</p>
+        : <ListDetail
+          items={services.map((service) => ({ ...service, id: service.name }))}
+          title={({ name, route, health }) => <><StatusGlyph state={health.state} /><span className="row-title">{name}</span><span className="route">{route}</span></>}
+          meta={({ schedule, health }) => <>
+            <LastRun schedule={schedule} />
+            <NextRun schedule={schedule} />
+            <span className={health.state === 'down' ? 'cell health failed' : 'cell health'}>{health.state}</span>
+          </>}
+          href={({ route }) => route}
+          panel={(_, service) => <ServicePanel service={service} revision={revision} />}
+        />}
+      <p className="list-note muted home-summary">
+        {error ? 'services unknown' : down ? <><strong className="failed">{down} down</strong>, {services.length - down} up</> : `all ${services.length} up`}
+        {' · '}{storageText(storage)}
+      </p>
     </main>
   )
 }

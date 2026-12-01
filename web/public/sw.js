@@ -15,27 +15,27 @@ const OFFLINE = `<!doctype html>
   <meta http-equiv="refresh" content="30">
   <title>offline · neenmachine</title>
   <style>
-    :root { color-scheme: light dark; --fg: #1a1a1a; --muted: #666664; --accent: #4a4a48; --bg: #fdfdfc; font: 15px/1.6 -apple-system, BlinkMacSystemFont, sans-serif; color: var(--fg); background: var(--bg); -webkit-font-smoothing: antialiased; }
-    @media (prefers-color-scheme: dark) { :root { --fg: #e6e6e3; --muted: #8f8f8b; --accent: #c4c4c0; --bg: #161616; } }
+    :root { color-scheme: light dark; --fg: #1f2023; --muted: #62656c; --bg: #ffffff; --bg-sidebar: #f7f7f8; --line-soft: rgb(0 0 0 / .075); --line-control: rgb(0 0 0 / .14); --accent: #5e6ad2; font: 14px/1.5 -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif; color: var(--fg); background: var(--bg); -webkit-font-smoothing: antialiased; }
+    @media (prefers-color-scheme: dark) { :root { --fg: #e4e5e9; --muted: #9b9ea6; --bg: #191a1d; --bg-sidebar: #141517; --line-soft: rgb(255 255 255 / .07); --line-control: rgb(255 255 255 / .12); --accent: #7c86e6; } }
     body { margin: 0; }
-    header, main { box-sizing: border-box; max-width: 52rem; margin-inline: auto; padding-inline: 1.25rem; }
-    nav { padding-top: 2rem; }
-    nav a { padding: .7rem .35rem; margin: -.7rem -.35rem; color: var(--muted); font-weight: 600; text-decoration: none; }
-    main { padding-block: 2.25rem 4rem; }
-    h1 { margin: 0 0 .35rem; font-size: 1.85rem; font-weight: 600; line-height: 1.25; letter-spacing: -.01em; }
-    p { max-width: 65ch; color: var(--muted); text-wrap: pretty; }
-    a { color: inherit; text-underline-offset: .2em; }
-    .retry { display: inline-block; padding: .7rem .35rem; margin: -.7rem -.35rem; color: var(--fg); }
-    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+    header { display: flex; align-items: center; height: 48px; padding: env(safe-area-inset-top) 20px 0; border-bottom: 1px solid var(--line-soft); background: var(--bg-sidebar); }
+    header a { display: flex; align-items: center; gap: 8px; font-weight: 600; text-decoration: none; color: inherit; }
+    header span { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 4px; background: var(--fg); color: var(--bg); font-size: 12px; font-weight: 700; }
+    main { max-width: 44rem; padding: 24px 20px 64px; }
+    h1 { margin: 0 0 8px; font-size: 20px; font-weight: 600; letter-spacing: -.01em; }
+    p { margin: 0 0 16px; color: var(--muted); text-wrap: pretty; }
+    .retry { display: inline-flex; align-items: center; height: 28px; padding: 0 10px; border: 1px solid var(--line-control); border-radius: 4px; color: var(--fg); font-size: 13px; font-weight: 500; text-decoration: none; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 4px; }
+    @media (pointer: coarse) { .retry { height: 44px; font-size: 16px; } }
   </style>
 </head>
 <body>
-  <header><nav><a href="/">neenmachine</a></nav></header>
+  <header><a href="/"><span aria-hidden="true">n</span>neenmachine</a></header>
   <main>
     <h1>offline</h1>
     <p>cannot reach neenmachine. check the network and tailscale, then retry.
     nothing from the server is stored on this device, so no old data is shown.</p>
-    <p><a class="retry" href="">retry</a></p>
+    <a class="retry" href="">retry</a>
   </main>
 </body>
 </html>`;
