@@ -20,6 +20,7 @@ def test_load_manifest(tmp_path: Path):
         "127.0.0.1",
         False,
     )
+    assert result.run_retention == 100
     assert result.schedule == (Schedule("morning", "0 8 * * *", "jobs:send"),)
 
 
@@ -34,6 +35,8 @@ def test_load_manifest(tmp_path: Path):
         ("8123", "65536", "port"),
         ("8123", '8123\nhost = "0.0.0.0"', r"host must be 127\.0\.0\.1"),
         ("8123", '8123\npublic = "false"', "public"),
+        ("8123", "8123\nrun_retention = true", "run_retention"),
+        ("8123", "8123\nrun_retention = 0", "run_retention"),
         ("8123", "8123\nunknown = true", "unknown manifest keys"),
     ],
 )

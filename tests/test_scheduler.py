@@ -8,6 +8,7 @@ from types import ModuleType
 import pytest
 from nm_core.db import connect
 from nm_core.manifest import Manifest, Schedule
+from nm_core.runs import Runs
 from nm_core.scheduler import run_scheduler
 
 
@@ -31,11 +32,12 @@ def test_scheduler_records_runs_and_continues_after_error(
 
     def fail():
         calls.append("fail")
-        raise RuntimeError("test failure")
+        raise RuntimeError("synthetic confidential exception message")
 
     def succeed():
         calls.append("succeed")
         stop.set()
+        return "synthetic confidential callback result"
 
     jobs = ModuleType("scheduler_test_jobs")
     jobs.fail = fail
@@ -56,6 +58,18 @@ def test_scheduler_records_runs_and_continues_after_error(
     run_scheduler(manifest, stop, clock=lambda: now)
 
     assert calls == ["fail", "succeed"]
+    healthy, failing = Runs(manifest).recent()
+    assert (healthy.schedule, healthy.status, healthy.summary) == (
+        "healthy",
+        "succeeded",
+        "scheduled job succeeded",
+    )
+    assert (failing.schedule, failing.status, failing.summary) == (
+        "failing",
+        "failed",
+        "scheduled job failed",
+    )
+    assert failing.log_pointer == "digest.err.log"
     with closing(connect(manifest.name)) as db:
         assert db.execute(
             "SELECT name, last_run_at, status FROM schedule_runs ORDER BY name"
