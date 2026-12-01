@@ -1,10 +1,17 @@
 import os
 import plistlib
+import shutil
+import socket
 import subprocess
 import sys
+import threading
+import time
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from nm_core.manifest import Manifest
+import pytest
+from nm_core.manifest import LOOPBACK, Manifest
 from nm_platform.cli import Jobs
 from nm_platform.render import caddyfile, service_plist
 from nm_platform.scaffold import create
@@ -40,7 +47,7 @@ def test_gateway_matches_full_prefix_before_dashboard():
     )
     assert config.startswith(
         "{\n\tauto_https off\n\tadmin 127.0.0.1:2019\n}\n\n"
-        "http://127.0.0.1:8080 {\n\tbind 127.0.0.1\n\troute {\n"
+        "http://:8080 {\n\tbind 127.0.0.1\n\troute {\n"
     )
     routes = [
         "path /tts/admin /tts/admin/*",
@@ -60,9 +67,85 @@ def test_gateway_matches_full_prefix_before_dashboard():
 
 def test_gateway_without_dashboard_returns_not_found():
     config = caddyfile([], 8180)
-    assert "http://127.0.0.1:8180 {" in config
+    assert "http://:8180 {" in config
     assert 'respond "Not found" 404' in config
     assert "reverse_proxy" not in config
+
+
+CADDY = shutil.which("caddy")
+
+
+@pytest.mark.skipif(CADDY is None, reason="caddy is not installed")
+def test_gateway_proxies_requests_with_tailnet_host(tmp_path):
+    body = b"hello from the upstream"
+
+    class Upstream(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(body)
+
+    def request(path):
+        connection = HTTPConnection(LOOPBACK, gateway_port, timeout=2)
+        try:
+            connection.request(
+                "GET", path, headers={"Host": "example-machine.example-tailnet.ts.net"}
+            )
+            response = connection.getresponse()
+            return response.status, response.read()
+        finally:
+            connection.close()
+
+    with HTTPServer((LOOPBACK, 0), Upstream) as upstream:
+        with socket.socket() as listener:
+            listener.bind((LOOPBACK, 0))
+            gateway_port = listener.getsockname()[1]
+        config = tmp_path / "Caddyfile"
+        rendered = caddyfile(
+            [manifest("hello", "/hello", upstream.server_port)], gateway_port
+        )
+        # Leave the live gateway's admin endpoint alone.
+        isolated = rendered.replace("\tadmin 127.0.0.1:2019\n", "\tadmin off\n")
+        assert "\tadmin off\n" in isolated
+        config.write_text(isolated)
+        server = threading.Thread(target=upstream.serve_forever)
+        server.start()
+        try:
+            log = tmp_path / "caddy.log"
+            with (
+                log.open("w") as output,
+                subprocess.Popen(
+                    [CADDY, "run", "--config", str(config)],
+                    stdout=output,
+                    stderr=subprocess.STDOUT,
+                    env={
+                        **os.environ,
+                        "XDG_CONFIG_HOME": str(tmp_path),
+                        "XDG_DATA_HOME": str(tmp_path),
+                    },
+                ) as gateway,
+            ):
+                try:
+                    deadline = time.monotonic() + 5
+                    while True:
+                        try:
+                            status, received = request("/hello")
+                            break
+                        except ConnectionRefusedError:
+                            if (
+                                gateway.poll() is not None
+                                or time.monotonic() >= deadline
+                            ):
+                                pytest.fail(log.read_text())
+                            time.sleep(0.05)
+                    assert status == 200
+                    assert received == body
+                    assert request("/hello-extra") == (404, b"Not found")
+                finally:
+                    gateway.kill()
+        finally:
+            upstream.shutdown()
+            server.join()
 
 
 def test_service_agent_uses_repo_python_and_loopback(tmp_path):

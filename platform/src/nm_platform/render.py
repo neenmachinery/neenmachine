@@ -15,7 +15,7 @@ def caddyfile(manifests: list[Manifest], port: int) -> str:
         f"\tadmin {LOOPBACK}:{ADMIN_PORT}",
         "}",
         "",
-        f"http://{LOOPBACK}:{port} {{",
+        f"http://:{port} {{",
         f"\tbind {LOOPBACK}",
         "\troute {",
     ]
