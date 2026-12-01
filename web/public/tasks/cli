@@ -1,0 +1,503 @@
+#!/usr/bin/env python3
+"""tk: the neenmachine tasks client (Python 3.11+)."""
+
+import argparse
+import http.client
+import json
+import os
+import shlex
+import sys
+import tempfile
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import quote, urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+STATUSES = ("backlog", "todo", "in_progress", "done", "canceled")
+PRIORITIES = ("none", "low", "medium", "high", "urgent")
+COMMANDS = """commands (use tk RESOURCE COMMAND --help for all options):
+  configure SERVER_URL
+  project list [--all] | show KEY | create KEY NAME | edit KEY
+  project archive KEY | unarchive KEY | rm KEY --yes
+  ticket list [--project KEY] | show KEY | create PROJECT TITLE | edit KEY
+  ticket comment KEY (--body TEXT | --body-file PATH) | comments KEY | delete KEY
+  doc list PROJECT | show ID | create PROJECT TITLE | edit ID | delete ID
+
+  ticket create accepts repeatable --label LABEL and --link URL.
+  ticket edit accepts repeatable --add-label LABEL, --remove-label LABEL,
+  --add-link URL, and --remove-link URL. --body-file - reads stdin."""
+
+
+class Failure(Exception):
+    def __init__(self, exit_code, code, detail, fix, *, status=None, extra=None):
+        self.exit_code = exit_code
+        self.fix = fix
+        self.error = {"ok": False, "status": status, "code": code, "detail": detail}
+        self.error.update(extra or {})
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise Failure(2, "usage", message, f"run '{self.prog} --help'.")
+
+
+def parser():
+    root = Parser(
+        prog="tk",
+        description=__doc__,
+        epilog=COMMANDS,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
+    root.add_argument(
+        "--server", metavar="ORIGIN", help="override TK_SERVER and config"
+    )
+    root.add_argument("--as", dest="author", metavar="NAME", help="override TK_AUTHOR")
+    root.add_argument("--json", action="store_true", help="write one JSON value")
+    groups = root.add_subparsers(dest="resource", required=True)
+    groups.add_parser("configure").add_argument("origin", metavar="SERVER_URL")
+    for resource, commands in {
+        "project": "list show create edit archive unarchive rm",
+        "ticket": "list show create edit comment comments delete",
+        "doc": "list show create edit delete",
+    }.items():
+        sub = groups.add_parser(resource).add_subparsers(dest="action", required=True)
+        for action in commands.split():
+            p = sub.add_parser(action)
+            if action == "list":
+                p.add_argument("--search", metavar="TEXT")
+                if resource == "doc":
+                    p.add_argument("project", metavar="PROJECT")
+                elif resource == "project":
+                    p.add_argument(
+                        "--all", action="store_true", help="include archived"
+                    )
+                else:
+                    p.add_argument("--project", metavar="KEY")
+                    p.add_argument("--status", choices=STATUSES, action="append")
+                    p.add_argument("--priority", choices=PRIORITIES, action="append")
+                    p.add_argument("--label", action="append")
+            elif action == "create" and resource != "project":
+                p.add_argument("project", metavar="PROJECT")
+            else:
+                p.add_argument(
+                    "identifier", metavar="ID" if resource == "doc" else "KEY"
+                )
+            if action in {"list", "comments"}:
+                p.add_argument("--limit", type=int)
+                p.add_argument("--offset", type=int)
+            if action in {"create", "edit"}:
+                field = "name" if resource == "project" else "title"
+                if action == "create":
+                    p.add_argument(field, metavar=field.upper())
+                else:
+                    p.add_argument(f"--{field}")
+                if resource == "project":
+                    p.add_argument("--description")
+                if resource == "ticket":
+                    p.add_argument("--status", choices=STATUSES)
+                    p.add_argument("--priority", choices=PRIORITIES)
+                    flags = (
+                        ("label", "link")
+                        if action == "create"
+                        else ("add-label", "remove-label", "add-link", "remove-link")
+                    )
+                    for flag in flags:
+                        p.add_argument(f"--{flag}", action="append")
+            if resource != "project" and action in {"create", "edit", "comment"}:
+                body = p.add_mutually_exclusive_group(required=action == "comment")
+                body.add_argument("--body", metavar="TEXT")
+                body.add_argument(
+                    "--body-file", metavar="PATH", help="read UTF-8; - reads stdin"
+                )
+            if action == "rm":
+                p.add_argument("--yes", action="store_true", required=True)
+    return root
+
+
+def origin(value):
+    try:
+        url = urlsplit(value)
+        if (
+            url.hostname
+            and (url.port is None or url.port > 0)
+            and url.username is None
+            and url.path in {"", "/"}
+            and not any(c in value for c in "?#\\")
+            and not any(c.isspace() or not c.isprintable() for c in value)
+            and (
+                url.scheme == "https"
+                or (url.scheme == "http" and url.hostname in {"localhost", "127.0.0.1"})
+            )
+        ):
+            return value.rstrip("/")
+    except ValueError:
+        pass
+    raise Failure(
+        2,
+        "invalid_server",
+        "invalid server origin.",
+        "use an HTTPS origin without a path, or HTTP on localhost/127.0.0.1.",
+    )
+
+
+def server(override, config):
+    value = override if override is not None else os.environ.get("TK_SERVER")
+    if value is None:
+        try:
+            value = json.loads(config.read_text(encoding="utf-8"))["server"]
+            if not isinstance(value, str):
+                raise TypeError
+        except FileNotFoundError:
+            raise Failure(
+                2,
+                "missing_server",
+                "no server configured.",
+                "run 'tk configure https://<machine>.<tailnet>.ts.net' or set TK_SERVER.",
+            ) from None
+        except (OSError, ValueError, KeyError, TypeError):
+            raise Failure(
+                2,
+                "invalid_config",
+                "cannot read the tk config.",
+                "run 'tk configure SERVER_URL' or set TK_SERVER.",
+            ) from None
+    return origin(value)
+
+
+def configure(config, value):
+    value = origin(value)
+    try:
+        config.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Replace atomically, even if the old file has wider permissions.
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=config.parent, delete=False
+        ) as tmp:
+            staged = Path(tmp.name)
+            try:
+                json.dump({"server": value}, tmp)
+                tmp.write("\n")
+                tmp.close()
+                staged.chmod(0o600)
+                staged.replace(config)
+            finally:
+                staged.unlink(missing_ok=True)
+    except OSError:
+        raise Failure(
+            2,
+            "invalid_config",
+            "cannot write the tk config.",
+            "check permissions on ~/.config/tk or set TK_SERVER.",
+        ) from None
+    return {"configured": value}
+
+
+def bad_response(status):
+    return Failure(
+        2,
+        "invalid_response",
+        "invalid JSON response from tasks.",
+        "check TK_SERVER and confirm the tasks API is running.",
+        status=status,
+    )
+
+
+def json_object(raw):
+    result = json.loads(raw)
+    if not isinstance(result, dict):
+        raise TypeError
+    return result
+
+
+def api_error(response, show):
+    status = response.code
+    exit_code, fix = {
+        403: (5, "check your tailnet login and write access."),
+        404: (3, "check the identifier and list the resources again."),
+        409: (4, "use a new project key or inspect the existing resource."),
+        422: (1, "correct the reported fields and retry."),
+    }.get(status, (1, "check the server origin and command arguments."))
+    if 500 <= status < 600:
+        exit_code, fix = (
+            6,
+            "check the tasks service and verify the current state before retrying.",
+        )
+    try:
+        body = json_object(response.read())
+    except (ValueError, TypeError, OSError, http.client.HTTPException):
+        # The gateway can report HTTP failures without an API JSON body.
+        body = {}
+    code = body.get("code")
+    detail = body.get("detail")
+    if code == "stale_update" and show:
+        fix = f"run '{show}', merge your change, and retry."
+    return Failure(
+        exit_code,
+        code if isinstance(code, str) else "http_error",
+        detail if isinstance(detail, str) else f"tasks returned HTTP {status}.",
+        fix,
+        status=status,
+        extra={"current": body["current"]}
+        if status == 409 and "current" in body
+        else None,
+    )
+
+
+class NoRedirect(HTTPRedirectHandler):
+    # Do not send identity headers to another origin or replay a write.
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class Tasks:
+    def __init__(self, server, author, json_mode, show):
+        self.server = server
+        self.author = author
+        self.json_mode = json_mode
+        self.show = show
+        self.opener = build_opener(NoRedirect())
+
+    def request(self, method, path, *, payload=None, query=None):
+        url = f"{self.server}/tasks/api{path}"
+        if query:
+            url += "?" + urlencode(query, doseq=True)
+        headers = {"Accept": "application/json"}
+        if method != "GET":
+            if self.author:
+                headers["X-Neenmachine-Author"] = self.author
+            elif not self.json_mode:
+                print(
+                    "tk: author not set; the server will record your Serve login. "
+                    "set TK_AUTHOR to name an agent.",
+                    file=sys.stderr,
+                )
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+        request = Request(
+            url,
+            data=None if payload is None else json.dumps(payload).encode(),
+            headers=headers,
+            method=method,
+        )
+        try:
+            with self.opener.open(request, timeout=15) as response:
+                if method == "DELETE" and response.status == 204:
+                    return None
+                try:
+                    return json_object(response.read())
+                except (ValueError, TypeError):
+                    raise bad_response(response.status) from None
+        except HTTPError as exc:
+            with exc:
+                raise api_error(exc, self.show) from None
+        except (OSError, http.client.HTTPException, ValueError):
+            raise Failure(
+                6,
+                "unreachable",
+                f"cannot reach {self.server}.",
+                "connect to the tailnet, check TK_SERVER, and retry.",
+            ) from None
+
+
+def edit_array(changes, current, field, key, additions, removals):
+    if additions or removals:
+        items = current[field]
+        if not isinstance(items, list):
+            raise TypeError
+        values = {}
+        for item in items:
+            identity = key(item)
+            if not isinstance(identity, str):
+                raise TypeError
+            if identity not in removals:
+                values[identity] = item
+        for item in additions:
+            values.setdefault(key(item), item)
+        changes[field] = list(values.values())
+
+
+def execute(args, config):
+    if args.resource == "configure":
+        return configure(config, args.origin)
+    resource, action = args.resource, args.action
+    identifier = getattr(args, "identifier", "")
+    item = f"/{resource}s/{quote(identifier, safe='')}"
+    project = getattr(args, "project", None)
+    parent = f"/projects/{quote(project or '', safe='')}"
+    show = f"tk {resource} show {shlex.quote(identifier)}" if identifier else None
+    values = {key: value for key, value in vars(args).items() if value is not None}
+    if "body_file" in values:
+        try:
+            path = args.body_file
+            values["body"] = (
+                sys.stdin.buffer.read() if path == "-" else Path(path).read_bytes()
+            ).decode("utf-8")
+        except (OSError, UnicodeError):
+            raise Failure(
+                2,
+                "invalid_body_file",
+                "cannot read the body as UTF-8.",
+                "check the --body-file path or stdin encoding.",
+            ) from None
+    options = {
+        key: values[key]
+        for key in ("name", "description", "title", "body", "status", "priority")
+        if key in values
+    }
+    author = args.author if args.author is not None else os.environ.get("TK_AUTHOR")
+    mutation = action not in {"list", "show", "comments"}
+    if (
+        mutation
+        and author
+        and not (
+            author.isprintable()
+            and 1 <= len(author.strip()) <= 100
+            and all(ord(c) <= 255 for c in author)
+        )
+    ):
+        raise Failure(
+            2,
+            "invalid_author",
+            "invalid author name.",
+            "set --as or TK_AUTHOR to 1–100 printable Latin-1 characters.",
+        )
+    client = Tasks(server(args.server, config), author, args.json, show)
+    if action in {"list", "comments"}:
+        query = {key: values[key] for key in ("limit", "offset") if key in values}
+        if "search" in values:
+            query["q"] = args.search
+        path = f"/{resource}s"
+        if action == "comments":
+            path = f"{item}/comments"
+        elif resource == "doc":
+            path = f"{parent}/docs"
+        elif resource == "project" and args.all:
+            query["archived"] = "all"
+        elif resource == "ticket":
+            if project is not None:
+                query["project"] = project
+            for key in ("status", "priority"):
+                if key in values:
+                    query[key] = ",".join(values[key])
+            if "label" in values:
+                query["label"] = args.label
+        return client.request("GET", path, query=query)
+    if action == "show":
+        return client.request("GET", item)
+    if action == "create":
+        path = "/projects" if resource == "project" else f"{parent}/{resource}s"
+        if resource == "project":
+            options["key"] = identifier.strip().upper()
+        elif resource == "ticket":
+            if args.label:
+                options["labels"] = args.label
+            if args.link:
+                options["links"] = [{"url": url} for url in args.link]
+        return client.request("POST", path, payload=options)
+    if action == "comment":
+        return client.request("POST", f"{item}/comments", payload=options)
+
+    deleting = action in {"rm", "delete"}
+    if action in {"archive", "unarchive"}:
+        options["archived"] = action == "archive"
+    edits = {
+        key: [item.strip() for item in values[key]]
+        for key in ("add_label", "remove_label", "add_link", "remove_link")
+        if key in values
+    }
+    if not (deleting or options or edits):
+        raise Failure(
+            2, "usage", "no changes requested.", f"run 'tk {resource} edit --help'."
+        )
+    current = client.request("GET", item)
+    token = "updated_at" if resource == "doc" else "version"
+    try:
+        precondition = current[token]
+        if token == "version":
+            if type(precondition) is not int or precondition < 1:
+                raise ValueError
+        elif not isinstance(precondition, str) or not precondition:
+            raise ValueError
+        if edits:
+            edit_array(
+                options,
+                current,
+                "labels",
+                lambda label: label,
+                edits.get("add_label", []),
+                edits.get("remove_label", []),
+            )
+            edit_array(
+                options,
+                current,
+                "links",
+                lambda link: link["url"],
+                [{"url": url} for url in edits.get("add_link", [])],
+                edits.get("remove_link", []),
+            )
+    except (KeyError, TypeError, ValueError):
+        raise bad_response(200) from None
+    if deleting:
+        client.request("DELETE", item, query={token: precondition})
+        return {"deleted": current.get("key", current.get("id", identifier))}
+    return client.request("PATCH", item, payload={token: precondition, **options})
+
+
+LIST_COLUMNS = {
+    "project": ("key", "archived", "name"),
+    "ticket": ("key", "status", "priority", "title"),
+    "doc": ("id", "title"),
+}
+
+
+def comment_line(comment):
+    return f"{comment['created_at']}  {comment['author']['name']}  {comment['body']}"
+
+
+def human(args, result):
+    if args.resource == "configure":
+        return f"configured {result['configured']}"
+    if args.action in {"delete", "rm"}:
+        return f"deleted {result['deleted']}"
+    if args.action == "comment":
+        return comment_line(result["comment"])
+    if args.action == "comments":
+        return "\n".join(map(comment_line, result["items"])) or "no comments"
+    if args.action == "list":
+        fields = LIST_COLUMNS[args.resource]
+        rows = [tuple(field.upper() for field in fields)]
+        rows.extend(tuple(str(item[key]) for key in fields) for item in result["items"])
+        widths = [max(map(len, column)) for column in zip(*rows)]
+        return "\n".join(
+            "  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip()
+            for row in rows
+        )
+    return "\n".join(
+        f"{key}: {json.dumps(value, ensure_ascii=False) if isinstance(value, (list, dict, bool)) else value}"
+        for key, value in sorted(result.items())
+    )
+
+
+def main():
+    # Recognize JSON mode even if parsing fails before a subcommand is selected.
+    json_mode = "--json" in sys.argv[1:]
+    try:
+        args = parser().parse_args()
+        json_mode = args.json
+        result = execute(args, Path.home() / ".config/tk/config.json")
+        try:
+            output = json.dumps(result) if args.json else human(args, result)
+        except (KeyError, TypeError, ValueError):
+            raise bad_response(200) from None
+        print(output)
+    except Failure as exc:
+        if json_mode:
+            print(json.dumps(exc.error))
+        else:
+            print(f"tk: {exc.error['detail']} fix: {exc.fix}", file=sys.stderr)
+        return exc.exit_code
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
