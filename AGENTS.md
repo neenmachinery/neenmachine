@@ -58,9 +58,9 @@ use absolute paths under your home directory for custom `NM_HOME`, `NM_LOG_DIR`,
 
 ## operations
 
-- first deploy (after merge): from a repo worktree, `git fetch origin` and `git worktree add --detach ~/fun/machine/.worktrees/deploy origin/dev`. use that deploy checkout, never the primary checkout. from deploy, run `uv sync --locked && bin/nm up`.
+- first deploy (after merge): from a repo worktree, `git fetch origin` and `git worktree add --detach ~/fun/machine/.worktrees/deploy origin/main`. use that deploy checkout, never the primary checkout. from deploy, run `uv sync --locked && bin/nm up`.
 - tailnet only: from deploy, run `bin/nm expose` with the same `NM_GATEWAY_PORT` as `bin/nm up` (default `8080`). the cli defaults to `/Applications/Tailscale.app/Contents/MacOS/Tailscale`; override it with `NM_TAILSCALE` if needed. funnel is forbidden.
-- update: `deploy=~/fun/machine/.worktrees/deploy; git -C "$deploy" fetch && git -C "$deploy" checkout --detach origin/dev && (cd "$deploy" && bin/nm up)`. save the previous sha before updating.
+- update: `deploy=~/fun/machine/.worktrees/deploy; git -C "$deploy" fetch && git -C "$deploy" checkout --detach origin/main && (cd "$deploy" && bin/nm up)`. save the previous sha before updating.
 - check from deploy: `bin/nm status`. from a tailnet client: `curl https://<machine>.<tailnet>.ts.net/`, replacing the placeholders.
 - rollback: from deploy, `git checkout --detach <previous-sha> && bin/nm up`. if rolling back removes a service, run `bin/nm down <name>` before changing revisions.
 - stop: from deploy, run `bin/nm unexpose` to reset this host's entire Serve configuration, then `bin/nm down`.
@@ -76,6 +76,6 @@ uv run pytest
 
 list core, platform, and each service in the root project's dependencies and workspace sources so `uv sync --locked` installs them into the repo `.venv`.
 
-ci runs on GitHub Actions on ubuntu only. open prs against `dev`; never push directly to `dev` or `main`.
+ci runs on GitHub Actions on ubuntu only. open prs against `main`; never push directly to `main`.
 
 never commit secrets, phone numbers, Apple IDs, home addresses, location data, or Tailscale hostnames or IP addresses. do not use `sudo` or change system settings. keep local values in gitignored `.env` or `secrets/`.
