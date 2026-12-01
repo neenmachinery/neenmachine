@@ -323,8 +323,6 @@ function noPatch({ filename, status, additions, deletions }: PrFile) {
   return 'diff too large to show.'
 }
 
-const reviewStates: Record<string, string> = { approved: 'approved', changes_requested: 'changes requested', commented: 'commented', dismissed: 'dismissed' }
-
 const priorities = ['none', 'urgent', 'high', 'medium', 'low']
 const external = { target: '_blank', rel: 'noreferrer noopener' }
 
@@ -357,7 +355,7 @@ function DetailView({ detail, markdown }: { detail: Detail; markdown: Context })
     case 'github_issue': case 'github_comment': case 'github_review': return <>
       <p><a href={detail.context.url} {...external}>{detail.context.type === 'pr' ? 'PR' : 'issue'} #{detail.context.number}</a>
         {detail.context.title && <> · {detail.context.title}</>}</p>
-      {detail.review?.state && <p><span className={`review-state ${detail.review.state}`}>{reviewStates[detail.review.state] ?? detail.review.state.replaceAll('_', ' ')}</span></p>}
+      {detail.review?.state && <p><span className={`review-state ${detail.review.state}`}>{detail.review.state.replaceAll('_', ' ')}</span></p>}
       <BodyText text={detail.body} truncated={detail.body_truncated} empty="no text." markdown={markdown} />
     </>
     case 'github_push': return <>
