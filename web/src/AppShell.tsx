@@ -285,7 +285,8 @@ export function paletteOptions(pages: { path: string; name: string }[], text: st
 }
 
 // The command palette: a modal dialog with a filter box over a listbox of pages and searches. Focus stays in the
-// box (Tab does nothing); arrows move the active row, and Home/End do when the box is empty. Escape, a click outside or ⌘K closes it, and focus goes back where it was.
+// box (Tab does nothing); arrows move the active row, and Home/End do when the box is empty. Escape, a click
+// outside or ⌘K closes it, and focus goes back where it was.
 function Palette({ pages, onClose }: { pages: { path: string; name: string }[]; onClose: () => void }) {
   const [text, setText] = useState('')
   const [index, setIndex] = useState(0)
