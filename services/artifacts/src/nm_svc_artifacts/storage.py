@@ -82,12 +82,16 @@ class Storage:
 
     @contextmanager
     def stage(self):
-        file = NamedTemporaryFile(dir=self.root, prefix=".upload-", delete=False)
+        temp = None
         try:
-            with file:
+            with NamedTemporaryFile(
+                dir=self.root, prefix=".upload-", delete=False
+            ) as file:
+                temp = Path(file.name)
                 yield file
         finally:
-            Path(file.name).unlink(missing_ok=True)
+            if temp is not None:
+                temp.unlink(missing_ok=True)
 
     def add(self, file, name: str, mime: str, size: int, sha: str):
         record = {
