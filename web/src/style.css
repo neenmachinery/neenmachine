@@ -58,7 +58,8 @@ h2 code, .jobs code, dt, .snapshot, .health span, .muted, .count, .keys, .status
   cursor: pointer;
 }
 .page-heading button:hover:not(:disabled), .tts .button:hover { border-color: var(--link); }
-.page-heading button:disabled, .tts button:disabled { color: var(--muted); cursor: wait; }
+.page-heading button:disabled { color: var(--muted); cursor: wait; }
+.tts button:disabled { color: var(--muted); cursor: not-allowed; }
 .snapshot { margin: .25rem 0 1.25rem; }
 .snapshot span, footer span { margin-inline: .25em; }
 .services, .jobs { list-style: none; margin: 0; padding: 0; }
