@@ -161,6 +161,13 @@ h2 { margin: 2rem 0 .75rem; font-size: 15px; font-weight: 600; }
   .icon-button { width: var(--target); height: var(--target); }
 }
 
+/* Key caps (help, palette foot, search hint): the system font, so ↑ ↓ ↵ ⌘ are full size and centered. */
+:is(.shortcuts, .palette-foot, .search-field) kbd {
+  display: inline-grid; place-items: center; box-sizing: border-box; min-width: 18px; height: 18px; padding: 0 4px;
+  border: 1px solid var(--line-control); border-radius: 4px; background: var(--bg-group); color: var(--muted);
+  font: 500 11px/1 -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif;
+}
+
 /* Meta lines (artifacts, activity). */
 .meta { display: flex; flex-wrap: wrap; gap: 0 1.5ch; margin: 0; color: var(--muted); font-size: .9em; }
 .alert { font-weight: 500; }
@@ -315,9 +322,9 @@ dd { margin: 0; }
   font: .82rem/1.5 ui-monospace, 'SF Mono', Menlo, monospace; white-space: pre; tab-size: 4;
 }
 .markdown pre code { font-size: 1em; }
-.diff-file { margin-top: 1.25rem; scroll-margin-top: 48px; }
+.diff-file { margin-top: 1.25rem; scroll-margin-top: 56px; }
 .diff-file:focus { outline: none; }
-@media (pointer: coarse) { .diff-file { scroll-margin-top: 64px; } }
+@media (pointer: coarse) { .diff-file { scroll-margin-top: 72px; } }
 .counts { white-space: nowrap; }
 .counts .added { color: var(--added); }
 .counts .deleted { color: var(--deleted); }
@@ -422,7 +429,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   position: sticky; top: 0; z-index: 1; display: flex; gap: 4px; margin: .5rem -28px 0; padding: 6px 28px;
   border-bottom: 1px solid var(--line-soft); background: var(--bg);
 }
-@media (max-width: 700px) { .pr-tabs { top: calc(var(--target) + 16px); margin-inline: -16px; padding-inline: 16px; } }
+/* Phone: under the sticky panel bar (its height plus its 8px top padding). */
+@media (max-width: 700px) { .pr-tabs { top: calc(var(--target) + 24px); margin-inline: -16px; padding-inline: 16px; } }
 /* No transition: a tab switch by key shows at once. */
 .pr-tabs [role=tab] { transition: none; }
 .button.toggle:is([aria-pressed=true], [aria-selected=true]) { background: var(--bg-selected); color: var(--fg); }
@@ -682,12 +690,6 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .shortcuts div { display: contents; }
 .shortcuts dt { display: flex; gap: 4px; }
 .shortcuts dd { color: var(--fg); }
-/* Key caps (help, palette foot, search hint): the system font, so ↑ ↓ ↵ ⌘ are full size and centered. */
-:is(.shortcuts, .palette-foot, .search-field) kbd {
-  display: inline-grid; place-items: center; box-sizing: border-box; min-width: 18px; height: 18px; padding: 0 4px;
-  border: 1px solid var(--line-control); border-radius: 4px; background: var(--bg-group); color: var(--muted);
-  font: 500 11px/1 -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif;
-}
 
 /* A thin line shows on hover, focus and drag; the hit area is 8px wide, centered on the column edge. */
 .resize-handle { position: absolute; top: 0; right: -4px; bottom: 0; z-index: 6; width: 8px; cursor: col-resize; touch-action: none; }
