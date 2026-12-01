@@ -1,0 +1,9 @@
+.zeta/
+.env
+.env.*
+*.key
+*.pem
+secrets/
+*.sqlite
+*.db
+.DS_Store
