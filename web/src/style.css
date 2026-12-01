@@ -131,7 +131,7 @@ dd { margin: 0; }
 }
 
 /* Artifacts: search and upload, the file list, upload progress, and the detail page with its preview. */
-.artifacts :is(input[type=search], button, .button) {
+.artifacts :is(input[type=search], button:not(.text-action), .button) {
   box-sizing: border-box; min-height: var(--target); padding: .45rem .65rem;
   border: 1px solid var(--line-control); border-radius: 4px; background: none; color: inherit; font: inherit;
 }

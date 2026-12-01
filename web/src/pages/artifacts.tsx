@@ -189,7 +189,7 @@ export function Component() {
       <title>artifacts · neenmachine</title>
       <div className="page-heading">
         <h1>artifacts</h1>
-        <p className="muted">files on this machine. drop files anywhere on the page to upload.</p>
+        <p className="muted">files on this machine. upload with the button, or drop files on the page.</p>
       </div>
 
       <div className="artifact-tools">
