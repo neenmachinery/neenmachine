@@ -359,6 +359,9 @@ def _up(
     exported: dict[str, str],
 ) -> None:
     names = _selected(selected, manifests)
+    # The global web build and its dashboard API deploy together.
+    if "dashboard" in manifests and "dashboard" not in names:
+        names.insert(0, "dashboard")
     gateway_port, _ = _ports(manifests)
     caddy = tool("caddy")
     agents = local_path(home / "Library/LaunchAgents", home)
