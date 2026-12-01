@@ -32,7 +32,7 @@ export async function loader({ request }: LoaderFunctionArgs): Promise<Snapshot>
 
 function ServiceCard({ service }: { service: Service }) {
   const { name, route, health, schedule } = service
-  const label = <>{name} <code>{route}</code></>
+  const label = <><span>{name}</span> <code>{route}</code></>
   return (
     <li className="service-card">
       <div className="service-row">
