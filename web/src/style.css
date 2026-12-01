@@ -885,6 +885,8 @@ dialog.palette::backdrop { background: var(--scrim); }
 .tasks-views { display: flex; gap: 2px; }
 .tasks-views a[aria-current] { background: var(--bg-selected); color: var(--fg); }
 .tasks-label-filter { width: 8rem; }
+/* The multi-choice filters (a Menu button) read like the FilterMenu chips beside them. */
+.tasks .filter-bar .menu-anchor:not(.filter-menu) > .button { color: var(--muted); font-weight: 400; }
 .tasks-choices { display: grid; gap: 2px; min-width: 11rem; margin: 0; padding: 0; border: 0; }
 .tasks-choices label { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 6px; border-radius: 4px; cursor: pointer; }
 .tasks-choices input { margin: 0; accent-color: var(--accent); }
@@ -928,7 +930,7 @@ dialog.palette::backdrop { background: var(--scrim); }
 .tasks-current { margin-top: 8px; }
 .tasks-current summary { cursor: pointer; color: var(--muted); }
 .tasks-current h3 { margin: .75rem 0 .25rem; }
-.tasks-comments { margin-top: 2rem; padding-top: .25rem; border-top: 1px solid var(--line-soft); }
+.tasks-comments { margin-top: 2rem; }
 .tasks-comments .comment .meta { gap: 0 1ch; }
 .tasks-comment-form { display: grid; gap: 8px; margin-top: 1rem; }
 dialog.tasks-dialog {

@@ -349,11 +349,11 @@ const ready = <T,>(value: Loaded<T>): value is T => value !== undefined && value
 
 // A save or delete the API refused because the resource changed after it was read (409 stale_update).
 // The draft stays in its form; "reload current" takes the current version as the new base.
-function Conflict({ what, reloaded, onReload, children }: { what: string; reloaded: boolean; onReload: () => void; children?: ReactNode }) {
+function Conflict({ what, editing, reloaded = false, onReload, children }: { what: string; editing: boolean; reloaded?: boolean; onReload: () => void; children?: ReactNode }) {
   return (
     <div className="tasks-conflict" role="alert">
       {reloaded ? <p>loaded the current {what}. save replaces it with your draft; cancel keeps the current one.</p>
-        : <p>this {what} changed since you opened it. your draft is kept.</p>}
+        : <p>this {what} changed since you opened it. {editing ? 'your draft is kept.' : 'reload it, then try again.'}</p>}
       {!reloaded && <button type="button" className="button" onClick={onReload}>reload current</button>}
       {reloaded && children}
     </div>
@@ -442,7 +442,7 @@ function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { projectKey: 
     <div className="tasks-panel">
       <p className="event-kind">project <span className="tasks-key">{project.key}</span>{project.archived && <span className="tasks-tag">archived</span>}</p>
       {mode === 'edit' ? <>
-        {writes.conflict && <Conflict what="project" reloaded={writes.conflict === 'reloaded'} onReload={() => void reload().then((fresh) => fresh && writes.setConflict('reloaded'))} />}
+        {writes.conflict && <Conflict what="project" editing reloaded={writes.conflict === 'reloaded'} onReload={() => void reload().then((fresh) => fresh && writes.setConflict('reloaded'))} />}
         <ProjectForm project={project} busy={writes.busy} error={writes.error} formRef={writes.form}
           onSubmit={(fields) => patch(fields)} onCancel={() => { writes.reset(); setMode('view') }} />
       </> : <>
@@ -460,7 +460,7 @@ function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { projectKey: 
           <button type="button" className="button" disabled={writes.busy} onClick={() => void patch({ archived: !project.archived })}>{project.archived ? 'unarchive' : 'archive'}</button>
           <button type="button" className="button danger" onClick={() => setMode('delete')}>delete</button>
         </Actions>
-        {writes.conflict && <Conflict what="project" reloaded={false} onReload={() => void reload().then(() => writes.reset())} />}
+        {writes.conflict && <Conflict what="project" editing={false} onReload={() => void reload().then(() => writes.reset())} />}
         <p className="form-error" role="alert">{writes.error}</p>
       </>}
       {mode === 'delete' && <DeleteProject project={project} onClose={() => setMode('view')} onDeleted={onDeleted}
@@ -473,11 +473,14 @@ function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { projectKey: 
 // loaded version. When the project changed meanwhile, the API refuses; the dialog shows the new counts to confirm again.
 function DeleteProject({ project, onClose, onDeleted, onChanged }: { project: Project; onClose: () => void; onDeleted: () => void; onChanged: (project: Project) => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const cancel = useRef<HTMLButtonElement>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [changed, setChanged] = useState(false)
   useEffect(() => {
     dialog.current?.showModal()
+    // After showModal, which focuses the first button (delete): enter must not delete.
+    cancel.current?.focus()
   }, [])
   async function remove() {
     setBusy(true)
@@ -504,7 +507,7 @@ function DeleteProject({ project, onClose, onDeleted, onChanged }: { project: Pr
       <p className="form-error" role="alert">{error}</p>
       <div className="tasks-actions">
         <button type="button" className="button danger" disabled={busy} onClick={() => void remove()}>{busy ? 'deleting…' : `delete ${project.key}`}</button>
-        <button type="button" className="button ghost" autoFocus disabled={busy} onClick={onClose}>cancel</button>
+        <button ref={cancel} type="button" className="button ghost" disabled={busy} onClick={onClose}>cancel</button>
       </div>
     </dialog>
   )
@@ -583,7 +586,7 @@ function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: string; o
       <p className="event-kind"><StatusGlyph status={ticket.status} /><span className="tasks-key">{ticket.key}</span>
         <Link to={`/tasks?view=tickets&project=${encodeURIComponent(ticket.project.key)}`}>{ticket.project.name}</Link></p>
       {mode === 'edit' ? <>
-        {writes.conflict && <Conflict what="ticket" reloaded={writes.conflict === 'reloaded'} onReload={reloadCurrent}>
+        {writes.conflict && <Conflict what="ticket" editing reloaded={writes.conflict === 'reloaded'} onReload={reloadCurrent}>
           <details className="tasks-current"><summary>show the current ticket</summary><h3>{ticket.title}</h3>
             <p className="meta">{statusName(ticket.status)} · {ticket.priority} priority{ticket.labels.length > 0 && ` · ${ticket.labels.join(', ')}`}</p>
             {ticket.body && <Markdown text={ticket.body} />}</details>
@@ -597,7 +600,7 @@ function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: string; o
           <FilterMenu label="priority" value={ticket.priority} options={priorityOptions} onChange={(priority) => void patch({ priority })} />
           {ticket.labels.map((label) => <Link key={label} className="tasks-tag" to={`/tasks?view=tickets&label=${encodeURIComponent(label)}`}>{label}</Link>)}
         </div>
-        {writes.conflict && <Conflict what="ticket" reloaded={false} onReload={reloadCurrent} />}
+        {writes.conflict && <Conflict what="ticket" editing={false} onReload={reloadCurrent} />}
         <p className="form-error" role="alert">{writes.error}</p>
         {ticket.body ? <Markdown text={ticket.body} /> : <p className="muted tasks-empty">no description.</p>}
         {ticket.links.length > 0 && (
@@ -638,7 +641,8 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
     get<Page<Comment>>(`${ticketPath(ticket.key)}/comments?limit=500`, isPage(isComment), controller.signal)
       .then((page) => setComments(page.items), (error) => controller.signal.aborted || setComments({ error: failure(error) }))
     return () => controller.abort()
-  }, [ticket.key])
+    // A new version (a save, a comment, "reload current") can come with comments from elsewhere.
+  }, [ticket.key, ticket.version])
 
   async function add(event: FormEvent) {
     event.preventDefault()
@@ -772,7 +776,7 @@ function DocPanel({ docId, item, onChanged, onDeleted }: { docId: string; item?:
     <div className="tasks-panel">
       <p className="event-kind"><Glyph name="text" />doc in <Link to={`/tasks?view=docs&project=${encodeURIComponent(doc.project.key)}`}>{doc.project.name}</Link></p>
       {mode === 'edit' ? <>
-        {writes.conflict && <Conflict what="doc" reloaded={writes.conflict === 'reloaded'} onReload={reloadCurrent}>
+        {writes.conflict && <Conflict what="doc" editing reloaded={writes.conflict === 'reloaded'} onReload={reloadCurrent}>
           <details className="tasks-current"><summary>show the current doc</summary><h3>{doc.title}</h3>{doc.body && <Markdown text={doc.body} />}</details>
         </Conflict>}
         <DocForm doc={doc} busy={writes.busy} error={writes.error} formRef={writes.form} onCancel={() => { writes.reset(); setMode('view') }}
@@ -786,7 +790,7 @@ function DocPanel({ docId, item, onChanged, onDeleted }: { docId: string; item?:
         <h2>{doc.title}</h2>
         <Audit value={doc} />
         {doc.body ? <Markdown text={doc.body} /> : <p className="muted tasks-empty">this doc is empty.</p>}
-        {writes.conflict && <Conflict what="doc" reloaded={false} onReload={reloadCurrent} />}
+        {writes.conflict && <Conflict what="doc" editing={false} onReload={reloadCurrent} />}
         <p className="form-error" role="alert">{writes.error}</p>
         {mode === 'delete'
           ? <Confirm text={`delete ${doc.title}? this cannot be undone.`} busy={writes.busy} label="delete" onCancel={() => setMode('view')}
