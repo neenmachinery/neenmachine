@@ -10,3 +10,5 @@ secrets/
 .DS_Store
 
 __pycache__/
+
+/.nm/

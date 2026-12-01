@@ -3,21 +3,23 @@
 ## layout
 
 - `core/`: shared python package (`nm_core`).
-- `platform/`: planned gateway and process supervision tooling.
+- `platform/`: gateway and process supervision tooling (`nm_platform`).
 - `services/<name>/`: one directory per service, with a `service.toml` manifest.
-- `bin/nm`: planned platform cli.
+- `bin/nm`: platform cli.
 
 ## architecture
 
 one platform, many services: one surface for pipelines and tools, not a separate host or gateway for each.
 
-- planned: each service runs as a native FastAPI process under launchd. Caddy routes requests by path using config generated from service manifests. every service and the dashboard bind only to `127.0.0.1`. Caddy is the only gateway listener behind Tailscale Serve; it is reachable only on the tailnet. do not enable public exposure without approval.
-- shared core provides manifest validation, config and secrets, per-service SQLite, in-process scheduling, JSON logs, log-only notifications, and a shared HTML base and stylesheet. health checks are planned.
-- planned: use `nm new <name>`, `nm up`, `nm status`, and `nm logs <name>` to manage services. small models load on demand and unload when idle to fit within 16 GB of ram. no local llms.
+- launchd supervises each FastAPI service and Caddy. Caddy routes requests by path using config generated from service manifests. the gateway, its admin endpoint, and every service bind only to `127.0.0.1`. Tailscale Serve belongs in the deploy slice, not in `nm`. do not enable public exposure without approval.
+- shared core provides manifest validation, config and secrets, per-service SQLite, in-process scheduling, JSON logs, log-only notifications, and a shared HTML base and stylesheet.
+- small models load on demand and unload when idle to fit within 16 GB of ram. no local llms.
 
 ## add a service
 
-`nm new <name>` will scaffold services in a later slice. `nm_core.manifest.discover(repo_root)` reads `services/*/service.toml` in path order. use this format:
+run `uv sync --locked`, then `bin/nm new <name>` from the checkout. this creates the manifest, workspace package, page, and health endpoint, selects a free loopback port, and updates the root project's workspace dependencies and `uv.lock`. the entry point is `nm_svc_<name>.app:app`, with hyphens replaced by underscores. keep scheduling in the app process. `caddy` and `dashboard` are reserved names for scaffolding.
+
+`nm_core.manifest.discover(repo_root)` reads `services/*/service.toml` in path order. use this format:
 
 ```toml
 name = "digest"
@@ -41,6 +43,17 @@ target = "digest.jobs:send"
 
 each service app serves pages under its full route prefix, as `mount_ui` does. Caddy does not strip the prefix. each app exposes `GET <route>/healthz` with a 200 JSON response (the dashboard uses `GET /healthz`).
 
+## manage services
+
+only run these commands for live jobs from the deploy checkout, on macOS with Caddy on `PATH` and an active user GUI session:
+
+- `bin/nm up [name]`: sync the workspace, render the gateway, and load or update the selected service (all if omitted) and Caddy. the gateway uses `NM_GATEWAY_PORT` (default `8080`).
+- `bin/nm down [name]`: stop the selected service and remove its LaunchAgent. omit the name to also stop Caddy. run `down` before removing a service from the checkout.
+- `bin/nm status`: show each job's launchd state and probe service health directly on loopback.
+- `bin/nm logs <name> [-f]`: show stdout and stderr from `NM_LOG_DIR` (`~/.neenmachine/logs` by default). use `caddy` for gateway logs.
+
+use absolute paths under your home directory for custom `NM_HOME`, `NM_LOG_DIR`, and `NM_DATA_DIR`. only the deploy checkout should own the `dev.neenmachine.*` LaunchAgents in your user's `~/Library/LaunchAgents`.
+
 ## checks and git
 
 ```sh
@@ -50,7 +63,7 @@ uv run ruff format --check .
 uv run pytest
 ```
 
-the root project depends on `neenmachine-core` from the workspace, so `uv sync --locked` installs it. pytest checks that `nm_core` imports and covers manifest and cron parsing.
+list core, platform, and each service in the root project's dependencies and workspace sources so `uv sync --locked` installs them into the repo `.venv`.
 
 ci runs on GitHub Actions on ubuntu only. open prs against `dev`; never push directly to `dev` or `main`.
 
