@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import { type LoaderFunctionArgs, useLoaderData, useRevalidator } from 'react-router'
-import { Ago, date } from '../Time'
+import { ListDetail } from '../ListDetail'
+import { Markdown } from '../Markdown'
+import { Ago, Time, date } from '../Time'
 import { readJson } from '../api'
 
 const sourceNames = ['github', 'linear', 'neenmachine'] as const
@@ -11,7 +13,10 @@ type Source = {
   last_polled_at: string | null
 }
 type Sources = { sources: Source[]; kinds: Record<SourceName, string[]> }
-type Activity = { id: number; source: SourceName; title: string; url: string | null; occurred_at: string }
+type Activity = {
+  id: number; source: SourceName; kind: string; title: string; url: string | null
+  scope: string | null; actor: string | null; occurred_at: string
+}
 type EventPage = { events: Activity[]; next: string | null }
 
 const keyActivity = 'key'
@@ -80,20 +85,12 @@ function PollStatus({ source: { name, status, last_polled_at } }: { source: Sour
 const dayFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
 const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
 
-function dayGroups(events: Activity[]) {
-  const yesterday = new Date()
-  const today = dayFormat.format(yesterday)
-  yesterday.setDate(yesterday.getDate() - 1)
-  const previous = dayFormat.format(yesterday)
-  const groups = new Map<string, Activity[]>()
-  for (const event of events) {
-    const day = dayFormat.format(new Date(event.occurred_at))
-    const label = day === today ? 'today' : day === previous ? 'yesterday' : day
-    const group = groups.get(label)
-    if (group) group.push(event)
-    else groups.set(label, [event])
-  }
-  return groups
+function dayLabel(iso: string) {
+  const day = new Date()
+  const today = dayFormat.format(day)
+  day.setDate(day.getDate() - 1)
+  const label = dayFormat.format(new Date(iso))
+  return label === today ? 'today' : label === dayFormat.format(day) ? 'yesterday' : label
 }
 
 function itemHref(url: string | null) {
@@ -105,14 +102,180 @@ function itemHref(url: string | null) {
   return null
 }
 
-function Entry({ event }: { event: Activity }) {
-  const href = itemHref(event.url)
-  const when = new Date(event.occurred_at)
-  return <li>
-    <span className="activity-source">{event.source}</span>
-    {href ? <a className="activity-title" href={href}>{event.title}</a> : <span className="activity-title">{event.title}</span>}
-    <time dateTime={event.occurred_at} title={date.format(when)}>{clock.format(when)}</time>
-  </li>
+// The detail endpoint's reply: the stored event, plus the current upstream content when it has one.
+type Text = string | null
+type Count = number | null
+type Body = { body: Text; body_truncated: boolean }
+type PrFile = { filename: Text; status: Text; additions: Count; deletions: Count; patch: Text; patch_truncated: boolean }
+type Detail =
+  | Body & {
+    type: 'github_pr'; number: number; url: string; title: Text; state: Text; author: Text; head: Text; base: Text
+    created_at: Text; merged_at: Text; closed_at: Text; labels: string[]
+    review_count: Count; comment_count: Count; review_comment_count: Count; files: PrFile[]; files_truncated: boolean
+  }
+  | Body & {
+    type: 'github_issue' | 'github_comment' | 'github_review'
+    context: { type: 'issue' | 'pr'; number: number; title: Text; url: string }
+  }
+  | {
+    type: 'github_push'; url: string; commits_truncated: boolean
+    commits: { sha: Text; message: Text; message_truncated: boolean; author: Text }[]
+  }
+  | { type: 'github_create'; url: string; ref: Text }
+  | Body & { type: 'github_release'; url: string; tag: Text; name: Text }
+  | {
+    type: 'linear_issue'; url: string; identifier: Text; title: Text; state: Text; assignee: Text; priority: Count
+    labels: string[]; project: Text; cycle: Text; cycle_number: Count; description: Text; description_truncated: boolean
+    comments: (Body & { author: Text; created_at: Text })[]
+  }
+  | { type: 'neenmachine'; revision: Text; run_error: Text; service: Text; disk_free_pct: number | null }
+type DetailReply = { event: Activity | null; detail: Detail | null; error: string | null }
+
+// Fetched details for this page session, so going back to a row shows it at once. Errors are not kept.
+const details = new Map<string, DetailReply>()
+
+function EventPanel({ id, item }: { id: string; item?: Activity }) {
+  const [reply, setReply] = useState<DetailReply | 'loading' | 'failed'>(details.get(id) ?? 'loading')
+  const [attempt, setAttempt] = useState(0)
+  useEffect(() => {
+    if (details.has(id)) return
+    const controller = new AbortController()
+    // A short wait, so moving through rows with held keys does not send an upstream request for each row.
+    const timer = window.setTimeout(() => void fetch(`/activity/api/events/${encodeURIComponent(id)}/detail`, {
+      signal: controller.signal, cache: 'no-store',
+    }).then(async response => {
+      const body = await response.json()
+      if (!(body && typeof body === 'object' && (body.event === null || (typeof body.event?.kind === 'string' &&
+        typeof body.event.title === 'string' && timestamp(body.event.occurred_at))) && (body.error === null || typeof body.error === 'string') &&
+        (body.detail === null || typeof body.detail?.type === 'string'))) throw new Error('unexpected response')
+      if (response.ok) details.set(id, body)
+      setReply(body)
+    }).catch(() => {
+      if (!controller.signal.aborted) setReply('failed')
+    }), 150)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [id, attempt])
+
+  const event = (typeof reply === 'object' && reply.event) || item
+  const href = event && itemHref(event.url)
+  // The PR title can change after the event; prefer the current one.
+  const title = (typeof reply === 'object' && reply.detail?.type === 'github_pr' && reply.detail.title) || event?.title
+  const retry = <button type="button" className="text-action" onClick={() => {
+    setReply('loading')
+    setAttempt(attempt + 1)
+  }}>retry</button>
+  return <article className="event-detail" aria-busy={reply === 'loading'}>
+    <h2>{title ?? 'activity event'}</h2>
+    {event && <p className="meta">
+      <span>{event.source}</span>
+      <span>{kindLabels.get(event.kind) ?? event.kind.replaceAll('_', ' ')}</span>
+      {event.actor && <span>{event.actor}</span>}
+      {event.scope && <span>{event.scope}</span>}
+      <Time iso={event.occurred_at} />
+    </p>}
+    {href && <p className="meta"><a href={href} target="_blank" rel="noreferrer noopener">
+      {event.source === 'neenmachine' ? 'open' : `open on ${event.source}`}
+    </a></p>}
+    {reply === 'loading' ? <p className="muted" role="status">loading details…</p>
+      : reply === 'failed' ? <p role="alert">details are unavailable. {retry}</p>
+      // A missing event (404) has no event to retry; provider errors (403, 502, 503) can pass on a later try.
+      : reply.error ? <p role="alert">details are unavailable: {reply.error.toLowerCase()}.{reply.event && <> {retry}</>}</p>
+      : reply.detail ? <DetailView detail={reply.detail} />
+      : <p className="muted">no details for this event.</p>}
+  </article>
+}
+
+function Facts({ rows }: { rows: [string, ReactNode][] }) {
+  const shown = rows.filter(([, value]) => value !== null && value !== undefined && value !== false && value !== '')
+  return shown.length > 0 && <dl className="facts">{shown.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
+}
+
+// Provider dates are text; show them in local time when they parse.
+function when(text: Text) {
+  return text && (timestamp(text) ? <Time iso={text} /> : text)
+}
+
+function BodyText({ text, truncated, empty }: { text: Text; truncated: boolean; empty: string }) {
+  return <>
+    {text ? <Markdown text={text} /> : <p className="muted">{empty}</p>}
+    {truncated && <p className="muted">the text is cut here; the rest is on the original page.</p>}
+  </>
+}
+
+function Diff({ patch }: { patch: string }) {
+  return <pre className="diff"><code>{patch.split('\n').map((line, n) =>
+    <span key={n} className={line.startsWith('@@') ? 'hunk' : line[0] === '+' ? 'add' : line[0] === '-' ? 'del' : undefined}>{line || ' '}</span>,
+  )}</code></pre>
+}
+
+const priorities = ['none', 'urgent', 'high', 'medium', 'low']
+const external = { target: '_blank', rel: 'noreferrer noopener' }
+
+function DetailView({ detail }: { detail: Detail }) {
+  switch (detail.type) {
+    case 'github_pr': return <>
+      <Facts rows={[
+        ['pull request', `#${detail.number}`], ['state', detail.state], ['author', detail.author],
+        ['branch', detail.head && detail.base && <code>{detail.head} → {detail.base}</code>],
+        ['opened', when(detail.created_at)], ['merged', when(detail.merged_at)],
+        ['closed', !detail.merged_at && when(detail.closed_at)], ['labels', detail.labels.join(', ')],
+        ['reviews', detail.review_count], ['comments', detail.comment_count], ['inline comments', detail.review_comment_count],
+      ]} />
+      <BodyText text={detail.body} truncated={detail.body_truncated} empty="no description." />
+      <h3>files changed</h3>
+      {detail.files.length === 0 && <p className="muted">no changed files.</p>}
+      {detail.files.map((file, n) => <section key={n} className="diff-file">
+        <p className="meta">
+          <code className="filename">{file.filename ?? 'unnamed file'}</code>
+          {file.status && <span>{file.status}</span>}
+          <span>+{file.additions ?? '?'} −{file.deletions ?? '?'}</span>
+        </p>
+        {file.patch ? <Diff patch={file.patch} /> : <p className="muted">no diff to show (binary or too large).</p>}
+        {file.patch_truncated && <p className="muted">diff cut at 300 lines.</p>}
+      </section>)}
+      {(detail.files_truncated || detail.files.some(file => file.patch_truncated || !file.patch)) && <p>
+        {detail.files_truncated && 'showing the first 20 files. '}<a href={`${detail.url}/files`} {...external}>view all files on github</a>
+      </p>}
+    </>
+    case 'github_issue': case 'github_comment': case 'github_review': return <>
+      <p><a href={detail.context.url} {...external}>{detail.context.type === 'pr' ? 'PR' : 'issue'} #{detail.context.number}</a>
+        {detail.context.title && <> · {detail.context.title}</>}</p>
+      <BodyText text={detail.body} truncated={detail.body_truncated} empty="no text." />
+    </>
+    case 'github_push': return <>
+      <ul className="commits">{detail.commits.map((commit, n) => <li key={n}>
+        <code>{commit.sha?.slice(0, 7) ?? '???????'}</code> {commit.message?.split('\n')[0] ?? ''}
+        {commit.message_truncated && <span className="muted"> (message cut)</span>}
+        {commit.author && <span className="muted"> · {commit.author}</span>}
+      </li>)}</ul>
+      {detail.commits_truncated && <p className="muted">some commits are not shown. <a href={detail.url} {...external}>view on github</a></p>}
+    </>
+    case 'github_create': return <Facts rows={[['ref', detail.ref && <code>{detail.ref}</code>]]} />
+    case 'github_release': return <>
+      <Facts rows={[['tag', detail.tag && <code>{detail.tag}</code>], ['name', detail.name]]} />
+      <BodyText text={detail.body} truncated={detail.body_truncated} empty="no release notes." />
+    </>
+    case 'linear_issue': return <>
+      <Facts rows={[
+        ['issue', detail.identifier], ['title', detail.title], ['state', detail.state], ['assignee', detail.assignee ?? 'unassigned'],
+        ['priority', detail.priority !== null && (priorities[detail.priority] ?? detail.priority)], ['labels', detail.labels.join(', ')],
+        ['project', detail.project], ['cycle', detail.cycle ?? (detail.cycle_number !== null && `cycle ${detail.cycle_number}`)],
+      ]} />
+      <BodyText text={detail.description} truncated={detail.description_truncated} empty="no description." />
+      {detail.comments.length > 0 && <h3>latest comments</h3>}
+      {detail.comments.map((comment, n) => <section key={n} className="comment">
+        <p className="meta"><span>{comment.author ?? 'someone'}</span>{when(comment.created_at)}</p>
+        <BodyText text={comment.body} truncated={comment.body_truncated} empty="no text." />
+      </section>)}
+    </>
+    case 'neenmachine': return <Facts rows={[
+      ['service', detail.service], ['revision', detail.revision && <code>{detail.revision}</code>],
+      ['error', detail.run_error], ['free disk', detail.disk_free_pct !== null && `${detail.disk_free_pct}%`],
+    ]} />
+  }
 }
 
 function Timeline({ query, initial }: { query: string; initial?: EventPage }) {
@@ -143,10 +306,18 @@ function Timeline({ query, initial }: { query: string; initial?: EventPage }) {
   return <>
     {page && (page.events.length === 0 ? <p className="muted" role="status">
       {query ? 'no activity matches. try a different search or filter.' : 'no activity yet. events appear here after a source polls.'}
-    </p> : [...dayGroups(page.events)].map(([day, events]) => <section key={day}>
-      <h2>{day}</h2>
-      <ul className="activity-entries">{events.map(event => <Entry key={event.id} event={event} />)}</ul>
-    </section>))}
+    </p> : <ListDetail
+      items={page.events.map(event => ({ ...event, id: String(event.id) }))}
+      group={event => dayLabel(event.occurred_at)}
+      title={event => event.title}
+      meta={event => <>
+        <span className="activity-source">{event.source}</span>
+        <time dateTime={event.occurred_at} title={date.format(new Date(event.occurred_at))}>{clock.format(new Date(event.occurred_at))}</time>
+      </>}
+      href={event => itemHref(event.url)}
+      hint={<>choose an event to see its details here. <kbd>↑</kbd> <kbd>↓</kbd> or <kbd>j</kbd> <kbd>k</kbd> move, <kbd>enter</kbd> opens it on github or linear.</>}
+      panel={(id, event) => <EventPanel key={id} id={id} item={event && { ...event, id: Number(id) }} />}
+    />)}
     {failed && <p role="alert">{page ? 'older activity is unavailable.' : 'activity is unavailable.'}{' '}
       <button type="button" className="text-action" onClick={loadMore}>retry</button>
     </p>}
