@@ -38,10 +38,12 @@ export async function loader({ request }: LoaderFunctionArgs) {
   return { q, ...listing, maxBytes: limits.max_bytes }
 }
 
-const units = ['byte', 'kilobyte', 'megabyte', 'gigabyte', 'terabyte']
+const units = ['kilobyte', 'megabyte', 'gigabyte', 'terabyte']
+// Decimal units, as Finder shows them: "820 B", "3.8 kB", "2.1 GB".
 export function size(bytes: number) {
-  const power = Math.min(Math.floor(Math.log10(Math.max(bytes, 1)) / 3), units.length - 1)
-  return new Intl.NumberFormat(undefined, { style: 'unit', unit: units[power], unitDisplay: 'short', maximumFractionDigits: power ? 1 : 0 }).format(bytes / 1000 ** power)
+  if (bytes < 1000) return `${bytes} B`
+  const power = Math.min(Math.floor(Math.log10(bytes) / 3), units.length)
+  return new Intl.NumberFormat(undefined, { style: 'unit', unit: units[power - 1], unitDisplay: 'short', maximumFractionDigits: 1 }).format(bytes / 1000 ** power)
 }
 
 // The API error detail when there is one, else the status.
@@ -202,24 +204,27 @@ export function Component() {
         }} />
       </div>
 
-      {uploads.some(({ state }) => state !== 'error') && (
-        <ul className="uploads">
-          {uploads.filter(({ state }) => state !== 'error').map(({ key, file, loaded, state }) => (
-            <li key={key}>
-              <span className="upload-name">{file.name}</span>
-              <progress max={file.size || 1} value={state === 'waiting' ? 0 : loaded} aria-label={`${file.name} upload`} />
-              <span className="muted">{state === 'waiting' ? 'waiting' : `${Math.floor((loaded / (file.size || 1)) * 100)}%`}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-      <p className="muted upload-status" role="status">{status}</p>
-      <div role="alert">
-        {errors.length > 0 && (
-          <ul className="upload-errors">
-            {errors.map(({ key, file, error }) => <li key={key}><strong>{file.name}</strong> was not uploaded: {error}</li>)}
+      {/* Sticky, so progress and errors stay in view while the list is scrolled. */}
+      <div className="upload-panel">
+        {uploads.some(({ state }) => state !== 'error') && (
+          <ul className="uploads">
+            {uploads.filter(({ state }) => state !== 'error').map(({ key, file, loaded, state }) => (
+              <li key={key}>
+                <span className="upload-name">{file.name}</span>
+                <progress max={file.size || 1} value={state === 'waiting' ? 0 : loaded} aria-label={`${file.name} upload`} />
+                <span className="muted">{state === 'waiting' ? 'waiting' : `${Math.floor((loaded / (file.size || 1)) * 100)}%`}</span>
+              </li>
+            ))}
           </ul>
         )}
+        <p className="muted upload-status" role="status">{status}</p>
+        <div role="alert">
+          {errors.length > 0 && (
+            <ul className="upload-errors">
+              {errors.map(({ key, file, error }) => <li key={key}><strong>{file.name}</strong> was not uploaded: {error}</li>)}
+            </ul>
+          )}
+        </div>
       </div>
 
       <p className="summary" aria-live="polite">

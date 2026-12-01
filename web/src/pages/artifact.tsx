@@ -94,7 +94,8 @@ function Pdf({ artifact }: { artifact: Artifact }) {
   return (
     <>
       <iframe src={artifact.raw_url} title={`${artifact.name} preview`} />
-      <p className="muted"><a href={artifact.raw_url} target="_blank" rel="noopener">open the pdf in a new tab</a> if the preview stays blank.</p>
+      {/* The raw response is CSP-sandboxed; Firefox refuses to show a sandboxed pdf in a frame. */}
+      <p className="muted">preview blank or blocked? <a href={artifact.raw_url} target="_blank" rel="noopener">open the pdf in a new tab</a>.</p>
     </>
   )
 }

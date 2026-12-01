@@ -146,6 +146,8 @@ dd { margin: 0; }
 .artifacts input::placeholder { color: var(--faint); }
 .artifact-tools { display: flex; gap: .75rem; margin: 2rem 0 0; }
 .artifact-tools input { flex: 1; min-width: 0; }
+.upload-panel { position: sticky; top: 0; z-index: 1; background: var(--bg); }
+.upload-panel:has(li) { padding-bottom: .75rem; border-bottom: 1px solid var(--line-soft); }
 .uploads { display: grid; gap: .4rem; margin: 1rem 0 0; padding: 0; list-style: none; }
 .uploads li { display: grid; grid-template-columns: minmax(0, 1fr) 8rem 3.5rem; align-items: center; gap: 1rem; font-size: .9em; }
 .uploads span:last-child { text-align: right; }
