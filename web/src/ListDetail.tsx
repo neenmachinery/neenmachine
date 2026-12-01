@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef } from 'react'
+import { type ReactNode, useEffect, useLayoutEffect, useRef } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { Icon } from './AppShell'
 
@@ -96,6 +96,22 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   })
+
+  // Rows put in front of the loaded ones (a refresh) push the old first row down: scroll by the same
+  // amount so the rows on screen stay still. At the top, the new rows simply show.
+  const first = useRef<{ id: string; at: number }>(null)
+  useLayoutEffect(() => {
+    const column = list.current
+    if (!column) return
+    const at = (id: string) => {
+      const link = row(id)
+      return link && link.getBoundingClientRect().top - column.getBoundingClientRect().top + column.scrollTop
+    }
+    const previous = first.current
+    const moved = previous && column.scrollTop > 0 ? (at(previous.id) ?? previous.at) - previous.at : 0
+    if (moved > 0) column.scrollTop += moved
+    first.current = items.length ? { id: items[0].id, at: at(items[0].id) ?? 0 } : null
+  }, [items])
 
   const tabbable = items.some(({ id }) => id === selected) ? selected : items[0]?.id
   const groups: [string, T[]][] = []

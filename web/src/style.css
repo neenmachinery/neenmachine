@@ -496,10 +496,14 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 /* Activity ux round 1 (shared list and shell parts): titles keep room as the list narrows, the panel
    overlays the list up to 1100px, the phone menu backdrop, a neutral search clear button, and the
    panel's close button on the event's kind line. */
-.list-column { container-type: inline-size; }
+/* ListDetail keeps rows still when rows are put in front, in every browser, so scroll anchoring is off. */
+.list-column { container-type: inline-size; overflow-anchor: none; }
 .row { grid-template-columns: minmax(13rem, 1fr); }
 @media (min-width: 701px) { .filter-bar .input { flex: 1 1 8rem; max-width: 16rem; } }
 .cell.scope { width: auto; max-width: 13rem; }
+/* Low-value cells go first as any list narrows (the panel opens, a small window), so titles keep their room. */
+@container (max-width: 680px) { .cell.where { display: none; } }
+@container (max-width: 600px) { .cell.next, .cell.kind { display: none; } }
 @container (max-width: 560px) { .cell.scope { display: none; } }
 @container (max-width: 300px) { .cell.time { display: none; } }
 @media (min-width: 701px) and (max-width: 1100px) {
@@ -519,3 +523,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   appearance: none; width: 12px; height: 12px; margin-right: -2px; background: var(--muted); cursor: pointer;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M3 3l6 6M9 3 3 9' stroke='black' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E") center / contain no-repeat;
 }
+/* A failed source in the poll status: a plain-text button whose popover gives the reason. */
+.poll-status .menu-anchor > .button { width: auto; height: auto; padding: 0; border: 0; background: none; color: inherit; font: inherit; }
+.poll-status .button .label { display: inline-flex; align-items: center; gap: 6px; }
+.poll-status .menu p { margin: 0; color: var(--fg); white-space: normal; }
+@media (hover: hover) { .poll-status .button:hover:not(:disabled) { background: none; color: var(--fg); } }

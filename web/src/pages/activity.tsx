@@ -5,6 +5,7 @@ import { ListDetail } from '../ListDetail'
 import { Markdown } from '../Markdown'
 import { Ago, date, Time } from '../Time'
 import { readJson } from '../api'
+import { Menu } from '../ui'
 
 const sourceNames = ['github', 'linear', 'neenmachine'] as const
 type SourceName = typeof sourceNames[number]
@@ -112,14 +113,31 @@ async function loadSources(signal: AbortSignal) {
   )
 }
 
-export async function loader({ request: { signal } }: LoaderFunctionArgs) {
+// The filters in the URL, with unknown values read as the default, and the events query they make.
+function readFilters(params: URLSearchParams, kinds: Sources['kinds'], defaultQuery: string) {
+  const source = sourceNames.find(name => name === params.get('source')) ?? ''
+  const wanted = params.get('kind')
+  const kind = wanted === 'all' || sourceNames.some(name => kinds[name].some(value => wanted === `${name}:${value}`)) ? wanted! : keyActivity
+  const q = params.get('q') ?? ''
+  const query = new URLSearchParams(kind === keyActivity ? defaultQuery : '')
+  const [kindSource, individualKind] = kind.split(':')
+  if (individualKind) {
+    query.set('source', kindSource)
+    query.set('kind', individualKind)
+  } else if (source) query.set('source', source)
+  if (q) query.set('q', q)
+  return { source, kind, q, query: query.toString() }
+}
+
+export async function loader({ request: { signal, url } }: LoaderFunctionArgs) {
   const metadata = await loadSources(signal)
   const keyKinds = [...new Set(sourceNames.flatMap(name => metadata.kinds[name].filter(kind =>
     name !== 'github' || (kind !== 'push' && kind !== 'create'),
   )))].join(',')
   const defaultQuery = new URLSearchParams({ kind: keyKinds }).toString()
-  const initial = await loadEvents(defaultQuery, signal)
-  return { ...metadata, initial, defaultQuery }
+  const { query } = readFilters(new URL(url).searchParams, metadata.kinds, defaultQuery)
+  const initial = await loadEvents(query, signal)
+  return { ...metadata, initial, initialQuery: query, defaultQuery }
 }
 
 // Selection and filters live in the URL but are handled on the page: only a new visit or a retry reloads.
@@ -136,12 +154,18 @@ export function ErrorBoundary() {
   </p></main>
 }
 
+// A failed source is a button: its popover gives the reason, for touch and keyboard too.
 function PollStatus({ source: { name, status, last_polled_at, last_success_at, error } }: { source: Source }) {
-  const why = status === 'failed' ? `${error ?? 'unknown error'}. last success: ${last_success_at ? date.format(new Date(last_success_at)) : 'never'}`
-    : last_polled_at ? `polled ${date.format(new Date(last_polled_at))}` : undefined
-  return <span title={why}><i className={`status-dot ${status}`} aria-hidden="true" />{name}<span className={status === 'failed' ? undefined : 'poll-when'}>· {status === 'failed' ? <strong className="failed">failed</strong>
-    : status === 'not_configured' ? 'not configured'
-    : last_polled_at ? <>polled <Ago iso={last_polled_at} /></> : 'not polled yet'}</span></span>
+  const dot = <i className={`status-dot ${status}`} aria-hidden="true" />
+  if (status === 'failed') return <Menu label={`${name} poll failed`} text={<>{dot}{name}<span>· <strong className="failed">failed</strong></span></>}>
+    {() => <p>{error ?? 'unknown error'}. last success: {last_success_at ? date.format(new Date(last_success_at)) : 'never'}.</p>}
+  </Menu>
+  let text: ReactNode = 'not polled yet'
+  if (status === 'not_configured') text = 'not configured'
+  else if (last_polled_at) text = <>polled <Ago iso={last_polled_at} /></>
+  return <span title={last_polled_at ? `polled ${date.format(new Date(last_polled_at))}` : undefined}>
+    {dot}{name}<span className="poll-when">· {text}</span>
+  </span>
 }
 
 const dayFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
@@ -412,12 +436,11 @@ function Timeline({ query, initial, tick }: { query: string; initial?: EventPage
 }
 
 export function Component() {
-  const { sources: loadedSources, kinds, initial, defaultQuery } = useLoaderData<typeof loader>()
+  const { sources: loadedSources, kinds, initial, initialQuery, defaultQuery } = useLoaderData<typeof loader>()
   // Filters and search live in the URL, so a reload or a shared link keeps them. Changing one closes the panel.
   const [params, setParams] = useSearchParams()
-  const source = sourceNames.find(name => name === params.get('source')) ?? ''
-  const kind = params.get('kind') ?? keyActivity
-  const q = params.get('q') ?? ''
+  const { source, kind, q, query: filter } = readFilters(params, kinds, defaultQuery)
+  const [kindSource, individualKind] = kind.split(':')
   const setFilter = (changes: Record<string, string | null>) => setParams(previous => {
     const next = new URLSearchParams(previous)
     for (const [name, value] of Object.entries(changes)) {
@@ -428,12 +451,21 @@ export function Component() {
     return next
   }, { replace: true, preventScrollReset: true })
   const [search, setSearch] = useState(q)
+  // The q this page last put in the URL. A URL change from elsewhere (back, the sidebar link) wins over the search box.
+  const pushed = useRef(q)
+  if (q !== pushed.current) {
+    pushed.current = q
+    setSearch(q)
+  }
   useEffect(() => {
+    const value = search.trim()
+    if (value === pushed.current) return
     const timer = window.setTimeout(() => {
-      if (search.trim() !== q) setFilter({ q: search.trim() })
+      pushed.current = value
+      setFilter({ q: value })
     }, 250)
     return () => window.clearTimeout(timer)
-  })
+  }, [search])
 
   // Quiet refresh: once a minute while the tab is visible, and at once when it comes back after that.
   const [tick, setTick] = useState(0)
@@ -475,14 +507,6 @@ export function Component() {
   const groups = sources.filter(({ name, status }) =>
     status !== 'not_configured' && (!source || name === source),
   )
-  const query = new URLSearchParams(kind === keyActivity ? defaultQuery : '')
-  const [kindSource, individualKind] = kind.split(':')
-  if (individualKind) {
-    query.set('source', kindSource)
-    query.set('kind', individualKind)
-  } else if (source) query.set('source', source)
-  if (q) query.set('q', q)
-  const filter = query.toString()
 
   return <main className="activity">
     <title>activity · neenmachine</title>
@@ -516,6 +540,6 @@ export function Component() {
           e.currentTarget.blur()
         }} />
     </div>
-    <Timeline key={filter} query={filter} tick={tick} initial={filter === defaultQuery && tick === 0 ? initial : undefined} />
+    <Timeline key={filter} query={filter} tick={tick} initial={filter === initialQuery && tick === 0 ? initial : undefined} />
   </main>
 }
