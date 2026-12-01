@@ -1,3 +1,847 @@
+import { type FormEvent, type KeyboardEvent as KeyEvent, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from 'react'
+import { Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useNavigation, useRevalidator, useSearchParams } from 'react-router'
+import { PageHeader } from '../AppShell'
+import { ListDetail, selectId } from '../ListDetail'
+import { Markdown } from '../Markdown'
+import { Ago, Time } from '../Time'
+import { toast } from '../Toast'
+import { FilterMenu, Glyph, Menu, type Option } from '../ui'
+import { useUrlSearch } from '../useUrlSearch'
+import {
+  ApiError, type Author, type Comment, type Doc, docPath, failure, formatLinks, get, invalidField, isComment, isCommentAdded, isDoc, isPage,
+  isProject, isTicket, isTicketSummary, type Page, parseLabels, parseLinks, priorities, type Priority, type Project, projectPath, query, request,
+  type Status, statuses, type Ticket, type TicketSummary, ticketPath,
+} from './tasksApi'
+
+const views = ['projects', 'tickets', 'docs'] as const
+type View = (typeof views)[number]
+const pageSize = 50
+// The panel of `?id=new` is the create form of the current view; no project key, ticket key or doc id is "new".
+const NEW = 'new'
+
+const statusName = (status: Status) => status.replace('_', ' ')
+const list = (value: string | null, allowed: readonly string[]) => (value ?? '').split(',').filter((part) => allowed.includes(part))
+
+// The page state in the URL. An unknown view opens tickets, the daily view of all active projects.
+export function readFilters(params: URLSearchParams) {
+  const view = views.find((name) => name === params.get('view')) ?? 'tickets'
+  return {
+    view,
+    project: (params.get('project') ?? '').trim().toUpperCase(),
+    status: list(params.get('status'), statuses) as Status[],
+    priority: list(params.get('priority'), priorities) as Priority[],
+    label: (params.get('label') ?? '').trim().toLowerCase(),
+    q: params.get('q') ?? '',
+    archived: params.get('archived') === 'all',
+  }
+}
+type Filters = ReturnType<typeof readFilters>
+
+// A list that cannot exist (docs without a project) or whose project is gone is null.
+async function orMissing<T>(load: Promise<T>): Promise<T | null> {
+  try {
+    return await load
+  } catch (error) {
+    if (error instanceof ApiError && error.code === 'project_not_found') return null
+    throw error
+  }
+}
+
+export async function loader({ request: { url, signal } }: LoaderFunctionArgs) {
+  const filters = readFilters(new URL(url).searchParams)
+  const { view, project, q } = filters
+  if (view === 'projects') {
+    const path = `/projects?${query({ q, archived: filters.archived ? 'all' : undefined, limit: String(pageSize) })}`
+    return { filters, path, projects: [] as Project[], list: await get<Page<Project>>(path, isPage(isProject), signal) }
+  }
+  const path = view === 'tickets'
+    ? `/tickets?${query({ project, status: filters.status.join(','), priority: filters.priority.join(','), label: filters.label, q, limit: String(pageSize) })}`
+    : `${projectPath(project)}/docs?${query({ q, limit: String(pageSize) })}`
+  // shortcut: the project pickers load the first 500 projects; page them when there are more.
+  const [projects, rows] = await Promise.all([
+    get<Page<Project>>('/projects?archived=all&limit=500', isPage(isProject), signal),
+    view === 'docs' && !project ? null : orMissing(get<Page<TicketSummary | Doc>>(path, isPage(view === 'tickets' ? isTicketSummary : isDoc), signal)),
+  ])
+  return { filters, path, projects: projects.items, list: rows }
+}
+
+// Moving the selection (`?id=`) keeps the loaded rows and their "more" pages; other changes reload.
+export function shouldRevalidate({ currentUrl, nextUrl, defaultShouldRevalidate }: ShouldRevalidateFunctionArgs) {
+  const rest = (url: URL) => {
+    const params = new URLSearchParams(url.search)
+    params.delete('id')
+    return `${url.pathname}?${params}`
+  }
+  return currentUrl.search !== nextUrl.search && rest(currentUrl) === rest(nextUrl) ? false : defaultShouldRevalidate
+}
+
+// The loader's first page, then the "more" pages added here until the next load.
+function usePaging<T extends { id: string }>(first: Page<T> | null, path: string, valid: (body: any) => boolean) {
+  const [state, setState] = useState({ first, items: first?.items ?? [], total: first?.total ?? 0 })
+  const [more, setMore] = useState('idle')
+  const shown = useRef(first)
+  shown.current = first
+  if (state.first !== first) {
+    setState({ first, items: first?.items ?? [], total: first?.total ?? 0 })
+    setMore('idle')
+  }
+  async function loadMore() {
+    setMore('loading')
+    try {
+      const page = await get<Page<T>>(`${path}&offset=${state.items.length}`, isPage(valid))
+      if (shown.current !== first) return
+      setState((current) => ({ ...current, total: page.total, items: [...current.items, ...page.items.filter((item) => !current.items.some(({ id }) => id === item.id))] }))
+      setMore('idle')
+    } catch (error) {
+      setMore(failure(error))
+    }
+  }
+  return { ...state, more, loadMore }
+}
+
+function More({ shown, total, more, loadMore }: { shown: number; total: number; more: string; loadMore: () => void }) {
+  if (shown >= total) return null
+  return (
+    <p className="list-note">
+      <button type="button" className="button ghost" onClick={loadMore} disabled={more === 'loading'}>
+        {more === 'loading' ? 'loading…' : `show more (${total - shown} left)`}
+      </button>
+      {more !== 'idle' && more !== 'loading' && <span role="alert"> {more}</span>}
+    </p>
+  )
+}
+
+// Status glyphs in the Linear shapes; the group heading and the panel say the status in words.
+const stroke = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' } as const
+const statusGlyphs: Record<Status, [string, ReactNode]> = {
+  backlog: ['grey', <circle cx="8" cy="8" r="5.5" {...stroke} strokeDasharray="2 2.3" />],
+  todo: ['grey', <circle cx="8" cy="8" r="5.5" {...stroke} />],
+  in_progress: ['yellow', <><circle cx="8" cy="8" r="5.5" {...stroke} /><path d="M8 4.5a3.5 3.5 0 0 1 0 7Z" fill="currentColor" /></>],
+  done: ['indigo', <><circle cx="8" cy="8" r="6.25" fill="currentColor" /><path d="M5.5 8.25 7.25 10l3.25-3.5" {...stroke} stroke="var(--bg)" /></>],
+  canceled: ['grey', <><circle cx="8" cy="8" r="6.25" fill="currentColor" /><path d="M6 6l4 4M10 6l-4 4" {...stroke} stroke="var(--bg)" /></>],
+}
+function StatusGlyph({ status }: { status: Status }) {
+  const [tone, shape] = statusGlyphs[status]
+  return <svg className={`glyph ${tone}`} viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">{shape}</svg>
+}
+
+const statusOptions: Option[] = statuses.map((value) => ({ value, label: statusName(value), icon: <StatusGlyph status={value} /> }))
+const priorityOptions: Option[] = priorities.map((value) => ({ value, label: value === 'none' ? 'no priority' : value }))
+const by = ({ name, login }: Author) => (login && login !== name ? `${name} (${login})` : name)
+const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`
+
+function Cell({ iso }: { iso: string }) {
+  return <span className="cell time"><Ago iso={iso} /></span>
+}
+
 export function Component() {
-  return <main><title>tasks · neenmachine</title><h1>tasks</h1></main>
+  const data = useLoaderData<typeof loader>()
+  const { filters } = data
+  const [, setParams] = useSearchParams()
+  const navigation = useNavigation()
+  const { revalidate } = useRevalidator()
+  const [search, setSearch] = useUrlSearch({ drop: ['id'] })
+
+  const setFilter = (changes: Record<string, string | null>) => setParams((current) => {
+    const next = new URLSearchParams(current)
+    for (const [name, value] of Object.entries(changes)) {
+      if (value) next.set(name, value)
+      else next.delete(name)
+    }
+    return next
+  }, { replace: true, preventScrollReset: true })
+  const select = (id: string | null) => setParams((current) => selectId(current, id), { replace: true, preventScrollReset: true })
+  const created = (id: string, text: string) => {
+    toast(text)
+    select(id)
+    void revalidate()
+  }
+  const deleted = (text: string) => {
+    toast(text)
+    select(null)
+    void revalidate()
+  }
+
+  const { view, project } = filters
+  const current = data.projects.find(({ key }) => key === project)
+  const active = data.projects.filter(({ archived }) => !archived)
+  // Active projects, and the chosen one when it is archived (a direct link).
+  const pickable = current?.archived ? [...active, current] : active
+  const projectOptions: Option[] = pickable.map(({ key, name, archived }) => ({ value: key, label: archived ? `${name} (archived)` : name, hint: key }))
+  const viewUrl = (name: View) => `/tasks?${query({ view: name, project: name === 'projects' ? undefined : project })}`
+  const newLabel = { projects: 'new project', tickets: 'new ticket', docs: 'new doc' }[view]
+  const pending = navigation.state === 'loading' && navigation.location.pathname === '/tasks'
+  const missing = view !== 'projects' && project && !data.list
+
+  return (
+    <main className="tasks" aria-busy={pending || undefined}>
+      <title>{`${view}${current ? ` · ${current.key}` : ''} · tasks · neenmachine`}</title>
+      <PageHeader title="tasks">
+        <nav className="tasks-views" aria-label="views">
+          {views.map((name) => <Link key={name} className="button ghost" to={viewUrl(name)} aria-current={name === view ? 'page' : undefined}>{name}</Link>)}
+        </nav>
+        {(view !== 'docs' || (current && !missing)) && (
+          <button type="button" className="button primary" onClick={() => setParams((current) => selectId(current, NEW), { preventScrollReset: true })}>{newLabel}</button>
+        )}
+      </PageHeader>
+
+      <div className="filter-bar" role="search" aria-label={view}>
+        {view !== 'projects' && (
+          <FilterMenu label="project" value={project} active={!!project} onChange={(key) => setFilter({ project: key, id: null })}
+            options={view === 'tickets' ? [{ value: '', label: 'all active projects' }, ...projectOptions] : [...(project ? [] : [{ value: '', label: 'choose a project' }]), ...projectOptions]} />
+        )}
+        {view === 'tickets' && <>
+          <Choices label="status" all={statusOptions} value={filters.status} onChange={(value) => setFilter({ status: value.join(',') })} />
+          <Choices label="priority" all={priorityOptions} value={filters.priority} onChange={(value) => setFilter({ priority: value.join(',') })} />
+          <input key={filters.label} className="input tasks-label-filter" type="search" aria-label="label" placeholder="label" defaultValue={filters.label}
+            autoComplete="off" spellCheck={false} onBlur={(event) => event.target.value.trim().toLowerCase() !== filters.label && setFilter({ label: event.target.value.trim().toLowerCase() })}
+            onKeyDown={(event) => event.key === 'Enter' && event.currentTarget.blur()} />
+          {(project || filters.status.length > 0 || filters.priority.length > 0 || filters.label) && (
+            <button type="button" className="button ghost filter-clear" onClick={(event) => {
+              event.currentTarget.parentElement?.querySelector('button')?.focus()
+              setFilter({ project: null, status: null, priority: null, label: null })
+            }}>clear</button>
+          )}
+        </>}
+        {view === 'projects' && (
+          <button type="button" className="button ghost toggle" aria-pressed={filters.archived} onClick={() => setFilter({ archived: filters.archived ? null : 'all' })}>include archived</button>
+        )}
+        {(view !== 'docs' || project) && (
+          <label className="search-field">
+            <svg className="glyph" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><g {...stroke}><circle cx="7" cy="7" r="4.25" /><path d="m10.25 10.25 3 3" /></g></svg>
+            <input className="input" type="search" aria-label={`search ${view}`} placeholder={`search ${view}`} value={search} autoComplete="off" spellCheck={false}
+              onChange={(event) => setSearch(event.target.value)} />
+          </label>
+        )}
+      </div>
+
+      {view === 'projects' && <Projects data={data.list as Page<Project>} path={data.path} q={filters.q}
+        onCreated={(project) => created(project.key, `created project ${project.key}.`)} onDeleted={(key) => deleted(`deleted project ${key}.`)} onChanged={() => void revalidate()} />}
+      {view === 'tickets' && <Tickets data={data.list as Page<TicketSummary> | null} path={data.path} filters={filters} projects={active} missing={!!missing}
+        onCreated={(ticket) => created(ticket.key, `created ${ticket.key}.`)} onDeleted={(key) => deleted(`deleted ${key}.`)} onChanged={() => void revalidate()} />}
+      {view === 'docs' && <Docs data={data.list as Page<Doc> | null} path={data.path} filters={filters} project={current} missing={!!missing}
+        onCreated={(doc) => created(doc.id, `created ${doc.title}.`)} onDeleted={(title) => deleted(`deleted ${title}.`)} onChanged={() => void revalidate()} />}
+    </main>
+  )
+}
+
+// A multi-choice filter: a menu of checkboxes; the button names the chosen values.
+function Choices({ label, all, value, onChange }: { label: string; all: Option[]; value: string[]; onChange: (value: string[]) => void }) {
+  const names = all.filter((option) => value.includes(option.value)).map((option) => option.label)
+  return (
+    <Menu label={`filter by ${label}`} text={names.length ? `${label}: ${names.join(', ')}` : `any ${label}`}>
+      {() => (
+        <fieldset className="tasks-choices">
+          <legend className="sr-only">{label}</legend>
+          {all.map((option) => (
+            <label key={option.value}>
+              <input type="checkbox" checked={value.includes(option.value)}
+                onChange={(event) => onChange(all.map(({ value }) => value).filter((item) => (item === option.value ? event.target.checked : value.includes(item))))} />
+              {option.icon}{option.label}
+            </label>
+          ))}
+        </fieldset>
+      )}
+    </Menu>
+  )
+}
+
+type Callbacks<T> = { onCreated: (item: T) => void; onDeleted: (name: string) => void; onChanged: () => void }
+
+function Projects({ data, path, q, onCreated, onDeleted, onChanged }: { data: Page<Project>; path: string; q: string } & Callbacks<Project>) {
+  const paging = usePaging(data, path, isProject)
+  // Projects are selected by key, so a link names the project.
+  const rows = useMemo(() => paging.items.map((project) => ({ ...project, id: project.key })), [paging.items])
+  return (
+    <ListDetail items={rows}
+      title={(project) => <><span className="tasks-key">{project.key}</span><span className="row-title">{project.name}</span></>}
+      meta={(project) => <>
+        {project.archived && <span className="cell tasks-tag">archived</span>}
+        <span className="cell tasks-count">{project.open_ticket_count} open</span>
+        <Cell iso={project.updated_at} />
+      </>}
+      href={(project) => `/tasks?view=tickets&project=${encodeURIComponent(project.key)}`}
+      panel={(id, row) => id === NEW
+        ? <ProjectForm onSaved={onCreated} />
+        : <ProjectPanel key={id} projectKey={id} item={row} onChanged={onChanged} onDeleted={() => onDeleted(id)} />}>
+      {rows.length === 0 && <p className="list-note muted">{q ? 'no projects match.' : 'no projects yet. choose new project to start one.'}</p>}
+      <More shown={paging.items.length} total={paging.total} more={paging.more} loadMore={() => void paging.loadMore()} />
+    </ListDetail>
+  )
+}
+
+function Tickets({ data, path, filters, projects, missing, onCreated, onDeleted, onChanged }:
+  { data: Page<TicketSummary> | null; path: string; filters: Filters; projects: Project[]; missing: boolean } & Callbacks<Ticket>) {
+  const paging = usePaging(data, path, isTicketSummary)
+  // Tickets are selected by their human key, so `?id=NM-12` opens even when NM-12 is not loaded.
+  const rows = useMemo(() => paging.items.map((ticket) => ({ ...ticket, id: ticket.key })), [paging.items])
+  const filtered = filters.status.length || filters.priority.length || filters.label || filters.q
+  return (
+    <ListDetail items={rows} group={(ticket) => statusName(ticket.status)}
+      title={(ticket) => <><StatusGlyph status={ticket.status} /><span className="tasks-key">{ticket.key}</span><span className="row-title">{ticket.title}</span></>}
+      meta={(ticket) => <>
+        <span className="cell tasks-labels">{ticket.labels.map((label) => <span key={label} className="tasks-tag">{label}</span>)}</span>
+        <span className={`cell tasks-priority ${ticket.priority}`}>{ticket.priority === 'none' ? '' : ticket.priority}</span>
+        <Cell iso={ticket.updated_at} />
+      </>}
+      href={() => null}
+      panel={(id) => id === NEW
+        ? <TicketForm projects={projects} project={filters.project} onSaved={onCreated} />
+        : <TicketPanel key={id} ticketKey={id} onChanged={onChanged} onDeleted={() => onDeleted(id)} />}>
+      <p className="sr-only" aria-live="polite">{plural(paging.total, 'ticket')}</p>
+      {missing ? <p className="list-note muted">project {filters.project} does not exist. it was deleted, or the link is wrong. <Link to="/tasks">all tickets</Link></p>
+        : rows.length === 0 && <p className="list-note muted">{filtered ? 'no tickets match these filters.' : projects.length ? 'no tickets yet. choose new ticket to add one.' : 'no projects yet. create a project first, then add tickets to it.'}
+          {!filtered && !projects.length && <> <Link to={`/tasks?view=projects&id=${NEW}`}>new project</Link></>}</p>}
+      <More shown={paging.items.length} total={paging.total} more={paging.more} loadMore={() => void paging.loadMore()} />
+    </ListDetail>
+  )
+}
+
+function Docs({ data, path, filters, project, missing, onCreated, onDeleted, onChanged }:
+  { data: Page<Doc> | null; path: string; filters: Filters; project?: Project; missing: boolean } & Callbacks<Doc>) {
+  const paging = usePaging(data, path, isDoc)
+  return (
+    <ListDetail items={paging.items}
+      title={(doc) => <><Glyph name="text" /><span className="row-title">{doc.title}</span></>}
+      meta={(doc) => <Cell iso={doc.updated_at} />}
+      href={() => null}
+      panel={(id, row) => id === NEW
+        ? project ? <DocForm project={project.key} onSaved={onCreated} /> : <p className="muted">choose a project first.</p>
+        : <DocPanel key={id} docId={id} item={row} onChanged={onChanged} onDeleted={(title) => onDeleted(title)} />}>
+      {!filters.project ? <p className="list-note muted">docs belong to a project. choose one above.</p>
+        : missing ? <p className="list-note muted">project {filters.project} does not exist. it was deleted, or the link is wrong.</p>
+        : paging.items.length === 0 && <p className="list-note muted">{filters.q ? 'no docs match.' : `no docs in ${filters.project} yet. choose new doc to write one.`}</p>}
+      <More shown={paging.items.length} total={paging.total} more={paging.more} loadMore={() => void paging.loadMore()} />
+    </ListDetail>
+  )
+}
+
+// A resource the panel shows: the loaded row, else fetched (a direct link, or after a save); 'gone' when it was deleted.
+type Loaded<T> = T | 'gone' | { error: string } | undefined
+
+function useResource<T>(path: string, valid: (body: any) => boolean, item?: T) {
+  const [value, setValue] = useState<Loaded<T>>(item)
+  const reload = async (signal?: AbortSignal) => {
+    try {
+      const fresh = await get<T>(path, valid, signal)
+      setValue(fresh)
+      return fresh
+    } catch (error) {
+      if (signal?.aborted) return
+      setValue(error instanceof ApiError && error.status === 404 ? 'gone' : { error: failure(error) })
+    }
+  }
+  useEffect(() => {
+    if (item) return
+    const controller = new AbortController()
+    void reload(controller.signal)
+    return () => controller.abort()
+  }, [path])
+  return [value, setValue, reload] as const
+}
+
+function Loading<T>({ value, gone }: { value: Loaded<T>; gone: string }) {
+  if (value === undefined) return <p className="muted" role="status">loading…</p>
+  if (value === 'gone') return <><p className="event-kind">deleted</p><p className="muted">{gone}</p></>
+  return <p className="alert" role="alert">{(value as { error: string }).error}</p>
+}
+const ready = <T,>(value: Loaded<T>): value is T => value !== undefined && value !== 'gone' && !(typeof value === 'object' && value && 'error' in value)
+
+// A save or delete the API refused because the resource changed after it was read (409 stale_update).
+// The draft stays in its form; "reload current" takes the current version as the new base.
+function Conflict({ what, reloaded, onReload, children }: { what: string; reloaded: boolean; onReload: () => void; children?: ReactNode }) {
+  return (
+    <div className="tasks-conflict" role="alert">
+      {reloaded ? <p>loaded the current {what}. save replaces it with your draft; cancel keeps the current one.</p>
+        : <p>this {what} changed since you opened it. your draft is kept.</p>}
+      {!reloaded && <button type="button" className="button" onClick={onReload}>reload current</button>}
+      {reloaded && children}
+    </div>
+  )
+}
+
+// The state of a panel's writes: one pending request at a time, its error, and a stale-version conflict.
+function useWrites(what: string, onGone: () => void) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [conflict, setConflict] = useState<'changed' | 'reloaded' | null>(null)
+  const form = useRef<HTMLFormElement>(null)
+  async function run(action: () => Promise<void>) {
+    setBusy(true)
+    setError('')
+    try {
+      await action()
+      setConflict(null)
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 'stale_update') setConflict('changed')
+      else if (error instanceof ApiError && error.status === 404 && error.code.endsWith('_not_found') && !form.current) onGone()
+      else {
+        setError(error instanceof ApiError && error.status === 404 ? `this ${what} was deleted. copy your draft if you need it.` : failure(error))
+        focusInvalid(form.current, error)
+      }
+    }
+    setBusy(false)
+  }
+  return { busy, error, conflict, setConflict, form, run, reset: () => { setError(''); setConflict(null) } }
+}
+
+function focusInvalid(form: HTMLFormElement | null, error: unknown) {
+  const field = invalidField(error)
+  const element = field && form?.elements.namedItem(field)
+  if (element instanceof HTMLElement) element.focus()
+}
+
+// ⌘/ctrl+enter saves a form from any field.
+const submitKey = (event: KeyEvent<HTMLFormElement>) => {
+  if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey)) return
+  event.preventDefault()
+  event.currentTarget.requestSubmit()
+}
+
+function Actions({ children }: { children: ReactNode }) {
+  return <p className="tasks-actions">{children}</p>
+}
+
+function Confirm({ text, busy, label, onConfirm, onCancel }: { text: string; busy: boolean; label: string; onConfirm: () => void; onCancel: () => void }) {
+  return (
+    <div className="confirm tasks-confirm">
+      <span>{text}</span>
+      <button type="button" className="button danger" disabled={busy} onClick={onConfirm}>{busy ? 'deleting…' : label}</button>
+      {/* Focus on cancel, so enter does not delete. */}
+      <button type="button" className="button ghost" autoFocus disabled={busy} onClick={onCancel}>cancel</button>
+    </div>
+  )
+}
+
+function Audit({ value }: { value: { created_at: string; updated_at: string; created_by: Author; updated_by: Author } }) {
+  return (
+    <p className="meta tasks-audit">
+      <span>created by {by(value.created_by)} <Time iso={value.created_at} /></span>
+      {value.updated_at !== value.created_at && <span>updated by {by(value.updated_by)} <Ago iso={value.updated_at} /></span>}
+    </p>
+  )
+}
+
+// ---- projects
+
+function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { projectKey: string; item?: Project; onChanged: () => void; onDeleted: () => void }) {
+  const [project, setProject, reload] = useResource<Project>(projectPath(projectKey), isProject, item)
+  const [mode, setMode] = useState<'view' | 'edit' | 'delete'>('view')
+  const writes = useWrites('project', () => setProject('gone'))
+  if (!ready(project)) return <Loading value={project} gone={`project ${projectKey} was deleted. its key cannot be used again.`} />
+
+  const patch = (fields: object) => writes.run(async () => {
+    const saved = await request<Project>('PATCH', projectPath(project.key), isProject, { version: project.version, ...fields })
+    setProject(saved)
+    setMode('view')
+    onChanged()
+  })
+  const tickets = `/tasks?view=tickets&project=${encodeURIComponent(project.key)}`
+
+  return (
+    <div className="tasks-panel">
+      <p className="event-kind">project <span className="tasks-key">{project.key}</span>{project.archived && <span className="tasks-tag">archived</span>}</p>
+      {mode === 'edit' ? <>
+        {writes.conflict && <Conflict what="project" reloaded={writes.conflict === 'reloaded'} onReload={() => void reload().then((fresh) => fresh && writes.setConflict('reloaded'))} />}
+        <ProjectForm project={project} busy={writes.busy} error={writes.error} formRef={writes.form}
+          onSubmit={(fields) => patch(fields)} onCancel={() => { writes.reset(); setMode('view') }} />
+      </> : <>
+        <h2>{project.name}</h2>
+        <p className="meta">
+          <Link to={tickets}>{plural(project.ticket_count, 'ticket')}</Link>
+          <span>{project.open_ticket_count} open</span>
+          <Link to={`/tasks?view=docs&project=${encodeURIComponent(project.key)}`}>{plural(project.doc_count, 'doc')}</Link>
+        </p>
+        {project.description ? <Markdown text={project.description} /> : <p className="muted tasks-empty">no description.</p>}
+        <Audit value={project} />
+        <Actions>
+          <Link className="button primary" to={tickets}>open tickets</Link>
+          <button type="button" className="button" onClick={() => setMode('edit')}>edit</button>
+          <button type="button" className="button" disabled={writes.busy} onClick={() => void patch({ archived: !project.archived })}>{project.archived ? 'unarchive' : 'archive'}</button>
+          <button type="button" className="button danger" onClick={() => setMode('delete')}>delete</button>
+        </Actions>
+        {writes.conflict && <Conflict what="project" reloaded={false} onReload={() => void reload().then(() => writes.reset())} />}
+        <p className="form-error" role="alert">{writes.error}</p>
+      </>}
+      {mode === 'delete' && <DeleteProject project={project} onClose={() => setMode('view')} onDeleted={onDeleted}
+        onChanged={(fresh) => { setProject(fresh); onChanged() }} />}
+    </div>
+  )
+}
+
+// The permanent delete: a modal that names what goes with the project, from the loaded counts, and sends the
+// loaded version. When the project changed meanwhile, the API refuses; the dialog shows the new counts to confirm again.
+function DeleteProject({ project, onClose, onDeleted, onChanged }: { project: Project; onClose: () => void; onDeleted: () => void; onChanged: (project: Project) => void }) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [changed, setChanged] = useState(false)
+  useEffect(() => {
+    dialog.current?.showModal()
+  }, [])
+  async function remove() {
+    setBusy(true)
+    setError('')
+    try {
+      await request('DELETE', `${projectPath(project.key)}?version=${project.version}`, null)
+      onDeleted()
+      return
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 'stale_update' && isProject(error.current)) {
+        onChanged(error.current as Project)
+        setChanged(true)
+      } else if (error instanceof ApiError && error.code === 'project_not_found') return onDeleted()
+      else setError(failure(error))
+    }
+    setBusy(false)
+  }
+  return (
+    <dialog ref={dialog} className="tasks-dialog" aria-labelledby="delete-project-title" onClose={onClose}>
+      <h2 id="delete-project-title">delete project {project.key}?</h2>
+      {changed && <p className="tasks-conflict" role="alert">this project changed since you opened it. check the counts again.</p>}
+      <p><strong>{plural(project.ticket_count, 'ticket')} and {plural(project.doc_count, 'doc')}</strong> will be permanently deleted, with their comments.</p>
+      <p className="muted">this cannot be undone. the key {project.key} cannot be used again. to hide the project but keep its content, archive it.</p>
+      <p className="form-error" role="alert">{error}</p>
+      <div className="tasks-actions">
+        <button type="button" className="button danger" disabled={busy} onClick={() => void remove()}>{busy ? 'deleting…' : `delete ${project.key}`}</button>
+        <button type="button" className="button ghost" autoFocus disabled={busy} onClick={onClose}>cancel</button>
+      </div>
+    </dialog>
+  )
+}
+
+// Create (no `project`) or edit a project. The key is fixed once created.
+function ProjectForm({ project, busy, error, formRef, onSubmit, onCancel, onSaved }: {
+  project?: Project; busy?: boolean; error?: string; formRef?: RefObject<HTMLFormElement | null>
+  onSubmit?: (fields: { name: string; description: string }) => void; onCancel?: () => void; onSaved?: (project: Project) => void
+}) {
+  // Create runs its own request; edit hands the fields to the panel, which owns the version.
+  const writes = useWrites('project', () => {})
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    const fields = { name: form.get('name') as string, description: form.get('description') as string }
+    if (onSubmit) return onSubmit(fields)
+    void writes.run(async () => onSaved?.(await request<Project>('POST', '/projects', isProject, { key: form.get('key'), ...fields })))
+  }
+  const pending = busy ?? writes.busy
+  return (
+    <form ref={formRef ?? writes.form} className="form tasks-form" onSubmit={submit} onKeyDown={submitKey}>
+      {!project && <h2>new project</h2>}
+      {!project && (
+        <div className="field">
+          <label className="field-label" htmlFor="project-key">key</label>
+          <input id="project-key" className="input" name="key" required pattern="[A-Za-z][A-Za-z0-9]{1,9}" maxLength={10} autoFocus autoComplete="off" spellCheck={false}
+            autoCapitalize="characters" aria-describedby="project-key-hint" onInput={(event) => { event.currentTarget.value = event.currentTarget.value.toUpperCase() }} />
+          <p id="project-key-hint" className="muted tasks-hint">2–10 letters or digits, starting with a letter. tickets are named with it (NM-12). it cannot change later.</p>
+        </div>
+      )}
+      <div className="field">
+        <label className="field-label" htmlFor="project-name">name</label>
+        <input id="project-name" className="input" name="name" required maxLength={200} defaultValue={project?.name} autoFocus={!!project} autoComplete="off" />
+      </div>
+      <div className="field">
+        <label className="field-label" htmlFor="project-description">description <span className="count">markdown</span></label>
+        <textarea id="project-description" className="input" name="description" rows={5} maxLength={20_000} defaultValue={project?.description} />
+      </div>
+      <p className="form-error" role="alert">{error ?? writes.error}</p>
+      <div className="form-actions">
+        <button type="submit" className="button primary" disabled={pending}>{pending ? 'saving…' : project ? 'save' : 'create project'}</button>
+        {onCancel && <button type="button" className="button ghost" disabled={pending} onClick={onCancel}>cancel</button>}
+      </div>
+    </form>
+  )
+}
+
+// ---- tickets
+
+function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: string; onChanged: () => void; onDeleted: () => void }) {
+  // Always fetched: the list rows have no body, links or authors.
+  const [ticket, setTicket, reload] = useResource<Ticket>(ticketPath(ticketKey), isTicket)
+  const [mode, setMode] = useState<'view' | 'edit' | 'delete'>('view')
+  const writes = useWrites('ticket', () => setTicket('gone'))
+  if (!ready(ticket)) return <Loading value={ticket} gone={`${ticketKey} was deleted.`} />
+
+  const patch = (fields: object) => writes.run(async () => {
+    // The version at send time: a comment added here since the panel loaded has advanced it.
+    const saved = await request<Ticket>('PATCH', ticketPath(ticket.key), isTicket, { version: ticket.version, ...fields })
+    setTicket(saved)
+    setMode('view')
+    onChanged()
+  })
+  const reloadCurrent = () => void reload().then((fresh) => {
+    if (!fresh) return
+    if (mode === 'edit') writes.setConflict('reloaded')
+    else {
+      writes.reset()
+      setMode('view')
+    }
+  })
+
+  return (
+    <div className="tasks-panel">
+      <p className="event-kind"><StatusGlyph status={ticket.status} /><span className="tasks-key">{ticket.key}</span>
+        <Link to={`/tasks?view=tickets&project=${encodeURIComponent(ticket.project.key)}`}>{ticket.project.name}</Link></p>
+      {mode === 'edit' ? <>
+        {writes.conflict && <Conflict what="ticket" reloaded={writes.conflict === 'reloaded'} onReload={reloadCurrent}>
+          <details className="tasks-current"><summary>show the current ticket</summary><h3>{ticket.title}</h3>
+            <p className="meta">{statusName(ticket.status)} · {ticket.priority} priority{ticket.labels.length > 0 && ` · ${ticket.labels.join(', ')}`}</p>
+            {ticket.body && <Markdown text={ticket.body} />}</details>
+        </Conflict>}
+        <TicketForm ticket={ticket} busy={writes.busy} error={writes.error} formRef={writes.form}
+          onSubmit={(fields) => patch(fields)} onCancel={() => { writes.reset(); setMode('view') }} />
+      </> : <>
+        <h2>{ticket.title}</h2>
+        <div className="tasks-controls">
+          <FilterMenu label="status" value={ticket.status} options={statusOptions} onChange={(status) => void patch({ status })} />
+          <FilterMenu label="priority" value={ticket.priority} options={priorityOptions} onChange={(priority) => void patch({ priority })} />
+          {ticket.labels.map((label) => <Link key={label} className="tasks-tag" to={`/tasks?view=tickets&label=${encodeURIComponent(label)}`}>{label}</Link>)}
+        </div>
+        {writes.conflict && <Conflict what="ticket" reloaded={false} onReload={reloadCurrent} />}
+        <p className="form-error" role="alert">{writes.error}</p>
+        {ticket.body ? <Markdown text={ticket.body} /> : <p className="muted tasks-empty">no description.</p>}
+        {ticket.links.length > 0 && (
+          <ul className="tasks-links">
+            {ticket.links.map(({ url, title }) => <li key={url}><a href={url} target={url.startsWith('/') ? undefined : '_blank'} rel="noreferrer">{title || url}</a></li>)}
+          </ul>
+        )}
+        <Audit value={ticket} />
+        {mode === 'delete'
+          ? <Confirm text={`delete ${ticket.key}? its comments, labels and links are deleted too. this cannot be undone.`} busy={writes.busy} label="delete"
+            onCancel={() => setMode('view')}
+            onConfirm={() => void writes.run(async () => {
+              await request('DELETE', `${ticketPath(ticket.key)}?version=${ticket.version}`, null)
+              onDeleted()
+            })} />
+          : <Actions>
+            <button type="button" className="button" onClick={() => { writes.reset(); setMode('edit') }}>edit</button>
+            <button type="button" className="button danger" onClick={() => setMode('delete')}>delete</button>
+          </Actions>}
+      </>}
+      <Comments ticket={ticket} onAdded={(version) => setTicket((current) => ready(current) ? {
+        ...current, comment_count: current.comment_count + 1,
+        // Only this comment moved the version: take it. A bigger jump means another edit, so the next save gets the conflict.
+        version: version === current.version + 1 ? version : current.version,
+      } : current)} />
+    </div>
+  )
+}
+
+function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: number) => void }) {
+  const [comments, setComments] = useState<Comment[] | { error: string }>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [draft, setDraft] = useState('')
+  useEffect(() => {
+    const controller = new AbortController()
+    // shortcut: the first 500 comments, oldest first; page them when a ticket has more.
+    get<Page<Comment>>(`${ticketPath(ticket.key)}/comments?limit=500`, isPage(isComment), controller.signal)
+      .then((page) => setComments(page.items), (error) => controller.signal.aborted || setComments({ error: failure(error) }))
+    return () => controller.abort()
+  }, [ticket.key])
+
+  async function add(event: FormEvent) {
+    event.preventDefault()
+    setBusy(true)
+    setError('')
+    try {
+      const added = await request<{ comment: Comment; ticket_version: number }>('POST', `${ticketPath(ticket.key)}/comments`, isCommentAdded, { body: draft })
+      setComments((current) => [...(Array.isArray(current) ? current : []), added.comment])
+      setDraft('')
+      onAdded(added.ticket_version)
+    } catch (error) {
+      setError(error instanceof ApiError && error.status === 404 ? `${ticket.key} was deleted. copy your comment if you need it.` : failure(error))
+    }
+    setBusy(false)
+  }
+
+  return (
+    <section className="tasks-comments" aria-label="comments">
+      <h3>comments</h3>
+      {comments === undefined ? <p className="muted" role="status">loading…</p>
+        : 'error' in comments ? <p className="alert" role="alert">{comments.error}</p>
+        : comments.map((comment) => (
+          <article key={comment.id} className="comment">
+            <p className="meta"><strong>{by(comment.author)}</strong><Ago iso={comment.created_at} /></p>
+            <Markdown text={comment.body} />
+          </article>
+        ))}
+      <form className="tasks-comment-form" onSubmit={(event) => void add(event)} onKeyDown={submitKey}>
+        <label className="sr-only" htmlFor={`comment-${ticket.id}`}>comment</label>
+        <textarea id={`comment-${ticket.id}`} className="input" rows={3} required placeholder="add a comment (markdown)" value={draft} onChange={(event) => setDraft(event.target.value)} />
+        <p className="form-error" role="alert">{error}</p>
+        <div className="form-actions"><button type="submit" className="button" disabled={busy || !draft.trim()}>{busy ? 'sending…' : 'comment'}</button></div>
+      </form>
+    </section>
+  )
+}
+
+type TicketFields = { title: string; body: string; status: Status; priority: Priority; labels: string[]; links: { url: string; title: string }[] }
+
+// Create (with a project choice) or edit a ticket. Fields are uncontrolled, so a refused save keeps every value.
+function TicketForm({ ticket, projects, project, busy, error, formRef, onSubmit, onCancel, onSaved }: {
+  ticket?: Ticket; projects?: Project[]; project?: string; busy?: boolean; error?: string; formRef?: RefObject<HTMLFormElement | null>
+  onSubmit?: (fields: TicketFields) => void; onCancel?: () => void; onSaved?: (ticket: Ticket) => void
+}) {
+  const writes = useWrites('ticket', () => {})
+  if (projects && !projects.length) {
+    return <><h2>new ticket</h2><p className="muted">tickets belong to a project. <Link to={`/tasks?view=projects&id=${NEW}`}>create a project</Link> first.</p></>
+  }
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    const fields: TicketFields = {
+      title: form.get('title') as string, body: form.get('body') as string, status: form.get('status') as Status, priority: form.get('priority') as Priority,
+      labels: parseLabels(form.get('labels') as string), links: parseLinks(form.get('links') as string),
+    }
+    if (onSubmit) return onSubmit(fields)
+    void writes.run(async () => onSaved?.(await request<Ticket>('POST', `${projectPath(form.get('project') as string)}/tickets`, isTicket, fields)))
+  }
+  const pending = busy ?? writes.busy
+  const chosen = projects?.some(({ key }) => key === project) ? project : projects?.[0]?.key
+  return (
+    <form ref={formRef ?? writes.form} className="form tasks-form" onSubmit={submit} onKeyDown={submitKey}>
+      {!ticket && <h2>new ticket</h2>}
+      {projects && (
+        <div className="field">
+          <label className="field-label" htmlFor="ticket-project">project</label>
+          <select id="ticket-project" className="select" name="project" defaultValue={chosen}>
+            {projects.map(({ key, name }) => <option key={key} value={key}>{name} ({key})</option>)}
+          </select>
+        </div>
+      )}
+      <div className="field">
+        <label className="field-label" htmlFor="ticket-title">title</label>
+        <input id="ticket-title" className="input" name="title" required maxLength={200} defaultValue={ticket?.title} autoFocus autoComplete="off" />
+      </div>
+      <div className="field-row tasks-row">
+        <div className="field">
+          <label className="field-label" htmlFor="ticket-status">status</label>
+          <select id="ticket-status" className="select" name="status" defaultValue={ticket?.status ?? 'backlog'}>
+            {statuses.map((status) => <option key={status} value={status}>{statusName(status)}</option>)}
+          </select>
+        </div>
+        <div className="field">
+          <label className="field-label" htmlFor="ticket-priority">priority</label>
+          <select id="ticket-priority" className="select" name="priority" defaultValue={ticket?.priority ?? 'none'}>
+            {priorities.map((priority) => <option key={priority} value={priority}>{priority}</option>)}
+          </select>
+        </div>
+      </div>
+      <div className="field">
+        <label className="field-label" htmlFor="ticket-body">description <span className="count">markdown</span></label>
+        <textarea id="ticket-body" className="input" name="body" rows={8} defaultValue={ticket?.body} />
+      </div>
+      <div className="field">
+        <label className="field-label" htmlFor="ticket-labels">labels</label>
+        <input id="ticket-labels" className="input" name="labels" defaultValue={ticket?.labels.join(', ')} autoComplete="off" spellCheck={false} aria-describedby="ticket-labels-hint" />
+        <p id="ticket-labels-hint" className="muted tasks-hint">comma separated. lowercase letters, digits, - and _. at most 20.</p>
+      </div>
+      <div className="field">
+        <label className="field-label" htmlFor="ticket-links">links</label>
+        <textarea id="ticket-links" className="input" name="links" rows={2} defaultValue={ticket && formatLinks(ticket.links)} spellCheck={false} aria-describedby="ticket-links-hint" />
+        <p id="ticket-links-hint" className="muted tasks-hint">one per line: an https:// URL or a /path, then an optional title.</p>
+      </div>
+      <p className="form-error" role="alert">{error ?? writes.error}</p>
+      <div className="form-actions">
+        <button type="submit" className="button primary" disabled={pending}>{pending ? 'saving…' : ticket ? 'save' : 'create ticket'}</button>
+        {onCancel && <button type="button" className="button ghost" disabled={pending} onClick={onCancel}>cancel</button>}
+      </div>
+    </form>
+  )
+}
+
+// ---- docs
+
+function DocPanel({ docId, item, onChanged, onDeleted }: { docId: string; item?: Doc; onChanged: () => void; onDeleted: (title: string) => void }) {
+  const [doc, setDoc, reload] = useResource<Doc>(docPath(docId), isDoc, item)
+  const [mode, setMode] = useState<'view' | 'edit' | 'delete'>('view')
+  const writes = useWrites('doc', () => setDoc('gone'))
+  if (!ready(doc)) return <Loading value={doc} gone="this doc was deleted." />
+
+  const reloadCurrent = () => void reload().then((fresh) => {
+    if (!fresh) return
+    if (mode === 'edit') writes.setConflict('reloaded')
+    else {
+      writes.reset()
+      setMode('view')
+    }
+  })
+
+  return (
+    <div className="tasks-panel">
+      <p className="event-kind"><Glyph name="text" />doc in <Link to={`/tasks?view=docs&project=${encodeURIComponent(doc.project.key)}`}>{doc.project.name}</Link></p>
+      {mode === 'edit' ? <>
+        {writes.conflict && <Conflict what="doc" reloaded={writes.conflict === 'reloaded'} onReload={reloadCurrent}>
+          <details className="tasks-current"><summary>show the current doc</summary><h3>{doc.title}</h3>{doc.body && <Markdown text={doc.body} />}</details>
+        </Conflict>}
+        <DocForm doc={doc} busy={writes.busy} error={writes.error} formRef={writes.form} onCancel={() => { writes.reset(); setMode('view') }}
+          onSubmit={(fields) => void writes.run(async () => {
+            const saved = await request<Doc>('PATCH', docPath(doc.id), isDoc, { updated_at: doc.updated_at, ...fields })
+            setDoc(saved)
+            setMode('view')
+            onChanged()
+          })} />
+      </> : <>
+        <h2>{doc.title}</h2>
+        <Audit value={doc} />
+        {doc.body ? <Markdown text={doc.body} /> : <p className="muted tasks-empty">this doc is empty.</p>}
+        {writes.conflict && <Conflict what="doc" reloaded={false} onReload={reloadCurrent} />}
+        <p className="form-error" role="alert">{writes.error}</p>
+        {mode === 'delete'
+          ? <Confirm text={`delete ${doc.title}? this cannot be undone.`} busy={writes.busy} label="delete" onCancel={() => setMode('view')}
+            onConfirm={() => void writes.run(async () => {
+              await request('DELETE', `${docPath(doc.id)}?${new URLSearchParams({ updated_at: doc.updated_at })}`, null)
+              onDeleted(doc.title)
+            })} />
+          : <Actions>
+            <button type="button" className="button" onClick={() => { writes.reset(); setMode('edit') }}>edit</button>
+            <button type="button" className="button danger" onClick={() => setMode('delete')}>delete</button>
+          </Actions>}
+      </>}
+    </div>
+  )
+}
+
+// Create (in `project`) or edit a doc: a title and a markdown body with a preview.
+function DocForm({ doc, project, busy, error, formRef, onSubmit, onCancel, onSaved }: {
+  doc?: Doc; project?: string; busy?: boolean; error?: string; formRef?: RefObject<HTMLFormElement | null>
+  onSubmit?: (fields: { title: string; body: string }) => void; onCancel?: () => void; onSaved?: (doc: Doc) => void
+}) {
+  const writes = useWrites('doc', () => {})
+  const [body, setBody] = useState(doc?.body ?? '')
+  const [preview, setPreview] = useState(false)
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const fields = { title: new FormData(event.currentTarget).get('title') as string, body }
+    if (onSubmit) return onSubmit(fields)
+    void writes.run(async () => onSaved?.(await request<Doc>('POST', `${projectPath(project!)}/docs`, isDoc, fields)))
+  }
+  const pending = busy ?? writes.busy
+  return (
+    <form ref={formRef ?? writes.form} className="form tasks-form" onSubmit={submit} onKeyDown={submitKey}>
+      {!doc && <h2>new doc in {project}</h2>}
+      <div className="field">
+        <label className="field-label" htmlFor="doc-title">title</label>
+        <input id="doc-title" className="input" name="title" required maxLength={200} defaultValue={doc?.title} autoFocus autoComplete="off" />
+      </div>
+      <div className="field">
+        <div className="field-label">
+          <label htmlFor="doc-body">body <span className="count">markdown</span></label>
+          <span className="tasks-toggle">
+            <button type="button" className="button ghost toggle" aria-pressed={!preview} onClick={() => setPreview(false)}>write</button>
+            <button type="button" className="button ghost toggle" aria-pressed={preview} onClick={() => setPreview(true)}>preview</button>
+          </span>
+        </div>
+        {/* Hidden, not removed, so the draft and its undo history stay. */}
+        <textarea id="doc-body" className="input" name="body" rows={14} value={body} hidden={preview} onChange={(event) => setBody(event.target.value)} />
+        {preview && (body ? <div className="tasks-preview"><Markdown text={body} /></div> : <p className="muted tasks-empty">nothing to preview.</p>)}
+      </div>
+      <p className="form-error" role="alert">{error ?? writes.error}</p>
+      <div className="form-actions">
+        <button type="submit" className="button primary" disabled={pending}>{pending ? 'saving…' : doc ? 'save' : 'create doc'}</button>
+        {onCancel && <button type="button" className="button ghost" disabled={pending} onClick={onCancel}>cancel</button>}
+      </div>
+    </form>
+  )
 }

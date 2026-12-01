@@ -1,0 +1,103 @@
+// The /tasks/api interface as the page uses it: shapes, runtime checks of every success response, and
+// errors that keep the API's code (stale_update, *_not_found) and the current resource of a conflict.
+
+export const api = '/tasks/api'
+export const statuses = ['backlog', 'todo', 'in_progress', 'done', 'canceled'] as const
+export const priorities = ['none', 'low', 'medium', 'high', 'urgent'] as const
+export type Status = (typeof statuses)[number]
+export type Priority = (typeof priorities)[number]
+
+export type Author = { name: string; login: string | null }
+export type Audit = { created_at: string; updated_at: string; created_by: Author; updated_by: Author }
+export type Ref = { id: string; key: string; name: string }
+export type Project = Audit & {
+  id: string; key: string; name: string; description: string; archived: boolean; version: number
+  ticket_count: number; open_ticket_count: number; doc_count: number
+}
+export type TicketSummary = {
+  id: string; key: string; number: number; title: string; status: Status; priority: Priority; labels: string[]
+  comment_count: number; version: number; created_at: string; updated_at: string; project: Ref
+}
+export type Link = { url: string; title: string }
+export type Ticket = TicketSummary & Audit & { body: string; links: Link[] }
+export type Doc = Audit & { id: string; title: string; body: string; project: Ref }
+export type Comment = { id: string; body: string; author: Author; created_at: string }
+export type Page<T> = { items: T[]; total: number; limit: number; offset: number }
+
+type Check = (body: any) => boolean
+const text = (value: unknown) => typeof value === 'string'
+const count = (value: unknown) => Number.isInteger(value) && (value as number) >= 0
+const time = (value: unknown) => typeof value === 'string' && Number.isFinite(Date.parse(value))
+const isAuthor: Check = (body) => text(body?.name) && (body.login === null || text(body.login))
+const isAudit: Check = (body) => time(body?.created_at) && time(body?.updated_at) && isAuthor(body?.created_by) && isAuthor(body?.updated_by)
+const isRef: Check = (body) => text(body?.id) && text(body?.key) && text(body?.name)
+
+export const isProject: Check = (body) => isRef(body) && text(body.description) && typeof body.archived === 'boolean' &&
+  count(body.version) && count(body.ticket_count) && count(body.open_ticket_count) && count(body.doc_count) && isAudit(body)
+export const isTicketSummary: Check = (body) => text(body?.id) && text(body?.key) && count(body?.number) && text(body?.title) &&
+  statuses.includes(body?.status) && priorities.includes(body?.priority) && Array.isArray(body?.labels) && body.labels.every(text) &&
+  count(body?.comment_count) && count(body?.version) && time(body?.created_at) && time(body?.updated_at) && isRef(body?.project)
+export const isTicket: Check = (body) => isTicketSummary(body) && text(body.body) && isAudit(body) &&
+  Array.isArray(body.links) && body.links.every((link: any) => text(link?.url) && text(link?.title))
+export const isDoc: Check = (body) => text(body?.id) && text(body?.title) && text(body?.body) && isRef(body?.project) && isAudit(body)
+export const isComment: Check = (body) => text(body?.id) && text(body?.body) && isAuthor(body?.author) && time(body?.created_at)
+export const isCommentAdded: Check = (body) => isComment(body?.comment) && count(body?.ticket_version)
+export const isPage = (item: Check): Check => (body) =>
+  Array.isArray(body?.items) && body.items.every(item) && count(body?.total) && count(body?.limit) && count(body?.offset)
+
+// A refused request. `code` is the API's stable code; `current` is the resource now stored (409 only).
+export class ApiError extends Error {
+  constructor(readonly status: number, readonly code: string, message: string, readonly current: unknown = null) {
+    super(message)
+  }
+}
+
+export const unreachable = 'cannot reach the tasks service. check the connection and try again.'
+// The text to show for a failed request: fetch throws TypeError when the network fails.
+export const failure = (error: unknown) => (error instanceof TypeError ? unreachable : (error as Error).message)
+
+async function refused(response: Response): Promise<ApiError> {
+  let body: any = null
+  try {
+    body = await response.json()
+  } catch {}
+  const detail = typeof body?.detail === 'string' && body.detail ? body.detail : `request failed (${response.status})`
+  return new ApiError(response.status, typeof body?.code === 'string' ? body.code : '', detail.charAt(0).toLowerCase() + detail.slice(1), body?.current ?? null)
+}
+
+// One request. A refusal throws ApiError; a success must be the shape `valid` accepts (204 gives null).
+export async function request<T>(method: string, path: string, valid: Check | null, body?: object, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(`${api}${path}`, {
+    method, signal, cache: 'no-store', ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  })
+  if (!response.ok) throw await refused(response)
+  if (response.status === 204 || !valid) return null as T
+  const json = await response.json()
+  if (!valid(json)) throw new Error('the tasks service sent a response this page cannot read.')
+  return json
+}
+
+export const get = <T>(path: string, valid: Check, signal?: AbortSignal) => request<T>('GET', path, valid, undefined, signal)
+export const query = (params: Record<string, string | undefined>) =>
+  new URLSearchParams(Object.entries(params).filter((entry): entry is [string, string] => !!entry[1])).toString()
+
+export const ticketPath = (key: string) => `/tickets/${encodeURIComponent(key)}`
+export const projectPath = (key: string) => `/projects/${encodeURIComponent(key)}`
+export const docPath = (id: string) => `/docs/${encodeURIComponent(id)}`
+
+// The form field a 422 detail names first ("title: ...", "links.0.url: ..."), so the page can focus it.
+export function invalidField(error: unknown) {
+  return error instanceof ApiError && error.status === 422 ? /^([a-z_]+)[.:]/.exec(error.message)?.[1] ?? null : null
+}
+
+// Labels as typed: commas or spaces between them, case folded, repeats dropped.
+export const parseLabels = (value: string) => [...new Set(value.toLowerCase().split(/[\s,]+/).filter(Boolean))]
+
+// Links as typed: one per line, the URL first, then an optional title.
+export function parseLinks(value: string): Link[] {
+  return value.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => {
+    const [url, ...title] = line.split(/\s+/)
+    return { url, title: title.join(' ') }
+  })
+}
+export const formatLinks = (links: Link[]) => links.map(({ url, title }) => (title ? `${url} ${title}` : url)).join('\n')
