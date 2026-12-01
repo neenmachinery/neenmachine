@@ -185,8 +185,10 @@ async def sse(app, joined, *, after="", last=None):
 
 
 async def message(frame):
-    cursor, event, data, blank, end = (await frame()).split("\n")
-    assert event == "event: message" and blank == end == ""
+    lines = (await frame()).splitlines()
+    assert len(lines) == 4, "SSE data must survive HTTP client line splitting"
+    cursor, event, data, blank = lines
+    assert event == "event: message" and blank == ""
     assert cursor.startswith("id: ") and data.startswith("data: ")
     return int(cursor[4:]), json.loads(data[6:])
 
@@ -383,7 +385,7 @@ async def test_send_stamps_and_is_idempotent_with_validated_wire_limits(db):
             status=409,
             code="recipient_not_joined",
         )
-        text = "x\ndata: still text\r\n"
+        text = "x\ndata: still text\r\n\u0085\u2028\u2029"
         sent = await send(
             client,
             sender,

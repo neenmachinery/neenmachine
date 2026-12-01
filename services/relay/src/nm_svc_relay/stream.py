@@ -89,7 +89,7 @@ class Notifier:
                         continue  # Renew may have committed concurrently; recheck the lease.
                     after = cursor
                     if expiry > now:
-                        frame = f"id: {after}\nevent: message\ndata: {json.dumps(message, ensure_ascii=False)}\n\n"
+                        frame = f"id: {after}\nevent: message\ndata: {json.dumps(message)}\n\n"
                         if expiry > store.clock():
                             heartbeat = self.loop.time() + HEARTBEAT
                             yield frame
