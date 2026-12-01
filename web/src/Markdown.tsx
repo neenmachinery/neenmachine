@@ -82,10 +82,11 @@ function Image({ src, alt, title, width, height, context }: { src?: string; alt?
 
 let mermaidCount = 0
 let mermaidQueue: Promise<unknown> = Promise.resolve()
-// Mermaid parses and lays out on the main thread (it needs the DOM), and its cost grows about 4x per 2x
-// of a node-only flowchart. The largest real diagram seen is under 1 000 characters; at this size the
-// worst crafted one blocks the page for about NN ms. Larger diagrams draw only when asked.
-export const mermaidCap = 3000
+// Mermaid parses and lays out on the main thread (it needs the DOM), and its cost grows faster than the
+// source. The largest real diagram seen (106 in 165 PR bodies) is 994 characters. At 2 000 characters the
+// worst crafted diagram blocks the page for about 0.6 s; a flat mindmap is ~4x as slow per character, so
+// it gets 500. A larger diagram shows its source and draws only when asked.
+const mermaidCap = (code: string) => /^\s*mindmap\b/m.test(code) ? 500 : 2000
 
 // A mermaid diagram as SVG. Mermaid loads only when a diagram is on the page; strict security sanitizes
 // labels and turns off click handlers. Diagrams render one at a time (mermaid keeps global state).
@@ -93,7 +94,7 @@ function Mermaid({ code }: { code: string }) {
   const [svg, setSvg] = useState<string>()
   const [failed, setFailed] = useState(false)
   const [asked, setAsked] = useState(false)
-  const draw = code.length <= mermaidCap || asked
+  const draw = code.length <= mermaidCap(code) || asked
   useEffect(() => {
     if (!draw) return
     let live = true
