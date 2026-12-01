@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
+import { type KeyboardEvent as KeyEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 
 // Keys typed into a text field are text, and keys in an open menu (move picker, curl help) belong to it: not shortcuts.
 export const typing = (event: KeyboardEvent) => (event.target as HTMLElement).closest('input, textarea, select, [contenteditable=true], .menu') !== null
@@ -92,6 +92,123 @@ export function Menu({ label, icon, text, hotkey, children }: { label: string; i
         setOpen(false)
         if (refocus) button.current?.focus()
       })}</div>}
+    </span>
+  )
+}
+
+// One choice in a filter menu (and later the command palette): `group` heads a section, `hint` sits muted on the right.
+export type Option = { value: string; label: string; group?: string; icon?: ReactNode; hint?: ReactNode }
+
+// The active option after a list key, or null when the key is not a list key. Ends do not wrap.
+export function listStep(key: string, active: number, count: number): number | null {
+  if (key === 'ArrowDown') return Math.min(active + 1, count - 1)
+  if (key === 'ArrowUp') return Math.max(active - 1, 0)
+  if (key === 'Home') return 0
+  if (key === 'End') return count - 1
+  return null
+}
+
+// A listbox of options, with section labels where the group changes. Focus stays on the element that owns
+// `aria-activedescendant` (the listbox itself or a filter input); `${id}-${index}` names each option.
+export function OptionList({ id, options, active, selected, onActive, onPick, ...focus }: {
+  id: string; options: Option[]; active: number; selected?: string; onActive: (index: number) => void; onPick: (option: Option) => void
+  tabIndex?: number; 'aria-activedescendant'?: string; 'aria-label'?: string; onKeyDown?: (event: KeyEvent) => void
+}) {
+  const list = useRef<HTMLDivElement>(null)
+  const icons = options.some((option) => option.icon)
+  // A block body: Chrome's scrollIntoView returns a promise, which React would call as a cleanup.
+  useEffect(() => {
+    list.current?.querySelector(`[id="${id}-${active}"]`)?.scrollIntoView({ block: 'nearest' })
+  }, [id, active])
+  return (
+    <div ref={list} id={id} role="listbox" className="option-list" {...focus}>
+      {options.map((option, index) => <div key={option.value} role="presentation">
+        {option.group && option.group !== options[index - 1]?.group && <div role="presentation" className="option-group">{option.group}</div>}
+        <div id={`${id}-${index}`} role="option" aria-selected={option.value === selected} className={index === active ? 'option active' : 'option'}
+          onPointerMove={() => index !== active && onActive(index)} onPointerDown={(event) => event.preventDefault()} onClick={() => onPick(option)}>
+          {icons && <span className="option-icon">{option.icon}</span>}<span className="option-label">{option.group && <span className="sr-only">{option.group} </span>}{option.label}</span>{option.hint && <span className="option-hint">{option.hint}</span>}
+          <svg className="option-check" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+        </div>
+      </div>)}
+    </div>
+  )
+}
+
+// A Linear-style filter chip: "label value", a popover listbox to pick another value. Lists past 10 options get
+// a type-to-filter box. `active` marks a value that is not the default.
+export function FilterMenu({ label, value, options, onChange, active }: { label: string; value: string; options: Option[]; onChange: (value: string) => void; active?: boolean }) {
+  const [open, setOpen] = useState(false)
+  const [text, setText] = useState('')
+  const [index, setIndex] = useState(0)
+  const anchor = useRef<HTMLSpanElement>(null)
+  const button = useRef<HTMLButtonElement>(null)
+  const id = useId()
+  const current = options.find((option) => option.value === value)
+  const filterable = options.length > 10
+  const needle = text.trim().toLowerCase()
+  const shown = needle ? options.filter((option) => `${option.group ?? ''} ${option.label}`.toLowerCase().includes(needle)) : options
+
+  // A tap on a touch screen leaves focus on the button, so the filter box does not pull up the on-screen keyboard.
+  const focusIn = useRef(true)
+  const show = (byKey: boolean) => {
+    focusIn.current = byKey || matchMedia('(pointer: fine)').matches
+    setText('')
+    setIndex(Math.max(0, options.findIndex((option) => option.value === value)))
+    setOpen(true)
+  }
+  const close = (refocus: boolean) => {
+    setOpen(false)
+    if (refocus) button.current?.focus()
+  }
+  const pick = (option: Option) => {
+    close(true)
+    if (option.value !== value) onChange(option.value)
+  }
+
+  useEffect(() => {
+    if (!open) return
+    if (focusIn.current) anchor.current?.querySelector<HTMLElement>('.menu input, .menu [role=listbox]')?.focus()
+    const onPointerDown = (event: PointerEvent) => {
+      if (!anchor.current?.contains(event.target as Node)) setOpen(false)
+    }
+    window.addEventListener('pointerdown', onPointerDown)
+    return () => window.removeEventListener('pointerdown', onPointerDown)
+  }, [open])
+
+  // Escape closes this layer only; Tab closes and lets focus move on from the button.
+  const onKeyDown = (event: KeyEvent) => {
+    const next = listStep(event.key, index, shown.length)
+    if (next !== null) setIndex(Math.max(next, 0))
+    else if (event.key === 'Enter' && shown[index]) pick(shown[index])
+    else if (event.key === 'Escape') close(true)
+    else if (event.key === 'Tab') return close(true)
+    else return
+    event.preventDefault()
+    event.stopPropagation()
+  }
+  const descendant = shown.length ? `${id}-${index}` : undefined
+
+  return (
+    <span ref={anchor} className="menu-anchor filter-menu">
+      <button ref={button} type="button" className={active ? 'button filter active' : 'button filter'} aria-haspopup="listbox" aria-expanded={open}
+        aria-controls={open ? id : undefined} onClick={(event) => (open ? close(false) : show(event.detail === 0))}
+        onKeyDown={(event) => {
+          if (event.key !== 'ArrowDown' || open) return
+          event.preventDefault()
+          show(true)
+        }}>
+        <span className={active ? 'filter-name' : 'sr-only'}>{label}</span>
+        <span className="filter-value">{current?.group && <>{current.group} </>}{current?.label ?? value}</span>
+        <svg className="glyph" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+      </button>
+      {open && <div className="menu filter-pop">
+        {filterable && <input className="option-filter" type="text" role="combobox" aria-label={`filter ${label}`} placeholder={`filter ${label}…`}
+          aria-expanded="true" aria-controls={id} aria-autocomplete="list" aria-activedescendant={descendant} autoComplete="off" spellCheck={false}
+          value={text} onChange={(event) => { setText(event.target.value); setIndex(0) }} onKeyDown={onKeyDown} />}
+        <OptionList id={id} options={shown} active={index} selected={value} onActive={setIndex} onPick={pick} aria-label={label}
+          {...(filterable ? {} : { tabIndex: -1, 'aria-activedescendant': descendant, onKeyDown })} />
+        {shown.length === 0 && <p className="option-empty">no match</p>}
+      </div>}
     </span>
   )
 }
