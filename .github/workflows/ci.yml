@@ -31,3 +31,5 @@ jobs:
         working-directory: web
       - run: bun run --bun build
         working-directory: web
+      - run: bun run test
+        working-directory: web
