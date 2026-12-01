@@ -1,0 +1,356 @@
+import io
+import json
+from contextlib import closing
+from dataclasses import asdict
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from nm_svc_activity import linear, runner, store
+from nm_svc_activity.model import NotConfigured
+
+_FAKE_KEY = "fixture-placeholder-not-a-credential"
+_NOW = "2026-12-01T11:02:00Z"
+
+
+@pytest.fixture
+def responses(monkeypatch):
+    data = json.loads(
+        (Path(__file__).parent / "fixtures/linear_activity.json").read_text()
+    )
+    data["notifications"] = {
+        "data": {
+            "notifications": {
+                "nodes": [],
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+            }
+        }
+    }
+    calls = []
+
+    class FixtureConnection:
+        def __init__(self, host, *, timeout):
+            assert host == "api.linear.app" and 0 < timeout <= 15
+
+        def request(self, method, path, body, headers):
+            assert method == "POST" and path == "/graphql"
+            assert headers["Authorization"] == _FAKE_KEY
+            request = json.loads(body)
+            operation = (
+                request["query"]
+                .split()[1]
+                .split("(")[0]
+                .removeprefix("Activity")
+                .lower()
+            )
+            assert request["query"].lstrip().startswith("query ")
+            calls.append((operation, request["variables"]))
+
+        def getresponse(self):
+            operation, variables = calls[-1]
+            payload = data[operation]
+            if callable(payload):
+                payload = payload(variables)
+            response = io.BytesIO(json.dumps(payload).encode())
+            response.status = 200
+            return response
+
+        def close(self):
+            pass
+
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=UTC):
+            return cls.fromisoformat(_NOW).astimezone(tz)
+
+    monkeypatch.setattr(linear, "HTTPSConnection", FixtureConnection)
+    monkeypatch.setattr(linear, "datetime", FixedClock)
+    monkeypatch.setenv("LINEAR_API_KEY", _FAKE_KEY)
+    return data, calls
+
+
+def test_poll_maps_viewer_activity_and_replays_stable_ids(responses):
+    data, calls = responses
+    events, cursor = linear.poll(None)
+    assert [(event.kind, event.title) for event in events] == [
+        ("issue_assigned", "assigned to Sam Example ENG-12 Fix login"),
+        ("issue_closed", "closed ENG-12 Fix login"),
+        ("issue_state", "changed state to In Progress on ENG-12 Fix login"),
+        ("issue_closed", "closed ENG-12 Fix login"),
+        ("issue_assigned", "assigned to Alex Example ENG-12 Fix login"),
+        ("issue_assigned", "assigned to Sam Example ENG-13 Fix signout"),
+        ("issue_created", "created ENG-13 Fix signout"),
+        ("issue_assigned", "assigned to Sam Example ENG-14 Fix footer"),
+        ("comment", "commented on ENG-12 Fix login"),
+    ]
+    assert events[3].occurred_at == "2026-12-01T10:50:00.000000Z"
+    assert events[1].actor is None
+    assert asdict(events[-1]) == {
+        "source": "linear",
+        "kind": "comment",
+        "title": "commented on ENG-12 Fix login",
+        "url": "https://linear.app/example/issue/ENG-12/fix-login#comment-494631e0-4b3f-4bdb-beac-d67262f24397",
+        "scope": "ENG",
+        "actor": "Alex Example",
+        "occurred_at": "2026-12-01T10:51:23.000000Z",
+        "external_id": "comment:494631e0-4b3f-4bdb-beac-d67262f24397",
+        "extra": {},
+    }
+    assert len({event.external_id for event in events}) == len(events)
+    assert calls[2][1]["window"] == {"gte": "2026-11-30T11:02:00Z"}
+    assert calls[2][1]["until"] == cursor == _NOW
+    assert calls[3][1]["viewer"] == data["viewer"]["data"]["viewer"]["id"]
+
+    replay, _ = linear.poll(cursor)
+    assert calls[6][1]["window"] == {"gte": "2026-12-01T10:57:00Z"}
+    assert {event.external_id for event in replay} == {
+        events[0].external_id,
+        events[-1].external_id,
+    }
+
+
+def test_issue_updated_past_watermark_keeps_earlier_transition(responses):
+    data, calls = responses
+    moving, first, _ = data["issues"]["data"]["issues"]["nodes"]
+    moving["updatedAt"] = "2026-12-01T11:00:00Z"
+
+    def issues(variables):
+        if variables["after"] is None:
+            nodes, after = [first], "opaque-issues"
+            moving["updatedAt"] = "2026-12-01T11:03:00Z"
+        else:
+            assert variables["after"] == "opaque-issues"
+            window = variables["window"]
+            nodes = (
+                [moving]
+                if window["gte"] <= moving["updatedAt"] < window.get("lt", "9999")
+                else []
+            )
+            after = None
+        return {
+            "data": {
+                "issues": {
+                    "nodes": nodes,
+                    "pageInfo": {"hasNextPage": after is not None, "endCursor": after},
+                }
+            }
+        }
+
+    data["issues"] = issues
+    events, cursor = linear.poll(None)
+    assert any(
+        event.external_id == "state:83ce4147-cd72-42ef-bab7-ec5e108b7802"
+        for event in events
+    ), "an edit beyond the watermark must not hide the earlier closure"
+    assert cursor == _NOW
+    assert [operation for operation, _ in calls] == [
+        "viewer",
+        "notifications",
+        "issues",
+        "issues",
+        "comments",
+    ]
+
+
+def test_assignment_and_unassignment_between_polls(responses):
+    data, calls = responses
+    issues = data["issues"]["data"]["issues"]["nodes"]
+    issue = issues.pop(0)
+    issue["creator"] = issue["assignee"]
+    issue["assignee"] = None
+    unassignment, *_, assignment = issue["history"]["nodes"]
+    unassignment.update(toAssigneeId=None, toAssignee=None)
+    assignment["createdAt"] = "2026-12-01T10:59:00Z"
+    issue["history"]["nodes"] = [unassignment, assignment]
+    data["notifications"]["data"]["notifications"]["nodes"] = [
+        {"issue": issue},
+        {"issue": issue},
+    ]
+    expected = [f"assignee:{unassignment['id']}", f"assignee:{assignment['id']}"]
+
+    def assignment_ids(events):
+        return [
+            event.external_id
+            for event in events
+            if event.kind == "issue_assigned" and "ENG-12" in event.title
+        ]
+
+    events, cursor = linear.poll("2026-12-01T10:57:00Z")
+    assert assignment_ids(events) == expected, "notifications recover both changes"
+    assert (
+        "notifications",
+        {"after": None, "window": {"gte": "2026-12-01T10:52:00Z", "lt": cursor}},
+    ) in calls
+    issues.append(issue)  # A later poll may discover the issue via both queries.
+    replay, _ = linear.poll(cursor)
+    assert assignment_ids(replay) == expected
+
+
+def test_creation_history_prevents_duplicate_initial_assignment(responses):
+    events, _ = linear.poll(None)
+    assert [
+        event.external_id
+        for event in events
+        if event.kind == "issue_assigned" and "ENG-13" in event.title
+    ] == ["assignee:83ce4147-cd72-42ef-bab7-ec5e108b7807"], (
+        "the issue has one initial assignment, represented by its history record"
+    )
+
+
+def test_poll_returns_partial_results_at_page_limit(responses, monkeypatch):
+    data, calls = responses
+    monkeypatch.setattr(linear, "_PAGE_LIMIT", 1)
+    data["issues"]["data"]["issues"]["pageInfo"] = {
+        "hasNextPage": True,
+        "endCursor": "opaque-issues",
+    }
+    events, cursor = linear.poll(None)
+    assert len(events) == 8 and cursor == _NOW
+    assert [operation for operation, _ in calls] == [
+        "viewer",
+        "notifications",
+        "issues",
+    ]
+
+
+def test_state_changes_on_former_assignment_use_history_pages(responses):
+    data, calls = responses
+    issue = data["issues"]["data"]["issues"]["nodes"][0]
+    issue["creator"] = issue["assignee"]
+    history = issue["history"]["nodes"]
+    issue["history"] = {
+        "nodes": history[:1],
+        "pageInfo": {"hasNextPage": True, "endCursor": "opaque-history"},
+    }
+    data["history"] = {
+        "data": {
+            "issue": {
+                "history": {
+                    "nodes": history[1:],
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                }
+            }
+        }
+    }
+    events, _ = linear.poll(None)
+    assert [event.kind for event in events if "ENG-12" in event.title] == [
+        "issue_assigned",
+        "issue_closed",
+        "issue_state",
+        "issue_closed",
+        "issue_assigned",
+        "comment",
+    ]
+    assert calls[3] == ("history", {"issue": issue["id"], "after": "opaque-history"})
+
+
+def test_run_request_budget_commits_partial_poll(
+    responses, monkeypatch, tmp_path, caplog
+):
+    data, calls = responses
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
+    store.initialize()
+    old_cursor = "2026-12-01T10:57:00Z"
+    with closing(store.open_db()) as db, db:
+        db.execute(
+            "UPDATE source_state SET cursor = ? WHERE name = 'linear'", (old_cursor,)
+        )
+    issue = data["issues"]["data"]["issues"]["nodes"][0]
+    history = issue["history"]
+    issue["history"] = {
+        "nodes": history["nodes"][:1],
+        "pageInfo": {"hasNextPage": True, "endCursor": "opaque-history"},
+    }
+    data["history"] = {"data": {"issue": {"history": history}}}
+    data["notifications"]["data"]["notifications"]["nodes"] = [{"issue": issue}]
+    monkeypatch.setattr(linear, "_REQUEST_LIMIT", 3)
+    error = None
+    try:
+        runner.poll_linear()
+    except RuntimeError as exc:
+        error = exc  # Check the stored cursor even if the old poll raises.
+    with closing(store.open_db()) as db:
+        cursor, status = db.execute(
+            "SELECT cursor, status FROM source_state WHERE name = 'linear'"
+        ).fetchone()
+        ids = {row[0] for row in db.execute("SELECT external_id FROM events")}
+    assert cursor == _NOW, "a truncated poll must advance the stored cursor"
+    assert status == "ok" and error is None
+    assert ids == {
+        f"assignee:{history['nodes'][0]['id']}",
+        f"state:{history['nodes'][1]['id']}",
+        f"state:{history['nodes'][2]['id']}",
+    }
+    assert [operation for operation, _ in calls] == [
+        "viewer",
+        "notifications",
+        "history",
+    ]
+    assert (
+        sum("Linear poll truncated" in record.message for record in caplog.records) == 1
+    )
+
+    calls.clear()
+    monkeypatch.setattr(linear, "_REQUEST_LIMIT", 50)
+    runner.poll_linear()
+    assert calls[1] == (
+        "notifications",
+        {"after": None, "window": {"gte": "2026-12-01T10:57:00Z", "lt": _NOW}},
+    )
+
+
+def test_missing_key_is_not_configured(monkeypatch):
+    monkeypatch.delenv("LINEAR_API_KEY", raising=False)
+
+    def unexpected_connection(*args, **kwargs):
+        pytest.fail("missing key must not open a connection")
+
+    monkeypatch.setattr(linear, "HTTPSConnection", unexpected_connection)
+    with pytest.raises(NotConfigured):
+        linear.poll(None)
+
+
+def test_graphql_error_does_not_expose_key(responses, caplog):
+    data, _ = responses
+    data["issues"]["errors"] = [{"message": f"Invalid authorization: {_FAKE_KEY}"}]
+    with pytest.raises(RuntimeError, match="Linear GraphQL query failed") as failure:
+        linear.poll(None)
+    assert _FAKE_KEY not in str(failure.value)
+    assert _FAKE_KEY not in caplog.text
+    assert failure.value.__context__ is None
+
+
+def test_failed_linear_poll_keeps_cursor_and_stored_events(
+    responses, monkeypatch, tmp_path
+):
+    data, _ = responses
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
+    store.initialize()
+    runner.poll_linear()
+    runner.poll_linear()
+    before = store.list_events(
+        source="linear", kinds=set(), q=None, before=None, limit=50
+    )
+    assert len(before["events"]) == 9
+
+    class LaterClock(datetime):
+        @classmethod
+        def now(cls, tz=UTC):
+            return cls.fromisoformat("2026-12-01T11:07:00Z").astimezone(tz)
+
+    monkeypatch.setattr(linear, "datetime", LaterClock)
+    data["comments"]["data"]["comments"]["pageInfo"] = {
+        "hasNextPage": True,
+        "endCursor": None,
+    }
+    with pytest.raises(RuntimeError, match="^linear poll failed$"):
+        runner.poll_linear()
+    assert (
+        store.list_events(source="linear", kinds=set(), q=None, before=None, limit=50)
+        == before
+    )
+    with closing(store.open_db()) as db:
+        state = db.execute(
+            "SELECT cursor, status FROM source_state WHERE name = 'linear'"
+        ).fetchone()
+    assert tuple(state) == (_NOW, "failed")

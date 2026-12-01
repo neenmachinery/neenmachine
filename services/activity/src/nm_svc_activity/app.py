@@ -10,7 +10,7 @@ from nm_core.manifest import load_manifest
 from nm_core.scheduler import run_scheduler
 from nm_core.web import install_guard
 
-from . import store
+from . import linear, store
 from .model import KINDS
 
 KNOWN_KINDS = frozenset(kind for kinds in KINDS.values() for kind in kinds)
@@ -73,7 +73,12 @@ def events(
 @app.get(f"{manifest.route}/api/sources")
 def sources(response: Response):
     response.headers["Cache-Control"] = "no-store"
-    return store.list_sources()
+    report = store.list_sources()
+    if not linear.is_configured():
+        for source in report["sources"]:
+            if source["name"] == "linear":
+                source.update(status="not_configured", error=None)
+    return report
 
 
 @app.get(f"{manifest.route}/healthz")

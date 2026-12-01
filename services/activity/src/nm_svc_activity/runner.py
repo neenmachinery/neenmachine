@@ -4,12 +4,8 @@ from datetime import UTC, datetime
 
 from nm_core.github import GitHubError
 
-from . import github, neenmachine, store
-from .model import Event, utc_timestamp
-
-
-class NotConfigured(Exception):
-    """A source has no credential or configuration yet."""
+from . import github, linear, neenmachine, store
+from .model import Event, NotConfigured, utc_timestamp
 
 
 def run_poll(
@@ -56,3 +52,7 @@ def poll_github() -> None:
 
 def poll_neenmachine() -> None:
     run_poll("neenmachine", neenmachine.poll)
+
+
+def poll_linear() -> None:
+    run_poll("linear", linear.poll)

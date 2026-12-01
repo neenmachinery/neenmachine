@@ -33,6 +33,10 @@ KINDS = {
 }
 
 
+class NotConfigured(Exception):
+    """A source has no credential or configuration yet."""
+
+
 @dataclass(frozen=True)
 class Event:
     source: str

@@ -1,0 +1,314 @@
+import json
+import logging
+import os
+from datetime import UTC, datetime, timedelta
+from http.client import HTTPException, HTTPSConnection
+from itertools import chain
+
+from .model import Event, NotConfigured, utc_timestamp
+
+_LOG = logging.getLogger("nm_core.activity.linear")
+_PAGE_LIMIT = 5
+_REQUEST_LIMIT = 50
+_OVERLAP = timedelta(minutes=5)
+_ISSUE_LABEL = "identifier title team { key }"
+_HISTORY = """
+    nodes {
+        id createdAt actor { id displayName }
+        fromAssigneeId fromAssignee { displayName } toAssigneeId toAssignee { displayName }
+        toStateId toState { name type }
+    }
+    pageInfo { hasNextPage endCursor }
+"""
+_ISSUE_FIELDS = f"""
+    id createdAt url {_ISSUE_LABEL}
+    creator {{ id displayName }} assignee {{ id displayName }}
+    history(first: 1) {{ {_HISTORY} }}
+"""
+_ISSUES = f"""
+query ActivityIssues($window: DateComparator!, $until: DateTimeOrDuration!,
+                     $after: String, $viewer: ID!) {{
+    issues(first: 250, after: $after, orderBy: createdAt, includeArchived: true,
+           filter: {{updatedAt: $window, createdAt: {{lt: $until}}, or: [
+               {{creator: {{id: {{eq: $viewer}}}}}},
+               {{assignee: {{id: {{eq: $viewer}}}}}},
+               {{activity: {{some: {{user: {{id: {{eq: $viewer}}}}}}}}}}
+           ]}}) {{
+        nodes {{ {_ISSUE_FIELDS} }}
+        pageInfo {{ hasNextPage endCursor }}
+    }}
+}}
+"""
+_NOTIFICATIONS = f"""
+query ActivityNotifications($window: DateComparator!, $after: String) {{
+    notifications(first: 250, after: $after, orderBy: createdAt, includeArchived: true,
+                  filter: {{createdAt: $window, type: {{in: [
+                      "issueAssignedToYou", "issueUnassignedFromYou"
+                  ]}}}}) {{
+        nodes {{ ... on IssueNotification {{ issue {{ {_ISSUE_FIELDS} }} }} }}
+        pageInfo {{ hasNextPage endCursor }}
+    }}
+}}
+"""
+_COMMENTS = f"""
+query ActivityComments($window: DateComparator!, $until: DateTimeOrDuration!,
+                       $after: String, $viewer: ID!) {{
+    comments(first: 250, after: $after, orderBy: createdAt, includeArchived: true,
+             filter: {{updatedAt: $window, createdAt: {{lt: $until}},
+                       user: {{id: {{eq: $viewer}}}}, issue: {{null: false}}}}) {{
+        nodes {{ id createdAt url user {{ id displayName }} issue {{ {_ISSUE_LABEL} }} }}
+        pageInfo {{ hasNextPage endCursor }}
+    }}
+}}
+"""
+_MORE_HISTORY = f"""
+query ActivityHistory($issue: String!, $after: String!) {{
+    issue(id: $issue) {{ history(first: 20, after: $after) {{ {_HISTORY} }} }}
+}}
+"""
+
+
+class _PollFailure(RuntimeError):
+    """A failure message safe to put in a run receipt."""
+
+
+class _PollLimit(Exception):
+    """Stop collecting events without failing the poll."""
+
+
+def _query(conn, key, query, **variables):
+    conn.request(
+        "POST",
+        "/graphql",
+        json.dumps({"query": query, "variables": variables}),
+        {"Authorization": key, "Content-Type": "application/json"},
+    )
+    with conn.getresponse() as response:
+        if response.status != 200:
+            raise _PollFailure("Linear HTTP request failed")
+        payload = json.load(response)
+    if payload.get("errors"):
+        raise _PollFailure("Linear GraphQL query failed")
+    return payload["data"]
+
+
+def _next(page):
+    info = page["pageInfo"]
+    if not info["hasNextPage"]:
+        return None
+    if not info["endCursor"]:
+        raise _PollFailure("Linear omitted a continuation cursor")
+    return info["endCursor"]
+
+
+def _date(value):
+    return datetime.fromisoformat(value).astimezone(UTC)
+
+
+def _stamp(date):
+    return date.isoformat().replace("+00:00", "Z")
+
+
+def _event(issue, kind, action, record, actor, external_id):
+    url = record["url"] if kind == "comment" else issue["url"]
+    return Event(
+        source="linear",
+        kind=kind,
+        title=f"{action} {issue['identifier']} {issue['title']}",
+        url=url if url.startswith("https://linear.app/") else None,
+        scope=issue["team"]["key"],
+        actor=(actor or {}).get("displayName"),
+        occurred_at=utc_timestamp(_date(record["createdAt"])),
+        external_id=external_id,
+        extra={},
+    )
+
+
+def _assignment_action(assignee_id, assignee):
+    if not assignee_id:
+        return "unassigned"
+    name = (assignee or {}).get("displayName")
+    return f"assigned to {name}" if name else "assigned"
+
+
+def _change_events(issue, change, viewer, assignee_id, initial):
+    old, new = change["fromAssigneeId"], change["toAssigneeId"]
+    actor = change["actor"] or {}
+    creator_id = (issue["creator"] or {}).get("id")
+    if old != new and (
+        viewer in (old, new, actor.get("id")) or initial and creator_id == viewer
+    ):
+        action = _assignment_action(new, change["toAssignee"])
+        yield _event(
+            issue, "issue_assigned", action, change, actor, f"assignee:{change['id']}"
+        )
+    if change["toStateId"] and viewer in (
+        creator_id,
+        assignee_id,
+        old,
+        new,
+        actor.get("id"),
+    ):
+        state = change["toState"] or {}
+        closed = state.get("type") in ("completed", "canceled")
+        kind = "issue_closed" if closed else "issue_state"
+        action = (
+            "closed"
+            if closed
+            else f"changed state to {state.get('name', 'unknown')} on"
+        )
+        yield _event(issue, kind, action, change, actor, f"state:{change['id']}")
+
+
+def _creation_events(issue, viewer, assignee_id, assignee, has_initial_history):
+    creator = issue["creator"] or {}
+    created = creator.get("id") == viewer
+    if created:
+        yield _event(
+            issue, "issue_created", "created", issue, creator, f"created:{issue['id']}"
+        )
+    if not has_initial_history and assignee_id and (assignee_id == viewer or created):
+        action = _assignment_action(assignee_id, assignee)
+        yield _event(
+            issue, "issue_assigned", action, issue, creator, f"initial:{issue['id']}"
+        )
+
+
+def _issue_events(issue, history, since, until, viewer):
+    created = _date(issue["createdAt"])
+    assignee = issue["assignee"] or {}
+    assignee_id = assignee.get("id")
+    has_initial_history = False
+    for change in history:
+        when = _date(change["createdAt"])
+        if when < since:
+            break
+        old, new = change["fromAssigneeId"], change["toAssigneeId"]
+        initial = when == created and old is None and new is not None
+        has_initial_history |= initial
+        if when < until:
+            yield from _change_events(issue, change, viewer, assignee_id, initial)
+        # Rewind even changes after the watermark to recover the assignee at each event.
+        if old != new:
+            assignee_id, assignee = old, change["fromAssignee"]
+    # Creation needs a complete rewind; a truncated history skips this inference.
+    if since <= created < until:
+        yield from _creation_events(
+            issue, viewer, assignee_id, assignee, has_initial_history
+        )
+
+
+def _history(issue, query):
+    page = issue["history"]
+    after = None
+    for _ in range(_PAGE_LIMIT):
+        if after is not None:
+            page = query(_MORE_HISTORY, issue=issue["id"], after=after)["issue"][
+                "history"
+            ]
+        after = _next(page)
+        yield from page["nodes"]
+        if after is None:
+            return
+    raise _PollLimit("issue history page limit")
+
+
+def _nodes(query, name, document, variables):
+    after = None
+    for _ in range(_PAGE_LIMIT):
+        page = query(document, after=after, **variables)[name]
+        after = _next(page)
+        yield from page["nodes"]
+        if after is None:
+            return
+    raise _PollLimit(f"{name} page limit")
+
+
+def _poll(cursor, query):
+    until = datetime.now(UTC)
+    since = _date(cursor) - _OVERLAP if cursor else until - timedelta(days=1)
+    viewer = query("query ActivityViewer { viewer { id } }")["viewer"]["id"]
+    # Never cap mutable updatedAt: an edit during pagination would eject the issue.
+    # Bound by creation time, page count, and the watermark on emitted issue history.
+    variables = {
+        "window": {"gte": _stamp(since)},
+        "until": _stamp(until),
+        "viewer": viewer,
+    }
+    notifications = _nodes(
+        query,
+        "notifications",
+        _NOTIFICATIONS,
+        {"window": {"gte": _stamp(since), "lt": _stamp(until)}},
+    )
+    # Favor transient assignments in the inbox if the poll hits a limit.
+    issues = chain(
+        (node["issue"] for node in notifications),
+        _nodes(query, "issues", _ISSUES, variables),
+    )
+    events = []
+    seen = set()
+    try:
+        for issue in issues:
+            if issue["id"] in seen:
+                continue
+            seen.add(issue["id"])
+            events.extend(
+                _issue_events(issue, _history(issue, query), since, until, viewer)
+            )
+        for comment in _nodes(query, "comments", _COMMENTS, variables):
+            if comment["issue"] and (comment["user"] or {}).get("id") == viewer:
+                events.append(
+                    _event(
+                        comment["issue"],
+                        "comment",
+                        "commented on",
+                        comment,
+                        comment["user"],
+                        f"comment:{comment['id']}",
+                    )
+                )
+    except _PollLimit as limit:
+        _LOG.warning("Linear poll truncated: %s", limit)
+    return events, _stamp(until)
+
+
+def _api_key() -> str:
+    return os.environ.get("LINEAR_API_KEY", "").strip()
+
+
+def is_configured() -> bool:
+    return bool(_api_key())
+
+
+def poll(cursor: str | None) -> tuple[list[Event], str]:
+    key = _api_key()
+    if not key:
+        raise NotConfigured
+    conn = HTTPSConnection("api.linear.app", timeout=10)
+    remaining = _REQUEST_LIMIT
+
+    def query(document, **variables):
+        nonlocal remaining
+        if remaining == 0:
+            raise _PollLimit("request budget")
+        remaining -= 1
+        return _query(conn, key, document, **variables)
+
+    try:
+        return _poll(cursor, query)
+    except (
+        OSError,
+        HTTPException,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        IndexError,
+        OverflowError,
+    ):
+        # Never attach provider bodies, parsing errors or request headers to a run receipt.
+        error = "Linear poll failed"
+    finally:
+        conn.close()
+    raise RuntimeError(error)
