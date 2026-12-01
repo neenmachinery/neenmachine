@@ -86,7 +86,7 @@ function JobFacts({ job }: { job: Job }) {
       <h3>{job.name}</h3>
       <dl className="facts">
         <div><dt>cron</dt><dd><code>{job.cron}</code></dd></div>
-        <div><dt>last run</dt><dd>{job.last_run_at ? <><Time iso={job.last_run_at} />{failed(job) ? <strong className="failed"> {job.status}</strong> : ' ok'}</>
+        <div><dt>last run</dt><dd>{job.last_run_at ? <><Time iso={job.last_run_at} /><span className={failed(job) ? 'failed' : 'muted'}> · {job.status}</span></>
           : job.status === 'unreadable' ? 'history unreadable' : 'not run yet'}</dd></div>
         {job.next_run_at && <div><dt>next run</dt><dd><Time iso={job.next_run_at} /></dd></div>}
       </dl>
