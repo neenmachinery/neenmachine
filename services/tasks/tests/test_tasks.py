@@ -445,6 +445,11 @@ def test_author_precedence_and_shared_guard(client, monkeypatch):
         ),
         (
             "/projects/NM/tickets",
+            {"title": "x", "links": [{"url": "/x", "title": "x" * 201}]},
+            "links.0.title",
+        ),
+        (
+            "/projects/NM/tickets",
             {"title": "x", "links": [{"url": "/x", "kind": "file"}]},
             "links.0.kind",
         ),

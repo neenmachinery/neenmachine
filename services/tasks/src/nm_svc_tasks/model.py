@@ -116,7 +116,7 @@ class ProjectPatch(Patch):
 
 class Link(Payload):
     url: Annotated[str, StringConstraints(strip_whitespace=True), AfterValidator(_url)]
-    title: Annotated[str, StringConstraints(strip_whitespace=True)] = ""
+    title: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] = ""
 
 
 Labels = Annotated[list[Label], Field(max_length=20)]

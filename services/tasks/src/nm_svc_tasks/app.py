@@ -1,5 +1,6 @@
 """The guarded JSON interface for projects, tickets, docs, and the tasks outbox."""
 
+import logging
 from asyncio import to_thread
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal
@@ -7,6 +8,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from nm_core.logging import configure_logging
 from nm_core.web import install_guard
 
 from . import storage
@@ -27,9 +29,12 @@ from .model import (
     event_cursor,
 )
 
+logger = logging.getLogger("nm_core.tasks")
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    configure_logging("tasks")
     await to_thread(storage.initialize)
     yield
 
@@ -64,6 +69,7 @@ async def request_error(request: Request, exc: RequestValidationError):
 
 @app.exception_handler(Exception)
 async def unexpected_error(request: Request, exc: Exception):
+    logger.exception("unexpected tasks request failure", exc_info=exc)
     return JSONResponse(
         {"detail": "tasks could not complete the request.", "code": "internal_error"},
         status_code=500,
