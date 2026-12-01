@@ -11,6 +11,7 @@ from pathlib import Path
 from xml.parsers.expat import ExpatError
 
 from nm_core.config import load_env, read_env
+from nm_core.github import credential_available
 from nm_core.manifest import LOOPBACK, Manifest
 
 from .render import service_args
@@ -86,6 +87,8 @@ def doctor(
     except (OSError, ValueError):
         file_values = {}
         report(".env", False, "", "could not load configuration")
+
+    report("GitHub credential", credential_available(), "ok", "missing")
 
     try:
         config = _read_json(

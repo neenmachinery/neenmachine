@@ -84,6 +84,17 @@ def test_doctor_reports_problems_without_values(
 
     def execute(command, **kwargs):
         commands.append(command)
+        if command[0] == "gh":
+            return subprocess.CompletedProcess(
+                command,
+                int(missing),
+                stdout=(
+                    b'HTTP/2.0 200 OK\r\n\r\n{"login":"dummy-login"}'
+                    if not missing
+                    else b""
+                ),
+                stderr=b"dummy-stderr",
+            )
         if command[0] == "caddy":
             data = {
                 "admin": {"listen": "127.0.0.1:2019"},
@@ -114,6 +125,7 @@ def test_doctor_reports_problems_without_values(
     output = capsys.readouterr()
     assert "PRESENT_KEY" not in os.environ
     assert message in output.out
+    assert f"GitHub credential: {'missing' if missing else 'ok'}" in output.out
     assert "hello secret PRESENT_KEY: present" in output.out
     assert (
         f"hello secret OTHER_KEY: {'missing' if missing else 'present'}" in output.out
@@ -121,6 +133,7 @@ def test_doctor_reports_problems_without_values(
     assert "dummy-" not in output.out + output.err
     assert "host.example.invalid" not in output.out
     assert commands == [
+        ("gh", "api", "--method", "GET", "--include", "--", "user"),
         ("caddy", "adapt", "--config", str(config), "--adapter", "caddyfile"),
         ("/example/Tailscale", "serve", "status", "--json"),
     ]
@@ -163,6 +176,7 @@ def test_doctor_uses_service_environment(
         )
 
     monkeypatch.setattr("nm_platform.doctor._read_json", lambda *_: {})
+    monkeypatch.setattr("nm_platform.doctor.credential_available", lambda: True)
     cli.doctor(
         tmp_path,
         tmp_path,
