@@ -4,56 +4,134 @@ import remarkGfm from 'remark-gfm'
 import remarkParse from 'remark-parse'
 import remarkRehype from 'remark-rehype'
 import { unified } from 'unified'
+import { maxCells } from './csv'
 import { highlight } from './highlight'
 
 // The parse of untrusted markdown (PR, issue, comment and ticket bodies, markdown files) the way GitHub
 // shows it: GFM, plus raw HTML that passes the sanitizer's GitHub schema (details, summary, img, br, sub,
 // sup, kbd; no script, style, iframe, on* attributes, javascript: or data: URLs; comments drop).
-// It runs in markdown.worker.ts: crafted bodies can make the parser slow (quadratic emphasis, deep
+// It runs in text.worker.ts: crafted bodies can make the parser slow (quadratic emphasis, deep
 // nesting), and the page bounds that with a deadline there instead of guarding each pattern here.
+// Every decision that reads the text is made here too (link and image targets, fence sources, which
+// diagrams draw), so the page only maps the tree to elements.
 // `repo` (owner/name) is the GitHub repository the text belongs to: it links @user, #123, owner/repo#123
-// and commit shas. Returns sanitized hast as plain JSON.
-export function parseMarkdown(text: string, repo?: string): Hast {
-  const processor = unified().use(remarkParse).use(remarkGfm).use(remarkRefs, repo)
+// and commit shas, and resolves relative links and images. `event` is the activity event the text comes
+// from: images on auth-gated hosts load through its image proxy. Returns sanitized hast as plain JSON.
+export type ParseContext = { repo?: string; event?: number | string }
+
+export function parseMarkdown(text: string, context: ParseContext = {}): Hast {
+  const processor = unified().use(remarkParse).use(remarkGfm).use(remarkRefs, context.repo)
     // The sanitizer prefixes every id with `user-content-` (so text cannot clobber the page's own ids).
     .use(remarkRehype, { allowDangerousHtml: true, clobberPrefix: '' })
-    .use(rehypeRaw).use(rehypeSanitize).use(() => (tree: Hast) => flattenDeep(tree))
+    .use(rehypeRaw).use(rehypeSanitize).use(() => (tree: Hast) => finish(tree, context))
   return processor.runSync(processor.parse(text), text) as Hast
 }
 
-// `html` is set on the `code` of a fence in a known language: highlight.js output (escaped text and <span class>).
-export type Hast = { type: string; tagName?: string; value?: string; properties?: { className?: unknown }; children?: Hast[]; html?: string }
+// Fields the parse adds for the page (all after the sanitizer):
+// - on the `code` of a fence whose children are all text: `source`, its text; `html`, highlight.js output
+//   (escaped text and <span class>) for a known language; `mermaid` for a mermaid fence.
+// - on an `img`: `link`, where the image can be seen when it cannot load; `host`, the site that link names.
+export type Hast = {
+  type: string; tagName?: string; value?: string; properties?: Record<string, unknown>; children?: Hast[]
+  source?: string; html?: string; mermaid?: 'draw' | 'ask'; link?: string; host?: 'github' | 'linear'
+}
 const maxDepth = 32
+// Mermaid lays out on the main thread (it needs the DOM). Only the first `autoDiagrams` diagrams of a body,
+// each at most `diagramCap` characters, draw by themselves; every other one waits for a click.
+export const diagramCap = 2000
+const autoDiagrams = 2
 
-// Elements nested deeper than `maxDepth` (a body of `> > > ...` or `1. 1. 1. ...`) become their plain
-// text, so rendering cannot run out of stack. The walks stop at the cap or use their own stack.
-// It also drops source positions, which the page does not use: the tree crosses to the page as a copy,
-// and highlights code fences.
-function flattenDeep(node: Hast & { position?: unknown }, depth = 0) {
-  delete node.position
-  if (node.tagName === 'pre') highlightFence(node)
-  if (!node.children) return
-  if (depth < maxDepth) {
-    for (const child of node.children) flattenDeep(child, depth + 1)
-    return
+// One walk over the sanitized tree. Elements nested deeper than `maxDepth` (a body of `> > > ...` or
+// `1. 1. 1. ...`) become their plain text, so rendering cannot run out of stack; the walk stops at the
+// cap or uses its own stack. It also drops source positions, which the page does not use (the tree
+// crosses to the page as a copy).
+function finish(tree: Hast, context: ParseContext) {
+  let diagrams = 0
+  const walk = (node: Hast & { position?: unknown }, depth: number) => {
+    delete node.position
+    if (node.tagName === 'pre') {
+      const code = fence(node)
+      if (code?.mermaid) code.mermaid = diagrams++ < autoDiagrams && code.source!.length <= diagramCap ? 'draw' : 'ask'
+    }
+    if (node.tagName === 'a') resolveLink(node, context)
+    if (node.tagName === 'img') resolveImage(node, context)
+    if (!node.children) return
+    if (depth < maxDepth) {
+      for (const child of node.children) walk(child, depth + 1)
+      return
+    }
+    let text = ''
+    const stack = [...node.children].reverse()
+    while (stack.length > 0) {
+      const next = stack.pop()!
+      if (next.type === 'text') text += next.value
+      else if (next.children) stack.push(...[...next.children].reverse())
+    }
+    node.children = [{ type: 'text', value: text }]
   }
-  let text = ''
-  const stack = [...node.children].reverse()
-  while (stack.length > 0) {
-    const next = stack.pop()!
-    if (next.type === 'text') text += next.value
-    else if (next.children) stack.push(...[...next.children].reverse())
-  }
-  node.children = [{ type: 'text', value: text }]
+  walk(tree, 0)
 }
 
-function highlightFence(pre: Hast) {
+// A fence's `code` with its source, highlighted or marked as a diagram.
+function fence(pre: Hast) {
   const code = pre.children?.[0]
-  if (code?.tagName !== 'code' || !code.children?.every((child) => child.type === 'text')) return
+  if (code?.tagName !== 'code' || !code.children?.every((child) => child.type === 'text')) return undefined
   const classes = Array.isArray(code.properties?.className) ? code.properties.className as string[] : []
   const language = classes.find((name) => name.startsWith('language-'))?.slice(9).toLowerCase()
-  const html = language && highlight(code.children.map((child) => child.value).join('').replace(/\n$/, ''), language)
-  if (html) code.html = html
+  code.source = code.children.map((child) => child.value).join('').replace(/\n$/, '')
+  if (language === 'mermaid') code.mermaid = 'ask'
+  else if (language) code.html = highlight(code.source, language) ?? undefined
+  return code
+}
+
+const idPrefix = 'user-content-' // Footnote links get the sanitizer's id prefix, as GitHub does.
+
+const gatedImage = (url: URL) => url.hostname === 'private-user-images.githubusercontent.com' || url.hostname === 'uploads.linear.app' ||
+  (url.hostname === 'github.com' && url.pathname.startsWith('/user-attachments/'))
+
+const absolute = (url: string) => {
+  try {
+    const parsed = new URL(url)
+    return ['http:', 'https:', 'mailto:'].includes(parsed.protocol) ? parsed : null
+  } catch {
+    return undefined // Relative.
+  }
+}
+
+// A relative path in a GitHub body points into the repo's default branch.
+const repoPath = (path: string) => path.replace(/^(\.\/|\/)+/, '')
+
+// A link's target: a page anchor, an absolute web or mail URL, or a path in the repo; else no href.
+function resolveLink(a: Hast, { repo }: ParseContext) {
+  const props = a.properties ??= {}
+  const href = typeof props.href === 'string' ? props.href : ''
+  let url: string | null = null
+  if (href.startsWith('#')) url = href.startsWith(`#${idPrefix}`) ? href : `#${idPrefix}${href.slice(1)}`
+  else if (href) {
+    const parsed = absolute(href)
+    url = parsed !== undefined ? parsed?.href ?? null : repo ? `https://github.com/${repo}/blob/HEAD/${repoPath(href)}` : null
+  }
+  if (url) props.href = url
+  else delete props.href
+}
+
+// An image's source: auth-gated hosts go through the event's image proxy, relative paths into the repo.
+function resolveImage(img: Hast, { repo, event }: ParseContext) {
+  const props = img.properties ??= {}
+  const src = typeof props.src === 'string' ? props.src : ''
+  delete props.src
+  const url = src ? absolute(src) : null
+  if (url === null || url?.protocol === 'mailto:') return
+  if (url === undefined) {
+    if (!repo) return
+    props.src = img.link = `https://github.com/${repo}/raw/HEAD/${repoPath(src)}`
+    img.host = 'github'
+    return
+  }
+  const host = url.hostname.endsWith('linear.app') ? 'linear' : /(^|\.)github(usercontent)?\.com$/.test(url.hostname) ? 'github' : undefined
+  props.src = gatedImage(url) && event !== undefined ? `/activity/api/events/${encodeURIComponent(event)}/image?url=${encodeURIComponent(url.href)}` : url.href
+  img.link = url.href
+  if (host) img.host = host
 }
 
 // A small mdast walk: text outside links and code gets GitHub references and emoji shortcodes, and
@@ -99,7 +177,6 @@ function remarkRefs(repo?: string) {
   return walk
 }
 
-const maxCells = 10_000
 // Every row of a table becomes as many cells as the header has columns, so a wide header over many
 // short lines makes millions of elements. Keep the rows that fit in `maxCells`; returns the note.
 function cutTable(table: MdNode): MdNode | undefined {

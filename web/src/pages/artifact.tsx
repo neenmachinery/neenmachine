@@ -4,16 +4,16 @@ import { readJson } from '../api'
 import { ImagePreview, VideoPreview } from '../ImageViewer'
 import { PageHeader } from '../AppShell'
 import { Code, languageOf } from '../Code'
-import { parseCsv } from '../csv'
+import type { Table } from '../csv'
 import { Markdown } from '../Markdown'
 import { size } from '../size'
+import { textWorker, useTextWorker } from '../textWorker'
 import { Time } from '../Time'
 import { toast } from '../Toast'
 import { Glyph, ignoreHotkey, Menu, underModal } from '../ui'
 import { type Artifact, type Crumb, type Listing, Crumbs, Curl, errorText, failure, folderUrl, isArtifact, kindLabel, list, mutate, selectIn, shellQuote } from './artifacts'
 
 const textCap = 1_000_000
-const rowCap = 200
 
 export async function loader({ params, request }: LoaderFunctionArgs): Promise<{ artifact: Artifact; path: Crumb[] } | null> {
   const response = await fetch(`/artifacts/api/files/${encodeURIComponent(params.id!)}`, { signal: request.signal, cache: 'no-store' })
@@ -328,9 +328,10 @@ function TextPreview({ artifact }: { artifact: Artifact }) {
         const bytes = new Uint8Array(await response.arrayBuffer()).subarray(0, textCap)
         const truncated = artifact.size > textCap
         let { text, latin1 } = decode(bytes, truncated)
-        // A cut file ends mid-line: drop the partial last line.
-        const end = text.lastIndexOf('\n')
-        if (truncated && end > 0) text = text.slice(0, end + 1)
+        // A cut file ends mid-line: drop the partial last line (looked for in the last 4 KiB only).
+        const from = Math.max(0, text.length - 4096)
+        const end = truncated ? text.slice(from).lastIndexOf('\n') : -1
+        if (end >= 0 && from + end > 0) text = text.slice(0, from + end + 1)
         setLoaded({ text, truncated, latin1 })
       } catch (error) {
         if (!controller.signal.aborted) setLoaded({ error: error instanceof TypeError ? 'cannot reach the artifacts service.' : (error as Error).message })
@@ -346,10 +347,7 @@ function TextPreview({ artifact }: { artifact: Artifact }) {
     {loaded.truncated && <p className="muted">showing the first {size(textCap)} of {size(artifact.size)}. download the file to see all of it.</p>}
   </>
 
-  if (artifact.kind === 'csv' || isTsv(artifact)) {
-    const rows = parseCsv(loaded.text, rowCap + 2, isTsv(artifact) ? '\t' : ',')
-    if (rows.length > 0) return <TablePreview name={artifact.name} rows={rows} notes={notes} />
-  }
+  if (artifact.kind === 'csv' || isTsv(artifact)) return <TablePreview name={artifact.name} text={loaded.text} delimiter={isTsv(artifact) ? '\t' : ','} notes={notes} />
   if (artifact.kind === 'markdown') return <MarkdownPreview name={artifact.name} text={loaded.text} notes={notes} />
 
   let text = loaded.text
@@ -370,18 +368,25 @@ function TextPreview({ artifact }: { artifact: Artifact }) {
   )
 }
 
-function TablePreview({ name, rows, notes }: { name: string; rows: string[][]; notes: ReactNode }) {
-  const [head, ...body] = rows
-  const capped = body.length > rowCap
+// The worker parses the file and cuts the table (see previewTable); past its deadline the file shows as text.
+function TablePreview({ name, text, delimiter, notes }: { name: string; text: string; delimiter: string; notes: ReactNode }) {
+  const table = useTextWorker<Table>((done) => textWorker.table(text, delimiter, done), text, delimiter)
+  if (table === undefined) return <p className="muted" role="status" aria-busy="true">loading preview…</p>
+  if (table === null || table.rows.length === 0) return <>
+    {table === null && <p className="muted">cannot show this table right now; showing it as text.</p>}
+    <pre tabIndex={0} aria-label={`${name} preview`}><code>{text}</code></pre>
+    {notes}
+  </>
+  const [head, ...body] = table.rows
   return (
     <>
       <div className="table-scroll" tabIndex={0} role="region" aria-label={`${name} preview`}>
         <table>
           <thead><tr>{head.map((cell, i) => <th key={i} scope="col">{cell}</th>)}</tr></thead>
-          <tbody>{body.slice(0, rowCap).map((row, r) => <tr key={r}>{row.map((cell, i) => <td key={i}>{cell}</td>)}</tr>)}</tbody>
+          <tbody>{body.map((row, r) => <tr key={r}>{row.map((cell, i) => <td key={i}>{cell}</td>)}</tr>)}</tbody>
         </table>
       </div>
-      {capped ? <p className="muted">showing the first {rowCap} rows. download the file to see all of them.</p> : notes}
+      {table.cut ? <p className="muted">showing the first {table.cells.toLocaleString('en')} cells ({body.length} rows, {head.length} columns). download the file to see all of it.</p> : notes}
     </>
   )
 }

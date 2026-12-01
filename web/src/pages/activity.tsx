@@ -2,9 +2,10 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useRevalidator, useSearchParams } from 'react-router'
 import { PageHeader } from '../AppShell'
 import { ListDetail } from '../ListDetail'
-import { languageOf, useHighlight } from '../Code'
+import { languageOf } from '../Code'
 import { Markdown } from '../Markdown'
-import { usePrefetchTextWorker } from '../textWorker'
+import type { DiffLine } from '../highlight'
+import { textWorker, usePrefetchTextWorker, useTextWorker } from '../textWorker'
 import type { MarkdownProps } from '../Markdown'
 import { Ago, date, Time } from '../Time'
 import { readJson } from '../api'
@@ -303,25 +304,20 @@ function BodyText({ text, truncated, empty, markdown }: { text: Text; truncated:
   </>
 }
 
-// One highlight request per diff, each line highlighted on its own (a comment or string across lines
-// loses its color); the +/- stays plain.
+// The worker splits the patch and highlights each line (see diffLines); until it answers, or when it
+// cannot, the patch shows as plain text.
 function Diff({ patch, language }: { patch: string; language?: string }) {
-  const lines = patch.split('\n')
-  const highlighted = useHighlight(lines.map((line) => line.slice(1)).join('\n'), language, true)?.split('\n')
-  return <pre className="diff"><code>{lines.map((line, n) => {
-    if (line.startsWith('@@')) return <span key={n} className="hunk">{line}</span>
-    const html = line.length > 1 && highlighted?.[n]
-    return <span key={n} className={line[0] === '+' ? 'add' : line[0] === '-' ? 'del' : undefined}>
-      {html ? <>{line[0]}<span className="hljs" dangerouslySetInnerHTML={{ __html: html }} /></> : line || ' '}
-    </span>
-  })}</code></pre>
+  const lines = useTextWorker<DiffLine[]>((done) => textWorker.diff(patch, language, done), patch, language)
+  return <pre className="diff"><code>{lines ? lines.map(({ kind, text, html }, n) => <span key={n} className={kind}>
+    {html ? <>{text[0]}<span className="hljs" dangerouslySetInnerHTML={{ __html: html }} /></> : text || ' '}
+  </span>) : <span>{patch}</span>}</code></pre>
 }
 
 const binary = /\.(png|jpe?g|gif|webp|avif|heic|ico|bmp|tiff?|pdf|zip|gz|tgz|bz2|xz|7z|jar|woff2?|ttf|otf|eot|mp3|mp4|m4a|mov|webm|wav|ogg|flac|wasm|so|dylib|dll|exe|bin|db|sqlite3?|pyc)$/i
 
-// Why GitHub sent no patch, as far as the counts and name tell.
+// Why GitHub sent no patch, as far as the counts and name tell (only the name's last 100 characters are read).
 function noPatch({ filename, status, additions, deletions }: PrFile) {
-  if (filename && binary.test(filename)) return 'binary file.'
+  if (filename && binary.test(filename.slice(-100))) return 'binary file.'
   if (additions === 0 && deletions === 0) return status === 'renamed' ? 'renamed without changes.' : status === 'added' || status === 'removed' ? 'empty file.' : 'no changes in this file.'
   return 'diff too large to show.'
 }
@@ -364,7 +360,7 @@ function DetailView({ detail, markdown }: { detail: Detail; markdown: Context })
     case 'github_push': return <>
       <ul className="commits">{detail.commits.map((commit, n) => <li key={n}>
         {commit.sha && markdown.repo ? <a href={`https://github.com/${markdown.repo}/commit/${commit.sha}`} {...external}><code>{commit.sha.slice(0, 7)}</code></a>
-          : <code>{commit.sha?.slice(0, 7) ?? '???????'}</code>} {commit.message?.split('\n')[0] ?? ''}
+          : <code>{commit.sha?.slice(0, 7) ?? '???????'}</code>} {commit.message?.slice(0, 200).split('\n')[0] ?? ''}
         {commit.message_truncated && <span className="muted"> (message cut)</span>}
         {commit.author && <span className="muted"> · {commit.author}</span>}
       </li>)}</ul>
@@ -452,7 +448,7 @@ function Timeline({ query, initial, tick }: { query: string; initial?: EventPage
       // The glyph says "uploaded"; the file name alone tells upload rows apart.
       // The glyph is decoration; screen readers hear the kind word instead.
       title={event => <><Glyph source={event.source} kind={event.kind} /><span className="sr-only">{label(event.kind)}: </span><span className="row-title">
-        {event.kind === 'artifact_uploaded' ? event.title.replace(/^uploaded /, '') : event.title}
+        {event.kind === 'artifact_uploaded' && event.title.startsWith('uploaded ') ? event.title.slice(9) : event.title}
       </span></>}
       meta={event => <>
         <span className="cell scope">{event.scope ?? event.source}</span>

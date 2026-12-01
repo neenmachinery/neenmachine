@@ -21,9 +21,22 @@ Object.entries({ bash, css, diff, dockerfile, go, ini, javascript, json, markdow
   .forEach(([name, language]) => hljs.registerLanguage(name, language))
 
 // Highlighted HTML for `code`, or null for an unknown language. highlight.js escapes the text and adds only
-// <span class>. With `lines`, each line is highlighted on its own, so no span crosses a '\n'.
-export function highlight(code: string, language: string, lines = false): string | null {
+// <span class>.
+export function highlight(code: string, language: string): string | null {
   if (!hljs.getLanguage(language)) return null
-  const one = (text: string) => hljs.highlight(text, { language, ignoreIllegals: true }).value
-  return lines ? code.split('\n').map(one).join('\n') : one(code)
+  return hljs.highlight(code, { language, ignoreIllegals: true }).value
+}
+
+// One line of a diff: `kind` tints it; `html` is the highlighted text after the +/- sign (which stays plain).
+export type DiffLine = { kind?: 'add' | 'del' | 'hunk'; text: string; html?: string }
+
+// A patch as lines. Each line is highlighted on its own, so no span crosses a line (a comment or string
+// across lines loses its color).
+export function diffLines(patch: string, language?: string): DiffLine[] {
+  const known = !!language && !!hljs.getLanguage(language)
+  return patch.split('\n').map((text): DiffLine => {
+    if (text.startsWith('@@')) return { kind: 'hunk', text }
+    const kind = text[0] === '+' ? 'add' : text[0] === '-' ? 'del' : undefined
+    return { kind, text, html: known && text.length > 1 ? highlight(text.slice(1), language!)! : undefined }
+  })
 }

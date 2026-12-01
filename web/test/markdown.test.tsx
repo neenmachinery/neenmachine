@@ -1,12 +1,13 @@
 import { expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { renderTree } from '../src/Markdown'
+import { previewTable, type Table } from '../src/csv'
 import { type Hast, parseMarkdown } from '../src/markdownParse'
 import { createTextWorker } from '../src/textWorker'
 
 // The worker's pipeline called directly, then the page's components.
 const html = (text: string, repo?: string) =>
-  renderToStaticMarkup(<>{renderTree(parseMarkdown(text, repo), { repo, event: 865, itemUrl: 'https://linear.app/x/issue/PHO-1' })}</>)
+  renderToStaticMarkup(<>{renderTree(parseMarkdown(text, { repo, event: 865 }), { itemUrl: 'https://linear.app/x/issue/PHO-1' })}</>)
 
 // [input, text that must not appear in the output]
 const unsafe: [string, string][] = [
@@ -106,27 +107,27 @@ const slow: [string, string][] = [
 test.each(slow)('the pipeline ends on %s', (_, text) => {
   let tree: Hast | undefined
   try {
-    tree = parseMarkdown(text, 'o/r')
+    tree = parseMarkdown(text, { repo: 'o/r' })
   } catch (error) {
     expect(error).toBeInstanceOf(RangeError)
   }
   if (tree) expect(tree.type).toBe('root')
 }, 60_000) // Not a speed bound: the CR row takes seconds (that is why the worker has a deadline).
 
-// A fake worker: answers each request (its text or code) with `answer`, or never when it returns undefined.
-// With `load: false` the worker fails before it has loaded (its script is gone).
-type Answer = Hast | string | null | 'error' | undefined
+// A fake worker: answers each request (its text, code or table) with `answer`, or never when it returns
+// undefined. With `load: false` the worker fails before it has loaded (its script is gone).
+type Answer = Hast | Table | string | null | 'error' | undefined
 function fakeWorkers(answer: (input: string) => Answer, load = true) {
   const started: { terminated: boolean }[] = []
   const start = () => {
     const worker = {
       terminated: false, onmessage: null as ((event: { data: unknown }) => void) | null, onerror: null as (() => void) | null,
-      postMessage({ id, text, code }: { id: number; text?: string; code?: string }) {
-        const reply = answer(text ?? code!)
+      postMessage({ id, text, code, table }: { id: number; text?: string; code?: string; table?: string }) {
+        const reply = answer(text ?? code ?? table!)
         queueMicrotask(() => {
           if (worker.terminated) return
           if (reply === 'error') worker.onerror?.()
-          else if (reply !== undefined) worker.onmessage?.({ data: text === undefined ? { id, html: reply } : { id, tree: reply } })
+          else if (reply !== undefined) worker.onmessage?.({ data: { id, value: reply } })
         })
       },
       terminate() { worker.terminated = true },
@@ -138,8 +139,9 @@ function fakeWorkers(answer: (input: string) => Answer, load = true) {
   return { start, started }
 }
 type TextWorker = ReturnType<typeof createTextWorker>
-const parsed = (worker: TextWorker, text: string) => new Promise<Hast | null>((done) => worker.parse(text, undefined, done))
-const highlighted = (worker: TextWorker, code: string) => new Promise<string | null>((done) => worker.highlight(code, 'ts', false, done))
+const parsed = (worker: TextWorker, text: string) => new Promise<Hast | null>((done) => worker.parse(text, {}, done))
+const highlighted = (worker: TextWorker, code: string) => new Promise<string | null>((done) => worker.highlight(code, 'ts', done))
+const tabled = (worker: TextWorker, text: string) => new Promise<Table | null>((done) => worker.table(text, '\t', done))
 const root: Hast = { type: 'root', children: [] }
 
 test('a body past the deadline shows as text, and a fresh worker parses the next body', async () => {
@@ -188,13 +190,56 @@ test('a cancelled body is dropped or its reply ignored', async () => {
   const { start } = fakeWorkers((text) => (seen.push(text), root))
   const worker = createTextWorker(start, 60_000)
   const replies: string[] = []
-  const cancelRunning = worker.parse('running', undefined, () => replies.push('running'))
-  const cancelQueued = worker.parse('queued', undefined, () => replies.push('queued'))
+  const cancelRunning = worker.parse('running', {}, () => replies.push('running'))
+  const cancelQueued = worker.parse('queued', {}, () => replies.push('queued'))
   cancelRunning()
   cancelQueued()
   expect(await parsed(worker, 'last')).toBe(root)
   expect(replies).toEqual([])
   expect(seen).toEqual(['running', 'last'])
+})
+
+// [case, tsv text, rows, columns, cells, cut]: the worker's table keeps at most 10 000 cells and 100 columns.
+const wide = Array.from({ length: 500_000 }, (_, n) => n).join('\t')
+const grid = Array.from({ length: 205 }, () => Array.from({ length: 2400 }, (_, n) => n).join('\t')).join('\n')
+const tables: [string, string, number, number, number, boolean][] = [
+  ['small', 'a\tb\n1\t2', 2, 2, 4, false],
+  ['one line of 500 000 columns', wide, 1, 100, 100, true],
+  ['2 400 columns x 205 rows', grid, 100, 100, 10_000, true],
+  ['202 rows of 50 columns', Array.from({ length: 202 }, () => 'x\t'.repeat(49) + 'x').join('\n'), 200, 50, 10_000, true],
+]
+
+test.each(tables)('table: %s is cut to the cell cap, with the count for the note', async (_, text, rows, columns, cells, cut) => {
+  const { start } = fakeWorkers((table) => previewTable(table, '\t'))
+  const table = (await tabled(createTextWorker(start, 60_000), text))!
+  expect([table.rows.length, Math.max(...table.rows.map((row) => row.length)), table.cells, table.cut]).toEqual([rows, columns, cells, cut])
+})
+
+test('table: past the deadline -> null (the page shows the file as text), and the next table parses', async () => {
+  const { start } = fakeWorkers((table) => table === 'slow' ? undefined : previewTable(table, '\t'))
+  const worker = createTextWorker(start, 1)
+  expect(await tabled(worker, 'slow')).toBeNull()
+  expect((await tabled(worker, 'a\tb'))?.rows).toEqual([['a', 'b']])
+})
+
+// The worker decides which diagrams draw by themselves: the first two of a body, each at most 2 000
+// characters. The others show their source and a "draw diagram" button. No regex reads the source.
+const diagram = (body: string) => '```mermaid\n' + body + '\n```\n\n'
+const flow = 'flowchart LR\n  A --> B'
+const mermaid: [string, string, ('draw' | 'ask')[]][] = [
+  ['3 diagrams: 2 draw, 1 button', diagram(flow).repeat(3), ['draw', 'draw', 'ask']],
+  ['2 001 characters: button', diagram('x'.repeat(2001)), ['ask']],
+  ['2 000 characters: draws', diagram('x'.repeat(2000)), ['draw']],
+  ['a large first diagram still counts as one of the two', diagram('x'.repeat(2001)) + diagram(flow).repeat(2), ['ask', 'draw', 'ask']],
+  ['a directive before mindmap is just text', diagram('%%{init: {}}%%mindmap\n' + '  a\n'.repeat(400)), ['draw']],
+]
+
+test.each(mermaid)('mermaid: %s', (_, text, expected) => {
+  const found: string[] = []
+  const walk = (node: Hast) => { if (node.mermaid) found.push(node.mermaid); node.children?.forEach(walk) }
+  walk(parseMarkdown(text))
+  expect(found).toEqual(expected)
+  expect(html(text).split('draw diagram</button>').length - 1).toBe(expected.filter((one) => one === 'ask').length)
 })
 
 test('mentions and refs link only for github text', () => {

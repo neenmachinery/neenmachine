@@ -28,3 +28,19 @@ export function parseCsv(text: string, limit: number, delimiter = ','): string[]
   if ((field || row.length) && rows.length < limit) rows.push([...row, field])
   return rows
 }
+
+// The preview of a csv or tsv file (it runs in text.worker.ts): at most `tableRows` rows below the header,
+// `maxColumns` columns and `maxCells` cells, so a crafted file (one line of 500 000 fields) stays small.
+export const maxCells = 10_000
+const maxColumns = 100
+const tableRows = 200
+// `cells`: how many cells `rows` holds; `cut`: the file has more.
+export type Table = { rows: string[][]; cells: number; cut: boolean }
+
+export function previewTable(text: string, delimiter: string): Table {
+  const rows = parseCsv(text, tableRows + 2, delimiter)
+  const columns = Math.min(maxColumns, rows.reduce((most, row) => Math.max(most, row.length), 1))
+  const kept = rows.slice(0, Math.min(tableRows + 1, Math.floor(maxCells / columns))).map((row) => row.slice(0, columns))
+  const cells = kept.reduce((sum, row) => sum + row.length, 0)
+  return { rows: kept, cells, cut: kept.length < rows.length || rows.some((row) => row.length > columns) }
+}
