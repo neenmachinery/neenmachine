@@ -18,6 +18,12 @@ from .manifest import Manifest
 
 _SUMMARY_LIMIT = 240
 _ARTIFACTS = "run-artifacts"
+# The dashboard's last result per schedule survives receipt retention.
+_UPSERT_SCHEDULE_RUN = (
+    "INSERT INTO schedule_runs (name, last_run_at, status) VALUES (?, ?, ?) "
+    "ON CONFLICT(name) DO UPDATE SET last_run_at=excluded.last_run_at, "
+    "status=excluded.status"
+)
 _TRANSITIONS = {
     "queued": {"running", "canceled"},
     "running": {"succeeded", "failed", "canceled"},
@@ -121,6 +127,32 @@ class Runs:
             raise ValueError("run clock must be timezone-aware")
         return now.astimezone(UTC).isoformat()
 
+    def reconcile_interrupted(self) -> None:
+        """Fail prior-process receipts and prune completed history.
+
+        In a single-process service without a scheduler, call this once in
+        lifespan startup, before accepting work. The scheduler calls it at
+        startup for services that use it. Never call it from request handlers.
+        """
+        with closing(connect(self._service)) as db, db:
+            _ensure_schema(db)
+            db.execute("BEGIN IMMEDIATE")
+            db.executemany(
+                _UPSERT_SCHEDULE_RUN,
+                db.execute(
+                    "SELECT schedule, COALESCE(started_at, queued_at), 'error' "
+                    "FROM run_receipts WHERE status IN ('queued', 'running') "
+                    "AND schedule IS NOT NULL ORDER BY id"
+                ),
+            )
+            db.execute(
+                "UPDATE run_receipts SET status = 'failed', finished_at = ?, "
+                "summary = 'interrupted: process exited' "
+                "WHERE status IN ('queued', 'running')",
+                (self._timestamp(),),
+            )
+            self._prune(db)
+
     def queue(
         self,
         trigger: str,
@@ -186,22 +218,22 @@ class Runs:
                 ),
             )
             if schedule is not None and status in {"succeeded", "failed"}:
-                # The dashboard's unbounded-by-history last result per schedule.
                 db.execute(
-                    "INSERT INTO schedule_runs (name, last_run_at, status) VALUES (?, ?, ?) "
-                    "ON CONFLICT(name) DO UPDATE SET last_run_at=excluded.last_run_at, "
-                    "status=excluded.status",
+                    _UPSERT_SCHEDULE_RUN,
                     (schedule, started_at, "ok" if status == "succeeded" else "error"),
                 )
             if finished:
-                expired = db.execute(
-                    "SELECT id FROM run_receipts WHERE finished_at IS NOT NULL "
-                    "ORDER BY finished_at DESC, id DESC LIMIT -1 OFFSET ?",
-                    (min(self._keep, 2**63 - 1),),
-                ).fetchall()
-                if expired:
-                    _remove_artifacts(self._directory, [run[0] for run in expired])
-                    db.executemany("DELETE FROM run_receipts WHERE id = ?", expired)
+                self._prune(db)
+
+    def _prune(self, db: sqlite3.Connection) -> None:
+        expired = db.execute(
+            "SELECT id FROM run_receipts WHERE finished_at IS NOT NULL "
+            "ORDER BY finished_at DESC, id DESC LIMIT -1 OFFSET ?",
+            (min(self._keep, 2**63 - 1),),
+        ).fetchall()
+        if expired:
+            _remove_artifacts(self._directory, [run[0] for run in expired])
+            db.executemany("DELETE FROM run_receipts WHERE id = ?", expired)
 
     def artifact_dir(self, run_id: int) -> Path:
         """Return the run-owned directory. Create it as needed for a live receipt only.

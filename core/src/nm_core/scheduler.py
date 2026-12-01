@@ -35,16 +35,18 @@ def run_scheduler(
     or catch-up after a job overruns. Use only one runner per service. Setting
     stop interrupts the wait but lets any running callback finish. Startup
     errors propagate; callback exceptions log an error and do not stop the loop.
-    Each job writes a run receipt. No schedules means an immediate return.
+    Reconcile interrupted receipts before scheduling any jobs. Each job writes
+    a run receipt. With no schedules, return after reconciliation.
     The clock returns the current time as an aware UTC datetime.
     """
+    runs = Runs(manifest, clock=clock)
+    runs.reconcile_interrupted()
     if not manifest.schedule or stop.is_set():
         return
     jobs = [
         (job.name, parse_cron(job.cron), _resolve(job.target))
         for job in manifest.schedule
     ]
-    runs = Runs(manifest, clock=clock)
     now = clock()
     deadlines = [cron.next_run(now).astimezone(UTC) for _, cron, _ in jobs]
     while not stop.is_set():

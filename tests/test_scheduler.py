@@ -77,3 +77,48 @@ def test_scheduler_records_runs_and_continues_after_error(
             ("failing", first.isoformat(), "error"),
             ("healthy", second.isoformat(), "ok"),
         ]
+
+
+@pytest.mark.parametrize("retention", [1, 4])
+def test_scheduler_reconciles_interrupted_runs_on_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, retention: int
+):
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
+    before = datetime(2024, 1, 1, tzinfo=UTC)
+    restart = before + timedelta(minutes=1)
+    manifest = Manifest(
+        "digest",
+        "/digest",
+        8123,
+        tmp_path,
+        schedule=(
+            Schedule("running-job", "0 * * * *", "unused:callback"),
+            Schedule("queued-job", "0 * * * *", "unused:callback"),
+        ),
+        run_retention=retention,
+    )
+    runs = Runs(manifest, clock=lambda: before)
+    running = runs.queue("schedule", schedule="running-job")
+    runs.transition(running, "running")
+    runs.artifact_dir(running).mkdir(parents=True)
+    manual = runs.queue("manual")
+    webhook = runs.queue("webhook")
+    runs.transition(webhook, "running")
+    queued = runs.queue("schedule", schedule="queued-job")
+
+    stop = Event()
+    stop.set()
+    run_scheduler(manifest, stop, clock=lambda: restart)
+
+    assert [(r.id, r.status, r.summary, r.finished_at) for r in runs.recent()] == [
+        (run_id, "failed", "interrupted: process exited", restart.isoformat())
+        for run_id in [queued, webhook, manual, running][:retention]
+    ]
+    assert runs.artifact_dir(running).is_dir() == (retention == 4)
+    with closing(connect(manifest.name)) as db:
+        assert db.execute(
+            "SELECT name, last_run_at, status FROM schedule_runs ORDER BY name"
+        ).fetchall() == [
+            ("queued-job", before.isoformat(), "error"),
+            ("running-job", before.isoformat(), "error"),
+        ]
