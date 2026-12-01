@@ -31,7 +31,10 @@ async def lifespan(app: FastAPI):
     stop = Event()
     ready: Future[None] = Future()
     scheduler = Thread(
-        target=run_scheduler, args=(manifest, stop), kwargs={{"ready": ready}}, daemon=True
+        target=run_scheduler,
+        args=(manifest, stop),
+        kwargs={{"ready": ready}},
+        daemon=True,
     )
     scheduler.start()
     try:
