@@ -15,6 +15,18 @@ from uuid import uuid4
 _LOG = logging.getLogger(__name__)
 
 
+class FolderNotFound(Exception):
+    pass
+
+
+class FolderConflict(Exception):
+    pass
+
+
+def _created_at():
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+
 def _sync_dir(path: Path):
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -61,17 +73,39 @@ class Storage:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA synchronous=FULL")
         db.create_function("casefold", 1, str.casefold, deterministic=True)
-        db.executescript("""
-            CREATE TABLE IF NOT EXISTS files (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                mime TEXT NOT NULL,
-                size INTEGER NOT NULL,
-                sha256 TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS files_sha256 ON files (sha256);
-        """)
+        db.execute("PRAGMA foreign_keys=ON")
+        with db:
+            db.executescript("""
+                BEGIN IMMEDIATE;
+                CREATE TABLE IF NOT EXISTS files (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    mime TEXT NOT NULL,
+                    size INTEGER NOT NULL,
+                    sha256 TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS files_sha256 ON files (sha256);
+                CREATE TABLE IF NOT EXISTS folders (
+                    id TEXT PRIMARY KEY,
+                    parent_id TEXT REFERENCES folders(id),
+                    name TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    UNIQUE (parent_id, name)
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS folders_root_name
+                    ON folders (name) WHERE parent_id IS NULL;
+            """)
+            if not any(
+                row["name"] == "folder_id"
+                for row in db.execute("PRAGMA table_info(files)")
+            ):
+                db.execute(
+                    "ALTER TABLE files ADD COLUMN folder_id TEXT REFERENCES folders(id)"
+                )
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS files_folder_id ON files (folder_id)"
+            )
 
     def blob_path(self, sha: str) -> Path:
         return self.root / sha[:2] / sha
@@ -106,14 +140,18 @@ class Storage:
             if temp is not None:
                 temp.unlink(missing_ok=True)
 
-    def add(self, file, name: str, mime: str, size: int, sha: str):
+    def add(
+        self, file, name: str, mime: str, size: int, sha: str, folder_id: str | None
+    ):
+        self.get_folder(folder_id)
         record = {
             "id": uuid4().hex,
             "name": name,
             "mime": mime,
             "size": size,
             "sha256": sha,
-            "created_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+            "created_at": _created_at(),
+            "folder_id": folder_id,
         }
         path = self.blob_path(sha)
         if not path.exists():
@@ -134,29 +172,139 @@ class Storage:
                 raise
         with self.db:
             self.db.execute(
-                "INSERT INTO files VALUES (:id, :name, :mime, :size, :sha256, :created_at)",
+                """INSERT INTO files (id, name, mime, size, sha256, created_at, folder_id)
+                   VALUES (:id, :name, :mime, :size, :sha256, :created_at, :folder_id)""",
                 record,
             )
         self._retired.discard(sha)
         return record
 
-    def list(self, q: str, limit: int, offset: int):
-        if "\0" in q:
-            return [], 0
-        pattern = (
-            q.casefold().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    def get_folder(self, id: str | None):
+        if id is None:
+            return None
+        row = self.db.execute("SELECT * FROM folders WHERE id = ?", (id,)).fetchone()
+        if row is None:
+            raise FolderNotFound
+        return dict(row)
+
+    def _folder_path(self, id: str | None):
+        path = []
+        while (folder := self.get_folder(id)) is not None:
+            path.append({"id": id, "name": folder["name"]})
+            id = folder["parent_id"]
+        path.reverse()
+        return path
+
+    @contextmanager
+    def _unique_folder_write(self):
+        try:
+            with self.db:
+                yield
+        except sqlite3.IntegrityError as exc:
+            if exc.sqlite_errorcode != sqlite3.SQLITE_CONSTRAINT_UNIQUE:
+                raise
+            raise FolderConflict("A folder with that name already exists here") from exc
+
+    def create_folder(self, name: str, parent_id: str | None):
+        self.get_folder(parent_id)
+        record = {
+            "id": uuid4().hex,
+            "parent_id": parent_id,
+            "name": name,
+            "created_at": _created_at(),
+        }
+        with self._unique_folder_write():
+            self.db.execute(
+                "INSERT INTO folders VALUES (:id, :parent_id, :name, :created_at)",
+                record,
+            )
+        return record
+
+    def update_folder(self, id: str, changes: dict):
+        folder = self.get_folder(id)
+        if "parent_id" in changes and any(
+            part["id"] == id for part in self._folder_path(changes["parent_id"])
+        ):
+            raise FolderConflict("Cannot move a folder into itself or a descendant")
+        folder.update(changes)
+        with self._unique_folder_write():
+            self.db.execute(
+                "UPDATE folders SET name = :name, parent_id = :parent_id WHERE id = :id",
+                folder,
+            )
+        return folder
+
+    def delete_folder(self, id: str):
+        try:
+            with self.db:
+                if not self.db.execute(
+                    "DELETE FROM folders WHERE id = ?", (id,)
+                ).rowcount:
+                    raise FolderNotFound
+        except sqlite3.IntegrityError as exc:
+            if exc.sqlite_errorcode != sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY:
+                raise
+            raise FolderConflict("Folder is not empty") from exc
+
+    def list(
+        self, q: str, limit: int, offset: int, folder: str | None, everywhere: bool
+    ):
+        folder_id = folder or None
+        path = self._folder_path(folder_id)
+        folders = (
+            []
+            if everywhere
+            else [
+                dict(row)
+                for row in self.db.execute(
+                    "SELECT * FROM folders WHERE parent_id IS ? ORDER BY casefold(name), name",
+                    (folder_id,),
+                )
+            ]
         )
-        params = (f"%{pattern}%",)
-        where = "WHERE casefold(name) LIKE ? ESCAPE '\\'" if q else ""
-        params = params if q else ()
+        if "\0" in q:
+            return [], 0, folders, path
+        clauses, params = [], []
+        # An omitted folder keeps the flat feed used by activity and older clients.
+        if folder is not None and not everywhere:
+            clauses.append("folder_id IS ?")
+            params.append(folder_id)
+        if q:
+            pattern = (
+                q.casefold()
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_")
+            )
+            clauses.append("casefold(name) LIKE ? ESCAPE '\\'")
+            params.append(f"%{pattern}%")
+        where = "WHERE " + " AND ".join(clauses) if clauses else ""
         total = self.db.execute(
             f"SELECT count(*) FROM files {where}", params
         ).fetchone()[0]
-        rows = self.db.execute(
-            f"SELECT * FROM files {where} ORDER BY rowid DESC LIMIT ? OFFSET ?",
-            (*params, limit, min(offset, total)),
-        )
-        return rows.fetchall(), total
+        rows = [
+            dict(row)
+            for row in self.db.execute(
+                f"SELECT * FROM files {where} ORDER BY rowid DESC LIMIT ? OFFSET ?",
+                (*params, limit, min(offset, total)),
+            )
+        ]
+        if everywhere:
+            paths = {folder_id: path}
+            for row in rows:
+                id = row["folder_id"]
+                if id not in paths:
+                    paths[id] = self._folder_path(id)
+                row["folder_path"] = paths[id]
+        return rows, total, folders, path
+
+    def move_file(self, id: str, folder_id: str | None):
+        self.get_folder(folder_id)
+        with self.db:
+            return self.db.execute(
+                "UPDATE files SET folder_id = ? WHERE id = ? RETURNING *",
+                (folder_id, id),
+            ).fetchone()
 
     def get(self, id: str):
         return self.db.execute("SELECT * FROM files WHERE id = ?", (id,)).fetchone()
