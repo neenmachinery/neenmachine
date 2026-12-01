@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -34,14 +34,35 @@ def test_next_run(expression: str, after: str, expected: str):
         ("0 8 * * *", "2024-03-09T13:00:00Z", "2024-03-10T08:00:00-04:00"),
         ("0 8 * * *", "2024-11-02T12:00:00Z", "2024-11-03T08:00:00-05:00"),
         ("30 2 * * *", "2024-03-10T05:00:00Z", "2024-03-10T03:00:00-04:00"),
-        ("30 1 * * *", "2024-11-03T05:30:00Z", "2024-11-03T01:30:00-05:00"),
+        ("30 1 * * *", "2024-11-03T04:00:00Z", "2024-11-03T01:30:00-04:00"),
+        ("30 1 * * *", "2024-11-03T05:30:00Z", "2024-11-04T01:30:00-05:00"),
+        ("30 1 * * *", "2024-11-03T06:15:00Z", "2024-11-04T01:30:00-05:00"),
     ],
 )
 def test_next_run_at_dst_transition(expression: str, after: str, expected: str):
-    result = parse_cron(expression).next_run(
-        datetime.fromisoformat(after), tz=ZoneInfo("America/New_York")
-    )
+    start = datetime.fromisoformat(after)
+    result = parse_cron(expression).next_run(start, tz=ZoneInfo("America/New_York"))
     assert result.isoformat() == expected
+    assert result.fold == 0
+    assert result.astimezone(UTC) > start.astimezone(UTC)
+
+
+def test_next_run_walks_fall_back_hour_once():
+    zone = ZoneInfo("America/New_York")
+    cron = parse_cron("*/15 * * * *")
+    after = datetime(2024, 11, 3, 0, 59, tzinfo=zone)
+    for expected in (
+        "2024-11-03T01:00:00-04:00",
+        "2024-11-03T01:15:00-04:00",
+        "2024-11-03T01:30:00-04:00",
+        "2024-11-03T01:45:00-04:00",
+        "2024-11-03T02:00:00-05:00",
+    ):
+        result = cron.next_run(after, tz=zone)
+        assert result.isoformat() == expected
+        assert result.fold == 0
+        assert result.astimezone(UTC) > after.astimezone(UTC)
+        after = result
 
 
 def test_next_run_uses_nm_tz(monkeypatch: pytest.MonkeyPatch):
