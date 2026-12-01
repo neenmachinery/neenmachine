@@ -1,0 +1,134 @@
+from hashlib import sha256
+
+import pytest
+from fastapi.testclient import TestClient
+from nm_svc_artifacts.app import app
+
+_FILES = "/artifacts/api/files"
+
+
+@pytest.fixture
+def artifacts(monkeypatch, tmp_path):
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("NM_ARTIFACTS_DIR", raising=False)
+    monkeypatch.setenv("NM_ARTIFACTS_MAX_BYTES", "32")
+    with TestClient(app) as client:
+        yield client, tmp_path / "artifacts" / "blobs"
+
+
+def upload(client, filename, data, *, name=None, mime="application/octet-stream"):
+    response = client.post(
+        _FILES,
+        files={"file": (filename, data, mime)},
+        data={"name": name} if name is not None else None,
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+@pytest.mark.parametrize(
+    ("filename", "name", "expected"),
+    [
+        ("unused", "../../outside\\nested/fo\x00\x0bo\u202e.txt", "foo.txt"),
+        ("../../outside.txt", None, "outside.txt"),
+        ("unused", "a" * 300, "a" * 255),
+    ],
+)
+def test_filename_is_display_only(artifacts, filename, name, expected):
+    client, root = artifacts
+    record = upload(client, filename, b"test", name=name)
+    sha = sha256(b"test").hexdigest()
+    path = root / sha[:2] / sha
+    assert record["name"] == expected
+    assert set(root.rglob("*")) == {path.parent, path}
+    assert path.read_bytes() == b"test"
+    assert not (root.parent.parent / "outside.txt").exists()
+
+
+def test_limit_stops_before_remaining_chunks_and_cleans_up(artifacts):
+    client, root = artifacts
+    boundary = b"chunked-test"
+
+    def body():
+        yield b'--chunked-test\r\nContent-Disposition: form-data; name="file"; filename="large.txt"\r\n\r\n'
+        yield b"x" * 32
+        assert len(list(root.glob(".upload-*"))) == 1
+        yield b"y"
+        raise AssertionError("the handler kept reading after reaching the size cap")
+
+    # TestClient buffers request bodies itself. Drive ASGI receive directly so
+    # the test can tell whether the handler asks for the next chunk.
+    messages = []
+    chunks = iter(body())
+
+    async def receive():
+        return {"type": "http.request", "body": next(chunks), "more_body": True}
+
+    async def send(message):
+        messages.append(message)
+
+    assert client.portal is not None
+    client.portal.call(
+        app,
+        {
+            "type": "http",
+            "method": "POST",
+            "path": _FILES,
+            "headers": [
+                (b"content-type", b"multipart/form-data; boundary=" + boundary)
+            ],
+            "query_string": b"",
+        },
+        receive,
+        send,
+    )
+    assert messages[0]["status"] == 413
+    assert b"32 byte limit" in messages[1]["body"]
+    assert list(root.iterdir()) == []
+    assert upload(client, "fits.txt", b"x" * 32)["size"] == 32
+
+
+@pytest.mark.parametrize(
+    ("filename", "mime", "disposition", "kind"),
+    [
+        ("example.html", "text/plain; charset=utf-8", "attachment", "text"),
+        ("example.svg", "image/svg+xml", "attachment", "image"),
+        ("example.png", "image/png", "inline", "image"),
+    ],
+)
+def test_raw_headers(artifacts, filename, mime, disposition, kind):
+    client, _ = artifacts
+    record = upload(client, filename, b"hello", mime="image/jpeg")
+    assert record["kind"] == kind
+    for url, expected in (
+        (record["raw_url"], disposition),
+        (record["download_url"], "attachment"),
+    ):
+        response = client.get(url)
+        assert response.status_code == 200
+        assert response.content == b"hello"
+        assert response.headers["content-type"] == mime
+        assert response.headers["content-length"] == "5"
+        assert response.headers["accept-ranges"] == "bytes"
+        assert (
+            response.headers["content-disposition"]
+            == f"{expected}; filename*=UTF-8''{filename}"
+        )
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert response.headers["content-security-policy"] == "sandbox"
+
+
+def test_shared_blob_is_deleted_after_last_record(artifacts):
+    client, root = artifacts
+    first = upload(client, "first.txt", b"same bytes")
+    second = upload(client, "second.txt", b"same bytes")
+    assert first["id"] != second["id"]
+    assert first["sha256"] == second["sha256"]
+    sha = first["sha256"]
+    path = root / sha[:2] / sha
+    assert set(root.rglob("*")) == {path.parent, path}
+    assert client.delete(f"{_FILES}/{first['id']}").status_code == 204
+    assert client.get(first["raw_url"]).status_code == 404
+    assert client.get(second["raw_url"]).content == b"same bytes"
+    assert client.delete(f"{_FILES}/{second['id']}").status_code == 204
+    assert not path.exists()
