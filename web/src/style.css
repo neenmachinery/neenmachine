@@ -396,7 +396,10 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 
 .artifact-search { display: flex; align-items: center; gap: 4px; }
 .artifact-search .input { width: 15rem; }
-.button.toggle[aria-pressed=true] { background: var(--bg-selected); color: var(--fg); }
+.pr-tabs { display: flex; gap: 4px; margin-top: .5rem; }
+/* No transition: a tab switch by key shows at once. */
+.pr-tabs [role=tab] { transition: none; }
+.button.toggle:is([aria-pressed=true], [aria-selected=true]) { background: var(--bg-selected); color: var(--fg); }
 .button.danger { color: var(--red); }
 .button .glyph { margin-left: -2px; color: inherit; }
 
@@ -828,3 +831,41 @@ dialog.viewer::backdrop { background: none; }
   white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all;
 }
 .token-notice .button + .button { margin-left: 6px; }
+
+/* Command palette (⌘K): a modal dialog high in the window, a large filter box over the shared option rows,
+   and a quiet key hint at the foot. */
+.sidebar-top .brand { margin-right: auto; }
+.collapsed .sidebar-top .brand { margin-right: 0; }
+dialog.palette {
+  box-sizing: border-box; width: min(40rem, calc(100vw - 24px)); max-width: none; max-height: none; margin: 12vh auto auto; padding: 0;
+  border: 0; border-radius: 8px; background: var(--bg); color: var(--fg); box-shadow: var(--shadow-pop); font-size: 13px;
+}
+dialog.palette::backdrop { background: rgb(0 0 0 / .18); }
+.palette-body { display: flex; flex-direction: column; }
+.palette-input {
+  height: 48px; padding: 0 16px; border: 0; border-bottom: 1px solid var(--line-soft); background: none;
+  color: var(--fg); font: inherit; font-size: 15px; outline: none;
+}
+.palette-input::placeholder { color: var(--faint); }
+.palette .option-list { max-height: min(22rem, 50dvh); padding: 4px 6px; }
+.palette .option { height: 36px; padding: 0 10px; }
+.palette .option-icon { color: var(--muted); }
+.palette .option-check { display: none; }
+.palette-foot {
+  display: flex; gap: 16px; margin: 0; padding: 8px 16px; border-top: 1px solid var(--line-soft); color: var(--faint); font-size: 12px;
+}
+.palette-foot span { display: inline-flex; align-items: center; gap: 4px; }
+.palette-foot kbd {
+  min-width: 16px; padding: 0 4px; border: 1px solid var(--line-control); border-radius: 3px; font-size: 11px; line-height: 16px; text-align: center;
+}
+@media (prefers-color-scheme: dark) { dialog.palette::backdrop { background: rgb(0 0 0 / .45); } }
+@media (pointer: coarse) {
+  .palette-input { height: var(--target); font-size: 16px; }
+  .palette .option { height: var(--target); }
+  .palette-foot { display: none; }
+}
+@media (max-width: 700px) {
+  /* Phone: at the top, so the rows stay above the on-screen keyboard. */
+  dialog.palette { width: calc(100vw - 16px); margin-top: calc(8px + env(safe-area-inset-top)); }
+  .palette .option-list { max-height: 40dvh; }
+}

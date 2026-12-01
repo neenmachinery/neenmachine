@@ -10,6 +10,9 @@ export const underModal = () => document.querySelector('dialog[open]') !== null
 export const ignoreHotkey = (event: KeyboardEvent) =>
   event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || typing(event) || underModal()
 
+// A key that ends an IME composition (CJK input) belongs to the composition, not to the list. 229: Safari.
+export const composing = (event: KeyEvent) => event.nativeEvent.isComposing || event.keyCode === 229
+
 // Small 16px line icons for the artifacts pages: file kinds, folders and the header actions.
 const glyphs: Record<string, string> = {
   folder: 'M1.75 4.25v8.5h12.5v-7H8l-1.5-1.5Z',
@@ -177,6 +180,7 @@ export function FilterMenu({ label, value, options, onChange, active }: { label:
 
   // Escape closes this layer only; Tab closes and lets focus move on from the button.
   const onKeyDown = (event: KeyEvent) => {
+    if (composing(event)) return
     const next = listStep(event.key, index, shown.length)
     if (next !== null) setIndex(Math.max(next, 0))
     else if (event.key === 'Enter' && shown[index]) pick(shown[index])

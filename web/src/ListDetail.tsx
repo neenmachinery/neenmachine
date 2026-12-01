@@ -1,7 +1,7 @@
 import { memo, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router'
 import { Icon, ResizeHandle } from './AppShell'
-import { typing } from './ui'
+import { ignoreHotkey } from './ui'
 
 const phone = '(max-width: 700px)'
 // The panel overlays the list here; style.css uses the same width and the same caps (85%, else 60%).
@@ -95,7 +95,7 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || typing(event)) return
+      if (ignoreHotkey(event)) return
       const target = event.target as HTMLElement
       if (event.key === 'Escape') {
         if (!chosen.current) return

@@ -1,7 +1,7 @@
-import { type MouseEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { NavLink, Outlet, useLocation } from 'react-router'
+import { type KeyboardEvent as KeyEvent, type MouseEvent, type PointerEvent, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router'
 import { Toaster } from './Toast'
-import { ignoreHotkey, Menu } from './ui'
+import { composing, ignoreHotkey, listStep, Menu, type Option, OptionList, underModal } from './ui'
 
 // 16px line icons, drawn with currentColor so they follow the nav text color.
 export const paths: Record<string, string> = {
@@ -14,6 +14,7 @@ export const paths: Record<string, string> = {
   menu: 'M2.5 4.5h11M2.5 8h11M2.5 11.5h11',
   close: 'M4 4l8 8M12 4l-8 8',
   sidebar: 'M2.25 2.75h11.5v10.5H2.25ZM6.25 2.75v10.5',
+  search: 'M7 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10ZM10.75 10.75l3 3',
 }
 
 export function Icon({ name }: { name: string }) {
@@ -134,6 +135,7 @@ const collapsedKey = 'nm.sidebar-collapsed'
 // At phone width the sidebar is a top bar whose menu button opens the nav.
 export function AppShell({ pages, revision }: { pages: { path: string; name: string }[]; revision?: string }) {
   const [open, setOpen] = useState(false)
+  const [palette, setPalette] = useState(false)
   const [collapsed, setCollapsed] = useState(() => stored(collapsedKey) === '1')
   const sidebar = useRef<HTMLElement>(null)
   const { pathname } = useLocation()
@@ -167,6 +169,19 @@ export function AppShell({ pages, revision }: { pages: { path: string; name: str
     return () => window.removeEventListener('keydown', onKeyDown)
   })
 
+  // ⌘K / ctrl+K toggles the palette from anywhere, text fields too. It does not open over another modal (the image viewer).
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!paletteKey(event)) return
+      event.preventDefault()
+      if (event.repeat || (!palette && underModal())) return
+      setOpen(false)
+      setPalette(!palette)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [palette])
+
   return (
     <div className={collapsed ? 'app collapsed' : 'app'} onMouseOver={fullTextTip}>
       <aside ref={sidebar} className="sidebar">
@@ -175,6 +190,10 @@ export function AppShell({ pages, revision }: { pages: { path: string; name: str
           <NavLink to="/" className="brand" viewTransition title={collapsed ? 'neenmachine' : undefined}>
             <span className="brand-mark" aria-hidden="true">n</span><span className="nav-label">neenmachine</span>
           </NavLink>
+          <button type="button" className="icon-button" aria-haspopup="dialog" aria-expanded={palette} aria-label="go to a page or search"
+            title={`go to a page or search (${mac() ? '⌘K' : 'ctrl K'})`} aria-keyshortcuts={mac() ? 'Meta+K' : 'Control+K'} onClick={() => { setOpen(false); setPalette(true) }}>
+            <Icon name="search" />
+          </button>
           <button type="button" className="icon-button menu-button" aria-expanded={open} aria-controls="site-nav"
             aria-label={open ? 'close menu' : 'open menu'} onClick={() => setOpen(!open)}>
             <Icon name={open ? 'close' : 'menu'} />
@@ -200,6 +219,7 @@ export function AppShell({ pages, revision }: { pages: { path: string; name: str
         <Outlet />
       </div>
       <Toaster />
+      {palette && <Palette pages={[{ path: '/', name: 'home' }, ...pages]} onClose={() => setPalette(false)} />}
     </div>
   )
 }
@@ -212,6 +232,7 @@ const shortcuts: [string[], string][] = [
   [['backspace'], 'up one folder in artifacts'],
   [['['], 'collapse or expand the sidebar'],
   [['⌘', 'enter'], 'speak, in text to speech'],
+  [['⌘', 'k'], 'go to a page or search (ctrl k off a Mac)'],
   [['?'], 'show these shortcuts'],
 ]
 
@@ -238,4 +259,77 @@ function fullTextTip(event: MouseEvent) {
   const cut = text.scrollWidth > text.clientWidth || (clip !== undefined && target.getBoundingClientRect().right > clip.right + 1)
   if (cut) target.title = text.textContent ?? ''
   else target.removeAttribute('title')
+}
+
+const mac = () => /Mac|iPhone|iPad/.test(navigator.platform)
+
+// ⌘K on a Mac (where ctrl+K is kill-line in text fields), ctrl+K elsewhere.
+const paletteKey = (event: KeyboardEvent) =>
+  (mac() ? event.metaKey : event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k'
+
+// The palette's rows for the typed text: the pages whose name or path holds it, then, for any text,
+// a search of activity titles and of artifact names everywhere. The value is the URL to open.
+export function paletteOptions(pages: { path: string; name: string }[], text: string): Option[] {
+  const q = text.trim()
+  const needle = q.toLowerCase()
+  const found: Option[] = pages.filter(({ path, name }) => `${name} ${path}`.toLowerCase().includes(needle))
+    .map(({ path, name }) => ({ value: path, label: name, group: 'pages', icon: <Icon name={name} />, hint: path }))
+  if (!q) return found
+  // Built here, not imported from the pages, so the shell does not pull page code into the first download.
+  return [...found,
+    { value: `/activity?${new URLSearchParams({ q })}`, label: `search activity for “${q}”`, group: 'actions', icon: <Icon name="search" /> },
+    { value: `/artifacts?${new URLSearchParams({ q, everywhere: '1' })}`, label: `search artifacts for “${q}”`, group: 'actions', icon: <Icon name="search" /> },
+  ]
+}
+
+// The command palette: a modal dialog with a filter box over a listbox of pages and searches. Focus stays in the
+// box; arrows move the active row. Escape, a click outside or ⌘K closes it, and focus goes back where it was.
+function Palette({ pages, onClose }: { pages: { path: string; name: string }[]; onClose: () => void }) {
+  const [text, setText] = useState('')
+  const [index, setIndex] = useState(0)
+  const dialog = useRef<HTMLDialogElement>(null)
+  const input = useRef<HTMLInputElement>(null)
+  const backdropDown = useRef(false)
+  const navigate = useNavigate()
+  const id = useId()
+  const options = paletteOptions(pages, text)
+
+  useEffect(() => {
+    const origin = document.activeElement as HTMLElement | null
+    dialog.current?.showModal()
+    input.current?.focus()
+    return () => origin?.focus({ preventScroll: true })
+  }, [])
+
+  const pick = (option: Option) => {
+    onClose()
+    navigate(option.value, { viewTransition: true })
+  }
+  // On the dialog, not the input: a click on a group label or the foot moves focus to the dialog itself.
+  const onKeyDown = (event: KeyEvent) => {
+    if (composing(event)) return
+    const next = listStep(event.key, index, options.length)
+    if (next !== null) setIndex(Math.max(next, 0))
+    else if (event.key === 'Enter' && options[index]) pick(options[index])
+    else if (event.key === 'Escape') onClose()
+    else return
+    event.preventDefault()
+  }
+
+  return (
+    <dialog ref={dialog} className="palette" aria-label="go to a page or search" onClose={onClose} onKeyDown={onKeyDown}
+      onFocus={(event) => event.target === event.currentTarget && input.current?.focus()}
+      // A drag that starts in the box and ends outside is a text selection, not a click outside.
+      onPointerDown={(event) => { backdropDown.current = event.target === event.currentTarget }}
+      onClick={(event) => backdropDown.current && event.target === event.currentTarget && onClose()}>
+      <div className="palette-body">
+        <input ref={input} className="palette-input" type="text" role="combobox" aria-label="page or search text" placeholder="go to a page or search…"
+          aria-expanded="true" aria-controls={id} aria-autocomplete="list" aria-activedescendant={options.length ? `${id}-${index}` : undefined}
+          autoComplete="off" spellCheck={false} enterKeyHint="go"
+          value={text} onChange={(event) => { setText(event.target.value); setIndex(0) }} />
+        <OptionList id={id} options={options} active={index} onActive={setIndex} onPick={pick} aria-label="pages and searches" />
+        <p className="palette-foot" aria-hidden="true"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>↵</kbd> open</span><span><kbd>esc</kbd> close</span></p>
+      </div>
+    </dialog>
+  )
 }
