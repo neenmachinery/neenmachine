@@ -445,7 +445,7 @@ function DetailView({ detail, markdown }: { detail: Detail; markdown: Context })
 
 // `tick` changes once a minute while the page is visible: the newest rows are fetched again and put
 // in front of the loaded ones, so selection and scroll stay.
-function Timeline({ query, initial, tick }: { query: string; initial?: EventPage; tick: number }) {
+function Timeline({ query, initial, tick, onClear }: { query: string; initial?: EventPage; tick: number; onClear?: () => void }) {
   const [page, setPage] = useState(initial)
   const [pending, setPending] = useState<{ before?: string } | null>(initial ? null : {})
   const [failed, setFailed] = useState(false)
@@ -493,7 +493,8 @@ function Timeline({ query, initial, tick }: { query: string; initial?: EventPage
   </>
   return <>
     {page && (page.events.length === 0 ? <p className="list-note muted" role="status">
-      {query ? 'no activity matches. try a different search or filter.' : 'no activity yet. events appear here after a source polls.'}
+      {onClear ? <>no activity matches.{' '}<button type="button" className="text-action" onClick={onClear}>clear filters</button></>
+        : query ? 'no activity matches. try a different search or filter.' : 'no activity yet. events appear here after a source polls.'}
     </p> : <ListDetail
       items={items}
       group={event => dayLabel(event.occurred_at)}
@@ -517,7 +518,7 @@ export function Component() {
   const { sources: loadedSources, kinds, initial, initialQuery, defaultQuery } = useLoaderData<typeof loader>()
   // Filters and search live in the URL, so a reload or a shared link keeps them. Changing one closes the panel.
   const [params, setParams] = useSearchParams()
-  const { source, kind, query: filter } = readFilters(params, kinds, defaultQuery)
+  const { source, kind, q, query: filter } = readFilters(params, kinds, defaultQuery)
   const setFilter = (changes: Record<string, string | null>) => setParams(previous => {
     const next = new URLSearchParams(previous)
     for (const [name, value] of Object.entries(changes)) {
@@ -557,6 +558,7 @@ export function Component() {
 
   // "/" focuses search; escape in search clears it and gives the keys back to the list.
   const searchField = useRef<HTMLInputElement>(null)
+  const filterBar = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== '/' || ignoreHotkey(event)) return
@@ -572,8 +574,9 @@ export function Component() {
     ({ value: row.name, label: row.name, icon: <StatusDot source={row} />, hint: pollText(row) }))]
   // One source shows only its kinds; all sources group them, so "comment" says whose it is.
   const kindOptions: Option[] = [{ value: keyActivity, label: 'key activity' }, { value: 'all', label: 'all kinds' },
-    ...sources.filter(({ name, status }) => status !== 'not_configured' && (!source || name === source)).flatMap(({ name }) =>
-      kinds[name].map(value => ({ value: `${name}:${value}`, label: label(value), group: source ? undefined : name, icon: <Glyph source={name} kind={value} /> })))]
+    // A source that is not configured shows only the kind a URL already picked, so the chip names it.
+    ...sources.filter(({ name }) => !source || name === source).flatMap(({ name, status }) =>
+      kinds[name].filter(value => status !== 'not_configured' || kind === `${name}:${value}`).map(value => ({ value: `${name}:${value}`, label: label(value), group: source ? undefined : name, icon: <Glyph source={name} kind={value} /> })))]
 
   return <main className="activity">
     <title>activity · neenmachine</title>
@@ -582,7 +585,7 @@ export function Component() {
         {sources.map(source => <PollStatus key={source.name} source={source} />)}
       </div>
     </PageHeader>
-    <div className="filter-bar" role="search" aria-label="activity">
+    <div ref={filterBar} className="filter-bar" role="search" aria-label="activity">
       <FilterMenu label="source" value={source} options={sourceOptions} active={!!source} onChange={next => {
         const nextKind = kindUnder(next, kind)
         setFilter({ source: next, kind: nextKind === keyActivity ? null : nextKind })
@@ -605,6 +608,11 @@ export function Component() {
         <kbd aria-hidden="true">/</kbd>
       </label>
     </div>
-    <Timeline key={filter} query={filter} tick={tick} initial={filter === initialQuery && tick === 0 ? initial : undefined} />
+    <Timeline key={filter} query={filter} tick={tick} initial={filter === initialQuery && tick === 0 ? initial : undefined}
+      onClear={source || kind !== keyActivity || q ? () => {
+        // The button goes away with the empty state: focus moves to the first filter, not the page.
+        filterBar.current?.querySelector('button')?.focus()
+        setFilter({ source: null, kind: null, q: null })
+      } : undefined} />
   </main>
 }

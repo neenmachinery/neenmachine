@@ -20,6 +20,9 @@
   --accent: #5e6ad2;
   --on-accent: #ffffff;
   --shadow-pop: 0 4px 16px rgb(0 0 0 / .12), 0 0 0 1px rgb(0 0 0 / .06);
+  /* Menus, sheets and the palette: a raised surface over a dimmed page (the scrim) where the layer is modal. */
+  --bg-pop: #ffffff;
+  --scrim: rgb(0 0 0 / .18);
   --green: #2e9a63;
   --purple: #8250df;
   --red: #d13f3f;
@@ -53,7 +56,9 @@
     --line-strong: rgb(255 255 255 / .16);
     --line-control: rgb(255 255 255 / .12);
     --on-accent: #ffffff;
-    --shadow-pop: 0 4px 16px rgb(0 0 0 / .5), 0 0 0 1px rgb(255 255 255 / .08);
+    --shadow-pop: 0 4px 16px rgb(0 0 0 / .5), 0 0 0 1px rgb(255 255 255 / .1);
+    --bg-pop: #202125;
+    --scrim: rgb(0 0 0 / .45);
     --green: #4cb782;
     --purple: #a371f7;
     --red: #eb5757;
@@ -97,7 +102,7 @@ code, kbd { font: .9em ui-monospace, 'SF Mono', Menlo, monospace; }
 .revision { margin-top: auto; padding: 0 8px; color: var(--faint); font-size: 12px; }
 .revision code { font-size: 1em; }
 .sidebar .menu-button { display: none; }
-.content { min-width: 0; min-height: 0; overflow: auto; }
+.content { min-width: 0; min-height: 0; overflow: auto; scroll-padding-top: calc(var(--header-height) + 8px); }
 /* Pages not yet laid out for the shell get a padded, left-aligned column. */
 .content > main { box-sizing: border-box; max-width: 60rem; padding: 24px 32px 64px; }
 
@@ -255,7 +260,7 @@ dd { margin: 0; }
   .sidebar .menu-button { display: inline-grid; }
   .sidebar nav {
     position: absolute; top: calc(100% + 4px); right: 8px; left: 8px; display: none; padding: 6px;
-    border-radius: 6px; background: var(--bg); box-shadow: var(--shadow-pop);
+    border-radius: 6px; background: var(--bg-pop); box-shadow: var(--shadow-pop);
   }
   .sidebar nav.open { display: grid; }
   .sidebar nav a { height: var(--target); }
@@ -278,6 +283,8 @@ dd { margin: 0; }
   }
   @starting-style { .detail-panel { translate: 100% 0; } }
   .panel-bar { position: sticky; top: 0; height: calc(var(--target) + 16px); padding: 8px 16px 0; background: var(--bg); }
+  /* In-page links (footnotes) land below the sticky bar. */
+  .detail-panel { scroll-padding-top: calc(var(--target) + 24px); }
   .panel-body { padding: 0 16px 32px; }
   :root:has(.detail-panel) body { overflow: hidden; }
 }
@@ -407,7 +414,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .menu-anchor { position: relative; display: inline-flex; }
 .menu {
   position: absolute; top: calc(100% + 4px); right: 0; z-index: 10; box-sizing: border-box; width: max-content; min-width: 16rem; max-width: min(26rem, calc(100vw - 24px));
-  padding: 10px; border-radius: 6px; background: var(--bg); box-shadow: var(--shadow-pop); font-size: 13px; font-weight: 400; text-align: left;
+  padding: 10px; border-radius: 6px; background: var(--bg-pop); box-shadow: var(--shadow-pop); font-size: 13px; font-weight: 400; text-align: left;
 }
 .artifact-actions .menu { right: auto; left: 0; }
 .menu p { margin: 0 0 8px; }
@@ -447,7 +454,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .option.active { background: var(--bg-selected); }
 .option-icon { display: inline-grid; flex: none; place-items: center; width: 16px; }
 .option-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.option-hint { color: var(--faint); font-size: 12px; white-space: nowrap; }
+.option-hint { padding-left: 8px; color: var(--faint); font-size: 12px; white-space: nowrap; }
 .option-hint .failed { color: var(--red); font-weight: 500; }
 .option-check { flex: none; visibility: hidden; color: var(--fg); }
 .option[aria-selected=true] .option-check { visibility: visible; }
@@ -539,7 +546,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .cell.size { width: 4.5rem; }
   .artifact-page { padding: 16px; }
   .artifacts .detail-panel { position: fixed; height: auto; }
-  .menu { position: fixed; top: auto; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); left: 8px; width: auto; max-width: none; }
+  /* The second shadow is the scrim; a tap on it lands on the page, where closeOnOutsidePress swallows it. */
+  .menu { position: fixed; top: auto; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); left: 8px; width: auto; max-width: none; box-shadow: var(--shadow-pop), 0 0 0 100vmax var(--scrim); }
 }
 .artifact-page h2 { margin: 0 0 .35rem; font-size: 18px; font-weight: 600; letter-spacing: -.01em; }
 
@@ -549,7 +557,6 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 /* ListDetail keeps rows still when rows are put in front, in every browser, so scroll anchoring is off. */
 .list-column { container-type: inline-size; overflow-anchor: none; }
 .row { grid-template-columns: minmax(13rem, 1fr); }
-@media (min-width: 701px) { .filter-bar .input { flex: 1 1 8rem; max-width: 16rem; } }
 .cell.scope { width: auto; max-width: 13rem; }
 /* Low-value cells go first as any list narrows (the panel opens, a small window), so titles keep their room. */
 @container (max-width: 680px) { .cell.where { display: none; } }
@@ -838,9 +845,9 @@ dialog.viewer::backdrop { background: none; }
 .collapsed .sidebar-top .brand { margin-right: 0; }
 dialog.palette {
   box-sizing: border-box; width: min(40rem, calc(100vw - 24px)); max-width: none; max-height: none; margin: 12vh auto auto; padding: 0;
-  border: 0; border-radius: 8px; background: var(--bg); color: var(--fg); box-shadow: var(--shadow-pop); font-size: 13px;
+  border: 0; border-radius: 8px; background: var(--bg-pop); color: var(--fg); box-shadow: var(--shadow-pop); font-size: 13px;
 }
-dialog.palette::backdrop { background: rgb(0 0 0 / .18); }
+dialog.palette::backdrop { background: var(--scrim); }
 .palette-body { display: flex; flex-direction: column; }
 .palette-input {
   height: 48px; padding: 0 16px; border: 0; border-bottom: 1px solid var(--line-soft); background: none;
@@ -858,7 +865,6 @@ dialog.palette::backdrop { background: rgb(0 0 0 / .18); }
 .palette-foot kbd {
   min-width: 16px; padding: 0 4px; border: 1px solid var(--line-control); border-radius: 3px; font-size: 11px; line-height: 16px; text-align: center;
 }
-@media (prefers-color-scheme: dark) { dialog.palette::backdrop { background: rgb(0 0 0 / .45); } }
 @media (pointer: coarse) {
   .palette-input { height: var(--target); font-size: 16px; }
   .palette .option { height: var(--target); }
