@@ -1,41 +1,231 @@
 {% extends "nm_base.html" %}
-{% block title %}text to speech{% endblock %}
+{% block title %}text to speech · neenmachine{% endblock %}
 {% block content %}
-<h1>text to speech</h1>
-<form id="tts-form">
-  <p><label for="text">text to read</label></p>
-  <p><textarea id="text" rows="5" maxlength="{{ max_text }}" required></textarea></p>
-  <button type="submit">download wav</button>
+<style>
+  :root { --tts-muted: #5b6068; --tts-bad: #c5221f; --tts-ok: #17803d; --tts-field: #fff; }
+  @media (prefers-color-scheme: dark) {
+    :root { --tts-muted: #a5abb3; --tts-bad: #ff8a80; --tts-ok: #5fd08a; --tts-field: #202327; }
+  }
+  .tts-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 1rem; margin-bottom: 1rem; }
+  .tts-head h1 { margin: 0; font-size: 1.5rem; line-height: 1.2; letter-spacing: -0.02em; }
+  .tts-model { margin: 0; color: var(--tts-muted); font-size: 0.9375rem; }
+  .tts-form { display: grid; gap: 1rem; }
+  .tts-label-row { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; margin-bottom: 0.35rem; }
+  .tts-form label, .tts-field-label { font-weight: 600; }
+  .tts-count { color: var(--tts-muted); font-size: 0.875rem; font-variant-numeric: tabular-nums; }
+  .tts-count.tts-over { color: var(--tts-bad); font-weight: 600; }
+  .tts-form textarea, .tts-form select {
+    box-sizing: border-box; width: 100%; font: inherit; font-size: max(1rem, 16px);
+    color: inherit; background: var(--tts-field); border: 1px solid var(--nm-line); border-radius: 4px;
+  }
+  .tts-form textarea { display: block; min-height: 10rem; padding: 0.65rem 0.75rem; resize: vertical; line-height: 1.5; }
+  .tts-form select { min-height: 44px; padding: 0 0.6rem; }
+  .tts-options { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+  .tts-voice { grid-column: 1 / -1; }
+  .tts-speed-row { display: flex; align-items: center; gap: 0.75rem; min-height: 44px; }
+  .tts-speed-row input { flex: 1; min-width: 0; margin: 0; accent-color: var(--nm-link); }
+  .tts-speed-row output { min-width: 3.2ch; text-align: right; font-variant-numeric: tabular-nums; }
+  .tts-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; }
+  .tts-button {
+    display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;
+    min-height: 48px; padding: 0 1.25rem; font: inherit; font-weight: 650; text-decoration: none;
+    border-radius: 4px; cursor: pointer; touch-action: manipulation; user-select: none;
+    transition: transform 120ms ease-out;
+  }
+  .tts-button:active { transform: scale(0.97); }
+  .tts-speak { flex: 1 1 100%; color: var(--nm-background); background: var(--nm-text); border: 1px solid var(--nm-text); }
+  .tts-speak:disabled { cursor: not-allowed; opacity: 0.45; }
+  .tts-speak:disabled:active { transform: none; }
+  .tts-keys { display: none; color: var(--tts-muted); font-size: 0.875rem; }
+  .tts-keys kbd { font: inherit; font-family: ui-monospace, monospace; padding: 0 0.3rem; border: 1px solid var(--nm-line); border-radius: 2px; }
+  .tts-status { min-height: 1.55em; margin: 0.75rem 0 0; color: var(--tts-muted); font-variant-numeric: tabular-nums; }
+  .tts-status.tts-error { color: var(--tts-bad); font-weight: 600; }
+  .tts-status.tts-busy::before {
+    content: ""; display: inline-block; width: 0.6rem; height: 0.6rem; margin-right: 0.5rem;
+    background: currentColor; border-radius: 1px; animation: tts-pulse 1s linear infinite alternate;
+  }
+  @keyframes tts-pulse { from { opacity: 1; } to { opacity: 0.25; } }
+  .tts-result { display: grid; gap: 0.75rem; margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--nm-line); }
+  .tts-result[hidden] { display: none; }
+  .tts-result audio { width: 100%; }
+  .tts-download { color: inherit; background: transparent; border: 1px solid var(--nm-line); }
+  @media (min-width: 40rem) {
+    .tts-options { grid-template-columns: 2fr 2fr 1fr; }
+    .tts-voice { grid-column: auto; }
+    .tts-speak { flex: 0 0 auto; min-width: 10rem; }
+    .tts-result { grid-template-columns: 1fr auto; align-items: center; }
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .tts-keys { display: inline; }
+    .tts-speak:not(:disabled):hover { opacity: 0.88; }
+    .tts-download:hover { border-color: var(--nm-text); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .tts-button { transition: none; }
+    .tts-status.tts-busy::before { animation: none; }
+  }
+</style>
+
+<div class="tts-head">
+  <h1>text to speech</h1>
+  <p class="tts-model" id="tts-model">kokoro, english</p>
+</div>
+
+<form class="tts-form" id="tts-form">
+  <div>
+    <div class="tts-label-row">
+      <label for="tts-text">text</label>
+      <span class="tts-count" id="tts-count" aria-live="polite">0 / {{ max_text }}</span>
+    </div>
+    <textarea id="tts-text" name="text" rows="6" required spellcheck="true"
+      aria-describedby="tts-count" placeholder="type or paste english text"></textarea>
+  </div>
+
+  <div class="tts-options">
+    <div class="tts-voice">
+      <label for="tts-voice">voice</label>
+      <select id="tts-voice" name="voice">
+        {% for id, label in voices.items() %}
+        <option value="{{ id }}" {% if id == default_voice %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div>
+      <label for="tts-speed">speed</label>
+      <div class="tts-speed-row">
+        <input id="tts-speed" name="speed" type="range" min="0.5" max="2" step="0.1" value="1">
+        <output id="tts-speed-value" for="tts-speed">1.0×</output>
+      </div>
+    </div>
+    <div>
+      <label for="tts-format">file</label>
+      <select id="tts-format" name="format">
+        <option value="wav">wav</option>
+        <option value="mp3">mp3</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="tts-actions">
+    <button class="tts-button tts-speak" id="tts-speak" type="submit" disabled>speak</button>
+    <span class="tts-keys"><kbd id="tts-mod">ctrl</kbd> + <kbd>enter</kbd> to speak</span>
+  </div>
 </form>
-<p id="tts-status" role="status"></p>
+
+<p class="tts-status" id="tts-status" role="status"></p>
+
+<div class="tts-result" id="tts-result" hidden>
+  <audio id="tts-audio" controls preload="auto"></audio>
+  <a class="tts-button tts-download" id="tts-download" href="#" download="speech.wav">download wav</a>
+</div>
+
 <script>
-  const form = document.querySelector('#tts-form');
-  const text = document.querySelector('#text');
-  const statusLabel = document.querySelector('#tts-status');
-  const button = form.querySelector('button');
+(() => {
+  const MAX = {{ max_text }};
+  const $ = (id) => document.getElementById(id);
+  const form = $('tts-form'), text = $('tts-text'), count = $('tts-count'), speak = $('tts-speak');
+  const speed = $('tts-speed'), speedValue = $('tts-speed-value'), format = $('tts-format');
+  const statusLine = $('tts-status'), modelLine = $('tts-model');
+  const result = $('tts-result'), audio = $('tts-audio'), download = $('tts-download');
+  let busy = false, audioUrl = null;
+
+  if (/Mac|iPhone|iPad/.test(navigator.platform)) $('tts-mod').textContent = 'cmd';
+
+  // The API counts characters as code points, as the spread operator does.
+  const length = () => [...text.value].length;
+  const refresh = () => {
+    const n = length();
+    count.textContent = `${n} / ${MAX}`;
+    count.classList.toggle('tts-over', n > MAX);
+    speak.disabled = busy || n > MAX || !text.value.trim();
+  };
+  const setStatus = (message, kind = '') => {
+    statusLine.textContent = message;
+    statusLine.className = 'tts-status' + (kind ? ` tts-${kind}` : '');
+  };
+  const health = async () => {
+    try {
+      const response = await fetch('/tts/healthz', {cache: 'no-store'});
+      const loaded = (await response.json()).model === 'loaded';
+      modelLine.textContent = loaded ? 'kokoro, english · model loaded' : 'kokoro, english · model loads on first use';
+      return loaded;
+    } catch {
+      return null;
+    }
+  };
+  const errorText = async (response) => {
+    let detail = null;
+    try { detail = (await response.json()).detail; } catch {}
+    if (Array.isArray(detail)) {
+      detail = detail.map((e) => `${e.loc.at(-1)}: ${e.msg.replace(/^Value error, /, '')}`).join('; ');
+    }
+    detail ||= `request failed (${response.status})`;
+    return response.status === 503 ? `model unavailable: ${detail}` : detail;
+  };
+
+  text.addEventListener('input', refresh);
+  speed.addEventListener('input', () => { speedValue.textContent = `${Number(speed.value).toFixed(1)}×`; });
+  form.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      form.requestSubmit();
+    }
+  });
+
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
-    button.disabled = true;
-    statusLabel.textContent = 'generating audio…';
+    if (speak.disabled) return;
+    busy = true;
+    refresh();
+    speak.textContent = 'speaking…';
+    const started = performance.now();
+    const fileFormat = format.value;
+    const loaded = await health();
+    const working = () => {
+      const seconds = Math.round((performance.now() - started) / 1000);
+      return seconds >= 1 ? ` ${seconds} s` : '';
+    };
+    // While the model is cold, poll health so the status changes once weights are in memory.
+    let cold = loaded === false;
+    const tick = async () => {
+      if (cold && (await health())) cold = false;
+      if (!busy) return;
+      setStatus(cold
+        ? `loading the model. the first request can take a while, longer if it downloads weights.${working()}`
+        : `synthesizing…${working()}`, 'busy');
+    };
+    tick();
+    const timer = setInterval(tick, 1000);
     try {
       const response = await fetch('/tts/api/synthesize', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({text: text.value, voice: {{ voice | tojson }}})
+        body: JSON.stringify({text: text.value, voice: $('tts-voice').value, speed: Number(speed.value), format: fileFormat}),
       });
-      if (!response.ok) throw new Error();
-      const url = URL.createObjectURL(await response.blob());
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = 'speech.wav';
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      statusLabel.textContent = 'audio ready.';
-    } catch {
-      statusLabel.textContent = 'could not generate audio. check the text and try again.';
+      if (!response.ok) throw new Error(await errorText(response));
+      const blob = await response.blob();
+      if (audioUrl) URL.revokeObjectURL(audioUrl);
+      audioUrl = URL.createObjectURL(blob);
+      audio.src = audioUrl;
+      download.href = audioUrl;
+      download.download = `speech.${fileFormat}`;
+      download.textContent = `download ${fileFormat}`;
+      result.hidden = false;
+      setStatus(`ready in ${((performance.now() - started) / 1000).toFixed(1)} s.`);
+      audio.play().catch(() => setStatus('ready. press play to listen.'));
+    } catch (error) {
+      setStatus(error instanceof TypeError ? 'cannot reach the tts service. check the connection and try again.' : error.message, 'error');
     } finally {
-      button.disabled = false;
+      clearInterval(timer);
+      busy = false;
+      speak.textContent = 'speak';
+      refresh();
+      health();
     }
   });
+
+  refresh();
+  health();
+})();
 </script>
 {% endblock %}
