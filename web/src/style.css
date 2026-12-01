@@ -68,7 +68,9 @@ h2 { margin: 2.5rem 0 .75rem; font-size: 1.1rem; }
 .summary strong { color: var(--fg); }
 .entries { margin: 0; padding: 0; list-style: none; }
 .entries li { padding-block: .4rem; }
-.entries li > a { font-weight: 500; text-decoration: none; }
+.entries li > a { display: inline-block; font-weight: 500; text-decoration: none; }
+/* The entry's target grows up into the gap above, never down over its meta line (36px, not 44px). */
+.entries li > a::after { top: -.8rem; bottom: 0; height: auto; translate: -50% 0; }
 @media (hover: hover) { .entries li > a:hover { text-decoration: underline; text-decoration-color: var(--faint); } }
 .meta { display: flex; flex-wrap: wrap; gap: 0 1.5ch; margin: 0; color: var(--muted); font-size: .9em; }
 /* A down service or a failed job leaves the muted grey, so it is the one line that stands out. */
@@ -79,6 +81,7 @@ h2 { margin: 2.5rem 0 .75rem; font-size: 1.1rem; }
 /* Quiet text actions (refresh): look like text, with a full tap target. */
 .text-action { min-height: var(--target); padding: .75rem .35rem; margin: -.75rem -.35rem; border: 0; background: none; color: var(--muted); font: inherit; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: .2em; cursor: pointer; touch-action: manipulation; }
 .text-action:hover:not(:disabled) { color: var(--accent); text-decoration-color: currentColor; }
+.text-action:active:not(:disabled) { color: var(--fg); }
 .text-action:disabled { text-decoration: none; cursor: progress; }
 
 /* Plain facts (hello): muted labels over values. */
@@ -102,23 +105,29 @@ dd { margin: 0; }
 .tts :is(textarea, select):focus-visible { border-color: var(--fg); outline-offset: 0; border-radius: 4px; }
 .options { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 1.5rem; }
 .speed { display: flex; align-items: center; gap: 1rem; min-height: var(--target); }
-.speed input { flex: 1; accent-color: var(--fg); }
+/* A taller box around the native slider: the track stays thin, the target is 44px. */
+.speed input { flex: 1; height: var(--target); margin: 0; accent-color: var(--fg); }
 .actions, .result { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.5rem; }
 .keys { color: var(--faint); font-size: .9em; }
 .tts button, .tts .button {
   display: inline-flex; align-items: center; justify-content: center; min-height: var(--target); padding: 0 1rem;
   border: 1px solid var(--line-control); border-radius: 4px; background: none; color: var(--fg); font: inherit;
-  text-decoration: none; cursor: pointer; touch-action: manipulation; transition: border-color .15s, scale .1s;
+  text-decoration: none; cursor: pointer; touch-action: manipulation; transition: color .15s, border-color .15s, scale .1s;
 }
-.tts button:hover:not(:disabled), .tts .button:hover { border-color: var(--fg); }
+.tts button:hover:not(:disabled), .tts .button:hover { border-color: var(--fg); color: var(--fg); }
 .tts button:active:not(:disabled), .tts .button:active { scale: .97; }
 .tts button:disabled { opacity: .5; cursor: default; }
+/* Like weener: the submit action is full text and border; the other button is muted until hover. */
+.tts .primary { border-color: var(--fg); font-weight: 600; }
+.tts .button { color: var(--muted); }
 .over, .limit, .status.error { color: var(--fg); font-weight: 600; }
 .limit { margin: .4rem 0 0; font-size: .9em; }
 .limit:empty { display: none; }
 .status { min-height: 1.6em; margin: 1.5rem 0 0; color: var(--muted); }
 .result { margin-top: 1rem; }
-.result audio { flex: 1 1 16rem; }
+.result audio { box-sizing: border-box; flex: 1 1 16rem; height: var(--target); border: 1px solid var(--line-control); border-radius: 4px; }
+/* Chromium paints the player as a pale pill; drop it so only the form's 1px edge shows. */
+.result audio::-webkit-media-controls-enclosure { border-radius: 0; background: none; }
 
 /* 16px keeps phones from zooming into a focused field. */
 @media (pointer: coarse) { .tts :is(textarea, select) { font-size: 16px; } }
