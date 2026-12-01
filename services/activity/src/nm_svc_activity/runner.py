@@ -1,11 +1,17 @@
+import logging
 from collections.abc import Callable
 from contextlib import closing
 from datetime import UTC, datetime
+from pathlib import Path
 
 from nm_core.github import GitHubError
 
-from . import github, linear, neenmachine, store
+from . import detail, github, linear, neenmachine, store
 from .model import Event, NotConfigured, utc_timestamp
+
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+# Newest GitHub events whose detail panel is prefetched after each poll.
+_WARM_EVENTS = 20
 
 
 def run_poll(
@@ -48,6 +54,13 @@ def run_poll(
 
 def poll_github() -> None:
     run_poll("github", github.poll)
+    try:
+        events = store.list_events(
+            source="github", kinds=set(), q=None, before=None, limit=_WARM_EVENTS
+        )["events"]
+        detail.warm(events, _REPO_ROOT)
+    except Exception:  # warming is best effort; the poll already succeeded
+        logging.getLogger(__name__).exception("activity detail warm failed")
 
 
 def poll_neenmachine() -> None:

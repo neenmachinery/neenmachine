@@ -16,8 +16,10 @@ _PATCH_LINES = 300
 _ITEM_LIMIT = 20
 _SHA = r"[0-9a-fA-F]{40}"
 _NUMBER = r"[1-9][0-9]{0,18}"
-# A uniform few minutes: repeat opens are instant, open PRs and tickets still refresh.
+# A few minutes for anything that can still change: open PRs, issues, comments, tickets.
 _CACHE_SECONDS = 300
+# A closed or merged PR's files and a push's SHA-named commits no longer change.
+_SETTLED_SECONDS = 24 * 3600
 _CACHE_SIZE = 256
 _cache: dict[int, tuple[float, dict | None]] = {}
 _cache_lock = Lock()
@@ -288,21 +290,47 @@ def _local(event):
     }
 
 
+def _ttl(detail: dict | None) -> int:
+    settled = detail is not None and (
+        detail["type"] == "github_push"
+        or (detail["type"] == "github_pr" and detail["state"] == "closed")
+    )
+    return _SETTLED_SECONDS if settled else _CACHE_SECONDS
+
+
+def _cached(event_id: int) -> tuple[bool, dict | None]:
+    with _cache_lock:
+        expires, cached = _cache.get(event_id, (0, None))
+    return expires > monotonic(), cached
+
+
 def resolve(event: dict, repo_root: Path) -> tuple[int, dict]:
     """Fetch a preview for a stored event, reusing a recent successful fetch."""
-    with _cache_lock:
-        expires, cached = _cache.get(event["id"], (0, None))
-    if expires > monotonic():
+    hit, cached = _cached(event["id"])
+    if hit:
         return 200, {"event": event, "detail": cached, "error": None}
     # Concurrent misses for one id may each fetch; the last success wins.
     status, payload = _fetch(event, repo_root)
     if status == 200:
+        now = monotonic()
         with _cache_lock:
+            for key in [key for key, (expires, _) in _cache.items() if expires <= now]:
+                del _cache[key]
             _cache.pop(event["id"], None)
-            _cache[event["id"]] = (monotonic() + _CACHE_SECONDS, payload["detail"])
+            _cache[event["id"]] = (now + _ttl(payload["detail"]), payload["detail"])
             while len(_cache) > _CACHE_SIZE:
                 del _cache[next(iter(_cache))]
     return status, payload
+
+
+def warm(events: list[dict], repo_root: Path) -> None:
+    """Prefetch details that are not cached, so a first open is a hit.
+
+    Stops at the first upstream or config failure (incl. rate limits) to spare the quota.
+    """
+    for event in events:
+        if not _cached(event["id"])[0] and resolve(event, repo_root)[0] in (502, 503):
+            return
 
 
 def _fetch(event: dict, repo_root: Path) -> tuple[int, dict]:

@@ -52,7 +52,9 @@ def test_gateway_proxies_only_service_api_before_web_app(tmp_path):
     )
     assert config.startswith(
         "{\n\tauto_https off\n\tadmin off\n}\n\n"
-        "http://:8080 {\n\tbind 127.0.0.1\n\tencode zstd gzip\n\troute {\n"
+        "http://:8080 {\n\tbind 127.0.0.1\n"
+        "\t@encodable not path /artifacts/api/files/*/raw\n"
+        "\tencode @encodable zstd gzip\n\troute {\n"
     )
     routes = [
         "path /tts/admin/api /tts/admin/api/* /tts/admin/healthz",
@@ -103,20 +105,33 @@ CADDY = shutil.which("caddy")
 @pytest.mark.skipif(CADDY is None, reason="caddy is not installed")
 def test_gateway_proxies_requests_with_tailnet_host(tmp_path):
     body = b"hello from the upstream"
+    # Above Caddy's 512-byte minimum, so the gateway would compress it.
+    text = b"compressible text\n" * 200
 
     class Upstream(BaseHTTPRequestHandler):
         def do_GET(self):
+            payload = text if self.path.endswith(("/raw", "/files")) else body
             self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Accept-Ranges", "bytes")
             self.end_headers()
-            self.wfile.write(body)
+            self.wfile.write(payload)
 
-    def request(path):
+    def request(path, headers=None):
         connection = HTTPConnection(LOOPBACK, gateway_port, timeout=2)
         try:
             connection.request(
-                "GET", path, headers={"Host": "example-machine.example-tailnet.ts.net"}
+                "GET",
+                path,
+                headers={
+                    "Host": "example-machine.example-tailnet.ts.net",
+                    **(headers or {}),
+                },
             )
             response = connection.getresponse()
+            if headers:
+                return response.status, response.headers
             return response.status, response.read()
         finally:
             connection.close()
@@ -128,7 +143,10 @@ def test_gateway_proxies_requests_with_tailnet_host(tmp_path):
         config = tmp_path / "Caddyfile"
         config.write_text(
             caddyfile(
-                [manifest("hello", "/hello", upstream.server_port)],
+                [
+                    manifest("hello", "/hello", upstream.server_port),
+                    manifest("artifacts", "/artifacts", upstream.server_port),
+                ],
                 gateway_port,
                 tmp_path,
             )
@@ -168,6 +186,14 @@ def test_gateway_proxies_requests_with_tailnet_host(tmp_path):
                     assert request("/hello/healthz") == (200, body)
                     for page in ("/hello", "/hello/apix", "/hello-extra"):
                         assert request(page) == (404, b"Not found"), page
+                    gzip = {"Accept-Encoding": "gzip"}
+                    status, headers = request("/artifacts/api/files", gzip)
+                    assert (status, headers["Content-Encoding"]) == (200, "gzip")
+                    # A full raw download keeps its size and range support.
+                    status, headers = request("/artifacts/api/files/7/raw", gzip)
+                    assert status == 200 and "Content-Encoding" not in headers
+                    assert headers["Content-Length"] == str(len(text))
+                    assert headers["Accept-Ranges"] == "bytes"
                 finally:
                     gateway.kill()
         finally:
