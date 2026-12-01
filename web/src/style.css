@@ -704,7 +704,7 @@ dialog.viewer::backdrop { background: none; }
 .relay .list-column { height: 100%; overflow: auto; }
 .relay .detail-panel { position: static; height: 100%; max-height: none; }
 .relay .filter-bar { gap: 4px; }
-.cell.state { width: 7.5rem; padding-right: 16px; text-align: left; }
+.cell.state { width: 9rem; padding-right: 16px; text-align: left; }
 .cell.state.pending { color: var(--fg); }
 .cell.state.stale { color: var(--faint); }
 .token-notice { padding: 12px var(--gutter); border-bottom: 1px solid var(--line-soft); background: var(--bg-group); font-size: 13px; }

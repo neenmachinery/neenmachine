@@ -229,7 +229,7 @@ function TokenNotice({ token, slug, onDone }: { token: NewToken; slug: string; o
   return <section className="token-notice" aria-labelledby="token-title">
     <h2 id="token-title">enroll {slug}</h2>
     {expired ? <p role="alert">this token expired. create a new one.</p> : <>
-      <p className="muted">run this on {slug} within <Countdown iso={token.expires_at} />. the token is shown only once and works once.</p>
+      <p className="muted">run this on {slug}. it expires <Countdown iso={token.expires_at} />. the token is shown only once and works once.</p>
       <pre><code>{command}</code></pre>
       <CopyButton text={command} />
     </>}
@@ -240,7 +240,7 @@ function TokenNotice({ token, slug, onDone }: { token: NewToken; slug: string; o
 function Enroll({ onCreated }: { onCreated: (token: NewToken, slug: string) => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  return <Menu label="enroll a machine" text="enroll machine">
+  return <Menu label="enroll a machine" icon="terminal" text="enroll machine">
     {close => <form className="menu-form" onSubmit={async event => {
       event.preventDefault()
       const slug = (new FormData(event.currentTarget).get('slug') as string).trim()
@@ -330,7 +330,7 @@ export function Component() {
   const loaded = { messages: messageRows, joins: joinRows, machines: machineRows }[view]
 
   let body: ReactNode
-  if (status === 'forbidden') body = <div className="page-body">
+  if (status === 'forbidden') body = <div className="page-body" role="alert">
     <h2>not authorized</h2>
     <p>the relay admin page is only for the relay admin. open it from the admin's tailnet login, through the tailnet address, not localhost.</p>
   </div>
@@ -362,7 +362,7 @@ export function Component() {
       group={row => row.token ? 'pending enrollment' : 'machines'}
       title={row => <span className="row-title">{row.machine?.slug ?? 'enrollment token'}</span>}
       meta={row => row.token
-        ? <span className="cell scope">expires <Clock iso={row.token.expires_at} /></span>
+        ? <span className="cell state">expires <Clock iso={row.token.expires_at} /></span>
         : <span className={`cell state ${row.machine!.revoked_at ? 'stale' : ''}`}>{row.machine!.revoked_at ? 'revoked' : 'enrolled'}</span>}
       panel={(_, row) => <MachinePanel row={row} revoke={revoke} />}>
       <Older list={tokens} /><Older list={machines} />
