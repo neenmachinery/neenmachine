@@ -92,15 +92,15 @@ export function Component() {{
 }}
 """
 
-PAGES = "const pages: Page[] = [\n"
+_PAGES = "const pages: Page[] = [\n"
 
 
 def register(routes: str, name: str) -> str:
     """Return web/src/main.tsx source with a nav and route entry for the page."""
-    head, found, tail = routes.partition(PAGES)
+    head, found, tail = routes.partition(_PAGES)
     entries, end, rest = tail.partition("]\n")
     if not found or not end:
-        raise ValueError(f"cannot find `{PAGES.strip()} ... ]` in web/src/main.tsx")
+        raise ValueError(f"cannot find `{_PAGES.strip()} ... ]` in web/src/main.tsx")
     entry = f"  {{ path: '/{name}', name: '{name}', lazy: () => import('./pages/{name}') }},\n"
     return head + found + entries + entry + end + rest
 
