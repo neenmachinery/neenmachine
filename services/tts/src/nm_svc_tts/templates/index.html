@@ -143,7 +143,7 @@
     count.textContent = `${n} / ${MAX}`;
     count.classList.toggle('tts-over', n > MAX);
     const over = n - MAX;
-    limit.textContent = over > 0 ? `remove ${over} character${over === 1 ? '' : 's'} to speak.` : '';
+    put(limit, over > 0 ? `remove ${over} character${over === 1 ? '' : 's'} to speak.` : '');
     speak.disabled = busy || n > MAX || !text.value.trim();
   };
   // Write a live region only when its text changes, so polling does not repeat announcements.
