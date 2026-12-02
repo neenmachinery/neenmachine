@@ -5,7 +5,7 @@ from unittest.mock import Mock
 import pytest
 from fastapi import FastAPI
 from nm_core.web import install_guard
-from nm_svc_tts.app import app as tts_app
+from nm_svc_tasks import app as tasks
 
 HOST = ("host", "machine.example.invalid")
 ORIGIN = ("origin", "https://machine.example.invalid")
@@ -94,19 +94,18 @@ def request_status(app, method, path, headers, body=b""):
     return messages[0]["status"]
 
 
-def test_same_origin_synthesis_post_reaches_tts(monkeypatch):
+def test_same_origin_post_reaches_tasks(monkeypatch):
     monkeypatch.setenv("NM_ALLOWED_LOGINS", LOGIN[1])
-    synth = Mock()
-    synth.synthesize.return_value = b"test audio"
-    monkeypatch.setattr(tts_app.state, "synth", synth, raising=False)
+    create = Mock(return_value={"key": "NM"})
+    monkeypatch.setattr(tasks.storage, "create_project", create)
     assert (
         request_status(
-            tts_app,
+            tasks.app,
             "POST",
-            "/tts/api/synthesize",
+            "/tasks/api/projects",
             [ORIGIN, SAME_ORIGIN, LOGIN, ("content-type", "application/json")],
-            b'{"text":"Hello","voice":"af_heart"}',
+            b'{"key":"NM","name":"neenmachine"}',
         )
-        == 200
+        == 201
     )
-    synth.synthesize.assert_called_once_with("Hello", "af_heart", 1.0, "wav")
+    create.assert_called_once()

@@ -10,7 +10,6 @@ dependencies = [
     "neenmachine-service-hello",
     "neenmachine-service-relay",
     "neenmachine-service-tasks",
-    "neenmachine-tts",
     "nm-svc-dashboard",
 ]
 
@@ -26,7 +25,6 @@ package = false
 [tool.uv.sources]
 neenmachine-core = { workspace = true }
 neenmachine-platform = { workspace = true }
-neenmachine-tts = { workspace = true }
 nm-svc-dashboard = { workspace = true }
 neenmachine-service-hello = { workspace = true }
 neenmachine-service-activity = { workspace = true }

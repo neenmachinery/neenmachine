@@ -8,7 +8,6 @@ export const paths: Record<string, string> = {
   home: 'M2.5 7.25 8 2.75l5.5 4.5v6.25h-3.75V10h-3.5v3.5H2.5Z',
   activity: 'M1.75 8.25h2.75l2-5 3 9.5 2-4.5h2.75',
   artifacts: 'M1.75 4.25v8.5h12.5v-7H8l-1.5-1.5Z',
-  tts: 'M3 6.5v3M5.5 4.5v7M8 2.5v11M10.5 5v6M13 7v2',
   hello: 'M2.25 3.25h11.5v7.5H7l-3 2.5v-2.5H2.25Z',
   relay: 'M2.5 5.5h10.5M10.5 3l2.5 2.5-2.5 2.5M13.5 10.5H3M5.5 8 3 10.5 5.5 13',
   page: 'M3.5 1.75h6l3 3v9.5h-9Z',
@@ -226,7 +225,7 @@ export function AppShell({ pages, revision }: { pages: { path: string; name: str
   )
 }
 
-// ⌘ on a Mac, ctrl elsewhere (the palette key and tts take either).
+// ⌘ on a Mac, ctrl elsewhere (the palette key takes either).
 const shortcuts = (mod: string): [string[], string][] => [
   [['j', 'k'], 'next or previous row (or ↓ ↑)'],
   [['enter'], 'open the selected row'],
@@ -234,7 +233,6 @@ const shortcuts = (mod: string): [string[], string][] => [
   [['/'], 'search activity or artifacts'],
   [['backspace'], 'up one folder in artifacts'],
   [['['], 'collapse or expand the sidebar'],
-  [[mod, 'enter'], 'speak, in text to speech'],
   [[mod, 'k'], 'go to a page or search'],
   [['?'], 'show these shortcuts'],
 ]
