@@ -7,7 +7,7 @@ import { usePrefetchTextWorker } from '../textWorker'
 import { size } from '../size'
 import { Time } from '../Time'
 import { toast } from '../Toast'
-import { Glyph, ignoreHotkey, Menu, PageState, SearchField, underModal } from '../ui'
+import { CutStart, Glyph, ignoreHotkey, Menu, PageState, SearchField, underModal } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 import { ArtifactHead, useArtifact, Where } from '../ArtifactPreview'
 import { ArtifactView } from './artifact'
@@ -481,12 +481,12 @@ export function Component() {
             ? <><Glyph name="folder" /><span className="row-title">{row.folder.name}</span></>
             : <><Glyph name={row.file.kind} /><span className="row-text"><span className="row-title">{row.file.name}</span>
               {/* Where a narrow list has no room for the "where" column, the folder goes under the name. */}
-              {data.everywhere && <span className="row-where"><span dir="ltr">{where(row.file)}</span></span>}</span></>}
+              {data.everywhere && <CutStart className="row-where">{where(row.file)}</CutStart>}</span></>}
           meta={(row) => row.folder ? <>
             <span className="cell kind">folder</span><span className="cell size" /><When iso={row.folder.created_at} />
           </> : <>
             {/* Cut from the start, so the nearest folder stays in view. */}
-            {data.everywhere && <span className="cell where" title={where(row.file)}><span dir="ltr">{where(row.file)}</span></span>}
+            {data.everywhere && <CutStart className="cell where" title={where(row.file)}>{where(row.file)}</CutStart>}
             <span className="cell kind">{kindLabel(row.file)}</span>
             <span className="cell size">{size(row.file.size)}</span>
             <When iso={row.file.created_at} />

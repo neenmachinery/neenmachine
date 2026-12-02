@@ -9,7 +9,7 @@ import { textWorker, usePrefetchTextWorker, useTextWorker } from '../textWorker'
 import type { MarkdownProps } from '../Markdown'
 import { Ago, date, Time } from '../Time'
 import { readJson } from '../api'
-import { FilterMenu, Menu, type Option, SearchField } from '../ui'
+import { CutStart, FilterMenu, Menu, type Option, SearchField } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 
 // The artifacts preview loads with the first uploaded file opened, not with this page. Not React.lazy: Suspense holds
@@ -419,7 +419,7 @@ function PrDetail({ detail, markdown }: { detail: Extract<Detail, { type: 'githu
             const section = document.getElementById(`${id}-file-${n}`)
             section?.scrollIntoView({ block: 'start' })
             section?.focus({ preventScroll: true })
-          }}><span className="file-name"><bdi>{file.filename ?? 'unnamed file'}</bdi></span><Counts file={file} /></a>
+          }}><CutStart className="file-name">{file.filename ?? 'unnamed file'}</CutStart><Counts file={file} /></a>
         </li>)}</ul>}
         {detail.files.map((file, n) => <section key={n} id={`${id}-file-${n}`} tabIndex={-1} className="diff-file">
           <p className="meta">

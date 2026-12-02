@@ -1,6 +1,12 @@
 import { type KeyboardEvent as KeyEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { PageHeader } from './AppShell'
 
+// Text cut at its start when too long, so its end (file name, nearest folder, agent) stays in view. The rtl box
+// moves the ellipsis to the start; the ltr isolate keeps edge characters (`_`, `-`, `/`) in their real place.
+export function CutStart({ className, title, children }: { className: string; title?: string; children: string }) {
+  return <span className={className} dir="rtl" title={title}><bdi dir="ltr">{children}</bdi></span>
+}
+
 // Keys typed into a text field are text, and keys in an open menu (move picker, curl help) belong to it: not shortcuts.
 export const typing = (event: KeyboardEvent) => (event.target as HTMLElement).closest('input, textarea, select, [contenteditable=true], .menu') !== null
 
@@ -304,7 +310,7 @@ export function PageState({ title, header = title, page = '', role, message, act
     <main className={`page ${page}`}>
       <title>{`${title} · neenmachine`}</title>
       <PageHeader title={header} />
-      <div className="page-state">
+      <div className="page-body page-state">
         <p role={role}>{message}</p>
         {action}
       </div>

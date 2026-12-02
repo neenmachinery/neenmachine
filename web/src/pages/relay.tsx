@@ -6,7 +6,7 @@ import { Markdown } from '../Markdown'
 import { toast } from '../Toast'
 import { Ago, Time } from '../Time'
 import { readJson } from '../api'
-import { Menu } from '../ui'
+import { CutStart, Menu } from '../ui'
 import { CopyButton, shellQuote } from './artifacts'
 
 // Admin view of the agent relay: who is enrolled, who is joined, and what was sent. It only watches,
@@ -286,8 +286,8 @@ function Older({ what, list }: { what: string; list: { page: Page<unknown> | nul
 // end (the agent) when cut; the full route is in the tooltip and the accessible name.
 function Route({ message: { from, to } }: { message: Message }) {
   return <span className="relay-route" title={`from ${from} to ${to}`}>
-    <span className="sr-only">, from </span><span className="address">{from}</span><span aria-hidden="true">→</span>
-    <span className="sr-only"> to </span><span className="address">{to}</span>
+    <span className="sr-only">, from </span><CutStart className="address">{from}</CutStart><span aria-hidden="true">→</span>
+    <span className="sr-only"> to </span><CutStart className="address">{to}</CutStart>
   </span>
 }
 

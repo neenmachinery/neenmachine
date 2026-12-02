@@ -138,7 +138,7 @@ export function Component() {
 
   return (
     <main className="home">
-      <title>neenmachine</title>
+      <title>home · neenmachine</title>
       <PageHeader title="home">
         <span className="checked">checked <Ago iso={checked_at} /></span>
         <button type="button" className="button ghost" onClick={() => void revalidate()} disabled={state === 'loading'}>
