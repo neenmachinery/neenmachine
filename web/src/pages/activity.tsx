@@ -535,6 +535,21 @@ function Timeline({ query, initial, tick, onClear }: { query: string; initial?: 
 
   // Same rows for a selection move, so the list does not redo its rows and day groups.
   const items = useMemo(() => page?.events.map(event => ({ ...event, id: String(event.id) })) ?? [], [page?.events])
+
+  // A link to an event below the loaded rows: load older pages until its row is in the list, so the row shows selected
+  // and j/k go on from it. Stops at the end, on an error, once the pages are older than the event (its time comes with
+  // its detail), or after 10 pages (the event is filtered out or deleted).
+  const selected = useSearchParams()[0].get('id')
+  const seek = useRef({ id: selected, pages: 0 })
+  useEffect(() => {
+    if (!selected || !page?.next || pending || failed || items.some(({ id }) => id === selected)) return
+    if (seek.current.id !== selected) seek.current = { id: selected, pages: 0 }
+    const at = details.get(selected)?.event?.occurred_at
+    const last = page.events.at(-1)!
+    if (seek.current.pages >= 10 || (at && Date.parse(last.occurred_at) < Date.parse(at))) return
+    seek.current.pages++
+    setPending({ before: page.next })
+  }, [selected, page, pending, failed, items])
   const footer = <>
     {failed && <p className="list-note" role="alert">{page ? 'older activity is unavailable.' : 'activity is unavailable.'}{' '}
       <button type="button" className="text-action" onClick={loadMore}>retry</button>

@@ -163,7 +163,7 @@ export function Crumbs({ path, current }: { path: Crumb[]; current?: ReactNode }
         return (
           <span key={crumb.id} className={last ? 'crumb' : 'crumb above'}>
             <Glyph name="chevron" />
-            <Link to={folderUrl(crumb.id)} title={crumb.name} aria-current={last ? 'page' : undefined}>{crumb.name}</Link>
+            <Link to={folderUrl(crumb.id)} title={crumb.name} aria-current={last ? 'page' : undefined}>{last ? crumb.name : <bdi>{crumb.name}</bdi>}</Link>
           </span>
         )
       })}
@@ -421,7 +421,7 @@ export function Component() {
             void revalidate()
           }} />}
         </Menu>
-        <button type="button" className="button primary" aria-label="upload" onClick={() => picker.current?.click()}>
+        <button type="button" className="button primary" aria-label="upload" title="upload" onClick={() => picker.current?.click()}>
           <Glyph name="upload" /><span className="label">upload</span>
         </button>
         <input ref={picker} type="file" multiple hidden onChange={(event) => {
