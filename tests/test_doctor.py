@@ -7,8 +7,88 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from nm_core.pages import isolation_headers
 from nm_platform import cli
 from nm_platform.render import service_args
+
+HOST = "host.example.invalid"
+ORIGIN = f"https://{HOST}:10000"
+
+
+def serve_status():
+    return {
+        "TCP": {str(port): {"HTTPS": True} for port in (443, 8443, 10000)},
+        "Web": {
+            f"{HOST}:{port}": {
+                "Handlers": {"/": {"Proxy": f"http://127.0.0.1:{target}"}}
+            }
+            for port, target in ((443, 8080), (8443, 5261), (10000, 8181))
+        },
+    }
+
+
+def adapted_caddy(bind="127.0.0.1"):
+    csp = isolation_headers(ORIGIN, f"https://{HOST}")["Content-Security-Policy"]
+    routes = [
+        {
+            "handle": [
+                {
+                    "routes": [
+                        {
+                            "handle": [
+                                {
+                                    "response": {
+                                        "set": {"Content-Security-Policy": [csp]}
+                                    }
+                                }
+                            ]
+                        }
+                    ]
+                }
+            ]
+        }
+    ]
+    return {
+        "admin": {"disabled": True},
+        "apps": {
+            "http": {
+                "servers": {
+                    "srv0": {
+                        "listen": [f"{bind}:8080"],
+                        "automatic_https": {"disable": True},
+                    },
+                    "pages": {
+                        "listen": ["127.0.0.1:8181"],
+                        "automatic_https": {"disable": True},
+                        "routes": routes,
+                        "errors": {"routes": routes},
+                    },
+                }
+            }
+        },
+    }
+
+
+def artifacts_fixture(repo):
+    service = repo / "services/artifacts"
+    service.mkdir(parents=True)
+    (service / "service.toml").write_text(
+        'name = "artifacts"\nroute = "/artifacts"\nport = 8102\n'
+    )
+    return cli.discover(repo)[0]
+
+
+def serve_env(monkeypatch):
+    for key in (
+        "NM_GATEWAY_PORT",
+        "NM_PAGES_ORIGIN",
+        "NM_PAGES_PORT",
+        "ACHILLES_HOSTED_APP_PORT",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    return (
+        f"NM_PAGES_ORIGIN={ORIGIN}\nNM_PAGES_PORT=8181\nACHILLES_HOSTED_APP_PORT=5261\n"
+    )
 
 
 @pytest.mark.parametrize(
@@ -53,6 +133,7 @@ def test_doctor_reports_problems_without_values(
     env.write_text(
         "PRESENT_KEY=dummy-value-never-printed\nNM_TAILSCALE=/example/Tailscale\n"
         "OTHER_KEY=other-dummy-value\n"
+        + serve_env(monkeypatch)
         + ("NM_GITHUB_REPOS=example/dummy-repo\n" if github else "")
     )
     env.chmod(mode)
@@ -63,9 +144,11 @@ def test_doctor_reports_problems_without_values(
     )
     config = tmp_path / ".nm/Caddyfile"
     args = service_args(tmp_path, cli.discover(tmp_path)[0])
+    artifacts = artifacts_fixture(tmp_path)
     args[5] = host
     for name, command_args in {
         "hello": args,
+        "artifacts": service_args(tmp_path, artifacts),
         "caddy": ["caddy", "run", "--config", str(config), "--adapter", "caddyfile"],
     }.items():
         (tmp_path / f"{name}.plist").write_bytes(
@@ -75,7 +158,7 @@ def test_doctor_reports_problems_without_values(
     def inspect(name):
         return (
             tmp_path / f"{name}.plist",
-            "running" if loaded or name == "caddy" else None,
+            "running" if loaded or name != "hello" else None,
         )
 
     class Jobs:
@@ -92,25 +175,10 @@ def test_doctor_reports_problems_without_values(
                 command, 4, stdout=b"", stderr=b"dummy-stderr"
             )
         if command[0] == "caddy":
-            data = {
-                "admin": {"listen": "127.0.0.1:2019"},
-                "apps": {
-                    "http": {
-                        "servers": {
-                            "srv0": {
-                                "listen": [f"{bind}:8080"],
-                                "automatic_https": {"disable": True},
-                            }
-                        }
-                    }
-                },
-            }
+            data = adapted_caddy(bind)
         else:
-            data = {
-                "Foreground": {
-                    "session": {"AllowFunnel": {"host.example.invalid:443": funnel}}
-                }
-            }
+            data = serve_status()
+            data["Foreground"] = {"session": {"AllowFunnel": {f"{HOST}:443": funnel}}}
         return subprocess.CompletedProcess(
             command, 0, stdout=json.dumps(data), stderr="dummy-stderr"
         )
@@ -176,7 +244,6 @@ def test_doctor_uses_service_environment(
         tmp_path,
         {"hello": service},
         tmp_path / "Caddyfile",
-        "/example/Tailscale",
         lambda: lambda name: (tmp_path / f"{name}.plist", None),
     )
     output = capsys.readouterr()
@@ -210,7 +277,8 @@ def test_doctor_checks_artifacts_root(
     env = tmp_path / ".env"
     configured_root = root / "absent" if root_state == "different" else root
     env.write_text(
-        f'NM_DATA_DIR="{data}"\n'
+        serve_env(monkeypatch)
+        + f'NM_DATA_DIR="{data}"\n'
         + (f'NM_ARTIFACTS_DIR="{configured_root}"\n' if root_state else "")
     )
     env.chmod(0o600)
@@ -236,15 +304,24 @@ def test_doctor_checks_artifacts_root(
     job = tmp_path / "caddy.plist"
     args = ["caddy", "run", "--config", str(config), "--adapter", "caddyfile"]
     job.write_bytes(plistlib.dumps({"ProgramArguments": args}))
-    monkeypatch.setattr("nm_platform.doctor._read_json", lambda *_: {})
-    monkeypatch.setattr("nm_platform.doctor._caddy_loopback", lambda _: True)
+    artifacts = artifacts_fixture(tmp_path)
+    (tmp_path / "artifacts.plist").write_bytes(
+        plistlib.dumps(
+            {
+                "ProgramArguments": service_args(tmp_path, artifacts),
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "nm_platform.doctor._read_json",
+        lambda *args: adapted_caddy() if args[0] == "caddy" else serve_status(),
+    )
     result = cli.doctor(
         tmp_path,
         tmp_path,
-        {},
+        {"artifacts": artifacts},
         config,
-        "/example/Tailscale",
-        lambda: lambda _: (job, "running"),
+        lambda: lambda name: (tmp_path / f"{name}.plist", "running"),
     )
     output = capsys.readouterr()
     assert result == code
@@ -261,3 +338,97 @@ def test_doctor_checks_artifacts_root(
         assert not root.exists()
     if root_state is None:
         assert not (data / "artifacts" / "blobs").exists()
+
+
+@pytest.mark.parametrize(
+    ("drift", "diagnostic"),
+    [
+        (None, "Serve HTTPS 10000 (pages): exact target"),
+        ("gateway target", "Serve HTTPS 443 (gateway): missing or unexpected"),
+        (
+            "Achilles target",
+            "Serve HTTPS 8443 (hosted Achilles): missing or unexpected",
+        ),
+        ("pages target", "Serve HTTPS 10000 (pages): missing or unexpected"),
+        ("pages host", "Serve HTTPS 10000 (pages): missing or unexpected"),
+        ("pages extra mount", "Serve HTTPS 10000 (pages): missing or unexpected"),
+        ("pages foreground", "Serve HTTPS 10000 (pages): missing or unexpected"),
+        ("pages no TLS", "Serve HTTPS 10000 (pages): missing or unexpected"),
+        ("reset", "Serve HTTPS 443 (gateway): missing or unexpected"),
+        ("pages listener", "Caddy gateway and pages listeners: missing or unexpected"),
+        ("pages policy", "Caddy pages origin: unexpected origin policy"),
+        ("pages origin", "Serve configuration: NM_PAGES_ORIGIN"),
+        ("Achilles config", "Serve configuration: set ACHILLES_HOSTED_APP_PORT"),
+        ("launch origin", "artifacts launch NM_PAGES_ORIGIN: missing or differs"),
+        ("Caddy launch", "Caddy launch arguments: do not use checked Caddyfile"),
+    ],
+)
+def test_doctor_checks_serve_and_launch_agreement(
+    drift, diagnostic, monkeypatch, tmp_path, capsys
+):
+    monkeypatch.setenv("NM_GITHUB_REPOS", "")
+    env = tmp_path / ".env"
+    env.write_text(serve_env(monkeypatch))
+    env.chmod(0o600)
+    artifacts = artifacts_fixture(tmp_path)
+    config = tmp_path / "Caddyfile"
+    status, caddy = serve_status(), adapted_caddy()
+    servers = caddy["apps"]["http"]["servers"]
+    web = status["Web"]
+    pages_host = f"{HOST}:10000"
+    if drift == "gateway target":
+        web[f"{HOST}:443"]["Handlers"]["/"]["Proxy"] += "/not-root"
+    elif drift == "Achilles target":
+        web[f"{HOST}:8443"]["Handlers"]["/"]["Proxy"] = "http://127.0.0.1:5190"
+    elif drift == "pages target":
+        web[pages_host]["Handlers"]["/"]["Proxy"] = "http://127.0.0.1:8080"
+    elif drift == "pages host":
+        web["other.example.invalid:10000"] = web.pop(pages_host)
+    elif drift == "pages extra mount":
+        web[pages_host]["Handlers"]["/other"] = {"Proxy": "http://127.0.0.1:8080"}
+    elif drift == "pages foreground":
+        status["Foreground"] = {"session": {"TCP": {"10000": {"HTTPS": True}}}}
+    elif drift == "pages no TLS":
+        status["TCP"]["10000"] = {"HTTP": True}
+    elif drift == "reset":
+        status.clear()
+    elif drift == "pages listener":
+        servers["pages"]["listen"] = ["0.0.0.0:8181"]
+    elif drift == "pages policy":
+        servers["pages"]["errors"] = {"routes": []}
+    elif drift == "pages origin":
+        monkeypatch.setenv("NM_PAGES_ORIGIN", f"https://{HOST}:8081")
+    elif drift == "Achilles config":
+        monkeypatch.setenv("ACHILLES_HOSTED_APP_PORT", "")
+    args = ["caddy", "run", "--config", str(config), "--adapter", "caddyfile"]
+    if drift == "Caddy launch":
+        args[3] = str(tmp_path / "other-caddyfile")
+    (tmp_path / "caddy.plist").write_bytes(plistlib.dumps({"ProgramArguments": args}))
+    (tmp_path / "artifacts.plist").write_bytes(
+        plistlib.dumps(
+            {
+                "ProgramArguments": service_args(tmp_path, artifacts),
+                "EnvironmentVariables": {
+                    "NM_PAGES_ORIGIN": "https://old.example.invalid:10000"
+                }
+                if drift == "launch origin"
+                else {},
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "nm_platform.doctor._read_json",
+        lambda *args: caddy if args[0] == "caddy" else status,
+    )
+    assert cli.doctor(
+        tmp_path,
+        tmp_path,
+        {"artifacts": artifacts},
+        config,
+        lambda: lambda name: (tmp_path / f"{name}.plist", "running"),
+    ) == (0 if drift is None else 1)
+    output = capsys.readouterr().out
+    assert diagnostic in output
+    if drift == "reset":
+        assert "Serve HTTPS 8443 (hosted Achilles): missing or unexpected" in output
+        assert "Serve HTTPS 10000 (pages): missing or unexpected" in output
