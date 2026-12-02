@@ -1097,7 +1097,7 @@ dialog.palette::backdrop { background: var(--scrim); }
 .palette .option-icon { color: var(--muted); }
 .palette .option-check { display: none; }
 .palette-foot {
-  display: flex; gap: 16px; margin: 0; padding: 8px 16px; border-top: 1px solid var(--line-soft); color: var(--faint); font-size: 12px;
+  display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; padding: 8px 16px; border-top: 1px solid var(--line-soft); color: var(--faint); font-size: 12px;
 }
 .palette-foot span { display: inline-flex; align-items: center; gap: 4px; }
 @media (pointer: coarse) {
