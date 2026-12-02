@@ -93,7 +93,7 @@ code, kbd { font: .9em ui-monospace, 'SF Mono', Menlo, monospace; }
    first 1em under it and fades in the next glyph. --cut is where the box's left edge falls in the text: the overflow
    when it overflows, else far to the left (the * 1000 branch), so a line that fits, even by a pixel, has neither.
    A native rtl ellipsis would leave up to a glyph of space before the "…". */
-:is(.relay-route .address, .row-where, .cell.where, .file-list .file-name, .where-links > span) {
+:is(.relay-route .address, .row-where, .cell.where, .file-list .file-name) {
   container-type: inline-size; overflow: hidden; text-overflow: clip; white-space: nowrap; direction: rtl; text-align: left;
   > bdi { --cut: min(100% - 100cqw, (100% - 100cqw) * 1000); position: relative; display: inline-block; direction: ltr; }
   > bdi > span {
@@ -199,6 +199,7 @@ h2 { margin: 2rem 0 .75rem; font-size: 15px; font-weight: 600; }
   .icon-button { width: var(--target); height: var(--target); }
   /* Two 44px buttons and the name share the default sidebar: the buttons reach into its right padding. */
   .sidebar-top { height: var(--target); margin-right: -8px; }
+  .sidebar-top .icon-button { min-width: var(--target); }
   .sidebar-top .brand { gap: 6px; padding-inline: 4px; }
   .brand, .sidebar nav a { box-sizing: border-box; min-height: var(--target); }
 }
@@ -468,17 +469,12 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .content > main.artifacts { display: flex; flex-direction: column; max-width: none; height: 100%; padding: 0; }
 .artifacts .list-detail { flex: 1; min-height: 0; }
 .artifacts .list-column { height: 100%; overflow: auto; }
-/* The artifacts header, one owner at every width (title, search and scope, curl, new folder, upload). What the page's
-   width decides, in order of what is kept: 1. the actions never shrink; below 1000px of page they are icons. 2. the
-   current folder keeps its room (the breadcrumb, below). 3. the search keeps 8rem. When the title, the search and the
-   actions cannot share one line (below 760px of page with a mouse), the search and its scope move to a second line at
-   full width: nothing shrinks under its size or overlaps. On touch, where controls are 44px, the actions are icons
-   below 1248px and the search moves below 1120px: there one line still leaves the title the breadcrumb's 32rem (in
-   WebKit, whose text is wider), so a wider page never shows less of the path. Same rules twice: a container query
-   cannot ask for the pointer. */
+/* Reserve the action targets and the current folder before search. Wide controls use a second line for
+   search until there's room for a long folder name beside them. Touch uses icon actions across that range,
+   so it can bring search back alongside the title earlier. */
 .artifacts { container: artifacts / inline-size; }
 .artifacts .page-header, .upload-strip { flex: none; }
-.artifacts .page-header h1 { display: flex; flex: 1 1 18rem; align-items: center; gap: 4px; min-width: 0; container: crumbs / inline-size; }
+.artifacts .page-header h1 { display: flex; flex: 1 1 18rem; align-items: center; gap: 4px; min-width: 0; }
 .artifacts .page-actions { flex: none; }
 .artifacts .page-header .button { white-space: nowrap; }
 .artifact-search { display: flex; flex: 0 1 auto; align-items: center; gap: 4px; min-width: 0; }
@@ -489,12 +485,14 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .artifacts .page-actions .button:has(> .label) { width: var(--control); padding: 0; }
 }
 /* The two-line header: breadcrumb and actions on the first line, the search on its own line. */
-@container artifacts (max-width: 759px) {
-  .artifacts .page-header { flex-wrap: wrap; height: auto; padding-block: 6px; gap: 6px 8px; }
-  .artifacts .page-actions { display: contents; }
-  .artifacts .page-header h1 { flex: 1 1 0; }
-  .artifact-search { order: 1; flex: 1 1 100%; }
-  .artifact-search .search-field { flex: 1; min-width: 0; }
+@container artifacts (max-width: 1247px) {
+  @media (pointer: fine) {
+    .artifacts .page-header { flex-wrap: wrap; height: auto; padding-block: 6px; gap: 6px 8px; }
+    .artifacts .page-actions { display: contents; }
+    .artifacts .page-header h1 { flex: 1 1 0; }
+    .artifact-search { order: 1; flex: 1 1 100%; }
+    .artifact-search .search-field { flex: 1; min-width: 0; }
+  }
 }
 @media (pointer: coarse) {
   @container artifacts (max-width: 1247px) {
@@ -510,32 +508,20 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   }
 }
 
-/* Breadcrumb, one owner at every width: muted folders above, then the current folder, which keeps the room. The
-   folders above take their full names when there is room and give way first, down to a readable 6rem each, before the
-   current folder loses a pixel (their shrink factor dwarfs its own, so its share stays under a layout unit); when the
-   title has under 32rem, they fold into one "…" link up a folder. A "…" link never shrinks. A cut name ends in "…"
-   and has its full name as a tooltip; the list never overflows the title. */
-.crumbs { margin-left: -6px; display: flex; align-items: center; gap: 2px; min-width: 0; overflow: hidden; white-space: nowrap; }
+/* The complete parent group gives way before the current label shrinks. Hidden parents remain measurable. */
+.crumbs { position: relative; flex: 1; margin-left: -6px; min-width: 0; overflow: hidden; white-space: nowrap; }
+.crumbs, .crumb-parents, .crumb { display: flex; align-items: center; gap: 2px; }
+.crumb-parents { flex: none; width: max-content; gap: inherit; }
 .crumbs a, .crumbs [aria-current] { padding: 2px 6px; border-radius: 4px; color: var(--muted); text-decoration: none; }
 .crumbs [aria-current] { color: var(--fg); }
-.crumbs > a { flex: none; }
-.crumb { display: flex; flex: 0 1 auto; align-items: center; gap: 2px; min-width: 0; }
-.crumb.above { flex-shrink: 1000000; min-width: 6rem; }
-.crumb > :is(a, [aria-current]) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-/* A cut folder above keeps its end: sibling folders often share a start. */
-.crumb.above > a { direction: rtl; }
-.crumb.dots { flex: none; min-width: 0; }
+.crumb.current, .crumb.current > [aria-current] { min-width: 0; }
+.crumb.current > [aria-current] { overflow: hidden; text-overflow: ellipsis; }
 .crumb .glyph { flex: none; width: 12px; height: 12px; color: var(--faint); }
 @media (hover: hover) { .crumbs a:hover { background: var(--bg-hover); color: var(--fg); } }
-/* Inset: the crumb list clips its overflow, and an outside ring with it. */
 .crumbs a:focus-visible { outline-offset: -2px; }
-/* The "…" crumb up one folder, for a narrow title; touch crumbs are 44px tall, a "…" 44px wide. */
 .crumb.up { display: none; }
-@container crumbs (max-width: 32rem) {
-  .crumbs:has(.up) > .crumb-root, .crumb.above { display: none; }
-  .crumb.up { display: flex; }
-  .crumb.up > .glyph { display: none; }
-}
+.crumbs[data-folded] .crumb-parents { position: absolute; inset-inline-start: 0; visibility: hidden; }
+.crumbs[data-folded] .crumb.up { display: flex; flex: none; }
 @media (pointer: coarse) {
   .crumbs :is(a, [aria-current]) { line-height: calc(var(--target) - 4px); }
   /* A 44px "…" hit area, laid out as wide as the glyph so its gaps match the other crumbs: it reaches over the chevrons
@@ -862,6 +848,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 @media (min-width: 701px) {
   .app.collapsed { grid-template-columns: 52px minmax(0, 1fr); }
   .collapsed .sidebar { padding-inline: 8px; }
+  @media (pointer: coarse) { .app.collapsed { grid-template-columns: calc(var(--target) + 17px) minmax(0, 1fr); } }
   .collapsed .sidebar-top { flex-direction: column; gap: 8px; height: auto; margin-right: 0; }
   .collapsed .brand { padding: 6px; }
   .collapsed .sidebar nav a { justify-content: center; padding: 0; }
@@ -953,14 +940,13 @@ dialog.viewer:focus { outline: none; }
 .cell.where { text-align: right; }
 .row-text { display: flex; flex: 1; flex-direction: column; min-width: 0; }
 .row-where { display: none; color: var(--muted); font-size: 12px; font-weight: 400; }
-/* The folder path is one line cut at its start (as CutStart), so the file's own folder stays in view; the full path
-   is its tooltip. On touch the line is 44px, so each link's hit area is its own line's height. */
+/* Detail paths wrap; the shared start cut is reserved for single-line list columns. */
 .where-links { display: flex; margin-top: 2px; }
-.where-links > span { flex: 1; }
+.where-links > span { min-width: 0; overflow-wrap: anywhere; }
 @media (pointer: coarse) {
   .where-links { align-items: center; min-height: var(--target); margin-top: 0; }
   .where-links > span { line-height: var(--target); }
-  /* An inline link is hit only on its text box: pad it to the line's full height (the span clips the rest). */
+  /* Give the inline links the full line height as a hit area. */
   .where-links a { padding-block: 15px; }
 }
 /* When the list is too narrow for the "where" column (the panel is open, a phone), the folder goes under the name. */
@@ -995,12 +981,6 @@ dialog.viewer:focus { outline: none; }
 @media (max-width: 700px) {
   /* The move picker is a bottom sheet like every other phone menu. */
   .artifact-actions .menu { right: 8px; left: 8px; }
-  /* The preview's actions stay on one line: on a narrow phone, "full page" is its icon (with its name as a tooltip). */
-  .artifact-actions { container-type: inline-size; }
-  @container (max-width: 395px) {
-    .full-page .label { display: none; }
-    .button.full-page { width: var(--control); padding: 0; }
-  }
   .toasts { right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); left: 8px; }
   .toast { max-width: none; }
 }
