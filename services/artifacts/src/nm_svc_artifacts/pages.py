@@ -15,7 +15,7 @@ from unicodedata import category, is_normalized
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZIP_MAX_COMMENT, ZIP_STORED, BadZipFile, ZipFile
 
-from .presentation import mime_type
+from .presentation import is_html, mime_type
 from .storage import Storage, _created_at
 
 MAX_ARCHIVE_BYTES = MAX_ASSET_BYTES = 100 * 1024**2
@@ -148,7 +148,7 @@ def _read_asset(file: BinaryIO, size: int, html: bool, target: BinaryIO | None =
             tail = window[-5:]
         if target is not None:
             target.write(chunk)
-            digest.update(chunk)
+        digest.update(chunk)
     if remaining:
         raise InvalidBundle("Asset size does not match")
     return digest.hexdigest()
@@ -167,6 +167,23 @@ class PagePublisher:
     def __init__(self, storage: Storage):
         self.storage = storage
 
+    def backfill_artifact_previews(self):
+        # Fail startup rather than advertise an interactive URL without a valid snapshot.
+        with self.storage.write_blobs() as affected:
+            rows = self.storage.db.execute("""
+                SELECT f.id, f.name FROM files f
+                WHERE NOT EXISTS (SELECT 1 FROM artifact_previews p WHERE p.artifact_id = f.id)
+                ORDER BY f.id
+            """)
+            for row in rows:
+                if is_html(row["name"]):
+                    try:
+                        self._add_preview(row["id"], affected)
+                    except (InvalidBundle, OSError) as exc:
+                        raise RuntimeError(
+                            f"Cannot backfill HTML preview for artifact {row['id']}"
+                        ) from exc
+
     def create_snapshot(self, source: UploadSource | ArtifactSource | FolderSource):
         with self.storage.write_blobs() as affected:
             return self._create_snapshot(source, affected)
@@ -181,13 +198,16 @@ class PagePublisher:
         row = self.storage.insert_artifact(
             file, name, mime, size, digest, folder_id, affected
         )
-        if name.lower().endswith((".html", ".htm")):
-            preview = self._create_snapshot(ArtifactSource(row["id"]), affected)
-            self.storage.db.execute(
-                "INSERT INTO artifact_previews (artifact_id, snapshot_id) VALUES (?, ?)",
-                (row["id"], preview.id),
-            )
+        if is_html(name):
+            self._add_preview(row["id"], affected)
         return row
+
+    def _add_preview(self, id, affected):
+        preview = self._create_snapshot(ArtifactSource(id), affected)
+        self.storage.db.execute(
+            "INSERT INTO artifact_previews (artifact_id, snapshot_id) VALUES (?, ?)",
+            (id, preview.id),
+        )
 
     def create(self, source, title, cancelled=None):
         db = self.storage.db
@@ -287,17 +307,22 @@ class PagePublisher:
         if not 0 <= size <= MAX_ASSET_BYTES:
             raise InvalidBundle("Asset exceeds size limit")
         mime = _mime(path)
-        if digest is not None:
-            if mime == "text/html":
-                with self.storage.blob_path(digest).open("rb") as file:
-                    _read_asset(file, size, html=True)
-            elif self.storage.blob_path(digest).stat().st_size != size:
-                raise InvalidBundle("Asset size does not match")
-        else:
+        if digest is None:
             with self.storage.stage() as file:
                 digest = _read_asset(stream, size, mime == "text/html", file)
                 affected.add(digest)
                 self.storage.install_blob(file, digest)
+            return path, mime, size, digest
+
+        blob = self.storage.blob_path(digest)
+        if mime == "text/html":
+            if not stat.S_ISREG(blob.stat().st_mode):
+                raise InvalidBundle("Not a regular asset blob")
+            with blob.open("rb") as file:
+                if _read_asset(file, size, html=True) != digest:
+                    raise InvalidBundle("Asset digest does not match")
+        elif blob.stat().st_size != size:
+            raise InvalidBundle("Asset size does not match")
         return path, mime, size, digest
 
     @staticmethod
@@ -319,7 +344,7 @@ class PagePublisher:
             row = self.storage.get(source.id)
             if row is None:
                 raise ArtifactNotFound
-            if row["name"].lower().endswith((".html", ".htm")):
+            if is_html(row["name"]):
                 yield "index.html", False, row["size"], row["sha256"], None
             else:
                 with self.storage.blob_path(row["sha256"]).open("rb") as file:
@@ -350,7 +375,7 @@ class PagePublisher:
         size = file.seek(0, 2)
         file.seek(0)
         name = name.lower()
-        if name.endswith((".html", ".htm")):
+        if is_html(name):
             yield "index.html", False, size, None, file
             return
         if not name.endswith(".zip"):

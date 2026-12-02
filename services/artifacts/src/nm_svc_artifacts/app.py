@@ -49,11 +49,13 @@ _LOG = logging.getLogger(__name__)
 
 
 @contextmanager
-def open_storage(root: Path):
+def open_publisher(root: Path):
     with closing(connect("artifacts")) as db:
         storage = Storage(db, root)
         storage.recover()
-        yield storage
+        publisher = PagePublisher(storage)
+        publisher.backfill_artifact_previews()
+        yield publisher
 
 
 @asynccontextmanager
@@ -71,8 +73,9 @@ async def lifespan(app: FastAPI):
         )
         stack = ExitStack()
         try:
-            app.state.storage = await run(stack.enter_context, open_storage(root))
-            app.state.publisher = PagePublisher(app.state.storage)
+            publisher = await run(stack.enter_context, open_publisher(root))
+            app.state.publisher = publisher
+            app.state.storage = publisher.storage
             app.state.pages_origin, app.state.app_origin = origins
             app.state.max_bytes = max_bytes
             yield
@@ -109,14 +112,18 @@ async def app(scope, receive, send):
     await api(scope, receive, send_raw)
 
 
-def artifact(row):
+def artifact(row, pages_origin: str):
     url = f"{_FILES}/{row['id']}/raw"
-    return {
+    preview_kind = kind(row["mime"], row["name"])
+    record = {
         **dict(row),
-        "kind": kind(row["mime"], row["name"]),
+        "kind": preview_kind,
         "raw_url": url,
         "download_url": f"{url}?download=1",
     }
+    if preview_kind == "html":
+        record["preview_url"] = f"{pages_origin}/a/{row['id']}/"
+    return record
 
 
 @api.exception_handler(RequestValidationError)
@@ -212,7 +219,8 @@ async def upload(request: Request, folder: str = ""):
                 size,
                 sha,
                 folder or None,
-            )
+            ),
+            request.app.state.pages_origin,
         )
     finally:
         await run(stack.close)
@@ -232,7 +240,7 @@ async def list_files(
     )
     return {
         "folders": folders,
-        "items": [artifact(row) for row in rows],
+        "items": [artifact(row, request.app.state.pages_origin) for row in rows],
         "path": path,
         "total": total,
         "limit": limit,
@@ -245,7 +253,7 @@ async def get_file(request: Request, id: str):
     row = await request.app.state.run_storage(request.app.state.storage.get, id)
     if row is None:
         raise HTTPException(404, "Artifact not found")
-    return artifact(row)
+    return artifact(row, request.app.state.pages_origin)
 
 
 class FileMove(BaseModel):
@@ -259,7 +267,7 @@ async def move_file(request: Request, id: str, move: FileMove):
     )
     if row is None:
         raise HTTPException(404, "Artifact not found")
-    return artifact(row)
+    return artifact(row, request.app.state.pages_origin)
 
 
 async def pin_raw(request: Request, id: str):

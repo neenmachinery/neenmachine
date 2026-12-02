@@ -4,11 +4,12 @@ import { readJson } from '../api'
 
 export type Crumb = { id: string; name: string }
 export type Folder = Crumb & { parent_id: string | null; created_at: string }
-export type Artifact = {
+type InertKind = 'image' | 'audio' | 'video' | 'pdf' | 'text' | 'markdown' | 'json' | 'csv' | 'other'
+
+export type Artifact = ({ kind: InertKind } | { kind: 'html'; preview_url: string }) & {
   id: string
   name: string
   mime: string
-  kind: 'image' | 'audio' | 'video' | 'pdf' | 'text' | 'markdown' | 'json' | 'csv' | 'other'
   size: number
   sha256: string
   created_at: string
@@ -25,7 +26,8 @@ export const api = '/artifacts/api'
 export const pageSize = 50
 
 const isCrumbs = (body: any) => Array.isArray(body) && body.every((crumb) => typeof crumb?.id === 'string' && typeof crumb?.name === 'string')
-export const isArtifact = (body: any) => typeof body?.id === 'string' && typeof body?.name === 'string' && typeof body?.raw_url === 'string' && typeof body?.size === 'number' && typeof body?.sha256 === 'string'
+export const isArtifact = (body: any) => typeof body?.id === 'string' && typeof body?.name === 'string' && typeof body?.raw_url === 'string' && typeof body?.size === 'number' && typeof body?.sha256 === 'string' &&
+  (body.kind !== 'html' || typeof body.preview_url === 'string')
 const isListing = (body: any) => Array.isArray(body?.items) && body.items.every(isArtifact) && typeof body?.total === 'number' &&
   isCrumbs(body?.folders) && isCrumbs(body?.path)
 
@@ -49,8 +51,8 @@ export const isTsv = ({ name, mime }: Typed) => /\.tsv$/i.test(name) || mime ===
 // stored type, so a file with an unusual extension can show another kind once it loads.
 const kinds: [Artifact['kind'], string][] = [
   ['image', 'png jpg jpeg gif webp avif svg heic bmp ico'], ['audio', 'mp3 wav m4a aac ogg oga flac opus'], ['video', 'mp4 m4v mov webm mkv'],
-  ['pdf', 'pdf'], ['markdown', 'md markdown'], ['json', 'json'], ['csv', 'csv'],
-  ['text', 'txt log text tsv yaml yml toml ini cfg conf sh py ts tsx js jsx mjs css html sql go rs rb java c h cpp swift kt lua diff patch xml tex'],
+  ['pdf', 'pdf'], ['html', 'html htm'], ['markdown', 'md markdown'], ['json', 'json'], ['csv', 'csv'],
+  ['text', 'txt log text tsv yaml yml toml ini cfg conf sh py ts tsx js jsx mjs css sql go rs rb java c h cpp swift kt lua diff patch xml tex'],
 ]
 const kindOf = new Map(kinds.flatMap(([kind, extensions]) => extensions.split(' ').map((extension) => [extension, kind] as const)))
 export const kindOfName = (name: string) => kindOf.get(/\.(\w{1,8})$/.exec(name)?.[1].toLowerCase() ?? '') ?? 'other'

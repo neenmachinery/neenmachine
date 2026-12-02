@@ -110,14 +110,20 @@ def test_limit_stops_before_remaining_chunks_and_cleans_up(artifacts):
 @pytest.mark.parametrize(
     ("filename", "mime", "kind"),
     [
-        ("example.html", "text/plain; charset=utf-8", "text"),
+        ("example.html", "text/plain; charset=utf-8", "html"),
+        ("example.HTM", "text/plain; charset=utf-8", "html"),
+        ("hinted", "text/plain; charset=utf-8", "text"),
         ("example.svg", "image/svg+xml", "image"),
     ],
 )
 def test_raw_headers(artifacts, filename, mime, kind):
     client, _ = artifacts
-    record = upload(client, filename, b"hello", mime="image/jpeg")
+    record = upload(client, filename, b"hello", mime="text/html")
     assert record["kind"] == kind
+    if kind == "html":
+        assert record["preview_url"] == f"{_ORIGIN}/a/{record['id']}/"
+    else:
+        assert "preview_url" not in record
     for url, headers, status, body in (
         (record["raw_url"], {}, 200, b"hello"),
         (record["download_url"], {}, 200, b"hello"),

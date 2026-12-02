@@ -87,7 +87,7 @@ const glyphs: Record<string, string> = {
   more: 'M3.5 8h.01M8 8h.01M12.5 8h.01',
   move: 'M1.75 4.25v8.5h12.5v-7H8l-1.5-1.5ZM6 9.25h4M8.5 7.5l1.75 1.75L8.5 11',
 }
-const kindGlyph: Record<string, string> = { image: 'image', audio: 'audio', video: 'video', pdf: 'text', text: 'text', markdown: 'text', json: 'code', csv: 'table' }
+const kindGlyph: Record<string, string> = { image: 'image', audio: 'audio', video: 'video', pdf: 'text', text: 'text', markdown: 'text', html: 'code', json: 'code', csv: 'table' }
 
 export function Glyph({ name }: { name: string }) {
   const d = glyphs[name] ?? glyphs[kindGlyph[name] ?? 'file']
