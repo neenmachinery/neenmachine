@@ -148,7 +148,7 @@ def _read_asset(file: BinaryIO, size: int, html: bool, target: BinaryIO | None =
             tail = window[-5:]
         if target is not None:
             target.write(chunk)
-            digest.update(chunk)
+        digest.update(chunk)
     if remaining:
         raise InvalidBundle("Asset size does not match")
     return digest.hexdigest()
@@ -167,6 +167,23 @@ class PagePublisher:
     def __init__(self, storage: Storage):
         self.storage = storage
 
+    def backfill_artifact_previews(self):
+        # Fail startup rather than advertise an interactive URL without a valid snapshot.
+        with self.storage.write_blobs() as affected:
+            rows = self.storage.db.execute("""
+                SELECT f.id, f.name FROM files f
+                WHERE NOT EXISTS (SELECT 1 FROM artifact_previews p WHERE p.artifact_id = f.id)
+                ORDER BY f.id
+            """)
+            for row in rows:
+                if is_html(row["name"]):
+                    try:
+                        self._add_preview(row["id"], affected)
+                    except (InvalidBundle, OSError) as exc:
+                        raise RuntimeError(
+                            f"Cannot backfill HTML preview for artifact {row['id']}"
+                        ) from exc
+
     def create_snapshot(self, source: UploadSource | ArtifactSource | FolderSource):
         with self.storage.write_blobs() as affected:
             return self._create_snapshot(source, affected)
@@ -182,12 +199,15 @@ class PagePublisher:
             file, name, mime, size, digest, folder_id, affected
         )
         if is_html(name):
-            preview = self._create_snapshot(ArtifactSource(row["id"]), affected)
-            self.storage.db.execute(
-                "INSERT INTO artifact_previews (artifact_id, snapshot_id) VALUES (?, ?)",
-                (row["id"], preview.id),
-            )
+            self._add_preview(row["id"], affected)
         return row
+
+    def _add_preview(self, id, affected):
+        preview = self._create_snapshot(ArtifactSource(id), affected)
+        self.storage.db.execute(
+            "INSERT INTO artifact_previews (artifact_id, snapshot_id) VALUES (?, ?)",
+            (id, preview.id),
+        )
 
     def create(self, source, title, cancelled=None):
         db = self.storage.db
@@ -289,8 +309,12 @@ class PagePublisher:
         mime = _mime(path)
         if digest is not None:
             if mime == "text/html":
-                with self.storage.blob_path(digest).open("rb") as file:
-                    _read_asset(file, size, html=True)
+                blob = self.storage.blob_path(digest)
+                if not stat.S_ISREG(blob.stat().st_mode):
+                    raise InvalidBundle("Not a regular asset blob")
+                with blob.open("rb") as file:
+                    if _read_asset(file, size, html=True) != digest:
+                        raise InvalidBundle("Asset digest does not match")
             elif self.storage.blob_path(digest).stat().st_size != size:
                 raise InvalidBundle("Asset size does not match")
         else:

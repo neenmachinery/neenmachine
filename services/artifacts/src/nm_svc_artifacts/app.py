@@ -49,11 +49,13 @@ _LOG = logging.getLogger(__name__)
 
 
 @contextmanager
-def open_storage(root: Path):
+def open_publisher(root: Path):
     with closing(connect("artifacts")) as db:
         storage = Storage(db, root)
         storage.recover()
-        yield storage
+        publisher = PagePublisher(storage)
+        publisher.backfill_artifact_previews()
+        yield publisher
 
 
 @asynccontextmanager
@@ -71,8 +73,9 @@ async def lifespan(app: FastAPI):
         )
         stack = ExitStack()
         try:
-            app.state.storage = await run(stack.enter_context, open_storage(root))
-            app.state.publisher = PagePublisher(app.state.storage)
+            publisher = await run(stack.enter_context, open_publisher(root))
+            app.state.publisher = publisher
+            app.state.storage = publisher.storage
             app.state.pages_origin, app.state.app_origin = origins
             app.state.max_bytes = max_bytes
             yield

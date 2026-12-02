@@ -1,4 +1,6 @@
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from hashlib import sha256
 from io import BytesIO
 from threading import Event
@@ -22,12 +24,46 @@ _POLICY = (
 
 
 @pytest.fixture
-def client(monkeypatch, tmp_path):
+def data_dir(monkeypatch, tmp_path):
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("NM_PAGES_ORIGIN", _P)
     monkeypatch.delenv("NM_ARTIFACTS_DIR", raising=False)
+    return tmp_path / "artifacts"
+
+
+@pytest.fixture
+def client(data_dir):
     with TestClient(app, follow_redirects=False) as client:
         yield client
+
+
+@pytest.fixture
+def legacy_db(data_dir):
+    data_dir.mkdir()
+    with closing(sqlite3.connect(data_dir / "artifacts.db")) as db:
+        db.executescript("""
+            CREATE TABLE folders (id TEXT PRIMARY KEY, parent_id TEXT REFERENCES folders(id),
+                name TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE (parent_id, name));
+            CREATE TABLE files (id TEXT PRIMARY KEY, name TEXT NOT NULL, mime TEXT NOT NULL,
+                size INTEGER NOT NULL, sha256 TEXT NOT NULL, created_at TEXT NOT NULL,
+                folder_id TEXT REFERENCES folders(id));
+            INSERT INTO folders VALUES ('legacy', NULL, 'Reports', '2026-01-01T00:00:00Z');
+        """)
+        db.row_factory = sqlite3.Row
+        yield db
+
+
+def legacy_artifact(db, data_dir, id, name, body, mime="text/html"):
+    digest = sha256(body).hexdigest()
+    blob = data_dir / "blobs" / digest[:2] / digest
+    blob.parent.mkdir(parents=True, exist_ok=True)
+    blob.write_bytes(body)
+    with db:
+        db.execute(
+            "INSERT INTO files VALUES (?, ?, ?, ?, ?, '2026-01-01T00:00:00Z', 'legacy')",
+            (id, name, mime, len(body), digest),
+        )
+    return blob
 
 
 def publish(client):
@@ -62,6 +98,102 @@ def read(client, path, method="GET", **headers):
     assert "access-control-allow-credentials" not in response.headers
     assert "set-cookie" not in response.headers
     return response
+
+
+def test_legacy_html_preview_delivers_and_survives_restart(legacy_db, data_dir):
+    id = "a" * 32
+    text_id = "b" * 32
+    body = b"<h1>Legacy report</h1>"
+    blob = legacy_artifact(legacy_db, data_dir, id, "report.HTM", body)
+    legacy_artifact(legacy_db, data_dir, text_id, "notes.txt", body, "text/plain")
+    expected = dict(
+        legacy_db.execute("SELECT * FROM files WHERE id = ?", (id,)).fetchone()
+    )
+    cap = None
+    for _ in range(2):
+        with TestClient(app, follow_redirects=False) as client:
+            artifact = client.get(f"{_API}/files/{id}").json()
+            assert {key: artifact[key] for key in expected} == expected
+            assert artifact["kind"] == "html"
+            assert artifact["preview_url"] == f"{_P}/a/{id}/"
+            stable = read(client, artifact["preview_url"])
+            assert stable.status_code == 302
+            if cap is None:
+                cap = stable.headers["location"]
+            assert stable.headers["location"] == cap
+            document = read(client, cap)
+            assert document.status_code == 200
+            assert document.headers["content-type"] == "text/html"
+            assert document.content == body
+            for key in ("raw_url", "download_url"):
+                raw = client.get(artifact[key])
+                assert raw.status_code == 200 and raw.content == body
+                assert raw.headers["content-type"].startswith("text/plain")
+                assert raw.headers["content-disposition"].startswith("attachment")
+                assert raw.headers["content-security-policy"] == "sandbox"
+            text = client.get(f"{_API}/files/{text_id}").json()
+            assert text["kind"] == "text" and "preview_url" not in text
+        assert [
+            row[0]
+            for row in legacy_db.execute("SELECT artifact_id FROM artifact_previews")
+        ] == [id]
+        assert (
+            legacy_db.execute("SELECT COUNT(*) FROM page_snapshots").fetchone()[0] == 1
+        )
+        assert [
+            row[0] for row in legacy_db.execute("SELECT sha256 FROM page_assets")
+        ] == [blob.name]
+        assert set((data_dir / "blobs").rglob("*")) == {blob.parent, blob}
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [
+        ("missing", "No such file"),
+        ("corrupt", "Asset digest does not match"),
+        ("invalid", "HTML must not contain <base>"),
+    ],
+)
+def test_invalid_legacy_html_aborts_startup_and_rolls_back(
+    legacy_db, data_dir, failure, reason
+):
+    good_id, bad_id = "a" * 32, "b" * 32
+    good_blob = legacy_artifact(
+        legacy_db, data_dir, good_id, "good.html", b"<p>good</p>"
+    )
+    body = b"<base href='/'>" if failure == "invalid" else b"<p>bad</p>"
+    bad_blob = legacy_artifact(legacy_db, data_dir, bad_id, "bad.html", body)
+    if failure == "missing":
+        bad_blob.unlink()
+    elif failure == "corrupt":
+        bad_blob.write_bytes(b"x" * len(body))
+    blobs = {path: path.read_bytes() for path in (data_dir / "blobs").glob("*/*")}
+    files = legacy_db.execute("SELECT * FROM files ORDER BY id").fetchall()
+
+    # The healthy row sorts first, so its new snapshot is part of the rollback.
+    with (
+        pytest.raises(
+            RuntimeError, match=f"Cannot backfill HTML preview for artifact {bad_id}"
+        ) as error,
+        TestClient(app),
+    ):
+        pytest.fail("startup must not serve requests with a missing preview")
+    assert reason in str(error.value.__cause__)
+    for table in ("artifact_previews", "page_snapshots", "page_assets"):
+        assert legacy_db.execute(f"SELECT 1 FROM {table}").fetchall() == []
+    assert legacy_db.execute("SELECT * FROM files ORDER BY id").fetchall() == files
+    assert {
+        path: path.read_bytes() for path in (data_dir / "blobs").glob("*/*")
+    } == blobs
+    assert good_blob.read_bytes() == b"<p>good</p>"
+    if failure != "invalid":
+        bad_blob.write_bytes(body)
+        with TestClient(app) as client:
+            assert client.get(f"/a/{bad_id}/", headers=_DISPATCH).content == body
+        assert (
+            legacy_db.execute("SELECT COUNT(*) FROM artifact_previews").fetchone()[0]
+            == 2
+        )
 
 
 def test_stable_and_preview_redirect_then_revocation(client):
