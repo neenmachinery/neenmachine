@@ -1,4 +1,4 @@
-import { type KeyboardEvent as KeyEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
+import { type KeyboardEvent as KeyEvent, type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { ariaKeys, shortcuts } from './shortcuts'
 
 const search = shortcuts.everywhere.search
@@ -160,15 +160,27 @@ export function SearchField({ value, onChange, label, placeholder }: { value: st
   )
 }
 
-// A button that opens a small popover under it. Escape or a click outside closes it; focus moves in on open
-// and back to the button when escape or `close` closes it (`close(false)` when the caller moves focus itself).
-// `hotkey` (one key, outside text fields) also toggles it.
+// Focus moves in on open and returns on trigger toggle, Escape, or content close (unless it opts out).
+// Outside dismissal leaves focus alone. The hotkey only restores focus if it was on the dialog itself.
 export function Menu({ label, icon, text, hotkey, children }: { label: string; icon?: string; text?: ReactNode; hotkey?: string; children: (close: (refocus?: boolean) => void) => ReactNode }) {
-  const [open, setOpen] = useState(false)
+  const [session, setSession] = useState<symbol | null>(null)
+  const requested = useRef(session)
+  const open = session !== null
   const anchor = useRef<HTMLSpanElement>(null)
   const button = useRef<HTMLButtonElement>(null)
   const pop = useRef<HTMLDivElement>(null)
   const id = useId()
+
+  const transition = useCallback((action: 'toggle' | 'close', restore: boolean, from = requested.current) => {
+    const trigger = button.current
+    if (!trigger?.isConnected || from !== requested.current) return
+    // Read pending transitions before React commits; an async close only owns its original opening.
+    const next = action === 'toggle' && !from ? Symbol() : null
+    if (next === from) return
+    requested.current = next
+    setSession(next)
+    if (!next && restore) trigger.focus()
+  }, [])
 
   useEffect(() => {
     if (!hotkey) return
@@ -176,16 +188,15 @@ export function Menu({ label, icon, text, hotkey, children }: { label: string; i
       // The menu's own hotkey can close it from the dialog, but not from a control inside it.
       if (event.key !== hotkey || ignoreHotkey(event, false, pop.current)) return
       event.preventDefault()
-      if (event.target === pop.current) button.current?.focus()
-      setOpen((open) => !open)
+      transition('toggle', event.target === pop.current)
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [hotkey])
+  }, [hotkey, transition])
 
   useEffect(() => {
     const dialog = pop.current
-    if (!open || !dialog) return
+    if (!session || session !== requested.current || !dialog) return
     const candidates = dialog.querySelectorAll<HTMLElement>('input, button, select, textarea, a[href], [tabindex]')
     const focused = Array.from(candidates).some(target => {
       if (target.tabIndex < 0 || target.matches(':disabled, input[type="hidden"]') || target.closest('[hidden], [inert]') ||
@@ -195,31 +206,29 @@ export function Menu({ label, icon, text, hotkey, children }: { label: string; i
     })
     if (!focused) dialog.focus()
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || underModal()) return
+      if (event.key !== 'Escape' || event.defaultPrevented || session !== requested.current || underModal()) return
       event.preventDefault()
-      setOpen(false)
-      button.current?.focus()
+      transition('close', true, session)
     }
     // Capture: escape closes the menu before the panel around it sees the key and closes too.
     window.addEventListener('keydown', onKeyDown, true)
-    const release = closeOnOutsidePress(() => anchor.current, () => setOpen(false))
+    const release = closeOnOutsidePress(() => anchor.current, () => transition('close', false, session))
     return () => {
       window.removeEventListener('keydown', onKeyDown, true)
       release()
     }
-  }, [open])
+  }, [session, transition])
 
   return (
     <span ref={anchor} className="menu-anchor">
       <button ref={button} type="button" className={text ? 'button' : 'icon-button'} aria-label={text ? undefined : label}
-        title={hotkey ? undefined : label} aria-keyshortcuts={hotkey} aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(!open)}>
+        title={hotkey ? undefined : label} aria-keyshortcuts={hotkey} aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => transition('toggle', true)}>
         {icon && <Glyph name={icon} />}{text && <span className="label">{text}</span>}
         {hotkey && <span className="tip" aria-hidden="true">{label}<kbd>{hotkey}</kbd></span>}
       </button>
-      {open && <div ref={pop} id={id} className="menu" role="dialog" aria-label={label} tabIndex={-1}>{children((refocus = true) => {
-        setOpen(false)
-        if (refocus) button.current?.focus()
-      })}</div>}
+      {open && <div ref={pop} id={id} className="menu" role="dialog" aria-label={label} tabIndex={-1}>
+        {children((refocus = true) => transition('close', refocus, session))}
+      </div>}
     </span>
   )
 }
