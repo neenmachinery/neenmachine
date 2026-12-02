@@ -29,7 +29,8 @@ const panelKeeps = (target: Element, key: string) => key === 'Enter' || (key.sta
 
 // Whether the list leaves this key to someone else: a text field, a menu, a modal, or the panel's focused element.
 // The panel itself (focused when it opens on a phone, or after a click on its text) keeps no keys, except arrows
-// when the click put the caret in a box: a rendered code block is not focusable, so the caret says where the click was.
+// when the click put the caret in a box that is not focusable (a rendered table), so the caret says where the click was.
+// Code blocks are focusable: a click in one focuses it, and the first rule leaves it its arrows.
 export const listSkips = (event: KeyboardEvent, panel: Element | null) => {
   const target = event.target as Element
   if (ignoreHotkey(event)) return true

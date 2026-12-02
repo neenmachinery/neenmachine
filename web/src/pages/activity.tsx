@@ -8,7 +8,8 @@ import { textWorker, usePrefetchTextWorker, useTextWorker } from '../textWorker'
 import type { MarkdownProps } from '../Markdown'
 import { Ago, date, Time } from '../Time'
 import { readJson } from '../api'
-import { CutStart, FilterMenu, Menu, type Option, PageHeader, SearchField } from '../ui'
+import { CutStart, FilterMenu, Glyph as FileGlyph, Menu, type Option, PageHeader, SearchField } from '../ui'
+import { kindLabel, kindOfName } from './artifactsApi'
 import { useUrlSearch } from '../useUrlSearch'
 
 // The artifacts preview loads with the first uploaded file opened, not with this page. Not React.lazy: Suspense holds
@@ -77,7 +78,9 @@ const shapes: Record<Shape, ReactNode> = {
   dot: <circle cx="8" cy="8" r="2.5" fill="currentColor" />,
 }
 
-function Glyph({ source, kind }: { source: SourceName; kind: string }) {
+function Glyph({ source, kind, title }: { source: SourceName; kind: string; title?: string }) {
+  // An uploaded file shows its type, with the artifacts list's glyphs.
+  if (kind === 'artifact_uploaded' && title) return <FileGlyph name={kindOfName(displayTitle({ kind, title }))} />
   const [shape, tone] = source === 'linear' && kind === 'issue_closed' ? ['done', 'indigo'] as const : glyphs[kind] ?? ['dot', 'grey']
   return <svg className={`glyph ${tone}`} viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">{shapes[shape]}</svg>
 }
@@ -284,8 +287,13 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
     setAttempt(attempt + 1)
   }}>retry</button>
   const kindLine = event && <p className="event-kind"><Glyph source={event.source} kind={event.kind} />{label(event.kind)}</p>
-  // Until the file itself loads, and when it cannot (deleted, an error), the event says which file it is.
-  const fileHead = <>{kindLine}<h2 className="artifact-name">{event ? displayTitle(event) : 'uploaded file'}</h2></>
+  // Until the file itself loads, and when it cannot (deleted, an error), the event says which file it is, with the kind
+  // its name gives: the same line the loaded file shows, so it does not change on load.
+  const fileName = event ? displayTitle(event) : 'uploaded file'
+  const fileHead = <>
+    <p className="event-kind"><FileGlyph name={kindOfName(fileName)} />{kindLabel({ name: fileName, mime: '', kind: kindOfName(fileName) })}</p>
+    <h2 className="artifact-name">{fileName}</h2>
+  </>
   const fileId = artifact && typeof reply === 'object' && !reply.error && reply.status !== 404 && reply.detail?.type === 'neenmachine' && reply.detail.artifact_id
   return <article className="event-detail" aria-busy={reply === 'loading'}>
     {/* An uploaded file, once loaded, shows the artifacts panel's header (name, kind) and facts (time) instead. */}
@@ -544,7 +552,7 @@ function Timeline({ query, initial, tick, onClear }: { query: string; initial?: 
       items={items}
       group={event => dayLabel(event.occurred_at)}
       // The glyph is decoration; screen readers hear the kind word instead.
-      title={event => <><Glyph source={event.source} kind={event.kind} /><span className="sr-only">{label(event.kind)}: </span><span className="row-title">
+      title={event => <><Glyph source={event.source} kind={event.kind} title={event.title} /><span className="sr-only">{label(event.kind)}: </span><span className="row-title">
         {displayTitle(event)}
       </span></>}
       meta={event => <>
