@@ -1,4 +1,4 @@
-import { type KeyboardEvent as KeyEvent, type MouseEvent, type PointerEvent, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, type KeyboardEvent as KeyEvent, type MouseEvent, type PointerEvent, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router'
 import { ariaKeys, caps, mac, type Shortcut, shortcuts } from './shortcuts'
 import { Toaster } from './Toast'
@@ -203,16 +203,16 @@ export function Caps({ shortcut }: { shortcut: Shortcut }) {
 function Shortcuts() {
   return (
     <>
-      <p className="shortcuts-title">keyboard shortcuts</p>
+      <h2 className="shortcuts-title">keyboard shortcuts</h2>
       {Object.entries(shortcuts).map(([group, rows]) => (
-        <section key={group} aria-label={group}>
-          <p className="shortcuts-group">{group}</p>
+        <Fragment key={group}>
+          <h3 className="shortcuts-group">{group}</h3>
           <dl className="shortcuts">
             {Object.values(rows).map((shortcut: Shortcut) => (
               <div key={shortcut.what}><dt><Caps shortcut={shortcut} /></dt><dd>{shortcut.what}</dd></div>
             ))}
           </dl>
-        </section>
+        </Fragment>
       ))}
     </>
   )

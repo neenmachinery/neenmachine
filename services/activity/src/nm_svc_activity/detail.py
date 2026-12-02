@@ -24,6 +24,8 @@ _SETTLED_SECONDS = 24 * 3600
 _CACHE_SIZE = 256
 # Warm refreshes entries that expire before the next poll (*/5) has warmed them again.
 _WARM_AHEAD = 300 + 60
+# Each upstream request times out after 10 s; this bounds the whole warm (scheduler thread).
+_WARM_SECONDS = 60
 _cache: dict[int, tuple[float, dict | None]] = {}
 _cache_lock = Lock()
 _LOG = logging.getLogger("nm_core.activity.detail")
@@ -401,11 +403,21 @@ def warm(events: list[dict], repo_root: Path) -> None:
 
     Stops at a failure every later fetch would share (rate limit, missing or rejected
     credentials: 503) to spare the quota; skips past a failure of one event (502).
+    Stops after `_WARM_SECONDS`, so the scheduler's other jobs are not held up.
     """
     failed = 0
+    deadline = monotonic() + _WARM_SECONDS
     for done, event in enumerate(events):
         if _cached(event["id"], _WARM_AHEAD)[0]:
             continue
+        if monotonic() >= deadline:
+            _LOG.warning(
+                "activity detail warm stopped: over %d s after %d of %d events",
+                _WARM_SECONDS,
+                done,
+                len(events),
+            )
+            break
         status = _refresh(event, repo_root)[0]
         if status == 503:
             _LOG.warning(
@@ -442,7 +454,9 @@ def _fetch(event: dict, repo_root: Path) -> tuple[int, dict]:
             return 403, dict(payload, error="GitHub repository is not allowlisted")
         if exc.kind == "rate_limit":
             return 503, dict(payload, error="GitHub rate limit reached")
-        if exc.kind in ("config", "auth", "cli_missing") or exc.status == 401:
+        if exc.status == 401:
+            return 503, dict(payload, error="GitHub credentials rejected")
+        if exc.kind in ("config", "auth", "cli_missing"):
             return 503, dict(payload, error="GitHub is not configured")
         return 502, dict(payload, error="GitHub detail request failed")
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError):

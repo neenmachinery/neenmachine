@@ -189,7 +189,8 @@ function cutTable(table: MdNode): MdNode | undefined {
   table.align = table.align?.slice(0, columns)
   table.children = rows.slice(0, keep)
   for (const row of table.children) row.children = row.children?.slice(0, columns)
-  const value = `table cut: showing ${table.children.length - 1} of ${rows.length - 1} rows and ${columns} of ${width} columns.`
+  const cut = [rows.length > keep && `${keep - 1} of ${rows.length - 1} rows`, width > columns && `${columns} of ${width} columns`]
+  const value = `table cut: showing ${cut.filter(Boolean).join(' and ')}.`
   return { type: 'paragraph', children: [{ type: 'emphasis', children: [{ type: 'text', value }] }] }
 }
 

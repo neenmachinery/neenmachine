@@ -137,7 +137,7 @@ function send(file: File, folder: string, progress: (fraction?: number) => void,
 
 // The page title: root > folder > subfolder, each a link; the current folder last.
 // Past three entries after the root, only the last two show; the folders before them collapse to "…",
-// a link to the nearest of them. On a phone only "… > current" shows: "…" goes up one folder.
+// a link to the nearest of them. When the title is narrow (a container query on its width), only "… > current" shows: "…" goes up one folder.
 export function Crumbs({ path, current }: { path: Crumb[]; current?: ReactNode }) {
   const hidden = path.length + (current ? 1 : 0) > 3 ? path.slice(0, current ? -1 : -2) : []
   const shown = path.slice(hidden.length)

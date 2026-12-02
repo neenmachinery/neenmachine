@@ -38,7 +38,11 @@ test('every bound key is in the shortcut table', () => {
   const bound = new Set<string>()
   for (const name of files) {
     const text = readFileSync(dir + name, 'utf8')
-    for (const [, key] of text.matchAll(/\bkey\s*[!=]==\s*'([^']+)'/g)) bound.add(key)
+    for (const [, , key] of text.matchAll(/\bkey\s*[!=]==\s*(['"])(.+?)\1/g)) bound.add(key)
+    // Key lists: `['a', "b"].includes(event.key)`.
+    for (const [, list] of text.matchAll(/\[([^[\]]*)\]\.includes\(event\.key\)/g)) {
+      for (const [, , key] of list.matchAll(/(['"])(.+?)\1/g)) bound.add(key)
+    }
     // Key maps: `{ j: 1, ArrowDown: 1 }[event.key]`, and a named record looked up with `[event.key]`.
     const maps = [...text.matchAll(/\{([^{}]*)\}\[event\.key\]/g)].map((match) => match[1])
     for (const [, record] of text.matchAll(/(\w+)\[event\.key\]/g)) {

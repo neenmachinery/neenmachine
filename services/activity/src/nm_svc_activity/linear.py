@@ -90,7 +90,8 @@ class Unavailable(_PollFailure):
     """Linear rejects every query until its rate limit resets or the key is fixed."""
 
 
-# Linear sends a rate limit or a bad key as HTTP 400 with one of these GraphQL codes.
+# Linear sends a rate limit as HTTP 429 (older responses: 400) and a bad key as 400 or
+# 401, with one of these GraphQL codes.
 _UNAVAILABLE_CODES = {"RATELIMITED", "AUTHENTICATION_ERROR"}
 
 
