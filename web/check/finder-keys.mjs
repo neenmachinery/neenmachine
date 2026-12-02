@@ -65,7 +65,10 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     const navLink = page.getByRole('navigation', { name: 'pages' }).getByRole('link', { name: 'home', exact: true })
     const clickHelp = () => helpButton.click()
     const hotkey = () => page.keyboard.press('?')
-    for (const [name, open, close, target] of [
+    const folderActions = page.getByRole('button', { name: 'nested folder actions', exact: true })
+    const folderMenu = page.getByRole('dialog', { name: 'nested folder actions', exact: true })
+    const rename = folderMenu.getByRole('button', { name: 'rename', exact: true })
+    for (const [name, open, close, target, dialog = help, initial = dialog] of [
       ['click → trigger toggle', clickHelp, clickHelp, helpButton],
       ['hotkey → Escape', hotkey, () => page.keyboard.press('Escape'), helpButton],
       ['click → hotkey', clickHelp, hotkey, helpButton],
@@ -74,12 +77,20 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         await navLink.focus()
         await hotkey()
       }, navLink],
+      ['click → same-name rename (content close)', async () => {
+        await page.goto(`${base}/artifacts?folder=nested`)
+        await folderActions.click()
+      }, async () => {
+        await rename.click()
+        assert.equal(await folderMenu.getByRole('textbox', { name: 'folder name' }).inputValue(), 'nested')
+        await folderMenu.getByRole('button', { name: 'save', exact: true }).click()
+      }, folderActions, folderMenu, rename],
     ]) {
       await open()
-      await help.waitFor()
-      assert.equal(await help.evaluate(node => document.activeElement === node), true, `${engine}: ${name} opens with dialog focus`)
+      await dialog.waitFor()
+      assert.equal(await initial.evaluate(node => document.activeElement === node), true, `${engine}: ${name} opens with expected focus`)
       await close()
-      await help.waitFor({ state: 'hidden' })
+      await dialog.waitFor({ state: 'hidden' })
       const active = await target.evaluate(node => document.activeElement === node ? 'expected target' : document.activeElement.tagName)
       assert.equal(active, 'expected target', `${engine}: ${name} close focus (active: ${active})`)
       console.log(`ok ${engine} ${name}: dialog and close focus`)
@@ -126,7 +137,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       await page.waitForURL(url => url.search === '?folder=parent')
       console.log(`ok ${engine} ${name} ${dismiss}: restored opener and ArrowLeft works`)
     }
-    assert.deepEqual(writes, [], `${engine}: cancel must not attempt a write`)
+    assert.deepEqual(writes, [], `${engine}: same-name rename and Finder cancel must not attempt a write`)
+    console.log(`ok ${engine}: zero API writes (including POST/PATCH/DELETE)`)
 
     const column = page.getByRole('listbox', { name: 'nested', exact: true })
     const preview = page.getByRole('region', { name: 'preview' }).getByRole('link', { name: 'full page' })
