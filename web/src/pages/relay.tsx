@@ -341,7 +341,7 @@ function Chats({ list }: { list: ReturnType<typeof usePaged<Message>> }) {
   }, [legacy, params, setParams])
   return <div className="relay-chats">
     <ListDetail items={items} href={() => null} backLabel="conversations"
-      title={pair => <><span className="chat-pair">{pair.label}</span><span className="chat-preview" aria-hidden="true">{pair.latest.title}</span></>}
+      title={pair => <><span className="chat-pair">{pair.label}</span><span className="chat-preview">{pair.latest.title}</span></>}
       meta={pair => <ChatTime iso={pair.latest.created_at} />}
       panel={(_, pair) => {
         const open = pair ?? legacy
