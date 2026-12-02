@@ -307,21 +307,22 @@ class PagePublisher:
         if not 0 <= size <= MAX_ASSET_BYTES:
             raise InvalidBundle("Asset exceeds size limit")
         mime = _mime(path)
-        if digest is not None:
-            if mime == "text/html":
-                blob = self.storage.blob_path(digest)
-                if not stat.S_ISREG(blob.stat().st_mode):
-                    raise InvalidBundle("Not a regular asset blob")
-                with blob.open("rb") as file:
-                    if _read_asset(file, size, html=True) != digest:
-                        raise InvalidBundle("Asset digest does not match")
-            elif self.storage.blob_path(digest).stat().st_size != size:
-                raise InvalidBundle("Asset size does not match")
-        else:
+        if digest is None:
             with self.storage.stage() as file:
                 digest = _read_asset(stream, size, mime == "text/html", file)
                 affected.add(digest)
                 self.storage.install_blob(file, digest)
+            return path, mime, size, digest
+
+        blob = self.storage.blob_path(digest)
+        if mime == "text/html":
+            if not stat.S_ISREG(blob.stat().st_mode):
+                raise InvalidBundle("Not a regular asset blob")
+            with blob.open("rb") as file:
+                if _read_asset(file, size, html=True) != digest:
+                    raise InvalidBundle("Asset digest does not match")
+        elif blob.stat().st_size != size:
+            raise InvalidBundle("Asset size does not match")
         return path, mime, size, digest
 
     @staticmethod
