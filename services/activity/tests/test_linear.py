@@ -264,6 +264,9 @@ def test_run_request_budget_commits_partial_poll(
     data["history"] = {"data": {"issue": {"history": history}}}
     data["notifications"]["data"]["notifications"]["nodes"] = [{"issue": issue}]
     monkeypatch.setattr(linear, "_REQUEST_LIMIT", 3)
+    monkeypatch.setattr(
+        runner.detail, "warm", lambda events, root: None
+    )  # poll calls only
     error = None
     try:
         runner.poll_linear()
