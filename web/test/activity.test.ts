@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { diffLines } from '../src/highlight'
-import { listSkips, selectId } from '../src/ListDetail'
+import { listSkips, selectId, stepTo } from '../src/ListDetail'
 import { kindUnder, mergeNewest, prTab, readFilters } from '../src/pages/activity'
 import { listStep, typeahead } from '../src/ui'
 
@@ -95,6 +95,9 @@ test('list keys reach the list from the panel tabs and buttons, not from its med
       expect(listSkips(keyOn('ArrowDown', box), panel)).toBe(true)
       expect(listSkips(keyOn('j', box), panel)).toBe(false)
     }
+    // The panel itself (focused on a phone, or after a click on its text) keeps no keys.
+    const sheet = keyOn('Enter')
+    expect(listSkips(sheet, sheet.target as Element)).toBe(false)
     expect(listSkips(keyOn('j', 'input'), null)).toBe(true)
     expect(listSkips(keyOn('j', '.menu'), null)).toBe(true)
     // An open modal dialog (the image viewer) takes every key.
@@ -103,4 +106,11 @@ test('list keys reach the list from the panel tabs and buttons, not from its med
   } finally {
     globalThis.document = page
   }
+})
+
+test('a list step starts from the open row, else from the focused row, else the first', () => {
+  // Tab to row 0 (nothing open), then ↓: row 1, not row 0.
+  expect([stepTo(-1, 0, 1, 5), stepTo(-1, 2, -1, 5), stepTo(-1, -1, 1, 5)]).toEqual([1, 1, 0])
+  // An open row wins over focus elsewhere; the ends hold.
+  expect([stepTo(3, 0, 1, 5), stepTo(4, -1, 1, 5), stepTo(0, -1, -1, 5)]).toEqual([4, 4, 0])
 })

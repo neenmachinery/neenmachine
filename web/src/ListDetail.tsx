@@ -1,4 +1,4 @@
-import { memo, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { type FocusEvent, memo, type MouseEvent, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef } from 'react'
 import { useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router'
 import { Icon, ResizeHandle } from './AppShell'
 import { ignoreHotkey } from './ui'
@@ -28,9 +28,16 @@ const panelKeeps = (target: Element, key: string) =>
   key === 'Enter' || (key.startsWith('Arrow') && target.closest('audio, video, pre, [role=region], [role=tabpanel]') !== null)
 
 // Whether the list leaves this key to someone else: a text field, a menu, a modal, or the panel's focused element.
+// The panel itself (focused when it opens on a phone, or after a click on its text) keeps no keys.
 export const listSkips = (event: KeyboardEvent, panel: Element | null) => {
   const target = event.target as Element
-  return ignoreHotkey(event) || (panel?.contains(target) === true && panelKeeps(target, event.key))
+  return ignoreHotkey(event) || (target !== panel && panel?.contains(target) === true && panelKeeps(target, event.key))
+}
+
+// The row a step lands on: from the open row, else from the focused row (Tab to a row, then ↓ goes to the next), else the first.
+export const stepTo = (open: number, focused: number, step: number, length: number) => {
+  const from = open >= 0 ? open : focused
+  return from < 0 ? 0 : Math.min(Math.max(from + step, 0), length - 1)
 }
 
 const sameFields = (a: object, b: object) => {
@@ -86,12 +93,23 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
   const list = useRef<HTMLDivElement>(null)
   const top = useRef(0)
   const side = useRef<HTMLElement>(null)
-  const close = useRef<HTMLButtonElement>(null)
+  const titleId = useId()
+  // When the panel itself takes focus, name it by its title (the first h2 of the item's view), so a screen reader
+  // reads the item, not "preview". The title is set here, not by each page, and is read at focus time because the
+  // view can still be loading when the panel opens. Without a title, aria-label="preview" stays the name.
+  const nameByTitle = (event: FocusEvent<HTMLElement>) => {
+    if (event.target !== event.currentTarget) return
+    const heading = event.currentTarget.querySelector('.panel-body h2')
+    if (!heading) return event.currentTarget.removeAttribute('aria-labelledby')
+    heading.id ||= titleId
+    event.currentTarget.setAttribute('aria-labelledby', heading.id)
+  }
 
   const replace = (id: string | null) => setParams(selectId(params, id), { replace: true, preventScrollReset: true })
   const row = (id: string) => list.current?.querySelector<HTMLAnchorElement>(`a[data-id="${CSS.escape(id)}"]`)
 
-  // Keep the selected row in view; on a phone, move focus into the sheet that now covers the list.
+  // Keep the selected row in view; on a phone, move focus into the sheet that now covers the list (the sheet
+  // itself, not its close button, so a deep link or a tap shows no focus ring).
   // When the panel closes (close, escape or browser back), focus returns to its row if focus was
   // in the sheet or the panel (it falls to the body when the panel goes away).
   const shown = useRef(selected)
@@ -101,7 +119,7 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
     const onPhone = window.matchMedia(phone).matches
     if (selected) {
       row(selected)?.scrollIntoView({ block: 'nearest' })
-      if (onPhone) close.current?.focus({ preventScroll: true })
+      if (onPhone) side.current?.focus({ preventScroll: true })
     } else if (previous && (onPhone || document.activeElement === document.body)) row(previous)?.focus()
   }, [selected])
 
@@ -131,7 +149,8 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
       const step = { ArrowDown: 1, j: 1, ArrowUp: -1, k: -1 }[event.key]
       if (!step || items.length === 0) return
       event.preventDefault()
-      const next = items[index < 0 ? 0 : Math.min(Math.max(index + step, 0), items.length - 1)]
+      const focused = target instanceof HTMLAnchorElement && list.current?.contains(target) ? items.findIndex(({ id }) => id === target.dataset.id) : -1
+      const next = items[stepTo(index, focused, step, items.length)]
       chosen.current = next.id
       replace(next.id)
       // Focus follows the selection when it was on a row, so enter opens what is shown.
@@ -211,9 +230,9 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
           max={() => (root.current?.clientWidth ?? 0) * (window.matchMedia(overlay).matches ? 0.85 : 0.6)} column={() => side.current} />
       )}
       {selected && (
-        <section ref={side} className="detail-panel" aria-label="preview">
+        <section ref={side} className="detail-panel" aria-label="preview" tabIndex={-1} onFocus={nameByTitle}>
           <div className="panel-bar">
-            <button ref={close} type="button" className="icon-button" aria-label="close preview" title="close (esc)"
+            <button type="button" className="icon-button" aria-label="close preview" title="close (esc)"
               onClick={() => replace(null)}>
               <Icon name="close" />
             </button>
