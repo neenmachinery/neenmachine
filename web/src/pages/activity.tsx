@@ -1,4 +1,4 @@
-import { type KeyboardEvent as KeyEvent, lazy, type ReactNode, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent as KeyEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useRevalidator, useSearchParams } from 'react-router'
 import { PageHeader } from '../AppShell'
 import { ListDetail } from '../ListDetail'
@@ -12,9 +12,10 @@ import { readJson } from '../api'
 import { FilterMenu, Menu, type Option, SearchField } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 
-// The artifacts preview loads with the first uploaded file opened, not with this page.
-const loadPreview = () => import('../ArtifactPreview')
-const ArtifactSummary = lazy(() => loadPreview().then((module) => ({ default: module.ArtifactSummary })))
+// The artifacts preview loads with the first uploaded file opened, not with this page. Not React.lazy: Suspense holds
+// the first reveal for ~300 ms, and the file's own fetch would wait for it.
+let preview: typeof import('../ArtifactPreview') | null | undefined
+const loadPreview = () => import('../ArtifactPreview').then((module) => (preview = module))
 
 const sourceNames = ['github', 'linear', 'neenmachine'] as const
 type SourceName = typeof sourceNames[number]
@@ -288,10 +289,11 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
     setAttempt(attempt + 1)
   }}>retry</button>
   return <article className="event-detail" aria-busy={reply === 'loading'}>
-    {event && <p className="event-kind"><Glyph source={event.source} kind={event.kind} />{label(event.kind)}</p>}
-    <h2>{title ?? 'activity event'}</h2>
+    {/* An uploaded file shows the artifacts panel's header (name, kind) and facts (time) instead. */}
+    {event && !artifact && <p className="event-kind"><Glyph source={event.source} kind={event.kind} />{label(event.kind)}</p>}
+    {!artifact && <h2>{title ?? 'activity event'}</h2>}
     {!event && reply !== 'loading' && <p className="muted">this event is not in the loaded list.</p>}
-    {event && <p className="meta">
+    {event && !artifact && <p className="meta">
       <span>{event.source}</span>
       {event.actor && <span>{event.actor}</span>}
       {event.scope && <span>{event.scope}</span>}
@@ -434,6 +436,14 @@ function PrDetail({ detail, markdown }: { detail: Extract<Detail, { type: 'githu
   </>
 }
 
+// An uploaded file: its own header, facts and preview, as in the artifacts panel.
+function Uploaded({ id }: { id: string }) {
+  const [module, setModule] = useState(preview)
+  useEffect(() => void (module === undefined && loadPreview().then(setModule, () => setModule(null))), [module])
+  if (module === null) return <p role="alert">cannot load the preview. reload the page.</p>
+  return module ? <module.ArtifactSummary id={id} /> : <p className="muted" role="status">loading preview…</p>
+}
+
 function DetailView({ detail, markdown }: { detail: Detail; markdown: Context }) {
   switch (detail.type) {
     case 'github_pr': return <PrDetail detail={detail} markdown={markdown} />
@@ -470,9 +480,7 @@ function DetailView({ detail, markdown }: { detail: Detail; markdown: Context })
         <BodyText text={comment.body} truncated={comment.body_truncated} empty="no text." markdown={markdown} />
       </section>)}
     </>
-    case 'neenmachine': return detail.artifact_id ? (
-      <Suspense fallback={<p className="muted" role="status">loading preview…</p>}><ArtifactSummary id={detail.artifact_id} /></Suspense>
-    ) : <Facts rows={[
+    case 'neenmachine': return detail.artifact_id ? <Uploaded id={detail.artifact_id} /> : <Facts rows={[
       ['service', detail.service], ['revision', detail.revision && <code>{detail.revision}</code>],
       ['error', detail.run_error], ['free disk', detail.disk_free_pct !== null && `${detail.disk_free_pct}%`],
     ]} />

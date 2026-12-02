@@ -24,14 +24,19 @@ export function selectId(params: URLSearchParams, id: string | null) {
 // The keys the focused element in the panel handles itself: Enter activates its links and buttons, and
 // arrows seek media or scroll a focused text box. Its other keys (j/k, arrows on a tab or a button) move
 // the list, as in Linear; text fields and menus are already left alone (ignoreHotkey).
-const panelKeeps = (target: Element, key: string) =>
-  key === 'Enter' || (key.startsWith('Arrow') && target.closest('audio, video, pre, [role=region], [role=tabpanel]') !== null)
+const boxes = 'audio, video, pre, [role=region], [role=tabpanel]'
+const panelKeeps = (target: Element, key: string) => key === 'Enter' || (key.startsWith('Arrow') && target.closest(boxes) !== null)
 
 // Whether the list leaves this key to someone else: a text field, a menu, a modal, or the panel's focused element.
-// The panel itself (focused when it opens on a phone, or after a click on its text) keeps no keys.
+// The panel itself (focused when it opens on a phone, or after a click on its text) keeps no keys, except arrows
+// when the click put the caret in a box: a rendered code block is not focusable, so the caret says where the click was.
 export const listSkips = (event: KeyboardEvent, panel: Element | null) => {
   const target = event.target as Element
-  return ignoreHotkey(event) || (target !== panel && panel?.contains(target) === true && panelKeeps(target, event.key))
+  if (ignoreHotkey(event)) return true
+  if (target !== panel) return panel?.contains(target) === true && panelKeeps(target, event.key)
+  const caret = document.getSelection()?.focusNode
+  const at = caret?.nodeType === 1 ? (caret as Element) : caret?.parentElement
+  return event.key.startsWith('Arrow') && !!at && at !== panel && panel.contains(at) && at.closest(boxes) !== null
 }
 
 // The row a step lands on: from the open row, else from the focused row (Tab to a row, then ↓ goes to the next), else the first.
@@ -94,12 +99,12 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
   const top = useRef(0)
   const side = useRef<HTMLElement>(null)
   const titleId = useId()
-  // When the panel itself takes focus, name it by its title (the first h2 of the item's view), so a screen reader
+  // When the panel itself takes focus, name it by its title (the first h2 of the item's view, not one in its markdown), so a screen reader
   // reads the item, not "preview". The title is set here, not by each page, and is read at focus time because the
   // view can still be loading when the panel opens. Without a title, aria-label="preview" stays the name.
   const nameByTitle = (event: FocusEvent<HTMLElement>) => {
     if (event.target !== event.currentTarget) return
-    const heading = event.currentTarget.querySelector('.panel-body h2')
+    const heading = event.currentTarget.querySelector('.panel-body h2:not(.markdown h2)')
     if (!heading) return event.currentTarget.removeAttribute('aria-labelledby')
     heading.id ||= titleId
     event.currentTarget.setAttribute('aria-labelledby', heading.id)
@@ -154,8 +159,10 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
       const next = items[stepTo(index, focused, step, items.length)]
       chosen.current = next.id
       replace(next.id)
-      // Focus follows the selection when it was on a row, so enter opens what is shown.
-      if (list.current?.contains(document.activeElement)) row(next.id)?.focus({ preventScroll: true })
+      // Focus follows the selection when it was on a row, so enter opens what is shown. Focus on a control in the panel
+      // goes to the row too: the control is replaced with the next item's view, and focus would fall to the body.
+      const active = document.activeElement
+      if (list.current?.contains(active) || (active !== side.current && side.current?.contains(active))) row(next.id)?.focus({ preventScroll: true })
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)

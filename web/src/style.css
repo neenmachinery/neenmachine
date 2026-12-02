@@ -150,10 +150,10 @@ h2 { margin: 2rem 0 .75rem; font-size: 15px; font-weight: 600; }
   text-decoration: none; cursor: pointer; touch-action: manipulation; user-select: none; transition: background-color .12s ease, border-color .12s ease;
 }
 .button.primary { border-color: transparent; background: var(--accent); color: var(--on-accent); }
-.button.ghost { border-color: transparent; background: none; color: var(--muted); }
+.button.ghost, .page-actions .menu-anchor > .button { border-color: transparent; background: none; color: var(--muted); }
 @media (hover: hover) {
   .button:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--line-strong); }
-  .button.ghost:hover:not(:disabled) { border-color: transparent; color: var(--fg); }
+  :is(.button.ghost, .page-actions .menu-anchor > .button):hover:not(:disabled) { border-color: transparent; color: var(--fg); }
   .button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, black); }
 }
 .button:disabled { opacity: .55; cursor: default; }
@@ -642,7 +642,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 @media (min-width: 701px) {
   .menu-backdrop { display: none; }
   .panel-bar { position: relative; }
-  .event-detail .event-kind { min-height: 28px; margin-top: -34px; padding-right: 36px; }
+  /* The kind line sits in the panel bar, beside the close button, in every panel (activity and artifacts). */
+  .event-detail .event-kind, .panel-body > .event-kind:first-child { min-height: 28px; margin-top: -34px; padding-right: 36px; }
 }
 .input[type=search]::-webkit-search-cancel-button {
   appearance: none; width: 12px; height: 12px; margin-right: -2px; background: var(--muted); cursor: pointer;
@@ -815,6 +816,8 @@ dialog.viewer:focus { outline: none; }
   position: absolute; top: 50%; display: grid; place-items: center; width: 40px; height: 40px; margin-top: -20px;
   border: 0; border-radius: 50%; background: rgb(28 28 32 / .82); color: #e4e5e9; cursor: pointer;
 }
+/* With prev/next, the image keeps clear of them (Linear): the stage has a gutter on each side for the buttons. */
+.viewer-stage:has(> .viewer-nav) { padding-inline: 64px; }
 .viewer-nav.previous { left: 12px; }
 .viewer-nav.next { right: 12px; }
 .viewer-nav:disabled { opacity: 0; pointer-events: none; }
@@ -825,6 +828,7 @@ dialog.viewer:focus { outline: none; }
 @media (pointer: coarse) {
   .viewer-button { min-width: var(--target); height: var(--target); }
   .viewer-nav { display: none; }
+  .viewer-stage:has(> .viewer-nav) { padding-inline: 16px; }
 }
 @media (prefers-reduced-motion: reduce) { .viewer-stage img { transition: none; } }
 
@@ -865,6 +869,11 @@ dialog.viewer:focus { outline: none; }
 .row-text { display: flex; flex-direction: column; min-width: 0; }
 .row-where { display: none; overflow: hidden; color: var(--muted); font-size: 12px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
 .where-links { margin-top: 2px; }
+/* The folder links are one short text line: on touch, a 44px tall hit area around each, without a taller line. */
+@media (pointer: coarse) {
+  .where-links a { position: relative; }
+  .where-links a::after { content: ''; position: absolute; inset: calc((1lh - var(--target)) / 2) -4px; }
+}
 /* When the list is too narrow for the "where" column (the panel is open, a phone), the folder goes under the name. */
 @container (max-width: 680px) {
   .row-where { display: block; }
