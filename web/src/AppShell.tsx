@@ -262,7 +262,7 @@ function fullTextTip(event: MouseEvent) {
   else target.removeAttribute('title')
 }
 
-const mac = () => /Mac|iPhone|iPad/.test(navigator.platform)
+export const mac = () => /Mac|iPhone|iPad/.test(navigator.platform)
 
 // ⌘K on a Mac (where ctrl+K is kill-line in text fields), ctrl+K elsewhere.
 const paletteKey = (event: KeyboardEvent) =>

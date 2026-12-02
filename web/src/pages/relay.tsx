@@ -282,6 +282,15 @@ function Older({ what, list }: { what: string; list: { page: Page<unknown> | nul
   </button></p> : null
 }
 
+// Sender → recipient, in the row link (on a phone, a second line under the title). Each address keeps its
+// end (the agent) when cut; the full route is in the tooltip and the accessible name.
+function Route({ message: { from, to } }: { message: Message }) {
+  return <span className="relay-route" title={`from ${from} to ${to}`}>
+    <span className="sr-only">, from </span><span className="address">{from}</span><span aria-hidden="true">→</span>
+    <span className="sr-only"> to </span><span className="address">{to}</span>
+  </span>
+}
+
 export function Component() {
   const [params, setParams] = useSearchParams()
   const view: View = views.find(name => name === params.get('view')) ?? 'messages'
@@ -348,9 +357,8 @@ export function Component() {
   else if (view === 'messages') body = messageRows!.length === 0
     ? <p className="list-note muted">no messages in the last 24 hours. messages appear here when a joined agent sends one.</p>
     : <ListDetail items={messageRows!} href={() => null}
-      title={m => <><span className="sr-only">{kindLabels[m.kind] ?? m.kind}: </span><span className="row-title">{m.title}</span></>}
+      title={m => <><span className="sr-only">{kindLabels[m.kind] ?? m.kind}: </span><span className="row-title">{m.title}</span><Route message={m} /></>}
       meta={m => <>
-        <span className="cell scope">{m.from} → {m.to}</span>
         <span className={`cell state ${m.delivery_state === 'acknowledged' ? '' : 'pending'}`}>{m.delivery_state}</span>
         <time className="cell time" dateTime={m.created_at}>{clock.format(new Date(m.created_at))}</time>
       </>}

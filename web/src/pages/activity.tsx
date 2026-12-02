@@ -1,5 +1,5 @@
 import { type KeyboardEvent as KeyEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useRevalidator, useSearchParams } from 'react-router'
+import { type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useSearchParams } from 'react-router'
 import { PageHeader } from '../AppShell'
 import { ListDetail } from '../ListDetail'
 import { languageOf } from '../Code'
@@ -162,15 +162,6 @@ export async function loader({ request: { signal, url } }: LoaderFunctionArgs) {
 // Selection and filters live in the URL but are handled on the page: only a new visit or a retry reloads.
 export function shouldRevalidate({ currentUrl, nextUrl, defaultShouldRevalidate }: ShouldRevalidateFunctionArgs) {
   return currentUrl.pathname === nextUrl.pathname && currentUrl.search !== nextUrl.search ? false : defaultShouldRevalidate
-}
-
-export function ErrorBoundary() {
-  const { revalidate, state } = useRevalidator()
-  return <main><title>unavailable · neenmachine</title><h1>unavailable</h1><p role="alert">cannot reach activity. check the connection and{' '}
-    <button type="button" className="text-action" disabled={state === 'loading'} onClick={() => void revalidate()}>
-      {state === 'loading' ? 'retrying…' : 'retry'}
-    </button>.
-  </p></main>
 }
 
 // A failed source is a button: its popover gives the reason, for touch and keyboard too.

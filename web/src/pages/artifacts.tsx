@@ -7,7 +7,7 @@ import { usePrefetchTextWorker } from '../textWorker'
 import { size } from '../size'
 import { Time } from '../Time'
 import { toast } from '../Toast'
-import { Glyph, ignoreHotkey, Menu, SearchField, underModal } from '../ui'
+import { Glyph, ignoreHotkey, Menu, PageState, SearchField, underModal } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 import { ArtifactHead, useArtifact, Where } from '../ArtifactPreview'
 import { ArtifactView } from './artifact'
@@ -374,16 +374,8 @@ export function Component() {
   const uploadUrl = `${window.location.origin}${api}/files${data.folder ? `?folder=${data.folder}` : ''}`
 
   if (!data.listing) {
-    return (
-      <main className="artifacts">
-        <title>folder not found · neenmachine</title>
-        <PageHeader title={<Crumbs path={[]} current="not found" />} />
-        <div className="empty-state">
-          <p>this folder does not exist. it was deleted, or the link is wrong.</p>
-          <Link className="button" to="/artifacts">back to artifacts</Link>
-        </div>
-      </main>
-    )
+    return <PageState title="folder not found" page="artifacts" header={<Crumbs path={[]} current="not found" />}
+      message="this folder does not exist. it was deleted, or the link is wrong." action={<Link className="button" to="/artifacts">back to artifacts</Link>} />
   }
 
   return (

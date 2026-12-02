@@ -1,4 +1,5 @@
 import { type KeyboardEvent as KeyEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
+import { PageHeader } from './AppShell'
 
 // Keys typed into a text field are text, and keys in an open menu (move picker, curl help) belong to it: not shortcuts.
 export const typing = (event: KeyboardEvent) => (event.target as HTMLElement).closest('input, textarea, select, [contenteditable=true], .menu') !== null
@@ -291,5 +292,22 @@ export function FilterMenu({ label, value, options, onChange, active }: { label:
         {shown.length === 0 && <p className="option-empty">no match</p>}
       </div>}
     </span>
+  )
+}
+
+// A page that is one state instead of its content (loading, not found, unavailable): the page's title bar, one
+// message and its way out, framed the same on every page. Failures are alerts; loading is a status.
+export function PageState({ title, header = title, page = '', role, message, action }: {
+  title: string; header?: ReactNode; page?: string; role?: 'status' | 'alert'; message: ReactNode; action?: ReactNode
+}) {
+  return (
+    <main className={`page ${page}`}>
+      <title>{`${title} · neenmachine`}</title>
+      <PageHeader title={header} />
+      <div className="page-state">
+        <p role={role}>{message}</p>
+        {action}
+      </div>
+    </main>
   )
 }
