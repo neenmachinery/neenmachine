@@ -17,7 +17,12 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
   const browser = await type.launch()
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
+    const writes = []
     await page.route('**/api/**', async (route) => {
+      if (!['GET', 'HEAD'].includes(route.request().method())) {
+        writes.push(route.request().method())
+        return route.abort()
+      }
       const url = new URL(route.request().url())
       if (url.pathname === file.raw_url) return route.fulfill({ body: 'sample\n', contentType: 'text/plain' })
       if (url.pathname === '/artifacts/api/files') {
@@ -45,6 +50,31 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       '⌘ ↑ — go to parent folder',
       '⌘ backspace — delete selected item (asks first)',
     ].filter(row => !rows.includes(row)), [], `${engine}: desktop artifacts help is missing Finder shortcuts`)
+
+    const opener = page.getByRole('listbox', { name: 'parent', exact: true })
+    for (const [key, name, control, dismiss] of [
+      ['Enter', 'rename nested', 'textbox', 'click'],
+      ['Enter', 'rename nested', 'textbox', 'Escape'],
+      ['Meta+Backspace', 'delete nested', 'button', 'click'],
+    ]) {
+      await page.goto(`${base}/artifacts?folder=nested`)
+      await opener.getByRole('option', { name: 'nested', selected: true }).waitFor()
+      await opener.focus()
+      await page.keyboard.press(key)
+      const dialog = page.getByRole('dialog', { name })
+      const cancel = dialog.getByRole('button', { name: 'cancel' })
+      const initial = control === 'textbox' ? dialog.getByRole('textbox', { name: 'folder name' }) : cancel
+      assert.equal(await initial.evaluate(el => el === document.activeElement), true, `${engine}: ${name} should focus ${control}`)
+      if (dismiss === 'click') await cancel.click()
+      else await page.keyboard.press(dismiss)
+      await page.locator(`dialog[aria-label="${name}"]`).waitFor({ state: 'detached' })
+      const active = await opener.evaluate(el => el === document.activeElement ? 'opener' : document.activeElement.tagName)
+      assert.equal(active, 'opener', `${engine}: ${name} ${dismiss} should restore the Finder opener`)
+      await page.keyboard.press('ArrowLeft')
+      await page.waitForURL(url => url.search === '?folder=parent')
+      console.log(`ok ${engine} ${name} ${dismiss}: restored opener and ArrowLeft works`)
+    }
+    assert.deepEqual(writes, [], `${engine}: cancel must not attempt a write`)
 
     const column = page.getByRole('listbox', { name: 'nested', exact: true })
     const preview = page.getByRole('region', { name: 'preview' }).getByRole('link', { name: 'full page' })
