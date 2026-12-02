@@ -42,7 +42,18 @@ export const folderUrl = (id: string | null | undefined) => (id ? `/artifacts?fo
 // A folder's list with one row selected: the file or folder the user came from.
 export const selectIn = (folder: string | null | undefined, row: string) => `${folderUrl(folder)}${folder ? '&' : '?'}id=${encodeURIComponent(row)}`
 
-export const isTsv = ({ name, mime }: Artifact) => /\.tsv$/i.test(name) || mime === 'text/tab-separated-values'
+type Typed = Pick<Artifact, 'name' | 'mime' | 'kind'>
+export const isTsv = ({ name, mime }: Typed) => /\.tsv$/i.test(name) || mime === 'text/tab-separated-values'
+
+// A file's kind from its name alone, for a file not loaded yet (an activity row). The service decides from the
+// stored type, so a file with an unusual extension can show another kind once it loads.
+const kinds: [Artifact['kind'], string][] = [
+  ['image', 'png jpg jpeg gif webp avif svg heic bmp ico'], ['audio', 'mp3 wav m4a aac ogg oga flac opus'], ['video', 'mp4 m4v mov webm mkv'],
+  ['pdf', 'pdf'], ['markdown', 'md markdown'], ['json', 'json'], ['csv', 'csv'],
+  ['text', 'txt log text tsv yaml yml toml ini cfg conf sh py ts tsx js jsx mjs css html sql go rs rb java c h cpp swift kt lua diff patch xml tex'],
+]
+const kindOf = new Map(kinds.flatMap(([kind, extensions]) => extensions.split(' ').map((extension) => [extension, kind] as const)))
+export const kindOfName = (name: string) => kindOf.get(/\.(\w{1,8})$/.exec(name)?.[1].toLowerCase() ?? '') ?? 'other'
 
 // The type label of a file: its kind, or the extension for other files.
-export const kindLabel = (item: Artifact) => (isTsv(item) ? 'tsv' : item.kind === 'other' ? /\.(\w{1,8})$/.exec(item.name)?.[1].toLowerCase() ?? 'file' : item.kind)
+export const kindLabel = (item: Typed) => (isTsv(item) ? 'tsv' : item.kind === 'other' ? /\.(\w{1,8})$/.exec(item.name)?.[1].toLowerCase() ?? 'file' : item.kind)

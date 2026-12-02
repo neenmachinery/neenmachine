@@ -16,19 +16,21 @@ import { Glyph } from './ui'
 
 const textCap = 1_000_000
 
-// A file by id: undefined while loading, 'missing' once deleted. Pass `item` when it is already loaded.
-// A fetched file is checked again when the page comes back into view, so a file deleted meanwhile shows as deleted.
+// A file by id: undefined while loading, 'missing' once deleted. Pass `item` when it is already loaded: it is
+// shown without a fetch. Either way the file is checked again when the page comes back into view, so a file
+// deleted meanwhile (in another tab, with curl) shows as deleted.
 export function useArtifact(id: string, item?: Artifact) {
   const [fetched, setFetched] = useState<{ id: string; file: Artifact | 'missing' | { error: string } }>()
-  const [check, setCheck] = useState(0)
+  // Checks of this file since it was shown: a given item is fetched only from the first one.
+  const [check, setCheck] = useState({ id, count: 0 })
+  const checks = check.id === id ? check.count : 0
   useEffect(() => {
-    if (item) return
     // A tab return fires both events: check once.
     let last = 0
     const recheck = () => {
       if (document.visibilityState !== 'visible' || Date.now() - last < 1000) return
       last = Date.now()
-      setCheck((n) => n + 1)
+      setCheck((from) => ({ id, count: (from.id === id ? from.count : 0) + 1 }))
     }
     window.addEventListener('focus', recheck)
     document.addEventListener('visibilitychange', recheck)
@@ -36,9 +38,9 @@ export function useArtifact(id: string, item?: Artifact) {
       window.removeEventListener('focus', recheck)
       document.removeEventListener('visibilitychange', recheck)
     }
-  }, [item])
+  }, [id])
   useEffect(() => {
-    if (item) return
+    if (item && !checks) return
     const controller = new AbortController()
     void (async () => {
       try {
@@ -52,8 +54,9 @@ export function useArtifact(id: string, item?: Artifact) {
       }
     })()
     return () => controller.abort()
-  }, [id, item, check])
-  return item ?? (fetched?.id === id ? fetched.file : undefined)
+  }, [id, item, checks])
+  const file = fetched?.id === id ? fetched.file : undefined
+  return item && file !== 'missing' ? item : file
 }
 
 // A file's panel header: the same on the artifacts list and in the activity panel.
@@ -91,7 +94,8 @@ export function Where({ artifact }: { artifact: Artifact }) {
   }, [folder, given])
   return (
     <p className="meta where-links">
-      <span title={path && ['artifacts', ...path.map(({ name }) => name)].join(' / ')}>in <Link to="/artifacts">artifacts</Link>{path?.map(({ id, name }) => <Fragment key={id}> / <Link to={folderUrl(id)}>{name}</Link></Fragment>)}</span>
+      {/* On touch the line is cut at its start (style.css), so the file's own folder stays in view. */}
+      <span title={path && ['artifacts', ...path.map(({ name }) => name)].join(' / ')}><bdi>in <Link to="/artifacts">artifacts</Link>{path?.map(({ id, name }) => <Fragment key={id}> / <Link to={folderUrl(id)}>{name}</Link></Fragment>)}</bdi></span>
     </p>
   )
 }

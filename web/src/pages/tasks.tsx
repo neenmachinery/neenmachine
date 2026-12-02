@@ -1,11 +1,10 @@
 import { type FormEvent, type KeyboardEvent as KeyEvent, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useNavigation, useRevalidator, useSearchParams } from 'react-router'
-import { PageHeader } from '../AppShell'
 import { ListDetail, selectId } from '../ListDetail'
 import { Markdown } from '../Markdown'
 import { Ago, Time } from '../Time'
 import { toast } from '../Toast'
-import { FilterMenu, Glyph, Menu, type Option, SearchField } from '../ui'
+import { FilterMenu, Glyph, Menu, type Option, PageHeader, SearchField } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 import {
   ApiError, type Author, type Comment, type Doc, docPath, failure, formatLinks, get, invalidField, isComment, isCommentAdded, isDoc, isPage,

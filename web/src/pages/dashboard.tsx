@@ -1,10 +1,10 @@
 import { useEffect } from 'react'
 import { Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useRevalidator } from 'react-router'
 import { readJson } from '../api'
-import { PageHeader } from '../AppShell'
 import { ListDetail } from '../ListDetail'
 import { Ago, date, Time } from '../Time'
 import { size } from '../size'
+import { PageHeader } from '../ui'
 
 type Job = {
   name: string

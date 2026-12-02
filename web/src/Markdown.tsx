@@ -1,5 +1,5 @@
 import { toJsxRuntime } from 'hast-util-to-jsx-runtime'
-import { type ComponentType, type JSX, useEffect, useMemo, useState } from 'react'
+import { type ComponentType, type JSX, type ReactNode, useEffect, useMemo, useState } from 'react'
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime'
 import type { Hast } from './markdownParse'
 import { textWorker, useTextWorker } from './textWorker'
@@ -75,9 +75,15 @@ function Mermaid({ code, auto }: { code: string; auto: boolean }) {
   if (svg) return <div className="mermaid" role="img" aria-label="diagram" dangerouslySetInnerHTML={{ __html: svg }} />
   return <>
     {!draw && <p className="muted">diagram not drawn; showing its source. <button type="button" className="text-action" onClick={() => setAsked(true)}>draw diagram</button></p>}
-    <pre><code>{code}</code></pre>
+    <CodeBlock><code>{code}</code></CodeBlock>
     {failed && <p className="muted">cannot draw this mermaid diagram; showing its source.</p>}
   </>
+}
+
+// A code block scrolls on its own: focusable (a click in it focuses it, as Tab does), so arrow keys scroll it
+// natively and the list leaves them to it (ListDetail's listSkips).
+function CodeBlock({ children }: { children: ReactNode }) {
+  return <pre tabIndex={0} role="region" aria-label="code block">{children}</pre>
 }
 
 function makeComponents({ itemUrl }: Context): Components {
@@ -93,9 +99,9 @@ function makeComponents({ itemUrl }: Context): Components {
     img: ({ src, alt, title, width, height, node }) => <Image src={typeof src === 'string' ? src : undefined} alt={alt} title={title} width={width} height={height} node={node} itemUrl={itemUrl} />,
     pre({ node, children }) {
       const code = (node as Hast | undefined)?.children?.[0]
-      if (code?.source === undefined) return <pre>{children}</pre>
+      if (code?.source === undefined) return <CodeBlock>{children}</CodeBlock>
       if (code.mermaid) return <Mermaid code={code.source} auto={code.mermaid === 'draw'} />
-      return <pre>{code.html ? <code className="hljs" dangerouslySetInnerHTML={{ __html: code.html }} /> : <code>{code.source}</code>}</pre>
+      return <CodeBlock>{code.html ? <code className="hljs" dangerouslySetInnerHTML={{ __html: code.html }} /> : <code>{code.source}</code>}</CodeBlock>
     },
   }
 }

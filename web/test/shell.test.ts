@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import { paletteOptions } from '../src/AppShell'
+import { shortcuts } from '../src/shortcuts'
 import { shellQuote } from '../src/pages/artifacts'
 
 test('shellQuote makes any filename one inert shell word', () => {
@@ -26,4 +27,28 @@ test('palette searches hand the exact trimmed text to activity and artifacts eve
   expect([...activity.searchParams]).toEqual([['q', 'a&b #1 ü+?']])
   expect(artifacts.pathname).toBe('/artifacts')
   expect([...artifacts.searchParams]).toEqual([['q', 'a&b #1 ü+?'], ['everywhere', '1']])
+})
+
+// Every key a keydown handler compares, in the help table, so the `?` help cannot drift from the bound keys.
+// Tab, Home, End and Space are the standard keys of menus, tabs and the resize handle; `=` is `+` without shift.
+test('every bound key is in the shortcut table', () => {
+  const { readdirSync, readFileSync } = require('node:fs') as typeof import('node:fs')
+  const dir = new URL('../src/', import.meta.url).pathname
+  const files = readdirSync(dir, { recursive: true }).map(String).filter((name) => /\.tsx?$/.test(name))
+  const bound = new Set<string>()
+  for (const name of files) {
+    const text = readFileSync(dir + name, 'utf8')
+    for (const [, key] of text.matchAll(/\bkey\s*[!=]==\s*'([^']+)'/g)) bound.add(key)
+    // Key maps: `{ j: 1, ArrowDown: 1 }[event.key]`, and a named record looked up with `[event.key]`.
+    const maps = [...text.matchAll(/\{([^{}]*)\}\[event\.key\]/g)].map((match) => match[1])
+    for (const [, record] of text.matchAll(/(\w+)\[event\.key\]/g)) {
+      const body = new RegExp(`const ${record}\\b[^=]*=([\\s\\S]*?)\\n\\s*const `).exec(text)
+      if (body) maps.push(body[1])
+    }
+    for (const map of maps) for (const [, key] of map.matchAll(/(?:^|[{,]\s*)'?([^\s':,{}]+)'?:/g)) bound.add(key)
+  }
+  // The scan still finds the handlers it guards.
+  for (const key of ['j', 'Escape', 'Enter', 'ArrowLeft', '+', '0']) expect(bound).toContain(key)
+  const documented = new Set([...Object.values(shortcuts).flatMap((group) => Object.values(group).flatMap((shortcut) => shortcut.keys)), 'Tab', 'Home', 'End', ' ', '='])
+  expect([...bound].filter((key) => !documented.has(key))).toEqual([])
 })

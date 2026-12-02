@@ -1,7 +1,8 @@
 import { createRoot } from 'react-dom/client'
 import { createBrowserRouter, Link, useRouteLoaderData } from 'react-router'
 import { RouterProvider } from 'react-router/dom'
-import { AppShell, mac } from './AppShell'
+import { AppShell, Caps } from './AppShell'
+import { shortcuts } from './shortcuts'
 import { PageState } from './ui'
 import './style.css'
 
@@ -49,7 +50,7 @@ function Unavailable() {
 
 function NotFound() {
   return <PageState title="not found" message={<>there is no page at this address.<span className="key-hint"> press{' '}
-    <kbd>{mac() ? '⌘' : 'ctrl'}</kbd> <kbd>k</kbd> to find one.</span></>} action={<Link className="button" to="/">go to home</Link>} />
+    <Caps shortcut={shortcuts.everywhere.palette} /> to find one.</span></>} action={<Link className="button" to="/">go to home</Link>} />
 }
 
 createRoot(document.getElementById('root')!).render(<RouterProvider router={router} />)

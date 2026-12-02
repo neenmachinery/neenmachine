@@ -1,7 +1,7 @@
 import { type LoaderFunctionArgs, useLoaderData } from 'react-router'
 import { readJson } from '../api'
-import { PageHeader } from '../AppShell'
 import { Time } from '../Time'
+import { PageHeader } from '../ui'
 
 export async function loader({ request }: LoaderFunctionArgs): Promise<{ server_time: string; last_run: string | null }> {
   const response = await fetch('/hello/api/status', { signal: request.signal, cache: 'no-store' })
