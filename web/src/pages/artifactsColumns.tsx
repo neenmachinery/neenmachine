@@ -133,19 +133,23 @@ function Column({ folder, name, current, revision, selected, more, columnRef, on
   rowProps: (row: Row) => React.HTMLAttributes<HTMLDivElement>; over: string | null
 }) {
   const [ancestor, setAncestor] = useState<Listing | null>()
+  const previous = useRef<Listing>(undefined)
   const [error, setError] = useState(false)
   const id = useId()
   const local = current !== undefined
   useEffect(() => {
-    if (local) return
+    if (local) {
+      previous.current = revision
+      return
+    }
     const controller = new AbortController()
     setError(false)
     list(folder, '', false, 0, undefined, controller.signal).then((found) => {
-      if (!controller.signal.aborted) setAncestor(found)
+      if (!controller.signal.aborted) { previous.current = undefined; setAncestor(found) }
     }, () => { if (!controller.signal.aborted) setError(true) })
     return () => controller.abort()
   }, [folder, local, revision])
-  const listing = local ? revision : ancestor
+  const listing = local ? revision : previous.current ?? ancestor
   const rows = [...(listing?.folders ?? []).map(folderRow), ...(current ?? listing?.items ?? []).map(fileRow)]
   const active = rows.findIndex((row) => row.id === selected)
   const activeId = active >= 0 ? `${id}-${active}` : undefined

@@ -1135,7 +1135,7 @@ dialog.tasks-dialog::backdrop { background: var(--scrim); }
 .artifacts .finder { display: flex; flex: 1; flex-direction: column; min-height: 0; border-top: 1px solid var(--line-soft); }
 .finder-main { display: flex; flex: 1; min-height: 0; }
 .finder-strip { display: flex; min-width: 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: thin; }
-.finder-col { display: flex; flex-direction: column; flex: 0 0 220px; min-width: 0; border-right: 1px solid var(--line-soft); }
+.finder-col { display: flex; flex-direction: column; flex: 0 0 216px; min-width: 0; border-right: 1px solid var(--line-soft); }
 .finder-col:has(+ .finder-col) { background: var(--bg-sidebar); }
 .finder-rows { flex: 1; min-height: 0; padding: 4px; overflow-y: auto; }
 .finder-rows:focus-visible { outline-offset: -2px; }
@@ -1152,7 +1152,7 @@ dialog.tasks-dialog::backdrop { background: var(--scrim); }
 .finder-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .finder-size { flex: none; color: var(--muted); font-size: 12px; }
 .finder-note { margin: 0; padding: 8px 12px; color: var(--muted); font-size: 12px; }
-.finder-preview { flex: 1 0 340px; min-width: 0; border-left: 0; overflow: auto; }
+.finder-preview { flex: 1; min-width: 340px; border-left: 0; overflow: auto; }
 .finder-preview .panel-body { padding-top: 20px; }
 .finder-preview .panel-body > .event-kind:first-child { margin-top: 0; padding-right: 0; }
 .finder-path {

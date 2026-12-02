@@ -411,14 +411,14 @@ export function Component() {
   const errors = uploads.filter(({ state }) => state === 'error')
   const uploadUrl = `${window.location.origin}${api}/files${data.folder ? `?folder=${data.folder}` : ''}`
 
-  const moreRows = (items.length < total && (
-            <p className="list-note">
-              <button type="button" className="button ghost" onClick={() => void loadMore()} disabled={more === 'loading'}>
-                {more === 'loading' ? 'loading…' : `show more (${total - items.length} left)`}
-              </button>
-              {more !== 'idle' && more !== 'loading' && <span role="alert"> {more}</span>}
-            </p>
-          ))
+  const moreRows = items.length < total && (
+    <p className="list-note">
+      <button type="button" className="button ghost" onClick={() => void loadMore()} disabled={more === 'loading'}>
+        {more === 'loading' ? 'loading…' : `show more (${total - items.length} left)`}
+      </button>
+      {more !== 'idle' && more !== 'loading' && <span role="alert"> {more}</span>}
+    </p>
+  )
 
   if (!data.listing) {
     return <PageState title="folder not found" page="artifacts" header={<Crumbs path={[]} current="not found" />}
