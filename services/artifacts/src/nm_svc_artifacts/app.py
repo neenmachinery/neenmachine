@@ -1,11 +1,12 @@
 import logging
 import os
 import re
-from asyncio import get_running_loop
+from asyncio import CancelledError, create_task, get_running_loop
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, asynccontextmanager, closing, contextmanager
+from contextlib import ExitStack, asynccontextmanager, closing, contextmanager, suppress
 from functools import partial
 from pathlib import Path
+from threading import Event
 from typing import Annotated, Literal
 from unicodedata import category, normalize
 
@@ -19,12 +20,31 @@ from pydantic import AfterValidator, BaseModel, Field
 from starlette.datastructures import MutableHeaders
 from starlette.responses import MalformedRangeHeader, RangeNotSatisfiable
 
+from .pages import (
+    MAX_ARCHIVE_BYTES,
+    MAX_ASSET_BYTES,
+    MAX_FILES,
+    MAX_PATH_BYTES,
+    MAX_PATH_SEGMENTS,
+    MAX_SNAPSHOT_BYTES,
+    ArtifactNotFound,
+    ArtifactSource,
+    FolderSource,
+    InvalidBundle,
+    PageNotFound,
+    PagePublisher,
+    PublicationCancelled,
+    UploadSource,
+)
 from .presentation import file_headers, kind, mime_type, sanitize_name
 from .storage import FolderConflict, FolderNotFound, Storage
 from .upload import read_upload
 
 _FILES = "/artifacts/api/files"
 _FOLDERS = "/artifacts/api/folders"
+_PAGES = "/artifacts/api/pages"
+_HOST_LABEL = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
+_PAGES_ORIGIN = re.compile(rf"https://({_HOST_LABEL}(?:\.{_HOST_LABEL})*):10000")
 _LOG = logging.getLogger(__name__)
 
 
@@ -44,6 +64,10 @@ async def lifespan(app: FastAPI):
     max_bytes = int(os.getenv("NM_ARTIFACTS_MAX_BYTES", str(2 * 1024**3)))
     if max_bytes < 0:
         raise ValueError("NM_ARTIFACTS_MAX_BYTES must be nonnegative")
+    origin = os.getenv("NM_PAGES_ORIGIN", "")
+    match = _PAGES_ORIGIN.fullmatch(origin)
+    if match is None or len(match[1]) > 253:
+        raise ValueError("NM_PAGES_ORIGIN must be an exact https://host:10000 origin")
     with ThreadPoolExecutor(max_workers=1) as executor:
         run = app.state.run_storage = partial(
             get_running_loop().run_in_executor, executor
@@ -51,6 +75,8 @@ async def lifespan(app: FastAPI):
         stack = ExitStack()
         try:
             app.state.storage = await run(stack.enter_context, open_storage(root))
+            app.state.publisher = PagePublisher(app.state.storage)
+            app.state.pages_origin = origin
             app.state.max_bytes = max_bytes
             yield
         finally:
@@ -169,13 +195,13 @@ async def upload(request: Request, folder: str = ""):
     stack = ExitStack()
     try:
         file = await run(stack.enter_context, storage.stage())
-        name, hint, size, sha = await read_upload(
-            request, file, request.app.state.max_bytes
+        filename, name, hint, size, sha = await read_upload(
+            request, file, request.app.state.max_bytes, text_field=b"name"
         )
-        name = sanitize_name(name)
+        name = sanitize_name(filename if name is None else name)
         return artifact(
             await run(
-                storage.add,
+                request.app.state.publisher.add_artifact,
                 file,
                 name,
                 mime_type(name, hint),
@@ -291,9 +317,170 @@ async def delete(request: Request, id: str):
     return Response(status_code=204)
 
 
+@api.exception_handler(InvalidBundle)
+async def invalid_bundle(request: Request, exc: InvalidBundle):
+    return JSONResponse({"detail": str(exc)}, 422)
+
+
+@api.exception_handler(ArtifactNotFound)
+async def source_not_found(request: Request, exc: ArtifactNotFound):
+    return JSONResponse({"detail": "Artifact not found"}, 404)
+
+
+@api.exception_handler(PageNotFound)
+async def page_not_found(request: Request, exc: PageNotFound):
+    return JSONResponse({"detail": "Page not found"}, 404)
+
+
+class ArtifactInput(BaseModel, extra="forbid"):
+    artifact_id: str
+
+
+class FolderInput(BaseModel, extra="forbid"):
+    folder_id: str
+
+
+class ArtifactCreate(ArtifactInput):
+    title: str
+
+
+class FolderPageCreate(FolderInput):
+    title: str
+
+
+def page_facts(request, row):
+    return {**dict(row), "url": f"{request.app.state.pages_origin}/p/{row['id']}/"}
+
+
+async def publish(request, operation, *args):
+    cancelled = Event()
+
+    async def watch_disconnect():
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+        cancelled.set()
+
+    watcher = create_task(watch_disconnect())
+    try:
+        row = await request.app.state.run_storage(operation, *args, cancelled)
+        return page_facts(request, row)
+    except CancelledError:
+        cancelled.set()
+        raise
+    except PublicationCancelled as exc:
+        raise HTTPException(400, "Publication cancelled") from exc
+    finally:
+        watcher.cancel()
+        with suppress(CancelledError):
+            await watcher
+
+
+@asynccontextmanager
+async def page_upload(request, *, text_field):
+    state = request.app.state
+    stack = ExitStack()
+    try:
+        file = await state.run_storage(stack.enter_context, state.storage.stage())
+        filename, text, _, _, _ = await read_upload(
+            request, file, MAX_ARCHIVE_BYTES, text_field=text_field
+        )
+        yield UploadSource(sanitize_name(filename), file), text
+    finally:
+        await state.run_storage(stack.close)
+
+
+@api.post(_PAGES, status_code=201)
+async def create_page(request: Request):
+    async with page_upload(request, text_field=b"title") as (source, title):
+        return await publish(
+            request,
+            request.app.state.publisher.create,
+            source,
+            source.name if title is None else title,
+        )
+
+
+@api.post(f"{_PAGES}/from-artifact", status_code=201)
+async def create_page_from_artifact(request: Request, source: ArtifactCreate):
+    return await publish(
+        request,
+        request.app.state.publisher.create,
+        ArtifactSource(source.artifact_id),
+        source.title,
+    )
+
+
+@api.post(f"{_PAGES}/from-folder", status_code=201)
+async def create_page_from_folder(request: Request, source: FolderPageCreate):
+    return await publish(
+        request,
+        request.app.state.publisher.create,
+        FolderSource(source.folder_id),
+        source.title,
+    )
+
+
+@api.get(_PAGES)
+async def list_pages(request: Request):
+    state = request.app.state
+    return [
+        page_facts(request, row)
+        for row in await state.run_storage(state.publisher.list)
+    ]
+
+
+@api.get(f"{_PAGES}/{{id}}")
+async def get_page(request: Request, id: str):
+    state = request.app.state
+    return page_facts(request, await state.run_storage(state.publisher.get, id))
+
+
+@api.put(f"{_PAGES}/{{id}}")
+async def replace_page(request: Request, id: str):
+    async with page_upload(request, text_field=None) as (source, _):
+        return await publish(request, request.app.state.publisher.replace, id, source)
+
+
+@api.put(f"{_PAGES}/{{id}}/from-artifact")
+async def replace_page_from_artifact(request: Request, id: str, source: ArtifactInput):
+    return await publish(
+        request,
+        request.app.state.publisher.replace,
+        id,
+        ArtifactSource(source.artifact_id),
+    )
+
+
+@api.put(f"{_PAGES}/{{id}}/from-folder")
+async def replace_page_from_folder(request: Request, id: str, source: FolderInput):
+    return await publish(
+        request,
+        request.app.state.publisher.replace,
+        id,
+        FolderSource(source.folder_id),
+    )
+
+
+@api.delete(f"{_PAGES}/{{id}}", status_code=204)
+async def delete_page(request: Request, id: str):
+    state = request.app.state
+    await state.run_storage(state.publisher.delete, id)
+    return Response(status_code=204)
+
+
 @api.get("/artifacts/api/limits")
 async def limits(request: Request):
-    return {"max_bytes": request.app.state.max_bytes}
+    return {
+        "max_bytes": request.app.state.max_bytes,
+        "pages": {
+            "max_archive_bytes": MAX_ARCHIVE_BYTES,
+            "max_snapshot_bytes": MAX_SNAPSHOT_BYTES,
+            "max_asset_bytes": MAX_ASSET_BYTES,
+            "max_files": MAX_FILES,
+            "max_path_bytes": MAX_PATH_BYTES,
+            "max_path_segments": MAX_PATH_SEGMENTS,
+        },
+    }
 
 
 @api.get("/artifacts/healthz")

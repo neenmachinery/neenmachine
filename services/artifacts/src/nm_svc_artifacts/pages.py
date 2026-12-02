@@ -7,7 +7,7 @@ import zlib
 from contextlib import closing, contextmanager
 from copy import copy
 from dataclasses import dataclass
-from hashlib import sha256
+from hashlib import file_digest, sha256
 from pathlib import PurePosixPath
 from struct import Struct
 from typing import BinaryIO
@@ -21,6 +21,8 @@ from .storage import Storage, _created_at
 MAX_ARCHIVE_BYTES = MAX_ASSET_BYTES = 100 * 1024**2
 MAX_SNAPSHOT_BYTES = 250 * 1024**2
 MAX_FILES = 2000
+MAX_PATH_BYTES = 512
+MAX_PATH_SEGMENTS = 20
 _CHUNK = 64 * 1024
 _CENTRAL_ENTRY = Struct("<4s24x3H12x")
 _ZIP_FOOTER_SCAN = ZIP_MAX_COMMENT + 22
@@ -33,6 +35,14 @@ class InvalidBundle(ValueError):
 
 
 class ArtifactNotFound(Exception):
+    pass
+
+
+class PageNotFound(Exception):
+    pass
+
+
+class PublicationCancelled(Exception):
     pass
 
 
@@ -98,8 +108,8 @@ def _valid_path(path: str) -> bool:
         return False
     parts = path.split("/")
     return (
-        len(path.encode("utf-8")) <= 512
-        and len(parts) <= 20
+        len(path.encode("utf-8")) <= MAX_PATH_BYTES
+        and len(parts) <= MAX_PATH_SEGMENTS
         and not any(part in {"", ".", ".."} for part in parts)
         and "\\" not in path
         and not re.search(r"%[0-9a-fA-F]{2}|^[A-Za-z]:", path)
@@ -144,6 +154,13 @@ def _read_asset(file: BinaryIO, size: int, html: bool, target: BinaryIO | None =
     return digest.hexdigest()
 
 
+_PAGE_FACTS = """
+    SELECT p.id, p.title, p.created_at, p.updated_at,
+           SUM(a.size) AS size, COUNT(*) AS file_count
+    FROM pages p JOIN page_assets a ON a.snapshot_id = p.current_snapshot_id
+"""
+
+
 class PagePublisher:
     """Call on the owning storage worker; opening pins bytes until context exit."""
 
@@ -154,14 +171,93 @@ class PagePublisher:
         with self.storage.write_blobs() as affected:
             return self._create_snapshot(source, affected)
 
-    def _create_snapshot(self, source, affected):
-        snapshot = Snapshot(uuid4().hex, secrets.token_urlsafe(32))
-        self.storage.db.execute(
-            "INSERT INTO page_snapshots (id, token, created_at) VALUES (?, ?, ?)",
-            (snapshot.id, snapshot.token, _created_at()),
+    def add_artifact(self, file, name, mime, size, digest, folder_id=None):
+        with self.storage.write_blobs() as affected:
+            return self._add_artifact(
+                file, name, mime, size, digest, folder_id, affected
+            )
+
+    def _add_artifact(self, file, name, mime, size, digest, folder_id, affected):
+        row = self.storage.insert_artifact(
+            file, name, mime, size, digest, folder_id, affected
         )
+        if name.lower().endswith((".html", ".htm")):
+            preview = self._create_snapshot(ArtifactSource(row["id"]), affected)
+            self.storage.db.execute(
+                "INSERT INTO artifact_previews (artifact_id, snapshot_id) VALUES (?, ?)",
+                (row["id"], preview.id),
+            )
+        return row
+
+    def create(self, source, title, cancelled=None):
+        db = self.storage.db
+        id = uuid4().hex
+        with self.storage.write_blobs() as affected:
+            snapshot = self._create_snapshot(source, affected)
+            if isinstance(source, UploadSource):
+                size = source.file.seek(0, 2)
+                source.file.seek(0)
+                digest = file_digest(source.file, "sha256").hexdigest()
+                name = source.name
+                self._add_artifact(
+                    source.file, name, mime_type(name, ""), size, digest, None, affected
+                )
+            now = _created_at()
+            db.execute(
+                "INSERT INTO pages (id, title, current_snapshot_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                (id, title, snapshot.id, now, now),
+            )
+            page = self.get(id)
+            if cancelled is not None and cancelled.is_set():
+                raise PublicationCancelled
+        return page
+
+    def replace(self, id, source, cancelled=None):
+        db = self.storage.db
+        with self.storage.write_blobs() as affected:
+            old = self._current_snapshot(id)
+            snapshot = self._create_snapshot(source, affected)
+            db.execute(
+                "UPDATE pages SET current_snapshot_id = ?, updated_at = ? WHERE id = ?",
+                (snapshot.id, _created_at(), id),
+            )
+            self.storage.remove_snapshot(old, affected)
+            page = self.get(id)
+            if cancelled is not None and cancelled.is_set():
+                raise PublicationCancelled
+        return page
+
+    def list(self):
+        return self.storage.db.execute(
+            _PAGE_FACTS + " GROUP BY p.id ORDER BY p.updated_at DESC, p.id"
+        ).fetchall()
+
+    def get(self, id):
+        row = self.storage.db.execute(
+            _PAGE_FACTS + " WHERE p.id = ? GROUP BY p.id", (id,)
+        ).fetchone()
+        if row is None:
+            raise PageNotFound
+        return row
+
+    def _current_snapshot(self, id):
+        row = self.storage.db.execute(
+            "SELECT current_snapshot_id FROM pages WHERE id = ?", (id,)
+        ).fetchone()
+        if row is None:
+            raise PageNotFound
+        return row[0]
+
+    def delete(self, id):
+        with self.storage.write_blobs() as affected:
+            old = self._current_snapshot(id)
+            self.storage.db.execute("DELETE FROM pages WHERE id = ?", (id,))
+            self.storage.remove_snapshot(old, affected)
+
+    def _create_snapshot(self, source, affected):
         entries = {}
-        count = total = 0
+        assets = []
+        total = 0
         with closing(self._entries(source)) as source_entries:
             for path, directory, size, digest, stream in source_entries:
                 if not _valid_path(path):
@@ -171,15 +267,23 @@ class PagePublisher:
                 entries[path] = directory
                 if directory or _skip_metadata(path, directory):
                     continue
-                count += 1
                 total += size
-                if count > MAX_FILES or total > MAX_SNAPSHOT_BYTES:
+                if len(assets) >= MAX_FILES or total > MAX_SNAPSHOT_BYTES:
                     raise InvalidBundle("Snapshot exceeds bundle limits")
-                self._store_asset(snapshot.id, path, size, digest, stream, affected)
+                assets.append(self._stage_asset(path, size, digest, stream, affected))
         self._validate_tree(entries)
+        snapshot = Snapshot(uuid4().hex, secrets.token_urlsafe(32))
+        self.storage.db.execute(
+            "INSERT INTO page_snapshots (id, token, created_at) VALUES (?, ?, ?)",
+            (snapshot.id, snapshot.token, _created_at()),
+        )
+        self.storage.db.executemany(
+            "INSERT INTO page_assets (snapshot_id, path, mime, size, sha256) VALUES (?, ?, ?, ?, ?)",
+            ((snapshot.id, *asset) for asset in assets),
+        )
         return snapshot
 
-    def _store_asset(self, snapshot_id, path, size, digest, stream, affected):
+    def _stage_asset(self, path, size, digest, stream, affected):
         if not 0 <= size <= MAX_ASSET_BYTES:
             raise InvalidBundle("Asset exceeds size limit")
         mime = _mime(path)
@@ -194,10 +298,7 @@ class PagePublisher:
                 digest = _read_asset(stream, size, mime == "text/html", file)
                 affected.add(digest)
                 self.storage.install_blob(file, digest)
-        self.storage.db.execute(
-            "INSERT INTO page_assets (snapshot_id, path, mime, size, sha256) VALUES (?, ?, ?, ?, ?)",
-            (snapshot_id, path, mime, size, digest),
-        )
+        return path, mime, size, digest
 
     @staticmethod
     def _validate_tree(entries):

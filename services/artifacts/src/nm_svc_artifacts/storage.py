@@ -169,9 +169,7 @@ class Storage:
             if temp is not None:
                 temp.unlink(missing_ok=True)
 
-    def add(
-        self, file, name: str, mime: str, size: int, sha: str, folder_id: str | None
-    ):
+    def insert_artifact(self, file, name, mime, size, sha, folder_id, affected):
         self.get_folder(folder_id)
         record = {
             "id": uuid4().hex,
@@ -182,14 +180,13 @@ class Storage:
             "created_at": _created_at(),
             "folder_id": folder_id,
         }
-        with self.write_blobs() as affected:
-            affected.add(sha)
-            self.install_blob(file, sha)
-            self.db.execute(
-                """INSERT INTO files (id, name, mime, size, sha256, created_at, folder_id)
-                   VALUES (:id, :name, :mime, :size, :sha256, :created_at, :folder_id)""",
-                record,
-            )
+        affected.add(sha)
+        self.install_blob(file, sha)
+        self.db.execute(
+            """INSERT INTO files (id, name, mime, size, sha256, created_at, folder_id)
+               VALUES (:id, :name, :mime, :size, :sha256, :created_at, :folder_id)""",
+            record,
+        )
         return record
 
     @contextmanager
