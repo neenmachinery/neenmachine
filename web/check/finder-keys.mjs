@@ -31,8 +31,11 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
 
     await page.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'MacIntel' }))
     await page.goto(`${base}/artifacts`)
-    await page.getByRole('button', { name: 'keyboard shortcuts' }).click()
+    const helpButton = page.getByRole('button', { name: 'keyboard shortcuts' })
+    await helpButton.press('Enter')
     const help = page.getByRole('dialog', { name: 'keyboard shortcuts' })
+    await help.waitFor()
+    assert.equal(await help.evaluate(node => document.activeElement === node), true, `${engine}: opening static keyboard help moves focus to its dialog`)
     const rows = await help.locator('dl > div').evaluateAll(nodes => nodes.map(node => [
       [...node.querySelectorAll('kbd')].map(key => key.textContent).join(' '), node.querySelector('dd').textContent,
     ].join(' — ')))
@@ -45,6 +48,20 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       '⌘ ↑ — go to parent folder',
       '⌘ backspace — delete selected item (asks first)',
     ].filter(row => !rows.includes(row)), [], `${engine}: desktop artifacts help is missing Finder shortcuts`)
+
+    await page.keyboard.press('Escape')
+    await help.waitFor({ state: 'hidden' })
+    assert.equal(await helpButton.evaluate(node => document.activeElement === node), true, `${engine}: Escape returns focus to the help trigger`)
+
+    await page.keyboard.press('?')
+    await help.waitFor()
+    await page.keyboard.press('?')
+    await help.waitFor({ state: 'hidden' })
+
+    await page.getByRole('button', { name: 'new folder' }).press('Enter')
+    const folderName = page.getByRole('dialog', { name: 'new folder' }).getByRole('textbox', { name: 'folder name' })
+    await folderName.waitFor()
+    assert.equal(await folderName.evaluate(node => document.activeElement === node), true, `${engine}: new folder still focuses its first control`)
 
     const column = page.getByRole('listbox', { name: 'nested', exact: true })
     const preview = page.getByRole('region', { name: 'preview' }).getByRole('link', { name: 'full page' })
