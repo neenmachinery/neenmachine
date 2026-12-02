@@ -462,6 +462,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .crumb > :is(a, [aria-current]) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .crumb .glyph { flex: none; width: 12px; height: 12px; color: var(--faint); }
 @media (hover: hover) { .crumbs a:hover { background: var(--bg-hover); color: var(--fg); } }
+/* Inset: the crumb list clips its overflow, and an outside ring with it. */
+.crumbs a:focus-visible { outline-offset: -2px; }
 /* The "…" crumb up one folder, for a narrow title; touch crumbs are 44px tall. */
 .crumb.up { display: none; }
 @container crumbs (max-width: 22rem) {
