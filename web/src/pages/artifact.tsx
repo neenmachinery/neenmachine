@@ -256,7 +256,7 @@ export function ArtifactView({ artifact, onDeleted, onMoved, children }: { artif
             <button ref={cancelButton} type="button" className="button ghost" onClick={() => setConfirming(false)} disabled={deleting}>cancel</button>
           </span>
         ) : (
-          <button ref={deleteButton} type="button" className="button ghost" onClick={() => setConfirming(true)}>delete</button>
+          <button ref={deleteButton} type="button" className="button" onClick={() => setConfirming(true)}>delete</button>
         )}
       </div>
       <p className="form-error" role="alert">{error}</p>

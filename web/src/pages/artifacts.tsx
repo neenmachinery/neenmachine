@@ -716,7 +716,7 @@ function Panel({ id, item, onDeleted, onMoved }: { id: string; item?: Artifact; 
         </p>
       )}
       <ArtifactView artifact={artifact} onDeleted={() => onDeleted(artifact.name)} onMoved={onMoved}>
-        <Link className="button ghost" to={`/artifacts/${artifact.id}`} viewTransition><Icon name="page" />full page</Link>
+        <Link className="button" to={`/artifacts/${artifact.id}`} viewTransition><Icon name="page" />full page</Link>
       </ArtifactView>
     </>
   )

@@ -282,7 +282,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
   return <article className="event-detail" aria-busy={reply === 'loading'}>
     {event && <p className="event-kind"><Glyph source={event.source} kind={event.kind} />{label(event.kind)}</p>}
     <h2>{title ?? 'activity event'}</h2>
-    {!item && <p className="muted">this event is not in the loaded list.</p>}
+    {!event && reply !== 'loading' && <p className="muted">this event is not in the loaded list.</p>}
     {event && <p className="meta">
       <span>{event.source}</span>
       {event.actor && <span>{event.actor}</span>}
