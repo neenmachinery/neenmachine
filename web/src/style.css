@@ -735,7 +735,9 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .cell.kind, .cell.where { display: none; }
   .cell.size { width: 4.5rem; }
   .artifact-page { padding: 16px; }
-  div.artifact-actions > .button, div.artifact-actions > .menu-anchor > .button { min-height: var(--target); }
+  .artifact-actions > .button,
+  .artifact-actions > :is(.menu-anchor, .confirm) > .button,
+  .artifact-actions + .folder-actions > :is(.actions, .rename, .confirm) > .button { min-height: var(--target); }
   .html-preview-controls .button { min-height: var(--target); }
   /* The second shadow is the scrim; a tap on it lands on the page, where closeOnOutsidePress swallows it. */
   .menu, .sidebar .menu, .artifact-actions .menu { position: fixed; top: auto; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); left: 8px; width: auto; min-width: 0; max-width: none; max-height: 60dvh; translate: none; box-shadow: var(--shadow-pop), 0 0 0 100vmax var(--scrim); }
