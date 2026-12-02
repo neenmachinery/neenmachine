@@ -61,6 +61,30 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       assert.equal(await trigger.evaluate(node => document.activeElement === node), true, `${engine}: Escape returns focus to ${name}`)
     }
 
+    const search = page.getByRole('searchbox', { name: 'search top-level file names' })
+    const navLink = page.getByRole('navigation', { name: 'pages' }).getByRole('link', { name: 'home', exact: true })
+    const clickHelp = () => helpButton.click()
+    const hotkey = () => page.keyboard.press('?')
+    for (const [name, open, close, target] of [
+      ['click → trigger toggle', clickHelp, clickHelp, helpButton],
+      ['hotkey → Escape', hotkey, () => page.keyboard.press('Escape'), helpButton],
+      ['click → hotkey', clickHelp, hotkey, helpButton],
+      ['hotkey → outside', hotkey, () => search.click(), search],
+      ['click → hotkey with outside focus', clickHelp, async () => {
+        await navLink.focus()
+        await hotkey()
+      }, navLink],
+    ]) {
+      await open()
+      await help.waitFor()
+      assert.equal(await help.evaluate(node => document.activeElement === node), true, `${engine}: ${name} opens with dialog focus`)
+      await close()
+      await help.waitFor({ state: 'hidden' })
+      const active = await target.evaluate(node => document.activeElement === node ? 'expected target' : document.activeElement.tagName)
+      assert.equal(active, 'expected target', `${engine}: ${name} close focus (active: ${active})`)
+      console.log(`ok ${engine} ${name}: dialog and close focus`)
+    }
+
     await helpButton.press('Enter')
     const rows = await help.locator('dl > div').evaluateAll(nodes => nodes.map(node => [
       [...node.querySelectorAll('kbd')].map(key => key.textContent).join(' '), node.querySelector('dd').textContent,
@@ -78,11 +102,6 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     await page.keyboard.press('Escape')
     await help.waitFor({ state: 'hidden' })
     assert.equal(await helpButton.evaluate(node => document.activeElement === node), true, `${engine}: Escape returns focus to the help trigger`)
-
-    await page.keyboard.press('?')
-    await help.waitFor()
-    await page.keyboard.press('?')
-    await help.waitFor({ state: 'hidden' })
 
     const opener = page.getByRole('listbox', { name: 'parent', exact: true })
     for (const [key, name, control, dismiss] of [
