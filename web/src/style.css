@@ -346,6 +346,9 @@ dd { margin: 0; }
   .search-field .input { flex: 1; width: auto; }
   .filter-menu { flex: 1 1 0; min-width: 0; }
   .filter-menu .filter { flex: 1; min-width: 0; }
+  /* Show both values in full for the preset; the prefixes still name the controls for AT. */
+  .operational-filters .filter-menu { flex-basis: auto; }
+  .operational-filters .filter-name { position: absolute; clip-path: inset(50%); }
   /* Phone: like every menu, the popover is a sheet at the bottom of the screen, in thumb reach. */
   .menu.filter-pop { max-height: 60dvh; }
   .cell.scope { display: none; }
@@ -429,6 +432,13 @@ dd { margin: 0; }
 .home .list-column { height: 100%; overflow: auto; }
 .home .route { overflow: hidden; color: var(--faint); font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
 .cell.run { width: 11rem; padding-right: 16px; text-align: left; }
+/* Keep the failure link above the service row’s stretched link, with a separate hit area. */
+.cell.run .run-issues {
+  position: relative; display: inline-block; pointer-events: auto; vertical-align: middle;
+  box-sizing: border-box; min-height: 0; min-width: var(--target); max-width: min(100%, 45vw);
+  padding: 0 3px; margin: 0; line-height: var(--row-height); overflow: hidden; text-overflow: ellipsis;
+}
+.run-issues:focus-visible { outline-offset: -2px; }
 .cell.next { width: 7rem; padding-right: 16px; text-align: left; }
 .cell.health { width: 3rem; }
 .cell.failed { color: var(--red); }

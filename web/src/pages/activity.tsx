@@ -34,6 +34,9 @@ type Activity = {
 type EventPage = { events: Activity[]; next: string | null }
 
 const keyActivity = 'key'
+const operational = 'operational'
+const operationalSource = 'neenmachine'
+const operationalKinds = ['run_failed', 'service_down']
 
 const kindLabels: ReadonlyMap<string, string> = new Map(Object.entries({
   pr_opened: 'PR opened', pr_closed: 'PR closed', pr_merged: 'PR merged', pr_reopened: 'PR reopened',
@@ -140,25 +143,29 @@ async function loadSources(signal: AbortSignal) {
   )
 }
 
-// A kind (`key`, `all` or `source:kind`) kept under a source, or key activity when it is another source's kind.
+// Keep a kind under a compatible source, or fall back to key activity.
 export function kindUnder(source: string, kind: string) {
-  return !source || !kind.includes(':') || kind.startsWith(`${source}:`) ? kind : keyActivity
+  const scope = kind === operational ? operationalSource : kind.includes(':') ? kind.split(':')[0] : ''
+  return !source || !scope || scope === source ? kind : keyActivity
 }
 
 // The filters in the URL, with unknown values read as the default, and the events query they make.
 export function readFilters(params: URLSearchParams, kinds: Sources['kinds'], defaultQuery: string) {
   const source = sourceNames.find(name => name === params.get('source')) ?? ''
   const wanted = params.get('kind')
-  const kind = kindUnder(source, wanted === 'all' || sourceNames.some(name => kinds[name].some(value => wanted === `${name}:${value}`)) ? wanted! : keyActivity)
+  const kind = kindUnder(source, wanted === 'all' || wanted === operational || sourceNames.some(name => kinds[name].some(value => wanted === `${name}:${value}`)) ? wanted! : keyActivity)
   const q = params.get('q') ?? ''
   const query = new URLSearchParams(kind === keyActivity ? defaultQuery : '')
   const [kindSource, individualKind] = kind.split(':')
-  if (individualKind) {
+  if (kind === operational) {
+    query.set('source', operationalSource)
+    query.set('kind', operationalKinds.join(','))
+  } else if (individualKind) {
     query.set('source', kindSource)
     query.set('kind', individualKind)
   } else if (source) query.set('source', source)
   if (q) query.set('q', q)
-  return { source, kind, q, query: query.toString() }
+  return { source: kind === operational ? operationalSource : source, kind, q, query: query.toString() }
 }
 
 export async function loader({ request: { signal, url } }: LoaderFunctionArgs) {
@@ -638,6 +645,7 @@ export function Component() {
     ({ value: row.name, label: row.name, icon: <StatusDot source={row} />, hint: pollText(row) }))]
   // One source shows only its kinds; all sources group them, so "comment" says whose it is.
   const kindOptions: Option[] = [{ value: keyActivity, label: 'key activity' }, { value: 'all', label: 'all kinds' },
+    ...(!source || source === operationalSource ? [{ value: operational, label: 'operational issues', hint: operationalKinds.map(label).join(' · ') }] : []),
     // A source that is not configured shows only the kind a URL already picked, so the chip names it.
     ...sources.filter(({ name }) => !source || name === source).flatMap(({ name, status }) =>
       kinds[name].filter(value => status !== 'not_configured' || kind === `${name}:${value}`).map(value => ({ value: `${name}:${value}`, label: label(value), group: source ? undefined : name, icon: <Glyph source={name} kind={value} /> })))]
@@ -649,9 +657,9 @@ export function Component() {
         {sources.map(source => <PollStatus key={source.name} source={source} />)}
       </div>
     </PageHeader>
-    <div ref={filterBar} className="filter-bar" role="search" aria-label="activity">
+    <div ref={filterBar} className={kind === operational ? 'filter-bar operational-filters' : 'filter-bar'} role="search" aria-label="activity">
       <FilterMenu label="source" value={source} options={sourceOptions} active={!!source} onChange={next => {
-        const nextKind = kindUnder(next, kind)
+        const nextKind = !next && kind === operational ? keyActivity : kindUnder(next, kind)
         setFilter({ source: next, kind: nextKind === keyActivity ? null : nextKind })
       }} />
       <FilterMenu label="kind" value={kind} options={kindOptions} active={kind !== keyActivity} onChange={next => setFilter({ kind: next === keyActivity ? null : next })} />
