@@ -84,16 +84,16 @@ def test_invalid_schedule(tmp_path: Path, cron: str, target: str, error: str):
 @pytest.mark.parametrize(
     ("name", "route", "port", "message", "duplicate"),
     [
-        ("other-name", "/tts", 8124, "does not match directory", False),
-        ("tts", "/digest", 8124, "duplicate route", True),
-        ("tts", "/tts", 8123, "duplicate port", True),
+        ("other-name", "/hello", 8124, "does not match directory", False),
+        ("hello", "/digest", 8124, "duplicate route", True),
+        ("hello", "/hello", 8123, "duplicate port", True),
     ],
 )
 def test_discover_rejects_conflicts(
     tmp_path: Path, name: str, route: str, port: int, message: str, duplicate: bool
 ):
     first = tmp_path / "services" / "digest" / "service.toml"
-    second = tmp_path / "services" / "tts" / "service.toml"
+    second = tmp_path / "services" / "hello" / "service.toml"
     for path in (first, second):
         path.parent.mkdir(parents=True)
     first.write_text(_VALID)
