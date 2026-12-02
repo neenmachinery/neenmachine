@@ -12,8 +12,8 @@ export function followUrl(state: SearchSync, q: string, key: string): SearchSync
 }
 
 // A search box kept in the URL q, written 250 ms after the last key. A navigation from elsewhere (back, a link) wins.
-// `drop` names the params a new search makes stale; `dropWhenCleared` the ones that mean nothing without a search.
-export function useUrlSearch({ drop, dropWhenCleared = [], trim = false }: { drop: string[]; dropWhenCleared?: string[]; trim?: boolean }) {
+// `drop` names the params a new search makes stale.
+export function useUrlSearch({ drop, trim = false }: { drop: string[]; trim?: boolean }) {
   const [params, setParams] = useSearchParams()
   const { key } = useLocation()
   const q = params.get('q') ?? ''
@@ -39,10 +39,7 @@ export function useUrlSearch({ drop, dropWhenCleared = [], trim = false }: { dro
       setParams((current) => {
         const params = new URLSearchParams(current)
         if (value) params.set('q', value)
-        else {
-          params.delete('q')
-          for (const name of dropWhenCleared) params.delete(name)
-        }
+        else params.delete('q')
         for (const name of drop) params.delete(name)
         return params
       }, { replace: true, preventScrollReset: true })

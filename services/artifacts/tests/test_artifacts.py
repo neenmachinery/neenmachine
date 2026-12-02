@@ -125,8 +125,13 @@ def test_raw_headers(artifacts, filename, mime, kind):
             assert response.headers["content-type"] == "application/json"
             assert response.headers["content-range"] == "bytes */5"
             assert response.json() == {"detail": "Range not satisfiable"}
+            assert "cache-control" not in response.headers
             continue
         assert response.content == body
+        # Content is fixed per id, so viewer preloads are served from the cache.
+        assert (
+            response.headers["cache-control"] == "private, max-age=31536000, immutable"
+        )
         assert response.headers["content-type"] == mime
         assert response.headers["content-length"] == str(len(body))
         assert (
@@ -152,6 +157,7 @@ def test_raw_error_headers(artifacts):
         assert response.status_code == status
         assert response.headers.get("x-content-type-options") == "nosniff"
         assert response.headers.get("content-security-policy") == "sandbox"
+        assert "cache-control" not in response.headers
 
 
 def test_shared_blob_is_deleted_after_last_record(artifacts):

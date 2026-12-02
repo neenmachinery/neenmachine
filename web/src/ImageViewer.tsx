@@ -14,8 +14,8 @@ type View = { scale: number; x: number; y: number }
 type Point = { x: number; y: number }
 const fit: View = { scale: 1, x: 0, y: 0 }
 const maxScale = 8
-// shortcut: next/previous covers the first 200 files of the folder (the API's page cap); page through if folders get bigger.
-const folderCap = 200
+// The API's page cap: the folder is listed in pages this size, the next one when the viewer nears the end.
+const folderPage = 200
 
 const icons = {
   close: 'M4 4l8 8M12 4l-8 8',
@@ -65,38 +65,76 @@ export function VideoPreview({ artifact, onError }: { artifact: Artifact; onErro
   )
 }
 
+// The opened image's folder for next/previous, in list order: the next page until the opened image is listed,
+// then one more each time the viewer is within two images of the end. Until the opened image is listed, only it
+// is shown. `go` moves by a step, or holds the step until the images it needs are listed; `onMove` runs on each move.
+// shortcut: offset paging over a live folder, so an upload or delete elsewhere between pages can repeat or skip one image; page by cursor if that bites.
+function useFolderImages(artifact: Artifact, onMove: () => void) {
+  // The images listed so far and where the next page starts; null before the first page.
+  const [listed, setListed] = useState<{ images: Artifact[]; offset: number; total: number } | null>(null)
+  // Steps from the opened image.
+  const [shift, setShift] = useState(0)
+  // An arrow pressed before the images it needs were listed; it runs once they are.
+  const queued = useRef(0)
+  const at = listed?.images.findIndex(({ id }) => id === artifact.id) ?? -1
+  const images = at >= 0 ? listed!.images : [artifact]
+  const index = at >= 0 ? at + shift : 0
+  // More files to list; they may or may not be images.
+  const more = artifact.kind === 'image' && (!listed || listed.offset < listed.total)
+
+  const wanted = more && (at < 0 || index >= images.length - 2)
+  useEffect(() => {
+    if (!wanted) return
+    const offset = listed?.offset ?? 0
+    const controller = new AbortController()
+    list(artifact.folder_id ?? '', '', false, offset, folderPage, controller.signal)
+      .then((found) => setListed((from) => ({
+        images: [...from?.images ?? [], ...found?.items.filter(({ kind }) => kind === 'image') ?? []],
+        // A gone folder or an empty page ends the listing.
+        offset: offset + (found?.items.length || Infinity),
+        total: found?.total ?? 0,
+      })))
+      // Without the folder, the viewer keeps what it has; the listing stops.
+      .catch(() => controller.signal.aborted || setListed((from) => ({ images: from?.images ?? [], offset: 0, total: 0 })))
+    return () => controller.abort()
+  }, [wanted, listed, artifact.id, artifact.folder_id])
+
+  const go = (step: number) => {
+    // A new arrow replaces a held one, so a held → cannot undo a later ←.
+    queued.current = 0
+    const next = index + step
+    if (more && (at < 0 || next >= images.length)) {
+      queued.current = step
+      return
+    }
+    if (next < 0 || next >= images.length) return
+    setShift(next - Math.max(at, 0))
+    onMove()
+  }
+  // Run a held arrow once its image is listed, or drop it when the folder has no more.
+  useEffect(() => {
+    const step = queued.current
+    if (step && !(more && (at < 0 || index + step >= images.length))) go(step)
+  })
+  return { images, index, more, go }
+}
+
 function Viewer({ artifact, start = 0, onClose }: { artifact: Artifact; start?: number; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const stage = useRef<HTMLDivElement>(null)
   const media = useRef<HTMLImageElement>(null)
-  const [images, setImages] = useState([artifact])
-  const [index, setIndex] = useState(0)
+  const isImage = artifact.kind === 'image'
   const [view, setView] = useState(fit)
   const [state, setState] = useState<'loading' | 'loaded' | 'error'>('loading')
-  const isImage = artifact.kind === 'image'
+  const { images, index, more, go } = useFolderImages(artifact, () => {
+    setView(fit)
+    setState('loading')
+  })
   const current = images[index] ?? artifact
 
   useEffect(() => {
     dialog.current?.showModal()
   }, [])
-
-  // The other images of the folder, in list order, for next/previous.
-  useEffect(() => {
-    if (!isImage) return
-    const controller = new AbortController()
-    list(artifact.folder_id ?? '', '', false, 0, folderCap, controller.signal)
-      .then((found) => {
-        const all = found?.items.filter(({ kind }) => kind === 'image') ?? []
-        const at = all.findIndex(({ id }) => id === artifact.id)
-        if (at >= 0) {
-          setImages(all)
-          setIndex(at)
-        }
-      })
-      // Without the folder, the viewer still shows this image; next/previous stay hidden.
-      .catch(() => {})
-    return () => controller.abort()
-  }, [artifact.id, artifact.folder_id, isImage])
 
   // The point under the pointer, from the stage's center (the image's resting center).
   const point = (event: { clientX: number; clientY: number }): Point => {
@@ -123,13 +161,6 @@ function Viewer({ artifact, start = 0, onClose }: { artifact: Artifact; start?: 
       const ratio = to / from.scale
       return bound({ scale: to, x: at.x - (at.x - from.x) * ratio, y: at.y - (at.y - from.y) * ratio })
     })
-  const go = (step: number) => {
-    const next = index + step
-    if (next < 0 || next >= images.length) return
-    setIndex(next)
-    setView(fit)
-    setState('loading')
-  }
   const close = () => dialog.current?.close()
 
   // Wheel: ctrl/cmd (and a trackpad pinch, which Chromium and Safari send as ctrl+wheel) zooms, plain wheel pans.
@@ -237,7 +268,7 @@ function Viewer({ artifact, start = 0, onClose }: { artifact: Artifact; start?: 
     <dialog ref={dialog} className="viewer" aria-label={current.name} onClose={onClose} onKeyDown={onKeyDown}>
       <div className="viewer-bar">
         <span className="viewer-name" title={current.name}>{current.name}</span>
-        {many && <span className="viewer-count">{index + 1} / {images.length}</span>}
+        {many && <span className="viewer-count">{index + 1}{more ? '' : ` / ${images.length}`}</span>}
         <span className="viewer-tools">
           {isImage && (
             <>
@@ -264,7 +295,7 @@ function Viewer({ artifact, start = 0, onClose }: { artifact: Artifact; start?: 
         {many && (
           <>
             <button type="button" className="viewer-nav previous" aria-label="previous image" title="previous (←)" disabled={index === 0} onClick={() => go(-1)}><Svg name="previous" /></button>
-            <button type="button" className="viewer-nav next" aria-label="next image" title="next (→)" disabled={index === images.length - 1} onClick={() => go(1)}><Svg name="next" /></button>
+            <button type="button" className="viewer-nav next" aria-label="next image" title="next (→)" disabled={index === images.length - 1 && !more} onClick={() => go(1)}><Svg name="next" /></button>
           </>
         )}
       </div>

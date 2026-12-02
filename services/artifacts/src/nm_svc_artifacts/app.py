@@ -276,7 +276,11 @@ async def raw(
     return RawFileResponse(
         path,
         stat_result=info,
-        headers=file_headers(row["mime"], row["name"], download == "1"),
+        headers={
+            **file_headers(row["mime"], row["name"], download == "1"),
+            # An id's bytes, name and type never change, so the browser may keep them.
+            "Cache-Control": "private, max-age=31536000, immutable",
+        },
     )
 
 
