@@ -5,7 +5,7 @@ import { Markdown } from '../Markdown'
 import { toast } from '../Toast'
 import { Ago, Time } from '../Time'
 import { readJson } from '../api'
-import { CutStart, Menu, PageHeader } from '../ui'
+import { CutStart, Menu, PageHeader, StateMessage } from '../ui'
 import { CopyButton, shellQuote } from './artifacts'
 
 // Admin view of the agent relay: who is enrolled, who is joined, and what was sent. It only watches,
@@ -351,7 +351,8 @@ export function Component() {
     <p>the relay admin page is only for the relay admin. open it from the admin's tailnet login, through the tailnet address, not localhost.</p>
   </div>
   else if (!loaded) body = status === 'failed'
-    ? <p className="list-note" role="alert">cannot reach the relay. <button type="button" className="text-action" onClick={() => poller.current?.now()}>retry</button></p>
+    ? <StateMessage role="alert" message="cannot reach the relay. check the connection, then retry."
+      action={<button type="button" className="button" onClick={() => poller.current?.now()}>retry</button>} />
     : <p className="list-note muted" role="status">loading {view}…</p>
   else if (view === 'messages') body = messageRows!.length === 0
     ? <p className="list-note muted">no messages in the last 24 hours. messages appear here when a joined agent sends one.</p>

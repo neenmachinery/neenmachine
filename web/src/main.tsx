@@ -25,7 +25,7 @@ const router = createBrowserRouter([
     Component: Layout,
     children: [
       ...[{ path: '/', name: 'home', lazy: () => import('./pages/dashboard') }, ...pages, ...details].map(({ path, name, lazy }) => (
-        { id: path, path, lazy, HydrateFallback: () => <Loading name={name} />, ErrorBoundary: Unavailable }
+        { id: path, path, lazy, HydrateFallback: () => <Loading name={name} />, ErrorBoundary: () => <Unavailable name={name} /> }
       )),
       { path: '*', Component: NotFound },
     ],
@@ -42,9 +42,9 @@ function Loading({ name }: { name: string }) {
   return <PageState title={name} role="status" message="loading…" />
 }
 
-// A full reload, not a revalidation: it also recovers a page whose code changed in a deploy.
-function Unavailable() {
-  return <PageState title="unavailable" role="alert" message="cannot reach this service. check the connection, then retry."
+// The page keeps its title. A full reload, not a revalidation: it also recovers a page whose code changed in a deploy.
+function Unavailable({ name }: { name: string }) {
+  return <PageState title={name} role="alert" message="cannot reach this service. check the connection, then retry."
     action={<a className="button" href="">retry</a>} />
 }
 
