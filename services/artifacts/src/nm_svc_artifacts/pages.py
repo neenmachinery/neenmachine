@@ -1,0 +1,261 @@
+"""Build immutable capability snapshots on the artifacts storage worker."""
+
+import re
+import secrets
+import stat
+import zlib
+from contextlib import closing, contextmanager
+from copy import copy
+from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import PurePosixPath
+from typing import BinaryIO
+from unicodedata import category, is_normalized
+from uuid import uuid4
+from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile
+
+from .presentation import mime_type
+from .storage import Storage, _created_at
+
+MAX_ARCHIVE_BYTES = MAX_ASSET_BYTES = 100 * 1024**2
+MAX_SNAPSHOT_BYTES = 250 * 1024**2
+MAX_FILES = 2000
+_CHUNK = 64 * 1024
+_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
+_BASE = re.compile(rb"<base(?=[\t\n\f\r />])", re.IGNORECASE)
+
+
+class InvalidBundle(ValueError):
+    pass
+
+
+class ArtifactNotFound(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class UploadSource:
+    name: str
+    file: BinaryIO  # Seekable, already staged by the caller; not owned here.
+
+
+@dataclass(frozen=True)
+class ArtifactSource:
+    id: str
+
+
+@dataclass(frozen=True)
+class FolderSource:
+    id: str
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    id: str
+    token: str
+
+
+def _valid_path(path: str) -> bool:
+    if any(category(char) in {"Cc", "Cf", "Cs"} for char in path):
+        return False
+    parts = path.split("/")
+    return (
+        len(path.encode("utf-8")) <= 512
+        and len(parts) <= 20
+        and not any(part in {"", ".", ".."} for part in parts)
+        and "\\" not in path
+        and not re.search(r"%[0-9a-fA-F]{2}|^[A-Za-z]:", path)
+        and is_normalized("NFC", path)
+    )
+
+
+def _skip_metadata(path: str, directory: bool) -> bool:
+    return (
+        (directory and path == "__MACOSX")
+        or path.startswith("__MACOSX/")
+        or (not directory and path.rsplit("/", 1)[-1] == ".DS_Store")
+    )
+
+
+def _mime(path: str) -> str:
+    suffix = PurePosixPath(path).suffix.lower()
+    if suffix == ".map":
+        return "application/json"
+    return mime_type(f"asset{suffix}", "")
+
+
+def _read_asset(file: BinaryIO, size: int, html: bool, target: BinaryIO | None = None):
+    digest = sha256()
+    tail = b""
+    remaining = size
+    while chunk := file.read(min(_CHUNK, remaining + 1)):
+        remaining -= len(chunk)
+        if remaining < 0:
+            raise InvalidBundle("Asset size does not match")
+        if html:
+            # Also catch NUL-padded spellings in UTF-16 HTML, across chunk boundaries.
+            window = tail + chunk.replace(b"\0", b"")
+            if _BASE.search(window):
+                raise InvalidBundle("HTML must not contain <base>")
+            tail = window[-5:]
+        if target is not None:
+            target.write(chunk)
+            digest.update(chunk)
+    if remaining:
+        raise InvalidBundle("Asset size does not match")
+    return digest.hexdigest()
+
+
+class PagePublisher:
+    """Call on the owning storage worker; opening pins bytes until context exit."""
+
+    def __init__(self, storage: Storage):
+        self.storage = storage
+
+    def create_snapshot(self, source: UploadSource | ArtifactSource | FolderSource):
+        with self.storage.write_blobs() as affected:
+            return self._create_snapshot(source, affected)
+
+    def _create_snapshot(self, source, affected):
+        snapshot = Snapshot(uuid4().hex, secrets.token_urlsafe(32))
+        self.storage.db.execute(
+            "INSERT INTO page_snapshots (id, token, created_at) VALUES (?, ?, ?)",
+            (snapshot.id, snapshot.token, _created_at()),
+        )
+        entries = {}
+        count = total = 0
+        with closing(self._entries(source)) as source_entries:
+            for path, directory, size, digest, stream in source_entries:
+                if not _valid_path(path):
+                    raise InvalidBundle("Unsafe bundle path")
+                if path in entries:
+                    raise InvalidBundle("Duplicate bundle path")
+                entries[path] = directory
+                if directory or _skip_metadata(path, directory):
+                    continue
+                count += 1
+                total += size
+                if count > MAX_FILES or total > MAX_SNAPSHOT_BYTES:
+                    raise InvalidBundle("Snapshot exceeds bundle limits")
+                if not 0 <= size <= MAX_ASSET_BYTES:
+                    raise InvalidBundle("Asset exceeds size limit")
+                mime = _mime(path)
+                if digest is not None:
+                    if mime == "text/html":
+                        with self.storage.blob_path(digest).open("rb") as file:
+                            _read_asset(file, size, html=True)
+                    elif self.storage.blob_path(digest).stat().st_size != size:
+                        raise InvalidBundle("Asset size does not match")
+                else:
+                    with self.storage.stage() as file:
+                        digest = _read_asset(stream, size, mime == "text/html", file)
+                        affected.add(digest)
+                        self.storage.install_blob(file, digest)
+                self.storage.db.execute(
+                    "INSERT INTO page_assets (snapshot_id, path, mime, size, sha256) VALUES (?, ?, ?, ?, ?)",
+                    (snapshot.id, path, mime, size, digest),
+                )
+        if entries.get("index.html") is not False:
+            raise InvalidBundle("A root index.html is required")
+        for path in entries:
+            parent = path.rpartition("/")[0]
+            while parent:
+                if entries.get(parent) is False:
+                    raise InvalidBundle("Bundle file conflicts with a directory")
+                parent = parent.rpartition("/")[0]
+        return snapshot
+
+    def _entries(self, source):
+        if isinstance(source, FolderSource):
+            self.storage.get_folder(source.id)
+            yield from self._folder_entries(source.id)
+        elif isinstance(source, ArtifactSource):
+            row = self.storage.get(source.id)
+            if row is None:
+                raise ArtifactNotFound
+            if row["name"].lower().endswith((".html", ".htm")):
+                yield "index.html", False, row["size"], row["sha256"], None
+            else:
+                with self.storage.blob_path(row["sha256"]).open("rb") as file:
+                    yield from self._upload_entries(row["name"], file)
+        else:
+            yield from self._upload_entries(source.name, source.file)
+
+    def _folder_entries(self, folder_id, prefix=""):
+        db = self.storage.db
+        for row in db.execute(
+            "SELECT id, name FROM folders WHERE parent_id = ?", (folder_id,)
+        ):
+            path = prefix + row["name"]
+            if "/" in row["name"]:
+                raise InvalidBundle("Unsafe bundle path")
+            yield path, True, 0, None, None
+            if not _skip_metadata(path, directory=True):
+                yield from self._folder_entries(row["id"], path + "/")
+        for row in db.execute(
+            "SELECT name, size, sha256 FROM files WHERE folder_id = ?", (folder_id,)
+        ):
+            if "/" in row["name"]:
+                raise InvalidBundle("Unsafe bundle path")
+            yield prefix + row["name"], False, row["size"], row["sha256"], None
+
+    @staticmethod
+    def _upload_entries(name, file):
+        size = file.seek(0, 2)
+        file.seek(0)
+        name = name.lower()
+        if name.endswith((".html", ".htm")):
+            yield "index.html", False, size, None, file
+            return
+        if not name.endswith(".zip"):
+            raise InvalidBundle("Expected HTML or ZIP")
+        if size > MAX_ARCHIVE_BYTES:
+            raise InvalidBundle("ZIP exceeds size limit")
+        try:
+            with ZipFile(file) as archive:
+                for entry in archive.infolist():
+                    # orig_filename retains NUL and backslash aliases that ZipInfo may change.
+                    name = entry.orig_filename
+                    directory = name.endswith("/")
+                    path = name.removesuffix("/")
+                    kind = stat.S_IFMT(entry.external_attr >> 16)
+                    if (
+                        kind not in {0, stat.S_IFDIR if directory else stat.S_IFREG}
+                        or entry.flag_bits & 1
+                        or entry.compress_type not in {ZIP_STORED, ZIP_DEFLATED}
+                        or (directory and entry.file_size)
+                    ):
+                        raise InvalidBundle("Unsupported ZIP entry")
+                    if directory or _skip_metadata(path, directory):
+                        yield path, directory, entry.file_size, None, None
+                    else:
+                        # ZipExtFile clips output to the declared length; read one byte past it.
+                        member = copy(entry)
+                        member.file_size += 1
+                        with archive.open(member) as stream:
+                            yield path, directory, entry.file_size, None, stream
+        except (
+            BadZipFile,
+            UnicodeError,
+            EOFError,
+            NotImplementedError,
+            zlib.error,
+        ) as exc:
+            raise InvalidBundle("Invalid ZIP archive") from exc
+
+    @contextmanager
+    def open_snapshot(self, token: str, path: str = "index.html"):
+        row = None
+        if _TOKEN.fullmatch(token) and _valid_path(path):
+            row = self.storage.db.execute(
+                """SELECT a.path, a.mime, a.size, a.sha256
+                   FROM page_snapshots s JOIN page_assets a ON a.snapshot_id = s.id
+                   WHERE s.token = ? AND a.path = ?""",
+                (token, path),
+            ).fetchone()
+        with self.storage.pin_blob(row) as pinned:
+            yield pinned
+
+    def delete_snapshot(self, id: str) -> bool:
+        with self.storage.write_blobs() as affected:
+            return self.storage.remove_snapshot(id, affected)

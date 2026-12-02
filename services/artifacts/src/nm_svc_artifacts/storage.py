@@ -95,6 +95,33 @@ class Storage:
                 );
                 CREATE UNIQUE INDEX IF NOT EXISTS folders_root_name
                     ON folders (name) WHERE parent_id IS NULL;
+                CREATE TABLE IF NOT EXISTS page_snapshots (
+                    id TEXT PRIMARY KEY,
+                    token TEXT NOT NULL UNIQUE,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS pages (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    current_snapshot_id TEXT NOT NULL REFERENCES page_snapshots(id),
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS artifact_previews (
+                    artifact_id TEXT PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+                    snapshot_id TEXT NOT NULL UNIQUE REFERENCES page_snapshots(id) ON DELETE CASCADE
+                );
+                CREATE TABLE IF NOT EXISTS page_assets (
+                    snapshot_id TEXT NOT NULL REFERENCES page_snapshots(id) ON DELETE CASCADE,
+                    path TEXT NOT NULL,
+                    mime TEXT NOT NULL,
+                    size INTEGER NOT NULL,
+                    sha256 TEXT NOT NULL,
+                    PRIMARY KEY (snapshot_id, path)
+                );
+                CREATE INDEX IF NOT EXISTS page_assets_sha256 ON page_assets (sha256);
+                CREATE VIEW IF NOT EXISTS blob_references AS
+                    SELECT sha256 FROM files UNION ALL SELECT sha256 FROM page_assets;
             """)
             if not any(
                 row["name"] == "folder_id"
@@ -111,13 +138,15 @@ class Storage:
         return self.root / sha[:2] / sha
 
     def recover(self):
-        referenced = set()
         for row in self.db.execute("SELECT id, sha256 FROM files"):
             sha = row["sha256"]
-            referenced.add(sha)
             if not self.blob_path(sha).is_file():
                 _LOG.error("Missing blob %s for artifact %s", sha, row["id"])
 
+        referenced = {
+            row[0]
+            for row in self.db.execute("SELECT DISTINCT sha256 FROM blob_references")
+        }
         for entry in self.root.iterdir():
             if entry.is_symlink():
                 continue
@@ -125,7 +154,7 @@ class Storage:
                 _unlink_best_effort(entry)
             for blob in _shard_blobs(entry):
                 if blob.name not in referenced:
-                    _unlink_best_effort(blob)
+                    self._retire_unreferenced(blob.name)
 
     @contextmanager
     def stage(self):
@@ -153,6 +182,30 @@ class Storage:
             "created_at": _created_at(),
             "folder_id": folder_id,
         }
+        with self.write_blobs() as affected:
+            affected.add(sha)
+            self.install_blob(file, sha)
+            self.db.execute(
+                """INSERT INTO files (id, name, mime, size, sha256, created_at, folder_id)
+                   VALUES (:id, :name, :mime, :size, :sha256, :created_at, :folder_id)""",
+                record,
+            )
+        return record
+
+    @contextmanager
+    def write_blobs(self):
+        """Track installed and released digests; dispose of only unreferenced bytes."""
+        affected = set()
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            with self.db:
+                yield affected
+        finally:
+            # After commit (or rollback), the surviving rows decide liveness.
+            for sha in affected:
+                self._retire(sha)
+
+    def install_blob(self, file, sha: str):
         path = self.blob_path(sha)
         if not path.exists():
             file.flush()
@@ -170,14 +223,21 @@ class Storage:
                 if new_shard:
                     path.parent.rmdir()
                 raise
-        with self.db:
-            self.db.execute(
-                """INSERT INTO files (id, name, mime, size, sha256, created_at, folder_id)
-                   VALUES (:id, :name, :mime, :size, :sha256, :created_at, :folder_id)""",
-                record,
-            )
-        self._retired.discard(sha)
-        return record
+
+    def _retire(self, sha: str):
+        if self.db.execute(
+            "SELECT 1 FROM blob_references WHERE sha256 = ? LIMIT 1", (sha,)
+        ).fetchone():
+            self._retired.discard(sha)
+        else:
+            self._retire_unreferenced(sha)
+
+    def _retire_unreferenced(self, sha: str):
+        if self._readers[sha]:
+            self._retired.add(sha)
+        else:
+            self._retired.discard(sha)
+            _unlink_best_effort(self.blob_path(sha))
 
     def get_folder(self, id: str | None):
         if id is None:
@@ -310,25 +370,37 @@ class Storage:
         return self.db.execute("SELECT * FROM files WHERE id = ?", (id,)).fetchone()
 
     def delete(self, id: str) -> bool:
-        row = self.get(id)
-        if row is None:
-            return False
-        sha = row["sha256"]
-        with self.db:
-            self.db.execute("DELETE FROM files WHERE id = ?", (row["id"],))
-            shared = self.db.execute(
-                "SELECT 1 FROM files WHERE sha256 = ? LIMIT 1", (sha,)
+        with self.write_blobs() as affected:
+            row = self.get(id)
+            if row is None:
+                return False
+            preview = self.db.execute(
+                "SELECT snapshot_id FROM artifact_previews WHERE artifact_id = ?", (id,)
             ).fetchone()
-        if not shared:
-            if self._readers[sha]:
-                self._retired.add(sha)
-            else:
-                _unlink_best_effort(self.blob_path(sha))
+            if preview is not None:
+                self.remove_snapshot(preview["snapshot_id"], affected)
+            self.db.execute("DELETE FROM files WHERE id = ?", (id,))
+            affected.add(row["sha256"])
         return True
+
+    def remove_snapshot(self, id: str, affected: set[str]) -> bool:
+        affected.update(
+            row[0]
+            for row in self.db.execute(
+                "SELECT sha256 FROM page_assets WHERE snapshot_id = ?", (id,)
+            )
+        )
+        return bool(
+            self.db.execute("DELETE FROM page_snapshots WHERE id = ?", (id,)).rowcount
+        )
 
     @contextmanager
     def pin(self, id: str):
-        row = self.get(id)
+        with self.pin_blob(self.get(id)) as pinned:
+            yield pinned
+
+    @contextmanager
+    def pin_blob(self, row):
         if row is None:
             yield None
             return
@@ -346,5 +418,4 @@ class Storage:
             if not self._readers[sha]:
                 del self._readers[sha]
                 if sha in self._retired:
-                    self._retired.remove(sha)
-                    _unlink_best_effort(path)
+                    self._retire(sha)
