@@ -1,5 +1,5 @@
-import { type FormEvent, type KeyboardEvent as KeyEvent, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useNavigation, useRevalidator, useSearchParams } from 'react-router'
+import { type FormEvent, type KeyboardEvent as KeyEvent, type MouseEvent, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from 'react'
+import { Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useLocation, useNavigation, useNavigationType, useRevalidator, useSearchParams } from 'react-router'
 import { ListDetail, selectId } from '../ListDetail'
 import { Markdown } from '../Markdown'
 import { Ago, Time } from '../Time'
@@ -138,6 +138,24 @@ export function Component() {
   const { filters } = data
   const [, setParams] = useSearchParams()
   const navigation = useNavigation()
+  const { key } = useLocation()
+  const navigationType = useNavigationType()
+  const main = useRef<HTMLElement>(null)
+  const panelOpeners = useRef(new Map<string, string>())
+
+  // The view changes unmount ListDetail and its opener. Remember the action, not the DOM node.
+  const rememberPanelOpener = (event: MouseEvent<HTMLElement>) => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    const opener = (event.target as Element).closest<HTMLElement>('a[data-panel-opener]')?.dataset.panelOpener
+    if (opener) panelOpeners.current.set(key, opener)
+  }
+  useEffect(() => {
+    if (navigationType !== 'POP') return
+    const opener = panelOpeners.current.get(key)
+    // Run after ListDetail focuses the restored sheet on phones.
+    if (opener) main.current?.querySelector<HTMLElement>(`a[data-panel-opener="${CSS.escape(opener)}"]`)?.focus()
+  }, [key, navigationType])
+
   const { revalidate } = useRevalidator()
   const [search, setSearch] = useUrlSearch({ drop: ['id'] })
 
@@ -173,7 +191,7 @@ export function Component() {
   const missing = view !== 'projects' && project && !data.list
 
   return (
-    <main className="tasks" aria-busy={pending || undefined}>
+    <main ref={main} className="tasks" aria-busy={pending || undefined} onClickCapture={rememberPanelOpener}>
       <title>{`${view}${current ? ` · ${current.key}` : ''} · tasks · neenmachine`}</title>
       <PageHeader title="tasks">
         <nav className="tasks-views" aria-label="views">
@@ -289,7 +307,7 @@ function Tickets({ data, path, filters, projects, missing, onCreated, onDeleted,
           ? <p className="list-note muted">{filtered ? 'no tickets match these filters.' : 'no tickets yet. choose new ticket to add one.'}</p>
           : <div className="empty-state">
             <p>no projects yet. create a project first, then add tickets to it.</p>
-            <span className="empty-actions"><Link className="button" to={`/tasks?view=projects&id=${NEW}`}>new project</Link></span>
+            <span className="empty-actions"><Link className="button" data-panel-opener="empty-tickets" to={`/tasks?view=projects&id=${NEW}`}>new project</Link></span>
           </div>)}
       <More shown={paging.items.length} total={paging.total} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>
@@ -692,7 +710,7 @@ function TicketForm({ ticket, projects, project, busy, error, formRef, onSubmit,
       <h2>new ticket</h2>
       <p className="muted">tickets belong to a project.</p>
       <div className="empty-actions muted">
-        <span><Link className="button" to={`/tasks?view=projects&id=${NEW}`}>create a project</Link> first.</span>
+        <span><Link className="button" data-panel-opener="ticket-prerequisite" to={`/tasks?view=projects&id=${NEW}`}>create a project</Link> first.</span>
       </div>
     </>
   }
