@@ -26,7 +26,7 @@ _CACHE_SIZE = 256
 _WARM_AHEAD = 300 + 60
 _cache: dict[int, tuple[float, dict | None]] = {}
 _cache_lock = Lock()
-_LOG = logging.getLogger(__name__)
+_LOG = logging.getLogger("nm_core.activity.detail")
 _TOKEN_NAMES = (
     "GH_TOKEN",
     "GITHUB_TOKEN",
