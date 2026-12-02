@@ -268,7 +268,7 @@ async def pin_raw(request: Request, id: str):
         await run(stack.close)
 
 
-@api.get(f"{_FILES}/{{id}}/raw")
+@api.api_route(f"{_FILES}/{{id}}/raw", methods=["GET", "HEAD"])
 async def raw(
     pinned: Annotated[tuple, Depends(pin_raw, scope="request")], download: str = ""
 ):

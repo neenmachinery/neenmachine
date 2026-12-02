@@ -140,6 +140,17 @@ def test_raw_headers(artifacts, filename, mime, kind):
         )
 
 
+def test_raw_head_matches_get_without_body(artifacts):
+    client, _ = artifacts
+    record = upload(client, "notes.txt", b"hello", mime="text/plain")
+    for url in (record["raw_url"], record["download_url"]):
+        get = client.get(url)
+        head = client.head(url)
+        assert head.status_code == 200, head.text
+        assert head.content == b""
+        assert head.headers == get.headers
+
+
 def test_generic_type_text_file_previews_as_text(artifacts):
     client, _ = artifacts
     record = upload(client, "server.log", b"started")
@@ -152,9 +163,9 @@ def test_generic_type_text_file_previews_as_text(artifacts):
 
 def test_raw_error_headers(artifacts):
     client, _ = artifacts
-    for method, status in (("GET", 404), ("HEAD", 405)):
+    for method in ("GET", "HEAD"):
         response = client.request(method, f"{_FILES}/missing/raw")
-        assert response.status_code == status
+        assert response.status_code == 404
         assert response.headers.get("x-content-type-options") == "nosniff"
         assert response.headers.get("content-security-policy") == "sandbox"
         assert "cache-control" not in response.headers
