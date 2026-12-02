@@ -875,7 +875,7 @@ dialog.viewer:focus { outline: none; }
 @media (prefers-reduced-motion: reduce) { .viewer-stage img { transition: none; } }
 
 /* ==== artifacts ux round 2 (/artifacts, /artifacts/:id, toasts) ==== */
-/* The header keeps one line: the breadcrumb and the actions shrink (the actions 4x as fast, and drop their labels below 1180 px); nothing wraps. */
+/* The header keeps one line: the breadcrumb and the actions both shrink (the actions drop their labels below 1180 px); nothing wraps. */
 .artifacts .page-header, .upload-strip { flex: none; }
 .artifacts .page-actions { flex: 0 4 auto; }
 .artifacts .page-header .button { white-space: nowrap; }
