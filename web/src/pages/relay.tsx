@@ -1,12 +1,12 @@
-import { type CSSProperties, Fragment, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
-import { ListDetail } from '../ListDetail'
-import { Markdown } from '../Markdown'
+import { ListDetail, selectId } from '../ListDetail'
 import { toast } from '../Toast'
 import { Ago, Time } from '../Time'
 import { readJson } from '../api'
-import { CutStart, Menu, PageHeader, StateMessage } from '../ui'
+import { Menu, PageHeader, StateMessage } from '../ui'
 import { CopyButton, shellQuote } from './artifacts'
+import { conversations, type Conversation, type Message } from './relayConversations'
 
 // Admin view of the agent relay: who is enrolled, who is joined, and what was sent. It only watches,
 // enrolls and revokes: there is no composer, by design.
@@ -15,25 +15,20 @@ type Page<T> = { items: T[]; next_cursor: string | null }
 type Machine = { id: string; slug: string; created_at: string; revoked_at: string | null }
 type Token = { id: string; created_at: string; expires_at: string }
 type Join = { id: string; machine_id: string; address: string; session_id: string; lease_expires_at: string; state: 'active' | 'stale' }
-type Message = {
-  id: string; from: string; from_session_id: string; to: string; to_session_id: string; kind: string; title: string; body: string
-  in_reply_to: string | null; created_at: string; expires_at: string; delivery_state: 'pending import' | 'acknowledged'; acknowledged_at: string | null
-}
 type NewToken = Token & { token: string }
 
 const api = '/relay/api/admin'
 const views = ['messages', 'joins', 'machines'] as const
 type View = typeof views[number]
 const slugPattern = /^[a-z0-9]+(-[a-z0-9]+)*$/
-const kindLabels: Record<string, string> = { bug_report: 'bug report', change_request: 'change request', question: 'question', info: 'info', reply: 'reply' }
-
 const text = (value: unknown) => typeof value === 'string'
 const when = (value: unknown) => text(value) && Number.isFinite(Date.parse(value as string))
 const id = (value: unknown) => text(value) && /^[0-9a-f]{32}$/.test(value as string)
 const validMachine = (m: any) => id(m?.id) && text(m.slug) && when(m.created_at) && (m.revoked_at === null || when(m.revoked_at))
 const validToken = (t: any) => id(t?.id) && when(t.created_at) && when(t.expires_at)
 const validJoin = (j: any) => id(j?.id) && text(j.address) && text(j.session_id) && when(j.lease_expires_at) && ['active', 'stale'].includes(j.state)
-const validMessage = (m: any) => id(m?.id) && text(m.from) && text(m.to) && text(m.kind) && text(m.title) && text(m.body) &&
+const address = (value: unknown) => typeof value === 'string' && /^[a-z0-9-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_-]+$/.test(value)
+const validMessage = (m: any) => id(m?.id) && address(m.from) && address(m.to) && id(m.from_session_id) && id(m.to_session_id) && text(m.kind) && text(m.title) && text(m.body) &&
   (m.in_reply_to === null || text(m.in_reply_to)) && when(m.created_at) && when(m.expires_at) &&
   ['pending import', 'acknowledged'].includes(m.delivery_state) && (m.acknowledged_at === null || when(m.acknowledged_at))
 export const validPage = (item: (value: any) => boolean) => (body: any) =>
@@ -101,25 +96,35 @@ export function startPolling(run: (signal: AbortSignal) => Promise<unknown>, eve
 }
 
 // One paged admin list: `refresh` reloads the first page into the loaded rows, `more` appends the next page.
-function usePaged<T extends { id: string }>(path: string, valid: (item: any) => boolean) {
+function usePaged<T extends { id: string }>(path: string, valid: (item: any) => boolean, retain?: (item: T) => boolean) {
   const [page, setPage] = useState<Page<T> | null>(null)
   const [older, setOlder] = useState<'idle' | 'loading' | 'failed'>('idle')
+  const paging = useRef(false)
   const refresh = useCallback(async (signal: AbortSignal) => {
     const fresh = await listPage<T>(path, valid, signal)
-    if (!signal.aborted) setPage(loaded => loaded ? mergeFirst(fresh, loaded) : fresh)
-  }, [path, valid])
+    if (!signal.aborted) setPage(loaded => {
+      const merged = loaded ? mergeFirst(fresh, loaded) : fresh
+      return retain ? { ...merged, items: merged.items.filter(retain) } : merged
+    })
+  }, [path, valid, retain])
   const more = async () => {
-    if (!page?.next_cursor) return
+    if (!page?.next_cursor || (retain && paging.current)) return
+    paging.current = true
+    const cursor = page.next_cursor
     setOlder('loading')
     try {
-      const next = await listPage<T>(path, valid, undefined, page.next_cursor)
+      const next = await listPage<T>(path, valid, undefined, cursor)
       setPage(loaded => {
+        // A refresh without overlap starts a new cursor chain. Do not append its old in-flight page.
+        if (retain && loaded?.next_cursor !== cursor) return loaded
         const seen = new Set(loaded?.items.map(item => item.id))
-        return { items: [...loaded?.items ?? [], ...next.items.filter(item => !seen.has(item.id))], next_cursor: next.next_cursor }
+        return { items: [...loaded?.items ?? [], ...next.items.filter(item => !seen.has(item.id) && (!retain || retain(item)))], next_cursor: next.next_cursor }
       })
       setOlder('idle')
     } catch {
       setOlder('failed')
+    } finally {
+      paging.current = false
     }
   }
   // Change loaded rows in place, so a row past the first page shows a revoke before the next poll.
@@ -165,27 +170,6 @@ function Revoke({ what, run }: { what: string; run: () => Promise<void> }) {
     </p>
     <p className="form-error" role="alert">{error}</p>
   </>
-}
-
-// Break at route boundaries before wrapping a long individual segment.
-function Address({ value }: { value: string }) {
-  return <code>{value.split('/').map((segment, index) => <Fragment key={index}>{index > 0 && <>/<wbr /></>}{segment}</Fragment>)}</code>
-}
-
-function MessagePanel({ message }: { message?: Message }) {
-  if (!message) return <p className="muted">this message is not in the loaded list. it may have expired.</p>
-  return <article className="event-detail">
-    <p className="event-kind">{kindLabels[message.kind] ?? message.kind}</p>
-    <h2>{message.title}</h2>
-    <Facts rows={[
-      ['from', <Address value={message.from} />], ['to', <Address value={message.to} />],
-      ['state', message.delivery_state === 'acknowledged' && message.acknowledged_at
-        ? <>acknowledged · <Time iso={message.acknowledged_at} /></> : message.delivery_state],
-      ['sent', <Time iso={message.created_at} />], ['expires', <Time iso={message.expires_at} />],
-      ['reply to', message.in_reply_to && <code>{message.in_reply_to}</code>], ['id', <code>{message.id}</code>],
-    ]} />
-    {message.body ? <Markdown text={message.body} /> : <p className="muted">no body.</p>}
-  </article>
 }
 
 function JoinPanel({ join }: { join?: Join }) {
@@ -286,19 +270,97 @@ function Older({ what, list }: { what: string; list: { page: Page<unknown> | nul
   </button></p> : null
 }
 
-// Sender → recipient, in the row link (on a phone, a second line under the title). Each address keeps its
-// end (the agent) when cut; the full route is in the tooltip and the accessible name.
-function Route({ message: { from, to } }: { message: Message }) {
-  return <span className="relay-route" title={`from ${from} to ${to}`}>
-    <span className="sr-only">, from </span><CutStart className="address">{from}</CutStart><span aria-hidden="true">→</span>
-    <span className="sr-only"> to </span><CutStart className="address">{to}</CutStart>
-  </span>
+const retained = (message: Message) => Date.parse(message.expires_at) > Date.now()
+
+function Thread({ conversation, list }: { conversation: Conversation; list: ReturnType<typeof usePaged<Message>> }) {
+  const scroll = useRef<HTMLDivElement>(null)
+  const anchor = useRef<{ first: string; offset: number; last: string }>(null)
+  const position = useRef({ top: 0, atBottom: true })
+  const historyIntent = useRef(0)
+  useLayoutEffect(() => {
+    const box = scroll.current!
+    const previous = anchor.current
+    const first = box.querySelector<HTMLElement>('.chat-bubble')!
+    const last = conversation.latest.id
+    if (!previous || (position.current.atBottom && previous.last !== last)) box.scrollTop = box.scrollHeight
+    else {
+      const oldFirst = box.querySelector<HTMLElement>(`[data-message="${previous.first}"]`)
+      if (oldFirst) box.scrollTop += oldFirst.offsetTop - previous.offset
+    }
+    anchor.current = { first: first.dataset.message!, offset: first.offsetTop, last }
+    position.current.top = box.scrollTop
+  })
+
+  return <>
+    <h2 className="chat-heading">{conversation.label}</h2>
+    <div className="chat-scroll" ref={scroll} role="region" aria-label="message history" tabIndex={0}
+      onWheel={event => { if (event.deltaY < 0) historyIntent.current = performance.now() + 500 }}
+      onTouchMove={() => { historyIntent.current = performance.now() + 500 }}
+      onKeyDown={event => { if (event.target === event.currentTarget && ['ArrowUp', 'Home'].includes(event.key)) historyIntent.current = performance.now() + 500 }}
+      onScroll={event => {
+        const box = event.currentTarget
+        const up = box.scrollTop < position.current.top
+        position.current = { top: box.scrollTop, atBottom: box.scrollHeight - box.clientHeight - box.scrollTop < 24 }
+        // A focus scroll to the load button must not load a page before the button can be activated.
+        if (up && box.scrollTop < 80 && list.older === 'idle' && performance.now() < historyIntent.current) {
+          historyIntent.current = 0
+          void list.more()
+        }
+      }}>
+      <Older what="messages" list={list} />
+      <ol className="chat-bubbles">
+        {conversation.bubbles.map(({ message: m, sender, side }) => <li key={m.id} className={`chat-bubble ${side}`} data-message={m.id}>
+          <div className="chat-byline"><strong>{sender}</strong><ChatTime iso={m.created_at} /></div>
+          <p className="chat-subject">{m.title}</p>
+          {m.body && <p className="chat-text">{m.body}</p>}
+          <details>
+            <summary>details</summary>
+            <Facts rows={[
+              ['kind', m.kind], ['state', m.delivery_state], ['acknowledged', m.acknowledged_at && <Time iso={m.acknowledged_at} />],
+              ['sent', <Time iso={m.created_at} />], ['expires', <Time iso={m.expires_at} />],
+              ['from', <code>{m.from}</code>], ['to', <code>{m.to}</code>],
+              ['sender session', <code>{m.from_session_id}</code>], ['recipient session', <code>{m.to_session_id}</code>],
+              ['reply to', m.in_reply_to && <code>{m.in_reply_to}</code>], ['id', <code>{m.id}</code>],
+            ]} />
+          </details>
+        </li>)}
+      </ol>
+    </div>
+  </>
+}
+
+const ChatTime = ({ iso }: { iso: string }) => <time dateTime={iso} title={new Date(iso).toLocaleString()}>{clock.format(new Date(iso))}</time>
+
+function Chats({ list }: { list: ReturnType<typeof usePaged<Message>> }) {
+  const [params, setParams] = useSearchParams()
+  const selected = params.get('id')
+  const items = useMemo(() => conversations(list.page?.items ?? []), [list.page])
+  const legacy = selected && !selected.startsWith('chat-') ? items.find(pair => pair.bubbles.some(({ message }) => message.id === selected)) : undefined
+  useEffect(() => {
+    if (legacy) setParams(selectId(params, legacy.id), { replace: true, preventScrollReset: true })
+  }, [legacy, params, setParams])
+  return <div className="relay-chats">
+    <ListDetail items={items} href={() => null} backLabel="conversations"
+      title={pair => <><span className="chat-pair">{pair.label}</span><span className="chat-preview">{pair.latest.title}</span></>}
+      meta={pair => <ChatTime iso={pair.latest.created_at} />}
+      panel={(_, pair) => {
+        const open = pair ?? legacy
+        return open ? <Thread key={open.id} conversation={open} list={list} /> : <div className="chat-missing">
+          <h2>conversation unavailable</h2>
+          <p className="muted">{list.page?.next_cursor ? 'this conversation is not in the loaded messages.' : 'this conversation may have expired.'}</p>
+          <Older what="messages" list={list} />
+        </div>
+      }}>
+      {!items.length && <p className="list-note muted">no messages in the last 24 hours. messages appear here when a joined agent sends one.</p>}
+      <Older what="conversations" list={list} />
+    </ListDetail>
+  </div>
 }
 
 export function Component() {
   const [params, setParams] = useSearchParams()
   const view: View = views.find(name => name === params.get('view')) ?? 'messages'
-  const messages = usePaged<Message>('messages', validMessage)
+  const messages = usePaged<Message>('messages', validMessage, retained)
   const joins = usePaged<Join>('joins', validJoin)
   const machines = usePaged<Machine>('machines', validMachine)
   const tokens = usePaged<Token>('enrollment-tokens', validToken)
@@ -369,15 +431,7 @@ export function Component() {
     ? <StateMessage role="alert" message="cannot reach the relay. check the connection, then retry."
       action={<button type="button" className="button" onClick={() => poller.current?.now()}>retry</button>} />
     : <p className="list-note muted" role="status">loading {view}…</p>
-  else if (view === 'messages') body = messageRows!.length === 0
-    ? <p className="list-note muted">no messages in the last 24 hours. messages appear here when a joined agent sends one.</p>
-    : <ListDetail items={messageRows!} href={() => null}
-      title={m => <><span className="sr-only">{kindLabels[m.kind] ?? m.kind}: </span><span className="row-title">{m.title}</span><Route message={m} /></>}
-      meta={m => <>
-        <span className={`cell state ${m.delivery_state === 'acknowledged' ? '' : 'pending'}`}>{m.delivery_state}</span>
-        <time className="cell time" dateTime={m.created_at}>{clock.format(new Date(m.created_at))}</time>
-      </>}
-      panel={(_, m) => <MessagePanel message={m} />}><Older what="messages" list={messages} /></ListDetail>
+  else if (view === 'messages') body = <Chats list={messages} />
   else if (view === 'joins') body = joinRows!.length === 0
     ? <p className="list-note muted">no joins. an agent appears here after it runs <code>zeta relay join</code>.</p>
     : <ListDetail items={joinRows!} href={() => null}
@@ -399,9 +453,7 @@ export function Component() {
       {!history && <Older what="tokens" list={tokens} />}<Older what="machines" list={machines} />
     </ListDetail>
 
-  // The sender column fits the longest loaded sender (up to half the route, style.css), so arrows still line up.
-  const sender = { '--sender': `${Math.max(0, ...(messageRows ?? []).map(m => m.from.length))}ch` } as CSSProperties
-  return <main className="relay" style={sender}>
+  return <main className="relay">
     <title>relay · neenmachine</title>
     <PageHeader title="relay">
       {status === 'failed' && loaded ? <span className="checked failed" role="alert">cannot reach the relay, retrying</span>

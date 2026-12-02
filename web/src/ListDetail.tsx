@@ -74,7 +74,7 @@ const Row = memo(function Row({ item, href, selected, tabbable, title, meta }: R
 // The list is one tab stop (the selected row, else the first), so tab goes from the list to the panel.
 // With `group`, consecutive rows with the same group name sit under one sticky heading.
 // `children` follow the rows in the list column (load more, errors).
-export function ListDetail<T extends { id: string }>({ items, title, meta, panel, href, link, group, children }: {
+export function ListDetail<T extends { id: string }>({ items, title, meta, panel, href, link, group, backLabel, children }: {
   items: T[]
   title: (item: T) => ReactNode
   meta: (item: T) => ReactNode
@@ -85,6 +85,7 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
   // Where a click on the row goes instead of selecting it (a folder opens). Keys still select it.
   link?: (item: T) => string | null
   group?: (item: T) => string
+  backLabel?: string
   children?: ReactNode
 }) {
   const [params, setParams] = useSearchParams()
@@ -127,7 +128,11 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
     if (selected) {
       row(selected)?.scrollIntoView({ block: 'nearest' })
       if (onPhone) side.current?.focus({ preventScroll: true })
-    } else if (previous && (onPhone || document.activeElement === document.body || document.activeElement === list.current)) row(previous)?.focus()
+    } else if (previous && (onPhone || document.activeElement === document.body || document.activeElement === list.current)) {
+      const fallback = backLabel ? list.current?.querySelector<HTMLAnchorElement>('a[tabindex="0"]') ?? list.current : null
+      const target = row(previous) ?? fallback
+      target?.focus()
+    }
   }, [selected])
   // A linked row that arrives with a later page comes into view then.
   const listed = !!selected && items.some(({ id }) => id === selected)
@@ -194,7 +199,7 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
     const saved = scrolled.get(key)
     if (navigation === 'POP' && saved !== undefined && list.current) {
       list.current.scrollTop = saved
-      if (selected) row(selected)?.focus({ preventScroll: true })
+      if (selected && !(backLabel && window.matchMedia(phone).matches)) row(selected)?.focus({ preventScroll: true })
     }
     return () => void scrolled.set(key, top.current)
   }, [key])
@@ -244,10 +249,9 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
       {selected && (
         <section ref={side} className="detail-panel" aria-label="preview" tabIndex={-1} onFocus={nameByTitle}>
           <div className="panel-bar">
-            <button type="button" className="icon-button" aria-label="close preview" title="close (esc)"
-              onClick={() => replace(null)}>
-              <Icon name="close" />
-            </button>
+            {backLabel ? <button type="button" className="button ghost" onClick={() => replace(null)}><span aria-hidden="true">←</span> {backLabel}</button>
+              : <button type="button" className="icon-button" aria-label="close preview" title="close (esc)"
+                onClick={() => replace(null)}><Icon name="close" /></button>}
           </div>
           <div className="panel-body">{panel(selected, items.find(({ id }) => id === selected))}</div>
         </section>

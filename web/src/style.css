@@ -93,7 +93,7 @@ code, kbd { font: .9em ui-monospace, 'SF Mono', Menlo, monospace; }
    first 1em under it and fades in the next glyph. --cut is where the box's left edge falls in the text: the overflow
    when it overflows, else far to the left (the * 1000 branch), so a line that fits, even by a pixel, has neither.
    A native rtl ellipsis would leave up to a glyph of space before the "…". */
-:is(.relay-route .address, .row-where, .cell.where, .file-list .file-name) {
+:is(.row-where, .cell.where, .file-list .file-name) {
   container-type: inline-size; overflow: hidden; text-overflow: clip; white-space: nowrap; direction: rtl; text-align: left;
   > bdi { --cut: min(100% - 100cqw, (100% - 100cqw) * 1000); position: relative; display: inline-block; direction: ltr; }
   > bdi > span {
@@ -991,24 +991,50 @@ dialog.viewer:focus { outline: none; }
 .relay .list-column { height: 100%; overflow: auto; }
 .relay .filter-bar { gap: 4px; }
 .relay .cell.state { width: 9rem; padding-right: 16px; text-align: left; }
-.relay .cell.state.pending { color: var(--fg); }
 .relay .cell.state.stale { color: var(--faint); }
-/* A message's sender → recipient: a fixed column in the row link, over the link's hit area so its tooltip shows. The
-   sender column is as wide as the longest loaded sender (--sender, set by the page), up to half the route, and the same
-   in every row, so the arrow and the recipient line up from row to row. */
-.relay-route {
-  position: relative; z-index: 1; display: grid; grid-template-columns: minmax(0, min(var(--sender, 100%), 50%)) auto minmax(0, 1fr); align-items: center; gap: 8px;
-  flex: none; width: min(40rem, 50%); margin-left: auto; color: var(--muted); font-size: 12px; font-weight: 400;
-}
-/* Each address is cut at its start: the agent at the end tells them apart. */
-.relay-route .address { min-width: 0; }
-/* A phone-wide list: the title gives way to the state and time instead of pushing them off screen. */
 @container (max-width: 480px) {
   .relay .row { grid-template-columns: minmax(0, 1fr); }
   .relay .cell.state { width: auto; padding-right: 12px; }
-  /* The route is a second line under the title. */
-  .relay .row:has(.relay-route) > a { box-sizing: border-box; flex-direction: column; align-items: stretch; justify-content: center; gap: 2px; padding-block: 6px; }
-  .relay-route { width: auto; margin-left: 0; }
+}
+.relay-chats { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.relay-chats .list-detail { grid-template-rows: minmax(0, 1fr); }
+.relay-chats .row { grid-template-columns: minmax(0, 1fr) auto; }
+.relay-chats .row > a { flex-direction: column; align-items: stretch; justify-content: center; gap: 2px; padding-block: 10px; }
+.chat-pair, .chat-preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-preview { color: var(--muted); font-size: 13px; font-weight: 400; }
+.relay-chats time { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.relay-chats .resize-handle { display: none; }
+.relay-chats .detail-panel { display: flex; flex-direction: column; overflow: hidden; }
+.relay-chats .panel-bar { flex: none; justify-content: start; padding: 0 var(--gutter); }
+.relay-chats .panel-body { display: flex; flex-direction: column; flex: 1; min-height: 0; padding: 0; }
+.relay-chats :is(.chat-heading, .chat-missing) { padding: 8px var(--gutter) 12px; overflow-wrap: anywhere; }
+.relay-chats .chat-heading { flex: none; margin: 0; border-bottom: 1px solid var(--line-soft); }
+.chat-scroll { position: relative; display: flex; flex-direction: column; flex: 1; overflow: auto; overflow-anchor: none; overscroll-behavior: contain; }
+.chat-scroll:focus-visible { outline-offset: -2px; }
+.chat-bubbles { display: flex; flex: none; flex-direction: column; gap: 12px; box-sizing: border-box; width: 100%; max-width: 66rem; margin: auto auto 0; padding: 16px var(--gutter); list-style: none; }
+.chat-bubble {
+  box-sizing: border-box; align-self: start; max-width: min(88%, 68ch); min-width: min(100%, 12rem); padding: 10px 12px;
+  border: 1px solid var(--line-soft); border-radius: 6px; background: var(--bg-group); overflow-wrap: anywhere; text-wrap: wrap;
+}
+.chat-bubble.right { align-self: end; background: var(--bg-selected); }
+.chat-byline { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; font-size: 12px; }
+.chat-subject { margin: 4px 0 0; font-size: 13px; font-weight: 600; white-space: pre-wrap; }
+.chat-text { margin: 4px 0 0; font-size: 13px; line-height: 1.5; white-space: pre-wrap; text-wrap: wrap; }
+.chat-bubble summary { width: fit-content; min-height: var(--control); align-content: center; color: var(--muted); font-size: 12px; cursor: pointer; }
+.chat-bubble .facts { gap: 4px 10px; margin: 6px 0 0; font-size: 12px; }
+.chat-bubble dd { overflow-wrap: anywhere; }
+@media (min-width: 701px) {
+  .relay-chats .list-detail.open { grid-template-columns: minmax(0, min(36%, 24rem)) minmax(0, 1fr); }
+  .relay-chats .list-detail.open > .list-column { grid-area: 1 / 1; padding: 0; }
+  .relay-chats .list-detail.open > .detail-panel { grid-area: 1 / 2; width: 100%; box-shadow: none; border-left: 1px solid var(--line-soft); }
+}
+@media (max-width: 700px) {
+  .relay-chats .detail-panel { transition: none; }
+  .relay-chats .panel-bar { position: static; height: auto; min-height: 44px; }
+  .relay-chats .panel-bar .button { min-height: 44px; }
+  .relay-chats .list-detail.open > .list-column,
+  .relay:has(.relay-chats .open) > :not(.relay-chats),
+  .app:has(.relay-chats .open) > .sidebar { visibility: hidden; }
 }
 .token-notice { padding: 12px var(--gutter); border-bottom: 1px solid var(--line-soft); background: var(--bg-group); font-size: 13px; }
 .token-notice h2 { margin: 0 0 4px; font-size: 13px; }
