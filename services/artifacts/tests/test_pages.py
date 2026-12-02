@@ -5,6 +5,7 @@ from contextlib import closing
 from hashlib import sha256
 from io import BytesIO
 from stat import S_IFLNK
+from struct import pack_into
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 import pytest
@@ -181,6 +182,25 @@ def test_bundle_limits(store, monkeypatch, limit, source, match):
     monkeypatch.setattr(pages, limit, 4)
     with pytest.raises(InvalidBundle, match=match):
         PagePublisher(store).create_snapshot(source())
+
+
+def test_zip_counts_actual_directory_entries_before_zipfile_allocates(
+    store, monkeypatch
+):
+    source = bundle(("index.html", b"root"), *((f"{i}/", b"") for i in range(2000)))
+    # The footer lies about the count. The directory contains 2001 records.
+    with source.file.getbuffer() as archive:
+        assert archive[-22:-18] == b"PK\x05\x06"
+        pack_into("<HH", archive, len(archive) - 14, 1, 1)
+
+    def unexpected_allocation(*args, **kwargs):
+        pytest.fail(
+            "ZipFile allocated an entry before checking the actual directory count"
+        )
+
+    monkeypatch.setattr(ZipInfo, "__init__", unexpected_allocation)
+    with pytest.raises(InvalidBundle, match="ZIP has too many entries"):
+        PagePublisher(store).create_snapshot(source)
 
 
 def test_commit_failure_preserves_existing_records_and_bytes(store):

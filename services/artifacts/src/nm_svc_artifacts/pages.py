@@ -9,10 +9,11 @@ from copy import copy
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import PurePosixPath
+from struct import Struct
 from typing import BinaryIO
 from unicodedata import category, is_normalized
 from uuid import uuid4
-from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile
+from zipfile import ZIP_DEFLATED, ZIP_MAX_COMMENT, ZIP_STORED, BadZipFile, ZipFile
 
 from .presentation import mime_type
 from .storage import Storage, _created_at
@@ -21,6 +22,8 @@ MAX_ARCHIVE_BYTES = MAX_ASSET_BYTES = 100 * 1024**2
 MAX_SNAPSHOT_BYTES = 250 * 1024**2
 MAX_FILES = 2000
 _CHUNK = 64 * 1024
+_CENTRAL_ENTRY = Struct("<4s24x3H12x")
+_ZIP_FOOTER_SCAN = ZIP_MAX_COMMENT + 22
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 _BASE = re.compile(rb"<base(?=[\t\n\f\r />])", re.IGNORECASE)
 
@@ -53,6 +56,41 @@ class FolderSource:
 class Snapshot:
     id: str
     token: str
+
+
+class _ZipInput:
+    def __init__(self, file: BinaryIO, size: int):
+        self._file = file
+        self._size = size
+        self.seek = file.seek
+        self.seekable = file.seekable
+        self.tell = file.tell
+        self.preflight = True
+
+    def read(self, size: int = -1) -> bytes:
+        # During open, ZipFile's only read larger than its footer search is the
+        # bulk directory read. Let ZipFile find it (including ZIP64 offsets).
+        if self.preflight and size > _ZIP_FOOTER_SCAN:
+            start = self.tell()
+            end = start + size
+            if end > self._size:
+                raise BadZipFile("Truncated central directory")
+            for _ in range(MAX_FILES):
+                if self.tell() == end:
+                    break
+                header = self._file.read(_CENTRAL_ENTRY.size)
+                if len(header) != _CENTRAL_ENTRY.size:
+                    raise BadZipFile("Truncated central directory")
+                signature, name, extra, comment = _CENTRAL_ENTRY.unpack(header)
+                if (
+                    signature != b"PK\x01\x02"
+                    or self.seek(name + extra + comment, 1) > end
+                ):
+                    raise BadZipFile("Invalid central directory entry")
+            if self.tell() != end:
+                raise InvalidBundle("ZIP has too many entries")
+            self.seek(start)
+        return self._file.read(size)
 
 
 def _valid_path(path: str) -> bool:
@@ -212,7 +250,9 @@ class PagePublisher:
         if size > MAX_ARCHIVE_BYTES:
             raise InvalidBundle("ZIP exceeds size limit")
         try:
-            with ZipFile(file) as archive:
+            guarded = _ZipInput(file, size)
+            with ZipFile(guarded) as archive:
+                guarded.preflight = False
                 for entry in archive.infolist():
                     # orig_filename retains NUL and backslash aliases that ZipInfo may change.
                     name = entry.orig_filename
