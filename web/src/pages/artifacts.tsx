@@ -9,7 +9,7 @@ import { Time } from '../Time'
 import { toast } from '../Toast'
 import { Glyph, ignoreHotkey, Menu, SearchField, underModal } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
-import { useArtifact, Where } from '../ArtifactPreview'
+import { ArtifactHead, useArtifact, Where } from '../ArtifactPreview'
 import { ArtifactView } from './artifact'
 import { type Artifact, type Crumb, type Folder, api, folderUrl, isArtifact, kindLabel, list, pageSize, selectIn } from './artifactsApi'
 
@@ -667,8 +667,7 @@ function Panel({ id, item, onDeleted, onMoved }: { id: string; item?: Artifact; 
   if ('error' in artifact) return <p className="alert" role="alert">{artifact.error}</p>
   return (
     <>
-      <p className="event-kind"><Glyph name={artifact.kind} />{kindLabel(artifact)}</p>
-      <h2 className="artifact-name">{artifact.name}</h2>
+      <ArtifactHead artifact={artifact} />
       {artifact.folder_path && <Where artifact={artifact} />}
       <ArtifactView artifact={artifact} onDeleted={() => onDeleted(artifact.name)} onMoved={onMoved}>
         <Link className="button full-page" to={`/artifacts/${artifact.id}`} viewTransition aria-label="full page" title="full page"><Icon name="page" /><span className="label">full page</span></Link>

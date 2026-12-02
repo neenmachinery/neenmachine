@@ -1,4 +1,4 @@
-import { type KeyboardEvent as KeyEvent, lazy, type ReactNode, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent as KeyEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useRevalidator, useSearchParams } from 'react-router'
 import { PageHeader } from '../AppShell'
 import { ListDetail } from '../ListDetail'
@@ -12,9 +12,10 @@ import { readJson } from '../api'
 import { FilterMenu, Menu, type Option, SearchField } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 
-// The artifacts preview loads with the first uploaded file opened, not with this page.
-const loadPreview = () => import('../ArtifactPreview')
-const ArtifactSummary = lazy(() => loadPreview().then((module) => ({ default: module.ArtifactSummary })))
+// The artifacts preview loads with the first uploaded file opened, not with this page. Not React.lazy: Suspense holds
+// the first reveal for ~300 ms, and the file's own fetch would wait for it.
+let preview: typeof import('../ArtifactPreview') | null | undefined
+const loadPreview = () => import('../ArtifactPreview').then((module) => (preview = module))
 
 const sourceNames = ['github', 'linear', 'neenmachine'] as const
 type SourceName = typeof sourceNames[number]
@@ -201,6 +202,11 @@ function dayLabel(iso: string) {
   return label === today ? 'today' : label === dayFormat.format(day) ? 'yesterday' : label
 }
 
+// The glyph says "uploaded"; the file name alone tells upload rows apart.
+function displayTitle({ kind, title }: Pick<Activity, 'kind' | 'title'>) {
+  return kind === 'artifact_uploaded' && title.startsWith('uploaded ') ? title.slice(9) : title
+}
+
 // The server builds item links (GitHub) or takes them from Linear; past 2 048 characters one is not parsed.
 function itemHref(url: string | null) {
   if (!url || url.length > 2048) return null
@@ -287,11 +293,17 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
     setReply('loading')
     setAttempt(attempt + 1)
   }}>retry</button>
+  const kindLine = event && <p className="event-kind"><Glyph source={event.source} kind={event.kind} />{label(event.kind)}</p>
+  // Until the file itself loads, and when it cannot (deleted, an error), the event says which file it is.
+  const fileHead = <>{kindLine}<h2 className="artifact-name">{event ? displayTitle(event) : 'uploaded file'}</h2></>
+  const fileId = artifact && typeof reply === 'object' && !reply.error && reply.status !== 404 && reply.detail?.type === 'neenmachine' && reply.detail.artifact_id
   return <article className="event-detail" aria-busy={reply === 'loading'}>
-    {event && <p className="event-kind"><Glyph source={event.source} kind={event.kind} />{label(event.kind)}</p>}
-    <h2>{title ?? 'activity event'}</h2>
+    {/* An uploaded file, once loaded, shows the artifacts panel's header (name, kind) and facts (time) instead. */}
+    {event && !artifact && kindLine}
+    {!artifact && <h2>{title ?? 'activity event'}</h2>}
+    {artifact && !fileId && fileHead}
     {!event && reply !== 'loading' && <p className="muted">this event is not in the loaded list.</p>}
-    {event && <p className="meta">
+    {event && !artifact && <p className="meta">
       <span>{event.source}</span>
       {event.actor && <span>{event.actor}</span>}
       {event.scope && <span>{event.scope}</span>}
@@ -308,8 +320,9 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
       : reply.status === 404 && artifact ? <p className="muted">this file was deleted.</p>
       : reply.status === 403 ? <p className="muted">details are not enabled for {event?.scope ?? 'this repository'}.</p>
       : reply.error ? <p role="alert">details are unavailable: {reply.error.toLowerCase()}.{reply.event && <> {retry}</>}</p>
+      : fileId ? <Uploaded id={fileId} head={fileHead} />
       // A reply from before the artifact preview shipped has no artifact_id.
-      : artifact && reply.detail?.type === 'neenmachine' && !reply.detail.artifact_id ? <p className="muted">reload the page to see the preview.</p>
+      : artifact && reply.detail?.type === 'neenmachine' ? <p className="muted">reload the page to see the preview.</p>
       : reply.detail ? <DetailView detail={reply.detail} markdown={{
         repo: event?.source === 'github' ? event.scope ?? undefined : undefined, event: id, itemUrl: href ?? undefined,
       }} />
@@ -434,6 +447,14 @@ function PrDetail({ detail, markdown }: { detail: Extract<Detail, { type: 'githu
   </>
 }
 
+// An uploaded file: its own header, facts and preview, as in the artifacts panel.
+function Uploaded({ id, head }: { id: string; head: ReactNode }) {
+  const [module, setModule] = useState(preview)
+  useEffect(() => void (module === undefined && loadPreview().then(setModule, () => setModule(null))), [module])
+  if (module === null) return <>{head}<p role="alert">cannot load the preview. reload the page.</p></>
+  return module ? <module.ArtifactSummary id={id} head={head} /> : <>{head}<p className="muted" role="status">loading preview…</p></>
+}
+
 function DetailView({ detail, markdown }: { detail: Detail; markdown: Context }) {
   switch (detail.type) {
     case 'github_pr': return <PrDetail detail={detail} markdown={markdown} />
@@ -470,9 +491,7 @@ function DetailView({ detail, markdown }: { detail: Detail; markdown: Context })
         <BodyText text={comment.body} truncated={comment.body_truncated} empty="no text." markdown={markdown} />
       </section>)}
     </>
-    case 'neenmachine': return detail.artifact_id ? (
-      <Suspense fallback={<p className="muted" role="status">loading preview…</p>}><ArtifactSummary id={detail.artifact_id} /></Suspense>
-    ) : <Facts rows={[
+    case 'neenmachine': return <Facts rows={[
       ['service', detail.service], ['revision', detail.revision && <code>{detail.revision}</code>],
       ['error', detail.run_error], ['free disk', detail.disk_free_pct !== null && `${detail.disk_free_pct}%`],
     ]} />
@@ -534,10 +553,9 @@ function Timeline({ query, initial, tick, onClear }: { query: string; initial?: 
     </p> : <ListDetail
       items={items}
       group={event => dayLabel(event.occurred_at)}
-      // The glyph says "uploaded"; the file name alone tells upload rows apart.
       // The glyph is decoration; screen readers hear the kind word instead.
       title={event => <><Glyph source={event.source} kind={event.kind} /><span className="sr-only">{label(event.kind)}: </span><span className="row-title">
-        {event.kind === 'artifact_uploaded' && event.title.startsWith('uploaded ') ? event.title.slice(9) : event.title}
+        {displayTitle(event)}
       </span></>}
       meta={event => <>
         <span className="cell scope">{event.scope ?? event.source}</span>

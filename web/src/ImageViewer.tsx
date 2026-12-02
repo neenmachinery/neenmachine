@@ -5,7 +5,7 @@ import { type Artifact, list } from './pages/artifactsApi'
 // A full-screen viewer over the whole app: a modal <dialog>, so the page behind is inert and
 // focus stays inside; closing it returns focus to the preview that opened it.
 // Images: fit to the screen; click, +/-, ctrl/cmd+wheel or a pinch zooms; drag pans when zoomed;
-// 0 fits again; left/right (or a swipe) go to the previous/next image in the file's folder.
+// 0 fits again; left/right (or a swipe) go to the previous/next image in the file's folder (not with `alone`).
 // Videos: the same overlay with a native player.
 // The open state is not in the URL: the list keeps `?id=` for its selection, and the viewer's
 // next/previous should not flood the history. Escape, the close button or the backdrop close it.
@@ -35,7 +35,7 @@ function Svg({ name }: { name: keyof typeof icons }) {
 }
 
 // The image preview in the panel, full page and phone sheet: a click opens it in the viewer.
-export function ImagePreview({ artifact, onError }: { artifact: Artifact; onError: () => void }) {
+export function ImagePreview({ artifact, alone, onError }: { artifact: Artifact; alone?: boolean; onError: () => void }) {
   const [open, setOpen] = useState(false)
   const opener = useRef<HTMLButtonElement>(null)
   return (
@@ -43,7 +43,7 @@ export function ImagePreview({ artifact, onError }: { artifact: Artifact; onErro
       <button ref={opener} type="button" className="preview-open" aria-label={`view ${artifact.name} larger`} title="view larger" onClick={() => setOpen(true)}>
         <img src={artifact.raw_url} alt={artifact.name} onError={onError} />
       </button>
-      {open && <Viewer artifact={artifact} onClose={() => { setOpen(false); opener.current?.focus() }} />}
+      {open && <Viewer artifact={artifact} alone={alone} onClose={() => { setOpen(false); opener.current?.focus() }} />}
     </>
   )
 }
@@ -69,7 +69,7 @@ export function VideoPreview({ artifact, onError }: { artifact: Artifact; onErro
 // then one more each time the viewer is within two images of the end. Until the opened image is listed, only it
 // is shown. `go` moves by a step, or holds the step until the images it needs are listed; `onMove` runs on each move.
 // shortcut: offset paging over a live folder, so an upload or delete elsewhere between pages can repeat or skip one image; page by cursor if that bites.
-function useFolderImages(artifact: Artifact, onMove: () => void) {
+function useFolderImages(artifact: Artifact, alone: boolean, onMove: () => void) {
   // The images listed so far and where the next page starts; null before the first page.
   const [listed, setListed] = useState<{ images: Artifact[]; offset: number; total: number } | null>(null)
   // Steps from the opened image.
@@ -80,7 +80,7 @@ function useFolderImages(artifact: Artifact, onMove: () => void) {
   const images = at >= 0 ? listed!.images : [artifact]
   const index = at >= 0 ? at + shift : 0
   // More files to list; they may or may not be images.
-  const more = artifact.kind === 'image' && (!listed || listed.offset < listed.total)
+  const more = !alone && artifact.kind === 'image' && (!listed || listed.offset < listed.total)
 
   const wanted = more && (at < 0 || index >= images.length - 2)
   useEffect(() => {
@@ -119,14 +119,14 @@ function useFolderImages(artifact: Artifact, onMove: () => void) {
   return { images, index, more, go }
 }
 
-function Viewer({ artifact, start = 0, onClose }: { artifact: Artifact; start?: number; onClose: () => void }) {
+function Viewer({ artifact, alone = false, start = 0, onClose }: { artifact: Artifact; alone?: boolean; start?: number; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const stage = useRef<HTMLDivElement>(null)
   const media = useRef<HTMLImageElement>(null)
   const isImage = artifact.kind === 'image'
   const [view, setView] = useState(fit)
   const [state, setState] = useState<'loading' | 'loaded' | 'error'>('loading')
-  const { images, index, more, go } = useFolderImages(artifact, () => {
+  const { images, index, more, go } = useFolderImages(artifact, alone, () => {
     setView(fit)
     setState('loading')
   })

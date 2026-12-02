@@ -5,10 +5,11 @@ import { Code, languageOf } from './Code'
 import type { Table } from './csv'
 import { ImagePreview, VideoPreview } from './ImageViewer'
 import { Markdown } from './Markdown'
-import { type Artifact, type Crumb, api, folderUrl, isArtifact, isTsv, list, selectIn } from './pages/artifactsApi'
+import { type Artifact, type Crumb, api, folderUrl, isArtifact, isTsv, kindLabel, list, selectIn } from './pages/artifactsApi'
 import { size } from './size'
 import { textWorker, useTextWorker } from './textWorker'
 import { Time } from './Time'
+import { Glyph } from './ui'
 
 // One file of the artifacts service, shown read-only: its facts and its preview. The artifacts pages
 // add their actions around these; the activity panel shows an uploaded file with ArtifactSummary.
@@ -16,23 +17,53 @@ import { Time } from './Time'
 const textCap = 1_000_000
 
 // A file by id: undefined while loading, 'missing' once deleted. Pass `item` when it is already loaded.
+// A fetched file is checked again when the page comes back into view, so a file deleted meanwhile shows as deleted.
 export function useArtifact(id: string, item?: Artifact) {
-  const [fetched, setFetched] = useState<Artifact | 'missing' | { error: string }>()
+  const [fetched, setFetched] = useState<{ id: string; file: Artifact | 'missing' | { error: string } }>()
+  const [check, setCheck] = useState(0)
   useEffect(() => {
     if (item) return
-    setFetched(undefined)
+    // A tab return fires both events: check once.
+    let last = 0
+    const recheck = () => {
+      if (document.visibilityState !== 'visible' || Date.now() - last < 1000) return
+      last = Date.now()
+      setCheck((n) => n + 1)
+    }
+    window.addEventListener('focus', recheck)
+    document.addEventListener('visibilitychange', recheck)
+    return () => {
+      window.removeEventListener('focus', recheck)
+      document.removeEventListener('visibilitychange', recheck)
+    }
+  }, [item])
+  useEffect(() => {
+    if (item) return
     const controller = new AbortController()
     void (async () => {
       try {
         const response = await fetch(`${api}/files/${encodeURIComponent(id)}`, { signal: controller.signal, cache: 'no-store' })
-        setFetched(response.status === 404 ? 'missing' : await readJson<Artifact>(response, isArtifact))
+        const file = response.status === 404 ? 'missing' : await readJson<Artifact>(response, isArtifact)
+        setFetched({ id, file })
       } catch (error) {
-        if (!controller.signal.aborted) setFetched({ error: error instanceof TypeError ? 'cannot reach the artifacts service.' : (error as Error).message })
+        const failed = { error: error instanceof TypeError ? 'cannot reach the artifacts service.' : (error as Error).message }
+        // A failed check keeps the file shown; only a 404 says it is gone.
+        if (!controller.signal.aborted) setFetched((from) => (from?.id === id ? from : { id, file: failed }))
       }
     })()
     return () => controller.abort()
-  }, [id, item])
-  return item ?? fetched
+  }, [id, item, check])
+  return item ?? (fetched?.id === id ? fetched.file : undefined)
+}
+
+// A file's panel header: the same on the artifacts list and in the activity panel.
+export function ArtifactHead({ artifact }: { artifact: Artifact }) {
+  return (
+    <>
+      <p className="event-kind"><Glyph name={artifact.kind} />{kindLabel(artifact)}</p>
+      <h2 className="artifact-name">{artifact.name}</h2>
+    </>
+  )
 }
 
 export function ArtifactMeta({ artifact }: { artifact: Artifact }) {
@@ -60,20 +91,22 @@ export function Where({ artifact }: { artifact: Artifact }) {
   }, [folder, given])
   return (
     <p className="meta where-links">
-      <span>in <Link to="/artifacts">artifacts</Link>{path?.map(({ id, name }) => <Fragment key={id}> / <Link to={folderUrl(id)}>{name}</Link></Fragment>)}</span>
+      <span title={path && ['artifacts', ...path.map(({ name }) => name)].join(' / ')}>in <Link to="/artifacts">artifacts</Link>{path?.map(({ id, name }) => <Fragment key={id}> / <Link to={folderUrl(id)}>{name}</Link></Fragment>)}</span>
     </p>
   )
 }
 
 // An uploaded file in another page's panel: facts, download, a link to it in artifacts, and the preview.
 // Moving and deleting stay on the artifacts page.
-export function ArtifactSummary({ id }: { id: string }) {
+// `head` names the file until it loads, and when it cannot.
+export function ArtifactSummary({ id, head }: { id: string; head: ReactNode }) {
   const artifact = useArtifact(id)
-  if (!artifact) return <p className="muted" role="status">loading preview…</p>
-  if (artifact === 'missing') return <p className="muted">this file was deleted.</p>
-  if ('error' in artifact) return <p className="alert" role="alert">{artifact.error}</p>
+  if (!artifact) return <>{head}<p className="muted" role="status">loading preview…</p></>
+  if (artifact === 'missing') return <>{head}<p className="muted">this file was deleted.</p></>
+  if ('error' in artifact) return <>{head}<p className="alert" role="alert">{artifact.error}</p></>
   return (
     <>
+      <ArtifactHead artifact={artifact} />
       <Where artifact={artifact} />
       <ArtifactMeta artifact={artifact} />
       <div className="artifact-actions">
@@ -81,13 +114,14 @@ export function ArtifactSummary({ id }: { id: string }) {
         <Link className="button" to={selectIn(artifact.folder_id, artifact.id)}>open in artifacts</Link>
       </div>
       <div className="preview">
-        <Preview artifact={artifact} />
+        <Preview artifact={artifact} alone />
       </div>
     </>
   )
 }
 
-export function Preview({ artifact }: { artifact: Artifact }) {
+// `alone`: the image viewer shows only this file, not its folder (opened from outside the folder's list).
+export function Preview({ artifact, alone }: { artifact: Artifact; alone?: boolean }) {
   const { kind, raw_url: src } = artifact
   const [failed, setFailed] = useState(false)
   if (artifact.size === 0) return <p className="muted">empty file.</p>
@@ -99,7 +133,7 @@ export function Preview({ artifact }: { artifact: Artifact }) {
   const onError = () => setFailed(true)
   switch (kind) {
     // SVG too: an <img> never runs its scripts.
-    case 'image': return <ImagePreview artifact={artifact} onError={onError} />
+    case 'image': return <ImagePreview artifact={artifact} alone={alone} onError={onError} />
     case 'audio': return <audio src={src} controls preload="metadata" onError={onError} />
     case 'video': return <VideoPreview artifact={artifact} onError={onError} />
     case 'pdf': return <Pdf artifact={artifact} />

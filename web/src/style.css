@@ -150,10 +150,10 @@ h2 { margin: 2rem 0 .75rem; font-size: 15px; font-weight: 600; }
   text-decoration: none; cursor: pointer; touch-action: manipulation; user-select: none; transition: background-color .12s ease, border-color .12s ease;
 }
 .button.primary { border-color: transparent; background: var(--accent); color: var(--on-accent); }
-.button.ghost { border-color: transparent; background: none; color: var(--muted); }
+.button.ghost, .artifacts .page-actions .menu-anchor > .button { border-color: transparent; background: none; color: var(--muted); }
 @media (hover: hover) {
   .button:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--line-strong); }
-  .button.ghost:hover:not(:disabled) { border-color: transparent; color: var(--fg); }
+  :is(.button.ghost, .artifacts .page-actions .menu-anchor > .button):hover:not(:disabled) { border-color: transparent; color: var(--fg); }
   .button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, black); }
 }
 .button:disabled { opacity: .55; cursor: default; }
@@ -578,6 +578,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .artifacts .form-error:not(:empty) { margin-top: 8px; }
 .curl { margin-top: 12px; color: var(--muted); font-size: 12px; }
 .curl summary { width: fit-content; cursor: pointer; }
+@media (pointer: coarse) { .curl summary { padding-block: calc((var(--target) - 1lh) / 2); } }
 .curl pre {
   margin: 6px 0 0; padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: 4px; background: var(--bg-group); color: var(--fg);
   white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all;
@@ -642,7 +643,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 @media (min-width: 701px) {
   .menu-backdrop { display: none; }
   .panel-bar { position: relative; }
-  .event-detail .event-kind { min-height: 28px; margin-top: -34px; padding-right: 36px; }
+  /* The kind line sits in the panel bar, beside the close button, in every panel (activity and artifacts). */
+  .event-detail .event-kind, .panel-body > .event-kind:first-child { min-height: 28px; margin-top: -34px; padding-right: 36px; }
 }
 .input[type=search]::-webkit-search-cancel-button {
   appearance: none; width: 12px; height: 12px; margin-right: -2px; background: var(--muted); cursor: pointer;
@@ -815,6 +817,8 @@ dialog.viewer:focus { outline: none; }
   position: absolute; top: 50%; display: grid; place-items: center; width: 40px; height: 40px; margin-top: -20px;
   border: 0; border-radius: 50%; background: rgb(28 28 32 / .82); color: #e4e5e9; cursor: pointer;
 }
+/* With prev/next, the image keeps clear of them (Linear): the stage has a gutter on each side for the buttons. */
+.viewer-stage:has(> .viewer-nav) { padding-inline: 64px; }
 .viewer-nav.previous { left: 12px; }
 .viewer-nav.next { right: 12px; }
 .viewer-nav:disabled { opacity: 0; pointer-events: none; }
@@ -825,6 +829,7 @@ dialog.viewer:focus { outline: none; }
 @media (pointer: coarse) {
   .viewer-button { min-width: var(--target); height: var(--target); }
   .viewer-nav { display: none; }
+  .viewer-stage:has(> .viewer-nav) { padding-inline: 16px; }
 }
 @media (prefers-reduced-motion: reduce) { .viewer-stage img { transition: none; } }
 
@@ -845,8 +850,13 @@ dialog.viewer:focus { outline: none; }
 .crumb > :is(a, [aria-current]) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 @media (min-width: 701px) and (max-width: 1180px) {
   .artifacts .page-actions .label { display: none; }
-  .artifacts .page-actions .button:has(> .label) { width: 28px; padding: 0; }
+  .artifacts .page-actions .button:has(> .label) { width: var(--control); padding: 0; }
   .artifact-search .search-field .input { width: 11rem; }
+}
+/* Touch header buttons are 44px wide here: the search gives up the room, so the breadcrumb keeps its width. */
+@media (min-width: 701px) and (max-width: 1180px) and (pointer: coarse) {
+  .artifact-search .search-field .input { width: 10rem; }
+  .crumb:not(:last-child) { min-width: calc(var(--target) + 14px); }
 }
 
 /* A folder or search on its way: a thin moving line under the header; the old list dims after a beat. */
@@ -865,6 +875,13 @@ dialog.viewer:focus { outline: none; }
 .row-text { display: flex; flex-direction: column; min-width: 0; }
 .row-where { display: none; overflow: hidden; color: var(--muted); font-size: 12px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
 .where-links { margin-top: 2px; }
+/* On touch the folder path is one 44px line, cut at its end, so each link's hit area is its own line's height. */
+@media (pointer: coarse) {
+  .where-links { display: flex; align-items: center; min-height: var(--target); margin-top: 0; }
+  .where-links > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: var(--target); }
+  /* An inline link is hit only on its text box: pad it to the line's full height (the span clips the rest). */
+  .where-links a { padding-block: 15px; }
+}
 /* When the list is too narrow for the "where" column (the panel is open, a phone), the folder goes under the name. */
 @container (max-width: 680px) {
   .row-where { display: block; }

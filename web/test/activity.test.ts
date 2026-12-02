@@ -86,7 +86,8 @@ const panel = { contains: () => true } as unknown as Element
 test('list keys reach the list from the panel tabs and buttons, not from its media and scroll boxes', () => {
   // underModal reads the page; bun has none. Put it back after, other files check for a missing document.
   const page = globalThis.document
-  globalThis.document = { querySelector: () => null } as unknown as Document
+  let caret: object | null = null
+  globalThis.document = { querySelector: () => null, getSelection: () => ({ focusNode: caret }) } as unknown as Document
   try {
     for (const key of ['j', 'k', 'ArrowDown', 'ArrowUp']) expect(listSkips(keyOn(key, '[role=tab]'), panel)).toBe(false)
     expect(listSkips(keyOn('Enter', '[role=tab]'), panel)).toBe(true)
@@ -98,6 +99,15 @@ test('list keys reach the list from the panel tabs and buttons, not from its med
     // The panel itself (focused on a phone, or after a click on its text) keeps no keys.
     const sheet = keyOn('Enter')
     expect(listSkips(sheet, sheet.target as Element)).toBe(false)
+    // A click in a rendered code block (not focusable) focuses the panel itself, with the caret in the block: arrows stay there.
+    const focused = { contains: () => true, closest: () => null, matches: () => false } as unknown as Element
+    const clicked = { key: 'ArrowDown', target: focused }
+    caret = { nodeType: 1, ...keyOn('ArrowDown', 'pre').target }
+    expect(listSkips(clicked as unknown as KeyboardEvent, focused)).toBe(true)
+    expect(listSkips({ ...clicked, key: 'j' } as unknown as KeyboardEvent, focused)).toBe(false)
+    caret = { nodeType: 1, ...keyOn('ArrowDown').target }
+    expect(listSkips(clicked as unknown as KeyboardEvent, focused)).toBe(false)
+    caret = null
     expect(listSkips(keyOn('j', 'input'), null)).toBe(true)
     expect(listSkips(keyOn('j', '.menu'), null)).toBe(true)
     // An open modal dialog (the image viewer) takes every key.
