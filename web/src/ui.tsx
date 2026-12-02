@@ -344,10 +344,17 @@ export function PageState({ title, header = title, page = '', role, message, act
     <main className={`page ${page}`}>
       <title>{`${title} · neenmachine`}</title>
       <PageHeader title={header} />
-      <div className="page-body page-state">
-        <p role={role}>{message}</p>
-        {action}
-      </div>
+      <StateMessage role={role} message={message} action={action} />
     </main>
+  )
+}
+
+// The state's message and its way out, also under a page's own header and tabs (relay).
+export function StateMessage({ role, message, action }: { role?: 'status' | 'alert'; message: ReactNode; action?: ReactNode }) {
+  return (
+    <div className="page-body page-state">
+      <p role={role}>{message}</p>
+      {action}
+    </div>
   )
 }

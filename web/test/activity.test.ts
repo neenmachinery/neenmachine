@@ -91,8 +91,8 @@ test('list keys reach the list from the panel tabs and buttons, not from its med
   try {
     for (const key of ['j', 'k', 'ArrowDown', 'ArrowUp']) expect(listSkips(keyOn(key, '[role=tab]'), panel)).toBe(false)
     expect(listSkips(keyOn('Enter', '[role=tab]'), panel)).toBe(true)
-    // A file link in the PR tabpanel, a json fold in a scroll region, a video: arrows stay theirs, j still moves the list.
-    for (const box of ['[role=tabpanel]', '[role=region]', 'video', 'pre']) {
+    // A file link in the PR tabpanel, a json fold in a scroll region, a video, a drawn diagram: arrows stay theirs, j still moves the list.
+    for (const box of ['[role=tabpanel]', '[role=region]', 'video', 'pre', '.mermaid']) {
       expect(listSkips(keyOn('ArrowDown', box), panel)).toBe(true)
       expect(listSkips(keyOn('j', box), panel)).toBe(false)
     }

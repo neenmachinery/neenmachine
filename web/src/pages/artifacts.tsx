@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useNavigate, useNavigation, useRevalidator, useSearchParams } from 'react-router'
 import { readJson } from '../api'
 import { ListDetail } from '../ListDetail'
@@ -497,7 +497,7 @@ export function Component() {
             ? row?.folder
               ? <FolderPanel key={id} folder={row.folder} onRenamed={() => void revalidate()} onDeleted={() => removed(id)} />
               : <p className="muted">folder not found. it was deleted, or the link is wrong.</p>
-            : <Panel key={id} id={id} item={row?.file} onDeleted={(name) => { toast(`deleted ${name}.`); removed(id) }} onMoved={moved} />}
+            : <Panel key={id} id={id} item={row?.file} onDeleted={(name) => { toast(`deleted ${name}.`); removed(id) }} onMoved={moved} onGone={() => void revalidate()} />}
         >
           {items.length < total && (
             <p className="list-note">
@@ -652,10 +652,20 @@ function FolderPanel({ folder, onRenamed, onDeleted }: { folder: Folder; onRenam
 }
 
 // The selected file: from the loaded rows, else fetched by id (a reload on a later page, or a shared link).
-function Panel({ id, item, onDeleted, onMoved }: { id: string; item?: Artifact; onDeleted: (name: string) => void; onMoved: (artifact: Artifact) => void }) {
+// A listed file found deleted (in another tab, with curl) refreshes the list and keeps its name and kind on show.
+function Panel({ id, item, onDeleted, onMoved, onGone }: {
+  id: string; item?: Artifact; onDeleted: (name: string) => void; onMoved: (artifact: Artifact) => void; onGone: () => void
+}) {
   const artifact = useArtifact(id, item)
+  const [seen, setSeen] = useState(item)
+  if (item && item !== seen) setSeen(item)
+  const gone = artifact === 'missing' && item !== undefined
+  const refresh = useEffectEvent(onGone)
+  useEffect(() => { if (gone) refresh() }, [gone])
   if (!artifact) return <p className="muted" role="status">loading…</p>
-  if (artifact === 'missing') return <p className="muted">file not found. it was deleted, or the link is wrong.</p>
+  if (artifact === 'missing') {
+    return seen ? <><ArtifactHead artifact={seen} /><p className="muted">this file was deleted.</p></> : <p className="muted">file not found. it was deleted, or the link is wrong.</p>
+  }
   if ('error' in artifact) return <p className="alert" role="alert">{artifact.error}</p>
   return (
     <>

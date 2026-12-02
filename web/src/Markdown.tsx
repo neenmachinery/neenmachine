@@ -93,7 +93,7 @@ function Mermaid({ code, auto }: { code: string; auto: boolean }) {
     return () => { live = false }
   }, [code, draw])
   // A wide diagram scrolls in its box, focusable like a code block so arrow keys scroll it.
-  if (svg) return <div ref={box} className="mermaid" tabIndex={0} role="region" aria-label="diagram">
+  if (svg) return <div ref={box} className="mermaid" tabIndex={0} aria-label="diagram">
     <div role="img" aria-label="mermaid diagram" dangerouslySetInnerHTML={{ __html: svg }} />
   </div>
   return <>

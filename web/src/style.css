@@ -917,13 +917,14 @@ dialog.viewer:focus { outline: none; }
 .cell.where { text-align: right; }
 .row-text { display: flex; flex-direction: column; min-width: 0; }
 .row-where { display: none; overflow: hidden; color: var(--muted); font-size: 12px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
-.where-links { margin-top: 2px; }
-/* On touch the folder path is one 44px line, so each link's hit area is its own line's height. It is cut at its start
-   (rtl box, ltr text, as CutStart), so the file's own folder stays in view. */
+/* The folder path is one line cut at its start (rtl box, ltr text, as CutStart), so the file's own folder stays in
+   view; the full path is its tooltip. On touch the line is 44px, so each link's hit area is its own line's height. */
+.where-links { display: flex; margin-top: 2px; }
+.where-links > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.where-links > span > bdi { direction: ltr; }
 @media (pointer: coarse) {
-  .where-links { display: flex; align-items: center; min-height: var(--target); margin-top: 0; }
-  .where-links > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: var(--target); direction: rtl; text-align: left; }
-  .where-links > span > bdi { direction: ltr; }
+  .where-links { align-items: center; min-height: var(--target); margin-top: 0; }
+  .where-links > span { line-height: var(--target); }
   /* An inline link is hit only on its text box: pad it to the line's full height (the span clips the rest). */
   .where-links a { padding-block: 15px; }
 }
@@ -975,13 +976,14 @@ dialog.viewer:focus { outline: none; }
 .relay .cell.state { width: 9rem; padding-right: 16px; text-align: left; }
 .relay .cell.state.pending { color: var(--fg); }
 .relay .cell.state.stale { color: var(--faint); }
-/* A message's sender → recipient: a fixed column in the row link, over the link's hit area so its tooltip shows. */
+/* A message's sender → recipient: a fixed column in the row link, over the link's hit area so its tooltip shows. Two
+   equal address columns around the arrow, so the arrow and the recipient line up from row to row. */
 .relay-route {
-  position: relative; z-index: 1; display: flex; align-items: center; gap: 6px; flex: none; width: min(28rem, 45%); margin-left: auto;
-  color: var(--muted); font-size: 12px; font-weight: 400;
+  position: relative; z-index: 1; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 8px;
+  flex: none; width: min(40rem, 50%); margin-left: auto; color: var(--muted); font-size: 12px; font-weight: 400;
 }
 /* Each address is cut at its start: the agent at the end tells them apart. */
-.relay-route .address { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.relay-route .address { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 /* A phone-wide list: the title gives way to the state and time instead of pushing them off screen. */
 @container (max-width: 480px) {
   .relay .row { grid-template-columns: minmax(0, 1fr); }
