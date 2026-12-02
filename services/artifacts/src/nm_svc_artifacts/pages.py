@@ -71,26 +71,26 @@ class _ZipInput:
         # During open, ZipFile's only read larger than its footer search is the
         # bulk directory read. Let ZipFile find it (including ZIP64 offsets).
         if self.preflight and size > _ZIP_FOOTER_SCAN:
-            start = self.tell()
-            end = start + size
-            if end > self._size:
-                raise BadZipFile("Truncated central directory")
-            for _ in range(MAX_FILES):
-                if self.tell() == end:
-                    break
-                header = self._file.read(_CENTRAL_ENTRY.size)
-                if len(header) != _CENTRAL_ENTRY.size:
-                    raise BadZipFile("Truncated central directory")
-                signature, name, extra, comment = _CENTRAL_ENTRY.unpack(header)
-                if (
-                    signature != b"PK\x01\x02"
-                    or self.seek(name + extra + comment, 1) > end
-                ):
-                    raise BadZipFile("Invalid central directory entry")
-            if self.tell() != end:
-                raise InvalidBundle("ZIP has too many entries")
-            self.seek(start)
+            self._preflight_directory(size)
         return self._file.read(size)
+
+    def _preflight_directory(self, size: int) -> None:
+        start = self.tell()
+        end = start + size
+        if end > self._size:
+            raise BadZipFile("Truncated central directory")
+        for _ in range(MAX_FILES):
+            if self.tell() == end:
+                break
+            header = self._file.read(_CENTRAL_ENTRY.size)
+            if len(header) != _CENTRAL_ENTRY.size:
+                raise BadZipFile("Truncated central directory")
+            signature, name, extra, comment = _CENTRAL_ENTRY.unpack(header)
+            if signature != b"PK\x01\x02" or self.seek(name + extra + comment, 1) > end:
+                raise BadZipFile("Invalid central directory entry")
+        if self.tell() != end:
+            raise InvalidBundle("ZIP has too many entries")
+        self.seek(start)
 
 
 def _valid_path(path: str) -> bool:
@@ -175,24 +175,32 @@ class PagePublisher:
                 total += size
                 if count > MAX_FILES or total > MAX_SNAPSHOT_BYTES:
                     raise InvalidBundle("Snapshot exceeds bundle limits")
-                if not 0 <= size <= MAX_ASSET_BYTES:
-                    raise InvalidBundle("Asset exceeds size limit")
-                mime = _mime(path)
-                if digest is not None:
-                    if mime == "text/html":
-                        with self.storage.blob_path(digest).open("rb") as file:
-                            _read_asset(file, size, html=True)
-                    elif self.storage.blob_path(digest).stat().st_size != size:
-                        raise InvalidBundle("Asset size does not match")
-                else:
-                    with self.storage.stage() as file:
-                        digest = _read_asset(stream, size, mime == "text/html", file)
-                        affected.add(digest)
-                        self.storage.install_blob(file, digest)
-                self.storage.db.execute(
-                    "INSERT INTO page_assets (snapshot_id, path, mime, size, sha256) VALUES (?, ?, ?, ?, ?)",
-                    (snapshot.id, path, mime, size, digest),
-                )
+                self._store_asset(snapshot.id, path, size, digest, stream, affected)
+        self._validate_tree(entries)
+        return snapshot
+
+    def _store_asset(self, snapshot_id, path, size, digest, stream, affected):
+        if not 0 <= size <= MAX_ASSET_BYTES:
+            raise InvalidBundle("Asset exceeds size limit")
+        mime = _mime(path)
+        if digest is not None:
+            if mime == "text/html":
+                with self.storage.blob_path(digest).open("rb") as file:
+                    _read_asset(file, size, html=True)
+            elif self.storage.blob_path(digest).stat().st_size != size:
+                raise InvalidBundle("Asset size does not match")
+        else:
+            with self.storage.stage() as file:
+                digest = _read_asset(stream, size, mime == "text/html", file)
+                affected.add(digest)
+                self.storage.install_blob(file, digest)
+        self.storage.db.execute(
+            "INSERT INTO page_assets (snapshot_id, path, mime, size, sha256) VALUES (?, ?, ?, ?, ?)",
+            (snapshot_id, path, mime, size, digest),
+        )
+
+    @staticmethod
+    def _validate_tree(entries):
         if entries.get("index.html") is not False:
             raise InvalidBundle("A root index.html is required")
         for path in entries:
@@ -201,7 +209,6 @@ class PagePublisher:
                 if entries.get(parent) is False:
                     raise InvalidBundle("Bundle file conflicts with a directory")
                 parent = parent.rpartition("/")[0]
-        return snapshot
 
     def _entries(self, source):
         if isinstance(source, FolderSource):

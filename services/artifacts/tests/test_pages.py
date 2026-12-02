@@ -1,5 +1,6 @@
 import re
 import sqlite3
+import zipfile
 from base64 import urlsafe_b64decode
 from contextlib import closing
 from hashlib import sha256
@@ -184,14 +185,34 @@ def test_bundle_limits(store, monkeypatch, limit, source, match):
         PagePublisher(store).create_snapshot(source())
 
 
+def zip64_bundle(monkeypatch, *entries):
+    # Force a ZIP64 end record without writing more than 65,535 entries.
+    with monkeypatch.context() as patch:
+        patch.setattr(zipfile, "ZIP_FILECOUNT_LIMIT", 0)
+        source = bundle(*entries)
+    assert source.file.getvalue()[-98:-94] == b"PK\x06\x06"
+    return source
+
+
+def test_valid_zip64_bundle(store, monkeypatch):
+    source = zip64_bundle(monkeypatch, ("index.html", b"root"))
+    publisher = PagePublisher(store)
+    snapshot = publisher.create_snapshot(source)
+    assert read(publisher, snapshot.token) == ("text/html", b"root")
+
+
+@pytest.mark.parametrize("zip64", [False, True], ids=["classic", "zip64"])
 def test_zip_counts_actual_directory_entries_before_zipfile_allocates(
-    store, monkeypatch
+    store, monkeypatch, zip64
 ):
-    source = bundle(("index.html", b"root"), *((f"{i}/", b"") for i in range(2000)))
-    # The footer lies about the count. The directory contains 2001 records.
+    entries = (("index.html", b"root"), *((f"{i}/", b"") for i in range(2000)))
+    source = zip64_bundle(monkeypatch, *entries) if zip64 else bundle(*entries)
+    # Both end records claim one entry, but the directory contains 2,001 records.
     with source.file.getbuffer() as archive:
         assert archive[-22:-18] == b"PK\x05\x06"
         pack_into("<HH", archive, len(archive) - 14, 1, 1)
+        if zip64:
+            pack_into("<QQ", archive, len(archive) - 74, 1, 1)
 
     def unexpected_allocation(*args, **kwargs):
         pytest.fail(
