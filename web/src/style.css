@@ -468,11 +468,11 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .artifacts .list-detail { flex: 1; min-height: 0; }
 .artifacts .list-column { height: 100%; overflow: auto; }
 /* The artifacts header, one owner at every width (title, search and scope, curl, new folder, upload). What the page's
-   width decides, in order of what is kept: 1. the actions never shrink; below 1200px of page they are icons. 2. the
-   current folder keeps its room (the breadcrumb, below). 3. the search keeps 8rem. Below 1072px of page the search
-   and its scope move to a second line at full width: nothing shrinks under its size or overlaps. Both widths are where
-   one line still leaves the title the breadcrumb's 32rem with 44px touch controls, so a wider page never shows less
-   of the path (the breadcrumb folds below 32rem of title). */
+   width decides, in order of what is kept: 1. the actions never shrink; below 1200px of page (1248px on touch) they
+   are icons. 2. the current folder keeps its room (the breadcrumb, below). 3. the search keeps 8rem. Below 1120px of
+   page the search and its scope move to a second line at full width: nothing shrinks under its size or overlaps.
+   These widths are where one line still leaves the title the breadcrumb's 32rem (in WebKit, whose text is wider), so
+   a wider page never shows less of the path (the breadcrumb folds below 32rem of title). */
 .artifacts { container: artifacts / inline-size; }
 .artifacts .page-header, .upload-strip { flex: none; }
 .artifacts .page-header h1 { display: flex; flex: 1 1 18rem; align-items: center; gap: 4px; min-width: 0; container: crumbs / inline-size; }
@@ -485,8 +485,14 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .artifacts .page-actions .label { display: none; }
   .artifacts .page-actions .button:has(> .label) { width: var(--control); padding: 0; }
 }
+@media (pointer: coarse) {
+  @container artifacts (max-width: 1247px) {
+    .artifacts .page-actions .label { display: none; }
+    .artifacts .page-actions .button:has(> .label) { width: var(--control); padding: 0; }
+  }
+}
 /* The two-line header: breadcrumb and actions on the first line, the search on its own line. */
-@container artifacts (max-width: 1071px) {
+@container artifacts (max-width: 1119px) {
   .artifacts .page-header { flex-wrap: wrap; height: auto; padding-block: 6px; gap: 6px 8px; }
   .artifacts .page-actions { display: contents; }
   .artifacts .page-header h1 { flex: 1 1 0; }
@@ -934,7 +940,7 @@ dialog.viewer:focus { outline: none; }
 
 /* Search everywhere: the folder path is cut at its start, so the nearest folder shows. */
 .cell.where { text-align: right; }
-.row-text { display: flex; flex-direction: column; min-width: 0; }
+.row-text { display: flex; flex: 1; flex-direction: column; min-width: 0; }
 .row-where { display: none; color: var(--muted); font-size: 12px; font-weight: 400; }
 /* The folder path is one line cut at its start (as CutStart), so the file's own folder stays in view; the full path
    is its tooltip. On touch the line is 44px, so each link's hit area is its own line's height. */
