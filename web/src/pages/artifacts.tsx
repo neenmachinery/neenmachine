@@ -200,7 +200,7 @@ export function Component() {
   const showColumns = useFinderColumns(data.q)
   const selected = params.get('id')
   const fileDelete = useRef<HTMLButtonElement>(null)
-  const [folderCommand, setFolderCommand] = useState<FolderCommand | null>(null)
+  const [folderCommand, setFolderCommand] = useState<(FolderCommand & { opener: Element | null }) | null>(null)
   const listUrl = useRef('')
   listUrl.current = `${data.folder}:${params}`
   const shown = useRef(data)
@@ -506,7 +506,9 @@ export function Component() {
       </p>
       {showColumns ? (
         <Columns listing={data.listing} folder={data.folder} selected={selected} items={items} more={moreRows}
-          onFolderCommand={setFolderCommand} onFileDelete={() => fileDelete.current?.click()} onMove={dragMove}
+          // Capture before the dialog mounts: in WebKit the autofocus control can already blur the column.
+          onFolderCommand={(command) => setFolderCommand({ ...command, opener: document.activeElement })}
+          onFileDelete={() => fileDelete.current?.click()} onMove={dragMove}
           preview={selected && !selected.startsWith('folder-') && (
             <Panel key={selected} id={selected} item={items.find(({ id }) => id === selected)} deleteTrigger={fileDelete}
               onDeleted={(name) => { toast(`deleted ${name}.`); removed(selected); void revalidate() }}
@@ -614,7 +616,7 @@ function NameInput({ id, defaultValue, invalid, describedBy, label }: { id?: str
 }
 
 function FolderCommandDialog({ command, onClose, onRenamed, onDeleted }: {
-  command: FolderCommand; onClose: () => void; onRenamed: () => void; onDeleted: () => void
+  command: FolderCommand & { opener: Element | null }; onClose: () => void; onRenamed: () => void; onDeleted: () => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   useEffect(() => {
@@ -624,9 +626,16 @@ function FolderCommandDialog({ command, onClose, onRenamed, onDeleted }: {
   }, [command.mode])
   const label = `${command.mode === 'rename' ? 'rename' : 'delete'} ${command.folder.name}`
   const close = () => dialog.current?.close()
-  return <dialog ref={dialog} className="finder-command" aria-label={label} onClose={onClose}>
+  return <dialog ref={dialog} className="finder-command" aria-label={label} onClose={(event) => {
+    const { opener } = command
+    const active = document.activeElement
+    // WebKit can leave focus on the closed dialog. Don't override native restoration or navigation after deletion.
+    if (event.currentTarget.returnValue !== 'deleted' && (active === document.body || event.currentTarget.contains(active))
+      && opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true })
+    onClose()
+  }}>
     <FolderActions folder={command.folder} initialMode={command.mode} onCancel={close}
-      onRenamed={() => { close(); onRenamed() }} onDeleted={() => { close(); onDeleted() }} />
+      onRenamed={() => { close(); onRenamed() }} onDeleted={() => { dialog.current?.close('deleted'); onDeleted() }} />
   </dialog>
 }
 
