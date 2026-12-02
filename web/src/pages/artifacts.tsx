@@ -227,7 +227,7 @@ export function Component() {
     const row = document.querySelector<HTMLElement>(focusRow.current ? `.list-column a[data-id="${CSS.escape(focusRow.current)}"]` : '.list-column')
     if (!row) return
     focusRow.current = null
-    // Not on a link opened in a new tab (no ring before the user did anything), nor when the user has moved on to
+    // Not on a fresh page load (a deep link: no ring before the user did anything), nor when the user has moved on to
     // another control; the panel's controls were replaced with the row's next file.
     if (!navigator.userActivation.hasBeenActive) return
     if (document.activeElement === document.body || document.activeElement?.closest('.detail-panel')) row.focus()
