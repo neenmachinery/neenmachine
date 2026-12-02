@@ -285,8 +285,12 @@ function Tickets({ data, path, filters, projects, missing, onCreated, onDeleted,
         : <TicketPanel key={id} ticketKey={id} onChanged={onChanged} onDeleted={() => onDeleted(id)} />}>
       <p className="sr-only" aria-live="polite">{plural(paging.total, 'ticket')}</p>
       {missing ? <p className="list-note muted">project {filters.project} does not exist. it was deleted, or the link is wrong. <Link to="/tasks">all tickets</Link></p>
-        : rows.length === 0 && <p className="list-note muted">{filtered ? 'no tickets match these filters.' : projects.length ? 'no tickets yet. choose new ticket to add one.' : 'no projects yet. create a project first, then add tickets to it.'}
-          {!filtered && !projects.length && <> <Link to={`/tasks?view=projects&id=${NEW}`}>new project</Link></>}</p>}
+        : rows.length === 0 && (filtered || projects.length
+          ? <p className="list-note muted">{filtered ? 'no tickets match these filters.' : 'no tickets yet. choose new ticket to add one.'}</p>
+          : <div className="empty-state">
+            <p>no projects yet. create a project first, then add tickets to it.</p>
+            <span className="empty-actions"><Link className="button" to={`/tasks?view=projects&id=${NEW}`}>new project</Link></span>
+          </div>)}
       <More shown={paging.items.length} total={paging.total} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>
   )
@@ -684,7 +688,13 @@ function TicketForm({ ticket, projects, project, busy, error, formRef, onSubmit,
 }) {
   const writes = useWrites('ticket', () => {})
   if (projects && !projects.length) {
-    return <><h2>new ticket</h2><p className="muted">tickets belong to a project. <Link to={`/tasks?view=projects&id=${NEW}`}>create a project</Link> first.</p></>
+    return <>
+      <h2>new ticket</h2>
+      <p className="muted">tickets belong to a project.</p>
+      <div className="empty-actions muted">
+        <span><Link className="button" to={`/tasks?view=projects&id=${NEW}`}>create a project</Link> first.</span>
+      </div>
+    </>
   }
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
