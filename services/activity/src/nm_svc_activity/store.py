@@ -91,6 +91,14 @@ def external_ids(source: str, kind: str, limit: int) -> list[str]:
     return [row[0] for row in rows]
 
 
+def external_id(event_id: int) -> str | None:
+    with closing(open_db()) as db:
+        row = db.execute(
+            "SELECT external_id FROM events WHERE id = ?", (event_id,)
+        ).fetchone()
+    return row[0] if row is not None else None
+
+
 def delete_events(source: str, external_ids: list[str]) -> None:
     with closing(open_db()) as db, db:
         db.executemany(

@@ -9,7 +9,7 @@ from urllib.parse import unquote
 
 from nm_core.github import GitHub, GitHubError
 
-from . import linear
+from . import linear, store
 from .model import NotConfigured
 
 _TEXT_BYTES = 64 * 1024
@@ -334,6 +334,14 @@ def _local(event):
         if kind == "disk_low"
         else None
     )
+    # The poller stores `artifact_uploaded:{id}`; the artifacts page fetches the file by that id.
+    artifact = (
+        re.fullmatch(
+            r"artifact_uploaded:([0-9a-f]{32})", store.external_id(event["id"]) or ""
+        )
+        if kind == "artifact_uploaded"
+        else None
+    )
     return {
         "type": "neenmachine",
         "revision": _text(revision)[0],
@@ -342,6 +350,7 @@ def _local(event):
         if kind in ("run_failed", "service_down", "service_up")
         else None,
         "disk_free_pct": float(disk[1]) if disk else None,
+        "artifact_id": artifact[1] if artifact else None,
     }
 
 

@@ -38,7 +38,15 @@ def request_detail(tmp_path, monkeypatch):
     store.initialize()
     with closing(TestClient(app)) as client:
 
-        def request(source=None, kind=None, url=None, *, scope=_REPO, title="summary"):
+        def request(
+            source=None,
+            kind=None,
+            url=None,
+            *,
+            scope=_REPO,
+            title="summary",
+            external_id=None,
+        ):
             if source is not None:
                 with closing(store.open_db()) as db, db:
                     event_id = db.execute("SELECT count(*) + 1 FROM events").fetchone()[
@@ -55,7 +63,7 @@ def request_detail(tmp_path, monkeypatch):
                                 scope,
                                 "example",
                                 _AT,
-                                str(event_id),
+                                external_id or str(event_id),
                                 {},
                             )
                         ],
@@ -261,7 +269,22 @@ def test_neenmachine_uses_stored_summary(request_detail):
         "run_error": None,
         "service": None,
         "disk_free_pct": 9.2,
+        "artifact_id": None,
     }
+
+
+def test_artifact_event_carries_the_stored_artifact_id(request_detail):
+    artifact_id = "0123456789abcdef0123456789abcdef"
+    response = request_detail(
+        "neenmachine",
+        "artifact_uploaded",
+        "/artifacts/ignored",
+        scope="artifacts",
+        title="uploaded notes.md",
+        external_id=f"artifact_uploaded:{artifact_id}",
+    )
+    assert response.status_code == 200
+    assert response.json()["detail"]["artifact_id"] == artifact_id
 
 
 def test_unknown_event(request_detail):
