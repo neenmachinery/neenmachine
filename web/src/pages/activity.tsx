@@ -1,4 +1,4 @@
-import { type KeyboardEvent as KeyEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent as KeyEvent, lazy, type ReactNode, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useRevalidator, useSearchParams } from 'react-router'
 import { PageHeader } from '../AppShell'
 import { ListDetail } from '../ListDetail'
@@ -11,6 +11,10 @@ import { Ago, date, Time } from '../Time'
 import { readJson } from '../api'
 import { FilterMenu, Menu, type Option, SearchField } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
+
+// The artifacts preview loads with the first uploaded file opened, not with this page.
+const loadPreview = () => import('../ArtifactPreview')
+const ArtifactSummary = lazy(() => loadPreview().then((module) => ({ default: module.ArtifactSummary })))
 
 const sourceNames = ['github', 'linear', 'neenmachine'] as const
 type SourceName = typeof sourceNames[number]
@@ -234,7 +238,7 @@ type Detail =
     labels: string[]; project: Text; cycle: Text; cycle_number: Count; description: Text; description_truncated: boolean
     comments: (Body & { author: Text; created_at: Text })[]
   }
-  | { type: 'neenmachine'; revision: Text; run_error: Text; service: Text; disk_free_pct: number | null }
+  | { type: 'neenmachine'; revision: Text; run_error: Text; service: Text; disk_free_pct: number | null; artifact_id: Text }
 type DetailReply = { event: Activity | null; detail: Detail | null; error: string | null; status?: number }
 
 // Fetched details for this page session, so going back to a row shows it at once. Errors are not kept.
@@ -272,7 +276,11 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
   }, [id, attempt])
 
   const event = (typeof reply === 'object' && reply.event) || item
-  const href = event && itemHref(event.url)
+  const artifact = event?.kind === 'artifact_uploaded'
+  // Fetch the preview code while the detail loads.
+  useEffect(() => void (artifact && loadPreview().catch(() => {})), [artifact])
+  // An uploaded file opens in artifacts from its preview instead.
+  const href = event && !artifact ? itemHref(event.url) : null
   // The PR title can change after the event; prefer the current one.
   const title = (typeof reply === 'object' && reply.detail?.type === 'github_pr' && reply.detail.title) || event?.title
   const retry = <button type="button" className="text-action" onClick={() => {
@@ -289,15 +297,19 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
       {event.scope && <span>{event.scope}</span>}
       <Time iso={event.occurred_at} />
     </p>}
-    {href && <p><a className="button" href={href} target="_blank" rel="noreferrer noopener">
+    {event && href && <p><a className="button" href={href} target="_blank" rel="noreferrer noopener">
       {event.source === 'neenmachine' ? 'open' : `open on ${event.source}`}<span aria-hidden="true"> ↗</span>
     </a></p>}
     {reply === 'loading' ? <p className="muted" role="status">loading details…</p>
       : reply === 'failed' ? <p role="alert">details are unavailable. {retry}</p>
       // A missing event (404) has no event to retry; provider errors (403, 502, 503) can pass on a later try.
       // 403: the repo is outside NM_GITHUB_REPOS. Not a failure; the original page is one click away.
+      // The event goes once the poller sees its file is deleted.
+      : reply.status === 404 && artifact ? <p className="muted">this file was deleted.</p>
       : reply.status === 403 ? <p className="muted">details are not enabled for {event?.scope ?? 'this repository'}.</p>
       : reply.error ? <p role="alert">details are unavailable: {reply.error.toLowerCase()}.{reply.event && <> {retry}</>}</p>
+      // A reply from before the artifact preview shipped has no artifact_id.
+      : artifact && reply.detail?.type === 'neenmachine' && !reply.detail.artifact_id ? <p className="muted">reload the page to see the preview.</p>
       : reply.detail ? <DetailView detail={reply.detail} markdown={{
         repo: event?.source === 'github' ? event.scope ?? undefined : undefined, event: id, itemUrl: href ?? undefined,
       }} />
@@ -458,7 +470,9 @@ function DetailView({ detail, markdown }: { detail: Detail; markdown: Context })
         <BodyText text={comment.body} truncated={comment.body_truncated} empty="no text." markdown={markdown} />
       </section>)}
     </>
-    case 'neenmachine': return <Facts rows={[
+    case 'neenmachine': return detail.artifact_id ? (
+      <Suspense fallback={<p className="muted" role="status">loading preview…</p>}><ArtifactSummary id={detail.artifact_id} /></Suspense>
+    ) : <Facts rows={[
       ['service', detail.service], ['revision', detail.revision && <code>{detail.revision}</code>],
       ['error', detail.run_error], ['free disk', detail.disk_free_pct !== null && `${detail.disk_free_pct}%`],
     ]} />

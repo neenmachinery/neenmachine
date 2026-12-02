@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useNavigate, useNavigation, useRevalidator, useSearchParams } from 'react-router'
 import { readJson } from '../api'
 import { Icon, PageHeader } from '../AppShell'
@@ -9,50 +9,13 @@ import { Time } from '../Time'
 import { toast } from '../Toast'
 import { Glyph, ignoreHotkey, Menu, SearchField, underModal } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
+import { useArtifact, Where } from '../ArtifactPreview'
 import { ArtifactView } from './artifact'
+import { type Artifact, type Crumb, type Folder, api, folderUrl, isArtifact, kindLabel, list, pageSize, selectIn } from './artifactsApi'
 
-export type Crumb = { id: string; name: string }
-export type Folder = Crumb & { parent_id: string | null; created_at: string }
-export type Artifact = {
-  id: string
-  name: string
-  mime: string
-  kind: 'image' | 'audio' | 'video' | 'pdf' | 'text' | 'markdown' | 'json' | 'csv' | 'other'
-  size: number
-  sha256: string
-  created_at: string
-  folder_id: string | null
-  // Only on results of a search everywhere: the folders that hold the file, top first.
-  folder_path?: Crumb[]
-  raw_url: string
-  download_url: string
-}
-
-export type Listing = { folders: Folder[]; path: Crumb[]; items: Artifact[]; total: number }
 type Upload = { key: number; file: File; folder: string; progress?: number; state: 'waiting' | 'uploading' | 'error'; error?: string }
 // A list row: a folder (listed first) or a file. Folder ids get a prefix so the two never collide in `?id=`.
 type Row = { id: string; folder: Folder; file?: undefined } | { id: string; file: Artifact; folder?: undefined }
-
-export const api = '/artifacts/api'
-const pageSize = 50
-
-const isCrumbs = (body: any) => Array.isArray(body) && body.every((crumb) => typeof crumb?.id === 'string' && typeof crumb?.name === 'string')
-export const isArtifact = (body: any) => typeof body?.id === 'string' && typeof body?.name === 'string' && typeof body?.raw_url === 'string' && typeof body?.size === 'number' && typeof body?.sha256 === 'string'
-export const isListing = (body: any) => Array.isArray(body?.items) && body.items.every(isArtifact) && typeof body?.total === 'number' &&
-  isCrumbs(body?.folders) && isCrumbs(body?.path)
-
-// The listing of one folder ('' is the root). A search everywhere looks in every folder instead.
-// null when the folder does not exist.
-export async function list(folder: string, q: string, everywhere: boolean, offset: number, limit = pageSize, signal?: AbortSignal): Promise<Listing | null> {
-  const params = new URLSearchParams({ folder, q, limit: String(limit), offset: String(offset) })
-  if (everywhere) params.set('everywhere', '1')
-  const response = await fetch(`${api}/files?${params}`, { signal, cache: 'no-store' })
-  return response.status === 404 ? null : readJson(response, isListing)
-}
-
-export const folderUrl = (id: string | null | undefined) => (id ? `/artifacts?folder=${encodeURIComponent(id)}` : '/artifacts')
-// A folder's list with one row selected: the file or folder the user came from.
-export const selectIn = (folder: string | null | undefined, row: string) => `${folderUrl(folder)}${folder ? '&' : '?'}id=${encodeURIComponent(row)}`
 
 export async function loader({ request }: LoaderFunctionArgs) {
   const params = new URL(request.url).searchParams
@@ -133,11 +96,6 @@ export function Curl({ copy, children }: { copy: string; children: ReactNode }) 
 
 // The folders that hold a search-everywhere result, top first.
 const where = (file: Artifact) => file.folder_path?.map(({ name }) => name).join(' / ') || 'artifacts'
-
-export const isTsv = ({ name, mime }: Artifact) => /\.tsv$/i.test(name) || mime === 'text/tab-separated-values'
-
-// The type label of a file: its kind, or the extension for other files.
-export const kindLabel = (item: Artifact) => (isTsv(item) ? 'tsv' : item.kind === 'other' ? /\.(\w{1,8})$/.exec(item.name)?.[1].toLowerCase() ?? 'file' : item.kind)
 
 const day = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })
 const dayYear = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
@@ -687,22 +645,7 @@ function FolderPanel({ folder, onRenamed, onDeleted }: { folder: Folder; onRenam
 
 // The selected file: from the loaded rows, else fetched by id (a reload on a later page, or a shared link).
 function Panel({ id, item, onDeleted, onMoved }: { id: string; item?: Artifact; onDeleted: (name: string) => void; onMoved: (artifact: Artifact) => void }) {
-  const [fetched, setFetched] = useState<Artifact | 'missing' | { error: string }>()
-  useEffect(() => {
-    if (item) return
-    const controller = new AbortController()
-    void (async () => {
-      try {
-        const response = await fetch(`${api}/files/${encodeURIComponent(id)}`, { signal: controller.signal, cache: 'no-store' })
-        setFetched(response.status === 404 ? 'missing' : await readJson<Artifact>(response, isArtifact))
-      } catch (error) {
-        if (!controller.signal.aborted) setFetched({ error: error instanceof TypeError ? 'cannot reach the artifacts service.' : (error as Error).message })
-      }
-    })()
-    return () => controller.abort()
-  }, [id, item])
-
-  const artifact = item ?? fetched
+  const artifact = useArtifact(id, item)
   if (!artifact) return <p className="muted" role="status">loading…</p>
   if (artifact === 'missing') return <p className="muted">file not found. it was deleted, or the link is wrong.</p>
   if ('error' in artifact) return <p className="alert" role="alert">{artifact.error}</p>
@@ -710,11 +653,7 @@ function Panel({ id, item, onDeleted, onMoved }: { id: string; item?: Artifact; 
     <>
       <p className="event-kind"><Glyph name={artifact.kind} />{kindLabel(artifact)}</p>
       <h2 className="artifact-name">{artifact.name}</h2>
-      {artifact.folder_path && (
-        <p className="meta where-links">
-          <span>in <Link to="/artifacts">artifacts</Link>{artifact.folder_path.map(({ id, name }) => <Fragment key={id}> / <Link to={folderUrl(id)}>{name}</Link></Fragment>)}</span>
-        </p>
-      )}
+      {artifact.folder_path && <Where artifact={artifact} />}
       <ArtifactView artifact={artifact} onDeleted={() => onDeleted(artifact.name)} onMoved={onMoved}>
         <Link className="button" to={`/artifacts/${artifact.id}`} viewTransition><Icon name="page" />full page</Link>
       </ArtifactView>
