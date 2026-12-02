@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from nm_core import github
+from nm_core.config import log_dir
 from nm_svc_activity import detail, linear, runner, store
 from nm_svc_activity.app import app
 from nm_svc_activity.model import Event
@@ -540,10 +541,10 @@ def test_first_poll_after_start_warms_stored_settled_events(
     assert len(calls) == 20 and not any(f"{99:040x}" in call for call in calls)
 
 
-def test_activity_logs_reach_the_service_log(request_detail, tmp_path):
+def test_activity_logs_reach_the_service_log(request_detail):
     with TestClient(app):  # the lifespan configures logging
         detail._LOG.info("activity detail cache evicted an entry")
-    lines = (tmp_path / "logs" / "activity.log").read_text().splitlines()
+    lines = (log_dir() / "activity.log").read_text().splitlines()
     record = json.loads(lines[-1])
     assert record["level"] == "INFO"
     assert record["message"] == "activity detail cache evicted an entry"
