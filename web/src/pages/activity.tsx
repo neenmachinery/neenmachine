@@ -657,7 +657,7 @@ export function Component() {
         {sources.map(source => <PollStatus key={source.name} source={source} />)}
       </div>
     </PageHeader>
-    <div ref={filterBar} className={kind === operational ? 'filter-bar operational-filters' : 'filter-bar'} role="search" aria-label="activity">
+    <div ref={filterBar} className="filter-bar" role="search" aria-label="activity">
       <FilterMenu label="source" value={source} options={sourceOptions} active={!!source} onChange={next => {
         const nextKind = !next && kind === operational ? keyActivity : kindUnder(next, kind)
         setFilter({ source: next, kind: nextKind === keyActivity ? null : nextKind })

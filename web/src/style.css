@@ -299,6 +299,10 @@ dd { margin: 0; }
 }
 .search-field { position: relative; display: flex; align-items: center; }
 .filter-bar .search-field { margin-left: auto; }
+.activity .filter-bar { flex-wrap: nowrap; }
+.activity .filter-menu, .activity .search-field, .activity .search-field .input { min-width: 0; }
+.activity :is(.button.filter, .filter-clear) { height: auto; min-width: var(--control); min-height: var(--control); overflow-wrap: anywhere; }
+.activity .button.filter .filter-value { overflow: visible; white-space: normal; }
 .search-field > .glyph { position: absolute; left: 8px; width: 14px; height: 14px; color: var(--faint); pointer-events: none; }
 .search-field .input { width: 16rem; padding-left: 28px; }
 .search-field kbd { position: absolute; right: 6px; pointer-events: none; }
@@ -346,9 +350,17 @@ dd { margin: 0; }
   .search-field .input { flex: 1; width: auto; }
   .filter-menu { flex: 1 1 0; min-width: 0; }
   .filter-menu .filter { flex: 1; min-width: 0; }
-  /* Show both values in full for the preset; the prefixes still name the controls for AT. */
-  .operational-filters .filter-menu { flex-basis: auto; }
-  .operational-filters .filter-name { position: absolute; clip-path: inset(50%); }
+  /* Keep Clear beside both activity chips; wrap the labels inside their tracks. */
+  .activity .filter-bar { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); align-items: stretch; }
+  .activity .filter-bar:has(> .filter-clear) { grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) fit-content(25%); }
+  .activity .filter-bar .search-field { grid-column: 1 / -1; }
+  .activity .button.filter {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: center; gap: 0 5px;
+    min-height: max(var(--control), calc(2lh + 2px)); line-height: 1.25; text-align: start;
+  }
+  .activity .filter-name { grid-column: 1; }
+  .activity .filter-value { grid-column: 1 / -1; }
+  .activity .button.filter > .glyph { grid-area: 1 / 2; }
   /* Phone: like every menu, the popover is a sheet at the bottom of the screen, in thumb reach. */
   .menu.filter-pop { max-height: 60dvh; }
   .cell.scope { display: none; }
@@ -365,6 +377,9 @@ dd { margin: 0; }
   .panel-bar { position: sticky; top: 0; box-sizing: border-box; height: var(--sticky-bar); padding: 8px 16px 0; background: var(--bg); }
   .panel-body { padding: 0 16px 32px; }
   :root:has(.detail-panel) body { overflow: hidden; }
+}
+@media (max-width: 360px) {
+  .activity .button.filter { min-height: max(var(--control), calc(3lh + 2px)); }
 }
 @media (prefers-reduced-motion: reduce) {
   .detail-panel { transition: none; }
