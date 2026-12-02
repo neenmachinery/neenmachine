@@ -1229,3 +1229,39 @@ dialog.tasks-dialog::backdrop { background: var(--scrim); }
 .finder-crumb a[aria-current] { color: var(--fg); }
 .finder-command { max-width: min(440px, calc(100% - 32px)); border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); }
 .finder-command::backdrop { background: var(--scrim); }
+
+/* Published pages use the shared list and preview panel. */
+.content > main.pages { display: flex; flex-direction: column; height: 100%; max-width: none; padding: 0; }
+.pages .page-header { flex: none; }
+.pages .list-detail { flex: 1; min-height: 0; }
+.pages .list-column { height: 100%; overflow: auto; }
+.pages .row > a { padding-block: 6px; }
+.row-page-url { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-page-url, .page-row-meta { color: var(--muted); font-size: 12px; font-weight: 400; }
+.page-row-meta { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px 12px; max-width: 13rem; font-variant-numeric: tabular-nums; }
+.page-row-meta > * { white-space: nowrap; }
+.published-url { display: block; max-width: fit-content; overflow-wrap: anywhere; margin: 8px 0 12px; }
+.pages .html-preview-controls, .pages .html-preview-controls .actions { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 6px; }
+.pages .preview { margin-top: 12px; }
+.publication { box-sizing: border-box; width: 440px; max-height: calc(100dvh - 32px); overflow: auto; overflow-wrap: anywhere; }
+.publication h2 { margin: 0 0 12px; font-size: 15px; }
+.publication :is(p, label, details, .publication-picker) { margin: 0 0 10px; }
+.publication label { display: grid; gap: 4px; }
+.publication .input { box-sizing: border-box; width: 100%; min-width: 0; }
+.publication .actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.publication-picker { border-top: 1px solid var(--line-soft); padding-top: 10px; }
+.publication-picker .actions:not(:empty) { margin-bottom: 8px; }
+.publish-limits { color: var(--muted); }
+.publish-limits > summary { cursor: pointer; width: fit-content; }
+.publish-limits > p:first-of-type { margin-top: 8px; }
+@media (max-width: 700px) {
+  .app:has(.pages .detail-panel) :is(.sidebar, .pages .page-header, .pages .list-column) { visibility: hidden; }
+  .page-row-meta { max-width: 7rem; gap: 0 8px; }
+}
+@media (pointer: coarse) {
+  :is(.pages, .publication) :is(.button, .input, .published-url, .publish-limits > summary), .publish-trigger.button {
+    min-height: var(--target); min-width: var(--target);
+  }
+  :is(.pages, .publication) .published-url, .publish-limits > summary { align-content: center; }
+  .publication .input { font-size: 16px; }
+}

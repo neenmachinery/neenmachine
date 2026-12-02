@@ -4,7 +4,9 @@ import { readJson } from '../api'
 import { ArtifactMeta, Preview } from '../ArtifactPreview'
 import { toast } from '../Toast'
 import { Glyph, ignoreHotkey, Menu, PageHeader, PageState, underModal } from '../ui'
-import { Crumbs, Curl, errorText, failure, mutate, shellQuote } from './artifacts'
+import { Crumbs, Curl } from './artifacts'
+import { errorText, failure, mutate, shellQuote } from './artifactCommands'
+import { PublishSource, canPublish } from './pagePublication'
 import { type Artifact, type Crumb, type Listing, folderUrl, isArtifact, kindLabel, list, selectIn } from './artifactsApi'
 
 export async function loader({ params, request }: LoaderFunctionArgs): Promise<{ artifact: Artifact; path: Crumb[] } | null> {
@@ -238,6 +240,7 @@ export function ArtifactView({ artifact, onDeleted, onMoved, children, deleteTri
         <a className="button primary" href={artifact.download_url} download={artifact.name}>download</a>
         <MoveTo artifact={artifact} onMoved={onMoved} />
         {children}
+        {canPublish(artifact) && <PublishSource kind="artifact" source={artifact} />}
         {confirming ? (
           <span className="confirm" role="alert">
             <span>delete this file? this cannot be undone.</span>

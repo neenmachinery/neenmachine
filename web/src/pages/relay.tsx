@@ -5,7 +5,7 @@ import { toast } from '../Toast'
 import { Ago, Time } from '../Time'
 import { readJson } from '../api'
 import { Menu, PageHeader, StateMessage } from '../ui'
-import { CopyButton, shellQuote } from './artifacts'
+import { CopyButton, shellQuote } from './artifactCommands'
 import { conversations, type Conversation, type Message } from './relayConversations'
 
 // Admin view of the agent relay: who is enrolled, who is joined, and what was sent. It only watches,
