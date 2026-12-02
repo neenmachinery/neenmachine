@@ -10,13 +10,11 @@ import { shortcuts } from '../shortcuts'
 import { CutStart, Glyph, Icon, ignoreHotkey, Menu, PageHeader, PageState, SearchField, underModal } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 import { ArtifactHead, useArtifact, Where } from '../ArtifactPreview'
-import { ArtifactView } from './artifact'
+import { ArtifactView, moveFile, movedNotice } from './artifact'
+import { Columns, type FolderCommand, fileRow, folderRow } from './artifactsColumns'
 import { type Artifact, type Crumb, type Folder, api, folderUrl, isArtifact, kindLabel, list, pageSize, selectIn } from './artifactsApi'
 
 type Upload = { key: number; file: File; folder: string; progress?: number; state: 'waiting' | 'uploading' | 'error'; error?: string }
-// A list row: a folder (listed first) or a file. Folder ids get a prefix so the two never collide in `?id=`.
-type Row = { id: string; folder: Folder; file?: undefined } | { id: string; file: Artifact; folder?: undefined }
-
 export async function loader({ request }: LoaderFunctionArgs) {
   const params = new URL(request.url).searchParams
   const q = params.get('q') ?? ''
@@ -184,6 +182,19 @@ export function Component() {
   const everywhere = params.get('everywhere') === '1'
   const searchBox = useRef<HTMLDivElement>(null)
   usePrefetchTextWorker()
+  const [wide, setWide] = useState(() => window.matchMedia('(min-width: 1101px) and (pointer: fine)').matches)
+  useEffect(() => {
+    const query = window.matchMedia('(min-width: 1101px) and (pointer: fine)')
+    const change = () => setWide(query.matches)
+    query.addEventListener('change', change)
+    return () => query.removeEventListener('change', change)
+  }, [])
+  const showColumns = wide && !data.q
+  const selected = params.get('id')
+  const fileDelete = useRef<HTMLButtonElement>(null)
+  const [folderCommand, setFolderCommand] = useState<FolderCommand | null>(null)
+  const listUrl = useRef('')
+  listUrl.current = `${data.folder}:${params}`
   const shown = useRef(data)
   shown.current = data
   // The loader gives the first page; "more" pages are added here until the next load.
@@ -237,7 +248,7 @@ export function Component() {
   // Backspace goes up one folder, as in Finder.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!shortcuts.artifacts.up.keys.includes(event.key) || !data.folder || ignoreHotkey(event)) return
+      if (showColumns || !shortcuts.artifacts.up.keys.includes(event.key) || !data.folder || ignoreHotkey(event)) return
       event.preventDefault()
       navigate(selectIn(path.at(-2)?.id, `folder-${data.folder}`))
     }
@@ -323,10 +334,10 @@ export function Component() {
     }
   })
 
-  const rows: Row[] = [
+  const rows = [
     // The search matches file names only, so its results leave the folders out.
-    ...(data.q ? [] : data.listing?.folders ?? []).map((folder) => ({ id: `folder-${folder.id}`, folder })),
-    ...items.map((file) => ({ id: file.id, file })),
+    ...(data.q ? [] : data.listing?.folders ?? []).map(folderRow),
+    ...items.map(fileRow),
   ]
 
   // A deleted or moved-away row leaves the list; the selection moves to the next row, or the previous at the end.
@@ -352,6 +363,18 @@ export function Component() {
     else if ((artifact.folder_id ?? '') !== data.folder) removed(artifact.id)
   }
 
+  async function dragMove(file: Artifact, target: Folder) {
+    const startedAt = listUrl.current
+    try {
+      await moveFile(file, target.id)
+      if (startedAt === listUrl.current && selected === file.id) removed(file.id)
+      void revalidate()
+      movedNotice(file, target.name, () => void revalidate())
+    } catch (error) {
+      toast(failure(error))
+    }
+  }
+
   // Changes the URL the way the search box does: in place, not as a new history entry.
   function setSearch(change: (params: URLSearchParams) => void) {
     setParams((current) => {
@@ -372,6 +395,15 @@ export function Component() {
   const folderCount = rows.length - items.length
   const errors = uploads.filter(({ state }) => state === 'error')
   const uploadUrl = `${window.location.origin}${api}/files${data.folder ? `?folder=${data.folder}` : ''}`
+
+  const moreRows = (items.length < total && (
+            <p className="list-note">
+              <button type="button" className="button ghost" onClick={() => void loadMore()} disabled={more === 'loading'}>
+                {more === 'loading' ? 'loading…' : `show more (${total - items.length} left)`}
+              </button>
+              {more !== 'idle' && more !== 'loading' && <span role="alert"> {more}</span>}
+            </p>
+          ))
 
   if (!data.listing) {
     return <PageState title="folder not found" page="artifacts" header={<Crumbs path={[]} current="not found" />}
@@ -416,7 +448,8 @@ export function Component() {
           {(close) => <NewFolder parent={data.folder} onCreated={(folder) => {
             // Focus goes to the new row, not back to this button.
             close(false)
-            focusRow.current = `folder-${folder.id}`
+            if (showColumns) void navigate(selectIn(data.folder, `folder-${folder.id}`), { preventScrollReset: true })
+            else focusRow.current = `folder-${folder.id}`
             toast(`created folder ${folder.name}.`)
             void revalidate()
           }} />}
@@ -456,7 +489,15 @@ export function Component() {
         {searching ? 'searching…' : data.q ? `${total} match${total === 1 ? '' : 'es'} for “${data.q}”`
           : `${folderCount} folder${folderCount === 1 ? '' : 's'}, ${total} file${total === 1 ? '' : 's'}`}
       </p>
-      {rows.length === 0 ? (
+      {showColumns ? (
+        <Columns listing={data.listing} folder={data.folder} selected={selected} items={items} more={moreRows}
+          onFolderCommand={setFolderCommand} onFileDelete={() => fileDelete.current?.click()} onMove={dragMove}
+          preview={selected && !selected.startsWith('folder-') && (
+            <Panel key={selected} id={selected} item={items.find(({ id }) => id === selected)} deleteTrigger={fileDelete}
+              onDeleted={(name) => { toast(`deleted ${name}.`); removed(selected); void revalidate() }}
+              onMoved={(artifact) => { moved(artifact); void revalidate() }} onGone={() => void revalidate()} />
+          )} />
+      ) : rows.length === 0 ? (
         data.q ? (
           <div className="empty-state">
             <p>no file names match “{data.q}”{data.everywhere ? ' in any folder' : current ? ` in ${current.name}` : ' at the top level'}.</p>
@@ -499,17 +540,19 @@ export function Component() {
               : <p className="muted">folder not found. it was deleted, or the link is wrong.</p>
             : <Panel key={id} id={id} item={row?.file} onDeleted={(name) => { toast(`deleted ${name}.`); removed(id) }} onMoved={moved} onGone={() => void revalidate()} />}
         >
-          {items.length < total && (
-            <p className="list-note">
-              <button type="button" className="button ghost" onClick={() => void loadMore()} disabled={more === 'loading'}>
-                {more === 'loading' ? 'loading…' : `show more (${total - items.length} left)`}
-              </button>
-              {more !== 'idle' && more !== 'loading' && <span role="alert"> {more}</span>}
-            </p>
-          )}
+          {moreRows}
         </ListDetail>
       )}
 
+      {showColumns && folderCommand && <FolderCommandDialog key={folderCommand.folder.id} command={folderCommand}
+        onClose={() => setFolderCommand(null)} onRenamed={() => void revalidate()}
+        onDeleted={() => {
+          const { folder } = folderCommand
+          toast(`deleted folder ${folder.name}.`)
+          if (path.some(({ id }) => id === folder.id) || selected === `folder-${folder.id}`) {
+            void navigate(folderUrl(folder.parent_id), { replace: true })
+          } else void revalidate()
+        }} />}
       {dragging && <div className="drop-target" aria-hidden="true">drop to upload{current ? ` into ${current.name}` : ''}</div>}
     </main>
   )
@@ -555,10 +598,31 @@ function NameInput({ id, defaultValue, invalid, describedBy, label }: { id?: str
   )
 }
 
+function FolderCommandDialog({ command, onClose, onRenamed, onDeleted }: {
+  command: FolderCommand; onClose: () => void; onRenamed: () => void; onDeleted: () => void
+}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const element = dialog.current!
+    element.showModal()
+    element.querySelector<HTMLElement>(command.mode === 'rename' ? 'input' : 'button.ghost')?.focus()
+  }, [command.mode])
+  const label = `${command.mode === 'rename' ? 'rename' : 'delete'} ${command.folder.name}`
+  const close = () => dialog.current?.close()
+  return <dialog ref={dialog} className="finder-command" aria-label={label} onClose={onClose}>
+    <FolderActions folder={command.folder} initialMode={command.mode} onCancel={close}
+      onRenamed={() => { close(); onRenamed() }} onDeleted={() => { close(); onDeleted() }} />
+  </dialog>
+}
+
 // Rename, or delete when empty: the panel of a selected folder and the menu of the current folder.
 // `empty` is known in the folder's own menu; false offers no delete. Undefined leaves it to the API.
-function FolderActions({ folder, empty, onRenamed, onDeleted }: { folder: Crumb; empty?: boolean; onRenamed: () => void; onDeleted: () => void }) {
-  const [mode, setMode] = useState<'idle' | 'rename' | 'confirm'>('idle')
+function FolderActions({ folder, empty, onRenamed, onDeleted, initialMode = 'idle', onCancel }: {
+  folder: Crumb; empty?: boolean; onRenamed: () => void; onDeleted: () => void;
+  initialMode?: 'idle' | FolderCommand['mode']; onCancel?: () => void
+}) {
+  const [mode, setMode] = useState(initialMode)
+  const cancel = () => { setMode('idle'); setError(''); onCancel?.() }
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const renameButton = useRef<HTMLButtonElement>(null)
@@ -613,7 +677,7 @@ function FolderActions({ folder, empty, onRenamed, onDeleted }: { folder: Crumb;
         }}>
           <NameInput label="folder name" defaultValue={folder.name} invalid={!!error} />
           <button type="submit" className="button primary" disabled={busy}>{busy ? 'saving…' : 'save'}</button>
-          <button type="button" className="button ghost" onClick={() => { setMode('idle'); setError('') }} disabled={busy}>cancel</button>
+          <button type="button" className="button ghost" onClick={cancel} disabled={busy}>cancel</button>
         </form>
       ) : mode === 'confirm' ? (
         <span className="confirm">
@@ -623,7 +687,7 @@ function FolderActions({ folder, empty, onRenamed, onDeleted }: { folder: Crumb;
             onDeleted()
           })}>{busy ? 'deleting…' : 'delete'}</button>
           {/* Focus on cancel, so enter does not delete. */}
-          <button type="button" className="button ghost" autoFocus onClick={() => { setMode('idle'); setError('') }} disabled={busy}>cancel</button>
+          <button type="button" className="button ghost" autoFocus onClick={cancel} disabled={busy}>cancel</button>
         </span>
       ) : (
         <span className="actions">
@@ -653,8 +717,8 @@ function FolderPanel({ folder, onRenamed, onDeleted }: { folder: Folder; onRenam
 
 // The selected file: from the loaded rows, else fetched by id (a reload on a later page, or a shared link).
 // A listed file found deleted (in another tab, with curl) refreshes the list and keeps its name and kind on show.
-function Panel({ id, item, onDeleted, onMoved, onGone }: {
-  id: string; item?: Artifact; onDeleted: (name: string) => void; onMoved: (artifact: Artifact) => void; onGone: () => void
+function Panel({ id, item, onDeleted, onMoved, onGone, deleteTrigger }: {
+  id: string; item?: Artifact; onDeleted: (name: string) => void; onMoved: (artifact: Artifact) => void; onGone: () => void; deleteTrigger?: { current: HTMLButtonElement | null }
 }) {
   const artifact = useArtifact(id, item)
   const [seen, setSeen] = useState(item)
@@ -671,7 +735,7 @@ function Panel({ id, item, onDeleted, onMoved, onGone }: {
     <>
       <ArtifactHead artifact={artifact} />
       {artifact.folder_path && <Where artifact={artifact} />}
-      <ArtifactView artifact={artifact} onDeleted={() => onDeleted(artifact.name)} onMoved={onMoved}>
+      <ArtifactView artifact={artifact} onDeleted={() => onDeleted(artifact.name)} onMoved={onMoved} deleteTrigger={deleteTrigger}>
         <Link className="button full-page" to={`/artifacts/${artifact.id}`} viewTransition aria-label="full page" title="full page"><Icon name="page" /><span className="label">full page</span></Link>
       </ArtifactView>
     </>

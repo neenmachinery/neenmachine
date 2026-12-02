@@ -1150,3 +1150,38 @@ dialog.tasks-dialog::backdrop { background: var(--scrim); }
   .tasks-label-filter { flex: 1 1 6rem; width: auto; }
   .tasks-row { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Artifacts column view */
+.artifacts .finder { display: flex; flex: 1; flex-direction: column; min-height: 0; border-top: 1px solid var(--line-soft); }
+.finder-main { display: flex; flex: 1; min-height: 0; }
+.finder-strip { display: flex; min-width: 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: thin; }
+.finder-col { display: flex; flex-direction: column; flex: 0 0 220px; min-width: 0; border-right: 1px solid var(--line-soft); }
+.finder-col:has(+ .finder-col) { background: var(--bg-sidebar); }
+.finder-rows { flex: 1; min-height: 0; padding: 4px; overflow-y: auto; }
+.finder-rows:focus-visible { outline-offset: -2px; }
+.finder-row {
+  display: flex; align-items: center; gap: 8px; height: var(--control); padding: 0 8px; border-radius: 4px;
+  font-size: 13px; cursor: default; user-select: none;
+}
+.finder-row .glyph { flex: none; color: var(--muted); }
+.finder-row > * { pointer-events: none; }
+@media (hover: hover) { .finder-row:hover { background: var(--bg-hover); } }
+.finder-row[aria-selected=true] { background: var(--bg-selected); }
+.finder-rows:focus .finder-row[aria-selected=true] { font-weight: 600; }
+.finder-row.drop { background: color-mix(in srgb, var(--accent) 24%, transparent); }
+.finder-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.finder-size { flex: none; color: var(--muted); font-size: 12px; }
+.finder-note { margin: 0; padding: 8px 12px; color: var(--muted); font-size: 12px; }
+.finder-preview { flex: 1 0 340px; min-width: 0; border-left: 0; overflow: auto; }
+.finder-preview .panel-body { padding-top: 20px; }
+.finder-preview .panel-body > .event-kind:first-child { margin-top: 0; padding-right: 0; }
+.finder-path {
+  display: flex; align-items: center; gap: 2px; min-height: var(--control); padding: 0 12px; overflow-x: auto;
+  border-top: 1px solid var(--line-soft); background: var(--bg-sidebar); font-size: 12px; white-space: nowrap;
+}
+.finder-crumb { display: inline-flex; align-items: center; color: var(--muted); }
+.finder-crumb .glyph { width: 12px; height: 12px; }
+.finder-crumb a { padding: 3px 6px; border-radius: 4px; color: inherit; }
+.finder-crumb a[aria-current] { color: var(--fg); }
+.finder-command { max-width: min(440px, calc(100% - 32px)); border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); }
+.finder-command::backdrop { background: var(--scrim); }
