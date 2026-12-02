@@ -612,6 +612,40 @@ def test_warm_refreshes_entries_that_expire_before_the_next_poll(
     assert len(calls) == 2
 
 
+def test_warm_stops_at_its_deadline_when_the_upstream_hangs(
+    request_detail, monkeypatch
+):
+    calls, now = [], [1000.0]
+
+    def hang(path, accept=None):  # every request runs into its 10 s timeout
+        calls.append(path)
+        now[0] += 10
+        raise github.GitHubError("timeout", "GitHub query timed out")
+
+    monkeypatch.setattr(github, "_get", hang)
+    monkeypatch.setattr(detail, "monotonic", lambda: now[0])
+    poll = _poll_github_with(
+        monkeypatch,
+        [
+            Event(
+                "github",
+                "issue_opened",
+                "o",
+                f"{_GH}/issues/{n}",
+                _REPO,
+                "e",
+                _AT,
+                f"i{n}",
+                {},
+            )
+            for n in range(1, 21)
+        ],
+    )
+    poll()
+    # 20 events x 10 s would hold the scheduler thread 200 s; the warm gives up after 60 s.
+    assert len(calls) == 6
+
+
 def test_poll_warms_linear_details(request_detail, monkeypatch):
     from nm_svc_activity import runner
 
