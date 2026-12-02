@@ -47,9 +47,8 @@ export function Columns({ listing, folder, selected, items, preview, more, onFol
     if (event.target !== event.currentTarget || event.defaultPrevented || composing(event) || event.altKey || event.ctrlKey || event.shiftKey) return
     const at = rows.findIndex(({ id }) => id === selection)
     const row = rows[at]
-    const parent = event.key === 'ArrowLeft' && !event.metaKey || event.key === 'ArrowUp' && event.metaKey
     const next = !event.metaKey && listStep(event.key, at, rows.length)
-    if (parent) {
+    if (event.key === 'ArrowLeft' && !event.metaKey) {
       event.preventDefault()
       if (level < last || selected) go(folderUrl(crumbs[level].id), level > 0 ? level - 1 : 0)
       else if (level > 0) go(folderUrl(crumbs[level - 1].id), Math.max(0, level - 2))

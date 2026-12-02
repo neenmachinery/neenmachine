@@ -260,12 +260,17 @@ export function Component() {
     if (document.activeElement === document.body || document.activeElement?.closest('.detail-panel')) row.focus()
   })
 
-  // Backspace goes up one folder, as in Finder.
+  // The page owns going up a folder, including when focus is in the preview.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (showColumns || !shortcuts.artifacts.up.keys.includes(event.key) || !data.folder || ignoreHotkey(event)) return
+      const cmdUp = showColumns && event.key === 'ArrowUp' && event.metaKey
+      if (!cmdUp && (showColumns || !shortcuts.artifacts.up.keys.includes(event.key))) return
+      if (!data.folder || ignoreHotkey(event, cmdUp)) return
+      if (cmdUp && (event.shiftKey || event.isComposing || event.keyCode === 229)) return
       event.preventDefault()
-      navigate(selectIn(path.at(-2)?.id, `folder-${data.folder}`))
+      const parent = path.at(-2)?.id
+      if (cmdUp) void navigate(folderUrl(parent), { preventScrollReset: true })
+      else void navigate(selectIn(parent, `folder-${data.folder}`))
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
