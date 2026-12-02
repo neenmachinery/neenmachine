@@ -1,19 +1,28 @@
+import asyncio
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
+from threading import Barrier, Event
+from zipfile import ZipFile
 
 import pytest
 from fastapi.testclient import TestClient
 from nm_svc_artifacts.app import app
+from nm_svc_artifacts.pages import PagePublisher
 
 _FILES = "/artifacts/api/files"
 _FOLDERS = "/artifacts/api/folders"
+_PAGES = "/artifacts/api/pages"
+_ORIGIN = "https://pages.test:10000"
 
 
 @pytest.fixture
 def blob_root(monkeypatch, tmp_path):
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("NM_PAGES_ORIGIN", _ORIGIN)
     monkeypatch.delenv("NM_ARTIFACTS_DIR", raising=False)
     monkeypatch.setenv("NM_ARTIFACTS_MAX_BYTES", "32")
     return tmp_path / "artifacts" / "blobs"
@@ -384,3 +393,399 @@ def test_startup_migrates_old_artifacts_in_place(blob_root):
                 )
                 assert artifact["folder_id"] is None
                 assert client.get(artifact["raw_url"]).content == data
+
+
+def page_zip(*entries):
+    file = BytesIO()
+    with ZipFile(file, "w") as archive:
+        for path, body in entries:
+            archive.writestr(path, body)
+    return "bundle.zip", file.getvalue()
+
+
+def page_token(root, page_id):
+    with closing(sqlite3.connect(root.parent / "artifacts.db")) as db:
+        return db.execute(
+            """SELECT s.token FROM pages p JOIN page_snapshots s ON s.id = p.current_snapshot_id
+               WHERE p.id = ?""",
+            (page_id,),
+        ).fetchone()[0]
+
+
+def snapshot_bytes(root, token):
+    with closing(sqlite3.connect(root.parent / "artifacts.db")) as db:
+        return {
+            path: (root / digest[:2] / digest).read_bytes()
+            for path, digest in db.execute(
+                """SELECT a.path, a.sha256 FROM page_assets a JOIN page_snapshots s
+                   ON a.snapshot_id = s.id WHERE s.token = ?""",
+                (token,),
+            )
+        }
+
+
+def test_multipart_publication_replaces_and_revokes(artifacts):
+    client, root = artifacts
+    response = client.post(
+        _PAGES, data={"title": "report"}, files={"file": ("report.htm", b"first")}
+    )
+    assert response.status_code == 201, response.text
+    page = response.json()
+    id = page["id"]
+    url = f"{_PAGES}/{id}"
+    token = page_token(root, id)
+    assert page == {
+        "id": id,
+        "url": f"{_ORIGIN}/p/{id}/",
+        "title": "report",
+        "created_at": page["created_at"],
+        "updated_at": page["updated_at"],
+        "size": 5,
+        "file_count": 1,
+    }
+    assert token not in response.text
+    assert snapshot_bytes(root, token) == {"index.html": b"first"}
+    (source,) = client.get(_FILES).json()["items"]
+    with closing(sqlite3.connect(root.parent / "artifacts.db")) as db:
+        (preview,) = db.execute(
+            """SELECT s.token FROM artifact_previews p JOIN page_snapshots s ON s.id = p.snapshot_id
+               WHERE p.artifact_id = ?""",
+            (source["id"],),
+        ).fetchone()
+    assert preview != token
+    assert snapshot_bytes(root, preview) == {"index.html": b"first"}
+    assert client.get(f"/s/{token}/").status_code == 404
+    assert client.put(url, files={"file": ("same.html", b"first")}).status_code == 200
+    next_token = page_token(root, id)
+    assert next_token != token and snapshot_bytes(root, token) == {}
+    assert snapshot_bytes(root, next_token) == {"index.html": b"first"}
+
+    bundle = page_zip(("index.html", b"second"), ("assets/app.js", b"js"))
+    response = client.put(url, files={"file": bundle})
+    assert response.status_code == 200, response.text
+    new_token = page_token(root, id)
+    assert new_token not in response.text
+    assert response.json() == page | {
+        "updated_at": response.json()["updated_at"],
+        "size": 8,
+        "file_count": 2,
+    }
+    assert snapshot_bytes(root, next_token) == {}
+    assert snapshot_bytes(root, new_token) == {
+        "index.html": b"second",
+        "assets/app.js": b"js",
+    }
+    assert client.get(url).json() == response.json()
+    assert client.get(_PAGES).json() == [response.json()]
+    assert client.delete(url).status_code == 204
+    assert client.get(url).status_code == client.delete(url).status_code == 404
+    assert client.get(_PAGES).json() == []
+    assert snapshot_bytes(root, new_token) == {}
+    assert (
+        len(list(root.glob("*/*"))) == 1
+    )  # The original source + preview still own "first".
+    assert client.delete(f"{_FILES}/{source['id']}").status_code == 204
+    assert snapshot_bytes(root, preview) == {}
+    assert list(root.glob("*/*")) == []
+
+
+def test_publish_and_replace_from_sources_survive_source_move_and_delete(artifacts):
+    client, root = artifacts
+    zip_data = page_zip(("index.html", b"zip"), ("app.js", b"js"))
+    response = client.post(_PAGES, files={"file": zip_data})
+    assert response.status_code == 201, response.text
+    uploaded = response.json()
+    assert uploaded["title"] == "bundle.zip"
+    (artifact_zip,) = client.get(_FILES).json()["items"]
+    assert client.get(artifact_zip["raw_url"]).content == zip_data[1]
+    folder = client.post(_FOLDERS, json={"name": "site"}).json()["id"]
+    file = upload(client, "index.html", b"folder")
+    file_url = f"{_FILES}/{file['id']}"
+    assert client.patch(file_url, json={"folder_id": folder}).status_code == 200
+    sources = {
+        "from-artifact": (
+            {"artifact_id": artifact_zip["id"]},
+            {"index.html": b"zip", "app.js": b"js"},
+        ),
+        "from-folder": ({"folder_id": folder}, {"index.html": b"folder"}),
+    }
+    for form, (payload, tree) in sources.items():
+        created = client.post(f"{_PAGES}/{form}", json=payload | {"title": form})
+        assert created.status_code == 201, created.text
+        token = page_token(root, created.json()["id"])
+        assert token not in created.text
+        assert snapshot_bytes(root, token) == tree
+        old = page_token(root, uploaded["id"])
+        replaced = client.put(f"{_PAGES}/{uploaded['id']}/{form}", json=payload)
+        assert replaced.status_code == 200, replaced.text
+        new = page_token(root, uploaded["id"])
+        assert new not in replaced.text
+        assert replaced.json()["url"] == uploaded["url"]
+        assert snapshot_bytes(root, old) == {}
+        assert snapshot_bytes(root, new) == tree
+
+    assert client.patch(file_url, json={"folder_id": None}).status_code == 200
+    assert client.delete(f"{_FOLDERS}/{folder}").status_code == 204
+    assert client.delete(file_url).status_code == 204
+    assert client.delete(f"{_FILES}/{artifact_zip['id']}").status_code == 204
+    for page in client.get(_PAGES).json():
+        expected = b"zip" if page["title"] == "from-artifact" else b"folder"
+        assert (
+            snapshot_bytes(root, page_token(root, page["id"]))["index.html"] == expected
+        )
+
+
+def test_publication_failure_preserves_pointer_token_and_bytes(artifacts):
+    client, root = artifacts
+    id = client.post(_PAGES, files={"file": ("old.html", b"old")}).json()["id"]
+    url = f"{_PAGES}/{id}"
+    facts = client.get(url).json()
+    old_token = page_token(root, id)
+    invalid = page_zip(("index.html", b"new"), ("last.html", b"<base href='/'>"))
+    assert client.put(url, files={"file": invalid}).status_code == 422
+    assert client.post(_PAGES, files={"file": invalid}).status_code == 422
+    assert (
+        client.put(f"{url}/from-artifact", json={"artifact_id": "missing"}).status_code
+        == 404
+    )
+    assert (
+        client.put(f"{url}/from-folder", json={"folder_id": "missing"}).status_code
+        == 404
+    )
+    with closing(sqlite3.connect(root.parent / "artifacts.db")) as db:
+        db.executescript("""
+            CREATE TABLE reject_commit (id REFERENCES page_snapshots(id) DEFERRABLE INITIALLY DEFERRED);
+            CREATE TRIGGER reject_replacement AFTER UPDATE ON pages
+            BEGIN INSERT INTO reject_commit VALUES ('missing'); END;
+            CREATE TRIGGER reject_preview AFTER INSERT ON artifact_previews
+            BEGIN INSERT INTO reject_commit VALUES ('missing'); END;
+        """)
+    with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
+        client.put(url, files={"file": ("new.html", b"new")})
+    with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
+        client.post(_FILES, files={"file": ("new.html", b"new")})
+    with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
+        client.post(_PAGES, files={"file": ("new.html", b"new")})
+    assert client.get(_PAGES).json() == [facts]
+    assert page_token(root, id) == old_token
+    assert snapshot_bytes(root, old_token) == {"index.html": b"old"}
+    assert len(client.get(_FILES).json()["items"]) == 1
+    assert [blob.read_bytes() for blob in root.glob("*/*")] == [b"old"]
+
+
+def test_concurrent_replacements_serialize_through_api(artifacts):
+    client, root = artifacts
+    page = client.post(_PAGES, files={"file": ("old.html", b"old")}).json()
+    id = page["id"]
+    url = f"{_PAGES}/{id}"
+    old = page_token(root, id)
+    with closing(sqlite3.connect(root.parent / "artifacts.db")) as db:
+        db.executescript("""
+            CREATE TABLE replacements (old_token TEXT, new_token TEXT);
+            CREATE TRIGGER audit AFTER UPDATE ON pages BEGIN
+                INSERT INTO replacements VALUES (
+                    (SELECT token FROM page_snapshots WHERE id = OLD.current_snapshot_id),
+                    (SELECT token FROM page_snapshots WHERE id = NEW.current_snapshot_id));
+            END;
+        """)
+    barrier = Barrier(2, timeout=5)
+
+    def replace(bundle):
+        barrier.wait()
+        response = client.put(url, files={"file": bundle})
+        assert response.status_code == 200, response.text
+        assert response.json()["url"] == page["url"]
+        return response.json()["file_count"]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(
+            pool.map(
+                replace,
+                [
+                    ("first.html", b"first"),
+                    page_zip(("index.html", b"second"), ("app.js", b"js")),
+                ],
+                timeout=10,
+            )
+        )
+    assert results == [1, 2]
+    with closing(sqlite3.connect(root.parent / "artifacts.db")) as db:
+        (before, middle), (after, final) = db.execute(
+            "SELECT * FROM replacements ORDER BY rowid"
+        ).fetchall()
+    assert before == old and middle == after and len({old, middle, final}) == 3
+    assert page_token(root, id) == final
+    assert snapshot_bytes(root, old) == snapshot_bytes(root, middle) == {}
+    assert snapshot_bytes(root, final) in (
+        {"index.html": b"first"},
+        {"index.html": b"second", "app.js": b"js"},
+    )
+
+
+def test_publication_multipart_bounds_and_shape(artifacts, monkeypatch):
+    client, root = artifacts
+    monkeypatch.setattr("nm_svc_artifacts.app.MAX_ARCHIVE_BYTES", 8)
+    field = ("file", ("report.html", b"report"))
+    assert client.post(_PAGES, files=[field, field]).status_code == 422
+    assert (
+        client.post(_PAGES, files=[field, ("name", (None, "no alias"))]).status_code
+        == 422
+    )
+    assert (
+        client.post(_PAGES, files={"file": ("large.zip", b"123456789")}).status_code
+        == 413
+    )
+    assert (
+        client.post(_PAGES, files={"file": ("other.txt", b"report")}).status_code == 422
+    )
+    assert (
+        client.post(
+            _PAGES,
+            headers={"Content-Type": "multipart/form-data; boundary=cut"},
+            content=(
+                b'--cut\r\nContent-Disposition: form-data; name="file"; filename="report.html"\r\n\r\nx'
+            ),
+        ).status_code
+        == 422
+    )
+    assert client.get(_PAGES).json() == []
+    assert client.get(_FILES).json()["items"] == []
+    assert list(root.iterdir()) == []
+
+
+def test_publication_uses_request_guard_and_configured_origin(artifacts):
+    client, _ = artifacts
+    file = {"file": ("report.html", b"report")}
+    assert (
+        client.post(_PAGES, files=file, headers={"Origin": "null"}).status_code == 403
+    )
+    response = client.post(
+        _PAGES,
+        files=file,
+        headers={
+            "Host": "main.test",
+            "Origin": "https://main.test",
+            "Sec-Fetch-Site": "same-origin",
+        },
+    )
+    assert response.status_code == 201
+    id = response.json()["id"]
+    assert response.json()["url"] == f"{_ORIGIN}/p/{id}/"
+    assert (
+        client.put(f"{_PAGES}/{id}", files=file, headers={"Origin": "null"}).status_code
+        == 403
+    )
+    assert (
+        client.delete(
+            f"{_PAGES}/{id}", headers={"Sec-Fetch-Site": "cross-site"}
+        ).status_code
+        == 403
+    )
+    assert client.get(f"{_PAGES}/{id}").json() == response.json()
+    assert client.get("/artifacts/api/limits").json() == {
+        "max_bytes": 32,
+        "pages": {
+            "max_archive_bytes": 100 * 1024**2,
+            "max_snapshot_bytes": 250 * 1024**2,
+            "max_asset_bytes": 100 * 1024**2,
+            "max_files": 2000,
+            "max_path_bytes": 512,
+            "max_path_segments": 20,
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        None,
+        "",
+        "https://pages.test",
+        "https://pages.test:8443",
+        "https://pages.test:010000",
+        "http://pages.test:10000",
+        "https://pages.test:10000/",
+        "https://pages.test:10000/p",
+        "https://pages.test:10000?",
+        "https://pages.test:10000#",
+        "https://user@pages.test:10000",
+        "https://*.test:10000",
+        "https://pages.test:10000\n",
+        "https://-pages.test:10000",
+    ],
+)
+def test_invalid_pages_origin_fails_startup(blob_root, monkeypatch, origin):
+    if origin is None:
+        monkeypatch.delenv("NM_PAGES_ORIGIN")
+    else:
+        monkeypatch.setenv("NM_PAGES_ORIGIN", origin)
+    with pytest.raises(ValueError, match="NM_PAGES_ORIGIN"), TestClient(app):
+        pytest.fail("invalid origin accepted")
+    assert not blob_root.exists()
+
+
+def test_disconnect_before_publication_commit_rolls_back(artifacts, monkeypatch):
+    client, root = artifacts
+    page = client.post(_PAGES, files={"file": ("old.html", b"old")}).json()
+    id = page["id"]
+    token = page_token(root, id)
+    staged = Event()
+    resume = Event()
+    create_snapshot = PagePublisher._create_snapshot
+
+    def pause_after_staging(*args):
+        snapshot = create_snapshot(*args)
+        staged.set()
+        assert resume.wait(5)
+        return snapshot
+
+    monkeypatch.setattr(PagePublisher, "_create_snapshot", pause_after_staging)
+    request = client.build_request(
+        "PUT", f"{_PAGES}/{id}", files={"file": ("new.html", b"new")}
+    )
+    body = request.read()
+
+    async def drive_request():
+        received_body = False
+        messages = []
+
+        async def receive():
+            nonlocal received_body
+            if not received_body:
+                received_body = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            assert await asyncio.to_thread(staged.wait, 5)
+            asyncio.get_running_loop().call_soon(resume.set)
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            messages.append(message)
+
+        await asyncio.wait_for(
+            app(
+                {
+                    "type": "http",
+                    "method": "PUT",
+                    "path": request.url.path,
+                    "headers": [
+                        (name.lower(), value) for name, value in request.headers.raw
+                    ],
+                    "query_string": b"",
+                },
+                receive,
+                send,
+            ),
+            10,
+        )
+        return messages
+
+    try:
+        messages = client.portal.call(drive_request)
+    finally:
+        resume.set()
+    assert messages[0]["status"] == 400, messages
+    assert client.get(f"{_PAGES}/{id}").json() == page
+    assert page_token(root, id) == token
+    assert snapshot_bytes(root, token) == {"index.html": b"old"}
+    assert [blob.read_bytes() for blob in root.glob("*/*")] == [b"old"]
+    assert not list(root.glob(".upload-*"))

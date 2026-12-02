@@ -42,7 +42,7 @@ def bundle(*entries):
 def artifact(store, name, data, folder_id=None):
     with store.stage() as file:
         file.write(data)
-        return store.add(
+        return PagePublisher(store).add_artifact(
             file,
             name,
             "application/octet-stream",
@@ -241,7 +241,7 @@ def test_commit_failure_preserves_existing_records_and_bytes(store):
     with store.pin(source["id"]) as (_, blob, _):
         assert blob.read_bytes() == b"shared"
         assert set(store.root.glob("*/*")) == {blob}
-    assert store.db.execute("SELECT count(*) FROM page_snapshots").fetchone()[0] == 1
+    assert store.db.execute("SELECT count(*) FROM page_snapshots").fetchone()[0] == 2
 
 
 def test_shared_bytes_survive_recovery_source_deletion_and_active_reader(store):
@@ -273,13 +273,12 @@ def test_shared_bytes_survive_recovery_source_deletion_and_active_reader(store):
 def test_artifact_delete_revokes_only_its_owned_preview(store):
     publisher = PagePublisher(store)
     source = artifact(store, "preview.html", b"shared")
-    preview = publisher.create_snapshot(ArtifactSource(source["id"]))
+    preview_token = store.db.execute(
+        """SELECT s.token FROM artifact_previews p JOIN page_snapshots s ON p.snapshot_id = s.id
+           WHERE p.artifact_id = ?""",
+        (source["id"],),
+    ).fetchone()[0]
     published = publisher.create_snapshot(ArtifactSource(source["id"]))
-    # 1b will bind the preview in the upload transaction.
-    with store.db:
-        store.db.execute(
-            "INSERT INTO artifact_previews VALUES (?, ?)", (source["id"], preview.id)
-        )
     assert store.delete(source["id"])
-    assert read(publisher, preview.token) is None
+    assert read(publisher, preview_token) is None
     assert read(publisher, published.token) == ("text/html", b"shared")

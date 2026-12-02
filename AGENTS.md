@@ -93,6 +93,46 @@ move blobs to an ssd from the deploy checkout:
 
 if verification fails, roll back while the old copy is still intact: run `bin/nm down artifacts`, unset `NM_ARTIFACTS_DIR` in `.env` and the shell if exported, then run `bin/nm up artifacts`.
 
+## publish pages
+
+send these commands to the main app, not the pages origin. replace the host and id placeholders. multipart create also saves the source as an artifact. replacement keeps the page `url` and replaces the whole tree; it does not save another source artifact. the publication API returns the stable link, not a snapshot token. the link needs the separate pages delivery slice to open.
+
+```sh
+api='https://<machine>.<tailnet>.ts.net/artifacts/api'
+pages="$api/pages"
+page="$pages/<page-id>"
+curl -fsS -F file=@report.html -F title=Report "$pages"
+curl -fsS -F file=@bundle.zip "$pages"
+curl -fsS --json '{"artifact_id":"<artifact-id>","title":"Report"}' "$pages/from-artifact"
+curl -fsS --json '{"folder_id":"<folder-id>","title":"Report"}' "$pages/from-folder"
+curl -fsS "$pages"
+curl -fsS "$page"
+curl -fsS -X PUT -F file=@bundle.zip "$page"
+curl -fsS -X PUT --json '{"artifact_id":"<artifact-id>"}' "$page/from-artifact"
+curl -fsS -X PUT --json '{"folder_id":"<folder-id>"}' "$page/from-folder"
+curl -fsS -X DELETE "$page"
+curl -fsS "$api/limits"
+```
+
+artifacts startup requires `NM_PAGES_ORIGIN=https://<machine>.<tailnet>.ts.net:10000` with no trailing slash. publish a built ZIP or folder with `index.html` at its root; a standalone `.html` or `.htm` becomes `index.html`. use relative asset paths. authored `<base>`, root-absolute paths, server router fallback, and direct relative classic or module workers are unsupported. do not use external APIs, forms, popups, or persistent storage. only script and stylesheet loads from jsdelivr, unpkg, cdnjs, and esm.sh are allowed outside the pages origin.
+
+for a worker, resolve its module and assets against the document URL before passing them to a blob **classic** worker. do not set `{ type: 'module' }` on the worker:
+
+```js
+const script = new URL('./worker.mjs', location.href).href
+const asset = new URL('./data.json', location.href).href
+const workerUrl = URL.createObjectURL(new Blob([`
+  onmessage = async ({ data: { script, asset } }) => {
+    await import(script)
+    postMessage(await (await fetch(asset)).json())
+  }
+`], { type: 'text/javascript' }))
+const worker = new Worker(workerUrl)
+worker.onmessage = ({ data }) => console.log(data)
+worker.postMessage({ script, asset })
+URL.revokeObjectURL(workerUrl)
+```
+
 ## security
 
 - tailnet access is the access control; there is no app login. keep Funnel off. Serve documents that it strips caller-supplied `Tailscale-User-*` identity fields and adds the authenticated user's fields when available. Caddy passes those fields through. local processes that can reach loopback (including same-user processes) are trusted and can supply arbitrary headers. never expose Caddy or uvicorn directly.

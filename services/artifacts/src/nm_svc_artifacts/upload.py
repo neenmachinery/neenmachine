@@ -10,7 +10,9 @@ from python_multipart.multipart import parse_options_header
 from starlette.requests import ClientDisconnect
 
 
-async def read_upload(request: Request, target: BinaryIO, max_bytes: int):
+async def read_upload(
+    request: Request, target: BinaryIO, max_bytes: int, *, text_field: bytes | None
+):
     media_type, options = parse_options_header(request.headers.get("content-type"))
     if media_type.lower() != b"multipart/form-data" or not options.get(b"boundary"):
         raise HTTPException(422, "Expected multipart/form-data with a file field")
@@ -19,7 +21,7 @@ async def read_upload(request: Request, target: BinaryIO, max_bytes: int):
     size = 0
     filename = None
     mime = b""
-    name = bytearray()
+    text = bytearray()
     part = b""
     seen = set()
     headers = {}
@@ -38,11 +40,11 @@ async def read_upload(request: Request, target: BinaryIO, max_bytes: int):
         part = params.get(b"name")
         if (
             disposition.lower() != b"form-data"
-            or part not in (b"file", b"name")
+            or (part != b"file" and (text_field is None or part != text_field))
             or part in seen
             or ((part == b"file") != (b"filename" in params))
         ):
-            raise HTTPException(422, "Expected one file field and an optional name")
+            raise HTTPException(422, "Unexpected or duplicate multipart field")
         seen.add(part)
         if part == b"file":
             filename = params[b"filename"]
@@ -59,9 +61,9 @@ async def read_upload(request: Request, target: BinaryIO, max_bytes: int):
             target.write(chunk)
             digest.update(chunk)
         else:
-            if len(name) + end - start > 8192:
-                raise HTTPException(422, "Name field exceeds 8192 bytes")
-            name.extend(data[start:end])
+            if len(text) + end - start > 8192:
+                raise HTTPException(422, "Text field exceeds 8192 bytes")
+            text.extend(data[start:end])
 
     def on_end():
         nonlocal finished
@@ -96,9 +98,9 @@ async def read_upload(request: Request, target: BinaryIO, max_bytes: int):
     # MultipartParser.finalize does not reject a truncated body.
     if not finished or filename is None:
         raise HTTPException(422, "A complete file field is required")
-    display_name = name if b"name" in seen else filename
     return (
-        display_name.decode("utf-8", "replace"),
+        filename.decode("utf-8", "replace"),
+        text.decode("utf-8", "replace") if text_field in seen else None,
         mime.decode("ascii", "replace"),
         size,
         digest.hexdigest(),
