@@ -390,13 +390,15 @@ def _refresh(event: dict, repo_root: Path) -> tuple[int, dict]:
 def warm(events: list[dict], repo_root: Path) -> None:
     """Prefetch details that would not be cached until the next poll, so a first open is a hit.
 
-    Stops at the first upstream or config failure (incl. rate limits) to spare the quota.
+    Stops at a failure every later fetch would share (rate limit, missing or rejected
+    credentials: 503) to spare the quota; skips past a failure of one event (502).
     """
+    failed = 0
     for done, event in enumerate(events):
         if _cached(event["id"], _WARM_AHEAD)[0]:
             continue
         status = _refresh(event, repo_root)[0]
-        if status in (502, 503):
+        if status == 503:
             _LOG.warning(
                 "activity detail warm stopped: %s %s after %d of %d events",
                 event["source"],
@@ -404,7 +406,10 @@ def warm(events: list[dict], repo_root: Path) -> None:
                 done,
                 len(events),
             )
-            return
+            break
+        failed += status == 502
+    if failed:
+        _LOG.warning("activity detail warm skipped %d failed events", failed)
 
 
 def _fetch(event: dict, repo_root: Path) -> tuple[int, dict]:
@@ -421,10 +426,14 @@ def _fetch(event: dict, repo_root: Path) -> tuple[int, dict]:
             payload["detail"] = _local(event)
     except NotConfigured:
         return 503, dict(payload, error=f"{provider} is not configured")
+    except linear.Unavailable:
+        return 503, dict(payload, error="Linear rate limit reached or API key rejected")
     except GitHubError as exc:
         if exc.kind == "allowlist":
             return 403, dict(payload, error="GitHub repository is not allowlisted")
-        if exc.kind in ("config", "auth", "cli_missing"):
+        if exc.kind == "rate_limit":
+            return 503, dict(payload, error="GitHub rate limit reached")
+        if exc.kind in ("config", "auth", "cli_missing") or exc.status == 401:
             return 503, dict(payload, error="GitHub is not configured")
         return 502, dict(payload, error="GitHub detail request failed")
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError):

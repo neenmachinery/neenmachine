@@ -277,7 +277,7 @@ def test_unknown_event(request_detail):
 def test_upstream_errors_keep_the_event(request_detail, monkeypatch):
     def failed(path, accept=None):
         raise github.GitHubError(
-            "http", "upstream body with fake credential", status=401
+            "http", "upstream body with fake credential", status=404
         )
 
     monkeypatch.setattr(github, "_get", failed)
@@ -300,6 +300,14 @@ def test_upstream_errors_keep_the_event(request_detail, monkeypatch):
     response = request_detail("github", "issue_opened", f"{_GH}/issues/7")
     assert response.status_code == 403
     assert response.json()["event"]["id"] == 3 and response.json()["detail"] is None
+
+    def rejected(path, accept=None):
+        raise github.GitHubError("http", "bad credentials", status=401)
+
+    monkeypatch.setenv("NM_GITHUB_REPOS", _REPO)
+    monkeypatch.setattr(github, "_get", rejected)
+    response = request_detail("github", "issue_opened", f"{_GH}/issues/7")
+    assert response.status_code == 503  # a rejected token fails every request
 
 
 def test_missing_lookup_data_is_not_an_upstream_error(request_detail):
@@ -561,3 +569,55 @@ def test_poll_warms_linear_details(request_detail, monkeypatch):
     runner.poll_linear()
     # Bounded: the newest 20 (here also the ones the poll just stored), Linear only.
     assert len(fetched) == 20 and "ENG-30" in fetched and "ENG-10" not in fetched
+
+
+def test_warm_skips_one_failing_event_and_stops_at_a_rate_limit(
+    request_detail, monkeypatch
+):
+    from nm_svc_activity import runner
+
+    fetched, rate_limited, batch = [], [False], []
+
+    class Connection:
+        def __init__(self, host, *, timeout):
+            pass
+
+        def request(self, method, path, body, headers):
+            fetched.append(json.loads(body)["variables"]["issue"])
+
+        def getresponse(self):
+            if rate_limited[0]:
+                status, body = (
+                    400,
+                    {"errors": [{"extensions": {"code": "RATELIMITED"}}]},
+                )
+            elif fetched[-1] == "ENG-3":  # this one issue always fails
+                status, body = 200, {"errors": [{"message": "Entity not found"}]}
+            else:
+                status, body = 200, _fixture("linear")
+            response = io.BytesIO(json.dumps(body).encode())
+            response.status = status
+            return response
+
+        def close(self):
+            pass
+
+    def event(n):
+        url = f"https://linear.app/example/issue/ENG-{n}/title"
+        return Event("linear", "comment", "c", url, "ENG", "example", _AT, f"l{n}", {})
+
+    monkeypatch.setenv("LINEAR_API_KEY", "lin_api_fake")
+    monkeypatch.setattr(linear, "HTTPSConnection", Connection)
+    monkeypatch.setattr(linear, "poll", lambda cursor: (batch, cursor))
+    batch[:] = [event(n) for n in range(1, 6)]
+    runner.poll_linear()
+    # The failing issue in the middle does not stop the warm; the others are cached.
+    assert sorted(fetched) == [f"ENG-{n}" for n in range(1, 6)]
+    assert len(detail._cache) == 4
+
+    # A rate limit fails for every later issue too: the warm stops at the first one.
+    fetched.clear()
+    rate_limited[0] = True
+    batch[:] = [event(n) for n in range(6, 9)]
+    runner.poll_linear()
+    assert len(fetched) == 1
