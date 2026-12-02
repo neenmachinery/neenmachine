@@ -1,39 +1,8 @@
-import { type KeyboardEvent as KeyEvent, type MouseEvent, type PointerEvent, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { type KeyboardEvent as KeyEvent, type MouseEvent, type PointerEvent, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router'
+import { ariaKeys, caps, mac, type Shortcut, shortcuts } from './shortcuts'
 import { Toaster } from './Toast'
-import { caretKey, composing, ignoreHotkey, listStep, Menu, type Option, OptionList, underModal } from './ui'
-
-// 16px line icons, drawn with currentColor so they follow the nav text color.
-export const paths: Record<string, string> = {
-  home: 'M2.5 7.25 8 2.75l5.5 4.5v6.25h-3.75V10h-3.5v3.5H2.5Z',
-  activity: 'M1.75 8.25h2.75l2-5 3 9.5 2-4.5h2.75',
-  artifacts: 'M1.75 4.25v8.5h12.5v-7H8l-1.5-1.5Z',
-  hello: 'M2.25 3.25h11.5v7.5H7l-3 2.5v-2.5H2.25Z',
-  relay: 'M2.5 5.5h10.5M10.5 3l2.5 2.5-2.5 2.5M13.5 10.5H3M5.5 8 3 10.5 5.5 13',
-  page: 'M3.5 1.75h6l3 3v9.5h-9Z',
-  menu: 'M2.5 4.5h11M2.5 8h11M2.5 11.5h11',
-  close: 'M4 4l8 8M12 4l-8 8',
-  sidebar: 'M2.25 2.75h11.5v10.5H2.25ZM6.25 2.75v10.5',
-  search: 'M7 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10ZM10.75 10.75l3 3',
-}
-
-export function Icon({ name }: { name: string }) {
-  return (
-    <svg className="icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-      <path d={paths[name] ?? paths.page} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  )
-}
-
-// The page's slim top bar: the title on the left, the page's actions on the right.
-export function PageHeader({ title, children }: { title: ReactNode; children?: ReactNode }) {
-  return (
-    <header className="page-header">
-      <h1>{title}</h1>
-      {children && <div className="page-actions">{children}</div>}
-    </header>
-  )
-}
+import { caretKey, composing, Icon, ignoreHotkey, listStep, Menu, type Option, OptionList, underModal } from './ui'
 
 // localStorage that may throw (blocked site data): reads give null, writes are skipped.
 const stored = (key: string) => {
@@ -161,7 +130,7 @@ export function AppShell({ pages, revision }: { pages: { path: string; name: str
   }
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== '[' || ignoreHotkey(event)) return
+      if (!shortcuts.everywhere.sidebar.keys.includes(event.key) || ignoreHotkey(event)) return
       event.preventDefault()
       toggle()
     }
@@ -191,17 +160,17 @@ export function AppShell({ pages, revision }: { pages: { path: string; name: str
             <span className="brand-mark" aria-hidden="true">n</span><span className="nav-label">neenmachine</span>
           </NavLink>
           <button type="button" className="icon-button" aria-haspopup="dialog" aria-expanded={palette} aria-label="go to a page or search"
-            aria-keyshortcuts={mac() ? 'Meta+K' : 'Control+K'}
+            aria-keyshortcuts={ariaKeys(shortcuts.everywhere.palette)}
             onClick={() => { setOpen(false); setPalette(true) }}>
-            <Icon name="search" /><span className="tip" aria-hidden="true">search<kbd>{mac() ? '⌘' : 'ctrl'}</kbd><kbd>k</kbd></span>
+            <Icon name="search" /><span className="tip" aria-hidden="true">search<Caps shortcut={shortcuts.everywhere.palette} /></span>
           </button>
           <button type="button" className="icon-button menu-button" aria-expanded={open} aria-controls="site-nav"
             aria-label={open ? 'close menu' : 'open menu'} onClick={() => setOpen(!open)}>
             <Icon name={open ? 'close' : 'menu'} />
           </button>
           <button type="button" className="icon-button collapse-button" aria-expanded={!collapsed} aria-controls="site-nav"
-            aria-label={collapsed ? 'expand sidebar' : 'collapse sidebar'} aria-keyshortcuts="[" onClick={toggle}>
-            <Icon name="sidebar" /><span className="tip" aria-hidden="true">{collapsed ? 'expand' : 'collapse'} sidebar<kbd>[</kbd></span>
+            aria-label={collapsed ? 'expand sidebar' : 'collapse sidebar'} aria-keyshortcuts={ariaKeys(shortcuts.everywhere.sidebar)} onClick={toggle}>
+            <Icon name="sidebar" /><span className="tip" aria-hidden="true">{collapsed ? 'expand' : 'collapse'} sidebar<Caps shortcut={shortcuts.everywhere.sidebar} /></span>
           </button>
         </div>
         <nav id="site-nav" aria-label="pages" className={open ? 'open' : undefined}>
@@ -212,7 +181,7 @@ export function AppShell({ pages, revision }: { pages: { path: string; name: str
         </nav>
         <div className="sidebar-foot">
           {revision && !collapsed && <small className="revision" title="deployed git revision">deployed <code>{revision}</code></small>}
-          <Menu label="keyboard shortcuts" icon="help" hotkey="?">{() => <Shortcuts />}</Menu>
+          <Menu label="keyboard shortcuts" icon="help" hotkey={shortcuts.everywhere.help.keys[0]}>{() => <Shortcuts />}</Menu>
         </div>
         {!collapsed && <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={180} max={() => 360} column={() => sidebar.current} />}
       </aside>
@@ -225,27 +194,26 @@ export function AppShell({ pages, revision }: { pages: { path: string; name: str
   )
 }
 
-// ⌘ on a Mac, ctrl elsewhere (the palette key takes either).
-const shortcuts = (mod: string): [string[], string][] => [
-  [['j', 'k'], 'next or previous row (or ↓ ↑)'],
-  [['enter'], 'open the selected row'],
-  [['esc'], 'close the preview'],
-  [['/'], 'search activity or artifacts'],
-  [['backspace'], 'up one folder in artifacts'],
-  [['['], 'collapse or expand the sidebar'],
-  [[mod, 'k'], 'go to a page or search'],
-  [['?'], 'show these shortcuts'],
-]
+// Key caps for one shortcut, from the shortcut table.
+export function Caps({ shortcut }: { shortcut: Shortcut }) {
+  return <>{caps(shortcut).map((cap) => <kbd key={cap}>{cap}</kbd>)}</>
+}
 
+// The `?` help: every group of the shortcut table.
 function Shortcuts() {
   return (
     <>
       <p className="shortcuts-title">keyboard shortcuts</p>
-      <dl className="shortcuts">
-        {shortcuts(mac() ? '⌘' : 'ctrl').map(([keys, what]) => (
-          <div key={what}><dt>{keys.map((key) => <kbd key={key}>{key}</kbd>)}</dt><dd>{what}</dd></div>
-        ))}
-      </dl>
+      {Object.entries(shortcuts).map(([group, rows]) => (
+        <section key={group} aria-label={group}>
+          <p className="shortcuts-group">{group}</p>
+          <dl className="shortcuts">
+            {Object.values(rows).map((shortcut: Shortcut) => (
+              <div key={shortcut.what}><dt><Caps shortcut={shortcut} /></dt><dd>{shortcut.what}</dd></div>
+            ))}
+          </dl>
+        </section>
+      ))}
     </>
   )
 }
@@ -262,11 +230,9 @@ function fullTextTip(event: MouseEvent) {
   else target.removeAttribute('title')
 }
 
-export const mac = () => /Mac|iPhone|iPad/.test(navigator.platform)
-
 // ⌘K on a Mac (where ctrl+K is kill-line in text fields), ctrl+K elsewhere.
 const paletteKey = (event: KeyboardEvent) =>
-  (mac() ? event.metaKey : event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k'
+  (mac() ? event.metaKey : event.ctrlKey) && !event.altKey && !event.shiftKey && shortcuts.everywhere.palette.keys.includes(event.key.toLowerCase())
 
 // The palette's rows for the typed text: the pages whose name or path holds it, then, for any text,
 // a search of activity titles and of artifact names everywhere. The value is the URL to open.
@@ -331,7 +297,9 @@ function Palette({ pages, onClose }: { pages: { path: string; name: string }[]; 
           autoComplete="off" spellCheck={false} enterKeyHint="go"
           value={text} onChange={(event) => { setText(event.target.value); setIndex(0) }} />
         <OptionList id={id} options={options} active={index} onActive={setIndex} onPick={pick} aria-label="pages and searches" />
-        <p className="palette-foot" aria-hidden="true"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>↵</kbd> open</span><span><kbd>esc</kbd> close</span></p>
+        <p className="palette-foot" aria-hidden="true">
+          {Object.values(shortcuts['menus and the palette']).map((shortcut) => <span key={shortcut.what}><Caps shortcut={shortcut} /> {shortcut.what}</span>)}
+        </p>
       </div>
     </dialog>
   )

@@ -1,5 +1,5 @@
 import { type FocusEvent, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
-import { Icon } from './AppShell'
+import { Icon } from './ui'
 
 type Action = { label: string; run: () => void }
 type Item = { id: number; text: string; action?: Action }

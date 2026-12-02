@@ -1,13 +1,13 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useNavigate, useNavigation, useRevalidator, useSearchParams } from 'react-router'
 import { readJson } from '../api'
-import { Icon, PageHeader } from '../AppShell'
 import { ListDetail } from '../ListDetail'
 import { usePrefetchTextWorker } from '../textWorker'
 import { size } from '../size'
 import { Time } from '../Time'
 import { toast } from '../Toast'
-import { CutStart, Glyph, ignoreHotkey, Menu, PageState, SearchField, underModal } from '../ui'
+import { shortcuts } from '../shortcuts'
+import { CutStart, Glyph, Icon, ignoreHotkey, Menu, PageHeader, PageState, SearchField, underModal } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 import { ArtifactHead, useArtifact, Where } from '../ArtifactPreview'
 import { ArtifactView } from './artifact'
@@ -237,7 +237,7 @@ export function Component() {
   // Backspace goes up one folder, as in Finder.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Backspace' || !data.folder || ignoreHotkey(event)) return
+      if (!shortcuts.artifacts.up.keys.includes(event.key) || !data.folder || ignoreHotkey(event)) return
       event.preventDefault()
       navigate(selectIn(path.at(-2)?.id, `folder-${data.folder}`))
     }

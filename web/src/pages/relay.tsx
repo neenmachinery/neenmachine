@@ -1,12 +1,11 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
-import { PageHeader } from '../AppShell'
 import { ListDetail } from '../ListDetail'
 import { Markdown } from '../Markdown'
 import { toast } from '../Toast'
 import { Ago, Time } from '../Time'
 import { readJson } from '../api'
-import { CutStart, Menu } from '../ui'
+import { CutStart, Menu, PageHeader } from '../ui'
 import { CopyButton, shellQuote } from './artifacts'
 
 // Admin view of the agent relay: who is enrolled, who is joined, and what was sent. It only watches,

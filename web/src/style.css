@@ -171,7 +171,7 @@ h2 { margin: 2rem 0 .75rem; font-size: 15px; font-weight: 600; }
 }
 /* Inset, so the ring is not clipped at a panel edge. */
 .icon-button:focus-visible { outline-offset: -2px; }
-@media (hover: hover) { .icon-button:hover { background: var(--bg-hover); color: var(--fg); } }
+@media (hover: hover) { .icon-button:hover:not(:disabled) { background: var(--bg-hover); color: var(--fg); } }
 @media (pointer: coarse) {
   /* 44px controls keep 8px of air in the header; sidebar rows are 44px like every other touch control. */
   :root { --header-height: 60px; --control: var(--target); }
@@ -180,6 +180,20 @@ h2 { margin: 2rem 0 .75rem; font-size: 15px; font-weight: 600; }
   .sidebar-top { height: var(--target); }
   .brand, .sidebar nav a { box-sizing: border-box; min-height: var(--target); }
 }
+
+/* Press, focus and disabled states, one set for every control (buttons, icon buttons, tabs, chips, crumbs, nav and
+   menu rows). Hover tints only where there is a pointer that hovers. A press shows at once in the selected tint, with
+   no motion, so a tap, a click and a key press look the same. Focus is the accent ring. Disabled is faded and inert. */
+.button:active:not(:disabled), .icon-button:active:not(:disabled), :is(.crumbs a, .sidebar nav a, .file-list a, .picker-list button,
+  .tasks-choices label, .segmented label:not(:has(:checked))):active {
+  background: var(--bg-selected); color: var(--fg); transition-duration: 0s;
+}
+.button:active:not(:disabled):not(.ghost, .primary) { border-color: var(--line-strong); }
+.button.primary:active:not(:disabled) { background: color-mix(in srgb, var(--accent) 78%, black); color: var(--on-accent); }
+.button.danger:active:not(:disabled) { color: var(--red); }
+:is(.icon-button, .picker-list button):disabled { opacity: .35; cursor: default; }
+.artifacts .page-actions .menu-anchor > .button:active:not(:disabled) { background: var(--bg-selected); color: var(--fg); }
+.viewer-button:active:not(:disabled), .viewer-nav:active { background: rgb(255 255 255 / .16); color: #fff; }
 
 /* Key caps (help, palette foot, search hint): the system font, so ↑ ↓ ↵ ⌘ are full size and centered. */
 :is(.shortcuts, .palette-foot, .search-field, .keys, .tip, .key-hint) kbd {
@@ -194,7 +208,7 @@ h2 { margin: 2rem 0 .75rem; font-size: 15px; font-weight: 600; }
 
 /* Quiet text actions (refresh): look like text, with a full tap target. */
 .text-action { min-height: var(--target); padding: .75rem .35rem; margin: -.75rem -.35rem; border: 0; background: none; color: var(--muted); font: inherit; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: .2em; cursor: pointer; touch-action: manipulation; }
-.text-action:hover:not(:disabled) { color: var(--accent); text-decoration-color: currentColor; }
+@media (hover: hover) { .text-action:hover:not(:disabled) { color: var(--accent); text-decoration-color: currentColor; } }
 .text-action:active:not(:disabled) { color: var(--fg); }
 .text-action:disabled { text-decoration: none; cursor: progress; }
 
@@ -735,7 +749,9 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 /* The popover opens upward from the sidebar's bottom left corner. */
 .sidebar-foot .menu-anchor { position: static; margin-left: auto; }
 .sidebar .menu { top: auto; right: auto; bottom: calc(100% + 4px); left: 0; }
-.shortcuts-title { margin: 0 0 10px; font-weight: 600; }
+.shortcuts-title { margin: 0 0 2px; font-weight: 600; }
+.menu .shortcuts-group { margin: 12px 0 6px; color: var(--faint); font-size: 11px; font-weight: 500; }
+.sidebar .menu { max-height: calc(100dvh - 72px); overflow: auto; overscroll-behavior: contain; }
 .shortcuts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; }
 .shortcuts div { display: contents; }
 .shortcuts dt { display: flex; gap: 4px; }
@@ -953,7 +969,7 @@ dialog.viewer:focus { outline: none; }
   .relay .row { grid-template-columns: minmax(0, 1fr); }
   .relay .cell.state { width: auto; padding-right: 12px; }
   /* The route is a second line under the title. */
-  .relay .row:has(.relay-route) > a { flex-direction: column; align-items: stretch; justify-content: center; gap: 2px; padding-block: 6px; }
+  .relay .row:has(.relay-route) > a { box-sizing: border-box; flex-direction: column; align-items: stretch; justify-content: center; gap: 2px; padding-block: 6px; }
   .relay-route { width: auto; margin-left: 0; }
 }
 .token-notice { padding: 12px var(--gutter); border-bottom: 1px solid var(--line-soft); background: var(--bg-group); font-size: 13px; }

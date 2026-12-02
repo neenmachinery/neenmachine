@@ -1,6 +1,5 @@
 import { type KeyboardEvent as KeyEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useSearchParams } from 'react-router'
-import { PageHeader } from '../AppShell'
 import { ListDetail } from '../ListDetail'
 import { languageOf } from '../Code'
 import { Markdown } from '../Markdown'
@@ -9,7 +8,7 @@ import { textWorker, usePrefetchTextWorker, useTextWorker } from '../textWorker'
 import type { MarkdownProps } from '../Markdown'
 import { Ago, date, Time } from '../Time'
 import { readJson } from '../api'
-import { CutStart, FilterMenu, Menu, type Option, SearchField } from '../ui'
+import { CutStart, FilterMenu, Menu, type Option, PageHeader, SearchField } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 
 // The artifacts preview loads with the first uploaded file opened, not with this page. Not React.lazy: Suspense holds

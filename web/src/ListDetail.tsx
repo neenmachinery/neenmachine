@@ -1,7 +1,7 @@
 import { type FocusEvent, memo, type MouseEvent, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef } from 'react'
 import { useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router'
-import { Icon, ResizeHandle } from './AppShell'
-import { ignoreHotkey } from './ui'
+import { ResizeHandle } from './AppShell'
+import { Icon, ignoreHotkey } from './ui'
 
 const phone = '(max-width: 700px)'
 // The panel overlays the list here; style.css uses the same width and the same caps (85%, else 60%).
