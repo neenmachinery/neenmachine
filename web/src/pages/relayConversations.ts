@@ -6,8 +6,14 @@ export type Message = {
 export type Bubble = { message: Message; sender: string; side: 'left' | 'right' }
 export type Conversation = { id: string; label: string; latest: Message; bubbles: Bubble[] }
 
-function label(address: string) {
+function endpoint(address: string) {
   const [machine, , agent] = address.split('/')
+  return `${machine}/${agent || machine}`
+}
+
+function label(identity: string) {
+  const [machine, agent] = identity.split('/')
+  if (!machine) return agent || 'unknown'
   return agent === machine ? machine : `${agent} (${machine})`
 }
 
@@ -20,17 +26,21 @@ function linkKey(pair: string) {
 
 export function conversations(items: Message[]): Conversation[] {
   const pairs = new Map<string, Conversation>()
+  const seen = new Set<string>()
   // Keep cursor order for ties (reverse insertion order from the server).
   const ordered = [...items].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
   for (const message of ordered) {
-    const [left, right] = [message.from, message.to].sort()
+    if (seen.has(message.id)) continue
+    seen.add(message.id)
+    const from = endpoint(message.from)
+    const [left, right] = [from, endpoint(message.to)].sort()
     const key = `${left}\n${right}`
     let pair = pairs.get(key)
     if (!pair) {
       pair = { id: linkKey(key), label: `${label(left)} ↔ ${label(right)}`, latest: message, bubbles: [] }
       pairs.set(key, pair)
     }
-    pair.bubbles.push({ message, sender: label(message.from), side: message.from === left ? 'left' : 'right' })
+    pair.bubbles.push({ message, sender: label(from), side: from === left ? 'left' : 'right' })
   }
   return [...pairs.values()].map(pair => ({ ...pair, bubbles: pair.bubbles.reverse() }))
 }
