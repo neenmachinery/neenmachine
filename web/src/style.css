@@ -182,7 +182,7 @@ h2 { margin: 2rem 0 .75rem; font-size: 15px; font-weight: 600; }
 }
 
 /* Key caps (help, palette foot, search hint): the system font, so ↑ ↓ ↵ ⌘ are full size and centered. */
-:is(.shortcuts, .palette-foot, .search-field, .keys, .tip) kbd {
+:is(.shortcuts, .palette-foot, .search-field, .keys, .tip, .key-hint) kbd {
   display: inline-grid; place-items: center; box-sizing: border-box; min-width: 18px; height: 18px; padding: 0 4px;
   border: 1px solid var(--line-control); border-radius: 4px; background: var(--bg-group); color: var(--muted);
   font: 500 11px/1 -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif;
@@ -223,8 +223,8 @@ dd { margin: 0; }
 .row > a {
   display: flex; align-items: center; gap: 10px; min-width: 0; min-height: var(--row-height); padding: 0 12px 0 var(--gutter);
   color: var(--fg); font-weight: 500; text-decoration: none;
-  /* Keys scroll the selected link into view below the sticky day label, with one row to spare below. */
-  scroll-margin: var(--group-label-height) 0 var(--row-height);
+  /* Keys scroll the selected link into view below the sticky day label, with at least one row (two-line rows too) to spare below. */
+  scroll-margin: var(--group-label-height) 0 calc(var(--row-height) * 1.5);
 }
 /* The whole row is the link's target; the meta cells sit under its hit area. */
 .row > a::after { content: ''; position: absolute; inset: 0; }
@@ -313,6 +313,10 @@ dd { margin: 0; }
   .menu.filter-pop { max-height: 60dvh; }
   .cell.scope { display: none; }
   .list-detail.open { grid-template-columns: minmax(0, 1fr); }
+  /* Phone: activity titles get two lines, so nearby events with long titles can be told apart. */
+  /* Border-box: a one-line row stays a 44px target; only a two-line title makes it taller. */
+  .activity .row > a { box-sizing: border-box; padding-block: 6px; }
+  .activity .row-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; line-height: 1.35; white-space: normal; overflow-wrap: anywhere; }
   .detail-panel {
     position: fixed; inset: 0; z-index: 9; height: auto; overflow: auto; overscroll-behavior: contain; border-left: 0;
     padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); transition: translate .3s cubic-bezier(.32, .72, 0, 1);
@@ -354,7 +358,7 @@ dd { margin: 0; }
 .file-list li + li { border-top: 1px solid var(--line-soft); }
 .file-list a { display: flex; gap: 12px; align-items: center; min-height: 28px; padding: 0 10px; text-decoration: none; }
 /* Long paths are cut at their start, so the file name shows. */
-.file-list .file-name { flex: 1; min-width: 0; overflow: hidden; font-family: ui-monospace, 'SF Mono', Menlo, monospace; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.file-list .file-name { flex: 1; min-width: 0; overflow: hidden; font-family: ui-monospace, 'SF Mono', Menlo, monospace; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .file-list a:focus-visible { outline-offset: -2px; }
 @media (hover: hover) { .file-list a:hover { background: var(--bg-hover); } }
 @media (pointer: coarse) { .file-list a { min-height: var(--target); } }
@@ -375,6 +379,9 @@ dd { margin: 0; }
 .page-body { box-sizing: border-box; max-width: 44rem; padding: 24px var(--gutter) 64px; }
 .page-body > p { margin: 0 0 16px; }
 .page-body > .facts { margin: 0; }
+/* Loading, not found and unavailable (PageState) reuse the .page-body frame on every page; loading is muted. */
+.page-state > [role=status] { color: var(--muted); }
+@media (pointer: coarse) { .key-hint { display: none; } }
 .header-note, .checked { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .home .failed { color: var(--red); }
 .home .faint { color: var(--faint); }
@@ -388,7 +395,7 @@ dd { margin: 0; }
 .cell.next { width: 7rem; padding-right: 16px; text-align: left; }
 .cell.health { width: 3rem; }
 .cell.failed { color: var(--red); }
-.home-summary { border-top: 1px solid var(--line-soft); font-size: 12px; }
+.home-summary { padding-block: 8px; border-bottom: 1px solid var(--line-soft); font-size: 12px; }
 .home-summary .failed { font-weight: 600; }
 .service-detail .facts { grid-template-columns: 5.5rem minmax(0, 1fr); margin: 1rem 0; }
 .service-detail h3 { margin: 1.5rem 0 0; font-size: 13px; font-weight: 600; }
@@ -871,9 +878,9 @@ dialog.viewer:focus { outline: none; }
 @media (prefers-reduced-motion: reduce) { .nav-progress::after { width: 100%; animation: nav-progress-in .15s .15s both; } }
 
 /* Search everywhere: the folder path is cut at its start, so the nearest folder shows. */
-.cell.where { direction: rtl; text-align: right; }
+.cell.where { text-align: right; }
 .row-text { display: flex; flex-direction: column; min-width: 0; }
-.row-where { display: none; overflow: hidden; color: var(--muted); font-size: 12px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.row-where { display: none; overflow: hidden; color: var(--muted); font-size: 12px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .where-links { margin-top: 2px; }
 /* On touch the folder path is one 44px line, cut at its end, so each link's hit area is its own line's height. */
 @media (pointer: coarse) {
@@ -934,10 +941,20 @@ dialog.viewer:focus { outline: none; }
 .relay .cell.state { width: 9rem; padding-right: 16px; text-align: left; }
 .relay .cell.state.pending { color: var(--fg); }
 .relay .cell.state.stale { color: var(--faint); }
+/* A message's sender → recipient: a fixed column in the row link, over the link's hit area so its tooltip shows. */
+.relay-route {
+  position: relative; z-index: 1; display: flex; align-items: center; gap: 6px; flex: none; width: min(28rem, 45%); margin-left: auto;
+  color: var(--muted); font-size: 12px; font-weight: 400;
+}
+/* Each address is cut at its start: the agent at the end tells them apart. */
+.relay-route .address { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A phone-wide list: the title gives way to the state and time instead of pushing them off screen. */
 @container (max-width: 480px) {
   .relay .row { grid-template-columns: minmax(0, 1fr); }
   .relay .cell.state { width: auto; padding-right: 12px; }
+  /* The route is a second line under the title. */
+  .relay .row:has(.relay-route) > a { flex-direction: column; align-items: stretch; justify-content: center; gap: 2px; padding-block: 6px; }
+  .relay-route { width: auto; margin-left: 0; }
 }
 .token-notice { padding: 12px var(--gutter); border-bottom: 1px solid var(--line-soft); background: var(--bg-group); font-size: 13px; }
 .token-notice h2 { margin: 0 0 4px; font-size: 13px; }

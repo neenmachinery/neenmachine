@@ -4,7 +4,7 @@ import { readJson } from '../api'
 import { ArtifactMeta, Preview } from '../ArtifactPreview'
 import { PageHeader } from '../AppShell'
 import { toast } from '../Toast'
-import { Glyph, ignoreHotkey, Menu, underModal } from '../ui'
+import { Glyph, ignoreHotkey, Menu, PageState, underModal } from '../ui'
 import { Crumbs, Curl, errorText, failure, mutate, shellQuote } from './artifacts'
 import { type Artifact, type Crumb, type Listing, folderUrl, isArtifact, kindLabel, list, selectIn } from './artifactsApi'
 
@@ -70,13 +70,8 @@ export function Component() {
   }, [])
 
   if (!data) {
-    return (
-      <main className="artifacts">
-        <title>not found · neenmachine</title>
-        <PageHeader title={<Crumbs path={[]} current="not found" />} />
-        <p className="list-note">file not found. it was deleted, or the link is wrong. <Link to="/artifacts">all files</Link></p>
-      </main>
-    )
+    return <PageState title="not found" page="artifacts" header={<Crumbs path={[]} current="not found" />}
+      message="this file does not exist. it was deleted, or the link is wrong." action={<Link className="button" to="/artifacts">back to artifacts</Link>} />
   }
 
   const { artifact, path } = data

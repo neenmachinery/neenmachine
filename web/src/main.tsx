@@ -1,7 +1,8 @@
 import { createRoot } from 'react-dom/client'
 import { createBrowserRouter, Link, useRouteLoaderData } from 'react-router'
 import { RouterProvider } from 'react-router/dom'
-import { AppShell, PageHeader } from './AppShell'
+import { AppShell, mac } from './AppShell'
+import { PageState } from './ui'
 import './style.css'
 
 type Page = { path: string; name: string; lazy: () => Promise<object> }
@@ -16,14 +17,14 @@ const pages: Page[] = [
 ]
 
 // Detail routes: pages that are not in the nav.
-const details = [{ path: '/artifacts/:id', lazy: () => import('./pages/artifact') }]
+const details = [{ path: '/artifacts/:id', name: 'artifacts', lazy: () => import('./pages/artifact') }]
 
 const router = createBrowserRouter([
   {
     Component: Layout,
     children: [
-      ...[{ path: '/', lazy: () => import('./pages/dashboard') }, ...pages, ...details].map(({ path, lazy }) => (
-        { id: path, path, lazy, HydrateFallback: Loading, ...(path === '/activity' ? {} : { ErrorBoundary: Unavailable }) }
+      ...[{ path: '/', name: 'home', lazy: () => import('./pages/dashboard') }, ...pages, ...details].map(({ path, name, lazy }) => (
+        { id: path, path, lazy, HydrateFallback: () => <Loading name={name} />, ErrorBoundary: Unavailable }
       )),
       { path: '*', Component: NotFound },
     ],
@@ -36,20 +37,19 @@ function Layout() {
   return <AppShell pages={pages} revision={revision} />
 }
 
-function Loading() {
-  return <main className="page"><title>neenmachine</title><p className="list-note muted" role="status">loading…</p></main>
+function Loading({ name }: { name: string }) {
+  return <PageState title={name} role="status" message="loading…" />
 }
 
+// A full reload, not a revalidation: it also recovers a page whose code changed in a deploy.
 function Unavailable() {
-  return <main className="page"><title>unavailable · neenmachine</title><PageHeader title="unavailable" />
-    <div className="page-body"><p role="alert">cannot reach this service. check the connection, then retry.</p>
-      <a className="button" href="">retry</a></div></main>
+  return <PageState title="unavailable" role="alert" message="cannot reach this service. check the connection, then retry."
+    action={<a className="button" href="">retry</a>} />
 }
 
 function NotFound() {
-  return <main className="page"><title>not found · neenmachine</title><PageHeader title="not found" />
-    <div className="page-body"><p className="muted">there is no page at this address.</p>
-      <Link className="button" to="/">go to home</Link></div></main>
+  return <PageState title="not found" message={<>there is no page at this address.<span className="key-hint"> press{' '}
+    <kbd>{mac() ? '⌘' : 'ctrl'}</kbd> <kbd>k</kbd> to find one.</span></>} action={<Link className="button" to="/">go to home</Link>} />
 }
 
 createRoot(document.getElementById('root')!).render(<RouterProvider router={router} />)

@@ -257,12 +257,12 @@ function fullTextTip(event: MouseEvent) {
   if (!target) return
   const text = target.querySelector<HTMLElement>('.row-title') ?? target
   const clip = target.closest('.crumbs')?.getBoundingClientRect()
-  const cut = text.scrollWidth > text.clientWidth || (clip !== undefined && target.getBoundingClientRect().right > clip.right + 1)
+  const cut = text.scrollWidth > text.clientWidth || text.scrollHeight > text.clientHeight + 1 || (clip !== undefined && target.getBoundingClientRect().right > clip.right + 1)
   if (cut) target.title = text.textContent ?? ''
   else target.removeAttribute('title')
 }
 
-const mac = () => /Mac|iPhone|iPad/.test(navigator.platform)
+export const mac = () => /Mac|iPhone|iPad/.test(navigator.platform)
 
 // ⌘K on a Mac (where ctrl+K is kill-line in text fields), ctrl+K elsewhere.
 const paletteKey = (event: KeyboardEvent) =>

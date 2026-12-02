@@ -138,13 +138,18 @@ export function Component() {
 
   return (
     <main className="home">
-      <title>neenmachine</title>
+      <title>home · neenmachine</title>
       <PageHeader title="home">
         <span className="checked">checked <Ago iso={checked_at} /></span>
         <button type="button" className="button ghost" onClick={() => void revalidate()} disabled={state === 'loading'}>
           {state === 'loading' ? 'checking…' : 'refresh'}
         </button>
       </PageHeader>
+      {/* The page's answer first: how many services are down, then free space. */}
+      <p className="list-note muted home-summary">
+        {error ? 'services unknown' : down ? <><strong className="failed">{down} down</strong>, {services.length - down} up</> : `all ${services.length} up`}
+        {' · '}{storageText(storage)}
+      </p>
       {error ? <p className="list-note" role="alert">cannot read the service manifests: {error}. fix the manifest, then refresh.</p>
         : services.length === 0 ? <p className="list-note muted">no services yet. add one under <code>services/&lt;name&gt;/service.toml</code>.</p>
         : <ListDetail
@@ -158,10 +163,6 @@ export function Component() {
           href={({ route }) => route}
           panel={(_, service) => <ServicePanel service={service} revision={revision} />}
         />}
-      <p className="list-note muted home-summary">
-        {error ? 'services unknown' : down ? <><strong className="failed">{down} down</strong>, {services.length - down} up</> : `all ${services.length} up`}
-        {' · '}{storageText(storage)}
-      </p>
     </main>
   )
 }
