@@ -81,7 +81,7 @@ def test_expose_and_unexpose_use_only_tailscale_serve(monkeypatch, tmp_path, cap
     ("selected", "failure", "expected"),
     [
         ("artifacts", None, ["dashboard", "artifacts", "caddy"]),
-        (None, None, ["artifacts", "tts", "dashboard", "caddy"]),
+        (None, None, ["artifacts", "hello", "dashboard", "caddy"]),
         ("dashboard", None, ["dashboard", "caddy"]),
         ("artifacts", "health", ["dashboard", "artifacts", "caddy"]),
         ("artifacts", "sync", []),
@@ -112,7 +112,7 @@ def test_up(monkeypatch, tmp_path, capsys, selected, failure, expected):
         Manifest(name, route, port, Path("services") / name)
         for name, route, port in [
             ("artifacts", "/artifacts", 8101),
-            ("tts", "/tts", 8102),
+            ("hello", "/hello", 8102),
             ("dashboard", "/", 8100),
         ]
     ]

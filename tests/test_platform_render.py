@@ -43,9 +43,9 @@ def test_gateway_proxies_only_service_api_before_web_app(tmp_path):
     config = caddyfile(
         [
             manifest("dashboard", "/", 8100),
-            manifest("tts", "/tts", 8101),
-            manifest("ttsx", "/ttsx", 8102),
-            manifest("tts-admin", "/tts/admin", 8103),
+            manifest("hello", "/hello", 8101),
+            manifest("hellox", "/hellox", 8102),
+            manifest("hello-admin", "/hello/admin", 8103),
         ],
         8080,
         tmp_path / "checkout with spaces",
@@ -57,9 +57,9 @@ def test_gateway_proxies_only_service_api_before_web_app(tmp_path):
         "\tencode @encodable zstd gzip\n\troute {\n"
     )
     routes = [
-        "path /tts/admin/api /tts/admin/api/* /tts/admin/healthz",
-        "path /ttsx/api /ttsx/api/* /ttsx/healthz",
-        "path /tts/api /tts/api/* /tts/healthz",
+        "path /hello/admin/api /hello/admin/api/* /hello/admin/healthz",
+        "path /hellox/api /hellox/api/* /hellox/healthz",
+        "path /hello/api /hello/api/* /hello/healthz",
         "@dashboard path /api /api/* /healthz",
         "handle @dashboard {\n\t\t\treverse_proxy 127.0.0.1:8100",
         f'root * "{tmp_path / "checkout with spaces/web/dist"}"',
@@ -71,7 +71,13 @@ def test_gateway_proxies_only_service_api_before_web_app(tmp_path):
         assert (
             f"handle @service{index} {{\n\t\t\treverse_proxy 127.0.0.1:{port}" in config
         )
-    for directive in ("0.0.0.0", "handle_path", "strip_prefix", "header_up", "/tts/*"):
+    for directive in (
+        "0.0.0.0",
+        "handle_path",
+        "strip_prefix",
+        "header_up",
+        "/hello/*",
+    ):
         assert directive not in config
 
 
@@ -203,7 +209,7 @@ def test_gateway_proxies_requests_with_tailnet_host(tmp_path):
 
 def test_service_agent_uses_repo_python_and_loopback(tmp_path):
     repo, logs = tmp_path / "repo", tmp_path / "logs"
-    service = manifest("tts-admin", "/tts/admin", 8103)
+    service = manifest("hello-admin", "/hello/admin", 8103)
     data = tmp_path / "data"
     exported = {
         "PATH": "/example/bin:/usr/bin",
@@ -223,12 +229,12 @@ def test_service_agent_uses_repo_python_and_loopback(tmp_path):
         "NM_LOG_DIR": str(logs),
         "NM_DATA_DIR": str(data),
     }
-    assert job["Label"] == "dev.neenmachine.tts-admin"
+    assert job["Label"] == "dev.neenmachine.hello-admin"
     assert job["ProgramArguments"] == [
         str(repo / ".venv/bin/python"),
         "-m",
         "uvicorn",
-        "nm_svc_tts_admin.app:app",
+        "nm_svc_hello_admin.app:app",
         "--host",
         "127.0.0.1",
         "--port",
@@ -241,8 +247,8 @@ def test_service_agent_uses_repo_python_and_loopback(tmp_path):
     assert job["RunAtLoad"] is True
     assert job["KeepAlive"] is True
     assert job["ThrottleInterval"] > 0
-    assert job["StandardOutPath"] == str(logs / "tts-admin.out.log")
-    assert job["StandardErrorPath"] == str(logs / "tts-admin.err.log")
+    assert job["StandardOutPath"] == str(logs / "hello-admin.out.log")
+    assert job["StandardErrorPath"] == str(logs / "hello-admin.err.log")
 
 
 def test_jobs_up_restarts_unchanged_running_service(tmp_path, monkeypatch):

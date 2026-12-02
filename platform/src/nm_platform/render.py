@@ -35,7 +35,7 @@ def caddyfile(manifests: list[Manifest], port: int, repo: Path) -> str:
         "\troute {",
     ]
     # Services serve only JSON; every other path is a page of the web app.
-    # Exact matchers, so /tts/apix and /tts-extra stay with the web app.
+    # Exact matchers, so /hello/apix and /hello-extra stay with the web app.
     for index, service in enumerate(sorted(manifests, key=lambda m: -len(m.route))):
         if service.route != "/":
             matcher = f"@service{index}"
