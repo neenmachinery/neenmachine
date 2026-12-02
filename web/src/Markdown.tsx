@@ -1,5 +1,5 @@
 import { toJsxRuntime } from 'hast-util-to-jsx-runtime'
-import { type ComponentType, type JSX, type ReactNode, useEffect, useMemo, useState } from 'react'
+import { type ComponentType, type JSX, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime'
 import type { Hast } from './markdownParse'
 import { textWorker, useTextWorker } from './textWorker'
@@ -46,17 +46,37 @@ function Image({ src, alt, title, width, height, node, itemUrl }: { src?: string
 
 let mermaidCount = 0
 let mermaidQueue: Promise<unknown> = Promise.resolve()
+// Auto-draws left on the page. A panel can hold several bodies (a Linear issue has six), so the worker's
+// two per body would add up (12 diagrams, ~23 s); a diagram gives its slot back when it leaves the page.
+let autoSlots = 2
+// Labels stay readable: a wide diagram shrinks to at most this scale of its natural size, then scrolls.
+const minScale = 0.75
 
 // A mermaid diagram as SVG. Mermaid parses and lays out on the main thread (it needs the DOM) and its cost
 // grows faster than the source, so the worker lets only the first two diagrams of a body (each at most
-// 2 000 characters) draw by themselves; the others show their source and draw when asked. Mermaid loads
-// only when a diagram is on the page; strict security sanitizes labels and turns off click handlers.
+// 2 000 characters) draw by themselves, and of those only the first two on the page do; the others show
+// their source and draw when asked. Mermaid loads only when a diagram is on the page; strict security
+// sanitizes labels and turns off click handlers.
 // Diagrams draw one at a time (mermaid keeps global state), with a yield to the browser before each.
 function Mermaid({ code, auto }: { code: string; auto: boolean }) {
   const [svg, setSvg] = useState<string>()
   const [failed, setFailed] = useState(false)
   const [asked, setAsked] = useState(false)
-  const draw = auto || asked
+  // Starts as the worker said (so the first paint has no button flash); a page out of slots takes it back before paint.
+  const [slot, setSlot] = useState(auto)
+  const box = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const claimed = auto && autoSlots > 0
+    setSlot(claimed)
+    if (!claimed) return
+    autoSlots--
+    return () => { autoSlots++ }
+  }, [auto])
+  useLayoutEffect(() => {
+    const drawn = box.current?.querySelector('svg')
+    if (drawn) drawn.style.minWidth = `${Math.round(drawn.viewBox.baseVal.width * minScale)}px`
+  }, [svg])
+  const draw = slot || asked
   useEffect(() => {
     if (!draw) return
     let live = true
@@ -72,7 +92,10 @@ function Mermaid({ code, auto }: { code: string; auto: boolean }) {
     }).catch(() => live && setFailed(true))
     return () => { live = false }
   }, [code, draw])
-  if (svg) return <div className="mermaid" role="img" aria-label="diagram" dangerouslySetInnerHTML={{ __html: svg }} />
+  // A wide diagram scrolls in its box, focusable like a code block so arrow keys scroll it.
+  if (svg) return <div ref={box} className="mermaid" tabIndex={0} role="region" aria-label="diagram">
+    <div role="img" aria-label="mermaid diagram" dangerouslySetInnerHTML={{ __html: svg }} />
+  </div>
   return <>
     {!draw && <p className="muted">diagram not drawn; showing its source. <button type="button" className="text-action" onClick={() => setAsked(true)}>draw diagram</button></p>}
     <CodeBlock><code>{code}</code></CodeBlock>
@@ -83,7 +106,7 @@ function Mermaid({ code, auto }: { code: string; auto: boolean }) {
 // A code block scrolls on its own: focusable (a click in it focuses it, as Tab does), so arrow keys scroll it
 // natively and the list leaves them to it (ListDetail's listSkips).
 function CodeBlock({ children }: { children: ReactNode }) {
-  return <pre tabIndex={0} role="region" aria-label="code block">{children}</pre>
+  return <pre tabIndex={0} aria-label="code block">{children}</pre>
 }
 
 function makeComponents({ itemUrl }: Context): Components {
