@@ -228,8 +228,9 @@ export function Component() {
     if (!row) return
     focusRow.current = null
     // Not on a fresh page load (a deep link: no ring before the user did anything), nor when the user has moved on to
-    // another control; the panel's controls were replaced with the row's next file.
-    if (!navigator.userActivation.hasBeenActive) return
+    // another control; the panel's controls were replaced with the row's next file. Browsers without userActivation
+    // (Safari < 16.4, Firefox < 120) focus as before.
+    if (navigator.userActivation?.hasBeenActive === false) return
     if (document.activeElement === document.body || document.activeElement?.closest('.detail-panel')) row.focus()
   })
 

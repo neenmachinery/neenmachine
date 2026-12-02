@@ -111,7 +111,8 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
   // Keep the selected row in view; on a phone, move focus into the sheet that now covers the list (the sheet
   // itself, not its close button, so a deep link or a tap shows no focus ring).
   // When the panel closes (close, escape or browser back), focus returns to its row if focus was
-  // in the sheet or the panel (it falls to the body when the panel goes away).
+  // in the sheet or the panel (it falls to the body when the panel goes away), or on the list column itself (a click
+  // on the list's empty space, or a row click in Safari, focuses the column).
   const shown = useRef(selected)
   useEffect(() => {
     const previous = shown.current
@@ -120,7 +121,7 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
     if (selected) {
       row(selected)?.scrollIntoView({ block: 'nearest' })
       if (onPhone) side.current?.focus({ preventScroll: true })
-    } else if (previous && (onPhone || document.activeElement === document.body)) row(previous)?.focus()
+    } else if (previous && (onPhone || document.activeElement === document.body || document.activeElement === list.current)) row(previous)?.focus()
   }, [selected])
 
   useEffect(() => {
