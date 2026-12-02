@@ -1031,7 +1031,8 @@ dialog.viewer:focus { outline: none; }
 @media (max-width: 700px) {
   .relay-chats .detail-panel { transition: none; }
   .relay-chats .panel-bar { position: static; height: auto; min-height: 44px; }
-  .relay-chats .panel-bar .button { min-height: 44px; }
+  .relay-chats .panel-bar .button,
+  .chat-bubble details > summary { min-height: 44px; }
   .relay-chats .list-detail.open > .list-column,
   .relay:has(.relay-chats .open) > :not(.relay-chats),
   .app:has(.relay-chats .open) > .sidebar { visibility: hidden; }
