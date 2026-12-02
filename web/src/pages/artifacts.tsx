@@ -71,6 +71,8 @@ export function shouldRevalidate({ currentUrl, nextUrl, defaultShouldRevalidate 
   const rest = (url: URL) => {
     const params = new URLSearchParams(url.search)
     params.delete('id')
+    // The scope is kept without a search, where it changes nothing listed.
+    if (!params.get('q')) params.delete('everywhere')
     return `${url.pathname}?${params}`
   }
   return currentUrl.search !== nextUrl.search && rest(currentUrl) === rest(nextUrl) ? false : defaultShouldRevalidate
@@ -208,7 +210,10 @@ export function Component() {
   const navigate = useNavigate()
   const { revalidate } = useRevalidator()
   // The selected row may not be in the new results (folders are left out of a search).
-  const [query, setQuery] = useUrlSearch({ drop: ['id'], dropWhenCleared: ['everywhere'] })
+  const [query, setQuery] = useUrlSearch({ drop: ['id'] })
+  // The search scope, also without a search: clearing the box keeps it for the next one.
+  const everywhere = params.get('everywhere') === '1'
+  const searchBox = useRef<HTMLDivElement>(null)
   usePrefetchTextWorker()
   const shown = useRef(data)
   shown.current = data
@@ -374,14 +379,21 @@ export function Component() {
     else if ((artifact.folder_id ?? '') !== data.folder) removed(artifact.id)
   }
 
-  function setEverywhere(on: boolean) {
+  // Changes the URL the way the search box does: in place, not as a new history entry.
+  function setSearch(change: (params: URLSearchParams) => void) {
     setParams((current) => {
       const next = new URLSearchParams(current)
-      if (on) next.set('everywhere', '1')
-      else next.delete('everywhere')
-      next.delete('id')
+      change(next)
+      // The selected row may not be in the new results; without a search, the folder's list does not change.
+      if (current.has('q')) next.delete('id')
       return next
     }, { replace: true, preventScrollReset: true })
+  }
+  const setEverywhere = (on: boolean) => setSearch((params) => (on ? params.set('everywhere', '1') : params.delete('everywhere')))
+  // The button goes away with the empty result: focus goes to the search box.
+  function clearSearch() {
+    setSearch((params) => params.delete('q'))
+    searchBox.current?.querySelector('input')?.focus()
   }
 
   const searching = navigation.state === 'loading' && navigation.location.pathname === '/artifacts'
@@ -396,7 +408,10 @@ export function Component() {
       <main className="artifacts">
         <title>folder not found · neenmachine</title>
         <PageHeader title={<Crumbs path={[]} current="not found" />} />
-        <p className="list-note">this folder does not exist. it was deleted, or the link is wrong. <Link to="/artifacts">all files</Link></p>
+        <div className="empty-state">
+          <p>this folder does not exist. it was deleted, or the link is wrong.</p>
+          <Link className="button" to="/artifacts">back to artifacts</Link>
+        </div>
       </main>
     )
   }
@@ -414,12 +429,19 @@ export function Component() {
           </Menu>
         )}
       </>}>
-        <span className="artifact-search" role="search">
-          <SearchField value={query} onChange={setQuery} label={data.everywhere ? 'search all file names' : 'search file names in this folder'}
-            placeholder={data.everywhere ? 'search everywhere' : current ? `search in ${current.name}` : 'search files'} />
-          <button type="button" className="button ghost toggle" aria-pressed={data.everywhere} disabled={!data.q}
-            title="search every folder, not only this one" onClick={() => setEverywhere(!data.everywhere)}>everywhere</button>
-        </span>
+        <div ref={searchBox} className="artifact-search" role="search">
+          <SearchField value={query} onChange={setQuery} label={everywhere ? 'search all file names' : 'search file names in this folder'}
+            placeholder={everywhere ? 'search everywhere' : current ? `search in ${current.name}` : 'search files'} />
+          <fieldset className="segmented">
+            <legend className="sr-only">search in</legend>
+            {[false, true].map((all) => (
+              <label key={String(all)} title={all ? 'search every folder' : 'search only this folder'}>
+                <input type="radio" name="artifact-scope" checked={everywhere === all} onChange={() => setEverywhere(all)} />
+                {all ? 'everywhere' : 'this folder'}
+              </label>
+            ))}
+          </fieldset>
+        </div>
         <Menu label="upload with curl" icon="terminal">
           {() => <div className="curl-help">
             <p>upload into {current ? <strong>{current.name}</strong> : 'artifacts'} from another machine:</p>
@@ -472,12 +494,22 @@ export function Component() {
           : `${folderCount} folder${folderCount === 1 ? '' : 's'}, ${total} file${total === 1 ? '' : 's'}`}
       </p>
       {rows.length === 0 ? (
-        <p className="list-note muted">
-          {data.q
-            ? <>no file names match{data.everywhere ? '' : current ? ` in ${current.name}` : ' in the top folder'}.{' '}
-              {!data.everywhere && <button type="button" className="text-action" onClick={() => setEverywhere(true)}>search everywhere</button>}</>
-            : current ? 'this folder is empty. drop files here or choose upload.' : 'no files yet. drop files here or choose upload.'}
-        </p>
+        data.q ? (
+          <div className="empty-state">
+            <p>no file names match “{data.q}”{data.everywhere ? ' in any folder' : current ? ` in ${current.name}` : ' in the top folder'}.</p>
+            <span className="empty-actions">
+              {!data.everywhere && <button type="button" className="button" onClick={() => setEverywhere(true)}>search everywhere</button>}
+              <button type="button" className="button ghost" onClick={clearSearch}>clear search</button>
+            </span>
+          </div>
+        ) : (
+          <div className="empty-state">
+            <p>{current ? 'this folder is empty.' : 'no files yet.'} drop files here, upload them, or add a folder with new folder.</p>
+            <span className="empty-actions">
+              <button type="button" className="button" onClick={() => picker.current?.click()}><Glyph name="upload" />upload files</button>
+            </span>
+          </div>
+        )
       ) : (
         <ListDetail
           items={rows}

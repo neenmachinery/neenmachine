@@ -1,4 +1,4 @@
-import { type FocusEvent, useSyncExternalStore } from 'react'
+import { type FocusEvent, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { Icon } from './AppShell'
 
 type Action = { label: string; run: () => void }
@@ -47,21 +47,30 @@ export function Toaster() {
 }
 
 // The timer waits while the pointer is on the note or focus is in it, so its action stays reachable.
-// When the note closes with focus in it, focus goes back to where it came from.
+// When the note closes with focus in it (dismissed, or pushed out by a fourth note), focus goes back to
+// where it came from, else to the next note.
 let returnFocus: HTMLElement | null = null
 function Note({ item }: { item: Item }) {
   const { id, text, action } = item
+  const note = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const element = note.current!
+    // Runs before the note leaves the DOM, so focus is still in it.
+    return () => {
+      if (!element.contains(document.activeElement)) return
+      const next = [...element.parentElement?.children ?? []].find((other) => other !== element)
+      ;(returnFocus?.isConnected ? returnFocus : next?.querySelector<HTMLElement>('.icon-button'))?.focus()
+    }
+  }, [])
   const resume = (note: HTMLElement) => {
     if (!note.matches(':hover') && !note.contains(document.activeElement)) schedule(item)
   }
   const close = (run?: () => void) => {
-    const back = returnFocus
     dismiss(id)
     run?.()
-    if (back?.isConnected) back.focus()
   }
   return (
-    <div className="toast"
+    <div ref={note} className="toast"
       onPointerEnter={() => clearTimeout(timers.get(id))}
       onPointerLeave={(event) => resume(event.currentTarget)}
       onFocus={(event: FocusEvent<HTMLElement>) => {
