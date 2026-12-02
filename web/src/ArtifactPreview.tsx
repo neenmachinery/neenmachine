@@ -48,13 +48,16 @@ export function ArtifactMeta({ artifact }: { artifact: Artifact }) {
 
 // The folders above a file, with links: from the file itself after a search everywhere, else from its folder's listing.
 export function Where({ artifact }: { artifact: Artifact }) {
-  const [path, setPath] = useState<Crumb[] | undefined>(artifact.folder_path ?? (artifact.folder_id ? undefined : []))
+  const [fetched, setFetched] = useState<{ folder: string; path: Crumb[] }>()
+  const { folder_id: folder, folder_path: given } = artifact
+  // Derived on each render, so a move (which updates the row) shows the new folder at once.
+  const path = given ?? (folder ? (fetched?.folder === folder ? fetched.path : undefined) : [])
   useEffect(() => {
-    if (path) return
+    if (given || !folder) return
     const controller = new AbortController()
-    list(artifact.folder_id ?? '', '', false, 0, 1, controller.signal).then((listing) => setPath(listing?.path ?? []), () => {})
+    list(folder, '', false, 0, 1, controller.signal).then((listing) => setFetched({ folder, path: listing?.path ?? [] }), () => {})
     return () => controller.abort()
-  }, [artifact.folder_id, path])
+  }, [folder, given])
   return (
     <p className="meta where-links">
       <span>in <Link to="/artifacts">artifacts</Link>{path?.map(({ id, name }) => <Fragment key={id}> / <Link to={folderUrl(id)}>{name}</Link></Fragment>)}</span>

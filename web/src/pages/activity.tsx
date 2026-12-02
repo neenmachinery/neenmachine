@@ -278,7 +278,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
   const event = (typeof reply === 'object' && reply.event) || item
   const artifact = event?.kind === 'artifact_uploaded'
   // Fetch the preview code while the detail loads.
-  useEffect(() => void (artifact && loadPreview()), [artifact])
+  useEffect(() => void (artifact && loadPreview().catch(() => {})), [artifact])
   // An uploaded file opens in artifacts from its preview instead.
   const href = event && !artifact ? itemHref(event.url) : null
   // The PR title can change after the event; prefer the current one.
@@ -308,6 +308,8 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
       : reply.status === 404 && artifact ? <p className="muted">this file was deleted.</p>
       : reply.status === 403 ? <p className="muted">details are not enabled for {event?.scope ?? 'this repository'}.</p>
       : reply.error ? <p role="alert">details are unavailable: {reply.error.toLowerCase()}.{reply.event && <> {retry}</>}</p>
+      // A reply from before the artifact preview shipped has no artifact_id.
+      : artifact && reply.detail?.type === 'neenmachine' && !reply.detail.artifact_id ? <p className="muted">reload the page to see the preview.</p>
       : reply.detail ? <DetailView detail={reply.detail} markdown={{
         repo: event?.source === 'github' ? event.scope ?? undefined : undefined, event: id, itemUrl: href ?? undefined,
       }} />
