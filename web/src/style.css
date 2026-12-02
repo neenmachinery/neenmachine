@@ -439,7 +439,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 @media (hover: hover) { .segmented label:hover:not(:has(:checked)) { background: var(--bg-hover); color: var(--fg); } }
 @media (pointer: coarse) {
   .segmented { padding: 0; }
-  .segmented label { height: calc(var(--target) - 2px); padding: 0 10px; font-size: 15px; }
+  .segmented label { height: var(--target); padding: 0 10px; font-size: 15px; }
 }
 @media (prefers-reduced-motion: reduce) { .segmented label { transition: none; } }
 /* An empty list or a dead end: one line on what happened, then the way out. */
@@ -587,8 +587,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .artifacts .page-actions { display: contents; }
   .artifacts .page-header h1 { flex: 1 1 0; }
   .artifact-search { order: 1; flex: 1 1 100%; }
-  .artifact-search .search-field { flex: 1; }
-  .artifact-search .search-field .input { width: auto; }
+  .artifact-search .search-field { flex: 1; min-width: 0; }
+  .artifact-search .search-field .input { width: 100%; min-width: 0; }
   .page-actions .label { display: none; }
   .page-actions .button:has(.label) { width: var(--target); padding: 0; }
   .cell.kind, .cell.where { display: none; }
