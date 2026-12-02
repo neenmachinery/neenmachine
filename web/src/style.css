@@ -578,6 +578,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .artifacts .form-error:not(:empty) { margin-top: 8px; }
 .curl { margin-top: 12px; color: var(--muted); font-size: 12px; }
 .curl summary { width: fit-content; cursor: pointer; }
+@media (pointer: coarse) { .curl summary { padding-block: calc((var(--target) - 1lh) / 2); } }
 .curl pre {
   margin: 6px 0 0; padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: 4px; background: var(--bg-group); color: var(--fg);
   white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all;
@@ -849,7 +850,7 @@ dialog.viewer:focus { outline: none; }
 .crumb > :is(a, [aria-current]) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 @media (min-width: 701px) and (max-width: 1180px) {
   .artifacts .page-actions .label { display: none; }
-  .artifacts .page-actions .button:has(> .label) { width: 28px; padding: 0; }
+  .artifacts .page-actions .button:has(> .label) { width: var(--control); padding: 0; }
   .artifact-search .search-field .input { width: 11rem; }
 }
 
