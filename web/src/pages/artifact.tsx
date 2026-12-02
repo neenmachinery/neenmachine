@@ -1,19 +1,12 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { Link, type LoaderFunctionArgs, useLoaderData, useNavigate, useRevalidator } from 'react-router'
 import { readJson } from '../api'
-import { ImagePreview, VideoPreview } from '../ImageViewer'
+import { ArtifactMeta, Preview } from '../ArtifactPreview'
 import { PageHeader } from '../AppShell'
-import { Code, languageOf } from '../Code'
-import type { Table } from '../csv'
-import { Markdown } from '../Markdown'
-import { size } from '../size'
-import { textWorker, useTextWorker } from '../textWorker'
-import { Time } from '../Time'
 import { toast } from '../Toast'
 import { Glyph, ignoreHotkey, Menu, underModal } from '../ui'
-import { type Artifact, type Crumb, type Listing, Crumbs, Curl, errorText, failure, folderUrl, isArtifact, isTsv, kindLabel, list, mutate, selectIn, shellQuote } from './artifacts'
-
-const textCap = 1_000_000
+import { Crumbs, Curl, errorText, failure, mutate, shellQuote } from './artifacts'
+import { type Artifact, type Crumb, type Listing, folderUrl, isArtifact, kindLabel, list, selectIn } from './artifactsApi'
 
 export async function loader({ params, request }: LoaderFunctionArgs): Promise<{ artifact: Artifact; path: Crumb[] } | null> {
   const response = await fetch(`/artifacts/api/files/${encodeURIComponent(params.id!)}`, { signal: request.signal, cache: 'no-store' })
@@ -238,12 +231,7 @@ export function ArtifactView({ artifact, onDeleted, onMoved, children }: { artif
 
   return (
     <>
-      <p className="meta">
-        <span>{artifact.mime}</span>
-        <span>{size(artifact.size)}</span>
-        <Time iso={artifact.created_at} />
-        <span>sha256 <code title={artifact.sha256}>{artifact.sha256.slice(0, 12)}</code></span>
-      </p>
+      <ArtifactMeta artifact={artifact} />
 
       <div className="artifact-actions">
         <a className="button primary" href={artifact.download_url} download={artifact.name}>download</a>
@@ -267,165 +255,4 @@ export function ArtifactView({ artifact, onDeleted, onMoved, children }: { artif
       </div>
     </>
   )
-}
-
-function Preview({ artifact }: { artifact: Artifact }) {
-  const { kind, raw_url: src } = artifact
-  const [failed, setFailed] = useState(false)
-  if (artifact.size === 0) return <p className="muted">empty file.</p>
-  // Only Safari decodes HEIC: elsewhere this is expected, not an error.
-  if (failed && kind === 'image' && (/\.hei[cf]$/i.test(artifact.name) || /^image\/hei[cf]$/i.test(artifact.mime))) {
-    return <p className="muted">this browser cannot show HEIC images. download it to view.</p>
-  }
-  if (failed) return <p className="alert" role="alert">cannot load the preview. download the file to open it.</p>
-  const onError = () => setFailed(true)
-  switch (kind) {
-    // SVG too: an <img> never runs its scripts.
-    case 'image': return <ImagePreview artifact={artifact} onError={onError} />
-    case 'audio': return <audio src={src} controls preload="metadata" onError={onError} />
-    case 'video': return <VideoPreview artifact={artifact} onError={onError} />
-    case 'pdf': return <Pdf artifact={artifact} />
-    case 'text': case 'markdown': case 'json': case 'csv': return <TextPreview artifact={artifact} />
-    default: return <p className="muted">no preview for this type. download it to open.</p>
-  }
-}
-
-function Pdf({ artifact }: { artifact: Artifact }) {
-  return (
-    <>
-      <iframe src={artifact.raw_url} title={`${artifact.name} preview`} />
-      {/* The raw response is CSP-sandboxed; Firefox refuses to show a sandboxed pdf in a frame. */}
-      <p className="muted">preview blank or blocked? <a href={artifact.raw_url} target="_blank" rel="noopener">open the pdf in a new tab</a>.</p>
-    </>
-  )
-}
-
-type Loaded = { text: string; truncated: boolean; latin1: boolean } | { error: string }
-
-// Text not valid as UTF-8 is read as Windows-1252, the usual superset of Latin-1.
-function decode(bytes: Uint8Array, truncated: boolean) {
-  try {
-    // stream: a multibyte character cut at the 1 MB cap is not an error; at the real end of a file it is.
-    return { text: new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: truncated }), latin1: false }
-  } catch {
-    return { text: new TextDecoder('windows-1252').decode(bytes), latin1: true }
-  }
-}
-
-// Above this, JSON shows as a folding tree instead of one long block.
-const jsonTreeFrom = 20_000
-
-// Text-like kinds read at most the first megabyte, with a range request.
-function TextPreview({ artifact }: { artifact: Artifact }) {
-  const [loaded, setLoaded] = useState<Loaded | null>(null)
-  useEffect(() => {
-    const controller = new AbortController()
-    void (async () => {
-      try {
-        const response = await fetch(artifact.raw_url, { signal: controller.signal, headers: { Range: `bytes=0-${textCap - 1}` } })
-        if (!response.ok) throw new Error(`cannot load the preview (${response.status})`)
-        const bytes = new Uint8Array(await response.arrayBuffer()).subarray(0, textCap)
-        const truncated = artifact.size > textCap
-        let { text, latin1 } = decode(bytes, truncated)
-        // A cut file ends mid-line: drop the partial last line (looked for in the last 4 KiB only).
-        const from = Math.max(0, text.length - 4096)
-        const end = truncated ? text.slice(from).lastIndexOf('\n') : -1
-        if (end >= 0 && from + end > 0) text = text.slice(0, from + end + 1)
-        setLoaded({ text, truncated, latin1 })
-      } catch (error) {
-        if (!controller.signal.aborted) setLoaded({ error: error instanceof TypeError ? 'cannot reach the artifacts service.' : (error as Error).message })
-      }
-    })()
-    return () => controller.abort()
-  }, [artifact.raw_url, artifact.size])
-
-  if (!loaded) return <p className="muted" role="status">loading preview…</p>
-  if ('error' in loaded) return <p className="alert" role="alert">{loaded.error}</p>
-  const notes = <>
-    {loaded.latin1 && <p className="muted">this file is not UTF-8; it is shown as Windows-1252 (Latin-1).</p>}
-    {loaded.truncated && <p className="muted">showing the first {size(textCap)} of {size(artifact.size)}. download the file to see all of it.</p>}
-  </>
-
-  if (artifact.kind === 'csv' || isTsv(artifact)) return <TablePreview name={artifact.name} text={loaded.text} delimiter={isTsv(artifact) ? '\t' : ','} notes={notes} />
-  if (artifact.kind === 'markdown') return <MarkdownPreview name={artifact.name} text={loaded.text} notes={notes} />
-
-  let text = loaded.text
-  let language = languageOf(artifact.name)
-  if (artifact.kind === 'json' && !loaded.truncated) {
-    try {
-      const value: unknown = JSON.parse(text)
-      text = JSON.stringify(value, null, 2)
-      language = 'json'
-      if (text.length > jsonTreeFrom) return <><div className="json-tree" tabIndex={0} role="region" aria-label={`${artifact.name} preview`}><JsonValue value={value} depth={0} /></div>{notes}</>
-    } catch {}
-  }
-  return (
-    <>
-      <pre tabIndex={0} aria-label={`${artifact.name} preview`}><Code text={text} language={language} /></pre>
-      {notes}
-    </>
-  )
-}
-
-// The worker parses the file and cuts the table (see previewTable); past its deadline the file shows as text.
-function TablePreview({ name, text, delimiter, notes }: { name: string; text: string; delimiter: string; notes: ReactNode }) {
-  const table = useTextWorker<Table>((done) => textWorker.table(text, delimiter, done), text, delimiter)
-  if (table === undefined) return <p className="muted" role="status" aria-busy="true">loading preview…</p>
-  if (table === null || table.rows.length === 0) return <>
-    {table === null && <p className="muted">cannot show this table right now; showing it as text.</p>}
-    <pre tabIndex={0} aria-label={`${name} preview`}><code>{text}</code></pre>
-    {notes}
-  </>
-  const [head, ...body] = table.rows
-  return (
-    <>
-      <div className="table-scroll" tabIndex={0} role="region" aria-label={`${name} preview`}>
-        <table>
-          <thead><tr>{head.map((cell, i) => <th key={i} scope="col">{cell}</th>)}</tr></thead>
-          <tbody>{body.map((row, r) => <tr key={r}>{row.map((cell, i) => <td key={i}>{cell}</td>)}</tr>)}</tbody>
-        </table>
-      </div>
-      {table.cut && <p className="muted">showing the first {table.cells.toLocaleString('en')} cells ({body.length} rows, {head.length} columns). download the file to see all of it.</p>}
-      {notes}
-    </>
-  )
-}
-
-function MarkdownPreview({ name, text, notes }: { name: string; text: string; notes: ReactNode }) {
-  const [source, setSource] = useState(false)
-  return <>
-    <p className="preview-mode">
-      <button type="button" className="text-action" aria-pressed={source} onClick={() => setSource(!source)}>{source ? 'show rendered' : 'show source'}</button>
-    </p>
-    {source ? <pre tabIndex={0} aria-label={`${name} source`}><Code text={text} language="markdown" /></pre> : <Markdown text={text} />}
-    {notes}
-  </>
-}
-
-const entryCap = 500
-// The first two levels render open: below the root, fewer entries, so a 500 x 500 array stays small.
-const openEntryCap = 100
-
-// One JSON value. Objects and arrays below the second level fold, closed, and render their entries only
-// when opened, so a large file stays fast. Each container shows at most `entryCap` entries (`openEntryCap` at depth 1).
-function JsonValue({ value, depth }: { value: unknown; depth: number }): ReactNode {
-  if (value === null || typeof value !== 'object') return <span className={`json-${value === null ? 'null' : typeof value}`}>{JSON.stringify(value)}</span>
-  const array = Array.isArray(value)
-  const entries = array ? value.map((item, i) => [i, item] as const) : Object.entries(value)
-  const [open, close] = array ? ['[', ']'] : ['{', '}']
-  if (entries.length === 0) return `${open}${close}`
-  const cap = depth === 1 ? openEntryCap : entryCap
-  const body = () => <div className="json-body">
-    {entries.slice(0, cap).map(([key, item]) => <div key={key}>
-      {!array && <><span className="json-key">{JSON.stringify(key)}</span>: </>}<JsonValue value={item} depth={depth + 1} />
-    </div>)}
-    {entries.length > cap && <div className="muted">… {entries.length - cap} more</div>}
-  </div>
-  if (depth < 2) return <>{open}{body()}{close}</>
-  return <Fold summary={`${open} ${entries.length} ${array ? (entries.length === 1 ? 'item' : 'items') : (entries.length === 1 ? 'key' : 'keys')} ${close}`}>{body}</Fold>
-}
-
-function Fold({ summary, children }: { summary: string; children: () => ReactNode }) {
-  const [open, setOpen] = useState(false)
-  return <details onToggle={(event) => setOpen(event.currentTarget.open)}><summary>{summary}</summary>{open && children()}</details>
 }

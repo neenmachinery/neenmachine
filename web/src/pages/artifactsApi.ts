@@ -1,0 +1,48 @@
+import { readJson } from '../api'
+
+// The artifacts service's data: types, checks and URLs, shared by the artifacts pages and previews elsewhere.
+
+export type Crumb = { id: string; name: string }
+export type Folder = Crumb & { parent_id: string | null; created_at: string }
+export type Artifact = {
+  id: string
+  name: string
+  mime: string
+  kind: 'image' | 'audio' | 'video' | 'pdf' | 'text' | 'markdown' | 'json' | 'csv' | 'other'
+  size: number
+  sha256: string
+  created_at: string
+  folder_id: string | null
+  // Only on results of a search everywhere: the folders that hold the file, top first.
+  folder_path?: Crumb[]
+  raw_url: string
+  download_url: string
+}
+
+export type Listing = { folders: Folder[]; path: Crumb[]; items: Artifact[]; total: number }
+
+export const api = '/artifacts/api'
+export const pageSize = 50
+
+const isCrumbs = (body: any) => Array.isArray(body) && body.every((crumb) => typeof crumb?.id === 'string' && typeof crumb?.name === 'string')
+export const isArtifact = (body: any) => typeof body?.id === 'string' && typeof body?.name === 'string' && typeof body?.raw_url === 'string' && typeof body?.size === 'number' && typeof body?.sha256 === 'string'
+const isListing = (body: any) => Array.isArray(body?.items) && body.items.every(isArtifact) && typeof body?.total === 'number' &&
+  isCrumbs(body?.folders) && isCrumbs(body?.path)
+
+// The listing of one folder ('' is the root). A search everywhere looks in every folder instead.
+// null when the folder does not exist.
+export async function list(folder: string, q: string, everywhere: boolean, offset: number, limit = pageSize, signal?: AbortSignal): Promise<Listing | null> {
+  const params = new URLSearchParams({ folder, q, limit: String(limit), offset: String(offset) })
+  if (everywhere) params.set('everywhere', '1')
+  const response = await fetch(`${api}/files?${params}`, { signal, cache: 'no-store' })
+  return response.status === 404 ? null : readJson(response, isListing)
+}
+
+export const folderUrl = (id: string | null | undefined) => (id ? `/artifacts?folder=${encodeURIComponent(id)}` : '/artifacts')
+// A folder's list with one row selected: the file or folder the user came from.
+export const selectIn = (folder: string | null | undefined, row: string) => `${folderUrl(folder)}${folder ? '&' : '?'}id=${encodeURIComponent(row)}`
+
+export const isTsv = ({ name, mime }: Artifact) => /\.tsv$/i.test(name) || mime === 'text/tab-separated-values'
+
+// The type label of a file: its kind, or the extension for other files.
+export const kindLabel = (item: Artifact) => (isTsv(item) ? 'tsv' : item.kind === 'other' ? /\.(\w{1,8})$/.exec(item.name)?.[1].toLowerCase() ?? 'file' : item.kind)

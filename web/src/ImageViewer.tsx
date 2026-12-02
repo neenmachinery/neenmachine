@@ -1,6 +1,6 @@
 import { type PointerEvent as ReactPointerEvent, type KeyboardEvent as ReactKeyboardEvent, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { type Artifact, list } from './pages/artifacts'
+import { type Artifact, list } from './pages/artifactsApi'
 
 // A full-screen viewer over the whole app: a modal <dialog>, so the page behind is inert and
 // focus stays inside; closing it returns focus to the preview that opened it.
