@@ -7,7 +7,7 @@ import { size } from '../size'
 import { Time } from '../Time'
 import { toast } from '../Toast'
 import { shortcuts } from '../shortcuts'
-import { CutStart, Glyph, Icon, ignoreHotkey, Menu, PageHeader, PageState, SearchField, underModal } from '../ui'
+import { CutStart, Glyph, Icon, ignoreHotkey, Menu, PageHeader, PageState, SearchField, underModal, useFinderColumns } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 import { ArtifactHead, useArtifact, Where } from '../ArtifactPreview'
 import { ArtifactView, moveFile, movedNotice } from './artifact'
@@ -197,14 +197,7 @@ export function Component() {
   const everywhere = params.get('everywhere') === '1'
   const searchBox = useRef<HTMLDivElement>(null)
   usePrefetchTextWorker()
-  const [wide, setWide] = useState(() => window.matchMedia('(min-width: 1101px) and (pointer: fine)').matches)
-  useEffect(() => {
-    const query = window.matchMedia('(min-width: 1101px) and (pointer: fine)')
-    const change = () => setWide(query.matches)
-    query.addEventListener('change', change)
-    return () => query.removeEventListener('change', change)
-  }, [])
-  const showColumns = wide && !data.q
+  const showColumns = useFinderColumns(data.q)
   const selected = params.get('id')
   const fileDelete = useRef<HTMLButtonElement>(null)
   const [folderCommand, setFolderCommand] = useState<FolderCommand | null>(null)
@@ -263,7 +256,7 @@ export function Component() {
   // The page owns going up a folder, including when focus is in the preview.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      const cmdUp = showColumns && event.key === 'ArrowUp' && event.metaKey
+      const cmdUp = showColumns && shortcuts['finder columns'].parent.keys.includes(event.key) && event.metaKey
       if (!cmdUp && (showColumns || !shortcuts.artifacts.up.keys.includes(event.key))) return
       if (!data.folder || ignoreHotkey(event, cmdUp)) return
       if (cmdUp && (event.shiftKey || event.isComposing || event.keyCode === 229)) return

@@ -1,8 +1,8 @@
 // Every keyboard shortcut the app binds, in one table: the `?` help, the key hints (sidebar tips, palette foot,
 // search box) and aria-keyshortcuts all read it, and the single-key hotkeys match against it. `keys` are
-// `KeyboardEvent.key` values, each one alone a way to do `what`; `mod` adds ⌘ on a Mac, ctrl elsewhere.
+// `KeyboardEvent.key` values, each one alone a way to do `what`; `mod` adds ⌘ on a Mac, ctrl elsewhere; `meta` always uses the Meta key.
 // web/test/shell.test.ts checks that every key a keydown handler compares is in this table.
-export type Shortcut = { keys: string[]; what: string; mod?: true }
+export type Shortcut = { keys: string[]; what: string; mod?: true | 'meta' }
 
 export const shortcuts = {
   everywhere: {
@@ -10,6 +10,15 @@ export const shortcuts = {
     search: { keys: ['/'], what: 'search this page' },
     sidebar: { keys: ['['], what: 'collapse or expand the sidebar' },
     help: { keys: ['?'], what: 'show these shortcuts' },
+  },
+  'finder columns': {
+    step: { keys: ['ArrowDown', 'ArrowUp'], what: 'next or previous item' },
+    left: { keys: ['ArrowLeft'], what: 'move toward the parent column' },
+    right: { keys: ['ArrowRight'], what: 'open selected folder' },
+    preview: { keys: [' '], what: 'open full preview' },
+    rename: { keys: ['Enter'], what: 'rename selected folder' },
+    parent: { keys: ['ArrowUp'], mod: 'meta', what: 'go to parent folder' },
+    delete: { keys: ['Backspace'], mod: 'meta', what: 'delete selected item (asks first)' },
   },
   lists: {
     step: { keys: ['j', 'k', 'ArrowDown', 'ArrowUp'], what: 'next or previous row' },
@@ -41,11 +50,13 @@ export const shortcuts = {
 
 export const mac = () => /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '')
 
-const names: Record<string, string> = { ArrowDown: '↓', ArrowUp: '↑', ArrowLeft: '←', ArrowRight: '→', Enter: 'enter', Escape: 'esc', Backspace: 'backspace' }
+const names: Record<string, string> = { ArrowDown: '↓', ArrowUp: '↑', ArrowLeft: '←', ArrowRight: '→', Enter: 'enter', Escape: 'esc', Backspace: 'backspace', ' ': 'space' }
 
 // The key caps to show: the modifier first, then each key.
-export const caps = ({ keys, mod }: Shortcut) => [...(mod ? [mac() ? '⌘' : 'ctrl'] : []), ...keys.map((key) => names[key] ?? key)]
+export const caps = ({ keys, mod }: Shortcut) => [...(mod ? [mac() ? '⌘' : mod === 'meta' ? 'meta' : 'ctrl'] : []), ...keys.map((key) => names[key] ?? key)]
 
 // The aria-keyshortcuts value: each key a separate shortcut, the modifier joined to it.
-export const ariaKeys = ({ keys, mod }: Shortcut) =>
-  keys.map((key) => (mod ? `${mac() ? 'Meta' : 'Control'}+${key.length === 1 ? key.toUpperCase() : key}` : key)).join(' ')
+export const ariaKeys = ({ keys, mod }: Shortcut) => keys.map((key) => {
+  const name = key === ' ' ? 'Space' : key
+  return mod ? `${mac() || mod === 'meta' ? 'Meta' : 'Control'}+${name.length === 1 ? name.toUpperCase() : name}` : name
+}).join(' ')

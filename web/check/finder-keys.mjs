@@ -29,6 +29,23 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       return route.fulfill({ json: { services: [], max_bytes: 1048576 } })
     })
 
+    await page.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'MacIntel' }))
+    await page.goto(`${base}/artifacts`)
+    await page.getByRole('button', { name: 'keyboard shortcuts' }).click()
+    const help = page.getByRole('dialog', { name: 'keyboard shortcuts' })
+    const rows = await help.locator('dl > div').evaluateAll(nodes => nodes.map(node => [
+      [...node.querySelectorAll('kbd')].map(key => key.textContent).join(' '), node.querySelector('dd').textContent,
+    ].join(' — ')))
+    assert.deepEqual([
+      '↓ ↑ — next or previous item',
+      '← — move toward the parent column',
+      '→ — open selected folder',
+      'space — open full preview',
+      'enter — rename selected folder',
+      '⌘ ↑ — go to parent folder',
+      '⌘ backspace — delete selected item (asks first)',
+    ].filter(row => !rows.includes(row)), [], `${engine}: desktop artifacts help is missing Finder shortcuts`)
+
     const column = page.getByRole('listbox', { name: 'nested', exact: true })
     const preview = page.getByRole('region', { name: 'preview' }).getByRole('link', { name: 'full page' })
     for (const [key, focus, expected] of [
