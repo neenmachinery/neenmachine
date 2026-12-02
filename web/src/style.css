@@ -853,6 +853,11 @@ dialog.viewer:focus { outline: none; }
   .artifacts .page-actions .button:has(> .label) { width: var(--control); padding: 0; }
   .artifact-search .search-field .input { width: 11rem; }
 }
+/* Touch header buttons are 44px wide here: the search gives up the room, so the breadcrumb keeps its width. */
+@media (min-width: 701px) and (max-width: 1180px) and (pointer: coarse) {
+  .artifact-search .search-field .input { width: 10rem; }
+  .crumb:not(:last-child) { min-width: calc(var(--target) + 14px); }
+}
 
 /* A folder or search on its way: a thin moving line under the header; the old list dims after a beat. */
 .nav-progress { position: relative; z-index: 6; flex: none; height: 2px; margin-top: -2px; overflow: hidden; }
