@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit",
-    "lint": "oxlint src public/sw.js",
+    "lint": "oxlint src public/sw.js check",
     "build": "vite build",
     "test": "bun test"
   },
