@@ -48,9 +48,9 @@ export const typing = (event: KeyboardEvent) => (event.target as HTMLElement).cl
 // A modal dialog (the image viewer) is open: page layers under it (menus, forms, confirms) leave its escape alone.
 export const underModal = () => document.querySelector('dialog[open]') !== null
 
-// A window hotkey (`?`, `[`, the artifacts page keys) is off in text fields, with a modifier, once handled, and while a modal dialog is open.
-export const ignoreHotkey = (event: KeyboardEvent) =>
-  event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || typing(event) || underModal()
+// Window hotkeys match the expected Meta state and yield to text fields, menus, modals, and handled events.
+export const ignoreHotkey = (event: KeyboardEvent, metaKey = false) =>
+  event.defaultPrevented || Boolean(event.metaKey) !== metaKey || event.ctrlKey || event.altKey || typing(event) || underModal()
 
 // A key that ends an IME composition (CJK input) belongs to the composition, not to the list. 229: Safari.
 export const composing = (event: KeyEvent) => event.nativeEvent.isComposing || event.keyCode === 229

@@ -1,0 +1,50 @@
+// Local browser regression check against Vite preview (see header-width.mjs for Playwright setup).
+import assert from 'node:assert/strict'
+
+const { chromium, webkit } = (await import(process.env.PLAYWRIGHT ?? 'playwright')).default
+const base = process.argv[2]
+const created_at = '2026-12-02T06:00:00Z'
+const folders = [
+  { id: 'parent', name: 'parent', parent_id: null, created_at },
+  { id: 'nested', name: 'nested', parent_id: 'parent', created_at },
+]
+const file = {
+  id: 'sample', name: 'sample.txt', kind: 'text', mime: 'text/plain', size: 7, sha256: '0'.repeat(64),
+  created_at, folder_id: 'nested', raw_url: '/artifacts/api/files/sample/raw', download_url: '/artifacts/api/files/sample/raw?download=1',
+}
+
+for (const [engine, type] of Object.entries({ chromium, webkit })) {
+  const browser = await type.launch()
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
+    await page.route('**/api/**', async (route) => {
+      const url = new URL(route.request().url())
+      if (url.pathname === file.raw_url) return route.fulfill({ body: 'sample\n', contentType: 'text/plain' })
+      if (url.pathname === '/artifacts/api/files') {
+        const folder = url.searchParams.get('folder') || null
+        const depth = folders.findIndex(({ id }) => id === folder) + 1
+        const items = folder === file.folder_id ? [file] : []
+        return route.fulfill({ json: { path: folders.slice(0, depth), folders: folders.filter(({ parent_id }) => parent_id === folder), items, total: items.length } })
+      }
+      return route.fulfill({ json: { services: [], max_bytes: 1048576 } })
+    })
+
+    const column = page.getByRole('listbox', { name: 'nested', exact: true })
+    const preview = page.getByRole('region', { name: 'preview' }).getByRole('link', { name: 'full page' })
+    for (const [key, focus, expected] of [
+      ['Meta+ArrowUp', column, '?folder=parent'],
+      ['Meta+ArrowUp', preview, '?folder=parent'],
+      ['ArrowLeft', column, '?folder=nested'],
+    ]) {
+      await page.goto(`${base}/artifacts?folder=nested&id=sample`)
+      await column.getByRole('option', { name: /sample.txt/, selected: true }).waitFor()
+      await focus.press(key)
+      await page.waitForURL(url => url.search === expected, { timeout: 3000 }).catch(error => {
+        if (error.name !== 'TimeoutError') throw error
+      })
+      const label = `${engine} ${key} from ${focus === column ? 'active column' : 'preview'}`
+      assert.equal(new URL(page.url()).search, expected, label)
+      console.log(`ok ${label}: ${expected}`)
+    }
+  } finally { await browser.close() }
+}

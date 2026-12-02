@@ -97,6 +97,16 @@ export function Component() {
   )
 }
 
+export const moveFile = (artifact: Artifact, folder: string | null): Promise<Artifact> =>
+  mutate('PATCH', `/files/${encodeURIComponent(artifact.id)}`, { folder_id: folder || null })
+
+export function movedNotice(artifact: Artifact, to: string, onUndo: () => void) {
+  toast(`moved ${artifact.name} to ${to}.`, { label: 'undo', run: () => {
+    moveFile(artifact, artifact.folder_id)
+      .then(() => { toast(`moved ${artifact.name} back.`); onUndo() }, (error) => toast(failure(error)))
+  } })
+}
+
 // Move a file: browse the folders from the file's own, then move it into the folder shown.
 // The note offers undo: the file moves back to where it was.
 function MoveTo({ artifact, onMoved }: { artifact: Artifact; onMoved: (artifact: Artifact) => void }) {
@@ -107,10 +117,7 @@ function MoveTo({ artifact, onMoved }: { artifact: Artifact; onMoved: (artifact:
       {(close) => <FolderPicker artifact={artifact} onMoved={(moved, to) => {
         close()
         onMoved(moved)
-        toast(`moved ${artifact.name} to ${to}.`, { label: 'undo', run: () => {
-          mutate('PATCH', `/files/${encodeURIComponent(artifact.id)}`, { folder_id: artifact.folder_id })
-            .then(() => { toast(`moved ${artifact.name} back.`); void revalidate() }, (error) => toast(failure(error)))
-        } })
+        movedNotice(artifact, to, () => void revalidate())
       }} />}
     </Menu>
   )
@@ -146,7 +153,7 @@ function FolderPicker({ artifact, onMoved }: { artifact: Artifact; onMoved: (art
     setBusy(true)
     setError('')
     try {
-      onMoved(await mutate('PATCH', `/files/${encodeURIComponent(artifact.id)}`, { folder_id: at || null }), name)
+      onMoved(await moveFile(artifact, at), name)
     } catch (error) {
       setError(failure(error))
       setBusy(false)
@@ -178,7 +185,7 @@ function FolderPicker({ artifact, onMoved }: { artifact: Artifact; onMoved: (art
 
 // Facts, download and delete, curl help and the preview of one file: the full page and the list's panel.
 // `children` are extra actions placed after download.
-export function ArtifactView({ artifact, onDeleted, onMoved, children }: { artifact: Artifact; onDeleted: () => void; onMoved: (artifact: Artifact) => void; children?: ReactNode }) {
+export function ArtifactView({ artifact, onDeleted, onMoved, children, deleteTrigger }: { artifact: Artifact; onDeleted: () => void; onMoved: (artifact: Artifact) => void; children?: ReactNode; deleteTrigger?: { current: HTMLButtonElement | null } }) {
   const [confirming, setConfirming] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState('')
@@ -238,7 +245,7 @@ export function ArtifactView({ artifact, onDeleted, onMoved, children }: { artif
             <button ref={cancelButton} type="button" className="button ghost" onClick={() => setConfirming(false)} disabled={deleting}>cancel</button>
           </span>
         ) : (
-          <button ref={deleteButton} type="button" className="button" onClick={() => setConfirming(true)}>delete</button>
+          <button ref={(node) => { deleteButton.current = node; if (deleteTrigger) deleteTrigger.current = node }} type="button" className="button" onClick={() => setConfirming(true)}>delete</button>
         )}
       </div>
       <p className="form-error" role="alert">{error}</p>
