@@ -296,7 +296,7 @@ function Thread({ conversation, list }: { conversation: Conversation; list: Retu
     <div className="chat-scroll" ref={scroll} role="region" aria-label="message history" tabIndex={0}
       onWheel={event => { if (event.deltaY < 0) historyIntent.current = performance.now() + 500 }}
       onTouchMove={() => { historyIntent.current = performance.now() + 500 }}
-      onKeyDown={event => { if (event.target === event.currentTarget && ['ArrowUp', 'PageUp', 'Home'].includes(event.key)) historyIntent.current = performance.now() + 500 }}
+      onKeyDown={event => { if (event.target === event.currentTarget && ['ArrowUp', 'Home'].includes(event.key)) historyIntent.current = performance.now() + 500 }}
       onScroll={event => {
         const box = event.currentTarget
         const up = box.scrollTop < position.current.top
