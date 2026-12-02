@@ -390,11 +390,8 @@ export function Component() {
     }, { replace: true, preventScrollReset: true })
   }
   const setEverywhere = (on: boolean) => setSearch((params) => (on ? params.set('everywhere', '1') : params.delete('everywhere')))
-  // The button goes away with the empty result: focus goes to the search box.
-  function clearSearch() {
-    setSearch((params) => params.delete('q'))
-    searchBox.current?.querySelector('input')?.focus()
-  }
+  // The empty result's buttons go away with it: focus goes to the search box.
+  const focusSearch = () => searchBox.current?.querySelector('input')?.focus()
 
   const searching = navigation.state === 'loading' && navigation.location.pathname === '/artifacts'
   // A folder, search or file on its way: a progress line under the header and a dimmed list.
@@ -498,8 +495,8 @@ export function Component() {
           <div className="empty-state">
             <p>no file names match “{data.q}”{data.everywhere ? ' in any folder' : current ? ` in ${current.name}` : ' in the top folder'}.</p>
             <span className="empty-actions">
-              {!data.everywhere && <button type="button" className="button" onClick={() => setEverywhere(true)}>search everywhere</button>}
-              <button type="button" className="button ghost" onClick={clearSearch}>clear search</button>
+              {!data.everywhere && <button type="button" className="button" onClick={() => { setEverywhere(true); focusSearch() }}>search everywhere</button>}
+              <button type="button" className="button ghost" onClick={() => { setSearch((params) => params.delete('q')); focusSearch() }}>clear search</button>
             </span>
           </div>
         ) : (
