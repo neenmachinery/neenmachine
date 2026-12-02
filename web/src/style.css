@@ -1082,11 +1082,11 @@ dialog.viewer:focus { outline: none; }
 .sidebar-top .brand { margin-right: auto; }
 .collapsed .sidebar-top .brand { margin-right: 0; }
 dialog.palette {
-  box-sizing: border-box; width: min(40rem, calc(100vw - 24px)); max-width: none; max-height: none; margin: 12vh auto auto; padding: 0;
+  box-sizing: border-box; width: min(40rem, calc(100vw - 24px)); max-width: none; max-height: calc(88dvh - 8px); margin: 12vh auto auto; padding: 0;
   border: 0; border-radius: 8px; background: var(--bg-pop); color: var(--fg); box-shadow: var(--shadow-pop); font-size: 13px;
 }
 dialog.palette::backdrop { background: var(--scrim); }
-.palette-body { display: flex; flex-direction: column; }
+.palette-body { display: flex; flex-direction: column; max-height: inherit; }
 .palette-input {
   height: 48px; padding: 0 16px; border: 0; border-bottom: 1px solid var(--line-soft); background: none;
   color: var(--fg); font: inherit; font-size: 15px; outline: none;
@@ -1109,7 +1109,7 @@ dialog.palette::backdrop { background: var(--scrim); }
 @media (max-width: 700px) {
   /* Phone: at the top, and at most 40dvh of rows, so they stay above the on-screen keyboard. The cap is cut down to
      whole 44px rows under the ~29px group label, so no row shows half. */
-  dialog.palette { width: calc(100vw - 16px); margin-top: calc(8px + env(safe-area-inset-top)); }
+  dialog.palette { width: calc(100vw - 16px); max-height: calc(100dvh - 16px - env(safe-area-inset-top)); margin-top: calc(8px + env(safe-area-inset-top)); }
   .palette .option-list { max-height: calc(round(down, 40dvh - 29px, var(--target)) + 29px); }
 }
 
