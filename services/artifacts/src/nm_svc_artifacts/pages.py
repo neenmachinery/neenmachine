@@ -391,6 +391,22 @@ class PagePublisher:
         ) as exc:
             raise InvalidBundle("Invalid ZIP archive") from exc
 
+    def page_token(self, id: str) -> str | None:
+        row = self.storage.db.execute(
+            """SELECT s.token FROM pages p
+               JOIN page_snapshots s ON s.id = p.current_snapshot_id WHERE p.id = ?""",
+            (id,),
+        ).fetchone()
+        return row[0] if row else None
+
+    def preview_token(self, id: str) -> str | None:
+        row = self.storage.db.execute(
+            """SELECT s.token FROM artifact_previews a
+               JOIN page_snapshots s ON s.id = a.snapshot_id WHERE a.artifact_id = ?""",
+            (id,),
+        ).fetchone()
+        return row[0] if row else None
+
     @contextmanager
     def open_snapshot(self, token: str, path: str = "index.html"):
         row = None

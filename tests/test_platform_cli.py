@@ -97,6 +97,7 @@ def test_up(monkeypatch, tmp_path, capsys, selected, failure, expected):
     dist.write_text("old")
     lock = repo / "uv.lock"
     lock.write_text("locked")
+    monkeypatch.setenv("NM_PAGES_ORIGIN", "https://pages.test:10000")
     monkeypatch.setattr(cli, "REPO", repo)
     monkeypatch.setattr(cli, "DEPLOY", Path("repo"))
     monkeypatch.setattr(Path, "home", lambda: home)
