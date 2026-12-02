@@ -7,6 +7,7 @@ from threading import Event, Thread
 from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from nm_core.config import load_env
+from nm_core.logging import configure_logging
 from nm_core.manifest import load_manifest
 from nm_core.scheduler import run_scheduler
 from nm_core.web import install_guard
@@ -23,6 +24,7 @@ manifest = load_manifest(repo / "services" / "activity" / "service.toml")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    configure_logging(manifest.name)
     await to_thread(store.initialize)
     stop = Event()
     ready: Future[None] = Future()

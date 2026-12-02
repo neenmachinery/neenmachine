@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from nm_core import github
-from nm_svc_activity import detail, linear, store
+from nm_svc_activity import detail, linear, runner, store
 from nm_svc_activity.app import app
 from nm_svc_activity.model import Event
 
@@ -35,6 +35,8 @@ def request_detail(tmp_path, monkeypatch):
     monkeypatch.setattr(github, "_get", no_network)
     monkeypatch.setattr(linear, "HTTPSConnection", no_network)
     monkeypatch.setattr(detail, "_cache", {})
+    # Tests opt in to the once-per-process warm of stored settled events.
+    monkeypatch.setattr(runner, "_settled_warmed", True, raising=False)
     store.initialize()
     with closing(TestClient(app)) as client:
 
@@ -504,6 +506,47 @@ def test_poll_warms_a_late_push(request_detail, monkeypatch):
     batch[:] = [push(99, "2026-11-30T22:00:00Z")]
     poll()
     assert len(calls) == 21 and f"{99:040x}" in calls[-1]
+
+
+def test_first_poll_after_start_warms_stored_settled_events(
+    request_detail, monkeypatch
+):
+    calls, batch = [], []
+
+    def get(path, accept=None):
+        calls.append(path)
+        return _fixture("github")["compare"], {}
+
+    def push(n, at=_AT):
+        url = f"{_GH}/compare/{'a' * 40}...{n:040x}"
+        return Event("github", "push", "pushed", url, _REPO, "example", at, f"p{n}", {})
+
+    # Stored before this process started: a late push with an hours-old time, then
+    # 20 newer-by-time events, so the push is not among the newest 20.
+    with closing(store.open_db()) as db, db:
+        store.upsert_events(db, [push(99, "2026-11-30T22:00:00Z")])
+        store.upsert_events(db, [push(n) for n in range(1, 21)])
+    monkeypatch.setattr(github, "_get", get)
+    monkeypatch.setattr(runner, "_settled_warmed", False, raising=False)
+    poll = _poll_github_with(monkeypatch, batch)
+    poll()
+    assert any(f"{99:040x}" in call for call in calls), "late push not warmed"
+    assert len(calls) == 21
+
+    # Later polls do not repeat the stored-events warm.
+    detail._cache.clear()
+    calls.clear()
+    poll()
+    assert len(calls) == 20 and not any(f"{99:040x}" in call for call in calls)
+
+
+def test_activity_logs_reach_the_service_log(request_detail, tmp_path):
+    with TestClient(app):  # the lifespan configures logging
+        detail._LOG.info("activity detail cache evicted an entry")
+    lines = (tmp_path / "logs" / "activity.log").read_text().splitlines()
+    record = json.loads(lines[-1])
+    assert record["level"] == "INFO"
+    assert record["message"] == "activity detail cache evicted an entry"
 
 
 def test_warm_refreshes_entries_that_expire_before_the_next_poll(
