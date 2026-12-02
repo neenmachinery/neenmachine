@@ -147,13 +147,13 @@ export function Crumbs({ path, current }: { path: Crumb[]; current?: ReactNode }
     <span className="crumbs">
       <Link className="crumb-root" to="/artifacts" aria-current={!path.length && !current ? 'page' : undefined}>artifacts</Link>
       {above.length > 0 && (
-        <span className="crumb up">
+        <span className="crumb up dots">
           <Glyph name="chevron" />
           <Link to={folderUrl(above.at(-1)!.id)} title={`artifacts / ${names(above)}`} aria-label={`up to ${above.at(-1)!.name}`}>…</Link>
         </span>
       )}
       {hidden.length > 0 && (
-        <span className="crumb above">
+        <span className="crumb above dots">
           <Glyph name="chevron" />
           <Link to={folderUrl(hidden.at(-1)!.id)} title={names(hidden)} aria-label={names(hidden)}>…</Link>
         </span>

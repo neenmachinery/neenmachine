@@ -446,37 +446,69 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .content > main.artifacts { display: flex; flex-direction: column; max-width: none; height: 100%; padding: 0; }
 .artifacts .list-detail { flex: 1; min-height: 0; }
 .artifacts .list-column { height: 100%; overflow: auto; }
-/* The title (breadcrumb and folder actions) takes the room the header actions leave, and at least 18rem of it while
-   the search box can still shrink. Its width, not the window's, decides how the breadcrumb folds. */
+/* The artifacts header, one owner at every width (title, search and scope, curl, new folder, upload). What the page's
+   width decides, in order of what is kept: 1. the actions never shrink; below 1000px of page they are icons. 2. the
+   current folder keeps its room (the breadcrumb, below). 3. the search keeps 8rem. When the title, the search and the
+   actions cannot share one line (below 760px of page with a mouse, 900px on touch, where controls are 44px), the
+   search and its scope move to a second line at full width: nothing shrinks under its size or overlaps. */
+.artifacts { container: artifacts / inline-size; }
 .artifacts .page-header h1 { display: flex; flex: 1 1 18rem; align-items: center; gap: 4px; min-width: 0; container: crumbs / inline-size; }
+.artifacts .page-actions { flex: none; }
+.artifacts .page-header .button { white-space: nowrap; }
+.artifact-search { display: flex; flex: 0 1 auto; align-items: center; gap: 4px; min-width: 0; }
+.artifact-search .search-field { flex: 0 1 15rem; min-width: 8rem; }
+.artifact-search .search-field .input { width: 100%; min-width: 0; }
+@container artifacts (max-width: 999px) {
+  .artifacts .page-actions .label { display: none; }
+  .artifacts .page-actions .button:has(> .label) { width: var(--control); padding: 0; }
+}
+/* The two-line header: breadcrumb and actions on the first line, the search on its own line. Same rules twice: a
+   container query cannot ask for the pointer. */
+@container artifacts (max-width: 759px) {
+  .artifacts .page-header { flex-wrap: wrap; height: auto; padding-block: 6px; gap: 6px 8px; }
+  .artifacts .page-actions { display: contents; }
+  .artifacts .page-header h1 { flex: 1 1 0; }
+  .artifact-search { order: 1; flex: 1 1 100%; }
+  .artifact-search .search-field { flex: 1; min-width: 0; }
+}
+@media (pointer: coarse) {
+  @container artifacts (max-width: 899px) {
+    .artifacts .page-header { flex-wrap: wrap; height: auto; padding-block: 6px; gap: 6px 8px; }
+    .artifacts .page-actions { display: contents; }
+    .artifacts .page-header h1 { flex: 1 1 0; }
+    .artifact-search { order: 1; flex: 1 1 100%; }
+    .artifact-search .search-field { flex: 1; min-width: 0; }
+  }
+}
 
 /* Breadcrumb, one owner at every width: muted folders above, then the current folder, which keeps the room. The
-   folders above give way first (8x faster, down to 2.5rem each); when the title has under 22rem, they fold into one
-   "…" link up a folder. A cut name ends in "…" and has its full name as a tooltip; the list never overflows the title. */
+   folders above take their full names when there is room and give way first (64x faster), down to a readable 6rem
+   each; when the title has under 32rem, they fold into one "…" link up a folder. A "…" link never shrinks. A cut name
+   ends in "…" and has its full name as a tooltip; the list never overflows the title. */
 .crumbs { margin-left: -6px; display: flex; align-items: center; gap: 2px; min-width: 0; overflow: hidden; white-space: nowrap; }
 .crumbs a, .crumbs [aria-current] { padding: 2px 6px; border-radius: 4px; color: var(--muted); text-decoration: none; }
 .crumbs [aria-current] { color: var(--fg); }
 .crumbs > a { flex: none; }
 .crumb { display: flex; flex: 0 1 auto; align-items: center; gap: 2px; min-width: 0; }
-.crumb.above { flex-shrink: 8; min-width: 2.5rem; max-width: 10rem; }
+.crumb.above { flex-shrink: 64; min-width: 6rem; }
 .crumb > :is(a, [aria-current]) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.crumb.dots { flex: none; min-width: 0; }
 .crumb .glyph { flex: none; width: 12px; height: 12px; color: var(--faint); }
 @media (hover: hover) { .crumbs a:hover { background: var(--bg-hover); color: var(--fg); } }
 /* Inset: the crumb list clips its overflow, and an outside ring with it. */
 .crumbs a:focus-visible { outline-offset: -2px; }
-/* The "…" crumb up one folder, for a narrow title; touch crumbs are 44px tall. */
+/* The "…" crumb up one folder, for a narrow title; touch crumbs are 44px tall, a "…" 44px wide. */
 .crumb.up { display: none; }
-@container crumbs (max-width: 22rem) {
+@container crumbs (max-width: 32rem) {
   .crumbs:has(.up) > .crumb-root, .crumb.above { display: none; }
-  .crumb.up { display: flex; flex: none; }
+  .crumb.up { display: flex; }
   .crumb.up > .glyph { display: none; }
 }
-@media (pointer: coarse) { .crumbs :is(a, [aria-current]) { line-height: calc(var(--target) - 4px); } }
+@media (pointer: coarse) {
+  .crumbs :is(a, [aria-current]) { line-height: calc(var(--target) - 4px); }
+  .crumb.dots > a { box-sizing: border-box; min-width: var(--target); text-align: center; }
+}
 
-/* The search box is what gives way first when the header is short (down to 6rem), before the breadcrumb. */
-.artifact-search { display: flex; flex: 0 1 auto; align-items: center; gap: 4px; min-width: 0; }
-.artifact-search .search-field { flex: 0 1 15rem; min-width: 6rem; }
-.artifact-search .search-field .input { width: 100%; min-width: 0; }
 /* The search scope: two native radios drawn as one segmented control; the checked side is raised. */
 .segmented { display: inline-flex; flex: none; gap: 2px; min-width: 0; margin: 0; padding: 2px; border: 1px solid var(--line-control); border-radius: 6px; }
 .segmented label {
@@ -635,13 +667,6 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .preview th { position: sticky; top: 0; background: var(--bg-group); font-weight: 600; }
 
 @media (max-width: 700px) {
-  /* The header wraps: breadcrumb and actions on the first line, the search on its own line. */
-  .artifacts .page-header { flex-wrap: wrap; height: auto; padding-block: 6px; gap: 6px 8px; }
-  .artifacts .page-actions { display: contents; }
-  .artifacts .page-header h1 { flex: 1 1 0; }
-  .artifact-search { order: 1; flex: 1 1 100%; }
-  .artifact-search .search-field { flex: 1; min-width: 0; }
-  .artifact-search .search-field .input { width: 100%; min-width: 0; }
   .page-actions .label { display: none; }
   .page-actions .button:has(.label) { width: var(--target); padding: 0; }
   .cell.kind, .cell.where { display: none; }
@@ -875,14 +900,7 @@ dialog.viewer:focus { outline: none; }
 @media (prefers-reduced-motion: reduce) { .viewer-stage img { transition: none; } }
 
 /* ==== artifacts ux round 2 (/artifacts, /artifacts/:id, toasts) ==== */
-/* The header keeps one line: the breadcrumb and the actions both shrink (the actions drop their labels below 1180 px); nothing wraps. */
 .artifacts .page-header, .upload-strip { flex: none; }
-.artifacts .page-actions { flex: 0 4 auto; }
-.artifacts .page-header .button { white-space: nowrap; }
-@media (min-width: 701px) and (max-width: 1180px) {
-  .artifacts .page-actions .label { display: none; }
-  .artifacts .page-actions .button:has(> .label) { width: var(--control); padding: 0; }
-}
 
 /* A folder or search on its way: a thin moving line under the header; the old list dims after a beat. */
 .nav-progress { position: relative; z-index: 6; flex: none; height: 2px; margin-top: -2px; overflow: hidden; }
