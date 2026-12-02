@@ -65,32 +65,23 @@ export function VideoPreview({ artifact, onError }: { artifact: Artifact; onErro
   )
 }
 
-function Viewer({ artifact, start = 0, onClose }: { artifact: Artifact; start?: number; onClose: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null)
-  const stage = useRef<HTMLDivElement>(null)
-  const media = useRef<HTMLImageElement>(null)
-  // The folder's images listed so far, in list order, and where the next page starts; null before the first page.
+// The opened image's folder for next/previous, in list order: the next page until the opened image is listed,
+// then one more each time the viewer is within two images of the end. Until the opened image is listed, only it
+// is shown. `go` moves by a step, or holds the step until the images it needs are listed; `onMove` runs on each move.
+// shortcut: offset paging over a live folder, so an upload or delete elsewhere between pages can repeat or skip one image; page by cursor if that bites.
+function useFolderImages(artifact: Artifact, onMove: () => void) {
+  // The images listed so far and where the next page starts; null before the first page.
   const [listed, setListed] = useState<{ images: Artifact[]; offset: number; total: number } | null>(null)
   // Steps from the opened image.
   const [shift, setShift] = useState(0)
   // An arrow pressed before the images it needs were listed; it runs once they are.
   const queued = useRef(0)
-  const [view, setView] = useState(fit)
-  const [state, setState] = useState<'loading' | 'loaded' | 'error'>('loading')
-  const isImage = artifact.kind === 'image'
   const at = listed?.images.findIndex(({ id }) => id === artifact.id) ?? -1
-  // Until the opened image is listed, the viewer shows only it; next/previous stay hidden.
   const images = at >= 0 ? listed!.images : [artifact]
   const index = at >= 0 ? at + shift : 0
-  const more = isImage && (!listed || listed.offset < listed.total)
-  const current = images[index] ?? artifact
+  // More files to list; they may or may not be images.
+  const more = artifact.kind === 'image' && (!listed || listed.offset < listed.total)
 
-  useEffect(() => {
-    dialog.current?.showModal()
-  }, [])
-
-  // The other images of the folder for next/previous: the next page until the opened image is found,
-  // then one more each time the viewer is within two images of the end.
   const wanted = more && (at < 0 || index >= images.length - 2)
   useEffect(() => {
     if (!wanted) return
@@ -107,6 +98,43 @@ function Viewer({ artifact, start = 0, onClose }: { artifact: Artifact; start?: 
       .catch(() => controller.signal.aborted || setListed((from) => ({ images: from?.images ?? [], offset: 0, total: 0 })))
     return () => controller.abort()
   }, [wanted, listed, artifact.id, artifact.folder_id])
+
+  const go = (step: number) => {
+    // A new arrow replaces a held one, so a held → cannot undo a later ←.
+    queued.current = 0
+    const next = index + step
+    if (more && (at < 0 || next >= images.length)) {
+      queued.current = step
+      return
+    }
+    if (next < 0 || next >= images.length) return
+    setShift(next - Math.max(at, 0))
+    onMove()
+  }
+  // Run a held arrow once its image is listed, or drop it when the folder has no more.
+  useEffect(() => {
+    const step = queued.current
+    if (step && !(more && (at < 0 || index + step >= images.length))) go(step)
+  })
+  return { images, index, more, go }
+}
+
+function Viewer({ artifact, start = 0, onClose }: { artifact: Artifact; start?: number; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const stage = useRef<HTMLDivElement>(null)
+  const media = useRef<HTMLImageElement>(null)
+  const isImage = artifact.kind === 'image'
+  const [view, setView] = useState(fit)
+  const [state, setState] = useState<'loading' | 'loaded' | 'error'>('loading')
+  const { images, index, more, go } = useFolderImages(artifact, () => {
+    setView(fit)
+    setState('loading')
+  })
+  const current = images[index] ?? artifact
+
+  useEffect(() => {
+    dialog.current?.showModal()
+  }, [])
 
   // The point under the pointer, from the stage's center (the image's resting center).
   const point = (event: { clientX: number; clientY: number }): Point => {
@@ -133,24 +161,6 @@ function Viewer({ artifact, start = 0, onClose }: { artifact: Artifact; start?: 
       const ratio = to / from.scale
       return bound({ scale: to, x: at.x - (at.x - from.x) * ratio, y: at.y - (at.y - from.y) * ratio })
     })
-  const go = (step: number) => {
-    const next = index + step
-    if (more && (at < 0 || next >= images.length)) {
-      queued.current = step
-      return
-    }
-    if (next < 0 || next >= images.length) return
-    setShift(next - Math.max(at, 0))
-    setView(fit)
-    setState('loading')
-  }
-  // Run a queued arrow once its image is listed, or drop it when the folder has no more.
-  useEffect(() => {
-    const step = queued.current
-    if (!step || (more && (at < 0 || index + step >= images.length))) return
-    queued.current = 0
-    go(step)
-  })
   const close = () => dialog.current?.close()
 
   // Wheel: ctrl/cmd (and a trackpad pinch, which Chromium and Safari send as ctrl+wheel) zooms, plain wheel pans.
@@ -258,7 +268,7 @@ function Viewer({ artifact, start = 0, onClose }: { artifact: Artifact; start?: 
     <dialog ref={dialog} className="viewer" aria-label={current.name} onClose={onClose} onKeyDown={onKeyDown}>
       <div className="viewer-bar">
         <span className="viewer-name" title={current.name}>{current.name}</span>
-        {many && <span className="viewer-count">{index + 1} / {images.length}{more ? '+' : ''}</span>}
+        {many && <span className="viewer-count">{index + 1}{more ? '' : ` / ${images.length}`}</span>}
         <span className="viewer-tools">
           {isImage && (
             <>

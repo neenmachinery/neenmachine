@@ -125,6 +125,7 @@ def test_raw_headers(artifacts, filename, mime, kind):
             assert response.headers["content-type"] == "application/json"
             assert response.headers["content-range"] == "bytes */5"
             assert response.json() == {"detail": "Range not satisfiable"}
+            assert "cache-control" not in response.headers
             continue
         assert response.content == body
         # Content is fixed per id, so viewer preloads are served from the cache.
