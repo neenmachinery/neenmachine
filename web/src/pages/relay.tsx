@@ -1,4 +1,4 @@
-import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type CSSProperties, Fragment, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { ListDetail } from '../ListDetail'
 import { Markdown } from '../Markdown'
@@ -167,13 +167,18 @@ function Revoke({ what, run }: { what: string; run: () => Promise<void> }) {
   </>
 }
 
+// Break at route boundaries before wrapping a long individual segment.
+function Address({ value }: { value: string }) {
+  return <code>{value.split('/').map((segment, index) => <Fragment key={index}>{index > 0 && <>/<wbr /></>}{segment}</Fragment>)}</code>
+}
+
 function MessagePanel({ message }: { message?: Message }) {
   if (!message) return <p className="muted">this message is not in the loaded list. it may have expired.</p>
   return <article className="event-detail">
     <p className="event-kind">{kindLabels[message.kind] ?? message.kind}</p>
     <h2>{message.title}</h2>
     <Facts rows={[
-      ['from', <code>{message.from}</code>], ['to', <code>{message.to}</code>],
+      ['from', <Address value={message.from} />], ['to', <Address value={message.to} />],
       ['state', message.delivery_state === 'acknowledged' && message.acknowledged_at
         ? <>acknowledged · <Time iso={message.acknowledged_at} /></> : message.delivery_state],
       ['sent', <Time iso={message.created_at} />], ['expires', <Time iso={message.expires_at} />],
@@ -324,6 +329,7 @@ export function Component() {
     if (next === 'messages') params.delete('view')
     else params.set('view', next)
     params.delete('id')
+    params.delete('history')
     return params
   }, { replace: true, preventScrollReset: true })
 
@@ -343,6 +349,15 @@ export function Component() {
     ...tokens.page.items.map(token => ({ id: `t-${token.id}`, token })),
     ...machines.page.items.map(machine => ({ id: `m-${machine.id}`, machine })),
   ], [machines.page, tokens.page])
+  const history = params.get('history') === '1' || !!machineRows?.find(row => row.id === params.get('id'))?.machine?.revoked_at
+  const visibleMachines = machineRows?.filter(row => !!row.machine?.revoked_at === history)
+  const toggleHistory = () => setParams(previous => {
+    const next = new URLSearchParams(previous)
+    if (history) next.delete('history')
+    else next.set('history', '1')
+    next.delete('id')
+    return next
+  }, { preventScrollReset: true })
   const loaded = { messages: messageRows, joins: joinRows, machines: machineRows }[view]
 
   let body: ReactNode
@@ -372,17 +387,16 @@ export function Component() {
         <span className="cell scope">lease {j.state === 'active' ? 'until' : 'ended'} <Clock iso={j.lease_expires_at} /></span>
       </>}
       panel={(_, j) => <JoinPanel join={j} />}><Older what="joins" list={joins} /></ListDetail>
-  else body = machineRows!.length === 0
-    ? <p className="list-note muted">no machines yet. use “enroll machine” to create a one-time token.</p>
-    : <ListDetail items={machineRows!} href={() => null}
+  else body = <ListDetail items={visibleMachines!} href={() => null}
       // Groups only beside pending tokens: under the machines tab, a lone "machines" heading repeats it.
-      group={machineRows!.some(row => row.token) ? row => row.token ? 'pending enrollment' : 'machines' : undefined}
+      group={visibleMachines!.some(row => row.token) ? row => row.token ? 'pending enrollment' : 'machines' : undefined}
       title={row => <span className="row-title">{row.machine?.slug ?? 'enrollment token'}</span>}
       meta={row => row.token
         ? <span className="cell state">expires <Clock iso={row.token.expires_at} /></span>
         : <span className={`cell state ${row.machine!.revoked_at ? 'stale' : ''}`}>{row.machine!.revoked_at ? 'revoked' : 'enrolled'}</span>}
       panel={(_, row) => <MachinePanel row={row} revoke={revoke} />}>
-      <Older what="tokens" list={tokens} /><Older what="machines" list={machines} />
+      {!visibleMachines!.length && <p className="list-note muted">{history ? 'no revoked machines in the loaded results.' : 'no enrolled machines or pending tokens in the loaded results.'}</p>}
+      {!history && <Older what="tokens" list={tokens} />}<Older what="machines" list={machines} />
     </ListDetail>
 
   // The sender column fits the longest loaded sender (up to half the route, style.css), so arrows still line up.
@@ -400,6 +414,7 @@ export function Component() {
     {shown && status !== 'forbidden' && <TokenNotice token={shown.token} slug={shown.slug} onDone={() => setShown(null)} />}
     {status !== 'forbidden' && <nav className="filter-bar" aria-label="relay views">
       {views.map(name => <button key={name} type="button" className="button ghost toggle" aria-pressed={view === name} onClick={() => show(name)}>{name}</button>)}
+      {view === 'machines' && <button type="button" className="button ghost toggle" aria-pressed={history} onClick={toggleHistory}>revocation history</button>}
     </nav>}
     {body}
   </main>
