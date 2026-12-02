@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useNavigate, useNavigation, useRevalidator, useSearchParams } from 'react-router'
 import { readJson } from '../api'
 import { ListDetail } from '../ListDetail'
@@ -135,41 +135,56 @@ function send(file: File, folder: string, progress: (fraction?: number) => void,
   })
 }
 
-// The page title: root > folder > subfolder, each a link; the current folder last.
-// Past three entries after the root, only the last two show; the folders before them collapse to "…",
-// a link to the nearest of them. When the title is narrow (a container query on its width), only "… > current" shows: "…" goes up one folder.
+// Keep the current label's room first. Fold parents as a group when their full labels won't fit.
 export function Crumbs({ path, current }: { path: Crumb[]; current?: ReactNode }) {
-  const hidden = path.length + (current ? 1 : 0) > 3 ? path.slice(0, current ? -1 : -2) : []
-  const shown = path.slice(hidden.length)
-  const above = current ? path : path.slice(0, -1)
+  const parents = current ? path : path.slice(0, -1)
+  const hidden = path.length + (current ? 1 : 0) > 3 ? parents.slice(0, -1) : []
+  const last = !current && path.at(-1)
+  const up = parents.at(-1)
   const names = (crumbs: Crumb[]) => crumbs.map(({ name }) => name).join(' / ')
-  return (
-    <span className="crumbs">
-      <Link className="crumb-root" to="/artifacts" aria-current={!path.length && !current ? 'page' : undefined}>artifacts</Link>
-      {above.length > 0 && (
-        <span className="crumb up dots">
-          <Glyph name="chevron" />
-          <Link to={folderUrl(above.at(-1)!.id)} title={`artifacts / ${names(above)}`} aria-label={`up to ${above.at(-1)!.name}`}>…</Link>
-        </span>
-      )}
-      {hidden.length > 0 && (
-        <span className="crumb above dots">
-          <Glyph name="chevron" />
-          <Link to={folderUrl(hidden.at(-1)!.id)} title={names(hidden)} aria-label={names(hidden)}>…</Link>
-        </span>
-      )}
-      {shown.map((crumb, index) => {
-        const last = index === shown.length - 1 && !current
-        return (
-          <span key={crumb.id} className={last ? 'crumb' : 'crumb above'}>
-            <Glyph name="chevron" />
-            <Link to={folderUrl(crumb.id)} title={crumb.name} aria-current={last ? 'page' : undefined}>{last ? crumb.name : <bdi>{crumb.name}</bdi>}</Link>
-          </span>
-        )
-      })}
-      {current && <span className="crumb"><Glyph name="chevron" /><span aria-current="page" title={typeof current === 'string' ? current : undefined}>{current}</span></span>}
+  const crumbs = useRef<HTMLSpanElement>(null)
+  const group = useRef<HTMLSpanElement>(null)
+  const leaf = useRef<HTMLSpanElement>(null)
+  useLayoutEffect(() => {
+    const row = crumbs.current!, above = group.current!, item = leaf.current
+    if (!item) { row.removeAttribute('data-folded'); return }
+    const label = item.querySelector<HTMLElement>('[aria-current]')!
+    const fit = () => {
+      const width = label.getBoundingClientRect().width
+      const gap = parseFloat(getComputedStyle(row).columnGap)
+      // The group stays measurable when folded; scrollWidth recovers the part of the leaf hidden by its ellipsis.
+      const full = above.getBoundingClientRect().width + gap + item.getBoundingClientRect().width +
+        Math.max(0, label.scrollWidth - label.clientWidth)
+      row.toggleAttribute('data-folded', full > row.clientWidth || width === 0)
+    }
+    fit()
+    const observer = new ResizeObserver(fit)
+    observer.observe(row)
+    observer.observe(above)
+    return () => observer.disconnect()
+  }, [path, current])
+  return <span className="crumbs" ref={crumbs}>
+    <span className="crumb-parents" ref={group}>
+      <Link to="/artifacts" aria-current={!path.length && !current ? 'page' : undefined}>artifacts</Link>
+      {hidden.length > 0 && <span className="crumb dots">
+        <Glyph name="chevron" />
+        <Link to={folderUrl(hidden.at(-1)!.id)} title={names(hidden)} aria-label={names(hidden)}>…</Link>
+      </span>}
+      {parents.slice(hidden.length).map(crumb => <span key={crumb.id} className="crumb">
+        <Glyph name="chevron" />
+        <Link to={folderUrl(crumb.id)}><bdi>{crumb.name}</bdi></Link>
+      </span>)}
     </span>
-  )
+    {(last || current) && <>
+      <span className="crumb up dots"><Link to={folderUrl(up?.id)} title={['artifacts', ...parents.map(({ name }) => name)].join(' / ')}
+        aria-label={`up to ${up?.name ?? 'artifacts'}`}>…</Link></span>
+      <span className="crumb current" ref={leaf}>
+        <Glyph name="chevron" />
+        {last ? <Link to={folderUrl(last.id)} title={last.name} aria-current="page">{last.name}</Link>
+          : <span aria-current="page" title={typeof current === 'string' ? current : undefined}>{current}</span>}
+      </span>
+    </>}
+  </span>
 }
 
 export function Component() {
@@ -672,7 +687,7 @@ function Panel({ id, item, onDeleted, onMoved, onGone }: {
       <ArtifactHead artifact={artifact} />
       {artifact.folder_path && <Where artifact={artifact} />}
       <ArtifactView artifact={artifact} onDeleted={() => onDeleted(artifact.name)} onMoved={onMoved}>
-        <Link className="button full-page" to={`/artifacts/${artifact.id}`} viewTransition aria-label="full page" title="full page"><Icon name="page" /><span className="label">full page</span></Link>
+        <Link className="button" to={`/artifacts/${artifact.id}`} viewTransition aria-label="full page" title="full page"><Icon name="page" />full page</Link>
       </ArtifactView>
     </>
   )

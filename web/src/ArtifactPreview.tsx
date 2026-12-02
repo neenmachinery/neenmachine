@@ -94,8 +94,7 @@ export function Where({ artifact }: { artifact: Artifact }) {
   }, [folder, given])
   return (
     <p className="meta where-links">
-      {/* The line is cut at its start (style.css), so the file's own folder stays in view. */}
-      <span title={path && ['artifacts', ...path.map(({ name }) => name)].join(' / ')}><bdi><span>in <Link to="/artifacts">artifacts</Link>{path?.map(({ id, name }) => <Fragment key={id}> / <Link to={folderUrl(id)}>{name}</Link></Fragment>)}</span></bdi></span>
+      <span title={path && ['artifacts', ...path.map(({ name }) => name)].join(' / ')}>in <Link to="/artifacts">artifacts</Link>{path?.map(({ id, name }) => <Fragment key={id}> / <Link to={folderUrl(id)}><bdi>{name}</bdi></Link></Fragment>)}</span>
     </p>
   )
 }
