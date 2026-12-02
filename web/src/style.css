@@ -88,6 +88,22 @@ code, kbd { font: .9em ui-monospace, 'SF Mono', Menlo, monospace; }
 .muted { color: var(--muted); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .icon { flex: none; }
+/* A line cut at its start (CutStart and the folder path), flush with its column. The rtl box puts the line's end in view
+   only when it overflows, clipped at the left edge; there a "…" covers the cut glyph, and the text's mask hides the
+   first 1em under it and fades in the next glyph. --cut is where the box's left edge falls in the text: the overflow
+   when it overflows, else far to the left (the * 1000 branch), so a line that fits, even by a pixel, has neither.
+   A native rtl ellipsis would leave up to a glyph of space before the "…". */
+:is(.relay-route .address, .row-where, .cell.where, .file-list .file-name, .where-links > span) {
+  container-type: inline-size; overflow: hidden; text-overflow: clip; white-space: nowrap; direction: rtl; text-align: left;
+  > bdi { --cut: min(100% - 100cqw, (100% - 100cqw) * 1000); position: relative; display: inline-block; direction: ltr; }
+  > bdi > span {
+    display: inline-block;
+    -webkit-mask-image: linear-gradient(to right, transparent calc(var(--cut) + 1em), #000 calc(var(--cut) + 1.75em));
+    mask-image: linear-gradient(to right, transparent calc(var(--cut) + 1em), #000 calc(var(--cut) + 1.75em));
+  }
+  /* Decoration: the empty alt text keeps the "…" out of the accessible name. */
+  > bdi::before { content: '…' / ''; position: absolute; left: var(--cut); pointer-events: none; }
+}
 
 /* App shell: the sidebar and the page area each fill the window height; the page area scrolls. */
 .app { display: grid; grid-template-columns: clamp(180px, var(--sidebar-width), 360px) minmax(0, 1fr); height: 100dvh; }
@@ -96,6 +112,10 @@ code, kbd { font: .9em ui-monospace, 'SF Mono', Menlo, monospace; }
   border-right: 1px solid var(--line-soft); background: var(--bg-sidebar);
 }
 .sidebar-top { display: flex; align-items: center; justify-content: space-between; height: 32px; }
+/* The icon buttons keep their size; a narrow sidebar cuts the name instead. */
+.sidebar-top .icon-button { flex: none; }
+.sidebar-top .brand { min-width: 0; }
+.brand .nav-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .brand { display: flex; align-items: center; gap: 8px; padding: 4px 6px; font-weight: 600; text-decoration: none; letter-spacing: -.01em; }
 .brand-mark {
   display: grid; place-items: center; width: 20px; height: 20px; border-radius: 4px;
@@ -177,7 +197,9 @@ h2 { margin: 2rem 0 .75rem; font-size: 15px; font-weight: 600; }
   :root { --header-height: 60px; --control: var(--target); }
   .button, .input, .select { font-size: 16px; }
   .icon-button { width: var(--target); height: var(--target); }
-  .sidebar-top { height: var(--target); }
+  /* Two 44px buttons and the name share the default sidebar: the buttons reach into its right padding. */
+  .sidebar-top { height: var(--target); margin-right: -8px; }
+  .sidebar-top .brand { gap: 6px; padding-inline: 4px; }
   .brand, .sidebar nav a { box-sizing: border-box; min-height: var(--target); }
 }
 
@@ -372,7 +394,7 @@ dd { margin: 0; }
 .file-list li + li { border-top: 1px solid var(--line-soft); }
 .file-list a { display: flex; gap: 12px; align-items: center; min-height: 28px; padding: 0 10px; text-decoration: none; }
 /* Long paths are cut at their start, so the file name shows. */
-.file-list .file-name { flex: 1; min-width: 0; overflow: hidden; font-family: ui-monospace, 'SF Mono', Menlo, monospace; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.file-list .file-name { flex: 1; min-width: 0; font-family: ui-monospace, 'SF Mono', Menlo, monospace; }
 .file-list a:focus-visible { outline-offset: -2px; }
 @media (hover: hover) { .file-list a:hover { background: var(--bg-hover); } }
 @media (pointer: coarse) { .file-list a { min-height: var(--target); } }
@@ -449,9 +471,13 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 /* The artifacts header, one owner at every width (title, search and scope, curl, new folder, upload). What the page's
    width decides, in order of what is kept: 1. the actions never shrink; below 1000px of page they are icons. 2. the
    current folder keeps its room (the breadcrumb, below). 3. the search keeps 8rem. When the title, the search and the
-   actions cannot share one line (below 760px of page with a mouse, 900px on touch, where controls are 44px), the
-   search and its scope move to a second line at full width: nothing shrinks under its size or overlaps. */
+   actions cannot share one line (below 760px of page with a mouse), the search and its scope move to a second line at
+   full width: nothing shrinks under its size or overlaps. On touch, where controls are 44px, the actions are icons
+   below 1248px and the search moves below 1120px: there one line still leaves the title the breadcrumb's 32rem (in
+   WebKit, whose text is wider), so a wider page never shows less of the path. Same rules twice: a container query
+   cannot ask for the pointer. */
 .artifacts { container: artifacts / inline-size; }
+.artifacts .page-header, .upload-strip { flex: none; }
 .artifacts .page-header h1 { display: flex; flex: 1 1 18rem; align-items: center; gap: 4px; min-width: 0; container: crumbs / inline-size; }
 .artifacts .page-actions { flex: none; }
 .artifacts .page-header .button { white-space: nowrap; }
@@ -462,8 +488,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .artifacts .page-actions .label { display: none; }
   .artifacts .page-actions .button:has(> .label) { width: var(--control); padding: 0; }
 }
-/* The two-line header: breadcrumb and actions on the first line, the search on its own line. Same rules twice: a
-   container query cannot ask for the pointer. */
+/* The two-line header: breadcrumb and actions on the first line, the search on its own line. */
 @container artifacts (max-width: 759px) {
   .artifacts .page-header { flex-wrap: wrap; height: auto; padding-block: 6px; gap: 6px 8px; }
   .artifacts .page-actions { display: contents; }
@@ -472,7 +497,11 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .artifact-search .search-field { flex: 1; min-width: 0; }
 }
 @media (pointer: coarse) {
-  @container artifacts (max-width: 899px) {
+  @container artifacts (max-width: 1247px) {
+    .artifacts .page-actions .label { display: none; }
+    .artifacts .page-actions .button:has(> .label) { width: var(--control); padding: 0; }
+  }
+  @container artifacts (max-width: 1119px) {
     .artifacts .page-header { flex-wrap: wrap; height: auto; padding-block: 6px; gap: 6px 8px; }
     .artifacts .page-actions { display: contents; }
     .artifacts .page-header h1 { flex: 1 1 0; }
@@ -482,16 +511,19 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 }
 
 /* Breadcrumb, one owner at every width: muted folders above, then the current folder, which keeps the room. The
-   folders above take their full names when there is room and give way first (64x faster), down to a readable 6rem
-   each; when the title has under 32rem, they fold into one "…" link up a folder. A "…" link never shrinks. A cut name
-   ends in "…" and has its full name as a tooltip; the list never overflows the title. */
+   folders above take their full names when there is room and give way first, down to a readable 6rem each, before the
+   current folder loses a pixel (their shrink factor dwarfs its own, so its share stays under a layout unit); when the
+   title has under 32rem, they fold into one "…" link up a folder. A "…" link never shrinks. A cut name ends in "…"
+   and has its full name as a tooltip; the list never overflows the title. */
 .crumbs { margin-left: -6px; display: flex; align-items: center; gap: 2px; min-width: 0; overflow: hidden; white-space: nowrap; }
 .crumbs a, .crumbs [aria-current] { padding: 2px 6px; border-radius: 4px; color: var(--muted); text-decoration: none; }
 .crumbs [aria-current] { color: var(--fg); }
 .crumbs > a { flex: none; }
 .crumb { display: flex; flex: 0 1 auto; align-items: center; gap: 2px; min-width: 0; }
-.crumb.above { flex-shrink: 64; min-width: 6rem; }
+.crumb.above { flex-shrink: 1000000; min-width: 6rem; }
 .crumb > :is(a, [aria-current]) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* A cut folder above keeps its end: sibling folders often share a start. */
+.crumb.above > a { direction: rtl; }
 .crumb.dots { flex: none; min-width: 0; }
 .crumb .glyph { flex: none; width: 12px; height: 12px; color: var(--faint); }
 @media (hover: hover) { .crumbs a:hover { background: var(--bg-hover); color: var(--fg); } }
@@ -506,8 +538,12 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 }
 @media (pointer: coarse) {
   .crumbs :is(a, [aria-current]) { line-height: calc(var(--target) - 4px); }
-  .crumb.dots > a { box-sizing: border-box; min-width: var(--target); text-align: center; }
+  /* A 44px "…" hit area, laid out as wide as the glyph so its gaps match the other crumbs: it reaches over the chevrons
+     around it, which are not controls. The first crumb has no chevron before it. */
+  .crumb.dots > a { box-sizing: border-box; min-width: var(--target); margin-inline: -9px; text-align: center; }
+  .crumb.up > a { margin-inline-start: 0; }
 }
+@media (max-width: 700px) { .crumbs { gap: 4px; } }
 
 /* The search scope: two native radios drawn as one segmented control; the checked side is raised. */
 .segmented { display: inline-flex; flex: none; gap: 2px; min-width: 0; margin: 0; padding: 2px; border: 1px solid var(--line-control); border-radius: 6px; }
@@ -667,8 +703,9 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .preview th { position: sticky; top: 0; background: var(--bg-group); font-weight: 600; }
 
 @media (max-width: 700px) {
-  .page-actions .label { display: none; }
-  .page-actions .button:has(.label) { width: var(--target); padding: 0; }
+  /* The artifacts header has its own rules (its owner block). */
+  main:not(.artifacts) .page-actions .label { display: none; }
+  main:not(.artifacts) .page-actions .button:has(.label) { width: var(--target); padding: 0; }
   .cell.kind, .cell.where { display: none; }
   .cell.size { width: 4.5rem; }
   .artifact-page { padding: 16px; }
@@ -825,7 +862,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 @media (min-width: 701px) {
   .app.collapsed { grid-template-columns: 52px minmax(0, 1fr); }
   .collapsed .sidebar { padding-inline: 8px; }
-  .collapsed .sidebar-top { flex-direction: column; gap: 8px; height: auto; }
+  .collapsed .sidebar-top { flex-direction: column; gap: 8px; height: auto; margin-right: 0; }
   .collapsed .brand { padding: 6px; }
   .collapsed .sidebar nav a { justify-content: center; padding: 0; }
   .collapsed .sidebar-foot .menu-anchor { margin-inline: auto; }
@@ -900,7 +937,6 @@ dialog.viewer:focus { outline: none; }
 @media (prefers-reduced-motion: reduce) { .viewer-stage img { transition: none; } }
 
 /* ==== artifacts ux round 2 (/artifacts, /artifacts/:id, toasts) ==== */
-.artifacts .page-header, .upload-strip { flex: none; }
 
 /* A folder or search on its way: a thin moving line under the header; the old list dims after a beat. */
 .nav-progress { position: relative; z-index: 6; flex: none; height: 2px; margin-top: -2px; overflow: hidden; }
@@ -915,13 +951,12 @@ dialog.viewer:focus { outline: none; }
 
 /* Search everywhere: the folder path is cut at its start, so the nearest folder shows. */
 .cell.where { text-align: right; }
-.row-text { display: flex; flex-direction: column; min-width: 0; }
-.row-where { display: none; overflow: hidden; color: var(--muted); font-size: 12px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
-/* The folder path is one line cut at its start (rtl box, ltr text, as CutStart), so the file's own folder stays in
-   view; the full path is its tooltip. On touch the line is 44px, so each link's hit area is its own line's height. */
+.row-text { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.row-where { display: none; color: var(--muted); font-size: 12px; font-weight: 400; }
+/* The folder path is one line cut at its start (as CutStart), so the file's own folder stays in view; the full path
+   is its tooltip. On touch the line is 44px, so each link's hit area is its own line's height. */
 .where-links { display: flex; margin-top: 2px; }
-.where-links > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
-.where-links > span > bdi { direction: ltr; }
+.where-links > span { flex: 1; }
 @media (pointer: coarse) {
   .where-links { align-items: center; min-height: var(--target); margin-top: 0; }
   .where-links > span { line-height: var(--target); }
@@ -960,10 +995,12 @@ dialog.viewer:focus { outline: none; }
 @media (max-width: 700px) {
   /* The move picker is a bottom sheet like every other phone menu. */
   .artifact-actions .menu { right: 8px; left: 8px; }
-  .crumbs { gap: 4px; }
-  /* The preview's actions stay on one line: "full page" is its icon. */
-  .full-page .label { display: none; }
-  .button.full-page { width: var(--control); padding: 0; }
+  /* The preview's actions stay on one line: on a narrow phone, "full page" is its icon (with its name as a tooltip). */
+  .artifact-actions { container-type: inline-size; }
+  @container (max-width: 395px) {
+    .full-page .label { display: none; }
+    .button.full-page { width: var(--control); padding: 0; }
+  }
   .toasts { right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); left: 8px; }
   .toast { max-width: none; }
 }
@@ -976,14 +1013,15 @@ dialog.viewer:focus { outline: none; }
 .relay .cell.state { width: 9rem; padding-right: 16px; text-align: left; }
 .relay .cell.state.pending { color: var(--fg); }
 .relay .cell.state.stale { color: var(--faint); }
-/* A message's sender → recipient: a fixed column in the row link, over the link's hit area so its tooltip shows. Two
-   equal address columns around the arrow, so the arrow and the recipient line up from row to row. */
+/* A message's sender → recipient: a fixed column in the row link, over the link's hit area so its tooltip shows. The
+   sender column is as wide as the longest loaded sender (--sender, set by the page), up to half the route, and the same
+   in every row, so the arrow and the recipient line up from row to row. */
 .relay-route {
-  position: relative; z-index: 1; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 8px;
+  position: relative; z-index: 1; display: grid; grid-template-columns: minmax(0, min(var(--sender, 100%), 50%)) auto minmax(0, 1fr); align-items: center; gap: 8px;
   flex: none; width: min(40rem, 50%); margin-left: auto; color: var(--muted); font-size: 12px; font-weight: 400;
 }
 /* Each address is cut at its start: the agent at the end tells them apart. */
-.relay-route .address { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.relay-route .address { min-width: 0; }
 /* A phone-wide list: the title gives way to the state and time instead of pushing them off screen. */
 @container (max-width: 480px) {
   .relay .row { grid-template-columns: minmax(0, 1fr); }

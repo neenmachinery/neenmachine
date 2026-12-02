@@ -36,9 +36,10 @@ export function PageHeader({ title, children }: { title: ReactNode; children?: R
 }
 
 // Text cut at its start when too long, so its end (file name, nearest folder, agent) stays in view. The rtl box
-// moves the ellipsis to the start; the ltr isolate keeps edge characters (`_`, `-`, `/`) in their real place.
+// moves the cut to the start; the ltr isolate keeps edge characters (`_`, `-`, `/`) in their real place. The inner
+// span carries the mask of a flush cut (style.css).
 export function CutStart({ className, title, children }: { className: string; title?: string; children: string }) {
-  return <span className={className} dir="rtl" title={title}><bdi dir="ltr">{children}</bdi></span>
+  return <span className={className} dir="rtl" title={title}><bdi dir="ltr"><span>{children}</span></bdi></span>
 }
 
 // Keys typed into a text field are text, and keys in an open menu (move picker, curl help) belong to it: not shortcuts.

@@ -1,5 +1,5 @@
 import { toJsxRuntime } from 'hast-util-to-jsx-runtime'
-import { type ComponentType, type JSX, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type ComponentType, type JSX, type ReactNode, type Ref, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime'
 import type { Hast } from './markdownParse'
 import { textWorker, useTextWorker } from './textWorker'
@@ -65,8 +65,10 @@ function Mermaid({ code, auto }: { code: string; auto: boolean }) {
   // Starts as the worker said (so the first paint has no button flash); a page out of slots takes it back before paint.
   const [slot, setSlot] = useState(auto)
   const box = useRef<HTMLDivElement>(null)
+  const source = useRef<HTMLPreElement>(null)
   useLayoutEffect(() => {
-    const claimed = auto && autoSlots > 0
+    // A hidden body (the closed "show the current ticket" in a conflict) leaves the slots to the visible ones.
+    const claimed = auto && autoSlots > 0 && (source.current?.checkVisibility?.() ?? true)
     setSlot(claimed)
     if (!claimed) return
     autoSlots--
@@ -93,20 +95,20 @@ function Mermaid({ code, auto }: { code: string; auto: boolean }) {
     return () => { live = false }
   }, [code, draw])
   // A wide diagram scrolls in its box, focusable like a code block so arrow keys scroll it.
-  if (svg) return <div ref={box} className="mermaid" tabIndex={0} aria-label="diagram">
+  if (svg) return <div ref={box} className="mermaid" tabIndex={0}>
     <div role="img" aria-label="mermaid diagram" dangerouslySetInnerHTML={{ __html: svg }} />
   </div>
   return <>
     {!draw && <p className="muted">diagram not drawn; showing its source. <button type="button" className="text-action" onClick={() => setAsked(true)}>draw diagram</button></p>}
-    <CodeBlock><code>{code}</code></CodeBlock>
+    <CodeBlock ref={source}><code>{code}</code></CodeBlock>
     {failed && <p className="muted">cannot draw this mermaid diagram; showing its source.</p>}
   </>
 }
 
 // A code block scrolls on its own: focusable (a click in it focuses it, as Tab does), so arrow keys scroll it
 // natively and the list leaves them to it (ListDetail's listSkips).
-function CodeBlock({ children }: { children: ReactNode }) {
-  return <pre tabIndex={0} aria-label="code block">{children}</pre>
+function CodeBlock({ children, ref }: { children: ReactNode; ref?: Ref<HTMLPreElement> }) {
+  return <pre ref={ref} tabIndex={0} aria-label="code block">{children}</pre>
 }
 
 function makeComponents({ itemUrl }: Context): Components {

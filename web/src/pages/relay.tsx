@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { ListDetail } from '../ListDetail'
 import { Markdown } from '../Markdown'
@@ -175,7 +175,7 @@ function MessagePanel({ message }: { message?: Message }) {
     <Facts rows={[
       ['from', <code>{message.from}</code>], ['to', <code>{message.to}</code>],
       ['state', message.delivery_state === 'acknowledged' && message.acknowledged_at
-        ? <>acknowledged <Time iso={message.acknowledged_at} /></> : message.delivery_state],
+        ? <>acknowledged · <Time iso={message.acknowledged_at} /></> : message.delivery_state],
       ['sent', <Time iso={message.created_at} />], ['expires', <Time iso={message.expires_at} />],
       ['reply to', message.in_reply_to && <code>{message.in_reply_to}</code>], ['id', <code>{message.id}</code>],
     ]} />
@@ -375,7 +375,8 @@ export function Component() {
   else body = machineRows!.length === 0
     ? <p className="list-note muted">no machines yet. use “enroll machine” to create a one-time token.</p>
     : <ListDetail items={machineRows!} href={() => null}
-      group={row => row.token ? 'pending enrollment' : 'machines'}
+      // Groups only beside pending tokens: under the machines tab, a lone "machines" heading repeats it.
+      group={machineRows!.some(row => row.token) ? row => row.token ? 'pending enrollment' : 'machines' : undefined}
       title={row => <span className="row-title">{row.machine?.slug ?? 'enrollment token'}</span>}
       meta={row => row.token
         ? <span className="cell state">expires <Clock iso={row.token.expires_at} /></span>
@@ -384,7 +385,9 @@ export function Component() {
       <Older what="tokens" list={tokens} /><Older what="machines" list={machines} />
     </ListDetail>
 
-  return <main className="relay">
+  // The sender column fits the longest loaded sender (up to half the route, style.css), so arrows still line up.
+  const sender = { '--sender': `${Math.max(0, ...(messageRows ?? []).map(m => m.from.length))}ch` } as CSSProperties
+  return <main className="relay" style={sender}>
     <title>relay · neenmachine</title>
     <PageHeader title="relay">
       {status === 'failed' && loaded ? <span className="checked failed" role="alert">cannot reach the relay, retrying</span>

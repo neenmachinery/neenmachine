@@ -129,6 +129,9 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
       if (onPhone) side.current?.focus({ preventScroll: true })
     } else if (previous && (onPhone || document.activeElement === document.body || document.activeElement === list.current)) row(previous)?.focus()
   }, [selected])
+  // A linked row that arrives with a later page comes into view then.
+  const listed = !!selected && items.some(({ id }) => id === selected)
+  useEffect(() => { if (listed) row(chosen.current!)?.scrollIntoView({ block: 'nearest' }) }, [listed])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
