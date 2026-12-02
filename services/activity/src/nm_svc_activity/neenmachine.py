@@ -14,7 +14,7 @@ from nm_core.manifest import LOOPBACK, load_manifest
 from . import store
 from .model import TASK_KINDS, Event, utc_timestamp
 
-_LOG = logging.getLogger(__name__)
+_LOG = logging.getLogger("nm_core.activity.neenmachine")
 _ARTIFACTS_MANIFEST = (
     Path(__file__).resolve().parents[4] / "services/artifacts/service.toml"
 )

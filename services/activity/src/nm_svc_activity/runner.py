@@ -13,6 +13,12 @@ _REPO_ROOT = Path(__file__).resolve().parents[4]
 # Events per source whose detail panel is prefetched after each poll: this many of the
 # newest by time, plus up to this many the poll just stored (a push can arrive hours late).
 _WARM_EVENTS = 20
+# The detail cache is per process: the first GitHub poll after a start also warms the
+# newest stored pushes and closed PRs (24 h TTL): a push stored hours late sorts below the
+# newest 20 by time, so no later poll warms it.
+_SETTLED_KINDS = ("push", "pr_merged", "pr_closed")
+_WARM_SETTLED = 50
+_settled_warmed = False
 
 
 def run_poll(
@@ -64,6 +70,22 @@ def run_poll(
         return [dict(row) for row in rows]
 
 
+def _settled_since_start(source: str) -> list[dict]:
+    """The newest stored settled GitHub events, once per process (bounded)."""
+    global _settled_warmed
+    if source != "github" or _settled_warmed:
+        return []
+    _settled_warmed = True
+    # shortcut: newest by store order, not "stored in the last 24 h" (no stored-at column).
+    with closing(store.open_db()) as db:
+        rows = db.execute(
+            f"SELECT {store.EVENT_COLUMNS} FROM events WHERE source = 'github' AND kind IN"
+            f" ({','.join('?' * len(_SETTLED_KINDS))}) ORDER BY id DESC LIMIT ?",
+            (*_SETTLED_KINDS, _WARM_SETTLED),
+        )
+        return [dict(row) for row in rows]
+
+
 def _poll_and_warm(
     source: str, poll: Callable[[str | None], tuple[list[Event], str | None]]
 ) -> None:
@@ -74,10 +96,13 @@ def _poll_and_warm(
         newest = store.list_events(
             source=source, kinds=set(), q=None, before=None, limit=_WARM_EVENTS
         )["events"]
-        events = {event["id"]: event for event in added + newest}
+        settled = _settled_since_start(source)
+        events = {event["id"]: event for event in added + newest + settled}
         detail.warm(list(events.values()), _REPO_ROOT)
     except Exception:  # warming is best effort; the poll already succeeded
-        logging.getLogger(__name__).exception("activity detail warm failed")
+        logging.getLogger("nm_core.activity.runner").exception(
+            "activity detail warm failed"
+        )
 
 
 def poll_github() -> None:

@@ -17,6 +17,9 @@ dependencies = [
 [dependency-groups]
 dev = ["ruff", "pytest", "httpx2"]
 
+# Makes the repo root the pytest rootdir for every invocation, so conftest.py loads.
+[tool.pytest.ini_options]
+
 [tool.uv]
 package = false
 
