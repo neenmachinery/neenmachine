@@ -13,11 +13,13 @@ const file = {
   created_at, folder_id: 'nested', raw_url: '/artifacts/api/files/sample/raw', download_url: '/artifacts/api/files/sample/raw?download=1',
 }
 
+const focusFailures = []
 for (const [engine, type] of Object.entries({ chromium, webkit })) {
   const browser = await type.launch()
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
     await page.route('**/api/**', async (route) => {
+      assert.equal(route.request().method(), 'GET', 'browser check must not submit writes')
       const url = new URL(route.request().url())
       if (url.pathname === file.raw_url) return route.fulfill({ body: 'sample\n', contentType: 'text/plain' })
       if (url.pathname === '/artifacts/api/files') {
@@ -32,10 +34,30 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     await page.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'MacIntel' }))
     await page.goto(`${base}/artifacts`)
     const helpButton = page.getByRole('button', { name: 'keyboard shortcuts' })
-    await helpButton.press('Enter')
     const help = page.getByRole('dialog', { name: 'keyboard shortcuts' })
-    await help.waitFor()
-    assert.equal(await help.evaluate(node => document.activeElement === node), true, `${engine}: opening static keyboard help moves focus to its dialog`)
+    for (const [name, role, control] of [
+      ['keyboard shortcuts'],
+      ['upload with curl', 'button', 'copy'],
+      ['new folder', 'textbox', 'folder name'],
+    ]) {
+      const trigger = page.getByRole('button', { name, exact: true })
+      const dialog = page.getByRole('dialog', { name, exact: true })
+      const target = role ? dialog.getByRole(role, { name: control, exact: true }) : dialog
+      await trigger.press('Enter')
+      await target.waitFor()
+      const focus = await target.evaluate(node => {
+        const active = document.activeElement
+        return { matches: active === node, actual: active.tagName, label: active.getAttribute('aria-label') }
+      })
+      const label = `${engine}: ${name} focuses ${control ?? 'the dialog'} (active: ${focus.actual}${focus.label ? ` ${focus.label}` : ''})`
+      if (focus.matches) console.log(`ok ${label}`)
+      else focusFailures.push(label)
+      await page.keyboard.press('Escape')
+      await dialog.waitFor({ state: 'hidden' })
+      assert.equal(await trigger.evaluate(node => document.activeElement === node), true, `${engine}: Escape returns focus to ${name}`)
+    }
+
+    await helpButton.press('Enter')
     const rows = await help.locator('dl > div').evaluateAll(nodes => nodes.map(node => [
       [...node.querySelectorAll('kbd')].map(key => key.textContent).join(' '), node.querySelector('dd').textContent,
     ].join(' — ')))
@@ -58,11 +80,6 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     await page.keyboard.press('?')
     await help.waitFor({ state: 'hidden' })
 
-    await page.getByRole('button', { name: 'new folder' }).press('Enter')
-    const folderName = page.getByRole('dialog', { name: 'new folder' }).getByRole('textbox', { name: 'folder name' })
-    await folderName.waitFor()
-    assert.equal(await folderName.evaluate(node => document.activeElement === node), true, `${engine}: new folder still focuses its first control`)
-
     const column = page.getByRole('listbox', { name: 'nested', exact: true })
     const preview = page.getByRole('region', { name: 'preview' }).getByRole('link', { name: 'full page' })
     for (const [key, focus, expected] of [
@@ -82,3 +99,5 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     }
   } finally { await browser.close() }
 }
+
+assert.deepEqual(focusFailures, [], 'Menu focus entry must move document.activeElement to the expected target')

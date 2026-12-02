@@ -184,9 +184,16 @@ export function Menu({ label, icon, text, hotkey, children }: { label: string; i
   }, [hotkey])
 
   useEffect(() => {
-    if (!open) return
-    const target = pop.current?.querySelector<HTMLElement>('input, button, a, pre') ?? pop.current
-    target?.focus()
+    const dialog = pop.current
+    if (!open || !dialog) return
+    const candidates = dialog.querySelectorAll<HTMLElement>('input, button, select, textarea, a[href], [tabindex]')
+    const focused = Array.from(candidates).some(target => {
+      if (target.tabIndex < 0 || target.matches(':disabled, input[type="hidden"]') || target.closest('[hidden], [inert]') ||
+          !target.getClientRects().length || getComputedStyle(target).visibility !== 'visible') return false
+      target.focus()
+      return document.activeElement === target
+    })
+    if (!focused) dialog.focus()
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || underModal()) return
       event.preventDefault()
