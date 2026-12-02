@@ -137,25 +137,36 @@ function send(file: File, folder: string, progress: (fraction?: number) => void,
 
 // The page title: root > folder > subfolder, each a link; the current folder last.
 // Past three entries after the root, only the last two show; the folders before them collapse to "…",
-// a link to the nearest of them.
+// a link to the nearest of them. On a phone only "… > current" shows: "…" goes up one folder.
 export function Crumbs({ path, current }: { path: Crumb[]; current?: ReactNode }) {
   const hidden = path.length + (current ? 1 : 0) > 3 ? path.slice(0, current ? -1 : -2) : []
   const shown = path.slice(hidden.length)
+  const above = current ? path : path.slice(0, -1)
+  const names = (crumbs: Crumb[]) => crumbs.map(({ name }) => name).join(' / ')
   return (
     <span className="crumbs">
-      <Link to="/artifacts" aria-current={!path.length && !current ? 'page' : undefined}>artifacts</Link>
-      {hidden.length > 0 && (
-        <span className="crumb">
+      <Link className="crumb-root" to="/artifacts" aria-current={!path.length && !current ? 'page' : undefined}>artifacts</Link>
+      {above.length > 0 && (
+        <span className="crumb up">
           <Glyph name="chevron" />
-          <Link to={folderUrl(hidden.at(-1)!.id)} title={hidden.map(({ name }) => name).join(' / ')} aria-label={hidden.map(({ name }) => name).join(' / ')}>…</Link>
+          <Link to={folderUrl(above.at(-1)!.id)} title={`artifacts / ${names(above)}`} aria-label={`up to ${above.at(-1)!.name}`}>…</Link>
         </span>
       )}
-      {shown.map((crumb, index) => (
-        <span key={crumb.id} className="crumb">
+      {hidden.length > 0 && (
+        <span className="crumb above">
           <Glyph name="chevron" />
-          <Link to={folderUrl(crumb.id)} title={crumb.name} aria-current={index === shown.length - 1 && !current ? 'page' : undefined}>{crumb.name}</Link>
+          <Link to={folderUrl(hidden.at(-1)!.id)} title={names(hidden)} aria-label={names(hidden)}>…</Link>
         </span>
-      ))}
+      )}
+      {shown.map((crumb, index) => {
+        const last = index === shown.length - 1 && !current
+        return (
+          <span key={crumb.id} className={last ? 'crumb' : 'crumb above'}>
+            <Glyph name="chevron" />
+            <Link to={folderUrl(crumb.id)} title={crumb.name} aria-current={last ? 'page' : undefined}>{crumb.name}</Link>
+          </span>
+        )
+      })}
       {current && <span className="crumb"><Glyph name="chevron" /><span aria-current="page" title={typeof current === 'string' ? current : undefined}>{current}</span></span>}
     </span>
   )
@@ -181,8 +192,8 @@ export function Component() {
   const [total, setTotal] = useState(data.listing?.total ?? 0)
   const [more, setMore] = useState<'idle' | 'loading' | string>('idle')
   // A row to focus once it renders, when the dialog that held focus closed with it (a new folder, a moved or deleted file).
-  // On arrival, the row the link selects (back from a file's page).
-  const focusRow = useRef<string>(params.get('id'))
+  // On arrival, the row the link selects (back from a file's page), else '' for the list itself (a folder opened by Enter).
+  const focusRow = useRef<string | null>(params.get('id') ?? '')
   if (loaded !== data) {
     setLoaded(data)
     setItems(data.listing?.items ?? [])
@@ -190,7 +201,7 @@ export function Component() {
     setMore('idle')
     // Another folder or search: a row still waiting for focus from the last one is not coming; the row the
     // link selects (the folder or file the user came back from) takes focus instead.
-    if (data.folder !== loaded.folder || data.q !== loaded.q) focusRow.current = params.get('id')
+    if (data.folder !== loaded.folder || data.q !== loaded.q) focusRow.current = params.get('id') ?? ''
   }
   const [uploads, setUploads] = useState<Upload[]>([])
   const [dragging, setDragging] = useState(false)
@@ -212,10 +223,14 @@ export function Component() {
   }, [])
 
   useEffect(() => {
-    const row = focusRow.current && document.querySelector<HTMLElement>(`.list-column a[data-id="${CSS.escape(focusRow.current)}"]`)
+    if (focusRow.current === null) return
+    const row = document.querySelector<HTMLElement>(focusRow.current ? `.list-column a[data-id="${CSS.escape(focusRow.current)}"]` : '.list-column')
     if (!row) return
     focusRow.current = null
-    // Not when the user has moved on to another control; the panel's controls were replaced with the row's next file.
+    // Not on a fresh page load (a deep link: no ring before the user did anything), nor when the user has moved on to
+    // another control; the panel's controls were replaced with the row's next file. Browsers without userActivation
+    // (Safari < 16.4, Firefox < 120) focus as before.
+    if (navigator.userActivation?.hasBeenActive === false) return
     if (document.activeElement === document.body || document.activeElement?.closest('.detail-panel')) row.focus()
   })
 
@@ -385,14 +400,15 @@ export function Component() {
         )}
       </>}>
         <div ref={searchBox} className="artifact-search" role="search">
-          <SearchField value={query} onChange={setQuery} label={everywhere ? 'search all file names' : 'search file names in this folder'}
-            placeholder={everywhere ? 'search everywhere' : current ? `search in ${current.name}` : 'search files'} />
+          {/* The scope control says where; the folder name would not fit the box on a phone. */}
+          <SearchField value={query} onChange={setQuery} label={everywhere ? 'search all file names' : current ? 'search file names in this folder' : 'search top-level file names'}
+            placeholder={everywhere ? 'search everywhere' : 'search files'} />
           <fieldset className="segmented">
             <legend className="sr-only">search in</legend>
             {[false, true].map((all) => (
-              <label key={String(all)} title={all ? 'search every folder' : 'search only this folder'}>
+              <label key={String(all)} title={all ? 'search every folder' : current ? 'search only this folder' : 'search only files not in a folder'}>
                 <input type="radio" name="artifact-scope" checked={everywhere === all} onChange={() => setEverywhere(all)} />
-                {all ? 'everywhere' : 'this folder'}
+                {all ? 'everywhere' : current ? 'this folder' : 'top level'}
               </label>
             ))}
           </fieldset>
@@ -451,7 +467,7 @@ export function Component() {
       {rows.length === 0 ? (
         data.q ? (
           <div className="empty-state">
-            <p>no file names match “{data.q}”{data.everywhere ? ' in any folder' : current ? ` in ${current.name}` : ' in the top folder'}.</p>
+            <p>no file names match “{data.q}”{data.everywhere ? ' in any folder' : current ? ` in ${current.name}` : ' at the top level'}.</p>
             <span className="empty-actions">
               {!data.everywhere && <button type="button" className="button" onClick={() => { setEverywhere(true); focusSearch() }}>search everywhere</button>}
               <button type="button" className="button ghost" onClick={() => { setSearch((params) => params.delete('q')); focusSearch() }}>clear search</button>
@@ -459,7 +475,7 @@ export function Component() {
           </div>
         ) : (
           <div className="empty-state">
-            <p>{current ? 'this folder is empty.' : 'no files yet.'} drop files here, upload them, or add a folder with new folder.</p>
+            <p>{current ? 'this folder is empty.' : 'no files yet.'} drop files here or upload them.</p>
             <span className="empty-actions">
               <button type="button" className="button" onClick={() => picker.current?.click()}><Glyph name="upload" />upload files</button>
             </span>
@@ -655,7 +671,7 @@ function Panel({ id, item, onDeleted, onMoved }: { id: string; item?: Artifact; 
       <h2 className="artifact-name">{artifact.name}</h2>
       {artifact.folder_path && <Where artifact={artifact} />}
       <ArtifactView artifact={artifact} onDeleted={() => onDeleted(artifact.name)} onMoved={onMoved}>
-        <Link className="button" to={`/artifacts/${artifact.id}`} viewTransition><Icon name="page" />full page</Link>
+        <Link className="button full-page" to={`/artifacts/${artifact.id}`} viewTransition aria-label="full page" title="full page"><Icon name="page" /><span className="label">full page</span></Link>
       </ArtifactView>
     </>
   )

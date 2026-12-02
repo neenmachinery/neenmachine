@@ -267,6 +267,9 @@ dd { margin: 0; }
 .search-field kbd { position: absolute; right: 6px; pointer-events: none; }
 .search-field:is(:focus-within, :has(input:not(:placeholder-shown))) kbd { display: none; }
 @media (pointer: coarse) { .search-field kbd { display: none; } }
+/* A long placeholder ends in "…", clear of the / key cap. */
+.search-field .input { text-overflow: ellipsis; }
+@media (pointer: fine) { .search-field .input:placeholder-shown { padding-right: 30px; } }
 .poll-status { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 16px; color: var(--muted); font-size: 12px; }
 .poll-status span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .poll-status .failed { color: var(--red); }
@@ -431,6 +434,9 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .crumb { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .crumb .glyph { width: 12px; height: 12px; color: var(--faint); }
 @media (hover: hover) { .crumbs a:hover { background: var(--bg-hover); color: var(--fg); } }
+/* The phone-only "up" crumb; touch crumbs are 44px tall. */
+.crumb.up { display: none; }
+@media (pointer: coarse) { .crumbs :is(a, [aria-current]) { line-height: calc(var(--target) - 4px); } }
 
 .artifact-search { display: flex; align-items: center; gap: 4px; }
 .artifact-search .search-field .input { width: 15rem; }
@@ -613,6 +619,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
    panel's close button on the event's kind line. */
 /* ListDetail keeps rows still when rows are put in front, in every browser, so scroll anchoring is off. */
 .list-column { container-type: inline-size; overflow-anchor: none; }
+/* The list takes focus after a folder opens; its rows show the focus, not the column. */
+.list-column:focus { outline: none; }
 .row { grid-template-columns: minmax(13rem, 1fr); }
 .cell.scope { width: auto; max-width: 13rem; }
 /* Low-value cells go first as any list narrows (the panel opens, a small window), so titles keep their room. */
@@ -793,6 +801,9 @@ dialog.viewer::backdrop { background: none; }
 .viewer-zoom { min-width: 52px; }
 .viewer-button:disabled { opacity: .35; cursor: default; }
 .viewer :focus-visible { outline: 2px solid #7c86e6; outline-offset: -2px; }
+dialog.viewer:focus { outline: none; }
+.viewer-zoom-tools { display: contents; }
+@media (pointer: coarse) and (max-width: 700px) { .viewer-zoom-tools { display: none; } }
 .viewer-stage { position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden; min-height: 0; padding: 8px 16px; }
 .viewer-stage.image { touch-action: none; user-select: none; }
 .viewer-stage video { width: 100%; height: 100%; object-fit: contain; }
@@ -863,6 +874,7 @@ dialog.viewer::backdrop { background: none; }
 /* Curl commands keep one line and scroll, so a URL is not broken at its hyphens. */
 .curl-help pre, .curl pre { white-space: pre; overflow-x: auto; overflow-wrap: normal; }
 .button.copy { margin-top: 4px; height: 24px; padding: 0 6px; font-size: 12px; }
+@media (pointer: coarse) { .button.copy { height: var(--target); padding: 0 12px; font-size: 15px; } }
 .artifacts .name-limit { margin: 0; font-size: 12px; flex-basis: 100%; }
 .artifact-page .artifact-name:focus { outline: none; }
 
@@ -885,6 +897,14 @@ dialog.viewer::backdrop { background: none; }
   /* The move picker is a bottom sheet like every other phone menu. */
   .artifact-actions .menu { right: 8px; left: 8px; }
   .crumbs { gap: 4px; }
+  /* "… > current": the folders above fold into one "up" link, so the current name has the room. */
+  .crumbs:has(.up) > .crumb-root, .crumb.above { display: none; }
+  .crumb.up { display: flex; flex: none; }
+  .crumb.up > .glyph { display: none; }
+  .crumb:last-child:not(:first-child) { flex: 0 1 auto; min-width: 0; }
+  /* The preview's actions stay on one line: "full page" is its icon. */
+  .full-page .label { display: none; }
+  .button.full-page { width: var(--control); padding: 0; }
   .toasts { right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); left: 8px; }
   .toast { max-width: none; }
 }

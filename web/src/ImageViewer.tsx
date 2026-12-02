@@ -134,6 +134,8 @@ function Viewer({ artifact, start = 0, onClose }: { artifact: Artifact; start?: 
 
   useEffect(() => {
     dialog.current?.showModal()
+    // The dialog itself, not its first button: no focus ring on open (WebKit draws one after a tap); Tab reaches the buttons.
+    dialog.current?.focus()
   }, [])
 
   // The point under the pointer, from the stage's center (the image's resting center).
@@ -265,20 +267,21 @@ function Viewer({ artifact, start = 0, onClose }: { artifact: Artifact; start?: 
   const many = images.length > 1
 
   return createPortal(
-    <dialog ref={dialog} className="viewer" aria-label={current.name} onClose={onClose} onKeyDown={onKeyDown}>
+    <dialog ref={dialog} className="viewer" tabIndex={-1} aria-label={current.name} onClose={onClose} onKeyDown={onKeyDown}>
       <div className="viewer-bar">
         <span className="viewer-name" title={current.name}>{current.name}</span>
-        {many && <span className="viewer-count">{index + 1}{more ? '' : ` / ${images.length}`}</span>}
+        {many && <span className="viewer-count">{index + 1} of {images.length}{more ? '+' : ''}</span>}
         <span className="viewer-tools">
+          {state === 'loading' && isImage && <span className="viewer-status" role="status">loading…</span>}
           {isImage && (
-            <>
-              {state === 'loading' && <span className="viewer-status" role="status">loading…</span>}
+            // Phones pinch to zoom: the zoom buttons hide there, so the name has room.
+            <span className="viewer-zoom-tools">
               <button type="button" className="viewer-button" aria-label="zoom out" title="zoom out (-)" disabled={view.scale <= 1} onClick={() => zoom((scale) => scale / 1.5)}><Svg name="minus" /></button>
               <button type="button" className="viewer-button viewer-zoom" aria-label="fit to screen" title="fit to screen (0)" onClick={() => setView(fit)}>
                 {actual === null ? 'fit' : `${Math.round(actual * 100)}%`}
               </button>
               <button type="button" className="viewer-button" aria-label="zoom in" title="zoom in (+)" disabled={view.scale >= most()} onClick={() => zoom((scale) => scale * 1.5)}><Svg name="plus" /></button>
-            </>
+            </span>
           )}
           <a className="viewer-button" href={current.download_url} download={current.name} aria-label="download" title="download"><Svg name="download" /></a>
           <button type="button" className="viewer-button" aria-label="close" title="close (esc)" onClick={close}><Svg name="close" /></button>

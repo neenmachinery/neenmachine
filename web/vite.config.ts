@@ -4,6 +4,12 @@ import { defineConfig } from 'vite'
 
 export default defineConfig({
   plugins: [react()],
+  build: {
+    // The entry is a <script>, which Vite's preload check does not see: it would add a modulepreload for the
+    // entry on every lazy import, and Safari warns that the preload went unused. A fixed name lets the list skip it.
+    rolldownOptions: { output: { entryFileNames: 'assets/entry-[hash].js' } },
+    modulePreload: { resolveDependencies: (_, deps) => deps.filter((dep) => !dep.startsWith('assets/entry-')) },
+  },
   resolve: {
     alias: {
       // The markdown parser runs in a worker, which has no `document`: use the entity decoder without the DOM.
