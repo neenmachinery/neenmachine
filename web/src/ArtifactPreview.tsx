@@ -185,14 +185,11 @@ function HtmlFrame({ name, src }: { name: string; src: string }) {
 
   if (state === 'failed') return <p className="alert" role="alert">cannot load the interactive preview. switch to source or try opening it in a new tab.</p>
   return (
-    <>
-      <div className="html-preview-frame">
-        {state !== 'ready' && <p className="muted" role="status">loading interactive preview…</p>}
-        {state !== 'checking' && <iframe src={src} title={`${name} interactive preview`} sandbox="allow-scripts"
-          hidden={state !== 'ready'} onLoad={() => setState(current => current === 'loading' ? 'ready' : current)} />}
-      </div>
-      {state === 'ready' && <p className="muted html-preview-help">blank or blocked? switch to source or open in a new tab.</p>}
-    </>
+    <div className="html-preview-frame">
+      {state !== 'ready' && <p className="muted" role="status">loading interactive preview…</p>}
+      {state !== 'checking' && <iframe src={src} title={`${name} interactive preview`} sandbox="allow-scripts"
+        hidden={state !== 'ready'} onLoad={() => setState(current => current === 'loading' ? 'ready' : current)} />}
+    </div>
   )
 }
 
