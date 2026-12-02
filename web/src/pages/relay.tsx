@@ -276,6 +276,7 @@ function Thread({ conversation, list }: { conversation: Conversation; list: Retu
   const scroll = useRef<HTMLDivElement>(null)
   const anchor = useRef<{ first: string; offset: number; last: string }>(null)
   const position = useRef({ top: 0, atBottom: true })
+  const historyIntent = useRef(0)
   useLayoutEffect(() => {
     const box = scroll.current!
     const previous = anchor.current
@@ -292,13 +293,20 @@ function Thread({ conversation, list }: { conversation: Conversation; list: Retu
 
   return <>
     <h2 className="chat-heading">{conversation.label}</h2>
-    <div className="chat-scroll" ref={scroll} role="region" aria-label="message history" tabIndex={0} onScroll={event => {
-      const box = event.currentTarget
-      const up = box.scrollTop < position.current.top
-      position.current = { top: box.scrollTop, atBottom: box.scrollHeight - box.clientHeight - box.scrollTop < 24 }
-      // One global page per scroll towards the top; a sparse page can be followed by the button.
-      if (up && box.scrollTop < 80 && list.older === 'idle') void list.more()
-    }}>
+    <div className="chat-scroll" ref={scroll} role="region" aria-label="message history" tabIndex={0}
+      onWheel={event => { if (event.deltaY < 0) historyIntent.current = performance.now() + 500 }}
+      onTouchMove={() => { historyIntent.current = performance.now() + 500 }}
+      onKeyDown={event => { if (event.target === event.currentTarget && ['ArrowUp', 'PageUp', 'Home'].includes(event.key)) historyIntent.current = performance.now() + 500 }}
+      onScroll={event => {
+        const box = event.currentTarget
+        const up = box.scrollTop < position.current.top
+        position.current = { top: box.scrollTop, atBottom: box.scrollHeight - box.clientHeight - box.scrollTop < 24 }
+        // A focus scroll to the load button must not load a page before the button can be activated.
+        if (up && box.scrollTop < 80 && list.older === 'idle' && performance.now() < historyIntent.current) {
+          historyIntent.current = 0
+          void list.more()
+        }
+      }}>
       <Older what="messages" list={list} />
       <ol className="chat-bubbles">
         {conversation.bubbles.map(({ message: m, sender, side }) => <li key={m.id} className={`chat-bubble ${side}`} data-message={m.id}>

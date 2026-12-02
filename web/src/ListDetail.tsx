@@ -128,7 +128,11 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
     if (selected) {
       row(selected)?.scrollIntoView({ block: 'nearest' })
       if (onPhone) side.current?.focus({ preventScroll: true })
-    } else if (previous && (onPhone || document.activeElement === document.body || document.activeElement === list.current)) (row(previous) ?? (backLabel ? list.current?.querySelector<HTMLAnchorElement>('a[tabindex="0"]') ?? list.current : null))?.focus()
+    } else if (previous && (onPhone || document.activeElement === document.body || document.activeElement === list.current)) {
+      const fallback = backLabel ? list.current?.querySelector<HTMLAnchorElement>('a[tabindex="0"]') ?? list.current : null
+      const target = row(previous) ?? fallback
+      target?.focus()
+    }
   }, [selected])
   // A linked row that arrives with a later page comes into view then.
   const listed = !!selected && items.some(({ id }) => id === selected)
@@ -245,7 +249,7 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
       {selected && (
         <section ref={side} className="detail-panel" aria-label="preview" tabIndex={-1} onFocus={nameByTitle}>
           <div className="panel-bar">
-            {backLabel ? <button type="button" className="button ghost" onClick={() => replace(null)}>← {backLabel}</button>
+            {backLabel ? <button type="button" className="button ghost" onClick={() => replace(null)}><span aria-hidden="true">←</span> {backLabel}</button>
               : <button type="button" className="icon-button" aria-label="close preview" title="close (esc)"
                 onClick={() => replace(null)}><Icon name="close" /></button>}
           </div>
