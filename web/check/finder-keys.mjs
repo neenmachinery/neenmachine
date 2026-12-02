@@ -13,6 +13,7 @@ const file = {
   created_at, folder_id: 'nested', raw_url: '/artifacts/api/files/sample/raw', download_url: '/artifacts/api/files/sample/raw?download=1',
 }
 
+const focusFailures = []
 for (const [engine, type] of Object.entries({ chromium, webkit })) {
   const browser = await type.launch()
   try {
@@ -36,8 +37,31 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
 
     await page.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'MacIntel' }))
     await page.goto(`${base}/artifacts`)
-    await page.getByRole('button', { name: 'keyboard shortcuts' }).click()
+    const helpButton = page.getByRole('button', { name: 'keyboard shortcuts' })
     const help = page.getByRole('dialog', { name: 'keyboard shortcuts' })
+    for (const [name, role, control] of [
+      ['keyboard shortcuts'],
+      ['upload with curl', 'button', 'copy'],
+      ['new folder', 'textbox', 'folder name'],
+    ]) {
+      const trigger = page.getByRole('button', { name, exact: true })
+      const dialog = page.getByRole('dialog', { name, exact: true })
+      const target = role ? dialog.getByRole(role, { name: control, exact: true }) : dialog
+      await trigger.press('Enter')
+      await target.waitFor()
+      const focus = await target.evaluate(node => {
+        const active = document.activeElement
+        return { matches: active === node, actual: active.tagName, label: active.getAttribute('aria-label') }
+      })
+      const label = `${engine}: ${name} focuses ${control ?? 'the dialog'} (active: ${focus.actual}${focus.label ? ` ${focus.label}` : ''})`
+      if (focus.matches) console.log(`ok ${label}`)
+      else focusFailures.push(label)
+      await page.keyboard.press('Escape')
+      await dialog.waitFor({ state: 'hidden' })
+      assert.equal(await trigger.evaluate(node => document.activeElement === node), true, `${engine}: Escape returns focus to ${name}`)
+    }
+
+    await helpButton.press('Enter')
     const rows = await help.locator('dl > div').evaluateAll(nodes => nodes.map(node => [
       [...node.querySelectorAll('kbd')].map(key => key.textContent).join(' '), node.querySelector('dd').textContent,
     ].join(' — ')))
@@ -50,6 +74,15 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       '⌘ ↑ — go to parent folder',
       '⌘ backspace — delete selected item (asks first)',
     ].filter(row => !rows.includes(row)), [], `${engine}: desktop artifacts help is missing Finder shortcuts`)
+
+    await page.keyboard.press('Escape')
+    await help.waitFor({ state: 'hidden' })
+    assert.equal(await helpButton.evaluate(node => document.activeElement === node), true, `${engine}: Escape returns focus to the help trigger`)
+
+    await page.keyboard.press('?')
+    await help.waitFor()
+    await page.keyboard.press('?')
+    await help.waitFor({ state: 'hidden' })
 
     const opener = page.getByRole('listbox', { name: 'parent', exact: true })
     for (const [key, name, control, dismiss] of [
@@ -95,3 +128,5 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     }
   } finally { await browser.close() }
 }
+
+assert.deepEqual(focusFailures, [], 'Menu focus entry must move document.activeElement to the expected target')

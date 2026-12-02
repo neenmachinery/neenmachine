@@ -61,8 +61,8 @@ export const typing = (event: KeyboardEvent) => (event.target as HTMLElement).cl
 export const underModal = () => document.querySelector('dialog[open]') !== null
 
 // Window hotkeys match the expected Meta state and yield to text fields, menus, modals, and handled events.
-export const ignoreHotkey = (event: KeyboardEvent, metaKey = false) =>
-  event.defaultPrevented || Boolean(event.metaKey) !== metaKey || event.ctrlKey || event.altKey || typing(event) || underModal()
+export const ignoreHotkey = (event: KeyboardEvent, metaKey = false, focusException?: HTMLElement | null) =>
+  event.defaultPrevented || Boolean(event.metaKey) !== metaKey || event.ctrlKey || event.altKey || (event.target !== focusException && typing(event)) || underModal()
 
 // A key that ends an IME composition (CJK input) belongs to the composition, not to the list. 229: Safari.
 export const composing = (event: KeyEvent) => event.nativeEvent.isComposing || event.keyCode === 229
@@ -173,8 +173,10 @@ export function Menu({ label, icon, text, hotkey, children }: { label: string; i
   useEffect(() => {
     if (!hotkey) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== hotkey || ignoreHotkey(event)) return
+      // The menu's own hotkey can close it from the dialog, but not from a control inside it.
+      if (event.key !== hotkey || ignoreHotkey(event, false, pop.current)) return
       event.preventDefault()
+      if (event.target === pop.current) button.current?.focus()
       setOpen((open) => !open)
     }
     window.addEventListener('keydown', onKeyDown)
@@ -182,8 +184,16 @@ export function Menu({ label, icon, text, hotkey, children }: { label: string; i
   }, [hotkey])
 
   useEffect(() => {
-    if (!open) return
-    pop.current?.querySelector<HTMLElement>('input, button, a, pre')?.focus()
+    const dialog = pop.current
+    if (!open || !dialog) return
+    const candidates = dialog.querySelectorAll<HTMLElement>('input, button, select, textarea, a[href], [tabindex]')
+    const focused = Array.from(candidates).some(target => {
+      if (target.tabIndex < 0 || target.matches(':disabled, input[type="hidden"]') || target.closest('[hidden], [inert]') ||
+          !target.getClientRects().length || getComputedStyle(target).visibility !== 'visible') return false
+      target.focus()
+      return document.activeElement === target
+    })
+    if (!focused) dialog.focus()
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || underModal()) return
       event.preventDefault()
@@ -206,7 +216,7 @@ export function Menu({ label, icon, text, hotkey, children }: { label: string; i
         {icon && <Glyph name={icon} />}{text && <span className="label">{text}</span>}
         {hotkey && <span className="tip" aria-hidden="true">{label}<kbd>{hotkey}</kbd></span>}
       </button>
-      {open && <div ref={pop} id={id} className="menu" role="dialog" aria-label={label}>{children((refocus = true) => {
+      {open && <div ref={pop} id={id} className="menu" role="dialog" aria-label={label} tabIndex={-1}>{children((refocus = true) => {
         setOpen(false)
         if (refocus) button.current?.focus()
       })}</div>}
