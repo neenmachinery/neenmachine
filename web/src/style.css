@@ -93,15 +93,16 @@ code, kbd { font: .9em ui-monospace, 'SF Mono', Menlo, monospace; }
    first 1em under it and fades in the next glyph. --cut is where the box's left edge falls in the text: the overflow
    when it overflows, else far to the left (the * 1000 branch), so a line that fits, even by a pixel, has neither.
    A native rtl ellipsis would leave up to a glyph of space before the "…". */
-:is(.relay-route .address, .row-where, .file-list .file-name, .where-links > span) {
-  container-type: inline-size; overflow: hidden; white-space: nowrap; direction: rtl; text-align: left;
+:is(.relay-route .address, .row-where, .cell.where, .file-list .file-name, .where-links > span) {
+  container-type: inline-size; overflow: hidden; text-overflow: clip; white-space: nowrap; direction: rtl; text-align: left;
   > bdi { --cut: min(100% - 100cqw, (100% - 100cqw) * 1000); position: relative; display: inline-block; direction: ltr; }
   > bdi > span {
     display: inline-block;
     -webkit-mask-image: linear-gradient(to right, transparent calc(var(--cut) + 1em), #000 calc(var(--cut) + 1.75em));
     mask-image: linear-gradient(to right, transparent calc(var(--cut) + 1em), #000 calc(var(--cut) + 1.75em));
   }
-  > bdi::before { content: '…'; position: absolute; left: var(--cut); pointer-events: none; }
+  /* Decoration: the empty alt text keeps the "…" out of the accessible name. */
+  > bdi::before { content: '…' / ''; position: absolute; left: var(--cut); pointer-events: none; }
 }
 
 /* App shell: the sidebar and the page area each fill the window height; the page area scrolls. */

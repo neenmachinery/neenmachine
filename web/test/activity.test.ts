@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { diffLines } from '../src/highlight'
 import { listSkips, selectId, stepTo } from '../src/ListDetail'
-import { kindUnder, mergeNewest, prTab, readFilters } from '../src/pages/activity'
+import { kindUnder, mergeNewest, prTab, readFilters, seekMore } from '../src/pages/activity'
 import { listStep, typeahead } from '../src/ui'
 
 const event = (id: number, minute: number) => ({
@@ -123,4 +123,23 @@ test('a list step starts from the open row, else from the focused row, else the 
   expect([stepTo(-1, 0, 1, 5), stepTo(-1, 2, -1, 5), stepTo(-1, -1, 1, 5)]).toEqual([1, 1, 0])
   // An open row wins over focus elsewhere; the ends hold.
   expect([stepTo(3, 0, 1, 5), stepTo(4, -1, 1, 5), stepTo(0, -1, -1, 5)]).toEqual([4, 4, 0])
+})
+
+test('a linked event below the loaded rows loads older pages until it is found or cannot be', () => {
+  const page: { events: ReturnType<typeof event>[]; next: string | null } = { events: [event(5, 50), event(4, 40)], next: '4' }
+  const seek = { selected: '2' as string | null, page, pending: false, failed: false, at: undefined as string | undefined, pages: 0 }
+  const cases: [string, Partial<typeof seek>, string | undefined][] = [
+    ['no detail yet', {}, '4'],
+    ['no link', { selected: null }, undefined],
+    ['found', { selected: '4' }, undefined],
+    ['no next cursor', { page: { ...page, next: null } }, undefined],
+    ['pending', { pending: true }, undefined],
+    ['failed', { failed: true }, undefined],
+    ['9 pages', { pages: 9 }, '4'],
+    ['10-page cap', { pages: 10 }, undefined],
+    ['loaded rows older than the event', { at: event(2, 41).occurred_at }, undefined],
+    ['equal timestamp', { at: event(2, 40).occurred_at }, '4'],
+    ['event older than the loaded rows', { at: event(2, 20).occurred_at }, '4'],
+  ]
+  for (const [name, change, before] of cases) expect([name, seekMore({ ...seek, ...change })]).toEqual([name, before])
 })

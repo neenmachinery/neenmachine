@@ -116,6 +116,17 @@ export function mergeNewest(fresh: EventPage, loaded: EventPage): EventPage {
   return tail.length === 0 || tail.length === loaded.events.length ? fresh : { events: [...fresh.events, ...tail], next: loaded.next }
 }
 
+// The cursor of the next older page to load while a linked event is not in the loaded rows, or undefined to stop:
+// at the end, while loading, on an error, after 10 pages (the event is filtered out or deleted), or once the last row
+// is older than the event (`at`, known when its detail has loaded; an equal time can still be on the next page).
+export function seekMore({ selected, page, pending, failed, at, pages }: {
+  selected: string | null; page?: EventPage; pending: boolean; failed: boolean; at?: string; pages: number
+}) {
+  if (!selected || !page?.next || pending || failed || pages >= 10 || page.events.some(({ id }) => String(id) === selected)) return
+  if (at && Date.parse(page.events.at(-1)!.occurred_at) < Date.parse(at)) return
+  return page.next
+}
+
 async function loadSources(signal: AbortSignal) {
   const response = await fetch('/activity/api/sources', { signal, cache: 'no-store' })
   return readJson<Sources>(response, body =>
@@ -537,19 +548,16 @@ function Timeline({ query, initial, tick, onClear }: { query: string; initial?: 
   const items = useMemo(() => page?.events.map(event => ({ ...event, id: String(event.id) })) ?? [], [page?.events])
 
   // A link to an event below the loaded rows: load older pages until its row is in the list, so the row shows selected
-  // and j/k go on from it. Stops at the end, on an error, once the pages are older than the event (its time comes with
-  // its detail), or after 10 pages (the event is filtered out or deleted).
+  // and j/k go on from it.
   const selected = useSearchParams()[0].get('id')
   const seek = useRef({ id: selected, pages: 0 })
   useEffect(() => {
-    if (!selected || !page?.next || pending || failed || items.some(({ id }) => id === selected)) return
     if (seek.current.id !== selected) seek.current = { id: selected, pages: 0 }
-    const at = details.get(selected)?.event?.occurred_at
-    const last = page.events.at(-1)!
-    if (seek.current.pages >= 10 || (at && Date.parse(last.occurred_at) < Date.parse(at))) return
+    const before = seekMore({ selected, page, pending: !!pending, failed, at: selected ? details.get(selected)?.event?.occurred_at : undefined, pages: seek.current.pages })
+    if (!before) return
     seek.current.pages++
-    setPending({ before: page.next })
-  }, [selected, page, pending, failed, items])
+    setPending({ before })
+  }, [selected, page, pending, failed])
   const footer = <>
     {failed && <p className="list-note" role="alert">{page ? 'older activity is unavailable.' : 'activity is unavailable.'}{' '}
       <button type="button" className="text-action" onClick={loadMore}>retry</button>
