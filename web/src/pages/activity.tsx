@@ -367,11 +367,34 @@ function BodyText({ text, truncated, empty, markdown }: { text: Text; truncated:
 
 // The worker splits the patch and highlights each line (see diffLines); until it answers, or when it
 // cannot, the patch shows as plain text.
-function Diff({ patch, language }: { patch: string; language?: string }) {
+function Diff({ filename, patch, language }: { filename: Text; patch: string; language?: string }) {
   const lines = useTextWorker<DiffLine[]>((done) => textWorker.diff(patch, language, done), patch, language)
-  return <pre className="diff"><code>{lines ? lines.map(({ kind, text, html }, n) => <span key={n} className={kind}>
-    {html ? <>{text[0]}<span className="hljs" dangerouslySetInnerHTML={{ __html: html }} /></> : text || ' '}
-  </span>) : <span>{patch}</span>}</code></pre>
+  const box = useRef<HTMLPreElement>(null)
+  const [scrollable, setScrollable] = useState(false)
+  useEffect(() => {
+    const pre = box.current!
+    const readable = patch.trim() !== ''
+    const measure = () => setScrollable(readable && pre.scrollWidth > pre.clientWidth)
+    // The panel can resize, and the worker can change the width of its contents.
+    const observer = new ResizeObserver(measure)
+    observer.observe(pre)
+    observer.observe(pre.firstElementChild!)
+    measure()
+    return () => observer.disconnect()
+  }, [patch])
+  return <pre ref={box} className="diff" tabIndex={scrollable ? 0 : -1}
+    role={scrollable ? 'region' : undefined} aria-label={scrollable ? `${filename ?? 'unnamed file'} diff` : undefined}
+    onKeyDown={event => {
+      if (!scrollable || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+      // WebKit doesn't reliably scroll a focused pre with horizontal arrow keys.
+      event.preventDefault()
+      event.currentTarget.scrollLeft += event.key === 'ArrowLeft' ? -40 : 40
+    }}>
+    <code>{lines ? lines.map(({ kind, text, html }, n) => <span key={n} className={kind}>
+      {html ? <>{text[0]}<span className="hljs" dangerouslySetInnerHTML={{ __html: html }} /></> : text || ' '}
+    </span>) : <span>{patch}</span>}</code>
+  </pre>
 }
 
 const binary = /\.(png|jpe?g|gif|webp|avif|heic|ico|bmp|tiff?|pdf|zip|gz|tgz|bz2|xz|7z|jar|woff2?|ttf|otf|eot|mp3|mp4|m4a|mov|webm|wav|ogg|flac|wasm|so|dylib|dll|exe|bin|db|sqlite3?|pyc)$/i
@@ -452,7 +475,7 @@ function PrDetail({ detail, markdown }: { detail: Extract<Detail, { type: 'githu
             {file.status && <span>{file.status}</span>}
             <Counts file={file} />
           </p>
-          {file.patch ? <Diff patch={file.patch} language={languageOf(file.filename)} /> : <p className="muted">{noPatch(file)}</p>}
+          {file.patch ? <Diff filename={file.filename} patch={file.patch} language={languageOf(file.filename)} /> : <p className="muted">{noPatch(file)}</p>}
           {file.patch_truncated && <p className="muted">diff cut at 300 lines.</p>}
         </section>)}
         {(detail.files_truncated || detail.files.some(file => file.patch_truncated || !file.patch)) && <p>
