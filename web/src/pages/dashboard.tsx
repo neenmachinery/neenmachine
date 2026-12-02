@@ -73,7 +73,8 @@ function StatusGlyph({ state }: { state: string }) {
 function LastRun({ schedule }: { schedule: Job[] }) {
   if (schedule.length === 0) return <span className="cell run faint">no schedule</span>
   const bad = schedule.find(failed)
-  if (bad) return <span className="cell run failed">{bad.name} {bad.status}</span>
+  if (bad) return <span className="cell run"><Link className="text-action failed run-issues" to="/activity?kind=operational"
+    aria-label={`${bad.name} ${bad.status} — view operational issues`}>{bad.name} {bad.status}</Link></span>
   const runs = schedule.flatMap(({ last_run_at }) => (last_run_at ? [last_run_at] : []))
     .sort((a, b) => Date.parse(a) - Date.parse(b))
   if (runs.length) return <span className="cell run">ran <Ago iso={runs[runs.length - 1]} /></span>
