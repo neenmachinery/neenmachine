@@ -42,6 +42,18 @@ export function CutStart({ className, title, children }: { className: string; ti
   return <span className={className} dir="rtl" title={title}><bdi dir="ltr"><span>{children}</span></bdi></span>
 }
 
+// Search results and narrow or touch layouts use a list, not Finder columns.
+export function useFinderColumns(search: string) {
+  const [wide, setWide] = useState(() => window.matchMedia('(min-width: 1101px) and (pointer: fine)').matches)
+  useEffect(() => {
+    const query = window.matchMedia('(min-width: 1101px) and (pointer: fine)')
+    const change = () => setWide(query.matches)
+    query.addEventListener('change', change)
+    return () => query.removeEventListener('change', change)
+  }, [])
+  return wide && !search
+}
+
 // Keys typed into a text field are text, and keys in an open menu (move picker, curl help) belong to it: not shortcuts.
 export const typing = (event: KeyboardEvent) => (event.target as HTMLElement).closest('input, textarea, select, [contenteditable=true], .menu') !== null
 

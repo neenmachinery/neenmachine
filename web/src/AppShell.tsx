@@ -1,8 +1,8 @@
 import { Fragment, type KeyboardEvent as KeyEvent, type MouseEvent, type PointerEvent, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router'
+import { NavLink, Outlet, useLocation, useMatch, useNavigate, useSearchParams } from 'react-router'
 import { ariaKeys, caps, mac, type Shortcut, shortcuts } from './shortcuts'
 import { Toaster } from './Toast'
-import { caretKey, composing, Icon, ignoreHotkey, listStep, Menu, type Option, OptionList, underModal } from './ui'
+import { caretKey, composing, Icon, ignoreHotkey, listStep, Menu, type Option, OptionList, underModal, useFinderColumns } from './ui'
 
 // localStorage that may throw (blocked site data): reads give null, writes are skipped.
 const stored = (key: string) => {
@@ -199,21 +199,33 @@ export function Caps({ shortcut }: { shortcut: Shortcut }) {
   return <>{caps(shortcut).map((cap) => <kbd key={cap}>{cap}</kbd>)}</>
 }
 
-// The `?` help: every group of the shortcut table.
+// The `?` help adds artifact shortcuts only where they apply.
 function Shortcuts() {
+  const artifacts = useMatch('/artifacts')
+  const file = useMatch('/artifacts/:id')
+  const [params] = useSearchParams()
+  const columns = useFinderColumns(params.get('q') ?? '') && artifacts
   return (
     <>
       <h2 className="shortcuts-title">keyboard shortcuts</h2>
-      {Object.entries(shortcuts).map(([group, rows]) => (
-        <Fragment key={group}>
-          <h3 className="shortcuts-group">{group}</h3>
-          <dl className="shortcuts">
-            {Object.values(rows).map((shortcut: Shortcut) => (
-              <div key={shortcut.what}><dt><Caps shortcut={shortcut} /></dt><dd>{shortcut.what}</dd></div>
-            ))}
-          </dl>
-        </Fragment>
-      ))}
+      {Object.entries(shortcuts).map(([group, rows]) => {
+        if (group === 'finder columns' && !columns) return null
+        if (group === 'lists' && columns) return null
+        const visible: Shortcut[] = group === 'artifacts'
+          ? file ? [shortcuts.artifacts.file, shortcuts.artifacts.back] : artifacts && !columns ? [shortcuts.artifacts.up] : []
+          : Object.values(rows)
+        if (!visible.length) return null
+        return (
+          <Fragment key={group}>
+            <h3 className="shortcuts-group">{group}</h3>
+            <dl className="shortcuts">
+              {visible.map((shortcut) => (
+                <div key={shortcut.what}><dt><Caps shortcut={shortcut} /></dt><dd>{shortcut.what}</dd></div>
+              ))}
+            </dl>
+          </Fragment>
+        )
+      })}
     </>
   )
 }

@@ -2,12 +2,14 @@ import { type KeyboardEvent, type ReactNode, useEffect, useId, useLayoutEffect, 
 import { Link, useNavigate } from 'react-router'
 import { Glyph, composing, listStep } from '../ui'
 import { size } from '../size'
+import { shortcuts } from '../shortcuts'
 import { type Artifact, type Folder, type Listing, folderUrl, list, selectIn } from './artifactsApi'
 
 type Row = { id: string; folder: Folder; file?: undefined } | { id: string; file: Artifact; folder?: undefined }
 export const folderRow = (folder: Folder): Row => ({ id: `folder-${folder.id}`, folder })
 export const fileRow = (file: Artifact): Row => ({ id: file.id, file })
 export type FolderCommand = { folder: Folder; mode: 'rename' | 'confirm' }
+const finder = shortcuts['finder columns']
 const dragType = 'application/x-nm-artifact'
 
 export function Columns({ listing, folder, selected, items, preview, more, onFolderCommand, onFileDelete, onMove }: {
@@ -48,24 +50,24 @@ export function Columns({ listing, folder, selected, items, preview, more, onFol
     const at = rows.findIndex(({ id }) => id === selection)
     const row = rows[at]
     const next = !event.metaKey && listStep(event.key, at, rows.length)
-    if (event.key === 'ArrowLeft' && !event.metaKey) {
+    if (finder.left.keys.includes(event.key) && !event.metaKey) {
       event.preventDefault()
       if (level < last || selected) go(folderUrl(crumbs[level].id), level > 0 ? level - 1 : 0)
       else if (level > 0) go(folderUrl(crumbs[level - 1].id), Math.max(0, level - 2))
     } else if (typeof next === 'number') {
       event.preventDefault()
       if (rows[next] && next !== at) open(level, rows[next])
-    } else if (event.key === 'ArrowRight' && !event.metaKey && row?.folder) {
+    } else if (finder.right.keys.includes(event.key) && !event.metaKey && row?.folder) {
       event.preventDefault()
       if (level < last) columns.current[level + 1]?.focus()
       else go(folderUrl(row.folder.id), level + 1)
-    } else if (event.key === ' ' && !event.metaKey && row?.file) {
+    } else if (finder.preview.keys.includes(event.key) && !event.metaKey && row?.file) {
       event.preventDefault()
       void navigate(`/artifacts/${encodeURIComponent(row.id)}`)
-    } else if (event.key === 'Enter' && !event.metaKey && row?.folder) {
+    } else if (finder.rename.keys.includes(event.key) && !event.metaKey && row?.folder) {
       event.preventDefault()
       onFolderCommand({ folder: row.folder, mode: 'rename' })
-    } else if (event.key === 'Backspace' && event.metaKey && row) {
+    } else if (finder.delete.keys.includes(event.key) && event.metaKey && row) {
       event.preventDefault()
       if (row.folder) onFolderCommand({ folder: row.folder, mode: 'confirm' })
       else onFileDelete()
