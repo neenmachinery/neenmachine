@@ -247,10 +247,10 @@ function Choices({ label, all, value, onChange }: { label: string; all: Option[]
         <fieldset className="tasks-choices">
           <legend className="sr-only">{label}</legend>
           {all.map((option) => (
-            <label key={option.value}>
+            <label className="menu-row" key={option.value}>
               <input type="checkbox" checked={value.includes(option.value)}
                 onChange={(event) => onChange(all.map(({ value }) => value).filter((item) => (item === option.value ? event.target.checked : value.includes(item))))} />
-              {option.icon}{option.label}
+              {option.icon}<span className="menu-label">{option.label}</span>
             </label>
           ))}
         </fieldset>

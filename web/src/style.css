@@ -361,8 +361,6 @@ dd { margin: 0; }
   .activity .filter-name { grid-column: 1; }
   .activity .filter-value { grid-column: 1 / -1; }
   .activity .button.filter > .glyph { grid-area: 1 / 2; }
-  /* Phone: like every menu, the popover is a sheet at the bottom of the screen, in thumb reach. */
-  .menu.filter-pop { max-height: 60dvh; }
   .cell.scope { display: none; }
   .list-detail.open { grid-template-columns: minmax(0, 1fr); }
   /* Phone: activity titles get two lines, so nearby events with long titles can be told apart. */
@@ -501,7 +499,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .artifacts .page-header, .upload-strip { flex: none; }
 .artifacts .page-header h1 { display: flex; flex: 1 1 18rem; align-items: center; gap: 4px; min-width: 0; }
 .artifacts .page-actions { flex: none; }
-.artifacts .page-header .button { white-space: nowrap; }
+.artifacts .page-header :is(.page-actions > .button, .menu-anchor > .button) { white-space: nowrap; }
 .artifact-search { display: flex; flex: 0 1 auto; align-items: center; gap: 4px; min-width: 0; }
 .artifact-search .search-field { flex: 0 1 15rem; min-width: 8rem; }
 .artifact-search .search-field .input { width: 100%; min-width: 0; }
@@ -593,9 +591,13 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .menu-anchor { position: relative; display: inline-flex; }
 .menu {
   position: absolute; top: calc(100% + 4px); right: 0; z-index: 10; box-sizing: border-box; width: max-content; min-width: 16rem; max-width: min(26rem, calc(100vw - 24px));
+  max-height: min(70dvh, var(--menu-room, 100dvh)); translate: var(--menu-x, 0px) var(--menu-y, 0px);
+  overflow-y: auto; overscroll-behavior: contain; overflow-wrap: anywhere; white-space: normal;
   padding: 10px; border-radius: 6px; background: var(--bg-pop); box-shadow: var(--shadow-pop); font-size: 13px; font-weight: 400; text-align: left;
 }
 .artifact-actions .menu { right: auto; left: 0; }
+.menu button.button { min-height: var(--control); height: auto; max-width: 100%; padding-block: 4px; }
+.menu .input { min-width: 0; max-width: 100%; }
 .menu p { margin: 0 0 8px; }
 .menu-form { display: grid; gap: 6px; }
 .menu-form label { color: var(--muted); font-size: 12px; }
@@ -618,7 +620,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .button.filter-clear { padding: 0 6px; font-weight: 400; }
 /* Popover listbox: filter menus now, the command palette later. 28px rows, 44px on touch. */
 .filter-pop {
-  left: 0; right: auto; display: flex; flex-direction: column; min-width: 15rem; max-height: min(24rem, 70dvh); padding: 4px;
+  left: 0; right: auto; display: flex; flex-direction: column; min-width: 15rem; max-height: min(24rem, 70dvh, var(--menu-room, 100dvh)); padding: 4px;
 }
 .option-filter {
   flex: none; height: 32px; margin: -4px -4px 4px; padding: 0 12px; border: 0; border-bottom: 1px solid var(--line-soft);
@@ -627,19 +629,26 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .option-filter::placeholder { color: var(--faint); }
 .option-list { overflow: auto; overscroll-behavior: contain; outline: none; }
 .option-group { padding: 8px 8px 4px; color: var(--faint); font-size: 11px; font-weight: 500; }
-.option {
-  display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px; border-radius: 4px; color: var(--fg); cursor: default; user-select: none;
+/* Menu rows share a growing target and reserve space for icons/selection outside the text. */
+.menu-row {
+  box-sizing: border-box; display: flex; align-items: center; gap: 8px; min-height: var(--menu-row, 28px);
+  padding: 4px 8px; border-radius: 4px; overflow-wrap: anywhere;
 }
+.menu-row > :is(svg, input) { flex: none; }
+.menu-label { flex: 1; min-width: 0; }
+.option { color: var(--fg); cursor: default; user-select: none; }
+.option-copy { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; flex: 1; min-width: 0; }
+.option-copy > span { min-width: 0; }
 .option.active { background: var(--bg-selected); }
 .option-icon { display: inline-grid; flex: none; place-items: center; width: 16px; }
-.option-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.option-hint { padding-left: 8px; color: var(--faint); font-size: 12px; white-space: nowrap; }
+.option-hint { margin-inline-start: auto; color: var(--faint); font-size: 12px; }
 .option-hint .failed { color: var(--red); font-weight: 500; }
 .option-check { flex: none; visibility: hidden; color: var(--fg); }
 .option[aria-selected=true] .option-check { visibility: visible; }
 .option-empty { margin: 0; padding: 6px 8px; color: var(--faint); }
 @media (pointer: coarse) {
-  .option { height: var(--target); font-size: 16px; }
+  .menu-row { --menu-row: var(--target); }
+  .option { font-size: 16px; }
   .option-filter { height: var(--target); font-size: 16px; }
 }
 
@@ -650,10 +659,9 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .picker-note { padding: 6px 2px; }
 .picker-list { max-height: 15rem; margin: 0; padding: 0; overflow: auto; list-style: none; }
 .picker-list button {
-  display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0 6px; border: 0; border-radius: 4px;
+  width: 100%; border: 0;
   background: none; color: var(--fg); font: inherit; text-align: left; cursor: pointer;
 }
-.picker-list button .row-title { flex: 1; }
 .picker-list button .glyph:last-child { width: 12px; color: var(--faint); }
 @media (hover: hover) { .picker-list button:hover { background: var(--bg-hover); } }
 
@@ -715,13 +723,13 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 
 @media (max-width: 700px) {
   /* The artifacts header has its own rules (its owner block). */
-  main:not(.artifacts) .page-actions .label { display: none; }
-  main:not(.artifacts) .page-actions .button:has(.label) { width: var(--target); padding: 0; }
+  main:not(.artifacts) .page-actions > .menu-anchor > .button > .label { display: none; }
+  main:not(.artifacts) .page-actions > .menu-anchor > .button:has(> .label) { width: var(--target); padding: 0; }
   .cell.kind, .cell.where { display: none; }
   .cell.size { width: 4.5rem; }
   .artifact-page { padding: 16px; }
   /* The second shadow is the scrim; a tap on it lands on the page, where closeOnOutsidePress swallows it. */
-  .menu { position: fixed; top: auto; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); left: 8px; width: auto; max-width: none; box-shadow: var(--shadow-pop), 0 0 0 100vmax var(--scrim); }
+  .menu, .sidebar .menu, .artifact-actions .menu { position: fixed; top: auto; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); left: 8px; width: auto; min-width: 0; max-width: none; max-height: 60dvh; translate: none; box-shadow: var(--shadow-pop), 0 0 0 100vmax var(--scrim); }
 }
 .artifact-page h2 { margin: 0 0 .35rem; font-size: 18px; font-weight: 600; letter-spacing: -.01em; }
 
@@ -839,13 +847,14 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .sidebar-foot .revision { margin-top: 0; }
 /* The popover opens upward from the sidebar's bottom left corner. */
 .sidebar-foot .menu-anchor { position: static; margin-left: auto; }
-.sidebar .menu { top: auto; right: auto; bottom: calc(100% + 4px); left: 0; }
+@media (width > 700px) {
+  .sidebar .menu { top: auto; right: auto; bottom: calc(100% + 4px); left: 0; }
+}
 .shortcuts-title { margin: 0 0 2px; font-size: inherit; font-weight: 600; }
 .menu .shortcuts-group { margin: 12px 0 6px; color: var(--faint); font-size: 11px; font-weight: 500; }
-.sidebar .menu { max-height: calc(100dvh - 72px); overflow: auto; overscroll-behavior: contain; }
 .shortcuts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; }
 .shortcuts div { display: contents; }
-.shortcuts dt { display: flex; gap: 4px; }
+.shortcuts dt { display: flex; flex-wrap: wrap; gap: 4px; }
 .shortcuts dd { color: var(--fg); }
 
 /* A thin line shows on hover, focus and drag; the hit area is 8px wide, centered on the column edge. */
@@ -980,8 +989,8 @@ dialog.viewer:focus { outline: none; }
   .row:has(.row-where) > a { padding-block: 4px; }
 }
 
-/* Curl commands keep one line and scroll, so a URL is not broken at its hyphens. */
-.curl-help pre, .curl pre { white-space: pre; overflow-x: auto; overflow-wrap: normal; }
+/* Outside a menu, curl commands keep one line and scroll. */
+.curl pre { white-space: pre; overflow-x: auto; overflow-wrap: normal; }
 .button.copy { margin-top: 4px; height: 24px; padding: 0 6px; font-size: 12px; }
 @media (pointer: coarse) { .button.copy { height: var(--target); padding: 0 12px; font-size: 15px; } }
 .artifacts .name-limit { margin: 0; font-size: 12px; flex-basis: 100%; }
@@ -999,13 +1008,10 @@ dialog.viewer:focus { outline: none; }
 @media (pointer: coarse) { .toast .button { height: var(--target); padding: 0 12px; } }
 @keyframes toast-in { from { opacity: 0; translate: 0 6px; } }
 @media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
-@media (pointer: coarse) { .picker-list button { height: var(--target); } }
 /* Inset, so the scrolling list does not clip the ring. */
 .picker-list button:focus-visible { outline-offset: -2px; }
 
 @media (max-width: 700px) {
-  /* The move picker is a bottom sheet like every other phone menu. */
-  .artifact-actions .menu { right: 8px; left: 8px; }
   .toasts { right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); left: 8px; }
   .toast { max-width: none; }
 }
@@ -1076,27 +1082,26 @@ dialog.viewer:focus { outline: none; }
 .sidebar-top .brand { margin-right: auto; }
 .collapsed .sidebar-top .brand { margin-right: 0; }
 dialog.palette {
-  box-sizing: border-box; width: min(40rem, calc(100vw - 24px)); max-width: none; max-height: none; margin: 12vh auto auto; padding: 0;
+  box-sizing: border-box; width: min(40rem, calc(100vw - 24px)); max-width: none; max-height: calc(88dvh - 8px); margin: 12vh auto auto; padding: 0;
   border: 0; border-radius: 8px; background: var(--bg-pop); color: var(--fg); box-shadow: var(--shadow-pop); font-size: 13px;
 }
 dialog.palette::backdrop { background: var(--scrim); }
-.palette-body { display: flex; flex-direction: column; }
+.palette-body { display: flex; flex-direction: column; max-height: inherit; }
 .palette-input {
   height: 48px; padding: 0 16px; border: 0; border-bottom: 1px solid var(--line-soft); background: none;
   color: var(--fg); font: inherit; font-size: 15px; outline: none;
 }
 .palette-input::placeholder { color: var(--faint); }
 .palette .option-list { max-height: min(22rem, 50dvh); padding: 4px 6px; }
-.palette .option { height: 36px; padding: 0 10px; }
+.palette .option { min-height: max(36px, var(--menu-row, 28px)); padding-inline: 10px; }
 .palette .option-icon { color: var(--muted); }
 .palette .option-check { display: none; }
 .palette-foot {
-  display: flex; gap: 16px; margin: 0; padding: 8px 16px; border-top: 1px solid var(--line-soft); color: var(--faint); font-size: 12px;
+  display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; padding: 8px 16px; border-top: 1px solid var(--line-soft); color: var(--faint); font-size: 12px;
 }
 .palette-foot span { display: inline-flex; align-items: center; gap: 4px; }
 @media (pointer: coarse) {
   .palette-input { height: var(--target); font-size: 16px; }
-  .palette .option { height: var(--target); }
   /* Room for every page (7 rows and the group label) without a cut row. */
   .palette .option-list { max-height: min(26rem, 60dvh); }
   .palette-foot { display: none; }
@@ -1104,7 +1109,7 @@ dialog.palette::backdrop { background: var(--scrim); }
 @media (max-width: 700px) {
   /* Phone: at the top, and at most 40dvh of rows, so they stay above the on-screen keyboard. The cap is cut down to
      whole 44px rows under the ~29px group label, so no row shows half. */
-  dialog.palette { width: calc(100vw - 16px); margin-top: calc(8px + env(safe-area-inset-top)); }
+  dialog.palette { width: calc(100vw - 16px); max-height: calc(100dvh - 16px - env(safe-area-inset-top)); margin-top: calc(8px + env(safe-area-inset-top)); }
   .palette .option-list { max-height: calc(round(down, 40dvh - 29px, var(--target)) + 29px); }
 }
 
@@ -1118,8 +1123,8 @@ dialog.palette::backdrop { background: var(--scrim); }
 .tasks-label-filter { width: 8rem; }
 /* The multi-choice filters (a Menu button) read like the FilterMenu chips beside them. */
 .tasks .filter-bar .menu-anchor:not(.filter-menu) > .button { color: var(--muted); font-weight: 400; }
-.tasks-choices { display: grid; gap: 2px; min-width: 11rem; margin: 0; padding: 0; border: 0; }
-.tasks-choices label { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 6px; border-radius: 4px; cursor: pointer; }
+.tasks-choices { display: grid; gap: 2px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.tasks-choices label { cursor: pointer; }
 .tasks-choices input { margin: 0; accent-color: var(--accent); }
 @media (hover: hover) { .tasks-choices label:hover { background: var(--bg-hover); } }
 .tasks-key { flex: none; color: var(--muted); font-size: 12px; font-weight: 400; }
