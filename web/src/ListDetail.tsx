@@ -1,4 +1,4 @@
-import { memo, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { type FocusEvent, memo, type MouseEvent, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef } from 'react'
 import { useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router'
 import { Icon, ResizeHandle } from './AppShell'
 import { ignoreHotkey } from './ui'
@@ -93,6 +93,17 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
   const list = useRef<HTMLDivElement>(null)
   const top = useRef(0)
   const side = useRef<HTMLElement>(null)
+  const titleId = useId()
+  // When the panel itself takes focus, name it by its title (the first h2 of the item's view), so a screen reader
+  // reads the item, not "preview". The title is set here, not by each page, and is read at focus time because the
+  // view can still be loading when the panel opens. Without a title, aria-label="preview" stays the name.
+  const nameByTitle = (event: FocusEvent<HTMLElement>) => {
+    if (event.target !== event.currentTarget) return
+    const heading = event.currentTarget.querySelector('.panel-body h2')
+    if (!heading) return event.currentTarget.removeAttribute('aria-labelledby')
+    heading.id ||= titleId
+    event.currentTarget.setAttribute('aria-labelledby', heading.id)
+  }
 
   const replace = (id: string | null) => setParams(selectId(params, id), { replace: true, preventScrollReset: true })
   const row = (id: string) => list.current?.querySelector<HTMLAnchorElement>(`a[data-id="${CSS.escape(id)}"]`)
@@ -219,7 +230,7 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
           max={() => (root.current?.clientWidth ?? 0) * (window.matchMedia(overlay).matches ? 0.85 : 0.6)} column={() => side.current} />
       )}
       {selected && (
-        <section ref={side} className="detail-panel" aria-label="preview" tabIndex={-1}>
+        <section ref={side} className="detail-panel" aria-label="preview" tabIndex={-1} onFocus={nameByTitle}>
           <div className="panel-bar">
             <button type="button" className="icon-button" aria-label="close preview" title="close (esc)"
               onClick={() => replace(null)}>

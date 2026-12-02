@@ -35,8 +35,11 @@
   --deleted: #c4302b;
   --sidebar-width: 224px;
   --header-height: 48px;
-  /* The PR tabs: one 28px tab row, 6px above and below, a 1px rule. */
-  --pr-tabs-height: 41px;
+  /* Height of .button, .input and .select: 28px, the touch target on coarse pointers. */
+  --control: 28px;
+  /* The PR tabs: one tab row, 6px above and below, a 1px rule. */
+  --pr-tabs-height: calc(var(--control) + 13px);
+  --group-label-height: 32px;
   --row-height: 36px;
   --gutter: 20px;
   --target: 44px;
@@ -111,9 +114,9 @@ code, kbd { font: .9em ui-monospace, 'SF Mono', Menlo, monospace; }
 .sidebar .menu-button { display: none; }
 .content { min-width: 0; min-height: 0; overflow: auto; }
 /* Anchor targets (footnotes, backrefs, file jumps) land below every sticky layer of their scroll container: each
-   container's scroll-padding-top is the sum of its sticky layers plus 8px, from the heights below. No target sets
-   its own scroll-margin. The page area: the page header. The panel: its bar (sticky only in the phone sheet) and
-   the PR tabs when it has them. */
+   container's scroll-padding-top is the sum of its sticky layers plus 8px, from the heights below. No anchor target
+   sets its own scroll-margin (list rows set one for key scrolling, from --group-label-height). The page area: the
+   page header. The panel: its bar (sticky only in the phone sheet) and the PR tabs when it has them. */
 .content { scroll-padding-top: calc(var(--header-height) + 8px); }
 .detail-panel {
   --sticky-bar: 0px; --sticky-tabs: 0px;
@@ -139,7 +142,7 @@ h2 { margin: 2rem 0 .75rem; font-size: 15px; font-weight: 600; }
 
 /* Controls: one button, one input and one select style. 28px tall on a desktop, 44px on touch. */
 .button, .input, .select {
-  box-sizing: border-box; height: 28px; border: 1px solid var(--line-control); border-radius: 4px;
+  box-sizing: border-box; height: var(--control); border: 1px solid var(--line-control); border-radius: 4px;
   background: var(--bg); color: var(--fg); font: inherit; font-size: 13px;
 }
 .button {
@@ -171,8 +174,8 @@ h2 { margin: 2rem 0 .75rem; font-size: 15px; font-weight: 600; }
 @media (hover: hover) { .icon-button:hover { background: var(--bg-hover); color: var(--fg); } }
 @media (pointer: coarse) {
   /* 44px controls keep 8px of air in the header; sidebar rows are 44px like every other touch control. */
-  :root { --header-height: 60px; --pr-tabs-height: 57px; }
-  .button, .input, .select { height: var(--target); font-size: 16px; }
+  :root { --header-height: 60px; --control: var(--target); }
+  .button, .input, .select { font-size: 16px; }
   .icon-button { width: var(--target); height: var(--target); }
   .sidebar-top { height: var(--target); }
   .brand, .sidebar nav a { box-sizing: border-box; min-height: var(--target); }
@@ -209,7 +212,7 @@ dd { margin: 0; }
 /* --panel-w is the panel width: the saved --panel-width (set by ResizeHandle) or the default, clamped. */
 .list-detail.open { --panel-w: clamp(320px, var(--panel-width, min(44rem, 46%)), 60%); grid-template-columns: minmax(0, 1fr) var(--panel-w); }
 .group-label {
-  position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; box-sizing: border-box; height: 32px; margin: 0;
+  position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; box-sizing: border-box; height: var(--group-label-height); margin: 0;
   padding: 0 var(--gutter); border-bottom: 1px solid var(--line-soft); background: var(--bg-group); font-size: 12px; font-weight: 600;
 }
 .rows { margin: 0; padding: 0; list-style: none; }
@@ -221,7 +224,7 @@ dd { margin: 0; }
   display: flex; align-items: center; gap: 10px; min-width: 0; min-height: var(--row-height); padding: 0 12px 0 var(--gutter);
   color: var(--fg); font-weight: 500; text-decoration: none;
   /* Keys scroll the selected link into view below the sticky day label, with one row to spare below. */
-  scroll-margin: 32px 0 var(--row-height);
+  scroll-margin: var(--group-label-height) 0 var(--row-height);
 }
 /* The whole row is the link's target; the meta cells sit under its hit area. */
 .row > a::after { content: ''; position: absolute; inset: 0; }
@@ -468,7 +471,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 }
 @media (max-width: 700px) { .pr-tabs { margin-inline: -16px; padding-inline: 16px; } }
 /* No transition: a tab switch by key shows at once. */
-.pr-tabs [role=tab] { transition: none; }
+/* No margin: `.event-detail .button` would push the tabs 8px down, over the rule. */
+.pr-tabs [role=tab] { transition: none; margin-top: 0; }
 .button.toggle:is([aria-pressed=true], [aria-selected=true]) { background: var(--bg-selected); color: var(--fg); }
 .button.danger { color: var(--red); }
 .button .glyph { margin-left: -2px; color: inherit; }
@@ -948,9 +952,10 @@ dialog.palette::backdrop { background: var(--scrim); }
   .palette-foot { display: none; }
 }
 @media (max-width: 700px) {
-  /* Phone: at the top, so the rows stay above the on-screen keyboard. */
+  /* Phone: at the top, and at most 40dvh of rows, so they stay above the on-screen keyboard. The cap is cut down to
+     whole 44px rows under the ~29px group label, so no row shows half. */
   dialog.palette { width: calc(100vw - 16px); margin-top: calc(8px + env(safe-area-inset-top)); }
-  .palette .option-list { max-height: 40dvh; }
+  .palette .option-list { max-height: calc(round(down, 40dvh - 29px, var(--target)) + 29px); }
 }
 
 /* ==== tasks page (/tasks): every rule here is scoped to the tasks page or a .tasks- class ==== */
