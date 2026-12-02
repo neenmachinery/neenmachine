@@ -211,7 +211,7 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
 
   return (
     <div ref={root} className={selected ? 'list-detail open' : 'list-detail'}>
-      <div ref={list} className="list-column" onClick={follow} onScroll={(event) => { top.current = event.currentTarget.scrollTop }}>
+      <div ref={list} className="list-column" tabIndex={-1} onClick={follow} onScroll={(event) => { top.current = event.currentTarget.scrollTop }}>
         {groups.map(([name, rows], index) => (
           <section key={index}>
             {group && <h2 className="group-label">{name}</h2>}

@@ -1031,3 +1031,27 @@ dialog.tasks-dialog::backdrop { background: var(--scrim); }
   .tasks-label-filter { flex: 1 1 6rem; width: auto; }
   .tasks-row { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* ==== artifacts ux round 4 ==== */
+/* Search boxes: a long placeholder ends in "…", clear of the / key cap. */
+.search-field .input { text-overflow: ellipsis; }
+@media (pointer: fine) { .search-field .input:placeholder-shown { padding-right: 30px; } }
+/* Breadcrumb: the phone-only "up" crumb; touch crumbs are 44px tall. */
+.crumb.up { display: none; }
+@media (pointer: coarse) { .crumbs :is(a, [aria-current]) { line-height: calc(var(--target) - 4px); } }
+@media (max-width: 700px) {
+  /* "… > current": the folders above fold into one "up" link, so the current name has the room. */
+  .crumbs:has(.up) > .crumb-root, .crumb.above { display: none; }
+  .crumb.up { display: flex; flex: none; }
+  .crumb.up > .glyph { display: none; }
+  .crumb:last-child:not(:first-child) { flex: 0 1 auto; min-width: 0; }
+  /* The preview's actions stay on one line: "full page" is its icon. */
+  .full-page .label { display: none; }
+  .button.full-page { width: var(--control); padding: 0; }
+}
+/* The list takes focus after a folder opens; its rows show the focus, not the column. */
+.list-column:focus { outline: none; }
+@media (pointer: coarse) { .button.copy { height: var(--target); padding: 0 12px; font-size: 15px; } }
+dialog.viewer:focus { outline: none; }
+.viewer-zoom-tools { display: contents; }
+@media (pointer: coarse) and (max-width: 700px) { .viewer-zoom-tools { display: none; } }
