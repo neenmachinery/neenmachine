@@ -150,7 +150,13 @@ _TEXT_SUFFIXES = (
 )
 
 
+def is_html(name: str) -> bool:
+    return name.lower().endswith((".html", ".htm"))
+
+
 def kind(mime: str, name: str) -> str:
+    if is_html(name):
+        return "html"
     found = _kind(mime)
     if found == "other" and name.lower().endswith(_TEXT_SUFFIXES):
         return "text"

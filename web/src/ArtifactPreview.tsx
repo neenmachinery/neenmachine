@@ -127,6 +127,7 @@ export function ArtifactSummary({ id, head }: { id: string; head: ReactNode }) {
 export function Preview({ artifact, alone }: { artifact: Artifact; alone?: boolean }) {
   const { kind, raw_url: src } = artifact
   const [failed, setFailed] = useState(false)
+  if (kind === 'html') return <HtmlPreview key={artifact.id} artifact={artifact} />
   if (artifact.size === 0) return <p className="muted">empty file.</p>
   // Only Safari decodes HEIC: elsewhere this is expected, not an error.
   if (failed && kind === 'image' && (/\.hei[cf]$/i.test(artifact.name) || /^image\/hei[cf]$/i.test(artifact.mime))) {
@@ -143,6 +144,56 @@ export function Preview({ artifact, alone }: { artifact: Artifact; alone?: boole
     case 'text': case 'markdown': case 'json': case 'csv': return <TextPreview artifact={artifact} />
     default: return <p className="muted">no preview for this type. download it to open.</p>
   }
+}
+
+function HtmlPreview({ artifact }: { artifact: Extract<Artifact, { kind: 'html' }> }) {
+  const [source, setSource] = useState(false)
+  const { name, preview_url: src } = artifact
+  return (
+    <>
+      <div className="html-preview-controls">
+        <div className="html-preview-modes" role="group" aria-label="preview mode">
+          <button type="button" className="button ghost toggle" aria-pressed={!source} onClick={() => setSource(false)}>interactive</button>
+          <button type="button" className="button ghost toggle" aria-pressed={source} onClick={() => setSource(true)}>source</button>
+        </div>
+        <a className="button" href={src} target="_blank" rel="noopener noreferrer">open in new tab</a>
+      </div>
+      {source ? <TextPreview artifact={artifact} /> : <HtmlFrame key={src} name={name} src={src} />}
+    </>
+  )
+}
+
+function HtmlFrame({ name, src }: { name: string; src: string }) {
+  const [state, setState] = useState<'checking' | 'loading' | 'ready' | 'failed'>('checking')
+  useEffect(() => {
+    const controller = new AbortController()
+    const timeout = window.setTimeout(() => {
+      controller.abort()
+      setState(current => current === 'ready' ? current : 'failed')
+    }, 15_000)
+    // Frame load events also fire on failure. Check network reachability without reading the
+    // cross-origin response. HTTP errors are shown by the pages listener in the frame itself.
+    fetch(src, { method: 'HEAD', mode: 'no-cors', credentials: 'omit', cache: 'no-store', signal: controller.signal })
+      .then(() => { if (!controller.signal.aborted) setState('loading') }, () => {
+        if (!controller.signal.aborted) setState('failed')
+      })
+    return () => {
+      window.clearTimeout(timeout)
+      controller.abort()
+    }
+  }, [src])
+
+  if (state === 'failed') return <p className="alert" role="alert">cannot load the interactive preview. switch to source or try opening it in a new tab.</p>
+  return (
+    <>
+      <div className="html-preview-frame">
+        {state !== 'ready' && <p className="muted" role="status">loading interactive preview…</p>}
+        {state !== 'checking' && <iframe src={src} title={`${name} interactive preview`} sandbox="allow-scripts"
+          hidden={state !== 'ready'} onLoad={() => setState(current => current === 'loading' ? 'ready' : current)} />}
+      </div>
+      {state === 'ready' && <p className="muted html-preview-help">blank or blocked? switch to source or open in a new tab.</p>}
+    </>
+  )
 }
 
 function Pdf({ artifact }: { artifact: Artifact }) {

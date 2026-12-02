@@ -712,6 +712,16 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .preview :is(img, video, iframe) { display: block; max-width: 100%; max-height: 70vh; border-radius: 4px; outline: 1px solid var(--line-soft); outline-offset: -1px; }
 .preview audio { width: 100%; }
 .preview iframe { width: 100%; height: 70vh; border: 0; }
+.html-preview-controls, .html-preview-modes { display: flex; flex-wrap: wrap; gap: 4px; }
+.html-preview-controls { gap: 6px 12px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.html-preview-frame {
+  display: grid; height: clamp(15rem, 55dvh, 44rem); border: 1px solid var(--line-soft); border-radius: 4px;
+}
+.html-preview-frame > p { align-self: center; justify-self: center; padding: 12px; text-align: center; }
+.preview .html-preview-frame > iframe { height: 100%; max-height: none; outline: none; border-radius: 3px; }
+.html-preview-frame > iframe[hidden] { display: none; }
+.preview .html-preview-frame > iframe:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.html-preview-help { margin: 6px 0 0; }
 .preview pre {
   max-height: 70vh; margin: 0; padding: 10px 12px; overflow: auto; border: 1px solid var(--line-soft); border-radius: 4px;
   font: 12px/1.55 ui-monospace, 'SF Mono', Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4;
