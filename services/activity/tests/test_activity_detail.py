@@ -466,3 +466,98 @@ def test_poll_warms_newest_github_details(request_detail, monkeypatch):
     runner.poll_github()
     assert len(calls) == 20
     assert store.list_sources()["sources"][0]["status"] == "ok"
+
+
+def _poll_github_with(monkeypatch, batch):
+    from nm_svc_activity import github as activity_github
+    from nm_svc_activity import runner
+
+    monkeypatch.setattr(activity_github, "poll", lambda cursor: (batch, cursor))
+    return runner.poll_github
+
+
+def test_poll_warms_a_late_push(request_detail, monkeypatch):
+    calls, batch = [], []
+
+    def get(path, accept=None):
+        calls.append(path)
+        return _fixture("github")["compare"], {}
+
+    def push(n, at=_AT):
+        url = f"{_GH}/compare/{'a' * 40}...{n:040x}"
+        return Event("github", "push", "pushed", url, _REPO, "example", at, f"p{n}", {})
+
+    monkeypatch.setattr(github, "_get", get)
+    poll = _poll_github_with(monkeypatch, batch)
+    batch[:] = [push(n) for n in range(1, 21)]
+    poll()
+    assert len(calls) == 20
+    # A push stored now with an hours-old time sorts below the newest 20, but is warmed.
+    batch[:] = [push(99, "2026-11-30T22:00:00Z")]
+    poll()
+    assert len(calls) == 21 and f"{99:040x}" in calls[-1]
+
+
+def test_warm_refreshes_entries_that_expire_before_the_next_poll(
+    request_detail, monkeypatch
+):
+    calls, now = [], [1000.0]
+
+    def get(path, accept=None):
+        calls.append(path)
+        return _fixture("github")["issue"], {}
+
+    monkeypatch.setattr(github, "_get", get)
+    monkeypatch.setattr(detail, "monotonic", lambda: now[0])
+    poll = _poll_github_with(
+        monkeypatch,
+        [
+            Event(
+                "github",
+                "issue_opened",
+                "opened",
+                f"{_GH}/issues/7",
+                _REPO,
+                "example",
+                _AT,
+                "i7",
+                {},
+            )
+        ],
+    )
+    poll()
+    assert len(calls) == 1
+    # The next poll runs while the 300 s entry is still valid; it would expire right after.
+    now[0] += 299
+    poll()
+    assert len(calls) == 2
+    with closing(TestClient(app)) as client:
+        now[0] += 299
+        assert client.get(f"{_BASE}/1/detail").status_code == 200
+    assert len(calls) == 2
+
+
+def test_poll_warms_linear_details(request_detail, monkeypatch):
+    from nm_svc_activity import runner
+
+    fetched = []
+
+    def issue_detail(identifier):
+        fetched.append(identifier)
+        return _fixture("linear")["data"]["issue"]
+
+    def event(n):
+        url = f"https://linear.app/example/issue/ENG-{n}/title"
+        return Event("linear", "comment", "c", url, "ENG", "example", _AT, f"l{n}", {})
+
+    with closing(store.open_db()) as db, db:  # a GitHub event is not warmed here
+        store.upsert_events(
+            db, [Event("github", "push", "p", _GH, _REPO, None, _AT, "g1", {})]
+        )
+    monkeypatch.setattr(linear, "issue_detail", issue_detail)
+    monkeypatch.setattr(
+        linear, "poll", lambda cursor: ([event(n) for n in range(1, 31)], cursor)
+    )
+    runner.poll_linear()
+    # Bounded: the newest 20 (here also the ones the poll just stored), Linear only.
+    assert len(fetched) == 20 and "ENG-30" in fetched and "ENG-10" not in fetched

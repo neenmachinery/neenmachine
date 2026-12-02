@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
@@ -21,8 +22,11 @@ _CACHE_SECONDS = 300
 # A closed or merged PR's files and a push's SHA-named commits no longer change.
 _SETTLED_SECONDS = 24 * 3600
 _CACHE_SIZE = 256
+# Warm refreshes entries that expire before the next poll (*/5) has warmed them again.
+_WARM_AHEAD = 300 + 60
 _cache: dict[int, tuple[float, dict | None]] = {}
 _cache_lock = Lock()
+_LOG = logging.getLogger(__name__)
 _TOKEN_NAMES = (
     "GH_TOKEN",
     "GITHUB_TOKEN",
@@ -349,10 +353,13 @@ def _ttl(detail: dict | None) -> int:
     return _SETTLED_SECONDS if settled else _CACHE_SECONDS
 
 
-def _cached(event_id: int) -> tuple[bool, dict | None]:
+def _cached(event_id: int, ahead: float = 0) -> tuple[bool, dict | None]:
+    """Whether an entry is still valid `ahead` seconds from now, and its detail."""
     with _cache_lock:
         expires, cached = _cache.get(event_id, (0, None))
-    return expires > monotonic(), cached
+        if event_id in _cache:  # least recently used is evicted first
+            _cache[event_id] = _cache.pop(event_id)
+    return expires > monotonic() + ahead, cached
 
 
 def resolve(event: dict, repo_root: Path) -> tuple[int, dict]:
@@ -360,6 +367,11 @@ def resolve(event: dict, repo_root: Path) -> tuple[int, dict]:
     hit, cached = _cached(event["id"])
     if hit:
         return 200, {"event": event, "detail": cached, "error": None}
+    return _refresh(event, repo_root)
+
+
+def _refresh(event: dict, repo_root: Path) -> tuple[int, dict]:
+    """Fetch and cache a preview; a failure keeps any cached entry."""
     # Concurrent misses for one id may each fetch; the last success wins.
     status, payload = _fetch(event, repo_root)
     if status == 200:
@@ -371,16 +383,27 @@ def resolve(event: dict, repo_root: Path) -> tuple[int, dict]:
             _cache[event["id"]] = (now + _ttl(payload["detail"]), payload["detail"])
             while len(_cache) > _CACHE_SIZE:
                 del _cache[next(iter(_cache))]
+                _LOG.info("activity detail cache evicted an entry")
     return status, payload
 
 
 def warm(events: list[dict], repo_root: Path) -> None:
-    """Prefetch details that are not cached, so a first open is a hit.
+    """Prefetch details that would not be cached until the next poll, so a first open is a hit.
 
     Stops at the first upstream or config failure (incl. rate limits) to spare the quota.
     """
-    for event in events:
-        if not _cached(event["id"])[0] and resolve(event, repo_root)[0] in (502, 503):
+    for done, event in enumerate(events):
+        if _cached(event["id"], _WARM_AHEAD)[0]:
+            continue
+        status = _refresh(event, repo_root)[0]
+        if status in (502, 503):
+            _LOG.warning(
+                "activity detail warm stopped: %s %s after %d of %d events",
+                event["source"],
+                status,
+                done,
+                len(events),
+            )
             return
 
 

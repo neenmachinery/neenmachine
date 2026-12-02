@@ -99,13 +99,13 @@ def delete_events(source: str, external_ids: list[str]) -> None:
         )
 
 
-_EVENT_COLUMNS = "id, source, kind, title, url, scope, actor, occurred_at"
+EVENT_COLUMNS = "id, source, kind, title, url, scope, actor, occurred_at"
 
 
 def get_event(event_id: int) -> dict | None:
     with closing(open_db()) as db:
         row = db.execute(
-            f"SELECT {_EVENT_COLUMNS} FROM events WHERE id = ?", (event_id,)
+            f"SELECT {EVENT_COLUMNS} FROM events WHERE id = ?", (event_id,)
         ).fetchone()
     return dict(row) if row is not None else None
 
@@ -139,7 +139,7 @@ def list_events(
         where = "WHERE " + " AND ".join(filters) if filters else ""
         rows = db.execute(
             f"""
-            SELECT {_EVENT_COLUMNS}
+            SELECT {EVENT_COLUMNS}
             FROM events {where} ORDER BY occurred_at DESC, id DESC LIMIT ?
             """,
             (*params, limit + 1),
