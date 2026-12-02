@@ -150,10 +150,10 @@ h2 { margin: 2rem 0 .75rem; font-size: 15px; font-weight: 600; }
   text-decoration: none; cursor: pointer; touch-action: manipulation; user-select: none; transition: background-color .12s ease, border-color .12s ease;
 }
 .button.primary { border-color: transparent; background: var(--accent); color: var(--on-accent); }
-.button.ghost, .page-actions .menu-anchor > .button { border-color: transparent; background: none; color: var(--muted); }
+.button.ghost, .artifacts .page-actions .menu-anchor > .button { border-color: transparent; background: none; color: var(--muted); }
 @media (hover: hover) {
   .button:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--line-strong); }
-  :is(.button.ghost, .page-actions .menu-anchor > .button):hover:not(:disabled) { border-color: transparent; color: var(--fg); }
+  :is(.button.ghost, .artifacts .page-actions .menu-anchor > .button):hover:not(:disabled) { border-color: transparent; color: var(--fg); }
   .button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, black); }
 }
 .button:disabled { opacity: .55; cursor: default; }
@@ -875,10 +875,12 @@ dialog.viewer:focus { outline: none; }
 .row-text { display: flex; flex-direction: column; min-width: 0; }
 .row-where { display: none; overflow: hidden; color: var(--muted); font-size: 12px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
 .where-links { margin-top: 2px; }
-/* The folder links are one short text line: on touch, a 44px tall hit area around each, without a taller line. */
+/* On touch the folder path is one 44px line, cut at its end, so each link's hit area is its own line's height. */
 @media (pointer: coarse) {
-  .where-links a { position: relative; }
-  .where-links a::after { content: ''; position: absolute; inset: calc((1lh - var(--target)) / 2) -4px; }
+  .where-links { display: flex; align-items: center; min-height: var(--target); margin-top: 0; }
+  .where-links > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: var(--target); }
+  /* An inline link is hit only on its text box: pad it to the line's full height (the span clips the rest). */
+  .where-links a { padding-block: 15px; }
 }
 /* When the list is too narrow for the "where" column (the panel is open, a phone), the folder goes under the name. */
 @container (max-width: 680px) {

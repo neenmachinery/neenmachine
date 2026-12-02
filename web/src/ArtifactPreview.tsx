@@ -23,7 +23,13 @@ export function useArtifact(id: string, item?: Artifact) {
   const [check, setCheck] = useState(0)
   useEffect(() => {
     if (item) return
-    const recheck = () => document.visibilityState === 'visible' && setCheck((n) => n + 1)
+    // A tab return fires both events: check once.
+    let last = 0
+    const recheck = () => {
+      if (document.visibilityState !== 'visible' || Date.now() - last < 1000) return
+      last = Date.now()
+      setCheck((n) => n + 1)
+    }
     window.addEventListener('focus', recheck)
     document.addEventListener('visibilitychange', recheck)
     return () => {
@@ -85,18 +91,19 @@ export function Where({ artifact }: { artifact: Artifact }) {
   }, [folder, given])
   return (
     <p className="meta where-links">
-      <span>in <Link to="/artifacts">artifacts</Link>{path?.map(({ id, name }) => <Fragment key={id}> / <Link to={folderUrl(id)}>{name}</Link></Fragment>)}</span>
+      <span title={path && ['artifacts', ...path.map(({ name }) => name)].join(' / ')}>in <Link to="/artifacts">artifacts</Link>{path?.map(({ id, name }) => <Fragment key={id}> / <Link to={folderUrl(id)}>{name}</Link></Fragment>)}</span>
     </p>
   )
 }
 
 // An uploaded file in another page's panel: facts, download, a link to it in artifacts, and the preview.
 // Moving and deleting stay on the artifacts page.
-export function ArtifactSummary({ id }: { id: string }) {
+// `head` names the file until it loads, and when it cannot.
+export function ArtifactSummary({ id, head }: { id: string; head: ReactNode }) {
   const artifact = useArtifact(id)
-  if (!artifact) return <p className="muted" role="status">loading preview…</p>
-  if (artifact === 'missing') return <p className="muted">this file was deleted.</p>
-  if ('error' in artifact) return <p className="alert" role="alert">{artifact.error}</p>
+  if (!artifact) return <>{head}<p className="muted" role="status">loading preview…</p></>
+  if (artifact === 'missing') return <>{head}<p className="muted">this file was deleted.</p></>
+  if ('error' in artifact) return <>{head}<p className="alert" role="alert">{artifact.error}</p></>
   return (
     <>
       <ArtifactHead artifact={artifact} />
