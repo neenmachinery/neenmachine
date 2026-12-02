@@ -86,6 +86,21 @@ class _PollFailure(RuntimeError):
     """A failure message safe to put in a run receipt."""
 
 
+class Unavailable(_PollFailure):
+    """Linear rejects every query until its rate limit resets or the key is fixed."""
+
+
+# Linear sends a rate limit or a bad key as HTTP 400 with one of these GraphQL codes.
+_UNAVAILABLE_CODES = {"RATELIMITED", "AUTHENTICATION_ERROR"}
+
+
+def _error_codes(payload):
+    try:
+        return {error["extensions"]["code"] for error in payload.get("errors") or []}
+    except (AttributeError, KeyError, TypeError):
+        return set()
+
+
 class _PollLimit(Exception):
     """Stop collecting events without failing the poll."""
 
@@ -98,9 +113,17 @@ def _query(conn, key, query, **variables):
         {"Authorization": key, "Content-Type": "application/json"},
     )
     with conn.getresponse() as response:
-        if response.status != 200:
-            raise _PollFailure("Linear HTTP request failed")
-        payload = json.load(response)
+        status, body = response.status, response.read()
+    try:
+        payload = json.loads(body)
+    except (ValueError, RecursionError):
+        if status == 200:
+            raise
+        payload = None
+    if status in (401, 429) or _error_codes(payload) & _UNAVAILABLE_CODES:
+        raise Unavailable("Linear rate limit reached or API key rejected")
+    if status != 200:
+        raise _PollFailure("Linear HTTP request failed")
     if payload.get("errors"):
         raise _PollFailure("Linear GraphQL query failed")
     return payload["data"]

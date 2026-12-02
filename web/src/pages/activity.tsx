@@ -239,6 +239,8 @@ type DetailReply = { event: Activity | null; detail: Detail | null; error: strin
 
 // Fetched details for this page session, so going back to a row shows it at once. Errors are not kept.
 const details = new Map<string, DetailReply>()
+// When the last detail request was scheduled; a quick change after it means a held or repeated key.
+let lastRequest = -Infinity
 
 function EventPanel({ id, item }: { id: string; item?: Activity }) {
   const [reply, setReply] = useState<DetailReply | 'loading' | 'failed'>(details.get(id) ?? 'loading')
@@ -246,7 +248,11 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
   useEffect(() => {
     if (details.has(id)) return
     const controller = new AbortController()
-    // A short wait, so moving through rows with held keys does not send an upstream request for each row.
+    // A click or deep link fetches at once. A change within 150 ms of the last one (held keys) waits 150 ms,
+    // so moving through rows does not send an upstream request for each row.
+    const now = performance.now()
+    const wait = now - lastRequest < 150 ? 150 : 0
+    lastRequest = now
     const timer = window.setTimeout(() => void fetch(`/activity/api/events/${encodeURIComponent(id)}/detail`, {
       signal: controller.signal, cache: 'no-store',
     }).then(async response => {
@@ -258,7 +264,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
       setReply({ ...body, status: response.status })
     }).catch(() => {
       if (!controller.signal.aborted) setReply('failed')
-    }), 150)
+    }), wait)
     return () => {
       window.clearTimeout(timer)
       controller.abort()

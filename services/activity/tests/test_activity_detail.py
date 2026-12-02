@@ -277,7 +277,7 @@ def test_unknown_event(request_detail):
 def test_upstream_errors_keep_the_event(request_detail, monkeypatch):
     def failed(path, accept=None):
         raise github.GitHubError(
-            "http", "upstream body with fake credential", status=401
+            "http", "upstream body with fake credential", status=404
         )
 
     monkeypatch.setattr(github, "_get", failed)
@@ -300,6 +300,14 @@ def test_upstream_errors_keep_the_event(request_detail, monkeypatch):
     response = request_detail("github", "issue_opened", f"{_GH}/issues/7")
     assert response.status_code == 403
     assert response.json()["event"]["id"] == 3 and response.json()["detail"] is None
+
+    def rejected(path, accept=None):
+        raise github.GitHubError("http", "bad credentials", status=401)
+
+    monkeypatch.setenv("NM_GITHUB_REPOS", _REPO)
+    monkeypatch.setattr(github, "_get", rejected)
+    response = request_detail("github", "issue_opened", f"{_GH}/issues/7")
+    assert response.status_code == 503  # a rejected token fails every request
 
 
 def test_missing_lookup_data_is_not_an_upstream_error(request_detail):
@@ -466,3 +474,150 @@ def test_poll_warms_newest_github_details(request_detail, monkeypatch):
     runner.poll_github()
     assert len(calls) == 20
     assert store.list_sources()["sources"][0]["status"] == "ok"
+
+
+def _poll_github_with(monkeypatch, batch):
+    from nm_svc_activity import github as activity_github
+    from nm_svc_activity import runner
+
+    monkeypatch.setattr(activity_github, "poll", lambda cursor: (batch, cursor))
+    return runner.poll_github
+
+
+def test_poll_warms_a_late_push(request_detail, monkeypatch):
+    calls, batch = [], []
+
+    def get(path, accept=None):
+        calls.append(path)
+        return _fixture("github")["compare"], {}
+
+    def push(n, at=_AT):
+        url = f"{_GH}/compare/{'a' * 40}...{n:040x}"
+        return Event("github", "push", "pushed", url, _REPO, "example", at, f"p{n}", {})
+
+    monkeypatch.setattr(github, "_get", get)
+    poll = _poll_github_with(monkeypatch, batch)
+    batch[:] = [push(n) for n in range(1, 21)]
+    poll()
+    assert len(calls) == 20
+    # A push stored now with an hours-old time sorts below the newest 20, but is warmed.
+    batch[:] = [push(99, "2026-11-30T22:00:00Z")]
+    poll()
+    assert len(calls) == 21 and f"{99:040x}" in calls[-1]
+
+
+def test_warm_refreshes_entries_that_expire_before_the_next_poll(
+    request_detail, monkeypatch
+):
+    calls, now = [], [1000.0]
+
+    def get(path, accept=None):
+        calls.append(path)
+        return _fixture("github")["issue"], {}
+
+    monkeypatch.setattr(github, "_get", get)
+    monkeypatch.setattr(detail, "monotonic", lambda: now[0])
+    poll = _poll_github_with(
+        monkeypatch,
+        [
+            Event(
+                "github",
+                "issue_opened",
+                "opened",
+                f"{_GH}/issues/7",
+                _REPO,
+                "example",
+                _AT,
+                "i7",
+                {},
+            )
+        ],
+    )
+    poll()
+    assert len(calls) == 1
+    # The next poll runs while the 300 s entry is still valid; it would expire right after.
+    now[0] += 299
+    poll()
+    assert len(calls) == 2
+    with closing(TestClient(app)) as client:
+        now[0] += 299
+        assert client.get(f"{_BASE}/1/detail").status_code == 200
+    assert len(calls) == 2
+
+
+def test_poll_warms_linear_details(request_detail, monkeypatch):
+    from nm_svc_activity import runner
+
+    fetched = []
+
+    def issue_detail(identifier):
+        fetched.append(identifier)
+        return _fixture("linear")["data"]["issue"]
+
+    def event(n):
+        url = f"https://linear.app/example/issue/ENG-{n}/title"
+        return Event("linear", "comment", "c", url, "ENG", "example", _AT, f"l{n}", {})
+
+    with closing(store.open_db()) as db, db:  # a GitHub event is not warmed here
+        store.upsert_events(
+            db, [Event("github", "push", "p", _GH, _REPO, None, _AT, "g1", {})]
+        )
+    monkeypatch.setattr(linear, "issue_detail", issue_detail)
+    monkeypatch.setattr(
+        linear, "poll", lambda cursor: ([event(n) for n in range(1, 31)], cursor)
+    )
+    runner.poll_linear()
+    # Bounded: the newest 20 (here also the ones the poll just stored), Linear only.
+    assert len(fetched) == 20 and "ENG-30" in fetched and "ENG-10" not in fetched
+
+
+def test_warm_skips_one_failing_event_and_stops_at_a_rate_limit(
+    request_detail, monkeypatch
+):
+    from nm_svc_activity import runner
+
+    fetched, rate_limited, batch = [], [False], []
+
+    class Connection:
+        def __init__(self, host, *, timeout):
+            pass
+
+        def request(self, method, path, body, headers):
+            fetched.append(json.loads(body)["variables"]["issue"])
+
+        def getresponse(self):
+            if rate_limited[0]:
+                status, body = (
+                    400,
+                    {"errors": [{"extensions": {"code": "RATELIMITED"}}]},
+                )
+            elif fetched[-1] == "ENG-3":  # this one issue always fails
+                status, body = 200, {"errors": [{"message": "Entity not found"}]}
+            else:
+                status, body = 200, _fixture("linear")
+            response = io.BytesIO(json.dumps(body).encode())
+            response.status = status
+            return response
+
+        def close(self):
+            pass
+
+    def event(n):
+        url = f"https://linear.app/example/issue/ENG-{n}/title"
+        return Event("linear", "comment", "c", url, "ENG", "example", _AT, f"l{n}", {})
+
+    monkeypatch.setenv("LINEAR_API_KEY", "lin_api_fake")
+    monkeypatch.setattr(linear, "HTTPSConnection", Connection)
+    monkeypatch.setattr(linear, "poll", lambda cursor: (batch, cursor))
+    batch[:] = [event(n) for n in range(1, 6)]
+    runner.poll_linear()
+    # The failing issue in the middle does not stop the warm; the others are cached.
+    assert sorted(fetched) == [f"ENG-{n}" for n in range(1, 6)]
+    assert len(detail._cache) == 4
+
+    # A rate limit fails for every later issue too: the warm stops at the first one.
+    fetched.clear()
+    rate_limited[0] = True
+    batch[:] = [event(n) for n in range(6, 9)]
+    runner.poll_linear()
+    assert len(fetched) == 1
