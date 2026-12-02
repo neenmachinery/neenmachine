@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
-import { Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useNavigate, useNavigation, useRevalidator, useSearchParams } from 'react-router'
+import { Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, matchPath, useLoaderData, useNavigate, useNavigation, useRevalidator, useSearchParams } from 'react-router'
 import { readJson } from '../api'
 import { ListDetail } from '../ListDetail'
 import { usePrefetchTextWorker } from '../textWorker'
@@ -267,6 +267,8 @@ export function Component() {
       if (!cmdUp && (showColumns || !shortcuts.artifacts.up.keys.includes(event.key))) return
       if (!data.folder || ignoreHotkey(event, cmdUp)) return
       if (cmdUp && (event.shiftKey || event.isComposing || event.keyCode === 229)) return
+      // A view transition can change the URL before this page's listener unmounts.
+      if (cmdUp && !matchPath('/artifacts', window.location.pathname)) return
       event.preventDefault()
       const parent = path.at(-2)?.id
       if (cmdUp) void navigate(folderUrl(parent), { preventScrollReset: true })

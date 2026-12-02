@@ -50,7 +50,7 @@ export const underModal = () => document.querySelector('dialog[open]') !== null
 
 // Window hotkeys match the expected Meta state and yield to text fields, menus, modals, and handled events.
 export const ignoreHotkey = (event: KeyboardEvent, metaKey = false) =>
-  event.defaultPrevented || event.metaKey !== metaKey || event.ctrlKey || event.altKey || typing(event) || underModal()
+  event.defaultPrevented || Boolean(event.metaKey) !== metaKey || event.ctrlKey || event.altKey || typing(event) || underModal()
 
 // A key that ends an IME composition (CJK input) belongs to the composition, not to the list. 229: Safari.
 export const composing = (event: KeyEvent) => event.nativeEvent.isComposing || event.keyCode === 229
