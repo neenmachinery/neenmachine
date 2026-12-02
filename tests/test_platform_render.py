@@ -105,6 +105,19 @@ def test_caddy_admin_port_defaults_to_the_live_gateway(monkeypatch, tmp_path):
             caddyfile([], 8080, tmp_path)
 
 
+@pytest.mark.parametrize("pages", ["5261", "8443", "10000"])
+def test_caddy_never_uses_achilles_or_serve_ports_for_pages(
+    tmp_path, monkeypatch, pages
+):
+    monkeypatch.setenv("ACHILLES_HOSTED_APP_PORT", "5261")
+    monkeypatch.setenv("NM_PAGES_PORT", pages)
+    monkeypatch.setenv("NM_PAGES_ORIGIN", "https://pages.test:10000")
+    with pytest.raises(
+        ValueError, match="conflicts.*NM_PAGES_PORT|NM_PAGES_PORT conflicts"
+    ):
+        caddyfile([manifest("artifacts", "/artifacts", 8102)], 8080, tmp_path)
+
+
 CADDY = shutil.which("caddy")
 
 
@@ -169,7 +182,6 @@ def test_gateway_proxies_requests_with_tailnet_host(tmp_path, monkeypatch):
         config.write_text(
             caddyfile(
                 [
-                    manifest("hello", "/hello", upstream.server_port),
                     manifest("artifacts", "/artifacts", upstream.server_port),
                 ],
                 gateway_port,
@@ -197,7 +209,7 @@ def test_gateway_proxies_requests_with_tailnet_host(tmp_path, monkeypatch):
                     deadline = time.monotonic() + 5
                     while True:
                         try:
-                            status, received = request("/hello/api/status")
+                            status, received = request("/artifacts/api/status")
                             break
                         except ConnectionRefusedError:
                             if (
@@ -208,8 +220,8 @@ def test_gateway_proxies_requests_with_tailnet_host(tmp_path, monkeypatch):
                             time.sleep(0.05)
                     assert status == 200
                     assert received == body
-                    assert request("/hello/healthz") == (200, body)
-                    for page in ("/hello", "/hello/apix", "/hello-extra"):
+                    assert request("/artifacts/healthz") == (200, body)
+                    for page in ("/artifacts", "/artifacts/apix", "/artifacts-extra"):
                         assert request(page) == (404, b"Not found"), page
                     gzip = {"Accept-Encoding": "gzip"}
                     status, headers = request("/artifacts/api/files", gzip)
@@ -264,7 +276,7 @@ def test_gateway_proxies_requests_with_tailnet_host(tmp_path, monkeypatch):
 
 def test_service_agent_uses_repo_python_and_loopback(tmp_path):
     repo, logs = tmp_path / "repo", tmp_path / "logs"
-    service = manifest("hello-admin", "/hello/admin", 8103)
+    service = manifest("hello-admin", "/artifacts/admin", 8103)
     data = tmp_path / "data"
     exported = {
         "PATH": "/example/bin:/usr/bin",

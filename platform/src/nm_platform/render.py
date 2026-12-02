@@ -8,28 +8,7 @@ from pathlib import Path
 from nm_core.manifest import LOOPBACK, Manifest
 from nm_core.pages import PAGES_DISPATCH, isolation_headers, pages_origins
 
-
-def admin_port() -> int | None:
-    """The Caddy admin port, or None for `off`. 2019 is the live gateway's."""
-    value = os.environ.get("NM_CADDY_ADMIN_PORT") or "2019"
-    if value == "off":
-        return None
-    if not (value.isascii() and value.isdigit()) or not 1 <= int(value) <= 65535:
-        raise ValueError("NM_CADDY_ADMIN_PORT must be a port number or off")
-    return int(value)
-
-
-def pages_port(manifests, gateway, admin, value):
-    if not any(service.name == "artifacts" for service in manifests):
-        return None
-    port = int(value or "8081")
-    if (
-        not 1 <= port <= 65535
-        or port in {gateway, admin, 8443, 10000}
-        or any(service.port == port for service in manifests)
-    ):
-        raise ValueError("NM_PAGES_PORT must be a free local listener port")
-    return port
+from .ports import listener_ports
 
 
 def _pages_site(port, upstream, origins):
@@ -69,8 +48,8 @@ def _pages_site(port, upstream, origins):
 
 
 def caddyfile(manifests: list[Manifest], port: int, repo: Path) -> str:
-    admin = admin_port()
-    isolated = pages_port(manifests, port, admin, os.getenv("NM_PAGES_PORT"))
+    ports = listener_ports(manifests, port, os.environ)
+    admin, isolated = ports.admin, ports.pages
     lines = [
         "{",
         "\tauto_https off",

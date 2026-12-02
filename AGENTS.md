@@ -13,7 +13,7 @@
 
 one platform, many services: one surface for pipelines and tools, not a separate host or gateway for each.
 
-- launchd supervises each FastAPI service and Caddy. Caddy routes requests by path using config generated from service manifests. the gateway, its admin endpoint, and every service bind only to `127.0.0.1`. only the Caddy gateway may be shared on the tailnet. do not enable public exposure without approval.
+- launchd supervises each FastAPI service and Caddy. Caddy routes requests by path using config generated from service manifests. the gateway, its admin endpoint, and every service bind only to `127.0.0.1`. ordinary tailnet Serve shares only the Caddy gateway, the separate Caddy pages listener, and the hosted Achilles app. do not enable public exposure.
 - services run as a single uvicorn process (launchd plists use one worker); do not run with `--workers`.
 - services are JSON-only FastAPI apps; all pages live in `web/`.
 - shared core provides manifest validation, config and secrets, per-service SQLite, in-process scheduling, JSON logs, log-only notifications, and `nm_core.web.install_guard` (env loading and the request guard) for every app.
@@ -55,7 +55,7 @@ run these commands on macOS with Bun and Caddy on `PATH` and an active user GUI 
 - `bin/nm up [name]`: sync the Python workspace with `uv sync --locked`, then install locked web dependencies and build the app. a failed sync or build leaves `web/dist` unchanged. activate the selected service (all if omitted), dashboard, and Caddy. wait up to about 30 seconds for HTTP 200 from each activated service's `/healthz` route on loopback. on timeout, exit nonzero and name the services that did not respond with 200; there is no automatic rollback. the gateway uses `NM_GATEWAY_PORT` (default `8080`).
 - `bin/nm down [name]`: stop the selected service and remove its LaunchAgent. omit the name to also stop Caddy. run `down` before removing a service from the checkout.
 - `bin/nm status`: show each job's launchd state and probe service health directly on loopback.
-- `bin/nm doctor`: check secret names (present or missing), `.env` permissions, rendered listener config, launchd jobs, and whether Funnel is off. read-only; exits nonzero on problems.
+- `bin/nm doctor`: check secret names (present or missing), `.env` permissions, rendered loopback listeners, launchd jobs, pages origin, all three exact Serve HTTPS mappings, and whether Funnel is off. read-only; exits nonzero on problems.
 - `bin/nm logs <name> [-f]`: show stdout and stderr from `NM_LOG_DIR` (`~/.neenmachine/logs` by default). use `caddy` for gateway logs.
 
 only the deploy checkout may talk to the live Caddy admin port (`127.0.0.1:2019`) or the `dev.neenmachine.*` launchd jobs. everywhere else, set `NM_CADDY_ADMIN_PORT` to a free loopback port and pass `--address 127.0.0.1:<that port>` to every `caddy reload` or `caddy stop`: without `--address`, both fall back to the live `localhost:2019`, even with `admin off`. use `off` only for a Caddy you never reload or stop (the test suite sets it). to change `NM_CADDY_ADMIN_PORT` on a running deploy, run `bin/nm down` and then `bin/nm up`.
@@ -65,12 +65,21 @@ use absolute paths under your home directory for custom `NM_HOME`, `NM_LOG_DIR`,
 ## operations
 
 - first deploy (after merge): from a repo worktree, `git fetch origin` and `git worktree add --detach ~/fun/machine/.worktrees/deploy origin/main`. use that deploy checkout, never the primary checkout. from deploy, run `uv sync --locked && bin/nm up`.
-- tailnet only: from deploy, run `bin/nm expose` with the same `NM_GATEWAY_PORT` as `bin/nm up` (default `8080`). the cli defaults to `/Applications/Tailscale.app/Contents/MacOS/Tailscale`; override it with `NM_TAILSCALE` if needed. funnel is forbidden.
+- tailnet only: `bin/nm expose` in the deploy checkout owns all three Serve mappings. use the same settings as the running apps and confirm the hosted Achilles identity gate is ready before exposing it. put host-specific settings in the ignored `.env` or exported environment.
+
+  | HTTPS | loopback target |
+  | --- | --- |
+  | `443` | Caddy gateway at `NM_GATEWAY_PORT` (default `8080`) |
+  | `8443` | hosted Achilles at its existing `ACHILLES_HOSTED_APP_PORT` (required; use the exact port from the hosted supervisor, not the zeta control or WebSocket port) |
+  | `10000` | dedicated Caddy pages listener at `NM_PAGES_PORT` (default `8081`). set `NM_PAGES_ORIGIN` to the machine's exact HTTPS origin on `10000`, not the loopback target |
+
+  `expose` checks configured port conflicts before changing Serve. if a mapping fails, it exits nonzero and earlier changes may remain; inspect Serve status before retry or rollback. the cli defaults to `/Applications/Tailscale.app/Contents/MacOS/Tailscale`; override it with `NM_TAILSCALE` if needed. no Funnel, tagging, Tailscale Service, or admin-console operation is part of this flow.
 - update: `deploy=~/fun/machine/.worktrees/deploy; git -C "$deploy" fetch && git -C "$deploy" checkout --detach origin/main && (cd "$deploy" && bin/nm up)`. save the previous sha before updating.
 - check from deploy: `bin/nm status`. from a tailnet client: `curl https://<machine>.<tailnet>.ts.net/`, replacing the placeholders.
 - rollback: from deploy, `git checkout --detach <previous-sha> && bin/nm up`. if rolling back removes a service, run `bin/nm down <name>` before changing revisions.
 - rolling back artifacts to a revision before the folders release breaks uploads: the old code inserts by position, and the table now has a `folder_id` column. forward-fix instead.
-- stop: from deploy, run `bin/nm unexpose` to reset this host's entire Serve configuration, then `bin/nm down`.
+- stop: `bin/nm unexpose` resets the entire host's Serve configuration, removing the gateway, hosted Achilles, and pages mappings together. `bin/nm expose` restores all three from the same settings. use `bin/nm down` separately to stop neenmachine processes. neither exposure command starts or stops hosted Achilles.
+- after an approved exposure change, run `bin/nm doctor` from deploy. verify the gateway, hosted Achilles, and an approved published pages URL from a tailnet client; verify the pages upstream receives no Tailscale identity headers. testing reset and restoration interrupts all three endpoints and needs separate approval.
 
 ## artifacts
 
@@ -95,7 +104,7 @@ if verification fails, roll back while the old copy is still intact: run `bin/nm
 
 ## publish pages
 
-send these commands to the main app, not the pages origin. replace the host and id placeholders. multipart create also saves the source as an artifact. replacement keeps the page `url` and replaces the whole tree; it does not save another source artifact. the publication API returns the stable link, not a snapshot token. the link needs the separate pages delivery slice to open.
+send these commands to the main app, not the pages origin. replace the host and id placeholders. multipart create also saves the source as an artifact. replacement keeps the page `url` and replaces the whole tree; it does not save another source artifact. the publication API returns the stable link, not a snapshot token. the link opens on the separate pages origin after its Serve mapping is configured.
 
 ```sh
 api='https://<machine>.<tailnet>.ts.net/artifacts/api'
@@ -135,7 +144,7 @@ URL.revokeObjectURL(workerUrl)
 
 ## security
 
-- tailnet access is the access control; there is no app login. keep Funnel off. Serve documents that it strips caller-supplied `Tailscale-User-*` identity fields and adds the authenticated user's fields when available. Caddy passes those fields through. local processes that can reach loopback (including same-user processes) are trusted and can supply arbitrary headers. never expose Caddy or uvicorn directly.
+- tailnet access is the access control; there is no app login. keep Funnel off. Serve documents that it strips caller-supplied `Tailscale-User-*` identity fields and adds the authenticated user's fields when available. Caddy passes those fields through the gateway and strips them on the dedicated pages listener. local processes that can reach loopback (including same-user processes) are trusted and can supply arbitrary headers. never expose Caddy or uvicorn directly.
 - `RequestGuard` (installed by `install_guard` on every app) rejects cross-origin `POST`, `PUT`, `PATCH`, and `DELETE`. scripts that send neither `Origin` nor `Sec-Fetch-Site` are allowed through the origin check. only independently authenticated webhooks should use `origin_exempt_paths`.
 - optional `NM_ALLOWED_LOGINS` is a comma-separated list in the process environment or `.env`. it checks mutations with Serve user identity; requests without identity (such as tagged devices) still pass this check and are logged without personal data when the list is enabled. keep it unset until the header check succeeds through the deployed Serve endpoint. protect `.env` with `chmod 600`.
 
