@@ -32,7 +32,7 @@ async function errorText(response: Response): Promise<string> {
   return response.status === 503 ? `model unavailable: ${message}` : message
 }
 
-const modifier = /Mac|iPhone|iPad/.test(navigator.platform) ? 'cmd' : 'ctrl'
+const modifier = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'ctrl'
 
 export function Component() {
   const { voices, default_voice, max_text } = useLoaderData<typeof loader>()
@@ -157,7 +157,7 @@ export function Component() {
 
           <div className="form-actions">
             <button className="button primary" type="submit" disabled={!canSpeak}>{busy ? 'speaking…' : 'speak'}</button>
-            <span className="keys"><kbd>{modifier}</kbd> + <kbd>enter</kbd></span>
+            <span className="keys"><kbd>{modifier}</kbd><kbd>enter</kbd></span>
           </div>
         </form>
 

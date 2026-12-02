@@ -188,31 +188,32 @@ export function AppShell({ pages, revision }: { pages: { path: string; name: str
       <aside ref={sidebar} className="sidebar">
         {open && <div className="menu-backdrop" aria-hidden="true" onClick={() => setOpen(false)} />}
         <div className="sidebar-top">
-          <NavLink to="/" className="brand" viewTransition title={collapsed ? 'neenmachine' : undefined}>
+          <NavLink to="/" className="brand" viewTransition>
             <span className="brand-mark" aria-hidden="true">n</span><span className="nav-label">neenmachine</span>
           </NavLink>
           <button type="button" className="icon-button" aria-haspopup="dialog" aria-expanded={palette} aria-label="go to a page or search"
-            title={`go to a page or search (${mac() ? '⌘K' : 'ctrl K'})`} aria-keyshortcuts={mac() ? 'Meta+K' : 'Control+K'} onClick={() => { setOpen(false); setPalette(true) }}>
-            <Icon name="search" />
+            aria-keyshortcuts={mac() ? 'Meta+K' : 'Control+K'}
+            onClick={() => { setOpen(false); setPalette(true) }}>
+            <Icon name="search" /><span className="tip" aria-hidden="true">search<kbd>{mac() ? '⌘' : 'ctrl'}</kbd><kbd>k</kbd></span>
           </button>
           <button type="button" className="icon-button menu-button" aria-expanded={open} aria-controls="site-nav"
             aria-label={open ? 'close menu' : 'open menu'} onClick={() => setOpen(!open)}>
             <Icon name={open ? 'close' : 'menu'} />
           </button>
           <button type="button" className="icon-button collapse-button" aria-expanded={!collapsed} aria-controls="site-nav"
-            aria-label={collapsed ? 'expand sidebar' : 'collapse sidebar'} title={`${collapsed ? 'expand' : 'collapse'} sidebar ([)`} onClick={toggle}>
-            <Icon name="sidebar" />
+            aria-label={collapsed ? 'expand sidebar' : 'collapse sidebar'} aria-keyshortcuts="[" onClick={toggle}>
+            <Icon name="sidebar" /><span className="tip" aria-hidden="true">{collapsed ? 'expand' : 'collapse'} sidebar<kbd>[</kbd></span>
           </button>
         </div>
         <nav id="site-nav" aria-label="pages" className={open ? 'open' : undefined}>
-          <NavLink to="/" end viewTransition title={collapsed ? 'home' : undefined}><Icon name="home" /><span className="nav-label">home</span></NavLink>
+          <NavLink to="/" end viewTransition><Icon name="home" /><span className="nav-label">home</span></NavLink>
           {pages.map(({ path, name }) => (
-            <NavLink key={path} to={path} viewTransition title={collapsed ? name : undefined}><Icon name={name} /><span className="nav-label">{name}</span></NavLink>
+            <NavLink key={path} to={path} viewTransition><Icon name={name} /><span className="nav-label">{name}</span></NavLink>
           ))}
         </nav>
         <div className="sidebar-foot">
           {revision && !collapsed && <small className="revision" title="deployed git revision">deployed <code>{revision}</code></small>}
-          <Menu label="keyboard shortcuts (?)" icon="help" hotkey="?">{() => <Shortcuts />}</Menu>
+          <Menu label="keyboard shortcuts" icon="help" hotkey="?">{() => <Shortcuts />}</Menu>
         </div>
         {!collapsed && <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={180} max={() => 360} column={() => sidebar.current} />}
       </aside>

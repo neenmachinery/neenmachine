@@ -147,9 +147,10 @@ export function Menu({ label, icon, text, hotkey, children }: { label: string; i
 
   return (
     <span ref={anchor} className="menu-anchor">
-      <button ref={button} type="button" className={text ? 'button' : 'icon-button'} aria-label={text ? undefined : label} title={label}
-        aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(!open)}>
+      <button ref={button} type="button" className={text ? 'button' : 'icon-button'} aria-label={text ? undefined : label}
+        title={hotkey ? undefined : label} aria-keyshortcuts={hotkey} aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(!open)}>
         {icon && <Glyph name={icon} />}{text && <span className="label">{text}</span>}
+        {hotkey && <span className="tip" aria-hidden="true">{label}<kbd>{hotkey}</kbd></span>}
       </button>
       {open && <div ref={pop} id={id} className="menu" role="dialog" aria-label={label}>{children((refocus = true) => {
         setOpen(false)
