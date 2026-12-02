@@ -1,4 +1,4 @@
-import { type KeyboardEvent as KeyEvent, type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
+import { type KeyboardEvent as KeyEvent, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { ariaKeys, shortcuts } from './shortcuts'
 
 const search = shortcuts.everywhere.search
@@ -160,6 +160,48 @@ export function SearchField({ value, onChange, label, placeholder }: { value: st
   )
 }
 
+// Keep the CSS-aligned popover next to its trigger without letting an edge cut off its contents.
+function useMenuBounds(open: boolean, button: { current: HTMLButtonElement | null }, pop: { current: HTMLDivElement | null }) {
+  useLayoutEffect(() => {
+    const trigger = button.current, menu = pop.current
+    if (!open || !trigger || !menu) return
+    const position = () => {
+      for (const prop of ['--menu-x', '--menu-y', '--menu-room']) menu.style.removeProperty(prop)
+      if (getComputedStyle(menu).position === 'fixed') return
+      const edge = 8, gap = 4
+      const viewport = document.documentElement
+      const target = trigger.getBoundingClientRect(), box = menu.getBoundingClientRect()
+      const below = viewport.clientHeight - edge - target.bottom - gap
+      const above = target.top - gap - edge
+      const preferAbove = box.bottom <= target.top
+      const preferred = preferAbove ? above : below
+      const flip = box.height > preferred && (preferAbove ? below : above) > preferred
+      const up = preferAbove !== flip
+      menu.style.setProperty('--menu-room', `${Math.max(0, up ? above : below)}px`)
+      const height = menu.getBoundingClientRect().height
+      const y = up ? target.top - gap - height : target.bottom + gap
+      const rest = menu.getBoundingClientRect()
+      const x = Math.max(edge, Math.min(box.left, viewport.clientWidth - edge - rest.width))
+      menu.style.setProperty('--menu-x', `${x - rest.left}px`)
+      menu.style.setProperty('--menu-y', `${y - rest.top}px`)
+    }
+    position()
+    const observer = new ResizeObserver(position)
+    observer.observe(menu)
+    observer.observe(trigger)
+    const onScroll = (event: Event) => {
+      if (!(event.target instanceof Node) || !menu.contains(event.target)) position()
+    }
+    window.addEventListener('resize', position)
+    window.addEventListener('scroll', onScroll, true)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', position)
+      window.removeEventListener('scroll', onScroll, true)
+    }
+  }, [open, button, pop])
+}
+
 // Focus moves in on open and returns on trigger toggle, Escape, or content close (unless it opts out).
 // Outside dismissal leaves focus alone. The hotkey only restores focus if it was on the dialog itself.
 export function Menu({ label, icon, text, hotkey, children }: { label: string; icon?: string; text?: ReactNode; hotkey?: string; children: (close: (refocus?: boolean) => void) => ReactNode }) {
@@ -170,6 +212,7 @@ export function Menu({ label, icon, text, hotkey, children }: { label: string; i
   const button = useRef<HTMLButtonElement>(null)
   const pop = useRef<HTMLDivElement>(null)
   const id = useId()
+  useMenuBounds(open, button, pop)
 
   const transition = useCallback((action: 'toggle' | 'close', restore: boolean, from = requested.current) => {
     const trigger = button.current
@@ -276,11 +319,14 @@ export function OptionList({ id, options, active, selected, onActive, onPick, ..
     <div ref={list} id={id} role="listbox" className="option-list" {...focus}>
       {options.map((option, index) => <div key={option.value} role="presentation">
         {option.group && option.group !== options[index - 1]?.group && <div aria-hidden="true" className="option-group">{option.group}</div>}
-        <div id={`${id}-${index}`} role="option" aria-selected={option.value === selected} className={index === active ? 'option active' : 'option'}
+        <div id={`${id}-${index}`} role="option" aria-selected={option.value === selected} className={index === active ? 'menu-row option active' : 'menu-row option'}
           onPointerMove={() => index !== active && onActive(index)} onPointerDown={(event) => event.preventDefault()} onClick={() => onPick(option)}>
-          {icons && <span className="option-icon">{option.icon}</span>}<span className="option-label">{option.group && <span className="sr-only">{option.group} </span>}{option.label}</span>
+          {icons && <span className="option-icon">{option.icon}</span>}
+          <span className="option-copy">
+            <span className="option-label">{option.group && <span className="sr-only">{option.group} </span>}{option.label}</span>
+            {option.hint && <span className="option-hint">{option.hint}</span>}
+          </span>
           <svg className="option-check" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-          {option.hint && <span className="option-hint">{option.hint}</span>}
         </div>
       </div>)}
     </div>
@@ -295,7 +341,9 @@ export function FilterMenu({ label, value, options, onChange, active }: { label:
   const [index, setIndex] = useState(0)
   const anchor = useRef<HTMLSpanElement>(null)
   const button = useRef<HTMLButtonElement>(null)
+  const pop = useRef<HTMLDivElement>(null)
   const id = useId()
+  useMenuBounds(open, button, pop)
   const current = options.find((option) => option.value === value)
   const filterable = options.length > 10
   const needle = text.trim().toLowerCase()
@@ -355,7 +403,7 @@ export function FilterMenu({ label, value, options, onChange, active }: { label:
         <span className="filter-value">{current?.group && <>{current.group} </>}{current?.label ?? value}</span>
         <svg className="glyph" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
       </button>
-      {open && <div className="menu filter-pop">
+      {open && <div ref={pop} className="menu filter-pop">
         {filterable && <input className="option-filter" type="text" role="combobox" aria-label={`filter ${label}`} placeholder={`filter ${label}…`}
           aria-expanded="true" aria-controls={id} aria-autocomplete="list" aria-activedescendant={descendant} autoComplete="off" spellCheck={false}
           value={text} onChange={(event) => { setText(event.target.value); setIndex(0) }} onKeyDown={onKeyDown} />}

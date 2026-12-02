@@ -165,13 +165,13 @@ function FolderPicker({ artifact, onMoved }: { artifact: Artifact; onMoved: (art
       <p className="picker-head">
         {at ? <button type="button" className="icon-button" aria-label="up one folder" title="up one folder"
           onClick={() => setAt(path.at(-2)?.id ?? '')}><Glyph name="up" /></button> : <Glyph name="folder" />}
-        <span className="row-title">{at ? path.map(({ name }) => name).join(' / ') || '…' : 'artifacts'}</span>
+        <span className="menu-label">{at ? path.map(({ name }) => name).join(' / ') || '…' : 'artifacts'}</span>
       </p>
       {!listing ? <p className="muted picker-note" role="status">loading…</p>
         : 'error' in listing ? <p className="form-error" role="alert">{listing.error}</p>
         : listing.folders.length === 0 ? <p className="muted picker-note">no folders inside.</p>
         : <ul className="picker-list">{listing.folders.map((folder) => <li key={folder.id}>
-          <button type="button" onClick={() => setAt(folder.id)}><Glyph name="folder" /><span className="row-title">{folder.name}</span><Glyph name="chevron" /></button>
+          <button type="button" className="menu-row" onClick={() => setAt(folder.id)}><Glyph name="folder" /><span className="menu-label">{folder.name}</span><Glyph name="chevron" /></button>
         </li>)}</ul>}
       <p className="form-error" role="alert">{error}</p>
       {here && loaded ? <p className="muted picker-note">already in {name}</p> : (
