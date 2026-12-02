@@ -369,9 +369,8 @@ dd { margin: 0; }
   .activity .row-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; line-height: 1.35; white-space: normal; overflow-wrap: anywhere; }
   .detail-panel {
     position: fixed; inset: 0; z-index: 9; height: auto; overflow: auto; overscroll-behavior: contain; border-left: 0;
-    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); transition: translate .3s cubic-bezier(.32, .72, 0, 1);
+    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
   }
-  @starting-style { .detail-panel { translate: 100% 0; } }
   .panel-bar { position: sticky; top: 0; box-sizing: border-box; height: var(--sticky-bar); padding: 8px 16px 0; background: var(--bg); }
   .panel-body { padding: 0 16px 32px; }
   :root:has(.detail-panel) body { overflow: hidden; }
@@ -380,7 +379,6 @@ dd { margin: 0; }
   .activity .button.filter { min-height: max(var(--control), calc(3lh + 2px)); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .detail-panel { transition: none; }
   .button { transition: none; }
 }
 
@@ -1070,7 +1068,6 @@ dialog.viewer:focus { outline: none; }
   .relay-chats .list-detail.open > .detail-panel { grid-area: 1 / 2; width: 100%; box-shadow: none; border-left: 1px solid var(--line-soft); }
 }
 @media (max-width: 700px) {
-  .relay-chats .detail-panel { transition: none; }
   .relay-chats .panel-bar { position: static; height: auto; min-height: 44px; }
   .relay-chats .panel-bar .button,
   .chat-bubble details > summary { min-height: 44px; }
