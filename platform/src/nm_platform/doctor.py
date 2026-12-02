@@ -13,8 +13,9 @@ from xml.parsers.expat import ExpatError
 from nm_core.config import load_env, read_env
 from nm_core.github import GitHub, GitHubError
 from nm_core.manifest import LOOPBACK, Manifest
+from nm_core.pages import pages_origins
 
-from .render import service_args
+from .render import pages_port, service_args
 
 
 def _read_json(*command: str) -> dict:
@@ -130,6 +131,7 @@ def doctor(
         github_status,
     )
 
+    config = {}
     try:
         config = _read_json(
             "caddy", "adapt", "--config", str(caddyfile), "--adapter", "caddyfile"
@@ -149,6 +151,43 @@ def doctor(
         AttributeError,
     ):
         report("Caddy listeners", False, "", "could not verify rendered Caddyfile")
+
+    if "artifacts" in manifests:
+        try:
+            pages_origins(
+                os.environ.get(
+                    "NM_PAGES_ORIGIN", file_values.get("NM_PAGES_ORIGIN", "")
+                )
+            )
+        except ValueError:
+            report(
+                "NM_PAGES_ORIGIN", False, "", "expected exact https://host:10000 origin"
+            )
+        else:
+            report("NM_PAGES_ORIGIN", True, "exact origin", "")
+        try:
+            admin = os.environ.get(
+                "NM_CADDY_ADMIN_PORT", file_values.get("NM_CADDY_ADMIN_PORT")
+            )
+            gateway = os.environ.get(
+                "NM_GATEWAY_PORT", file_values.get("NM_GATEWAY_PORT")
+            )
+            port = pages_port(
+                manifests.values(),
+                int(gateway or "8080"),
+                None if admin == "off" else int(admin or "2019"),
+                os.environ.get("NM_PAGES_PORT", file_values.get("NM_PAGES_PORT")),
+            )
+            servers = config["apps"]["http"]["servers"]
+            matches = servers["pages"]["listen"] == [f"{LOOPBACK}:{port}"]
+        except (ValueError, KeyError, TypeError):
+            matches = False
+        report(
+            "Caddy pages listener",
+            matches,
+            "dedicated loopback port",
+            "missing or unexpected dedicated loopback port",
+        )
 
     try:
         tailscale = (

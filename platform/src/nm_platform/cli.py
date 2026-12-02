@@ -18,7 +18,15 @@ from nm_core.manifest import LOOPBACK, Manifest, discover
 from nm_core.runs import Runs
 
 from .doctor import doctor
-from .render import admin_port, agent_plist, caddyfile, label, log_paths, service_plist
+from .render import (
+    admin_port,
+    agent_plist,
+    caddyfile,
+    label,
+    log_paths,
+    pages_port,
+    service_plist,
+)
 from .scaffold import create, next_port, register
 
 REPO = Path(__file__).resolve().parents[3]
@@ -275,7 +283,10 @@ def _ports(manifests: dict[str, Manifest]) -> tuple[int, set[int]]:
     service_ports = {m.port for m in manifests.values()}
     if reserved & service_ports:
         raise ValueError("a service port conflicts with a Caddy port")
-    return gateway_port, reserved | service_ports
+    pages = pages_port(
+        manifests.values(), gateway_port, admin, os.getenv("NM_PAGES_PORT")
+    )
+    return gateway_port, reserved | service_ports | ({pages} if pages else set())
 
 
 def _uv(*args: str) -> None:

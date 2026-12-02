@@ -12,14 +12,16 @@ from unicodedata import category, normalize
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse
 from nm_core.config import data_dir
 from nm_core.db import connect
+from nm_core.pages import PAGES_DISPATCH, pages_origins
 from nm_core.web import install_guard
 from pydantic import AfterValidator, BaseModel, Field
 from starlette.datastructures import MutableHeaders
-from starlette.responses import MalformedRangeHeader, RangeNotSatisfiable
 
+from .delivery import deliver
+from .file_response import SingleRangeFileResponse
 from .pages import (
     MAX_ARCHIVE_BYTES,
     MAX_ASSET_BYTES,
@@ -43,8 +45,6 @@ from .upload import read_upload
 _FILES = "/artifacts/api/files"
 _FOLDERS = "/artifacts/api/folders"
 _PAGES = "/artifacts/api/pages"
-_HOST_LABEL = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
-_PAGES_ORIGIN = re.compile(rf"https://({_HOST_LABEL}(?:\.{_HOST_LABEL})*):10000")
 _LOG = logging.getLogger(__name__)
 
 
@@ -64,10 +64,7 @@ async def lifespan(app: FastAPI):
     max_bytes = int(os.getenv("NM_ARTIFACTS_MAX_BYTES", str(2 * 1024**3)))
     if max_bytes < 0:
         raise ValueError("NM_ARTIFACTS_MAX_BYTES must be nonnegative")
-    origin = os.getenv("NM_PAGES_ORIGIN", "")
-    match = _PAGES_ORIGIN.fullmatch(origin)
-    if match is None or len(match[1]) > 253:
-        raise ValueError("NM_PAGES_ORIGIN must be an exact https://host:10000 origin")
+    origins = pages_origins(os.getenv("NM_PAGES_ORIGIN", ""))
     with ThreadPoolExecutor(max_workers=1) as executor:
         run = app.state.run_storage = partial(
             get_running_loop().run_in_executor, executor
@@ -76,7 +73,7 @@ async def lifespan(app: FastAPI):
         try:
             app.state.storage = await run(stack.enter_context, open_storage(root))
             app.state.publisher = PagePublisher(app.state.storage)
-            app.state.pages_origin = origin
+            app.state.pages_origin, app.state.app_origin = origins
             app.state.max_bytes = max_bytes
             yield
         finally:
@@ -88,6 +85,13 @@ install_guard(api)
 
 
 async def app(scope, receive, send):
+    if (PAGES_DISPATCH.lower().encode(), b"1") in scope.get("headers", ()):
+        if scope["type"] == "http":
+            await deliver(api.state, scope, receive, send)
+        elif scope["type"] == "websocket":
+            await send({"type": "websocket.close"})
+        return
+
     if scope["type"] != "http" or not re.fullmatch(
         rf"{_FILES}/[^/]+/raw/?", scope["path"]
     ):
@@ -258,25 +262,6 @@ async def move_file(request: Request, id: str, move: FileMove):
     return artifact(row)
 
 
-class RawFileResponse(FileResponse):
-    @classmethod
-    def _parse_range_header(cls, value, size):
-        if "," in value.partition("=")[2]:
-            return []  # Starlette sends the whole file for an empty range set.
-        try:
-            return super()._parse_range_header(value, size)
-        except MalformedRangeHeader as exc:
-            raise HTTPException(
-                400, "Malformed Range header", {"Accept-Ranges": "bytes"}
-            ) from exc
-        except RangeNotSatisfiable as exc:
-            raise HTTPException(
-                416,
-                "Range not satisfiable",
-                {"Accept-Ranges": "bytes", "Content-Range": f"bytes */{exc.max_size}"},
-            ) from exc
-
-
 async def pin_raw(request: Request, id: str):
     storage = request.app.state.storage
     run = request.app.state.run_storage
@@ -299,7 +284,7 @@ async def raw(
     pinned: Annotated[tuple, Depends(pin_raw, scope="request")], download: str = ""
 ):
     row, path, info = pinned
-    return RawFileResponse(
+    return SingleRangeFileResponse(
         path,
         stat_result=info,
         headers={

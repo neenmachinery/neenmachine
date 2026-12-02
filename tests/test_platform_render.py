@@ -109,13 +109,28 @@ CADDY = shutil.which("caddy")
 
 
 @pytest.mark.skipif(CADDY is None, reason="caddy is not installed")
-def test_gateway_proxies_requests_with_tailnet_host(tmp_path):
+def test_gateway_proxies_requests_with_tailnet_host(tmp_path, monkeypatch):
+    monkeypatch.setenv("NM_CADDY_ADMIN_PORT", "off")
+    monkeypatch.setenv("NM_PAGES_ORIGIN", "https://pages.test:10000")
     body = b"hello from the upstream"
     # Above Caddy's 512-byte minimum, so the gateway would compress it.
     text = b"compressible text\n" * 200
 
+    denied = {
+        "Cookie": "gate=fixture-cookie",
+        "Tailscale-User-Login": "fixture-login",
+        "Tailscale-User-Name": "fixture-name",
+        "Tailscale-User-Profile-Pic": "fixture-picture",
+    }
+    captured = []
+    probe = "/s/" + "X" * 43 + "/"
+
     class Upstream(BaseHTTPRequestHandler):
         def do_GET(self):
+            captured.append((self.path, self.headers))
+            if self.path == probe + "failed":
+                self.close_connection = True
+                return
             payload = text if self.path.endswith(("/raw", "/files")) else body
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
@@ -124,11 +139,11 @@ def test_gateway_proxies_requests_with_tailnet_host(tmp_path):
             self.end_headers()
             self.wfile.write(payload)
 
-    def request(path, headers=None):
-        connection = HTTPConnection(LOOPBACK, gateway_port, timeout=2)
+    def request(path, headers=None, *, port=None, method="GET"):
+        connection = HTTPConnection(LOOPBACK, port or gateway_port, timeout=2)
         try:
             connection.request(
-                "GET",
+                method,
                 path,
                 headers={
                     "Host": "example-machine.example-tailnet.ts.net",
@@ -146,6 +161,10 @@ def test_gateway_proxies_requests_with_tailnet_host(tmp_path):
         with socket.socket() as listener:
             listener.bind((LOOPBACK, 0))
             gateway_port = listener.getsockname()[1]
+        with socket.socket() as listener:
+            listener.bind((LOOPBACK, 0))
+            pages_port = listener.getsockname()[1]
+            monkeypatch.setenv("NM_PAGES_PORT", str(pages_port))
         config = tmp_path / "Caddyfile"
         config.write_text(
             caddyfile(
@@ -200,6 +219,42 @@ def test_gateway_proxies_requests_with_tailnet_host(tmp_path):
                     assert status == 200 and "Content-Encoding" not in headers
                     assert headers["Content-Length"] == str(len(text))
                     assert headers["Accept-Ranges"] == "bytes"
+                    status, received = request(probe, denied, port=pages_port)
+                    assert status == 200
+                    assert received["Referrer-Policy"] == "no-referrer"
+                    assert len(received.get_all("Content-Security-Policy")) == 1
+                    path, forwarded = captured[-1]
+                    assert path == probe and forwarded["X-NM-Pages"] == "1"
+                    assert not any(key in forwarded for key in denied)
+
+                    status, _ = request("/artifacts/api/files", {"X-NM-Pages": "1"})
+                    assert status == 200 and "X-NM-Pages" not in captured[-1][1]
+                    count = len(captured)
+                    for path, method, code in [
+                        ("/artifacts/api/files", "GET", 404),
+                        (probe, "POST", 405),
+                    ]:
+                        status, headers = request(
+                            path, denied, port=pages_port, method=method
+                        )
+                        assert status == code
+                        assert (
+                            headers["Content-Security-Policy"]
+                            == received["Content-Security-Policy"]
+                        )
+                        assert headers["Cache-Control"] == "no-cache"
+                    assert len(captured) == count
+                    status, headers = request(probe + "failed", denied, port=pages_port)
+                    assert status == 502
+                    assert (
+                        headers["Content-Security-Policy"]
+                        == received["Content-Security-Policy"]
+                    )
+                    assert headers["Cache-Control"] == "no-cache"
+                    assert probe not in log.read_text()
+                    assert all(
+                        value not in log.read_text() for value in denied.values()
+                    )
                 finally:
                     gateway.kill()
         finally:
