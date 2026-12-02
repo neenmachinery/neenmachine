@@ -28,52 +28,121 @@ def test_agents_operations_match_cli(monkeypatch):
         )
 
 
-def test_expose_and_unexpose_use_only_tailscale_serve(monkeypatch, tmp_path, capsys):
+@pytest.fixture
+def fake_serve(monkeypatch, tmp_path):
     monkeypatch.setenv("NM_HOME", str(tmp_path))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(cli, "REPO", tmp_path)
     monkeypatch.setattr(cli, "DEPLOY", Path())
     monkeypatch.setattr(cli.os, "getuid", lambda: 501)
-    monkeypatch.delenv("NM_TAILSCALE", raising=False)
-    monkeypatch.delenv("NM_GATEWAY_PORT", raising=False)
+    for key in ("NM_TAILSCALE", "NM_GATEWAY_PORT", "NM_PAGES_PORT"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("NM_PAGES_ORIGIN", "https://node.example.invalid:10000")
+    monkeypatch.setenv("ACHILLES_HOSTED_APP_PORT", "5261")
+    monkeypatch.setattr(
+        cli, "discover", lambda _: [Manifest("artifacts", "/artifacts", 8102, tmp_path)]
+    )
     execute = Mock()
     monkeypatch.setattr(cli.subprocess, "run", execute)
-
     monkeypatch.setattr(sys, "argv", ["nm", "expose"])
+    return execute
+
+
+def test_expose_and_unexpose_use_only_tailscale_serve(fake_serve, monkeypatch, capsys):
+    default = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+    custom = "/example/Tailscale"
     assert cli.main() == 0
-    monkeypatch.setenv("NM_TAILSCALE", "/example/Tailscale")
+    monkeypatch.setenv("NM_TAILSCALE", custom)
     monkeypatch.setenv("NM_GATEWAY_PORT", "8180")
-    assert cli.main() == 0
+    monkeypatch.setenv("NM_PAGES_PORT", "8181")
 
-    monkeypatch.setenv("NM_CADDY_ADMIN_PORT", "8191")
-    monkeypatch.setenv("NM_GATEWAY_PORT", "8191")
-    assert cli.main() == 1
-    assert "Caddy admin port" in capsys.readouterr().err
-
+    # Reset must still be available if the deployment config is incomplete.
+    monkeypatch.delenv("ACHILLES_HOSTED_APP_PORT")
     monkeypatch.setattr(sys, "argv", ["nm", "unexpose"])
     assert cli.main() == 0
-    assert execute.call_args_list == [
+    output = capsys.readouterr().out
+    assert "Host-wide Serve reset removed all mappings together" in output
+    assert "nm expose restores all three" in output
+
+    monkeypatch.setenv("ACHILLES_HOSTED_APP_PORT", "5261")
+    monkeypatch.setattr(sys, "argv", ["nm", "expose"])
+    assert cli.main() == 0
+    assert fake_serve.call_args_list == [
         call(
-            [
-                "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
-                "serve",
-                "--bg",
-                "--https=443",
-                "http://127.0.0.1:8080",
-            ],
+            [exe, "serve", "--bg", f"--https={port}", f"http://127.0.0.1:{target}"],
             check=True,
+        )
+        if port
+        else call([exe, "serve", "reset"], check=True)
+        for exe, port, target in [
+            (default, 443, 8080),
+            (default, 8443, 5261),
+            (default, 10000, 8081),
+            (custom, None, None),
+            (custom, 443, 8180),
+            (custom, 8443, 5261),
+            (custom, 10000, 8181),
+        ]
+    ]
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "message"),
+    [
+        ("NM_GATEWAY_PORT", "2019", "conflicts"),
+        ("NM_GATEWAY_PORT", "8102", "artifacts service port conflicts"),
+        ("NM_GATEWAY_PORT", "8443", "Serve hosted Achilles HTTPS"),
+        ("NM_PAGES_PORT", "8080", "NM_GATEWAY_PORT"),
+        ("NM_PAGES_PORT", "2019", "NM_CADDY_ADMIN_PORT"),
+        ("NM_PAGES_PORT", "8102", "artifacts service port conflicts"),
+        ("NM_PAGES_PORT", "443", "Serve gateway HTTPS"),
+        ("NM_PAGES_PORT", "10000", "Serve pages HTTPS"),
+        ("NM_CADDY_ADMIN_PORT", "8102", "artifacts service port conflicts"),
+        ("NM_CADDY_ADMIN_PORT", "8443", "Serve hosted Achilles HTTPS"),
+        ("ACHILLES_HOSTED_APP_PORT", "8080", "NM_GATEWAY_PORT"),
+        ("ACHILLES_HOSTED_APP_PORT", "8081", "NM_PAGES_PORT"),
+        ("ACHILLES_HOSTED_APP_PORT", "2019", "NM_CADDY_ADMIN_PORT"),
+        ("ACHILLES_HOSTED_APP_PORT", "8102", "artifacts service port conflicts"),
+        ("ACHILLES_HOSTED_APP_PORT", "10000", "Serve pages HTTPS"),
+        ("ACHILLES_HOSTED_APP_PORT", "", "set ACHILLES_HOSTED_APP_PORT"),
+        (
+            "ACHILLES_HOSTED_APP_PORT",
+            "http://127.0.0.1:5261",
+            "ACHILLES_HOSTED_APP_PORT",
         ),
-        call(
-            [
-                "/example/Tailscale",
-                "serve",
-                "--bg",
-                "--https=443",
-                "http://127.0.0.1:8180",
-            ],
-            check=True,
-        ),
-        call(["/example/Tailscale", "serve", "reset"], check=True),
+        ("NM_GATEWAY_PORT", "65536", "NM_GATEWAY_PORT"),
+        ("NM_CADDY_ADMIN_PORT", "no", "NM_CADDY_ADMIN_PORT"),
+        ("NM_PAGES_PORT", "-1", "NM_PAGES_PORT"),
+        ("NM_PAGES_ORIGIN", "", "NM_PAGES_ORIGIN"),
+        ("NM_PAGES_ORIGIN", "https://node.example.invalid:8443", "NM_PAGES_ORIGIN"),
+    ],
+)
+def test_expose_preflights_every_mapping(
+    fake_serve, monkeypatch, capsys, key, value, message
+):
+    monkeypatch.delenv("NM_CADDY_ADMIN_PORT")
+    monkeypatch.setenv(key, value)
+    assert cli.main() == 1
+    assert message in capsys.readouterr().err
+    fake_serve.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("port", "name"), [(8443, "hosted Achilles"), (10000, "pages")]
+)
+def test_expose_stops_on_partial_failure(fake_serve, capsys, port, name):
+    def run(command, **_):
+        if f"--https={port}" in command:
+            raise CalledProcessError(2, command)
+
+    fake_serve.side_effect = run
+    assert cli.main() == 1
+    output = capsys.readouterr()
+    assert f"Serve HTTPS {port} ({name})" in output.err
+    assert "earlier mappings may still be active" in output.err
+    assert "Serve configured" not in output.out
+    assert [command.args[0][3] for command in fake_serve.call_args_list] == [
+        f"--https={https}" for https in (443, 8443, 10000) if https <= port
     ]
 
 
@@ -301,7 +370,17 @@ def test_only_the_deploy_checkout_changes_live_state(
     monkeypatch.setattr(Path, "home", lambda: home)
     monkeypatch.setattr(cli.os, "getuid", lambda: 501)
     monkeypatch.setattr(cli, "load_env", Mock())
-    monkeypatch.setattr(cli, "discover", lambda _: [])
+    monkeypatch.setattr(
+        cli,
+        "discover",
+        lambda _: (
+            [Manifest("artifacts", "/artifacts", 8102, repo)]
+            if command == "expose"
+            else []
+        ),
+    )
+    monkeypatch.setenv("NM_PAGES_ORIGIN", "https://node.example.invalid:10000")
+    monkeypatch.setenv("ACHILLES_HOSTED_APP_PORT", "5261")
     monkeypatch.setattr(cli, "tool", lambda name: f"/example/{name}")
     monkeypatch.setenv("NM_HOME", str(repo))
     live = []

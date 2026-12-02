@@ -13,9 +13,10 @@ from xml.parsers.expat import ExpatError
 from nm_core.config import load_env, read_env
 from nm_core.github import GitHub, GitHubError
 from nm_core.manifest import LOOPBACK, Manifest
-from nm_core.pages import pages_origins
+from nm_core.pages import isolation_headers, pages_origins
 
-from .render import pages_port, service_args
+from .render import service_args
+from .serve import ServePlan, serve_command, serve_plan
 
 
 def _read_json(*command: str) -> dict:
@@ -57,12 +58,33 @@ def _funnel_enabled(config: dict) -> bool:
     )
 
 
+def _matches_serve(status: dict, plan: ServePlan, port: int, target: str) -> bool:
+    host = plan.pages_origin.removeprefix("https://").rsplit(":", 1)[0]
+    suffix = f":{port}"
+    try:
+        web = {
+            address: server
+            for address, server in status.get("Web", {}).items()
+            if address.endswith(suffix)
+        }
+        return (
+            status.get("TCP", {}).get(str(port)) == {"HTTPS": True}
+            and web == {host + suffix: {"Handlers": {"/": {"Proxy": target}}}}
+            and not any(
+                str(port) in child.get("TCP", {})
+                or any(address.endswith(suffix) for address in child.get("Web", {}))
+                for child in status.get("Foreground", {}).values()
+            )
+        )
+    except (AttributeError, TypeError):
+        return False
+
+
 def doctor(
     repo: Path,
     nm_home: Path,
     manifests: dict[str, Manifest],
     caddyfile: Path,
-    default_tailscale: str,
     job_inspector: Callable[[], Callable[[str], tuple[Path, str | None]]],
 ) -> int:
     """Report names and check results only; return 1 if a check fails."""
@@ -89,9 +111,8 @@ def doctor(
         file_values = {}
         report(".env", False, "", "could not load configuration")
 
-    artifacts_dir = os.environ.get(
-        "NM_ARTIFACTS_DIR", file_values.get("NM_ARTIFACTS_DIR")
-    )
+    env = file_values | os.environ
+    artifacts_dir = env.get("NM_ARTIFACTS_DIR")
     if artifacts_dir:
         try:
             root = (repo / Path(artifacts_dir).expanduser()).stat()
@@ -152,49 +173,50 @@ def doctor(
     ):
         report("Caddy listeners", False, "", "could not verify rendered Caddyfile")
 
-    if "artifacts" in manifests:
+    plan = None
+    try:
+        plan = serve_plan(manifests, env)
+    except ValueError as exc:
+        report("Serve configuration", False, "", str(exc))
+
+    if plan is not None:
         try:
-            pages_origins(
-                os.environ.get(
-                    "NM_PAGES_ORIGIN", file_values.get("NM_PAGES_ORIGIN", "")
-                )
-            )
-        except ValueError:
-            report(
-                "NM_PAGES_ORIGIN", False, "", "expected exact https://host:10000 origin"
-            )
-        else:
-            report("NM_PAGES_ORIGIN", True, "exact origin", "")
-        try:
-            admin = os.environ.get(
-                "NM_CADDY_ADMIN_PORT", file_values.get("NM_CADDY_ADMIN_PORT")
-            )
-            gateway = os.environ.get(
-                "NM_GATEWAY_PORT", file_values.get("NM_GATEWAY_PORT")
-            )
-            port = pages_port(
-                manifests.values(),
-                int(gateway or "8080"),
-                None if admin == "off" else int(admin or "2019"),
-                os.environ.get("NM_PAGES_PORT", file_values.get("NM_PAGES_PORT")),
-            )
             servers = config["apps"]["http"]["servers"]
-            matches = servers["pages"]["listen"] == [f"{LOOPBACK}:{port}"]
-        except (ValueError, KeyError, TypeError):
+            pages = servers["pages"]
+            matches = pages["listen"] == [f"{LOOPBACK}:{plan.pages}"] and [
+                server["listen"] for name, server in servers.items() if name != "pages"
+            ] == [[f"{LOOPBACK}:{plan.gateway}"]]
+        except (KeyError, TypeError, AttributeError):
             matches = False
         report(
-            "Caddy pages listener",
+            "Caddy gateway and pages listeners",
             matches,
-            "dedicated loopback port",
-            "missing or unexpected dedicated loopback port",
+            "exact loopback ports",
+            "missing or unexpected loopback ports",
+        )
+        try:
+            csp = isolation_headers(*pages_origins(plan.pages_origin))[
+                "Content-Security-Policy"
+            ]
+            pages = config["apps"]["http"]["servers"]["pages"]
+            matches = all(
+                routes[0]["handle"][0]["routes"][0]["handle"][0]["response"]["set"][
+                    "Content-Security-Policy"
+                ]
+                == [csp]
+                for routes in (pages["routes"], pages["errors"]["routes"])
+            )
+        except (IndexError, KeyError, TypeError):
+            matches = False
+        report(
+            "Caddy pages origin",
+            matches,
+            "matches NM_PAGES_ORIGIN",
+            "unexpected origin policy",
         )
 
     try:
-        tailscale = (
-            os.environ.get("NM_TAILSCALE", file_values.get("NM_TAILSCALE"))
-            or default_tailscale
-        )
-        status = _read_json(tailscale, "serve", "status", "--json")
+        status = _read_json(*serve_command(env, "status", "--json"))
         report(
             "Serve status", not _funnel_enabled(status), "Funnel off", "Funnel enabled"
         )
@@ -207,6 +229,15 @@ def doctor(
         RecursionError,
     ):
         report("Serve status", False, "", "could not verify Funnel status")
+    else:
+        if plan is not None:
+            for name, port, target in plan.mappings():
+                report(
+                    f"Serve HTTPS {port} ({name})",
+                    _matches_serve(status, plan, port, target),
+                    "exact target",
+                    "missing or unexpected HTTPS origin, route, or target",
+                )
 
     try:
         inspect_job = job_inspector()
@@ -244,7 +275,7 @@ def doctor(
                     "loopback only",
                     "unexpected launch arguments; loopback not verified",
                 )
-                if not manifests[name].secrets:
+                if name != "artifacts" and not manifests[name].secrets:
                     print(f"{name}: no declared secrets")
                     continue
                 settings = job.get("EnvironmentVariables", {})
@@ -256,8 +287,21 @@ def doctor(
                         raise ValueError("invalid plist environment")
                     load_env(repo, environ=settings)
                 except (OSError, ValueError, RuntimeError):
-                    report(f"{name} secrets", False, "", "could not load configuration")
+                    report(
+                        f"{name} environment", False, "", "could not load configuration"
+                    )
                     continue
+                if name == "artifacts" and plan is not None:
+                    try:
+                        launched, _ = pages_origins(settings.get("NM_PAGES_ORIGIN", ""))
+                    except ValueError:
+                        launched = None
+                    report(
+                        "artifacts launch NM_PAGES_ORIGIN",
+                        launched == plan.pages_origin,
+                        "matches Serve origin",
+                        "missing or differs from Serve origin",
+                    )
                 for secret in manifests[name].secrets:
                     report(
                         f"{name} secret {secret}",

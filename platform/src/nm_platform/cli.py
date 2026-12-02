@@ -18,19 +18,18 @@ from nm_core.manifest import LOOPBACK, Manifest, discover
 from nm_core.runs import Runs
 
 from .doctor import doctor
+from .ports import admin_port, gateway_port, listener_ports
 from .render import (
-    admin_port,
     agent_plist,
     caddyfile,
     label,
     log_paths,
-    pages_port,
     service_plist,
 )
 from .scaffold import create, next_port, register
+from .serve import expose, unexpose
 
 REPO = Path(__file__).resolve().parents[3]
-TAILSCALE = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 # The one checkout that owns the live launchd jobs, Caddy admin, and Serve config.
 DEPLOY = Path("fun/machine/.worktrees/deploy")
 # Default-deny: every other command may change live state and runs only from DEPLOY.
@@ -182,8 +181,12 @@ def parser() -> argparse.ArgumentParser:
         commands.add_parser(command).add_argument("name", nargs="?")
     commands.add_parser("status")
     commands.add_parser("doctor", help="check deployment trust and configuration")
-    commands.add_parser("expose", help="share the Caddy gateway on the tailnet")
-    commands.add_parser("unexpose", help="reset this host's Serve configuration")
+    commands.add_parser(
+        "expose", help="share gateway, hosted Achilles, and pages on the tailnet"
+    )
+    commands.add_parser(
+        "unexpose", help="reset all Serve mappings on this host together"
+    )
     runs = commands.add_parser("runs", help="show recent run receipts")
     runs.add_argument("service")
     runs.add_argument("--limit", type=int, default=20)
@@ -218,7 +221,7 @@ def run(args: argparse.Namespace) -> int | None:
         load_env(REPO)
 
     if args.command == "unexpose":
-        _tailscale_serve("reset")
+        unexpose(os.environ)
         return
 
     services = local_path(REPO / "services", REPO)
@@ -245,7 +248,6 @@ def run(args: argparse.Namespace) -> int | None:
                 nm_home,
                 manifests,
                 config,
-                TAILSCALE,
                 lambda: Jobs(local_path(home / "Library/LaunchAgents", home)).inspect,
             )
         case "runs":
@@ -254,8 +256,7 @@ def run(args: argparse.Namespace) -> int | None:
         case "logs":
             _logs(args.name, args.f, manifests, home)
         case "expose":
-            gateway_port, _ = _ports(manifests)
-            _tailscale_serve("--bg", "--https=443", f"http://{LOOPBACK}:{gateway_port}")
+            expose(manifests, os.environ)
 
 
 def require_deploy_checkout(home: Path) -> None:
@@ -264,29 +265,6 @@ def require_deploy_checkout(home: Path) -> None:
         raise ValueError(
             f"only the deploy checkout {deploy} may change live state; this is {REPO}"
         )
-
-
-def _tailscale_serve(*args: str) -> None:
-    subprocess.run(
-        [os.environ.get("NM_TAILSCALE") or TAILSCALE, "serve", *args], check=True
-    )
-
-
-def _ports(manifests: dict[str, Manifest]) -> tuple[int, set[int]]:
-    gateway_port = int(os.environ.get("NM_GATEWAY_PORT") or 8080)
-    admin = admin_port()
-    if not 1 <= gateway_port <= 65535 or gateway_port == admin:
-        raise ValueError(
-            "NM_GATEWAY_PORT must be a port other than the Caddy admin port"
-        )
-    reserved = {gateway_port} | ({admin} if admin else set())
-    service_ports = {m.port for m in manifests.values()}
-    if reserved & service_ports:
-        raise ValueError("a service port conflicts with a Caddy port")
-    pages = pages_port(
-        manifests.values(), gateway_port, admin, os.getenv("NM_PAGES_PORT")
-    )
-    return gateway_port, reserved | service_ports | ({pages} if pages else set())
 
 
 def _uv(*args: str) -> None:
@@ -312,8 +290,8 @@ def _new(name: str, manifests: dict[str, Manifest], services: Path) -> None:
     pages = local_path(REPO / "web/src/pages", REPO)
     routes = local_path(REPO / "web/src/main.tsx", REPO)
     registered = register(routes.read_text(encoding="utf-8"), name)
-    _, reserved = _ports(manifests)
-    port = next_port(reserved)
+    ports = listener_ports(manifests.values(), gateway_port(os.environ), os.environ)
+    port = next_port(ports.reserved)
     created = []
     try:
         if not services.exists():
@@ -428,7 +406,9 @@ def _up(
     # The global web build and its dashboard API deploy together.
     if "dashboard" in manifests and "dashboard" not in names:
         names.insert(0, "dashboard")
-    gateway_port, _ = _ports(manifests)
+    content = caddyfile(
+        list(manifests.values()), gateway_port(os.environ), REPO
+    ).encode()
     caddy = tool("caddy")
     agents = local_path(home / "Library/LaunchAgents", home)
     jobs = Jobs(agents)
@@ -445,7 +425,6 @@ def _up(
             if path.exists() and not path.is_file():
                 raise ValueError(f"not a log file: {path}")
 
-    content = caddyfile(list(manifests.values()), gateway_port, REPO).encode()
     caddy_args = ["--config", str(config), "--adapter", "caddyfile"]
     gateway = agent_plist(
         "caddy",
@@ -468,7 +447,7 @@ def _up(
         jobs.up(name, *inspected[name], plist)
     # Caddy skips an unchanged config. Reload even on retry after a failed activation.
     # Without an admin endpoint, launchd restarts the running gateway instead.
-    admin = admin_port()
+    admin = admin_port(os.environ)
     reload = [caddy, "reload", *caddy_args, "--address", f"{LOOPBACK}:{admin}"]
     jobs.up("caddy", *inspected["caddy"], gateway, reload=reload if admin else None)
     _wait_for_health(names, manifests)
