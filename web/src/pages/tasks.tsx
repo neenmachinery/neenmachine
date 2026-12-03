@@ -4,7 +4,7 @@ import { ListDetail, selectId } from '../ListDetail'
 import { Markdown } from '../Markdown'
 import { Ago, Time } from '../Time'
 import { toast } from '../Toast'
-import { FilterMenu, Glyph, Menu, type Option, PageHeader, SearchField } from '../ui'
+import { FilterMenu, Glyph, LegacyMenu as Menu, type Option, PageHeader, SearchField, Select } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 import {
   ApiError, type Arc, arcPath, arcStatuses, type ArcStatus, type Author, type Comment, type Doc, docPath, failure, formatLinks, get, invalidField,
@@ -207,7 +207,7 @@ export function Component() {
   const active = data.projects.filter(({ archived }) => !archived)
   // Active projects, and the chosen one when it is archived (a direct link).
   const pickable = current?.archived ? [...active, current] : active
-  const projectOptions: Option[] = pickable.map(({ key, name, archived }) => ({ value: key, label: archived ? `${name} (archived)` : name, hint: key }))
+  const projectOptions = pickable.map(({ key, name, archived }) => ({ value: key, label: archived ? `${name} (archived)` : name, hint: key }))
   const viewUrl = (name: View) => `/tasks?${query({ view: name, project: name === 'projects' ? undefined : project })}`
   const arcOptions: Option[] = (data.arcs ?? []).map(({ id, title, status }) => ({ value: id, label: title, hint: statusName(status) }))
   const newLabel = { projects: 'new project', tickets: 'new ticket', docs: 'new doc' }[view]
@@ -228,8 +228,8 @@ export function Component() {
 
       <div className="filter-bar" role="search" aria-label={view}>
         {view !== 'projects' && (
-          <FilterMenu label="project" value={project} active={!!project} onChange={(key) => setFilter({ project: key, arc: null, id: null, tab: null })}
-            options={view === 'tickets' ? [{ value: '', label: 'all active projects' }, ...projectOptions] : [...(project ? [] : [{ value: '', label: 'choose a project' }]), ...projectOptions]} />
+          <Select label="project" value={project} onValueChange={(key) => setFilter({ project: key, arc: null, id: null, tab: null })}
+            placeholder={view === 'docs' ? 'choose a project' : 'all active projects'} options={view === 'tickets' ? [{ value: '', label: 'all active projects' }, ...projectOptions] : projectOptions} />
         )}
         {view === 'tickets' && <>
           {project && <span className="tasks-arc-filter"><FilterMenu label="arc" value={filters.arc} active={!!filters.arc}
@@ -368,7 +368,7 @@ function Docs({ data, path, filters, project, missing, onCreated, onDeleted, onC
       panel={(id, row) => id === NEW
         ? project ? <DocForm project={project.key} onSaved={onCreated} /> : <p className="muted">choose a project first.</p>
         : <DocPanel key={id} docId={id} item={row} onChanged={onChanged} onDeleted={(title) => onDeleted(title)} />}>
-      {!filters.project ? <p className="list-note muted">docs belong to a project. choose one above.</p>
+      {!filters.project ? <p className="list-note muted">docs belong to a project. choose one above or <Link to="/tasks?view=projects">browse projects</Link>.</p>
         : missing ? <p className="list-note muted">project {filters.project} does not exist. it was deleted, or the link is wrong.</p>
         : paging.items.length === 0 && <p className="list-note muted">{filters.q ? 'no docs match.' : `no docs in ${filters.project} yet. choose new doc to write one.`}</p>}
       <More shown={paging.items.length} total={paging.total} more={paging.more} loadMore={() => void paging.loadMore()} />

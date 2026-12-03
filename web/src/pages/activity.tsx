@@ -8,7 +8,7 @@ import { textWorker, usePrefetchTextWorker, useTextWorker } from '../textWorker'
 import type { MarkdownProps } from '../Markdown'
 import { Ago, date, Time } from '../Time'
 import { readJson } from '../api'
-import { CutStart, FilterMenu, Glyph as FileGlyph, Menu, type Option, PageHeader, SearchField } from '../ui'
+import { CutStart, FilterMenu, Glyph as FileGlyph, LegacyMenu as Menu, type Option, PageHeader, SearchField } from '../ui'
 import { kindLabel, kindOfName } from './artifactsApi'
 import { useUrlSearch } from '../useUrlSearch'
 

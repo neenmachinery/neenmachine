@@ -1,0 +1,211 @@
+import { Checkbox as BaseCheckbox } from '@base-ui/react/checkbox'
+import { Combobox as BaseCombobox } from '@base-ui/react/combobox'
+import { Menu as BaseMenu } from '@base-ui/react/menu'
+import { Radio as BaseRadio } from '@base-ui/react/radio'
+import { RadioGroup as BaseRadioGroup } from '@base-ui/react/radio-group'
+import { Select as BaseSelect } from '@base-ui/react/select'
+import { Tooltip as BaseTooltip } from '@base-ui/react/tooltip'
+import { Children, isValidElement, lazy, type ReactElement, type ReactNode, type RefObject, Suspense, useId, useRef } from 'react'
+import type { VirtuosoHandle } from 'react-virtuoso'
+
+const VirtualChoiceRows = lazy(() => import('react-virtuoso').then(({ Virtuoso }) => ({ default: Virtuoso<ChoiceOption> })))
+
+export type ChoiceOption = {
+  value: string
+  label: string
+  hint?: string
+  icon?: ReactNode
+  disabled?: boolean
+}
+
+const check = <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" /></svg>
+const caret = <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m5 6 3 3 3-3" /></svg>
+
+function OptionCopy({ option }: { option: ChoiceOption }) {
+  return <>{option.icon && <span className="choice-icon">{option.icon}</span>}<span className="choice-copy"><span>{option.label}</span>{option.hint && <span className="choice-hint">{option.hint}</span>}</span></>
+}
+
+function SelectItems({ options }: { options: ChoiceOption[] }) {
+  return options.length ? options.map((option) => (
+    <BaseSelect.Item key={option.value} value={option.value} disabled={option.disabled} className="choice-option">
+      <BaseSelect.ItemIndicator className="choice-check">{check}</BaseSelect.ItemIndicator>
+      <BaseSelect.ItemText render={<span className="choice-item-text" />}><OptionCopy option={option} /></BaseSelect.ItemText>
+    </BaseSelect.Item>
+  )) : <div className="choice-empty">no options</div>
+}
+
+export function Select({ label, value, options, onValueChange, placeholder, disabled = false }: {
+  label: string
+  value: string
+  options: ChoiceOption[]
+  onValueChange: (value: string) => void
+  placeholder?: string
+  disabled?: boolean
+}) {
+  const id = useId()
+  if (options.length > 100) return <Combobox label={label} value={value} options={options} onValueChange={onValueChange} placeholder={placeholder} disabled={disabled} />
+  const selected = options.find((option) => option.value === value)
+  return (
+    <BaseSelect.Root items={options} value={selected?.value ?? null} modal={false} onValueChange={(next) => next !== null && onValueChange(next)} disabled={disabled}>
+      <BaseSelect.Trigger className="choice-trigger" data-ui="choice-trigger" aria-labelledby={`${id}-label ${id}-value`}>
+        <span id={`${id}-label`} className="choice-trigger-label">{label}</span><BaseSelect.Value id={`${id}-value`} className="choice-value">{selected?.label ?? placeholder ?? 'choose…'}</BaseSelect.Value>
+        <BaseSelect.Icon className="choice-caret">{caret}</BaseSelect.Icon>
+      </BaseSelect.Trigger>
+      <BaseSelect.Portal>
+        <BaseSelect.Positioner className="choice-positioner" sideOffset={4} align="start" alignItemWithTrigger={false}>
+          <BaseSelect.Popup className="choice-popup">
+            <BaseSelect.List className="choice-list"><SelectItems options={options} /></BaseSelect.List>
+          </BaseSelect.Popup>
+        </BaseSelect.Positioner>
+      </BaseSelect.Portal>
+    </BaseSelect.Root>
+  )
+}
+
+function ComboItem({ option, index, count }: { option: ChoiceOption; index?: number; count?: number }) {
+  return <BaseCombobox.Item index={index} value={option} disabled={option.disabled} className="choice-option"
+    aria-setsize={count} aria-posinset={index === undefined ? undefined : index + 1}>
+    <BaseCombobox.ItemIndicator className="choice-check">{check}</BaseCombobox.ItemIndicator>
+    <OptionCopy option={option} />
+  </BaseCombobox.Item>
+}
+
+function ComboList({ listRef }: { listRef?: RefObject<VirtuosoHandle | null> }) {
+  const options = BaseCombobox.useFilteredItems<ChoiceOption>()
+  return <>
+    <BaseCombobox.Empty className="choice-empty">no options</BaseCombobox.Empty>
+    <BaseCombobox.List className="choice-list">
+      {listRef && options.length > 0 ? <Suspense fallback={<div className="choice-empty" role="status">loading options…</div>}>
+        <VirtualChoiceRows ref={listRef} className="choice-virtual"
+          style={{ height: `min(${options.length * 44}px, 19rem, var(--available-height, 50dvh))` }} data={options}
+          computeItemKey={(_, option) => option.value} overscan={160}
+          itemContent={(index, option) => <ComboItem option={option} index={index} count={options.length} />} />
+      </Suspense>
+        : options.map((option, index) => <ComboItem key={option.value} option={option} index={listRef ? index : undefined} />)}
+    </BaseCombobox.List>
+  </>
+}
+
+function ComboField({ label, placeholder, inline, listRef }: {
+  label: string; placeholder: string; inline?: boolean; listRef?: RefObject<VirtuosoHandle | null>
+}) {
+  const id = useId()
+  const list = <ComboList listRef={listRef} />
+  return <>
+    <div className="choice-field">
+      <label htmlFor={id} className="choice-field-label">{label}</label>
+      <BaseCombobox.InputGroup className="choice-input-group">
+        <BaseCombobox.Input id={id} className="choice-input" data-ui="choice-input" placeholder={placeholder} autoComplete="off" spellCheck={false} />
+        {!inline && <BaseCombobox.Trigger className="choice-input-trigger" aria-label={`open ${label}`}>{caret}</BaseCombobox.Trigger>}
+      </BaseCombobox.InputGroup>
+    </div>
+    {inline ? list : <BaseCombobox.Portal>
+      <BaseCombobox.Positioner className="choice-positioner" sideOffset={4} align="start">
+        <BaseCombobox.Popup className="choice-popup">{list}</BaseCombobox.Popup>
+      </BaseCombobox.Positioner>
+    </BaseCombobox.Portal>}
+  </>
+}
+
+type ComboProps = {
+  label: string; options: ChoiceOption[]; virtualizeAfter?: number; disabled?: boolean
+  query?: string; onQueryChange?: (query: string) => void
+}
+
+function useCombo({ options, virtualizeAfter = 100, query, onQueryChange, disabled }: ComboProps) {
+  const listRef = useRef<VirtuosoHandle>(null)
+  const virtualized = options.length > virtualizeAfter
+  return {
+    listRef: virtualized ? listRef : undefined,
+    root: {
+      items: options, virtualized, disabled, inputValue: query, onInputValueChange: onQueryChange,
+      isItemEqualToValue: (option: ChoiceOption, current: ChoiceOption) => option.value === current.value,
+      onItemHighlighted: (_: ChoiceOption | undefined, { index, reason }: { index: number; reason: string }) => {
+        if (virtualized && index >= 0 && reason !== 'pointer') {
+          queueMicrotask(() => listRef.current?.scrollIntoView({ index }))
+        }
+      },
+    },
+  }
+}
+
+export function Combobox({ value, onValueChange, placeholder = 'search…', inline, ...props }: ComboProps & {
+  value: string; onValueChange: (value: string) => void; placeholder?: string; inline?: boolean
+}) {
+  const { root, listRef } = useCombo(props)
+  return <BaseCombobox.Root {...root} value={props.options.find((option) => option.value === value) ?? null}
+    inline={inline} open={inline || undefined} filteredItems={inline ? props.options : undefined} autoHighlight
+    onValueChange={(option) => { if (option) onValueChange(option.value) }}>
+    <ComboField label={props.label} placeholder={placeholder} inline={inline} listRef={listRef} />
+  </BaseCombobox.Root>
+}
+
+export function MultiSelect({ values, onValuesChange, summary, ...props }: ComboProps & {
+  values: string[]; onValuesChange: (values: string[]) => void; summary: string
+}) {
+  const { root, listRef } = useCombo(props)
+  const selected = props.options.filter((option) => values.includes(option.value))
+  return <BaseCombobox.Root {...root} multiple value={selected}
+    onValueChange={(next) => onValuesChange(next.map((option) => option.value))}>
+    <ComboField label={props.label} placeholder={values.length ? `${summary}: ${values.length} selected` : `choose ${summary}…`} listRef={listRef} />
+  </BaseCombobox.Root>
+}
+
+export function Menu({ label, trigger, children }: { label: string; trigger: ReactElement; children: ReactNode }) {
+  return <BaseMenu.Root>
+    <BaseMenu.Trigger render={trigger} />
+    <BaseMenu.Portal>
+      <BaseMenu.Positioner className="choice-positioner" sideOffset={4} align="start">
+        <BaseMenu.Popup className="choice-popup choice-menu" aria-label={label}>
+          {Children.map(children, (child) => isValidElement(child) && <BaseMenu.Item className="choice-option choice-menu-item" render={child} nativeButton />)}
+        </BaseMenu.Popup>
+      </BaseMenu.Positioner>
+    </BaseMenu.Portal>
+  </BaseMenu.Root>
+}
+
+export function Checkbox({ checked, onCheckedChange, label, disabled = false }: {
+  checked: boolean
+  onCheckedChange: (checked: boolean) => void
+  label: ReactNode
+  disabled?: boolean
+}) {
+  return <label className="choice-check-label"><BaseCheckbox.Root className="choice-box" data-ui="choice-box" checked={checked}
+    onCheckedChange={onCheckedChange} disabled={disabled}><BaseCheckbox.Indicator className="choice-box-mark">{check}</BaseCheckbox.Indicator>
+  </BaseCheckbox.Root><span>{label}</span></label>
+}
+
+export function RadioGroup({ label, value, options, onValueChange, disabled = false }: {
+  label: string
+  value: string
+  options: ChoiceOption[]
+  onValueChange: (value: string) => void
+  disabled?: boolean
+}) {
+  const legendId = useId()
+  return <fieldset className="choice-radio-field"><legend id={legendId}>{label}</legend><BaseRadioGroup aria-labelledby={legendId} className="choice-radio-group" value={value}
+    onValueChange={onValueChange} disabled={disabled}>{options.map((option) => <label className="choice-check-label" key={option.value}>
+      <BaseRadio.Root className="choice-box choice-radio" data-ui="choice-radio" value={option.value} disabled={option.disabled}>
+        <BaseRadio.Indicator className="choice-radio-mark" />
+      </BaseRadio.Root><span>{option.label}</span>
+    </label>)}</BaseRadioGroup></fieldset>
+}
+
+export function Tooltip({ content, shortcut, placement = 'top', disabled = false, children }: {
+  content: ReactNode
+  shortcut?: ReactNode
+  placement?: 'top' | 'bottom' | 'left' | 'right'
+  disabled?: boolean
+  children: ReactElement
+}) {
+  return (
+    <BaseTooltip.Root>
+      <BaseTooltip.Trigger render={children} delay={300} disabled={disabled} />
+      <BaseTooltip.Portal>
+        <BaseTooltip.Positioner className="choice-positioner tooltip-positioner" side={placement} sideOffset={7}>
+          <BaseTooltip.Popup className="choice-tooltip" role="tooltip"><span>{content}</span>{shortcut && <span className="choice-tooltip-shortcut">{shortcut}</span>}</BaseTooltip.Popup>
+        </BaseTooltip.Positioner>
+      </BaseTooltip.Portal>
+    </BaseTooltip.Root>
+  )
+}

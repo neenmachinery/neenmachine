@@ -4,7 +4,7 @@ import { ListDetail, selectId } from '../ListDetail'
 import { toast } from '../Toast'
 import { Ago, Time } from '../Time'
 import { readJson } from '../api'
-import { Menu, PageHeader, StateMessage } from '../ui'
+import { LegacyMenu as Menu, PageHeader, StateMessage } from '../ui'
 import { CopyButton, shellQuote } from './artifactCommands'
 import { conversations, type Conversation, type Message } from './relayConversations'
 

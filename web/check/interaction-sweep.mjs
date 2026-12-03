@@ -84,6 +84,7 @@ const fixtures = [
 const matrices = [
   { name: 'desktop', viewport: { width: 1440, height: 900 }, minimum: 40, coarse: false },
   { name: 'phone', viewport: { width: 390, height: 844 }, minimum: 44, coarse: true },
+  { name: 'narrow phone', viewport: { width: 320, height: 844 }, minimum: 44, coarse: true },
 ]
 const themes = ['light', 'dark']
 const browsers = [['chromium', chromium], ['webkit', webkit]]
@@ -103,6 +104,7 @@ async function installFixture(page, fixture) {
       return route.continue()
     }
     assert.equal(request.method(), 'GET', `unexpected mutation ${request.method()} ${url.pathname}`)
+    if (url.pathname === '/api/services') await new Promise((resolve) => setTimeout(resolve, 75))
     await route.fulfill({ json: fixture.responses[url.pathname] })
   })
 }
@@ -208,6 +210,7 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
   await page.getByRole('option', { name: /home/ }).waitFor()
   await inspect(page, `${label} command palette`, matrix.minimum, tabKey)
   await page.keyboard.press('Escape')
+  await page.getByRole('dialog', { name: 'go to a page or search' }).waitFor({ state: 'hidden' })
 
   if (matrix.coarse) {
     await page.getByRole('button', { name: 'open menu' }).click()
@@ -229,9 +232,31 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
   }
 }
 
+// NM-24/R6 (f07): the docs project popup must not send Tab focus to the page body.
+async function replayPopupTab(browser) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
+  try {
+    const page = await context.newPage()
+    await installFixture(page, fixtures.find(({ label }) => label === 'tasks'))
+    await page.goto(new URL('/tasks?view=docs', base).href)
+    const name = 'project choose a project'
+    await page.getByRole('combobox', { name, exact: true }).or(page.getByRole('button', { name, exact: true })).click()
+    const popup = page.getByRole('listbox')
+    await popup.waitFor({ timeout: 5000 })
+    await page.keyboard.press('Tab')
+    await popup.waitFor({ state: 'hidden', timeout: 5000 })
+    const focus = await page.evaluate(() => document.activeElement?.textContent?.trim() === 'browse projects'
+      && document.activeElement?.getAttribute('href') === '/tasks?view=projects')
+    assert.equal(focus, true, 'NM-24/R6: Tab must land on browse projects, the next tab stop after the project picker')
+  } finally {
+    await context.close()
+  }
+}
+
 for (const [browserName, browserType] of browsers) {
   const browser = await browserType.launch()
   try {
+    await replayPopupTab(browser)
     for (const matrix of matrices) for (const colorScheme of themes) for (const fixture of fixtures) {
       const context = await browser.newContext({ viewport: matrix.viewport, colorScheme, hasTouch: matrix.coarse, isMobile: matrix.coarse, serviceWorkers: 'block' })
       const page = await context.newPage()
@@ -248,6 +273,17 @@ for (const [browserName, browserType] of browsers) {
       assert.deepEqual(errors, [], `${label}: browser errors`)
       await context.close()
     }
+
+    const failureContext = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light', serviceWorkers: 'block' })
+    const failurePage = await failureContext.newPage()
+    await installFixture(failurePage, {
+      responses: { '/api/services': { checked_at: now, error: 'fixture failure', revision: 'ux-shell-revision', storage: { data: null, artifacts: null, shared: null }, services: [] } },
+    })
+    await failurePage.goto(new URL('/', base).href)
+    await failurePage.getByRole('alert').waitFor()
+    assert.match(await failurePage.getByRole('alert').innerText(), /fixture failure/, `${browserName}: failed API state was not visible`)
+    await inspect(failurePage, `${browserName} desktop light failed API`, 40, browserName === 'webkit' ? 'Alt+Tab' : 'Tab')
+    await failureContext.close()
   } finally {
     await browser.close()
   }
