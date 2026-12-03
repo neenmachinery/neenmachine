@@ -631,8 +631,11 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .option-filter::placeholder { color: var(--faint); }
 .option-list { overflow: auto; overscroll-behavior: contain; outline: none; }
 .option-group { padding: 8px 8px 4px; color: var(--faint); font-size: 11px; font-weight: 500; }
-/* Menu rows reserve space for icons and selection outside the text. */
-.menu-row { display: flex; align-items: center; gap: 8px; border-radius: var(--radius-control); overflow-wrap: anywhere; }
+/* Menu rows share a growing target and reserve space for icons/selection outside the text. */
+.menu-row {
+  box-sizing: border-box; display: flex; align-items: center; gap: 8px; min-height: var(--menu-row, 28px);
+  padding: 4px 8px; border-radius: 4px; overflow-wrap: anywhere;
+}
 .menu-row > :is(svg, input) { flex: none; }
 .menu-label { flex: 1; min-width: 0; }
 .option { color: var(--fg); cursor: default; user-select: none; }
@@ -646,6 +649,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .option[aria-selected=true] .option-check { visibility: visible; }
 .option-empty { margin: 0; padding: 6px 8px; color: var(--faint); }
 @media (pointer: coarse) {
+  .menu-row { --menu-row: var(--target); }
   .option { font-size: 16px; }
   .option-filter { height: var(--target); font-size: 16px; }
 }

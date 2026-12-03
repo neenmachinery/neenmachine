@@ -5,7 +5,6 @@ export const interactionGeometryOwner = 'src/primitives.css'
 export const migratedInteractionSelectors = Object.freeze([
   '.brand',
   '.palette-input',
-  '.option',
   '.sidebar nav a',
   '[data-ui]',
 ])

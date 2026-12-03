@@ -67,6 +67,10 @@ const fixtures = [
     label: 'artifact detail', path: '/artifacts/ux-artifact-id', sentinel: (page) => page.getByRole('heading', { name: artifact.name, exact: true }),
     responses: { '/artifacts/api/files/ux-artifact-id': artifact },
   },
+  {
+    label: 'not found', path: '/ux-sweep-not-found', sentinel: (page) => page.getByRole('heading', { name: 'not found', exact: true }),
+    responses: {},
+  },
 ]
 
 const matrices = [
