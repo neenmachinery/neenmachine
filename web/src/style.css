@@ -281,6 +281,8 @@ dd { margin: 0; }
 
 /* List and peek panel: single-line rows; selecting one opens the panel on the right (a sheet on a phone). */
 .list-detail { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; }
+/* Keep the outside row ring inside every shared list scrollport. */
+.list-column { box-sizing: border-box; padding: 3px; }
 /* --panel-w is the panel width: the saved --panel-width (set by ResizeHandle) or the default, clamped. */
 .list-detail.open { --panel-w: clamp(320px, var(--panel-width, min(44rem, 46%)), 60%); grid-template-columns: minmax(0, 1fr) var(--panel-w); }
 .group-label {
@@ -313,7 +315,7 @@ dd { margin: 0; }
 .cell.time { width: 4.75rem; }
 .list-note { margin: 0; padding: 12px var(--gutter); }
 
-.detail-panel { box-sizing: border-box; border-left: 1px solid var(--line-soft); background: var(--bg); }
+.detail-panel { box-sizing: border-box; padding-top: 3px; border-left: 1px solid var(--line-soft); background: var(--bg); }
 /* Focused as a whole when it opens on a phone; its controls carry their own rings. */
 .detail-panel:focus:not(:focus-visible) { outline: none; }
 .panel-bar { z-index: 1; display: flex; justify-content: flex-end; align-items: center; height: 40px; padding: 0 12px; }
@@ -1141,7 +1143,7 @@ dialog.palette::backdrop { background: var(--scrim); }
 }
 .palette-input::placeholder { color: var(--faint); }
 .palette .option-list { max-height: min(22rem, 50dvh); padding: 4px 6px; }
-.palette .option { min-height: max(36px, var(--menu-row, 28px)); padding-inline: 10px; }
+.palette .option { min-height: var(--menu-row, var(--target-pointer)); padding-inline: 10px; }
 .palette .option-icon { color: var(--muted); }
 .palette .option-check { display: none; }
 .palette-foot {
@@ -1182,6 +1184,7 @@ dialog.palette::backdrop { background: var(--scrim); }
   display: inline-block; padding: 0 6px; border: 1px solid var(--line-control); border-radius: var(--radius-control);
   color: var(--muted); font-size: 11px; font-weight: 500; line-height: 18px; text-decoration: none; white-space: nowrap;
 }
+a.tasks-tag { display: inline-flex; align-items: center; min-width: var(--control); min-height: var(--control); }
 .cell.tasks-tag { flex: none; margin-right: 8px; }
 .cell.tasks-labels { display: flex; justify-content: flex-end; gap: 4px; max-width: 14rem; padding-right: 12px; }
 .tasks-arc-tag { max-width: 8rem; overflow: hidden; text-overflow: ellipsis; }
@@ -1300,7 +1303,7 @@ dialog.tasks-dialog::backdrop { background: var(--scrim); }
 }
 .finder-crumb { display: inline-flex; align-items: center; color: var(--muted); }
 .finder-crumb .glyph { width: 12px; height: 12px; }
-.finder-crumb a { padding: 3px 6px; border-radius: var(--radius-control); color: inherit; }
+.finder-crumb a { display: inline-flex; align-items: center; min-height: var(--control); padding-inline: 6px; border-radius: var(--radius-control); color: inherit; }
 .finder-crumb a[aria-current] { color: var(--fg); }
 .finder-command { max-width: min(440px, calc(100% - 32px)); border: 1px solid var(--line); border-radius: var(--radius-float); background: var(--bg); color: var(--fg); }
 .finder-command::backdrop { background: var(--scrim); }
@@ -1316,7 +1319,8 @@ dialog.tasks-dialog::backdrop { background: var(--scrim); }
 .page-row-meta { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px 12px; max-width: 13rem; font-variant-numeric: tabular-nums; }
 .page-row-meta > * { white-space: nowrap; }
 .published-url {
-  display: block; min-width: 0; max-width: 100%; margin: 8px 0 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  display: grid; align-content: center; min-width: 0; min-height: var(--control); max-width: 100%; margin: 8px 0 12px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .pages .html-preview-controls, .pages .html-preview-controls .actions { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 6px; }
 .pages .preview { margin-top: 12px; }
@@ -1338,7 +1342,7 @@ dialog.tasks-dialog::backdrop { background: var(--scrim); }
 .publication-picker { border-top: 1px solid var(--line-soft); padding-top: 10px; }
 .publication-picker .actions:not(:empty) { margin-bottom: 8px; }
 .publish-limits { color: var(--muted); }
-.publish-limits > summary { cursor: pointer; width: fit-content; }
+.publish-limits > summary { box-sizing: border-box; min-height: var(--control); align-content: center; cursor: pointer; width: fit-content; }
 .publish-limits > p:first-of-type { margin-top: 8px; }
 @media (max-width: 700px) {
   .app:has(.pages .detail-panel) :is(.sidebar, .pages .page-header, .pages .list-column) { visibility: hidden; }
@@ -1352,6 +1356,5 @@ dialog.tasks-dialog::backdrop { background: var(--scrim); }
   :is(.pages, .publication) :is(.button, .input, .published-url, .publish-limits > summary), .publish-trigger.button {
     min-height: var(--control); min-width: var(--control);
   }
-  :is(.pages, .publication) .published-url, .publish-limits > summary { align-content: center; }
   .publication .input { height: var(--control); font-size: 16px; }
 }
