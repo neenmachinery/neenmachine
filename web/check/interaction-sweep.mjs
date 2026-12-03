@@ -81,6 +81,7 @@ const routeCases = [
 
 async function inspect(page, label, minimum) {
   await page.locator('main').waitFor()
+  await page.waitForLoadState('networkidle')
   const result = await page.locator(interactive).evaluateAll((nodes, { label, minimum }) => {
     const modal = document.querySelector('dialog:modal')
     const visible = (node) => {
