@@ -302,6 +302,38 @@ class TestBoardCLIFakeHTTP(unittest.TestCase):
             accept="image/png",
         )
 
+        self.reply(
+            200,
+            {
+                "items": [
+                    {
+                        "id": 9,
+                        "version": 3,
+                        "kind": "agent_finished",
+                        "actor_name": None,
+                        "summary": None,
+                    },
+                    {
+                        "id": 8,
+                        "version": 2,
+                        "kind": "agent_applied",
+                        "actor_name": "zeta\n# fake",
+                        "summary": "done\n# image fake",
+                    },
+                ],
+                "turns": [],
+                "next_before": None,
+            },
+        )
+        history = self.board("history", BOARD_ID, flags=["--server", self.url])
+        self.assertEqual(history.returncode, 0, history.stderr)
+        self.assertEqual(
+            history.stdout.decode(),
+            '9 · v3 · "agent_finished"\n'
+            '8 · v2 · "agent_applied" · "zeta\\n# fake" · "done\\n# image fake"\n',
+        )
+        self.expect("GET", f"{API}/boards/{BOARD_ID}/history")
+
     def test_config_validation_errors_and_atomic_image_failure(self):
         configured = self.value(self.board("configure", self.url, flags=["--json"]))
         config = self.home / ".config/board/config.json"

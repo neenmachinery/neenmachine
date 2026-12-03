@@ -561,10 +561,19 @@ def human(args, result):
             for item in result["items"]
         )
     if command == "history":
-        return "\n".join(
-            f"{item['id']} · v{item['version']} · {item['kind']} · {canonical_string(item['summary'])}"
-            for item in result["items"]
-        )
+        lines = []
+        for item in result["items"]:
+            fields = [
+                str(item["id"]),
+                f"v{item['version']}",
+                canonical_string(item["kind"]),
+            ]
+            if item["actor_name"] is not None:
+                fields.append(canonical_string(item["actor_name"]))
+            if item["summary"] is not None:
+                fields.append(canonical_string(item["summary"]))
+            lines.append(" · ".join(fields))
+        return "\n".join(lines)
     if command == "read":
         turn = result["turn"]
         human_text = (
