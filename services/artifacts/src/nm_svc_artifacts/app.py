@@ -46,6 +46,7 @@ _FILES = "/artifacts/api/files"
 _FOLDERS = "/artifacts/api/folders"
 _PAGES = "/artifacts/api/pages"
 _LOG = logging.getLogger(__name__)
+_PAGE_TITLE_SUFFIX = re.compile(r"\.(?:html?|zip)$", re.IGNORECASE)
 
 
 @contextmanager
@@ -389,7 +390,9 @@ async def create_page(request: Request):
             request,
             request.app.state.publisher.create,
             source,
-            source.name if title is None else title,
+            (_PAGE_TITLE_SUFFIX.sub("", source.name) or source.name)
+            if title is None
+            else title,
         )
 
 
