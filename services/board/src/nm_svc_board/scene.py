@@ -256,12 +256,6 @@ def _validate_geometry(raw: dict[str, Any], identifier: str) -> None:
     _validate_roundness(raw, identifier)
 
 
-def _visible_color(value: str) -> bool:
-    return value != "transparent" and not (
-        len(value) == 5 and value[-1] == "0" or len(value) == 9 and value[-2:] == "00"
-    )
-
-
 def _validate_style(raw: dict[str, Any], identifier: str) -> None:
     if (
         isinstance(raw["seed"], bool)
@@ -273,8 +267,6 @@ def _validate_style(raw: dict[str, Any], identifier: str) -> None:
         raw["strokeColor"]
     ):
         raise _invalid(f"element {identifier} strokeColor is not a safe color.")
-    if not _visible_color(raw["strokeColor"]):
-        raise _invalid(f"element {identifier} strokeColor must be visible.")
     if not isinstance(raw["backgroundColor"], str) or not _COLOR.fullmatch(
         raw["backgroundColor"]
     ):

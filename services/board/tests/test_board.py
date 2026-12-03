@@ -313,7 +313,7 @@ def _decoded_png(png):
     return width, height, rows
 
 
-def _assert_paint_in_element(png, element, *, elements=None, scale=None):
+def _element_pixel_region(png, element, *, elements=None, scale=None):
     width, height, rows = _decoded_png(png)
     bounds = element_bounds(element)
     origin = scene_bounds(elements or [element])
@@ -324,6 +324,13 @@ def _assert_paint_in_element(png, element, *, elements=None, scale=None):
     top = max(0, math.floor((PADDING + bounds.min_y - origin.min_y) * scale))
     right = min(width, math.ceil((PADDING + bounds.max_x - origin.min_x) * scale) + 1)
     bottom = min(height, math.ceil((PADDING + bounds.max_y - origin.min_y) * scale) + 1)
+    return rows, left, top, right, bottom
+
+
+def _assert_paint_in_element(png, element, *, elements=None, scale=None):
+    rows, left, top, right, bottom = _element_pixel_region(
+        png, element, elements=elements, scale=scale
+    )
     assert any(
         rows[y][x * 4 : x * 4 + 3] != b"\xff\xff\xff" and rows[y][x * 4 + 3]
         for y in range(top, bottom)
@@ -331,7 +338,7 @@ def _assert_paint_in_element(png, element, *, elements=None, scale=None):
     ), element["id"]
 
 
-def _save_scene_and_render(client, elements):
+def _save_scene_png(client, elements):
     board = create(client, f"parity {elements[0]['id']}")
     response = client.put(
         f"/board/api/boards/{board['id']}/human",
@@ -342,8 +349,13 @@ def _save_scene_and_render(client, elements):
     assert document["elements"] == elements
     png = client.get(response.json()["image"]["url"])
     assert png.status_code == 200, png.text
+    return png.content
+
+
+def _save_scene_and_render(client, elements):
+    png = _save_scene_png(client, elements)
     for element in elements:
-        _assert_paint_in_element(png.content, element, elements=elements)
+        _assert_paint_in_element(png, element, elements=elements)
 
 
 def _save_and_render(client, element):
@@ -476,6 +488,66 @@ def test_generated_canonical_subset_has_authoritative_png_paint(client):
     for element in cases:
         _save_and_render(client, element)
 
+    canvas_equivalent_strokes = (
+        "transparent",
+        "#0000",
+        "#00000000",
+        "#fff",
+        "#ffffff",
+        "#fff0",
+        "#ffffff00",
+        "#fff1",
+        "#ffffff01",
+    )
+    for index, stroke_color in enumerate(canvas_equivalent_strokes):
+        element = rectangle(
+            f"white-on-white-{index}",
+            strokeColor=stroke_color,
+            strokeWidth=4,
+            roughness=0,
+        )
+        png = _save_scene_png(client, [element])
+        rows, left, top, right, bottom = _element_pixel_region(png, element)
+        assert all(
+            rows[y][x * 4 : x * 4 + 3] == b"\xff\xff\xff"
+            for y in range(top, bottom)
+            for x in range(left, right)
+        ), stroke_color
+
+    dark_fill_strokes = {
+        "transparent": None,
+        "#0000": None,
+        "#00000000": None,
+        "#fff": b"\xff\xff\xff",
+        "#ffffff": b"\xff\xff\xff",
+        "#fff0": None,
+        "#ffffff00": None,
+        "#fff1": b"\x31\x31\x31",
+        "#ffffff01": b"\x23\x23\x23",
+    }
+    for index, (stroke_color, expected_stroke) in enumerate(dark_fill_strokes.items()):
+        element = rectangle(
+            f"white-on-dark-{index}",
+            strokeColor=stroke_color,
+            backgroundColor="#222",
+            strokeWidth=4,
+            roughness=0,
+        )
+        png = _save_scene_png(client, [element])
+        rows, left, top, right, _ = _element_pixel_region(png, element)
+        top_stroke_colors = {
+            bytes(rows[y][x * 4 : x * 4 + 3])
+            for y in range(top, top + 10)
+            for x in range(left + 10, right - 10)
+        }
+        if expected_stroke is None:
+            assert top_stroke_colors == {b"\x22\x22\x22"}, stroke_color
+        else:
+            assert top_stroke_colors == {
+                b"\x22\x22\x22",
+                expected_stroke,
+            }, stroke_color
+
     for label, binding in (
         ("focus-min", {"elementId": "target", "focus": -1, "gap": 1}),
         ("focus-max", {"elementId": "target", "focus": 1, "gap": 1}),
@@ -497,15 +569,10 @@ def test_generated_canonical_subset_has_authoritative_png_paint(client):
         _save_scene_and_render(client, [target, connector])
 
 
-def test_noncanonical_or_invisible_values_reject_without_version_advance(client):
+def test_noncanonical_values_reject_without_version_advance(client):
     rejected = [
         rectangle("zero-width", strokeWidth=0),
         rectangle("zero-opacity", opacity=0),
-        rectangle("transparent-stroke", strokeColor="transparent"),
-        rectangle("transparent-short-alpha", strokeColor="#0000"),
-        rectangle("transparent-short-white", strokeColor="#fff0"),
-        rectangle("transparent-long-alpha", strokeColor="#00000000"),
-        rectangle("transparent-long-white", strokeColor="#ffffff00"),
         text("empty-text", ""),
         text("blank-text", "   "),
         text("carriage-return", "a\rb"),
