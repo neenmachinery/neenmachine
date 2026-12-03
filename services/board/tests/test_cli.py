@@ -259,6 +259,53 @@ class TestBoardCLIFakeHTTP(unittest.TestCase):
             accept="image/png",
         )
 
+        human_result = board_response(5)
+        human_result["structure"]["items"] = [
+            {"kind": "container"},
+            {"kind": "node"},
+            {"kind": "text"},
+            {"kind": "connect"},
+        ]
+        self.reply(200, human_result)
+        self.reply(200, png(), "image/png")
+        human = self.board(
+            "apply",
+            BOARD_ID,
+            "--version",
+            "4",
+            "--turn",
+            TURN_ID,
+            "--file",
+            str(source),
+            "--summary",
+            "multilingual",
+            "--image",
+            str(self.home / "human-applied.png"),
+            flags=["--server", self.url, "--as", "zeta"],
+        )
+        self.assertEqual(human.returncode, 0, human.stderr)
+        self.assertIn(
+            "applied version 5 · 3 nodes · 1 connections\n",
+            human.stdout.decode(),
+        )
+        self.expect(
+            "PUT",
+            f"{API}/boards/{BOARD_ID}/structure",
+            author="zeta",
+            body={
+                "version": 4,
+                "turn_id": TURN_ID,
+                "structure_text": STRUCTURE,
+                "summary": "multilingual",
+            },
+        )
+        self.expect(
+            "GET",
+            f"{API}/boards/{BOARD_ID}/render.png?version=5",
+            author="zeta",
+            accept="image/png",
+        )
+
     def test_read_output_is_feed_safe_and_json_has_image_contract(self):
         destination = self.home / "chosen.png"
         self.reply(200, board_response())
