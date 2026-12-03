@@ -316,7 +316,7 @@ export function Menu({ label, icon, text, hotkey, primitive = false, children }:
 }
 
 // One choice in a filter menu (and later the command palette): `group` heads a section, `hint` sits muted on the right.
-export type Option = { value: string; label: string; group?: string; icon?: ReactNode; hint?: ReactNode }
+export type Option = { value: string; label: string; compactLabel?: string; accessibleLabel?: string; group?: string; icon?: ReactNode; hint?: ReactNode }
 
 // The active option after a list key, or null when the key is not a list key. Ends do not wrap.
 export function listStep(key: string, active: number, count: number): number | null {
@@ -434,14 +434,15 @@ export function FilterMenu({ label, value, options, onChange, active }: { label:
   return (
     <span ref={anchor} className="menu-anchor filter-menu">
       <button ref={button} type="button" className={active ? 'button filter active' : 'button filter'} aria-haspopup="listbox" aria-expanded={open}
-        aria-controls={open ? id : undefined} onClick={(event) => (open ? close(false) : show(event.detail === 0))}
+        aria-label={current?.accessibleLabel} aria-controls={open ? id : undefined}
+        onClick={(event) => (open ? close(false) : show(event.detail === 0))}
         onKeyDown={(event) => {
           if (event.key !== 'ArrowDown' || open) return
           event.preventDefault()
           show(true)
         }}>
         <span className={active ? 'filter-name' : 'sr-only'}>{label}</span>
-        <span className="filter-value">{current?.group && <>{current.group} </>}{current?.label ?? value}</span>
+        <span className="filter-value">{current?.group && <>{current.group} </>}{current?.compactLabel ?? current?.label ?? value}</span>
         <svg className="glyph" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
       </button>
       {open && <div ref={pop} className="menu filter-pop">

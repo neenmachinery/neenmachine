@@ -228,7 +228,7 @@ export function Component() {
       <div className="filter-bar" role="search" aria-label={view}>
         {view !== 'projects' && (
           <FilterMenu label="project" value={project} active={!!project} onChange={(key) => setFilter({ project: key, arc: null, id: null, tab: null })}
-            options={view === 'tickets' ? [{ value: '', label: 'all active projects' }, ...projectOptions] : [...(project ? [] : [{ value: '', label: 'choose a project' }]), ...projectOptions]} />
+            options={view === 'tickets' ? [{ value: '', label: 'all active projects', compactLabel: 'live', accessibleLabel: 'all active projects' }, ...projectOptions] : [...(project ? [] : [{ value: '', label: 'choose a project' }]), ...projectOptions]} />
         )}
         {view === 'tickets' && <>
           {project && <span className="tasks-arc-filter"><FilterMenu label="arc" value={filters.arc} active={!!filters.arc}

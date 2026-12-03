@@ -198,6 +198,17 @@ async function inspectNativeTaskFilters(page, label, widths) {
         const overlapY = Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top)
         if (overlapX > .01 && overlapY > .01) failures.push(`${a.name}: overlaps ${b.name} by ${overlapX.toFixed(1)}×${overlapY.toFixed(1)}`)
       }
+      const project = controls.find(({ node }) => node.getAttribute('aria-label') === 'all active projects')?.node
+      const value = project?.querySelector('.filter-value')
+      if (!project) failures.push('project filter accessible name is not all active projects')
+      if (value?.textContent !== 'live') failures.push(`project filter visible value is ${value?.textContent ?? 'missing'}, not live`)
+      if (value) {
+        const box = value.getBoundingClientRect()
+        const range = document.createRange()
+        range.selectNodeContents(value)
+        const text = range.getBoundingClientRect()
+        if (text.left < box.left - .01 || text.right > box.right + .01) failures.push(`project filter visible value is truncated (${text.width.toFixed(2)}/${box.width.toFixed(2)})`)
+      }
       return failures
     })
     failures.push(...result.map((failure) => `${width}px ${failure}`))
@@ -217,6 +228,9 @@ async function checkInvalidTaskLabel(page, fixture, errors, label, phone) {
   page.on('response', (response) => {
     if (response.status() >= 400 && response.status() < 500) failures.push(`${response.status()} ${new URL(response.url()).pathname}`)
   })
+
+  const projectFilter = page.getByRole('button', { name: 'all active projects', exact: true })
+  assert.equal(await projectFilter.locator('.filter-value').textContent(), 'live', `${label}: desktop project filter copy`)
 
   const field = page.getByRole('searchbox', { name: 'label' })
   await field.fill(invalid)

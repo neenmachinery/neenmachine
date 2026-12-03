@@ -1,6 +1,9 @@
 import { afterEach, expect, test } from 'bun:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { ApiError, get, invalidField, isArc, isArcRef, isPage, isProject, isTicket, isTicketSummary, parseLabels, parseLinks, query, request } from '../src/pages/tasksApi'
 import { readFilters } from '../src/pages/tasks'
+import { FilterMenu } from '../src/ui'
 
 const author = { name: 'zeta', login: null }
 const audit = { created_at: '2026-12-01T10:00:00.000000Z', updated_at: '2026-12-01T11:00:00.000000Z', created_by: author, updated_by: { name: 'henry', login: 'henry@example' } }
@@ -66,6 +69,14 @@ test('a malformed success response is rejected; a refusal keeps its code and cur
   respond(502)
   const down = await get('/projects', isPage(isProject)).catch((error) => error)
   expect([down.status, down.code, down.message]).toEqual([502, '', 'request failed (502)'])
+})
+
+test('a compact filter value keeps its full accessible name', () => {
+  const markup = renderToStaticMarkup(createElement(FilterMenu, {
+    label: 'project', value: '', options: [{ value: '', label: 'all active projects', compactLabel: 'live', accessibleLabel: 'all active projects' }], onChange: () => {},
+  }))
+  expect(markup).toContain('aria-label="all active projects"')
+  expect(markup).toContain('<span class="filter-value">live</span>')
 })
 
 test('arc and label URL values stay canonical', () => {
