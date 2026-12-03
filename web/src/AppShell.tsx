@@ -1,8 +1,8 @@
 import { Fragment, type KeyboardEvent as KeyEvent, type MouseEvent, type PointerEvent, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { NavLink, Outlet, useLocation, useMatch, useNavigate, useSearchParams } from 'react-router'
+import { Outlet, useLocation, useMatch, useNavigate, useSearchParams } from 'react-router'
 import { ariaKeys, caps, mac, type Shortcut, shortcuts } from './shortcuts'
 import { Toaster } from './Toast'
-import { caretKey, composing, Icon, ignoreHotkey, listStep, Menu, type Option, OptionList, underModal, useFinderColumns } from './ui'
+import { caretKey, composing, Icon, IconButton, ignoreHotkey, Input, LinkButton, ListRow, listStep, Menu, type Option, OptionList, underModal, useFinderColumns } from './ui'
 
 // localStorage that may throw (blocked site data): reads give null, writes are skipped.
 const stored = (key: string) => {
@@ -156,27 +156,27 @@ export function AppShell({ pages, revision }: { pages: { path: string; name: str
       <aside ref={sidebar} className="sidebar">
         {open && <div className="menu-backdrop" aria-hidden="true" onClick={() => setOpen(false)} />}
         <div className="sidebar-top">
-          <NavLink to="/" className="brand" viewTransition>
+          <LinkButton to="/" className="brand" viewTransition>
             <span className="brand-mark" aria-hidden="true">n</span><span className="nav-label">neenmachine</span>
-          </NavLink>
-          <button type="button" className="icon-button" aria-haspopup="dialog" aria-expanded={palette} aria-label="go to a page or search"
+          </LinkButton>
+          <IconButton aria-haspopup="dialog" aria-expanded={palette} aria-label="go to a page or search"
             aria-keyshortcuts={ariaKeys(shortcuts.everywhere.palette)}
             onClick={() => { setOpen(false); setPalette(true) }}>
             <Icon name="search" /><span className="tip" aria-hidden="true">search<Caps shortcut={shortcuts.everywhere.palette} /></span>
-          </button>
-          <button type="button" className="icon-button menu-button" aria-expanded={open} aria-controls="site-nav"
+          </IconButton>
+          <IconButton className="menu-button" aria-expanded={open} aria-controls="site-nav"
             aria-label={open ? 'close menu' : 'open menu'} onClick={() => setOpen(!open)}>
             <Icon name={open ? 'close' : 'menu'} />
-          </button>
-          <button type="button" className="icon-button collapse-button" aria-expanded={!collapsed} aria-controls="site-nav"
+          </IconButton>
+          <IconButton className="collapse-button" aria-expanded={!collapsed} aria-controls="site-nav"
             aria-label={collapsed ? 'expand sidebar' : 'collapse sidebar'} aria-keyshortcuts={ariaKeys(shortcuts.everywhere.sidebar)} onClick={toggle}>
             <Icon name="sidebar" /><span className="tip" aria-hidden="true">{collapsed ? 'expand' : 'collapse'} sidebar<Caps shortcut={shortcuts.everywhere.sidebar} /></span>
-          </button>
+          </IconButton>
         </div>
         <nav id="site-nav" aria-label="pages" className={open ? 'open' : undefined}>
-          <NavLink to="/" end viewTransition><Icon name="home" /><span className="nav-label">home</span></NavLink>
+          <ListRow to="/" end viewTransition><Icon name="home" /><span className="nav-label">home</span></ListRow>
           {pages.map(({ path, name }) => (
-            <NavLink key={path} to={path} viewTransition><Icon name={name} /><span className="nav-label">{name}</span></NavLink>
+            <ListRow key={path} to={path} viewTransition><Icon name={name} /><span className="nav-label">{name}</span></ListRow>
           ))}
         </nav>
         <div className="sidebar-foot">
@@ -304,9 +304,9 @@ function Palette({ pages, onClose }: { pages: { path: string; name: string }[]; 
       onPointerDown={(event) => { backdropDown.current = event.target === event.currentTarget }}
       onClick={(event) => backdropDown.current && event.target === event.currentTarget && onClose()}>
       <div className="palette-body">
-        <input ref={input} className="palette-input" type="text" role="combobox" aria-label="page or search text" placeholder="go to a page or search…"
+        <Input ref={input} className="palette-input" type="text" role="combobox" aria-label="page or search text" placeholder="go to a page or search…"
           aria-expanded="true" aria-controls={id} aria-autocomplete="list" aria-activedescendant={options.length ? `${id}-${index}` : undefined}
-          autoComplete="off" spellCheck={false} enterKeyHint="go"
+          autoComplete="off" spellCheck={false} enterKeyHint="go" name="palette-query"
           value={text} onChange={(event) => { setText(event.target.value); setIndex(0) }} />
         <OptionList id={id} options={options} active={index} onActive={setIndex} onPick={pick} aria-label="pages and searches" />
         <p className="palette-foot" aria-hidden="true">

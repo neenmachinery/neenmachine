@@ -35,7 +35,15 @@
   --deleted: #c4302b;
   --sidebar-width: 224px;
   --header-height: 48px;
-  /* Height of .button, .input and .select: 28px, the touch target on coarse pointers. */
+  --radius-control: 3px;
+  --radius-panel: 5px;
+  --radius-float: 6px;
+  --target-pointer: 40px;
+  --target-coarse: 44px;
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 1px;
+  --focus-space: calc(var(--focus-ring-width) + var(--focus-ring-offset));
+  /* Legacy page controls remain 28px until their explicit migration slice. */
   --control: 28px;
   /* The PR tabs: one tab row, 6px above and below, a 1px rule. */
   --pr-tabs-height: calc(var(--control) + 13px);
@@ -81,7 +89,7 @@
 
 body { margin: 0; overscroll-behavior: none; }
 ::selection { background: color-mix(in srgb, var(--accent) 24%, transparent); }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 4px; }
+:focus-visible:not([data-ui]) { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 4px; }
 a { color: inherit; text-underline-offset: .2em; }
 p, li { text-wrap: pretty; }
 code, kbd { font: .9em ui-monospace, 'SF Mono', Menlo, monospace; }
@@ -114,16 +122,15 @@ code, kbd { font: .9em ui-monospace, 'SF Mono', Menlo, monospace; }
 .sidebar-top { display: flex; align-items: center; justify-content: space-between; height: 32px; }
 /* The icon buttons keep their size; a narrow sidebar cuts the name instead. */
 .sidebar-top .icon-button { flex: none; }
-.sidebar-top .brand { min-width: 0; }
 .brand .nav-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.brand { display: flex; align-items: center; gap: 8px; padding: 4px 6px; font-weight: 600; text-decoration: none; letter-spacing: -.01em; }
+.brand { display: flex; align-items: center; gap: 8px; font-weight: 600; text-decoration: none; letter-spacing: -.01em; }
 .brand-mark {
-  display: grid; place-items: center; width: 20px; height: 20px; border-radius: 4px;
+  display: grid; place-items: center; width: 20px; height: 20px; border-radius: var(--radius-control);
   background: var(--fg); color: var(--bg); font-size: 12px; font-weight: 700; line-height: 1;
 }
 .sidebar nav { display: grid; gap: 1px; }
 .sidebar nav a {
-  display: flex; align-items: center; gap: 10px; height: 30px; padding: 0 8px; border-radius: 4px;
+  display: flex; align-items: center; gap: 10px; border-radius: var(--radius-control);
   color: var(--muted); font-weight: 500; text-decoration: none;
 }
 .sidebar nav a[aria-current] { background: var(--bg-selected); color: var(--fg); }
@@ -199,9 +206,7 @@ h2 { margin: 2rem 0 .75rem; font-size: 15px; font-weight: 600; }
   .icon-button { width: var(--target); height: var(--target); }
   /* Two 44px buttons and the name share the default sidebar: the buttons reach into its right padding. */
   .sidebar-top { height: var(--target); margin-right: -8px; }
-  .sidebar-top .icon-button { min-width: var(--target); }
-  .sidebar-top .brand { gap: 6px; padding-inline: 4px; }
-  .brand, .sidebar nav a { box-sizing: border-box; min-height: var(--target); }
+  .sidebar-top .brand { gap: 6px; }
 }
 
 /* Press, focus and disabled states, one set for every control (buttons, icon buttons, tabs, chips, crumbs, nav and
@@ -334,14 +339,12 @@ dd { margin: 0; }
   .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .sidebar { position: relative; z-index: 8; padding: calc(4px + env(safe-area-inset-top)) 8px 4px 10px; border-right: 0; border-bottom: 1px solid var(--line-soft); }
   .sidebar-top { height: var(--target); margin-right: 0; }
-  .sidebar-top :is(.brand, .icon-button) { min-height: var(--target); min-width: var(--target); }
   .sidebar .menu-button { display: inline-grid; }
   .sidebar nav {
     position: absolute; top: calc(100% + 4px); right: 8px; left: 8px; display: none; padding: 6px;
-    border-radius: 6px; background: var(--bg-pop); box-shadow: var(--shadow-pop);
+    border-radius: var(--radius-float); background: var(--bg-pop); box-shadow: var(--shadow-pop);
   }
   .sidebar nav.open { display: grid; }
-  .sidebar nav a { height: var(--target); }
   .revision { display: none; }
   .content > main { padding: 16px 16px 48px; }
   :root { --gutter: 16px; }
@@ -628,11 +631,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .option-filter::placeholder { color: var(--faint); }
 .option-list { overflow: auto; overscroll-behavior: contain; outline: none; }
 .option-group { padding: 8px 8px 4px; color: var(--faint); font-size: 11px; font-weight: 500; }
-/* Menu rows share a growing target and reserve space for icons/selection outside the text. */
-.menu-row {
-  box-sizing: border-box; display: flex; align-items: center; gap: 8px; min-height: var(--menu-row, 28px);
-  padding: 4px 8px; border-radius: 4px; overflow-wrap: anywhere;
-}
+/* Menu rows reserve space for icons and selection outside the text. */
+.menu-row { display: flex; align-items: center; gap: 8px; border-radius: var(--radius-control); overflow-wrap: anywhere; }
 .menu-row > :is(svg, input) { flex: none; }
 .menu-label { flex: 1; min-width: 0; }
 .option { color: var(--fg); cursor: default; user-select: none; }
@@ -646,7 +646,6 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .option[aria-selected=true] .option-check { visibility: visible; }
 .option-empty { margin: 0; padding: 6px 8px; color: var(--faint); }
 @media (pointer: coarse) {
-  .menu-row { --menu-row: var(--target); }
   .option { font-size: 16px; }
   .option-filter { height: var(--target); font-size: 16px; }
 }
@@ -896,8 +895,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .collapsed .sidebar { padding-inline: 8px; }
   @media (pointer: coarse) { .app.collapsed { grid-template-columns: calc(var(--target) + 17px) minmax(0, 1fr); } }
   .collapsed .sidebar-top { flex-direction: column; gap: 8px; height: auto; margin-right: 0; }
-  .collapsed .brand { padding: 6px; }
-  .collapsed .sidebar nav a { justify-content: center; padding: 0; }
+  .collapsed .sidebar nav a { justify-content: center; }
   .collapsed .sidebar-foot .menu-anchor { margin-inline: auto; }
   /* Tooltips: the sidebar's icon buttons show their name and key; in the rail, the link names show the same way
      (and stay the links' accessible names). */
@@ -1094,17 +1092,16 @@ dialog.viewer:focus { outline: none; }
 .collapsed .sidebar-top .brand { margin-right: 0; }
 dialog.palette {
   box-sizing: border-box; width: min(40rem, calc(100vw - 24px)); max-width: none; max-height: calc(88dvh - 8px); margin: 12vh auto auto; padding: 0;
-  border: 0; border-radius: 8px; background: var(--bg-pop); color: var(--fg); box-shadow: var(--shadow-pop); font-size: 13px;
+  border: 0; border-radius: var(--radius-float); background: var(--bg-pop); color: var(--fg); box-shadow: var(--shadow-pop); font-size: 13px;
 }
 dialog.palette::backdrop { background: var(--scrim); }
 .palette-body { display: flex; flex-direction: column; max-height: inherit; }
 .palette-input {
-  height: 48px; padding: 0 16px; border: 0; border-bottom: 1px solid var(--line-soft); background: none;
-  color: var(--fg); font: inherit; font-size: 15px; outline: none;
+  border: 0; border-bottom: 1px solid var(--line-soft); background: none;
+  color: var(--fg); font: inherit; font-size: 15px;
 }
 .palette-input::placeholder { color: var(--faint); }
 .palette .option-list { max-height: min(22rem, 50dvh); padding: 4px 6px; }
-.palette .option { min-height: max(36px, var(--menu-row, 28px)); padding-inline: 10px; }
 .palette .option-icon { color: var(--muted); }
 .palette .option-check { display: none; }
 .palette-foot {
@@ -1112,7 +1109,7 @@ dialog.palette::backdrop { background: var(--scrim); }
 }
 .palette-foot span { display: inline-flex; align-items: center; gap: 4px; }
 @media (pointer: coarse) {
-  .palette-input { height: var(--target); font-size: 16px; }
+  .palette-input { font-size: 16px; }
   /* Room for every page (7 rows and the group label) without a cut row. */
   .palette .option-list { max-height: min(26rem, 60dvh); }
   .palette-foot { display: none; }
@@ -1121,7 +1118,6 @@ dialog.palette::backdrop { background: var(--scrim); }
   /* Phone: at the top, and at most 40dvh of rows, so they stay above the on-screen keyboard. The cap is cut down to
      whole 44px rows under the ~29px group label, so no row shows half. */
   dialog.palette { width: calc(100vw - 16px); max-height: calc(100dvh - 16px - env(safe-area-inset-top)); margin-top: calc(8px + env(safe-area-inset-top)); }
-  .palette .option { --menu-row: var(--target); }
   .palette .option-list { max-height: calc(round(down, 40dvh - 29px, var(--target)) + 29px); }
 }
 
