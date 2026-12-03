@@ -229,7 +229,7 @@ export function Component() {
       <div className="filter-bar" role="search" aria-label={view}>
         {view !== 'projects' && (
           <Select label="project" value={project} onValueChange={(key) => setFilter({ project: key, arc: null, id: null, tab: null })}
-            placeholder="choose a project" options={view === 'tickets' ? [{ value: '', label: 'all active projects' }, ...projectOptions] : projectOptions} />
+            placeholder={view === 'docs' ? 'choose a project' : 'all active projects'} options={view === 'tickets' ? [{ value: '', label: 'all active projects' }, ...projectOptions] : projectOptions} />
         )}
         {view === 'tickets' && <>
           {project && <span className="tasks-arc-filter"><FilterMenu label="arc" value={filters.arc} active={!!filters.arc}
@@ -368,7 +368,7 @@ function Docs({ data, path, filters, project, missing, onCreated, onDeleted, onC
       panel={(id, row) => id === NEW
         ? project ? <DocForm project={project.key} onSaved={onCreated} /> : <p className="muted">choose a project first.</p>
         : <DocPanel key={id} docId={id} item={row} onChanged={onChanged} onDeleted={(title) => onDeleted(title)} />}>
-      {!filters.project ? <p className="list-note muted">docs belong to a project. choose one above.</p>
+      {!filters.project ? <p className="list-note muted">docs belong to a project. choose one above or <Link to="/tasks?view=projects">browse projects</Link>.</p>
         : missing ? <p className="list-note muted">project {filters.project} does not exist. it was deleted, or the link is wrong.</p>
         : paging.items.length === 0 && <p className="list-note muted">{filters.q ? 'no docs match.' : `no docs in ${filters.project} yet. choose new doc to write one.`}</p>}
       <More shown={paging.items.length} total={paging.total} more={paging.more} loadMore={() => void paging.loadMore()} />

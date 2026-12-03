@@ -865,8 +865,6 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 @media (width > 700px) {
   .sidebar .menu { top: auto; right: auto; bottom: calc(100% + 4px); left: 0; }
 }
-.choice-menu-item > span { display: grid; text-align: left; }
-.choice-menu-item small { color: var(--faint); font-size: 10px; font-weight: 500; }
 
 /* A thin line shows on hover, focus and drag; the hit area is 8px wide, centered on the column edge. */
 .resize-handle { position: absolute; top: 0; right: -4px; bottom: 0; z-index: 6; width: 8px; cursor: col-resize; touch-action: none; }
@@ -897,9 +895,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   @media (pointer: coarse) { .app.collapsed { grid-template-columns: calc(var(--target) + 17px) minmax(0, 1fr); } }
   .collapsed .sidebar-top { flex-direction: column; gap: 8px; height: auto; margin-right: 0; }
   .collapsed .sidebar nav a { justify-content: center; }
-  .collapsed .sidebar-foot .menu-anchor { margin-inline: auto; }
-  /* Tooltips: the sidebar's icon buttons show their name and key; in the rail, the link names show the same way
-     (and stay the links' accessible names). */
+  .collapsed .sidebar-foot .icon-button { margin-inline: auto; }
+  /* The collapsed rail keeps the names of its links available on focus and hover. */
   .sidebar :is(a, .icon-button) { position: relative; }
   .collapsed .sidebar nav .nav-label {
     position: absolute; top: 50%; left: calc(100% + 8px); z-index: 30; display: flex; align-items: center; gap: 6px;
@@ -1088,7 +1085,7 @@ dialog.viewer:focus { outline: none; }
 .token-notice .button + .button { margin-left: 6px; }
 
 .shortcuts-title { margin: 0 0 2px; font-size: inherit; font-weight: 600; }
-.menu .shortcuts-group { margin: 12px 0 6px; color: var(--faint); font-size: 11px; font-weight: 500; }
+.shortcuts-popup .shortcuts-group { margin: 12px 0 6px; color: var(--faint); font-size: 11px; font-weight: 500; }
 .shortcuts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; }
 .shortcuts div { display: contents; }
 .shortcuts dt { display: flex; flex-wrap: wrap; gap: 4px; }

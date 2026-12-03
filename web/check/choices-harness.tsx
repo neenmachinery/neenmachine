@@ -10,7 +10,7 @@ const disabled = params.has('disabled')
 const long = params.has('long')
 const options: ChoiceOption[] = Array.from({ length: count }, (_, index) => ({
   value: `option-${index.toString().padStart(5, '0')}`,
-  label: long && index === 0 ? `a long option label ${'that stays readable '.repeat(18)}` : `option ${index.toString().padStart(5, '0')}`,
+  label: long && index === 0 ? `a long option label ${'that stays readable '.repeat(18)}` : index === 2 ? 'zebra option' : `option ${index.toString().padStart(5, '0')}`,
   hint: index === 0 ? 'first choice' : undefined,
   disabled: disabled || index === 1,
 }))

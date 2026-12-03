@@ -42,10 +42,11 @@ export function Select({ label, value, options, onValueChange, placeholder, disa
 }) {
   const id = useId()
   if (options.length > 100) return <Combobox label={label} value={value} options={options} onValueChange={onValueChange} placeholder={placeholder} disabled={disabled} />
+  const selected = options.find((option) => option.value === value)
   return (
-    <BaseSelect.Root items={options} value={options.some((option) => option.value === value) ? value : null} modal={false} onValueChange={(next) => next !== null && onValueChange(next)} disabled={disabled}>
+    <BaseSelect.Root items={options} value={selected?.value ?? null} modal={false} onValueChange={(next) => next !== null && onValueChange(next)} disabled={disabled}>
       <BaseSelect.Trigger className="choice-trigger" data-ui="choice-trigger" aria-labelledby={`${id}-label ${id}-value`}>
-        <span id={`${id}-label`} className="choice-trigger-label">{label}</span><BaseSelect.Value id={`${id}-value`} className="choice-value" placeholder={placeholder ?? 'choose…'} />
+        <span id={`${id}-label`} className="choice-trigger-label">{label}</span><BaseSelect.Value id={`${id}-value`} className="choice-value">{selected?.label ?? placeholder ?? 'choose…'}</BaseSelect.Value>
         <BaseSelect.Icon className="choice-caret">{caret}</BaseSelect.Icon>
       </BaseSelect.Trigger>
       <BaseSelect.Portal>

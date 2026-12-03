@@ -8,7 +8,7 @@ const matrices = [
   { name: 'desktop light', viewport: { width: 1440, height: 900 }, colorScheme: 'light', minimum: 40 },
   { name: 'desktop dark', viewport: { width: 1440, height: 900 }, colorScheme: 'dark', minimum: 40 },
   { name: 'phone light', viewport: { width: 390, height: 844 }, colorScheme: 'light', minimum: 44, touch: true },
-  { name: 'phone dark 320', viewport: { width: 320, height: 700 }, colorScheme: 'dark', minimum: 44, touch: true },
+  { name: 'phone dark 320', viewport: { width: 320, height: 844 }, colorScheme: 'dark', minimum: 44, touch: true },
 ]
 const states = [
   { name: 'empty', query: 'count=0' },
@@ -24,6 +24,7 @@ for (const [browserName, engine] of browsers) {
       for (const state of states) {
         const context = await browser.newContext({ viewport: matrix.viewport, colorScheme: matrix.colorScheme, hasTouch: matrix.touch, reducedMotion: 'no-preference' })
         const page = await context.newPage()
+        page.setDefaultTimeout(5000)
         const errors = []
         page.on('console', (message) => message.type() === 'error' && errors.push(message.text()))
         page.on('pageerror', (error) => errors.push(error.message))
@@ -55,14 +56,18 @@ for (const [browserName, engine] of browsers) {
             await input.fill('00999')
             await page.getByRole('option', { name: 'option 00999' }).waitFor()
             await page.keyboard.press('Enter')
+            await page.getByRole('listbox').waitFor({ state: 'hidden' })
+            assert.equal(await input.inputValue(), 'option 00999', `${label}: virtual keyboard selection failed`)
           } else {
             const trigger = page.getByRole('combobox', { name: 'select choice' })
-            await trigger.click()
-            await page.getByRole('listbox').waitFor()
-            await page.keyboard.type('option 00002')
+            await trigger.focus()
+            await page.keyboard.press('ArrowDown')
+            await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'option')
+            await page.keyboard.press('z')
             await page.keyboard.press('Enter')
             await page.waitForFunction((id) => document.activeElement?.id === id, await trigger.getAttribute('id'))
             assert.equal(await trigger.evaluate((node) => node === document.activeElement), true, `${label}: select did not return focus`)
+            assert.match(await trigger.innerText(), /zebra option/, `${label}: select typeahead did not select zebra option`)
           }
 
           const menu = page.getByRole('button', { name: 'more choices' })
@@ -78,7 +83,7 @@ for (const [browserName, engine] of browsers) {
 
         if (!matrix.touch) {
           await page.getByRole('button', { name: 'details' }).hover()
-          await page.getByRole('tooltip', { name: 'extra context' }).waitFor({ timeout: 1000 })
+          await page.getByRole('tooltip').filter({ hasText: 'extra context' }).waitFor({ timeout: 1000 })
         } else {
           assert.equal(await page.getByRole('button', { name: 'details' }).innerText(), 'details', `${label}: touch label is not visible`)
         }

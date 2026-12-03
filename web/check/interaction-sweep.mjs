@@ -232,9 +232,31 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
   }
 }
 
+// NM-24/R6 (f07): the docs project popup must not send Tab focus to the page body.
+async function replayPopupTab(browser) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
+  try {
+    const page = await context.newPage()
+    await installFixture(page, fixtures.find(({ label }) => label === 'tasks'))
+    await page.goto(new URL('/tasks?view=docs', base).href)
+    const name = 'project choose a project'
+    await page.getByRole('combobox', { name, exact: true }).or(page.getByRole('button', { name, exact: true })).click()
+    const popup = page.getByRole('listbox')
+    await popup.waitFor({ timeout: 5000 })
+    await page.keyboard.press('Tab')
+    await popup.waitFor({ state: 'hidden', timeout: 5000 })
+    const focus = await page.evaluate(() => document.activeElement?.textContent?.trim() === 'browse projects'
+      && document.activeElement?.getAttribute('href') === '/tasks?view=projects')
+    assert.equal(focus, true, 'NM-24/R6: Tab must land on browse projects, the next tab stop after the project picker')
+  } finally {
+    await context.close()
+  }
+}
+
 for (const [browserName, browserType] of browsers) {
   const browser = await browserType.launch()
   try {
+    await replayPopupTab(browser)
     for (const matrix of matrices) for (const colorScheme of themes) for (const fixture of fixtures) {
       const context = await browser.newContext({ viewport: matrix.viewport, colorScheme, hasTouch: matrix.coarse, isMobile: matrix.coarse, serviceWorkers: 'block' })
       const page = await context.newPage()

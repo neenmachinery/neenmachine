@@ -3,7 +3,7 @@ import { Fragment, type MouseEvent, type PointerEvent, type ReactElement, useEff
 import { Outlet, useLocation, useMatch, useNavigate, useSearchParams } from 'react-router'
 import { ariaKeys, caps, mac, type Shortcut, shortcuts } from './shortcuts'
 import { Toaster } from './Toast'
-import { Combobox, type ChoiceOption, Glyph, Icon, IconButton, ignoreHotkey, LinkButton, ListRow, Tooltip, underModal, useFinderColumns } from './ui'
+import { Combobox, composing, type ChoiceOption, Glyph, Icon, IconButton, ignoreHotkey, LinkButton, ListRow, Tooltip, underModal, useFinderColumns } from './ui'
 
 // localStorage that may throw (blocked site data): reads give null, writes are skipped.
 const stored = (key: string) => {
@@ -197,7 +197,7 @@ export function AppShell({ pages, revision }: { pages: { path: string; name: str
         </nav>
         <div className="sidebar-foot">
           {revision && !collapsed && <small className="revision" title="deployed git revision">deployed <code>{revision}</code></small>}
-          <Shortcuts trigger={<IconButton ref={shortcutMenu} aria-label="keyboard shortcuts" aria-keyshortcuts={shortcuts.everywhere.help.keys[0]}><Glyph name="help" /><span className="touch-label">shortcuts</span></IconButton>} />
+          <Shortcuts trigger={<IconButton ref={shortcutMenu} aria-label="keyboard shortcuts" aria-keyshortcuts={shortcuts.everywhere.help.keys[0]}><Glyph name="help" /></IconButton>} />
         </div>
         {!collapsed && <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={180} max={() => 360} column={() => sidebar.current} />}
       </aside>
@@ -307,6 +307,16 @@ function Palette({ pages, onClose }: { pages: { path: string; name: string }[]; 
 
   return (
     <dialog ref={dialog} className="palette" aria-label="go to a page or search" onClose={onClose}
+      onKeyDown={(event) => {
+        if (event.defaultPrevented || composing(event) || event.key !== 'Enter' || !(event.target instanceof HTMLInputElement)) return
+        const active = event.target.getAttribute('aria-activedescendant')
+        if (active) {
+          // Base UI leaves modified Enter to the host; the palette accepts it like Enter.
+          if (event.metaKey) document.getElementById(active)?.click()
+        } else if (options[0]) {
+          pick(options[0].value)
+        }
+      }}
       // A drag that starts in the box and ends outside is a text selection, not a click outside.
       onPointerDown={(event) => { backdropDown.current = event.target === event.currentTarget }}
       onClick={(event) => backdropDown.current && event.target === event.currentTarget && onClose()}>
