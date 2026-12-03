@@ -47,7 +47,16 @@ function graph(document: SemanticDocument): ElkNode {
     children.get(parent)!.push(node)
   }
   const edges = document.items.filter((item): item is Extract<SemanticItem, { kind: 'connection' }> => item.kind === 'connection').map(item => ({ id: item.id, sources: [item.from], targets: [item.to] }))
-  return { id: 'root', children: children.get('root'), edges, layoutOptions: options('right') }
+  return {
+    id: 'root',
+    children: children.get('root'),
+    edges,
+    layoutOptions: {
+      ...options('right'),
+      'elk.json.edgeCoords': 'ROOT',
+      'elk.json.shapeCoords': 'ROOT',
+    },
+  }
 }
 
 function options(direction: 'right' | 'down'): Record<string, string> {
@@ -63,11 +72,10 @@ function options(direction: 'right' | 'down'): Record<string, string> {
   }
 }
 
-function collect(node: ElkNode, ox: number, oy: number, kinds: Map<string, SemanticItem['kind']>, output: LayoutItem[]): void {
+function collect(node: ElkNode, kinds: Map<string, SemanticItem['kind']>, output: LayoutItem[]): void {
   for (const child of node.children ?? []) {
-    const x = ox + round(child.x); const y = oy + round(child.y)
-    output.push({ id: child.id, kind: kinds.get(child.id)!, x, y, width: round(child.width), height: round(child.height) })
-    collect(child, x, y, kinds, output)
+    output.push({ id: child.id, kind: kinds.get(child.id)!, x: round(child.x), y: round(child.y), width: round(child.width), height: round(child.height) })
+    collect(child, kinds, output)
   }
 }
 
@@ -117,7 +125,7 @@ export async function layoutBoard(document: SemanticDocument): Promise<LocalLayo
   const result = await elk.layout(graph(document) as never) as unknown as ElkNode
   const kinds = new Map(document.items.map(item => [item.id, item.kind]))
   const output: LayoutItem[] = []
-  collect(result, 0, 0, kinds, output)
+  collect(result, kinds, output)
   const geometry = new Map(output.map(item => [item.id, item]))
   addGroups(document, output, geometry)
   addConnections(document, result, output, geometry)
