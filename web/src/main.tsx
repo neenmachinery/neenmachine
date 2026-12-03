@@ -20,7 +20,10 @@ const pages: Page[] = [
 ]
 
 // Detail routes: pages that are not in the nav.
-const details = [{ path: '/artifacts/:id', name: 'artifacts', lazy: () => import('./pages/artifact') }]
+const details = [
+  { path: '/artifacts/:id', name: 'artifacts', lazy: () => import('./pages/artifact') },
+  { path: '/board/:id', name: 'board', lazy: () => import('./pages/board') },
+]
 
 const router = createBrowserRouter([
   {
