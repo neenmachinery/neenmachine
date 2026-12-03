@@ -1,0 +1,712 @@
+#!/usr/bin/env python3
+"""board: the neenmachine board client (Python 3.11+)."""
+
+import argparse
+import http.client
+import json
+import os
+import shlex
+import struct
+import sys
+import tempfile
+import zlib
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import quote as urlquote
+from urllib.parse import urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+MAX_STRUCTURE_BYTES = 256 * 1024
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_JSON_BYTES = 6 * 1024 * 1024
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+COMMANDS = """commands:
+  configure SERVER_URL
+  list [--limit N] [--offset N]
+  read ID [--image PATH]
+  claim ID --version N --turn TURN_ID
+  apply ID --version N --turn TURN_ID --file PATH --summary TEXT [--image PATH]
+  finish ID --version N --turn TURN_ID --summary TEXT
+  history ID [--limit N] [--before CURSOR]"""
+
+
+class Failure(Exception):
+    def __init__(self, exit_code, code, detail, fix, *, status=None, extra=None):
+        self.exit_code = exit_code
+        self.fix = fix
+        self.error = {"ok": False, "status": status, "code": code, "detail": detail}
+        self.error.update(extra or {})
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise Failure(2, "usage", message, f"run '{self.prog} --help'.")
+
+
+def parser():
+    root = Parser(
+        prog="board",
+        description=__doc__,
+        epilog=COMMANDS,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
+    root.add_argument(
+        "--server", metavar="ORIGIN", help="override BOARD_SERVER and config"
+    )
+    root.add_argument(
+        "--as", dest="author", metavar="NAME", help="override BOARD_AUTHOR"
+    )
+    root.add_argument("--json", action="store_true", help="write one JSON value")
+    commands = root.add_subparsers(dest="command", required=True)
+    commands.add_parser("configure").add_argument("origin", metavar="SERVER_URL")
+    listing = commands.add_parser("list")
+    listing.add_argument("--limit", type=int)
+    listing.add_argument("--offset", type=int)
+    read = commands.add_parser("read")
+    read.add_argument("identifier", metavar="ID")
+    read.add_argument("--image", metavar="PATH")
+    for name in ("claim", "finish"):
+        command = commands.add_parser(name)
+        command.add_argument("identifier", metavar="ID")
+        command.add_argument("--version", type=int, required=True)
+        command.add_argument("--turn", required=True, metavar="TURN_ID")
+        if name == "finish":
+            command.add_argument("--summary", required=True)
+    apply = commands.add_parser("apply")
+    apply.add_argument("identifier", metavar="ID")
+    apply.add_argument("--version", type=int, required=True)
+    apply.add_argument("--turn", required=True, metavar="TURN_ID")
+    apply.add_argument("--file", required=True, metavar="PATH")
+    apply.add_argument("--summary", required=True)
+    apply.add_argument("--image", metavar="PATH")
+    history = commands.add_parser("history")
+    history.add_argument("identifier", metavar="ID")
+    history.add_argument("--limit", type=int)
+    history.add_argument("--before", type=int)
+    return root
+
+
+def origin(value):
+    try:
+        url = urlsplit(value)
+        if (
+            url.hostname
+            and (url.port is None or url.port > 0)
+            and url.username is None
+            and url.path in {"", "/"}
+            and not any(character in value for character in "?#\\")
+            and not any(
+                character.isspace() or not character.isprintable()
+                for character in value
+            )
+            and (
+                url.scheme == "https"
+                or (url.scheme == "http" and url.hostname in {"localhost", "127.0.0.1"})
+            )
+        ):
+            return value.rstrip("/")
+    except ValueError:
+        pass
+    raise Failure(
+        2,
+        "invalid_server",
+        "invalid server origin.",
+        "use an HTTPS origin without a path, or HTTP on localhost/127.0.0.1.",
+    )
+
+
+def config_values(config):
+    try:
+        values = json.loads(config.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeError, ValueError):
+        raise Failure(
+            2,
+            "invalid_config",
+            "cannot read the board config.",
+            "run 'board configure SERVER_URL' or fix the config file.",
+        ) from None
+    if not isinstance(values, dict):
+        raise Failure(
+            2,
+            "invalid_config",
+            "cannot read the board config.",
+            "run 'board configure SERVER_URL' or fix the config file.",
+        )
+    return values
+
+
+def server(override, values):
+    value = override if override is not None else os.environ.get("BOARD_SERVER")
+    if value is None:
+        value = values.get("server")
+    if value is None:
+        raise Failure(
+            2,
+            "missing_server",
+            "no server configured.",
+            "run 'board configure https://<machine>.<tailnet>.ts.net' or set BOARD_SERVER.",
+        )
+    if not isinstance(value, str):
+        raise Failure(
+            2,
+            "invalid_config",
+            "cannot read the board config.",
+            "run 'board configure SERVER_URL' or fix the config file.",
+        )
+    return origin(value)
+
+
+def configure(config, value):
+    value = origin(value)
+    values = config_values(config)
+    values["server"] = value
+    try:
+        config.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=config.parent, delete=False
+        ) as temporary:
+            staged = Path(temporary.name)
+            try:
+                json.dump(values, temporary)
+                temporary.write("\n")
+                temporary.close()
+                staged.chmod(0o600)
+                staged.replace(config)
+            finally:
+                staged.unlink(missing_ok=True)
+    except OSError:
+        raise Failure(
+            2,
+            "invalid_config",
+            "cannot write the board config.",
+            "check permissions on ~/.config/board or set BOARD_SERVER.",
+        ) from None
+    return {"configured": value}
+
+
+def invalid_response(status=None, detail="invalid response from board."):
+    return Failure(
+        6,
+        "invalid_response",
+        detail,
+        "check BOARD_SERVER and confirm the board API is running.",
+        status=status,
+    )
+
+
+def validate_json_strings(value):
+    if isinstance(value, str):
+        if any(0xD800 <= ord(character) <= 0xDFFF for character in value):
+            raise ValueError
+    elif isinstance(value, list):
+        for item in value:
+            validate_json_strings(item)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            validate_json_strings(key)
+            validate_json_strings(item)
+
+
+def json_line(value):
+    validate_json_strings(value)
+    return (json.dumps(value, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def json_object(raw, status=None):
+    if len(raw) > MAX_JSON_BYTES:
+        raise invalid_response(status, "board JSON response exceeds the 6 MiB limit.")
+    try:
+        result = json.loads(raw)
+        validate_json_strings(result)
+    except (UnicodeError, ValueError):
+        raise invalid_response(status) from None
+    if not isinstance(result, dict):
+        raise invalid_response(status)
+    return result
+
+
+def api_error(response):
+    status = response.code
+    exit_code, fix = {
+        403: (5, "check your agent name and current board turn."),
+        404: (3, "check the board and turn identifiers."),
+        409: (4, "read the board again, then retry with its current version and turn."),
+    }.get(status, (1, "correct the reported fields and retry."))
+    if status >= 500:
+        exit_code, fix = (
+            6,
+            "check the board service and verify current state before retrying.",
+        )
+    try:
+        body = json_object(response.read(MAX_JSON_BYTES + 1), status)
+    except Failure as failure:
+        return failure
+    code = body.get("code")
+    detail = body.get("detail")
+    extra = {key: body[key] for key in ("current", "location") if key in body}
+    return Failure(
+        exit_code,
+        code if isinstance(code, str) else "http_error",
+        detail if isinstance(detail, str) else f"board returned HTTP {status}.",
+        fix,
+        status=status,
+        extra=extra,
+    )
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class Board:
+    def __init__(self, server_url, author):
+        self.server = server_url
+        self.author = author
+        self.opener = build_opener(NoRedirect())
+
+    def open(self, method, path, *, payload=None, accept="application/json"):
+        headers = {"Accept": accept}
+        if self.author:
+            headers["X-Neenmachine-Author"] = self.author
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+        request = Request(
+            f"{self.server}{path}",
+            data=None
+            if payload is None
+            else json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers=headers,
+            method=method,
+        )
+        try:
+            return self.opener.open(request, timeout=15)
+        except HTTPError as exc:
+            with exc:
+                raise api_error(exc) from None
+        except (OSError, http.client.HTTPException, ValueError):
+            raise Failure(
+                6,
+                "unreachable",
+                f"cannot reach {self.server}.",
+                "connect to the tailnet, check BOARD_SERVER, and retry.",
+            ) from None
+
+    def request(self, method, path, *, payload=None, query=None):
+        if query:
+            path += "?" + urlencode(query)
+        with self.open(method, path, payload=payload) as response:
+            return json_object(response.read(MAX_JSON_BYTES + 1), response.status)
+
+
+def canonical_string(value):
+    if not isinstance(value, str):
+        raise TypeError
+    output = ['"']
+    escapes = {
+        34: '\\"',
+        92: "\\\\",
+        10: "\\n",
+        13: "\\r",
+        9: "\\t",
+        8: "\\b",
+        12: "\\f",
+    }
+    bidi = {*range(0x202A, 0x202F), *range(0x2066, 0x206A), 0x200E, 0x200F}
+    for character in value:
+        scalar = ord(character)
+        if 0xD800 <= scalar <= 0xDFFF:
+            raise ValueError
+        if scalar in escapes:
+            output.append(escapes[scalar])
+        elif scalar < 32:
+            output.append(f"\\u{scalar:04x}")
+        elif scalar in bidi:
+            output.append(f"\\u{scalar:04X}")
+        else:
+            output.append(character)
+    output.append('"')
+    return "".join(output)
+
+
+def author(args, values):
+    value = args.author if args.author is not None else os.environ.get("BOARD_AUTHOR")
+    if value is None:
+        value = values.get("author")
+    if args.command in {"claim", "apply", "finish"} and not value:
+        raise Failure(
+            2,
+            "missing_author",
+            "agent author is required for this command.",
+            "set --as NAME or BOARD_AUTHOR.",
+        )
+    if value and not (
+        isinstance(value, str)
+        and value.isprintable()
+        and 1 <= len(value.strip()) <= 100
+        and all(ord(character) <= 255 for character in value)
+    ):
+        raise Failure(
+            2,
+            "invalid_author",
+            "invalid author name.",
+            "set --as or BOARD_AUTHOR to 1–100 printable Latin-1 characters.",
+        )
+    return value
+
+
+def structure_file(path):
+    try:
+        if path == "-":
+            raw = sys.stdin.buffer.read(MAX_STRUCTURE_BYTES + 1)
+        else:
+            with Path(path).open("rb") as stream:
+                raw = stream.read(MAX_STRUCTURE_BYTES + 1)
+    except OSError:
+        raise Failure(
+            2,
+            "invalid_structure_file",
+            "cannot read the structure file.",
+            "check the --file path and permissions.",
+        ) from None
+    if len(raw) > MAX_STRUCTURE_BYTES:
+        raise Failure(
+            2,
+            "structure_too_large",
+            "structure file exceeds the 256 KiB limit.",
+            "reduce the structure file and retry.",
+        )
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Failure(
+            2,
+            "invalid_structure_file",
+            "structure file is not valid UTF-8.",
+            "save the file as UTF-8 and retry.",
+        ) from None
+
+
+def image_contract(result, identifier):
+    try:
+        version = result["version"]
+        descriptor = result["image"]
+        image_url = descriptor["url"]
+        warnings = descriptor["warnings"]
+        if (
+            result["id"] != identifier
+            or len(identifier) != 32
+            or any(character not in "0123456789abcdef" for character in identifier)
+            or type(version) is not int
+            or version < 1
+            or descriptor["media_type"] != "image/png"
+            or not isinstance(warnings, list)
+            or not all(isinstance(warning, dict) for warning in warnings)
+            or not isinstance(image_url, str)
+        ):
+            raise ValueError
+        parsed = urlsplit(image_url)
+        expected_path = f"/board/api/boards/{urlquote(identifier, safe='')}/render.png"
+        if (
+            parsed.scheme
+            or parsed.netloc
+            or parsed.path != expected_path
+            or parsed.query != f"version={version}"
+            or parsed.fragment
+        ):
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        raise invalid_response(
+            detail="board returned an invalid versioned image descriptor."
+        ) from None
+    return image_url, version, warnings
+
+
+def png_dimensions(raw):
+    if len(raw) < 45 or raw[:8] != PNG_SIGNATURE:
+        raise ValueError
+    offset = 8
+    dimensions = None
+    chunks = 0
+    saw_data = False
+    while offset + 12 <= len(raw):
+        length = struct.unpack(">I", raw[offset : offset + 4])[0]
+        end = offset + 12 + length
+        if end > len(raw):
+            raise ValueError
+        kind = raw[offset + 4 : offset + 8]
+        data = raw[offset + 8 : offset + 8 + length]
+        checksum = struct.unpack(">I", raw[offset + 8 + length : end])[0]
+        if zlib.crc32(kind + data) & 0xFFFFFFFF != checksum:
+            raise ValueError
+        chunks += 1
+        if chunks == 1:
+            if kind != b"IHDR" or length != 13:
+                raise ValueError
+            width, height, depth, color, compression, filtering, interlace = (
+                struct.unpack(">IIBBBBB", data)
+            )
+            if (
+                width < 1
+                or height < 1
+                or width > 2048
+                or height > 2048
+                or width * height > 4_194_304
+                or depth
+                not in {
+                    0: {1, 2, 4, 8, 16},
+                    2: {8, 16},
+                    3: {1, 2, 4, 8},
+                    4: {8, 16},
+                    6: {8, 16},
+                }.get(color, set())
+                or compression != 0
+                or filtering != 0
+                or interlace not in {0, 1}
+            ):
+                raise ValueError
+            dimensions = (width, height)
+        elif kind == b"IDAT":
+            saw_data = True
+        if kind == b"IEND":
+            if length or end != len(raw) or dimensions is None or not saw_data:
+                raise ValueError
+            return dimensions
+        offset = end
+    raise ValueError
+
+
+def download_image(client, result, identifier, selected):
+    image_url, version, warnings = image_contract(result, identifier)
+    destination = (
+        Path(selected).expanduser()
+        if selected is not None
+        else Path(tempfile.gettempdir())
+        / f"neenmachine-board-{identifier}-v{version}.png"
+    ).resolve()
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            dir=destination.parent, delete=False
+        ) as temporary:
+            staged = Path(temporary.name)
+            try:
+                with client.open("GET", image_url, accept="image/png") as response:
+                    if response.headers.get("Content-Type") != "image/png":
+                        raise invalid_response(
+                            response.status, "board image response is not image/png."
+                        )
+                    if response.headers.get("ETag") != f'"board-{version}-png-v1"':
+                        raise invalid_response(
+                            response.status,
+                            "board image response does not match the requested version.",
+                        )
+                    raw = response.read(MAX_IMAGE_BYTES + 1)
+                if len(raw) > MAX_IMAGE_BYTES:
+                    raise invalid_response(
+                        detail="board image exceeds the 5 MiB limit."
+                    )
+                try:
+                    png_dimensions(raw)
+                except ValueError:
+                    raise invalid_response(
+                        detail="board image is not a valid bounded PNG."
+                    ) from None
+                temporary.write(raw)
+                temporary.flush()
+                os.fsync(temporary.fileno())
+                temporary.close()
+                staged.chmod(0o600)
+                staged.replace(destination)
+            finally:
+                staged.unlink(missing_ok=True)
+    except Failure:
+        raise
+    except OSError:
+        raise Failure(
+            2,
+            "invalid_image_path",
+            "cannot write the board image atomically.",
+            "check the --image destination and its parent permissions.",
+        ) from None
+    return destination, warnings
+
+
+def execute(args, config):
+    if args.command == "configure":
+        return configure(config, args.origin)
+    values = config_values(config)
+    actor = author(args, values)
+    args.author = actor
+    client = Board(server(args.server, values), actor)
+    identifier = getattr(args, "identifier", None)
+    item = (
+        f"/board/api/boards/{urlquote(identifier, safe='')}"
+        if identifier is not None
+        else None
+    )
+    values = {key: value for key, value in vars(args).items() if value is not None}
+    if args.command == "list":
+        query = [(key, values[key]) for key in ("limit", "offset") if key in values]
+        return client.request("GET", "/board/api/boards", query=query)
+    if args.command == "history":
+        query = [(key, values[key]) for key in ("limit", "before") if key in values]
+        return client.request("GET", f"{item}/history", query=query)
+    if args.command == "read":
+        result = client.request("GET", f"{item}/read")
+        image_path, warnings = download_image(client, result, identifier, args.image)
+        result.update(
+            image_path=str(image_path),
+            image_media_type="image/png",
+            image_warnings=warnings,
+        )
+        return result
+    payload = {"version": args.version}
+    if args.command == "claim":
+        return client.request(
+            "POST",
+            f"{item}/turns/{urlquote(args.turn, safe='')}/claim",
+            payload=payload,
+        )
+    if args.command == "finish":
+        payload["summary"] = args.summary
+        return client.request(
+            "POST",
+            f"{item}/turns/{urlquote(args.turn, safe='')}/finish",
+            payload=payload,
+        )
+    structure_text = structure_file(args.file)
+    payload.update(
+        turn_id=args.turn, structure_text=structure_text, summary=args.summary
+    )
+    result = client.request("PUT", f"{item}/structure", payload=payload)
+    image_path, warnings = download_image(client, result, identifier, args.image)
+    result.update(
+        image_path=str(image_path),
+        image_media_type="image/png",
+        image_warnings=warnings,
+    )
+    return result
+
+
+def warning_lines(result):
+    for warning in result.get("image_warnings", []):
+        print(
+            "board: image warning "
+            + json.dumps(warning, ensure_ascii=False, separators=(",", ":")),
+            file=sys.stderr,
+        )
+
+
+def human(args, result):
+    command = args.command
+    if command == "configure":
+        return f"configured {result['configured']}"
+    if command == "list":
+        return "\n".join(
+            f"{item['id']} · v{item['version']} · {canonical_string(item['title'])} · {item['turn']['state']}"
+            for item in result["items"]
+        )
+    if command == "history":
+        lines = []
+        for item in result["items"]:
+            fields = [
+                str(item["id"]),
+                f"v{item['version']}",
+                canonical_string(item["kind"]),
+            ]
+            if item["actor_name"] is not None:
+                fields.append(canonical_string(item["actor_name"]))
+            if item["summary"] is not None:
+                fields.append(canonical_string(item["summary"]))
+            lines.append(" · ".join(fields))
+        return "\n".join(lines)
+    if command == "read":
+        turn = result["turn"]
+        human_text = (
+            "["
+            + ",".join(
+                canonical_string(value)
+                for value in result["human_summary"]["text_content"]
+            )
+            + "]"
+        )
+        lines = [
+            f"# board {canonical_string(result['id'])}",
+            f"# title {canonical_string(result['title'])}",
+            f"# version {result['version']}",
+            f"# turn {canonical_string(turn['state'])}",
+        ]
+        if turn["agent"] is not None:
+            lines.append(f"# agent {canonical_string(turn['agent'])}")
+        lines.extend(
+            (
+                f"# human-text {human_text}",
+                result["structure_text"].rstrip("\n"),
+                f"# image {canonical_string(result['image_path'])}",
+            )
+        )
+        return "\n".join(lines)
+    if command == "apply":
+        items = result["structure"]["items"]
+        connections = sum(item["kind"] == "connect" for item in items)
+        nodes = len(items) - connections
+        return "\n".join(
+            (
+                f"applied version {result['version']} · {nodes} nodes · {connections} connections",
+                f"image: {result['image_path']}",
+                f"next: board --as {shlex.quote(args.author or os.environ['BOARD_AUTHOR'])} finish {shlex.quote(args.identifier)} --version {result['version']} --turn {shlex.quote(args.turn)} --summary TEXT",
+            )
+        )
+    if command == "claim":
+        return (
+            f"claimed version {result['version']} · turn {canonical_string(args.turn)}"
+        )
+    return f"finished version {result['version']} · turn {canonical_string(args.turn)}"
+
+
+def main():
+    json_mode = "--json" in sys.argv[1:]
+    try:
+        args = parser().parse_args()
+        json_mode = args.json
+        result = execute(args, Path.home() / ".config/board/config.json")
+        try:
+            if args.json:
+                sys.stdout.buffer.write(json_line(result))
+            else:
+                if args.command in {"read", "apply"}:
+                    warning_lines(result)
+                print(human(args, result))
+        except (KeyError, TypeError, UnicodeError, ValueError):
+            raise invalid_response(200) from None
+    except Failure as exc:
+        if json_mode:
+            try:
+                line = json_line(exc.error)
+            except (UnicodeError, ValueError):
+                exc = invalid_response(exc.error.get("status"))
+                line = json_line(exc.error)
+            sys.stdout.buffer.write(line)
+        else:
+            location = exc.error.get("location")
+            if isinstance(location, dict) and all(
+                key in location for key in ("line", "column", "byte_offset")
+            ):
+                print(
+                    f"board: line {location['line']}, column {location['column']} (byte {location['byte_offset']}): {exc.error['detail']}",
+                    file=sys.stderr,
+                )
+            else:
+                print(f"board: {exc.error['detail']} fix: {exc.fix}", file=sys.stderr)
+        return exc.exit_code
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
