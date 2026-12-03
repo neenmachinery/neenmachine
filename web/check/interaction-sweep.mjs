@@ -6,6 +6,14 @@ assert.ok(base, 'usage: bun run test:interactions http://127.0.0.1:<port>')
 
 const now = '2026-12-03T12:00:00Z'
 const emptyPage = { items: [], total: 0, limit: 50, offset: 0 }
+const taskProject = { id: '1'.repeat(32), key: 'UX', name: 'interaction sweep', description: '', archived: false, version: 1,
+  ticket_count: 24, open_ticket_count: 24, doc_count: 0, arc_count: 0, created_at: now, updated_at: now,
+  created_by: { name: 'sweep', login: null }, updated_by: { name: 'sweep', login: null } }
+const taskTickets = Array.from({ length: 24 }, (_, index) => ({
+  id: index.toString(16).padStart(32, '0'), key: `UX-${index + 1}`, number: index + 1, title: `ux route ticket ${index + 1}`,
+  status: 'todo', priority: 'none', labels: [], comment_count: 0, version: 1, created_at: now, updated_at: now,
+  project: { id: taskProject.id, key: taskProject.key, name: taskProject.name }, arc: null,
+}))
 const artifact = {
   id: 'ux-artifact-id', name: 'ux-route-artifact.bin', mime: 'application/octet-stream', kind: 'other', size: 12,
   sha256: 'a'.repeat(64), created_at: now, folder_id: null,
@@ -57,10 +65,10 @@ const fixtures = [
     responses: { '/relay/api/admin/messages': { items: [], next_cursor: null } },
   },
   {
-    label: 'tasks', path: '/tasks', sentinel: (page) => page.getByText('no projects yet. create a project first, then add tickets to it.', { exact: true }),
+    label: 'tasks', path: '/tasks', sentinel: (page) => page.getByText('ux route ticket 1', { exact: true }),
     responses: {
-      '/tasks/api/projects': emptyPage,
-      '/tasks/api/tickets': emptyPage,
+      '/tasks/api/projects': { ...emptyPage, items: [taskProject], total: 1 },
+      '/tasks/api/tickets': { ...emptyPage, items: taskTickets, total: taskTickets.length },
     },
   },
   {
@@ -82,6 +90,7 @@ const themes = ['light', 'dark']
 const browsers = [['chromium', chromium], ['webkit', webkit]]
 const inventory = []
 const brands = []
+const containment = []
 let matrixCases = 0
 let stateCount = 0
 
@@ -160,7 +169,33 @@ async function inspect(page, label, minimum, tabKey) {
   inventory.push(...items.measured)
 }
 
-async function exercise(page, fixture, matrix, label, tabKey) {
+async function assertScrollContainment(page, label, realWheel) {
+  const scrollers = await page.locator('*').evaluateAll((nodes) => nodes.flatMap((node, index) => {
+    const style = getComputedStyle(node)
+    const rect = node.getBoundingClientRect()
+    if (!/(auto|scroll)/.test(style.overflowY) || rect.width <= 0 || rect.height <= 0) return []
+    node.dataset.sweepScroller = String(index)
+    node.scrollTop = node.scrollHeight
+    return [{ id: String(index), name: node.className || node.tagName.toLowerCase() }]
+  }))
+
+  for (const { id } of realWheel ? scrollers : []) {
+    const scroller = page.locator(`[data-sweep-scroller="${id}"]`)
+    const box = await scroller.boundingBox()
+    if (!box) continue
+    await page.mouse.move(box.x + box.width / 2, box.y + Math.min(box.height - 1, box.height / 2))
+    await page.mouse.wheel(0, 1000)
+  }
+
+  const size = await page.evaluate(() => {
+    document.querySelectorAll('[data-sweep-scroller]').forEach((node) => node.removeAttribute('data-sweep-scroller'))
+    return { scrollHeight: document.scrollingElement?.scrollHeight, innerHeight }
+  })
+  assert.equal(size.scrollHeight, size.innerHeight, `${label}: document grew after scrolling app scrollers to their end`)
+  containment.push({ label, scrollers: scrollers.map(({ name }) => name), ...size })
+}
+
+async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
   await fixture.sentinel(page).waitFor({ state: 'visible' })
   if (!matrix.coarse) {
     const brand = await page.locator('.brand .nav-label').evaluate((node) => ({ width: node.clientWidth, fullWidth: node.scrollWidth }))
@@ -168,6 +203,7 @@ async function exercise(page, fixture, matrix, label, tabKey) {
     brands.push({ label, ...brand })
   }
   await inspect(page, `${label} loaded`, matrix.minimum, tabKey)
+  await assertScrollContainment(page, label, realWheel)
 
   await page.getByRole('button', { name: 'go to a page or search' }).click()
   await page.getByRole('dialog', { name: 'go to a page or search' }).waitFor()
@@ -211,7 +247,7 @@ for (const [browserName, browserType] of browsers) {
       assert.equal(coarse, matrix.coarse, `${browserName} ${matrix.name}: pointer fixture mismatch`)
       const label = `${browserName} ${matrix.name} ${colorScheme} ${fixture.label}`
       matrixCases++
-      await exercise(page, fixture, matrix, label, browserName === 'webkit' ? 'Alt+Tab' : 'Tab')
+      await exercise(page, fixture, matrix, label, browserName === 'webkit' ? 'Alt+Tab' : 'Tab', browserName !== 'webkit' || !matrix.coarse)
       assert.deepEqual(errors, [], `${label}: browser errors`)
       await context.close()
     }
@@ -238,3 +274,4 @@ const widestBrandText = Math.max(...brands.map(({ fullWidth }) => fullWidth))
 console.log(`PASS interaction sweep: ${matrixCases} route/browser/viewport/theme cases, ${stateCount} loaded/conditional states, ${inventory.length} primitive instances`)
 console.log(`targets: ${smallestWidth.toFixed(2)}px minimum width, ${smallestHeight.toFixed(2)}px minimum height`)
 console.log(`expanded desktop brand: ${narrowestBrand}px available for ${widestBrandText}px neenmachine label`)
+console.log(`scroll containment: ${containment.length}/${matrixCases} routes kept the document at the viewport height`)

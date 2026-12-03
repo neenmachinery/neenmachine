@@ -17,14 +17,14 @@ jobs:
         with:
           python-version: "3.12"
       - run: uv sync --locked
-      - run: uv run ruff check .
-      - run: uv run ruff format --check .
-      - run: uv run pytest
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.5"
       - run: bun install --frozen-lockfile
         working-directory: web
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pytest
       - run: bun run typecheck
         working-directory: web
       - run: bun run lint

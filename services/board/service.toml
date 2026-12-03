@@ -1,0 +1,4 @@
+name = "board"
+route = "/board"
+port = 8106
+public = false
