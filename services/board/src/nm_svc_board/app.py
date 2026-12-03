@@ -144,6 +144,19 @@ def _reject_constant(value: str) -> float:
     raise BoardError(422, "invalid_number", f"JSON constant {value} is not finite.")
 
 
+class _DuplicateKey(ValueError):
+    pass
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise _DuplicateKey(key)
+        result[key] = value
+    return result
+
+
 async def _mutation_payload[PayloadModel: BaseModel](
     request: Request, model: type[PayloadModel]
 ) -> PayloadModel:
@@ -153,9 +166,16 @@ async def _mutation_payload[PayloadModel: BaseModel](
             parse_int=_bounded_int,
             parse_float=_bounded_float,
             parse_constant=_reject_constant,
+            object_pairs_hook=_reject_duplicate_keys,
         )
     except BoardError:
         raise
+    except _DuplicateKey as exc:
+        raise BoardError(
+            422,
+            "invalid_request",
+            f"request body contains duplicate key {exc.args[0]}.",
+        ) from exc
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise BoardError(
             422, "invalid_request", "request body must be valid JSON."

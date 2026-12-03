@@ -71,14 +71,9 @@ function collect(node: ElkNode, ox: number, oy: number, kinds: Map<string, Seman
   }
 }
 
-export async function layoutBoard(document: SemanticDocument): Promise<LocalLayout> {
-  if (document.items.length === 0) return { items: [], bounds: null }
-  const result = await elk.layout(graph(document) as never) as unknown as ElkNode
-  const kinds = new Map(document.items.map(item => [item.id, item.kind]))
-  const output: LayoutItem[] = []
-  collect(result, 0, 0, kinds, output)
-  const geometry = new Map(output.map(item => [item.id, item]))
-  for (const item of document.items) if (item.kind === 'group') {
+function addGroups(document: SemanticDocument, output: LayoutItem[], geometry: Map<string, LayoutItem>): void {
+  for (const item of document.items) {
+    if (item.kind !== 'group') continue
     const members = item.members.map(id => geometry.get(id)!)
     const minX = Math.min(...members.map(member => member.x)) - 16
     const minY = Math.min(...members.map(member => member.y)) - 40
@@ -87,20 +82,48 @@ export async function layoutBoard(document: SemanticDocument): Promise<LocalLayo
     const group = { id: item.id, kind: item.kind, x: minX, y: minY, width: Math.max(maxX - minX, textSize(item.label).width), height: maxY - minY }
     output.push(group); geometry.set(item.id, group)
   }
+}
+
+function connectionGeometry(item: Extract<SemanticItem, { kind: 'connection' }>, edge: ElkEdge | undefined, geometry: Map<string, LayoutItem>): LayoutItem {
+  const section = edge?.sections?.[0]
+  const points = section ? [section.startPoint, ...(section.bendPoints ?? []), section.endPoint].map(point => [round(point.x), round(point.y)] as [number, number]) : fallback(geometry.get(item.from)!, geometry.get(item.to)!)
+  const xs = points.map(point => point[0]); const ys = points.map(point => point[1])
+  const minX = Math.min(...xs); const minY = Math.min(...ys)
+  const maxX = Math.max(...xs); const maxY = Math.max(...ys)
+  const label = item.label ? textSize(item.label) : null
+  return { id: item.id, kind: item.kind, x: minX, y: label ? minY - label.height : minY, width: Math.max(1, maxX - minX, label?.width ?? 0), height: Math.max(1, maxY - minY + (label?.height ?? 0)), points }
+}
+
+function addConnections(document: SemanticDocument, result: ElkNode, output: LayoutItem[], geometry: Map<string, LayoutItem>): void {
   const edges = new Map((result.edges ?? []).map(edge => [edge.id, edge]))
-  for (const item of document.items) if (item.kind === 'connection') {
-    const edge = edges.get(item.id)
-    const section = edge?.sections?.[0]
-    const points = section ? [section.startPoint, ...(section.bendPoints ?? []), section.endPoint].map(point => [round(point.x), round(point.y)] as [number, number]) : fallback(geometry.get(item.from)!, geometry.get(item.to)!)
-    const xs = points.map(point => point[0]); const ys = points.map(point => point[1])
-    const minX = Math.min(...xs); const minY = Math.min(...ys)
-    const maxX = Math.max(...xs); const maxY = Math.max(...ys)
-    const label = item.label ? textSize(item.label) : null
-    output.push({ id: item.id, kind: item.kind, x: minX, y: label ? minY - label.height : minY, width: Math.max(1, maxX - minX, label?.width ?? 0), height: Math.max(1, maxY - minY + (label?.height ?? 0)), points })
+  for (const item of document.items) {
+    if (item.kind !== 'connection') continue
+    output.push(connectionGeometry(item, edges.get(item.id), geometry))
   }
-  output.sort((a, b) => document.items.findIndex(item => item.id === a.id) - document.items.findIndex(item => item.id === b.id))
+}
+
+function bounds(output: LayoutItem[]): LocalLayout['bounds'] {
   const visible = output.filter(item => item.kind !== 'container' || item.width > 0)
-  return { items: output, bounds: { min_x: Math.min(...visible.map(item => item.x)), min_y: Math.min(...visible.map(item => item.y)), max_x: Math.max(...visible.map(item => item.x + item.width)), max_y: Math.max(...visible.map(item => item.y + item.height)) } }
+  return {
+    min_x: Math.min(...visible.map(item => item.x)),
+    min_y: Math.min(...visible.map(item => item.y)),
+    max_x: Math.max(...visible.map(item => item.x + item.width)),
+    max_y: Math.max(...visible.map(item => item.y + item.height)),
+  }
+}
+
+export async function layoutBoard(document: SemanticDocument): Promise<LocalLayout> {
+  if (document.items.length === 0) return { items: [], bounds: null }
+  const result = await elk.layout(graph(document) as never) as unknown as ElkNode
+  const kinds = new Map(document.items.map(item => [item.id, item.kind]))
+  const output: LayoutItem[] = []
+  collect(result, 0, 0, kinds, output)
+  const geometry = new Map(output.map(item => [item.id, item]))
+  addGroups(document, output, geometry)
+  addConnections(document, result, output, geometry)
+  const order = new Map(document.items.map((item, index) => [item.id, index]))
+  output.sort((a, b) => order.get(a.id)! - order.get(b.id)!)
+  return { items: output, bounds: bounds(output) }
 }
 
 function fallback(from: LayoutItem, to: LayoutItem): [number, number][] {

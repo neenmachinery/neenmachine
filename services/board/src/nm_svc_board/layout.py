@@ -67,33 +67,37 @@ def local_layout(document: dict[str, Any]) -> dict[str, Any]:
     return layout
 
 
-def _validate_layout(document: dict[str, Any], layout: dict[str, Any]) -> None:
-    expected = [(item["id"], item["kind"]) for item in document["items"]]
-    items = layout["items"]
-    if [(item["id"], item["kind"]) for item in items] != expected:
-        raise ValueError("layout items differ")
-    for item in items:
-        for key in ("x", "y", "width", "height"):
-            value = item[key]
-            if (
-                not isinstance(value, int)
-                or isinstance(value, bool)
-                or not math.isfinite(value)
-            ):
-                raise ValueError("layout number")
-        if item["width"] < 0 or item["height"] < 0:
-            raise ValueError("negative layout size")
-        if "points" in item and any(
-            not isinstance(point, list)
-            or len(point) != 2
-            or any(
-                not isinstance(value, int) or isinstance(value, bool) for value in point
-            )
-            for point in item["points"]
-        ):
-            raise ValueError("layout points")
-    bounds = layout["bounds"]
-    if not expected:
+def _integer(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _validate_layout_item(item: dict[str, Any]) -> None:
+    if any(not _integer(item[key]) for key in ("x", "y", "width", "height")):
+        raise ValueError("layout number")
+    if item["width"] < 0 or item["height"] < 0:
+        raise ValueError("negative layout size")
+    if "points" in item and any(
+        not isinstance(point, list)
+        or len(point) != 2
+        or any(not _integer(value) for value in point)
+        for point in item["points"]
+    ):
+        raise ValueError("layout points")
+
+
+def _geometry_bounds(items: list[dict[str, Any]]) -> dict[str, int]:
+    return {
+        "min_x": min(item["x"] for item in items),
+        "min_y": min(item["y"] for item in items),
+        "max_x": max(item["x"] + item["width"] for item in items),
+        "max_y": max(item["y"] + item["height"] for item in items),
+    }
+
+
+def _validate_layout_bounds(
+    bounds: Any, items: list[dict[str, Any]], *, empty: bool
+) -> None:
+    if empty:
         if bounds is not None:
             raise ValueError("empty layout bounds")
         return
@@ -104,19 +108,20 @@ def _validate_layout(document: dict[str, Any], layout: dict[str, Any]) -> None:
         "max_y",
     }:
         raise ValueError("layout bounds")
-    if any(
-        not isinstance(value, int) or isinstance(value, bool)
-        for value in bounds.values()
-    ):
+    if any(not _integer(value) for value in bounds.values()):
         raise ValueError("layout bounds numbers")
-    actual = {
-        "min_x": min(item["x"] for item in items),
-        "min_y": min(item["y"] for item in items),
-        "max_x": max(item["x"] + item["width"] for item in items),
-        "max_y": max(item["y"] + item["height"] for item in items),
-    }
-    if bounds != actual:
+    if bounds != _geometry_bounds(items):
         raise ValueError("layout bounds differ from item geometry")
+
+
+def _validate_layout(document: dict[str, Any], layout: dict[str, Any]) -> None:
+    expected = [(item["id"], item["kind"]) for item in document["items"]]
+    items = layout["items"]
+    if [(item["id"], item["kind"]) for item in items] != expected:
+        raise ValueError("layout items differ")
+    for item in items:
+        _validate_layout_item(item)
+    _validate_layout_bounds(layout["bounds"], items, empty=not expected)
 
 
 def place(

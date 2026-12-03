@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import expectedGeometry from './fixtures/board-layout.json'
 import { layoutBoard, type SemanticDocument } from '../src/boardLayout'
 
 const document: SemanticDocument = {
@@ -13,12 +14,11 @@ const document: SemanticDocument = {
   ],
 }
 
-test('layout is integer-valued and byte-deterministic', async () => {
-  const first = await layoutBoard(document)
-  const second = await layoutBoard(structuredClone(document))
-  expect(JSON.stringify(second)).toBe(JSON.stringify(first))
-  expect(first.items.map(item => item.id)).toEqual(document.items.map(item => item.id))
-  for (const item of first.items) for (const value of [item.x, item.y, item.width, item.height]) expect(Number.isInteger(value)).toBe(true)
+test('pinned ELK produces the exact cross-platform geometry fixture', async () => {
+  const result = await layoutBoard(document)
+  expect(result).toEqual(expectedGeometry)
+  expect(result.items.map(item => item.id)).toEqual(document.items.map(item => item.id))
+  for (const item of result.items) for (const value of [item.x, item.y, item.width, item.height]) expect(Number.isInteger(value)).toBe(true)
 })
 
 test('empty document has no geometry', async () => {

@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from nm_core.manifest import discover
 from nm_svc_board import render, storage
 from nm_svc_board.app import app
+from nm_svc_board.identity import is_reserved_agent_id
 from nm_svc_board.model import Author, BoardError
 from nm_svc_board.scene import PADDING, element_bounds, scene_bounds, validate_scene
 
@@ -1033,6 +1034,69 @@ def test_semantic_codec_canonical_escaping_locations_references_and_limits():
     )
 
 
+def _public_board_state(client, board_id):
+    return (
+        client.get(f"/board/api/boards/{board_id}/document").json(),
+        client.get(f"/board/api/boards/{board_id}/history").json(),
+    )
+
+
+def test_duplicate_json_keys_reject_before_every_mutation_and_leave_state_unchanged(
+    client,
+):
+    board = create(client)
+    board_id = board["id"]
+    unchanged = _public_board_state(client, board_id)
+
+    duplicate_handoff = client.post(
+        f"/board/api/boards/{board_id}/handoff",
+        content='{"version":1,"version":1}',
+        headers={"Content-Type": "application/json"},
+    )
+    assert (duplicate_handoff.status_code, duplicate_handoff.json()["code"]) == (
+        422,
+        "invalid_request",
+    )
+    assert _public_board_state(client, board_id) == unchanged
+
+    duplicate_scene = json.dumps(rectangle()).replace(
+        '"id": "shape"', '"id":"other","id":"shape"', 1
+    )
+    duplicate_save = client.put(
+        f"/board/api/boards/{board_id}/human",
+        content=f'{{"version":1,"elements":[{duplicate_scene}]}}',
+        headers={"Content-Type": "application/json"},
+    )
+    assert (duplicate_save.status_code, duplicate_save.json()["code"]) == (
+        422,
+        "invalid_request",
+    )
+    assert _public_board_state(client, board_id) == unchanged
+
+    turn_id, claimed = _handoff_claim(client, board)
+    active = _public_board_state(client, board_id)
+    structure = json.dumps('format board/v1\nnode api "API" shape box in root\n')
+    summary = json.dumps("duplicate boundary")
+    version = claimed["version"]
+    apply_bodies = [
+        f'{{"version":{version},"version":{version},"turn_id":"{turn_id}","structure_text":{structure},"summary":{summary}}}',
+        f'{{"version":{version},"turn_id":"{turn_id}","turn_id":"{turn_id}","structure_text":{structure},"summary":{summary}}}',
+        f'{{"version":{version},"turn_id":"{turn_id}","structure_text":{structure},"structure_text":{structure},"summary":{summary}}}',
+        f'{{"version":{version},"turn_id":"{turn_id}","structure_text":{structure},"summary":{summary},"extra":{{"scene":{{"id":"a","id":"b"}}}}}}',
+    ]
+    for body in apply_bodies:
+        rejected = client.put(
+            f"/board/api/boards/{board_id}/structure",
+            content=body,
+            headers={"Content-Type": "application/json", **_agent_headers()},
+        )
+        assert (rejected.status_code, rejected.json()["code"]) == (
+            422,
+            "invalid_request",
+        )
+        assert _public_board_state(client, board_id) == active
+
+
 def test_semantic_apply_request_cap_is_stable_json(client):
     board = create(client)
     response = client.put(
@@ -1079,6 +1143,53 @@ def _apply(
             "summary": "added API",
         },
     )
+
+
+def test_compiled_semantic_identity_is_board_scoped_locked_and_reserved_from_humans(
+    client,
+):
+    board = create(client)
+    turn_id, claimed = _handoff_claim(client, board)
+    applied = _apply(client, board["id"], turn_id, claimed["version"])
+    assert applied.status_code == 200, applied.text
+
+    compiled = storage.render_source(board["id"], applied.json()["version"])
+    assert len(compiled) == 2
+    assert all(element["locked"] for element in compiled)
+    assert all(is_reserved_agent_id(element["id"]) for element in compiled)
+    assert {element["customData"]["board"]["semanticId"] for element in compiled} == {
+        "api"
+    }
+    assert {element["customData"]["board"]["role"] for element in compiled} == {
+        "node",
+        "node-label",
+    }
+    other = create(client, "same semantic ids")
+    other_turn_id, other_claimed = _handoff_claim(client, other)
+    other_applied = _apply(client, other["id"], other_turn_id, other_claimed["version"])
+    assert other_applied.status_code == 200, other_applied.text
+    other_compiled = storage.render_source(other["id"], other_applied.json()["version"])
+    assert {element["id"] for element in compiled}.isdisjoint(
+        element["id"] for element in other_compiled
+    )
+
+    finished = client.post(
+        f"/board/api/boards/{board['id']}/turns/{turn_id}/finish",
+        json={"version": applied.json()["version"], "summary": "done"},
+        headers=_agent_headers(),
+    )
+    assert finished.status_code == 200, finished.text
+    unchanged = _public_board_state(client, board["id"])
+    collision = client.put(
+        f"/board/api/boards/{board['id']}/human",
+        json={
+            "version": finished.json()["version"],
+            "elements": [rectangle(compiled[0]["id"])],
+        },
+    )
+    assert (collision.status_code, collision.json()["code"]) == (422, "invalid_scene")
+    assert "reserved agent namespace" in collision.json()["detail"]
+    assert _public_board_state(client, board["id"]) == unchanged
 
 
 def test_agent_turn_apply_finish_exact_base_undo_and_persisted_anchor(client):

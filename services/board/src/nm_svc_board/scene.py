@@ -7,6 +7,7 @@ import sys
 from dataclasses import dataclass
 from typing import Any
 
+from .identity import is_reserved_agent_id
 from .model import BoardError
 
 MAX_SCENE_BYTES = 2 * 1024 * 1024
@@ -675,6 +676,8 @@ def validate_scene(raw: Any) -> tuple[list[dict[str, Any]], Bounds | None]:
     for index, element in enumerate(raw):
         if not isinstance(element, dict):
             raise _invalid(f"element {index} must be an object.")
+        if is_reserved_agent_id(element.get("id")):
+            raise _invalid(f"element {index} uses the reserved agent namespace.")
         for key in ("version", "versionNonce", "updated"):
             if key in element and (
                 isinstance(element[key], bool) or not isinstance(element[key], int)

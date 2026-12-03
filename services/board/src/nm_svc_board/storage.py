@@ -194,7 +194,9 @@ def _document(db: sqlite3.Connection, row: sqlite3.Row) -> dict:
     elements = json.loads(row["human_scene_json"])
     structure = json.loads(row["structure_json"])
     layout = json.loads(row["layout_json"])
-    warnings = image_warnings(elements + semantic_elements(structure, layout))
+    warnings = image_warnings(
+        elements + semantic_elements(row["id"], structure, layout)
+    )
     return {
         **_summary(row, turn),
         "elements": elements,
@@ -422,7 +424,7 @@ def render_source(board_id: str, version: int) -> list[dict]:
         elements = json.loads(row["human_scene_json"])
         structure = json.loads(row["structure_json"])
         layout = json.loads(row["layout_json"])
-        return elements + semantic_elements(structure, layout)
+        return elements + semantic_elements(board_id, structure, layout)
 
 
 def read_board(board_id: str) -> dict:
@@ -463,6 +465,7 @@ def read_board(board_id: str) -> dict:
                 "warnings": image_warnings(
                     elements
                     + semantic_elements(
+                        board_id,
                         json.loads(row["structure_json"]),
                         json.loads(row["layout_json"]),
                     )
