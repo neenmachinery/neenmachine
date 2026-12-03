@@ -60,6 +60,20 @@ def text(identifier="label", value="hello", **overrides):
     }
 
 
+def arrow(identifier="arrow", **overrides):
+    return {
+        **common(identifier, "arrow"),
+        "points": [[0, 0], [100, 60]],
+        "lastCommittedPoint": None,
+        "startBinding": None,
+        "endBinding": None,
+        "startArrowhead": None,
+        "endArrowhead": "arrow",
+        "elbowed": False,
+        **overrides,
+    }
+
+
 @pytest.fixture
 def client():
     with TestClient(app) as value:
@@ -210,6 +224,83 @@ def test_scene_filters_tombstones_and_rejects_unknown_external_content_bad_refer
     with pytest.raises(BoardError) as error:
         validate_scene([rectangle("origin"), rectangle("outlier", x=-10_000)])
     assert (error.value.status, error.value.body["code"]) == (413, "board_too_large")
+
+
+def test_renderer_preserves_every_start_and_end_arrowhead():
+    arrowheads = (
+        "arrow",
+        "bar",
+        "dot",
+        "triangle",
+        "triangle_outline",
+        "circle",
+        "circle_outline",
+        "diamond",
+        "diamond_outline",
+        "crowfoot_one",
+        "crowfoot_many",
+        "crowfoot_one_or_many",
+    )
+    for kind in arrowheads:
+        elements, _ = validate_scene([arrow(startArrowhead=kind, endArrowhead=kind)])
+        svg, _, _ = render.internal_svg(elements)
+        assert f'data-arrowhead="start-{kind}"' in svg
+        assert f'data-arrowhead="end-{kind}"' in svg
+    assert (
+        "<circle"
+        in render.internal_svg(
+            validate_scene([arrow(endArrowhead="circle_outline")])[0]
+        )[0]
+    )
+
+
+def test_renderer_unsafe_numbers_are_rejected_without_commit(client):
+    for field, value, expected in (
+        ("x", 1e307, (413, "board_too_large")),
+        ("angle", 1e307, (422, "invalid_scene")),
+    ):
+        board = create(client, f"unsafe {field}")
+        response = client.put(
+            f"/board/api/boards/{board['id']}/human",
+            json={"version": 1, "elements": [rectangle(**{field: value})]},
+        )
+        assert (response.status_code, response.json()["code"]) == expected
+        assert (
+            client.get(f"/board/api/boards/{board['id']}/document").json()["version"]
+            == 1
+        )
+
+
+def test_human_body_limit_precedes_json_parsing_and_scene_validation(
+    client, monkeypatch
+):
+    validated = False
+
+    def validate_scene(_elements):
+        nonlocal validated
+        validated = True
+        return [], None
+
+    monkeypatch.setattr(storage, "validate_scene", validate_scene)
+    board = create(client)
+    body = json.dumps(
+        {"version": 1, "elements": [{"padding": "x" * (2 * 1024 * 1024)}]},
+        separators=(",", ":"),
+    )
+    response = client.put(
+        f"/board/api/boards/{board['id']}/human",
+        content=(
+            body[index : index + 64 * 1024].encode()
+            for index in range(0, len(body), 64 * 1024)
+        ),
+        headers={"content-type": "application/json"},
+    )
+
+    assert (response.status_code, response.json()) == (
+        413,
+        {"code": "board_too_large", "detail": "human request exceeds the 2 MiB limit."},
+    )
+    assert validated is False
 
 
 def test_scene_validates_pressure_points_frames_and_finite_numbers():
