@@ -1,5 +1,5 @@
 import { type FormEvent, type KeyboardEvent as KeyEvent, type MouseEvent, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useLocation, useNavigation, useNavigationType, useRevalidator, useSearchParams } from 'react-router'
+import { data, Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useLocation, useNavigation, useNavigationType, useRevalidator, useSearchParams } from 'react-router'
 import { ListDetail, selectId } from '../ListDetail'
 import { Markdown } from '../Markdown'
 import { Ago, Time } from '../Time'
@@ -18,6 +18,8 @@ const pageSize = 50
 // The panel of `?id=new` is the create form of the current view; no project key, ticket key or doc id is "new".
 const NEW = 'new'
 
+const validLabel = (value: string) => value === '' || /^[a-z0-9][a-z0-9_-]{0,31}$/.test(value)
+
 const statusName = (status: string) => status.replace('_', ' ')
 const list = (value: string | null, allowed: readonly string[]) => (value ?? '').split(',').filter((part) => allowed.includes(part))
 const arcValue = (value: string | null, view: View) => {
@@ -34,7 +36,7 @@ export function readFilters(params: URLSearchParams) {
     project,
     status: list(params.get('status'), statuses) as Status[],
     priority: list(params.get('priority'), priorities) as Priority[],
-    label: (params.get('label') ?? '').trim().toLowerCase(),
+    label: params.get('label') ?? '',
     arc: view === 'tickets' && !project ? '' : arcValue(params.get('arc'), view),
     q: params.get('q') ?? '',
     archived: params.get('archived') === 'all',
@@ -52,7 +54,17 @@ async function orMissing<T>(load: Promise<T>, codes = ['project_not_found']): Pr
   }
 }
 
-export async function loader({ request: { url, signal } }: LoaderFunctionArgs) {
+export async function loader(args: LoaderFunctionArgs) {
+  try {
+    return await loadTasks(args)
+  } catch (error) {
+    if (error instanceof TypeError || (error instanceof ApiError && error.status >= 500)) throw error
+    if (error instanceof ApiError) throw data(error.message, { status: error.status })
+    throw data('the tasks service sent a response this page cannot read.', { status: 500 })
+  }
+}
+
+async function loadTasks({ request: { url, signal } }: LoaderFunctionArgs) {
   const filters = readFilters(new URL(url).searchParams)
   const { view, project, q, arc } = filters
   if (view === 'projects') {
@@ -60,7 +72,7 @@ export async function loader({ request: { url, signal } }: LoaderFunctionArgs) {
     return { filters, path, projects: [] as Project[], arcs: undefined as Arc[] | undefined, list: await get<Page<Project>>(path, isPage(isProject), signal) }
   }
   const path = view === 'tickets'
-    ? `/tickets?${query({ project, status: filters.status.join(','), priority: filters.priority.join(','), label: filters.label, arc, q, limit: String(pageSize) })}`
+    ? `/tickets?${query({ project, status: filters.status.join(','), priority: filters.priority.join(','), label: validLabel(filters.label) ? filters.label : undefined, arc, q, limit: String(pageSize) })}`
     : `${projectPath(project)}/docs?${query({ q, limit: String(pageSize) })}`
   // shortcut: the project pickers load the first 500 projects; page them when there are more.
   const [projects, rows, arcs] = await Promise.all([
@@ -225,9 +237,7 @@ export function Component() {
             options={[{ value: '', label: 'all arcs' }, { value: 'none', label: 'unassigned' }, ...arcOptions]} /></span>}
           <Choices label="status" all={statusOptions} value={filters.status} onChange={(value) => setFilter({ status: value.join(',') })} />
           <Choices label="priority" all={priorityOptions} value={filters.priority} onChange={(value) => setFilter({ priority: value.join(',') })} />
-          <input key={filters.label} className="input tasks-label-filter" type="search" aria-label="label" placeholder="label" defaultValue={filters.label}
-            autoComplete="off" spellCheck={false} onBlur={(event) => event.target.value.trim().toLowerCase() !== filters.label && setFilter({ label: event.target.value.trim().toLowerCase() })}
-            onKeyDown={(event) => event.key === 'Enter' && event.currentTarget.blur()} />
+          <LabelFilter key={filters.label} value={filters.label} onChange={(label) => setFilter({ label })} />
           {(project || filters.arc || filters.status.length > 0 || filters.priority.length > 0 || filters.label) && (
             <button type="button" className="button ghost filter-clear" onClick={(event) => {
               event.currentTarget.parentElement?.querySelector('button')?.focus()
@@ -251,6 +261,24 @@ export function Component() {
         onCreated={(doc) => created(doc.id, `created ${doc.title}.`)} onDeleted={(title) => deleted(`deleted ${title}.`)} onChanged={() => void revalidate()} />}
     </main>
   )
+}
+
+function LabelFilter({ value, onChange }: { value: string; onChange: (label: string) => void }) {
+  const [invalid, setInvalid] = useState(!validLabel(value))
+  return <>
+    <input className="input tasks-label-filter" type="search" aria-label="label" placeholder="label" defaultValue={value}
+      aria-invalid={invalid || undefined} aria-describedby={invalid ? 'tasks-label-error' : undefined}
+      autoComplete="off" spellCheck={false} onChange={(event) => { if (validLabel(event.currentTarget.value)) setInvalid(false) }}
+      onBlur={(event) => {
+        const label = event.currentTarget.value
+        if (!validLabel(label)) setInvalid(true)
+        else if (label !== value) onChange(label)
+      }}
+      onKeyDown={(event) => event.key === 'Enter' && event.currentTarget.blur()} />
+    {invalid && <p className="alert tasks-label-error" id="tasks-label-error" role="alert">
+      label must start with a letter or number and use only lowercase letters, numbers, _ or - (32 max)
+    </p>}
+  </>
 }
 
 // A multi-choice filter: a menu of checkboxes; the button names the chosen values.
@@ -303,7 +331,7 @@ function Tickets({ data, path, filters, projects, arcs, missing, onCreated, onDe
   const paging = usePaging(data, path, isTicketSummary)
   // Tickets are selected by their human key, so `?id=NM-12` opens even when NM-12 is not loaded.
   const rows = useMemo(() => paging.items.map((ticket) => ({ ...ticket, id: ticket.key })), [paging.items])
-  const filtered = filters.arc || filters.status.length || filters.priority.length || filters.label || filters.q
+  const filtered = filters.arc || filters.status.length || filters.priority.length || (validLabel(filters.label) && filters.label) || filters.q
   return (
     <ListDetail items={rows} group={(ticket) => statusName(ticket.status)}
       title={(ticket) => <><StatusGlyph status={ticket.status} /><span className="tasks-key">{ticket.key}</span><span className="row-title">{ticket.title}</span></>}
