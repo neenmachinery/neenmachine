@@ -1168,6 +1168,7 @@ dialog.palette::backdrop { background: var(--scrim); }
 @media (hover: hover) { .tasks-nested-list a:hover { background: var(--bg-hover); } }
 .tasks-nested-list a:focus-visible { outline-offset: -2px; }
 .tasks-nested-list .row-title { min-width: 0; overflow-wrap: anywhere; }
+.tasks-arc-row .row-title { flex: 1; }
 .tasks-arc-meta { display: flex; flex: none; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
 .tasks-progress { display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .tasks-progress-track { display: block; width: 56px; height: 4px; overflow: hidden; border-radius: 2px; background: var(--bg-group); }
@@ -1178,6 +1179,7 @@ dialog.palette::backdrop { background: var(--scrim); }
 .tasks-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 12px 0 0; }
 .tasks-controls .filter-pop { min-width: 12rem; }
 .tasks-empty { margin: 1.25rem 0 0; }
+.tasks-overview-error p { margin: 0 0 8px; }
 .tasks-audit { margin-top: 1rem; font-size: 12px; }
 .tasks-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 16px 0 0; }
 .tasks-confirm { margin-top: 16px; }
@@ -1192,6 +1194,9 @@ dialog.palette::backdrop { background: var(--scrim); }
 @media (pointer: coarse) {
   .tasks-toggle .button { height: var(--target); padding: 0 12px; font-size: 15px; }
   .tasks-choices label, .tasks-nested-list a { min-height: var(--target); }
+  .tasks-project-summary a, .tasks-overview-all {
+    display: inline-flex; box-sizing: border-box; min-width: var(--target); min-height: var(--target); align-items: center; justify-content: center;
+  }
 }
 .tasks-preview { min-height: 8rem; padding: 0 12px; border: 1px solid var(--line-control); border-radius: 4px; }
 .tasks-preview .markdown { margin-top: .75rem; }
@@ -1221,6 +1226,9 @@ dialog.tasks-dialog::backdrop { background: var(--scrim); }
   .tasks-label-filter { flex: 1 1 6rem; width: auto; }
   .tasks-arc-filter { display: block; flex: 1 1 100%; }
   .tasks-arc-filter .filter-menu, .tasks-arc-filter .filter-menu > .button { width: 100%; }
+  .tasks-arc-row .row-title {
+    display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal;
+  }
   .tasks-arc-meta { align-items: flex-end; flex-direction: column; gap: 2px; }
   .tasks-row { grid-template-columns: minmax(0, 1fr); }
 }

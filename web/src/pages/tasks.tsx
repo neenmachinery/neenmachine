@@ -483,7 +483,7 @@ function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { projectKey: 
           onSubmit={(fields) => patch(fields)} onCancel={() => { writes.reset(); setMode('view') }} />
       </> : <>
         <h2>{project.name}</h2>
-        <p className="meta">
+        <p className="meta tasks-project-summary">
           <Link to={tickets}>{plural(project.ticket_count, 'ticket')}</Link>
           <span>{project.open_ticket_count} open</span>
           <span>{plural(project.arc_count, 'arc')}</span>
@@ -509,26 +509,42 @@ function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { projectKey: 
 
 function ProjectOverview({ project }: { project: Project }) {
   const [content, setContent] = useState<{ arcs: Page<Arc>; tickets: Page<TicketSummary> } | { error: string }>()
+  const [attempt, setAttempt] = useState(0)
+  const [retrying, setRetrying] = useState(false)
+  const focusAfterRetry = useRef(false)
+  const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => {
     const controller = new AbortController()
     Promise.all([
       get<Page<Arc>>(`${projectPath(project.key)}/arcs?limit=${pageSize}`, isPage(isArc), controller.signal),
       get<Page<TicketSummary>>(`/tickets?${query({ project: project.key, arc: 'none', limit: String(pageSize) })}`, isPage(isTicketSummary), controller.signal),
     ]).then(([arcs, tickets]) => setContent({ arcs, tickets })).catch((error) => { if (!controller.signal.aborted) setContent({ error: failure(error) }) })
+      .finally(() => { if (!controller.signal.aborted) setRetrying(false) })
     return () => controller.abort()
-  }, [project.key])
+  }, [attempt, project.key])
+  useEffect(() => {
+    if (content && !('error' in content) && focusAfterRetry.current) {
+      focusAfterRetry.current = false
+      heading.current?.focus({ preventScroll: true })
+    }
+  }, [content])
   const nested = (arc: string) => `/tasks?view=projects&id=${encodeURIComponent(project.key)}&arc=${encodeURIComponent(arc)}`
   if (!content) return <p className="muted tasks-empty" role="status">loading arcs and unassigned tickets…</p>
-  if ('error' in content) return <p className="alert tasks-empty" role="alert">{content.error}</p>
+  if ('error' in content) return <div className="alert tasks-empty tasks-overview-error" role="alert" aria-busy={retrying}>
+    <p>{content.error}</p>
+    <button type="button" className="button" disabled={retrying} onClick={() => { focusAfterRetry.current = true; setRetrying(true); setAttempt((value) => value + 1) }}>
+      {retrying ? 'retrying…' : 'retry'}
+    </button>
+  </div>
   return <>
-    <div className="tasks-section-heading"><h3>arcs</h3><Link className="button" data-panel-opener="new-arc" to={nested(NEW)}>new arc</Link></div>
+    <div className="tasks-section-heading"><h3 ref={heading} tabIndex={-1}>arcs</h3><Link className="button" data-panel-opener="new-arc" to={nested(NEW)}>new arc</Link></div>
     {content.arcs.items.length ? <ul className="tasks-nested-list">
-      {content.arcs.items.map((arc) => <li key={arc.id}><Link data-panel-opener={`arc-${arc.id}`} to={nested(arc.id)}>
+      {content.arcs.items.map((arc) => <li key={arc.id}><Link className="tasks-arc-row" data-panel-opener={`arc-${arc.id}`} to={nested(arc.id)}>
         <ArcStatusGlyph status={arc.status} /><span className="row-title">{arc.title}</span><span className="tasks-arc-meta">{statusName(arc.status)} · <Progress arc={arc} /></span>
       </Link></li>)}
     </ul> : <p className="muted tasks-empty">no arcs yet.</p>}
     {content.arcs.total > content.arcs.items.length && <p className="muted tasks-hint">showing {content.arcs.items.length} of {content.arcs.total} arcs.</p>}
-    <div className="tasks-section-heading"><h3>unassigned tickets</h3><Link to={`/tasks?view=tickets&project=${encodeURIComponent(project.key)}&arc=none`}>view all</Link></div>
+    <div className="tasks-section-heading"><h3>unassigned tickets</h3><Link className="tasks-overview-all" to={`/tasks?view=tickets&project=${encodeURIComponent(project.key)}&arc=none`}>view all</Link></div>
     {content.tickets.items.length ? <ul className="tasks-nested-list">
       {content.tickets.items.map((ticket) => <li key={ticket.id}><Link to={`/tasks?view=tickets&project=${encodeURIComponent(project.key)}&arc=none&id=${encodeURIComponent(ticket.key)}`}>
         <StatusGlyph status={ticket.status} /><span className="tasks-key">{ticket.key}</span><span className="row-title">{ticket.title}</span>
