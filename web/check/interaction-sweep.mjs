@@ -248,6 +248,7 @@ async function checkModalShortcut(page, dialog) {
   const visible = page.getByRole('dialog', { includeHidden: true }).filter({ visible: true })
   const shortcut = await paletteShortcut(page)
   assert.equal(await visible.count(), 1, `${dialog}: expected one visible dialog before ${shortcut}`)
+  assert.equal(await dialog.and(page.locator('.dialog[data-open]')).getAttribute('aria-modal'), 'true', `${dialog}: open shared dialog must expose aria-modal="true"`)
   const before = await dialog.evaluateHandle((node) => ({ node, focus: document.activeElement, ariaHidden: node.getAttribute('aria-hidden') }))
   try {
     assert.ok(await before.evaluate(({ node, focus }) => node.contains(focus)), `${dialog}: focus must start inside the dialog`)

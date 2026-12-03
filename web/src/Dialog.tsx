@@ -46,7 +46,7 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
   }}>
     <Base.Portal>
       <Base.Backdrop className="dialog-backdrop" />
-      <Base.Popup className={`dialog ${className}`} aria-busy={busy || undefined}
+      <Base.Popup className={`dialog ${className}`} aria-modal="true" aria-busy={busy || undefined}
         initialFocus={intent === 'danger' || initialFocus === 'cancel' ? cancel : initialFocus === 'first' ? true : initialFocus}>
         <Base.Title className="dialog-title">{title}</Base.Title>
         {description && <Base.Description render={<div />}>{description}</Base.Description>}
