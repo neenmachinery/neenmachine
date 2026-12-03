@@ -401,6 +401,31 @@ class TestBoardCLIFakeHTTP(unittest.TestCase):
             (2, "missing_author"),
         )
 
+        config.write_text(
+            json.dumps({"server": self.url, "author": "configured-agent"}),
+            encoding="utf-8",
+        )
+        config.chmod(0o600)
+        self.reply(200, {"id": BOARD_ID, "version": 2})
+        configured_author = self.board(
+            "claim",
+            BOARD_ID,
+            "--version",
+            "1",
+            "--turn",
+            TURN_ID,
+            flags=["--json"],
+        )
+        self.assertEqual(configured_author.returncode, 0, configured_author.stderr)
+        self.expect(
+            "POST",
+            f"{API}/boards/{BOARD_ID}/turns/{TURN_ID}/claim",
+            author="configured-agent",
+            body={"version": 1},
+        )
+        self.value(self.board("configure", self.url, flags=["--json"]))
+        self.assertEqual(json.loads(config.read_text())["author"], "configured-agent")
+
         invalid_utf8 = self.home / "invalid.board"
         invalid_utf8.write_bytes(b"format board/v1\n\xff")
         invalid_file = self.board(
@@ -452,10 +477,15 @@ class TestBoardCLIFakeHTTP(unittest.TestCase):
         )
         self.assertEqual(destination.read_bytes(), b"keep")
         self.assertFalse(list(self.home.glob("tmp*")))
-        self.expect("GET", f"{API}/boards/{BOARD_ID}/read")
+        self.expect(
+            "GET",
+            f"{API}/boards/{BOARD_ID}/read",
+            author="configured-agent",
+        )
         self.expect(
             "GET",
             f"{API}/boards/{BOARD_ID}/render.png?version=3",
+            author="configured-agent",
             accept="image/png",
         )
 
@@ -468,10 +498,15 @@ class TestBoardCLIFakeHTTP(unittest.TestCase):
             (6, "invalid_response"),
         )
         self.assertEqual(destination.read_bytes(), b"keep")
-        self.expect("GET", f"{API}/boards/{BOARD_ID}/read")
+        self.expect(
+            "GET",
+            f"{API}/boards/{BOARD_ID}/read",
+            author="configured-agent",
+        )
         self.expect(
             "GET",
             f"{API}/boards/{BOARD_ID}/render.png?version=3",
+            author="configured-agent",
             accept="image/png",
         )
 

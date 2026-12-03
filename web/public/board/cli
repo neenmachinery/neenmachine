@@ -116,32 +116,53 @@ def origin(value):
     )
 
 
-def server(override, config):
+def config_values(config):
+    try:
+        values = json.loads(config.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeError, ValueError):
+        raise Failure(
+            2,
+            "invalid_config",
+            "cannot read the board config.",
+            "run 'board configure SERVER_URL' or fix the config file.",
+        ) from None
+    if not isinstance(values, dict):
+        raise Failure(
+            2,
+            "invalid_config",
+            "cannot read the board config.",
+            "run 'board configure SERVER_URL' or fix the config file.",
+        )
+    return values
+
+
+def server(override, values):
     value = override if override is not None else os.environ.get("BOARD_SERVER")
     if value is None:
-        try:
-            value = json.loads(config.read_text(encoding="utf-8"))["server"]
-            if not isinstance(value, str):
-                raise TypeError
-        except FileNotFoundError:
-            raise Failure(
-                2,
-                "missing_server",
-                "no server configured.",
-                "run 'board configure https://<machine>.<tailnet>.ts.net' or set BOARD_SERVER.",
-            ) from None
-        except (OSError, ValueError, KeyError, TypeError):
-            raise Failure(
-                2,
-                "invalid_config",
-                "cannot read the board config.",
-                "run 'board configure SERVER_URL' or set BOARD_SERVER.",
-            ) from None
+        value = values.get("server")
+    if value is None:
+        raise Failure(
+            2,
+            "missing_server",
+            "no server configured.",
+            "run 'board configure https://<machine>.<tailnet>.ts.net' or set BOARD_SERVER.",
+        )
+    if not isinstance(value, str):
+        raise Failure(
+            2,
+            "invalid_config",
+            "cannot read the board config.",
+            "run 'board configure SERVER_URL' or fix the config file.",
+        )
     return origin(value)
 
 
 def configure(config, value):
     value = origin(value)
+    values = config_values(config)
+    values["server"] = value
     try:
         config.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
@@ -149,7 +170,7 @@ def configure(config, value):
         ) as temporary:
             staged = Path(temporary.name)
             try:
-                json.dump({"server": value}, temporary)
+                json.dump(values, temporary)
                 temporary.write("\n")
                 temporary.close()
                 staged.chmod(0o600)
@@ -292,8 +313,10 @@ def canonical_string(value):
     return "".join(output)
 
 
-def author(args):
+def author(args, values):
     value = args.author if args.author is not None else os.environ.get("BOARD_AUTHOR")
+    if value is None:
+        value = values.get("author")
     if args.command in {"claim", "apply", "finish"} and not value:
         raise Failure(
             2,
@@ -302,7 +325,8 @@ def author(args):
             "set --as NAME or BOARD_AUTHOR.",
         )
     if value and not (
-        value.isprintable()
+        isinstance(value, str)
+        and value.isprintable()
         and 1 <= len(value.strip()) <= 100
         and all(ord(character) <= 255 for character in value)
     ):
@@ -490,8 +514,10 @@ def download_image(client, result, identifier, selected):
 def execute(args, config):
     if args.command == "configure":
         return configure(config, args.origin)
-    actor = author(args)
-    client = Board(server(args.server, config), actor)
+    values = config_values(config)
+    actor = author(args, values)
+    args.author = actor
+    client = Board(server(args.server, values), actor)
     identifier = getattr(args, "identifier", None)
     item = (
         f"/board/api/boards/{urlquote(identifier, safe='')}"
