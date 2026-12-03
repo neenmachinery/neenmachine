@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict'
+import { chromium, webkit } from 'playwright'
+
+const base = process.argv[2]
+assert.ok(base, 'usage: node check/board-dialog.mjs http://127.0.0.1:<port>')
+const id = 'a'.repeat(32)
+const board = {
+  id, title: 'modal regression board', version: 1, change_cursor: 1,
+  turn: { state: 'human', turn_id: null, agent: null },
+  elements: [], structure: { items: [] }, layout: { items: [], bounds: null },
+}
+const failures = []
+for (const [engine, type] of Object.entries({ chromium, webkit })) {
+  const browser = await type.launch()
+  try {
+    for (const [trigger, title] of [['details', 'board details'], ['hand to agent', 'hand to agent']]) {
+      const label = `${engine} ${title}`
+      const page = await browser.newPage({ reducedMotion: 'reduce', serviceWorkers: 'block' })
+      page.setDefaultTimeout(5000)
+      try {
+        await page.addInitScript(() => Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' }))
+        await page.route('**/board/api/**', route => {
+          if (new URL(route.request().url()).pathname.endsWith('/document')) return route.fulfill({ json: board })
+          return route.fulfill({ contentType: 'text/event-stream', body: ': heartbeat\n\n' })
+        })
+        await page.goto(new URL(`/board/${id}`, base).href)
+        const opener = page.getByRole('button', { name: trigger, exact: true })
+        const dialogs = page.getByRole('dialog', { includeHidden: true })
+        // Look in the DOM as well as the accessible tree: the old palette was mounted but hidden.
+        const palette = dialogs.filter({ hasText: 'go to a page or search' })
+        const modal = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
+        await opener.focus()
+        await page.keyboard.press('Enter')
+        await modal.waitFor()
+        await page.keyboard.press('Meta+k')
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+        assert.equal(await palette.count(), 0, `${label}: Cmd+K must not mount a palette behind the board dialog`)
+        assert.equal(await modal.evaluate(node => node.contains(document.activeElement) && !document.activeElement.closest('[aria-hidden="true"]')), true, `${label}: focus must stay accessible inside the board dialog`)
+        await page.keyboard.press('Escape')
+        await modal.waitFor({ state: 'hidden' })
+        await opener.and(page.locator(':focus')).waitFor()
+        assert.equal(await dialogs.count(), 0, `${label}: first Escape must leave no modal mounted`)
+        assert.equal(await opener.evaluate(node => node.closest('[aria-hidden="true"]')), null, `${label}: restored focus must not be aria-hidden`)
+        console.log(`pass: ${label}`)
+      } catch (error) {
+        failures.push(error)
+        console.error(error)
+      } finally {
+        await page.close()
+      }
+    }
+  } finally {
+    await browser.close()
+  }
+}
+assert.equal(failures.length, 0, 'board modal regression')

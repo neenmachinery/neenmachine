@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { Excalidraw, convertToExcalidrawElements } from '@excalidraw/excalidraw'
 import type { ExcalidrawImperativeAPI } from '@excalidraw/excalidraw/types'
 import '@excalidraw/excalidraw/index.css'
-import { blockedProofInputs, saveProofRequest } from './schema'
+import { blockedProofInputs, saveProofRequest } from '../../src/boardScene'
 
 const group = 'proof-group'
 const generated = convertToExcalidrawElements([
