@@ -256,6 +256,12 @@ def _validate_geometry(raw: dict[str, Any], identifier: str) -> None:
     _validate_roundness(raw, identifier)
 
 
+def _visible_color(value: str) -> bool:
+    return value != "transparent" and not (
+        len(value) == 5 and value[-1] == "0" or len(value) == 9 and value[-2:] == "00"
+    )
+
+
 def _validate_style(raw: dict[str, Any], identifier: str) -> None:
     if (
         isinstance(raw["seed"], bool)
@@ -263,9 +269,16 @@ def _validate_style(raw: dict[str, Any], identifier: str) -> None:
         or not 0 <= raw["seed"] < 2**31
     ):
         raise _invalid(f"element {identifier} seed is outside the canvas PRNG range.")
-    for key in ("strokeColor", "backgroundColor"):
-        if not isinstance(raw[key], str) or not _COLOR.fullmatch(raw[key]):
-            raise _invalid(f"element {identifier} {key} is not a safe color.")
+    if not isinstance(raw["strokeColor"], str) or not _COLOR.fullmatch(
+        raw["strokeColor"]
+    ):
+        raise _invalid(f"element {identifier} strokeColor is not a safe color.")
+    if not _visible_color(raw["strokeColor"]):
+        raise _invalid(f"element {identifier} strokeColor must be visible.")
+    if not isinstance(raw["backgroundColor"], str) or not _COLOR.fullmatch(
+        raw["backgroundColor"]
+    ):
+        raise _invalid(f"element {identifier} backgroundColor is not a safe color.")
     if raw["fillStyle"] not in {"hachure", "cross-hatch", "solid", "zigzag"} or raw[
         "strokeStyle"
     ] not in {"solid", "dashed", "dotted"}:
@@ -382,14 +395,21 @@ def _validate_freedraw(raw: dict[str, Any], identifier: str) -> None:
         _number(pressure, f"element {identifier} pressure", sys.float_info.min, 1)
 
 
+def _validate_canvas_text(value: Any, label: str) -> None:
+    if (
+        not isinstance(value, str)
+        or not value.strip()
+        or "\r" in value
+        or "\t" in value
+        or len(value) > 5000
+        or _byte_length(value, label) > 20_000
+    ):
+        raise _invalid(f"{label} is not finalized canvas text.")
+
+
 def _validate_text(raw: dict[str, Any], identifier: str) -> None:
     text = raw.get("text")
-    if (
-        not isinstance(text, str)
-        or len(text) > 5000
-        or _byte_length(text, f"element {identifier} text") > 20_000
-    ):
-        raise _invalid(f"element {identifier} text exceeds its limit.")
+    _validate_canvas_text(text, f"element {identifier} text")
     _number(raw.get("fontSize"), f"element {identifier} fontSize", 1, 512)
     line_heights = {5: 1.25, 6: 1.35, 8: 1.15}
     if raw.get("fontFamily") not in line_heights:
@@ -401,12 +421,7 @@ def _validate_text(raw: dict[str, Any], identifier: str) -> None:
             f"element {identifier} lineHeight does not match its canvas font."
         )
     original = raw.get("originalText")
-    if (
-        not isinstance(original, str)
-        or len(original) > 5000
-        or _byte_length(original, f"element {identifier} originalText") > 20_000
-    ):
-        raise _invalid(f"element {identifier} originalText exceeds its limit.")
+    _validate_canvas_text(original, f"element {identifier} originalText")
     if not isinstance(raw.get("autoResize"), bool):
         raise _invalid(f"element {identifier} autoResize must be boolean.")
     if raw.get("textAlign") not in {"left", "center", "right"} or raw.get(

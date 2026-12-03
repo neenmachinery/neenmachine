@@ -169,7 +169,7 @@ function replaceUnsupportedSvgText(svg: string, ranges: [number, number][]): { s
     let rendered = ''
     for (const scalarText of decodeXmlText(text).replaceAll('\t', '    ')) {
       const scalar = scalarText.codePointAt(0)!
-      if (scalar === 0x0A || supported(scalar, ranges) && (scalar >= 0x20 || scalar === 0x0D)) rendered += scalarText
+      if (scalar === 0x0A || supported(scalar, ranges) && scalar >= 0x20) rendered += scalarText
       else { rendered += '\uFFFD'; unsupported.push(scalar); replacementCount += 1 }
     }
     return `${open}${escapeText(rendered)}${close}`
