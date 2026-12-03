@@ -5,8 +5,10 @@ import { Radio as BaseRadio } from '@base-ui/react/radio'
 import { RadioGroup as BaseRadioGroup } from '@base-ui/react/radio-group'
 import { Select as BaseSelect } from '@base-ui/react/select'
 import { Tooltip as BaseTooltip } from '@base-ui/react/tooltip'
-import { Children, isValidElement, type ReactElement, type ReactNode, type RefObject, useId, useRef } from 'react'
-import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
+import { Children, isValidElement, lazy, type ReactElement, type ReactNode, type RefObject, Suspense, useId, useRef } from 'react'
+import type { VirtuosoHandle } from 'react-virtuoso'
+
+const VirtualChoiceRows = lazy(() => import('react-virtuoso').then(({ Virtuoso }) => ({ default: Virtuoso<ChoiceOption> })))
 
 export type ChoiceOption = {
   value: string
@@ -73,10 +75,12 @@ function ComboList({ listRef }: { listRef?: RefObject<VirtuosoHandle | null> }) 
   return <>
     <BaseCombobox.Empty className="choice-empty">no options</BaseCombobox.Empty>
     <BaseCombobox.List className="choice-list">
-      {listRef && options.length > 0 ? <Virtuoso ref={listRef} className="choice-virtual"
-        style={{ height: `min(${options.length * 44}px, 19rem, var(--available-height, 50dvh))` }} data={options}
-        computeItemKey={(_, option) => option.value} overscan={160}
-        itemContent={(index, option) => <ComboItem option={option} index={index} count={options.length} />} />
+      {listRef && options.length > 0 ? <Suspense fallback={<div className="choice-empty" role="status">loading options…</div>}>
+        <VirtualChoiceRows ref={listRef} className="choice-virtual"
+          style={{ height: `min(${options.length * 44}px, 19rem, var(--available-height, 50dvh))` }} data={options}
+          computeItemKey={(_, option) => option.value} overscan={160}
+          itemContent={(index, option) => <ComboItem option={option} index={index} count={options.length} />} />
+      </Suspense>
         : options.map((option, index) => <ComboItem key={option.value} option={option} index={listRef ? index : undefined} />)}
     </BaseCombobox.List>
   </>
@@ -178,7 +182,8 @@ export function RadioGroup({ label, value, options, onValueChange, disabled = fa
   onValueChange: (value: string) => void
   disabled?: boolean
 }) {
-  return <fieldset className="choice-radio-field"><legend>{label}</legend><BaseRadioGroup className="choice-radio-group" value={value}
+  const legendId = useId()
+  return <fieldset className="choice-radio-field"><legend id={legendId}>{label}</legend><BaseRadioGroup aria-labelledby={legendId} className="choice-radio-group" value={value}
     onValueChange={onValueChange} disabled={disabled}>{options.map((option) => <label className="choice-check-label" key={option.value}>
       <BaseRadio.Root className="choice-box choice-radio" data-ui="choice-radio" value={option.value} disabled={option.disabled}>
         <BaseRadio.Indicator className="choice-radio-mark" />

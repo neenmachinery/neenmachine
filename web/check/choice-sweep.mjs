@@ -31,6 +31,7 @@ for (const [browserName, engine] of browsers) {
         const label = `${browserName} ${matrix.name} ${state.name}`
         await page.goto(`${base}/check/choices-harness.html?${state.query}`)
         await page.locator('[data-loaded]').waitFor()
+        assert.equal(await page.getByRole('radiogroup', { name: 'display density', exact: true }).count(), 1, `${label}: radiogroup is named by its visible legend`)
         const metrics = await page.locator('[data-ui]').evaluateAll((nodes, minimum) => ({
           undersized: nodes.filter((node) => { const box = node.getBoundingClientRect(); return box.width + .01 < minimum || box.height + .01 < minimum }).map((node) => `${node.getAttribute('data-ui')}:${node.getAttribute('aria-label') || node.textContent}`),
           clipped: nodes.filter((node) => { const style = getComputedStyle(node); return style.overflow === 'hidden' || style.overflowX === 'hidden' || style.overflowY === 'hidden' }).map((node) => node.outerHTML),
