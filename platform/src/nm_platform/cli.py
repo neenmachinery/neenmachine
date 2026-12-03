@@ -13,6 +13,7 @@ from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
+from nm_core.backup import create_backup
 from nm_core.config import data_dir, load_env, log_dir
 from nm_core.manifest import LOOPBACK, Manifest, discover
 from nm_core.runs import Runs
@@ -180,6 +181,7 @@ def parser() -> argparse.ArgumentParser:
     for command in ("up", "down"):
         commands.add_parser(command).add_argument("name", nargs="?")
     commands.add_parser("status")
+    commands.add_parser("backup", help="back up service databases to NM_BACKUP_DIR")
     commands.add_parser("doctor", help="check deployment trust and configuration")
     commands.add_parser(
         "expose", help="share gateway, hosted Achilles, and pages on the tailnet"
@@ -240,6 +242,8 @@ def run(args: argparse.Namespace) -> int | None:
             _down(args.name, manifests, home)
         case "status":
             _status(manifests, home)
+        case "backup":
+            print(f"backup: {create_backup(manifests.values())}")
         case "doctor":
             state_dir = local_path(REPO / ".nm", REPO)
             config = local_path(state_dir / "Caddyfile", state_dir)

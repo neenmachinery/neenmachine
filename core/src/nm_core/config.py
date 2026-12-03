@@ -2,7 +2,7 @@
 
 import os
 import re
-from collections.abc import MutableMapping
+from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 
 _ASSIGNMENT = re.compile(r"(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)")
@@ -66,9 +66,9 @@ def require_secret(name: str) -> str:
     return value
 
 
-def data_dir() -> Path:
+def data_dir(*, environ: Mapping[str, str] = os.environ) -> Path:
     """Return NM_DATA_DIR, or ~/.neenmachine/data when unset or empty."""
-    return Path(os.environ.get("NM_DATA_DIR") or "~/.neenmachine/data").expanduser()
+    return Path(environ.get("NM_DATA_DIR") or "~/.neenmachine/data").expanduser()
 
 
 def log_dir() -> Path:

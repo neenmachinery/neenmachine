@@ -1,3 +1,8 @@
 name = "dashboard"
 route = "/"
 port = 8100
+
+[[schedule]]
+name = "nightly-backup"
+cron = "30 3 * * *"
+target = "nm_svc_dashboard.app:nightly_backup"

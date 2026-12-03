@@ -18,7 +18,7 @@ def test_agents_operations_match_cli(monkeypatch):
         r"\btailscale[ \t]+(?:serve|funnel)\b", instructions, re.IGNORECASE
     ), "use bin/nm for tailnet operations in AGENTS.md"
     commands = set(re.findall(r"\bbin/nm ([a-z][a-z0-9-]*)\b", instructions))
-    assert {"doctor", "expose", "unexpose"} <= commands
+    assert {"backup", "doctor", "expose", "unexpose"} <= commands
     for command in sorted(commands):
         monkeypatch.setattr(sys, "argv", ["nm", command, "--help"])
         with pytest.raises(SystemExit) as result:
@@ -390,6 +390,7 @@ def test_only_the_deploy_checkout_changes_live_state(
         raise OSError("stop after reaching launchd")
 
     monkeypatch.setattr(cli, "Jobs", jobs)
+    monkeypatch.setattr(cli, "create_backup", lambda _: live.append("backup"))
     monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: live.append(a[0][0]))
     monkeypatch.setattr(sys, "argv", ["nm", command])
 

@@ -3,6 +3,7 @@ import os
 import plistlib
 import subprocess
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -184,6 +185,10 @@ def test_doctor_reports_problems_without_values(
         )
 
     monkeypatch.setattr(cli.subprocess, "run", execute)
+    monkeypatch.setattr(
+        "nm_platform.doctor.latest_backup",
+        lambda *_: datetime.now(UTC) - timedelta(hours=1),
+    )
     monkeypatch.setattr(sys, "argv", ["nm", "doctor"])
     assert cli.main() == (0 if message == "Funnel off" else 1)
     output = capsys.readouterr()
@@ -316,6 +321,10 @@ def test_doctor_checks_artifacts_root(
         "nm_platform.doctor._read_json",
         lambda *args: adapted_caddy() if args[0] == "caddy" else serve_status(),
     )
+    monkeypatch.setattr(
+        "nm_platform.doctor.latest_backup",
+        lambda *_: datetime.now(UTC) - timedelta(hours=1),
+    )
     result = cli.doctor(
         tmp_path,
         tmp_path,
@@ -344,6 +353,8 @@ def test_doctor_checks_artifacts_root(
     ("drift", "diagnostic"),
     [
         (None, "Serve HTTPS 10000 (pages): exact target"),
+        ("backup stale", "stale (limit 36h)"),
+        ("backup missing", "no complete backup sets yet"),
         ("gateway target", "Serve HTTPS 443 (gateway): missing or unexpected"),
         (
             "Achilles target",
@@ -420,6 +431,18 @@ def test_doctor_checks_serve_and_launch_agreement(
         "nm_platform.doctor._read_json",
         lambda *args: caddy if args[0] == "caddy" else status,
     )
+    monkeypatch.setenv("NM_BACKUP_DIR", "/backup-ssd/snapshots")
+
+    def latest_backup(data, destination):
+        assert data == Path(os.environ["NM_DATA_DIR"])
+        assert destination == "/backup-ssd/snapshots"
+        if drift == "backup missing":
+            raise ValueError("no complete backup sets yet")
+        return datetime.now(UTC) - timedelta(
+            hours=37 if drift == "backup stale" else 24
+        )
+
+    monkeypatch.setattr("nm_platform.doctor.latest_backup", latest_backup)
     assert cli.doctor(
         tmp_path,
         tmp_path,
@@ -429,6 +452,8 @@ def test_doctor_checks_serve_and_launch_agreement(
     ) == (0 if drift is None else 1)
     output = capsys.readouterr().out
     assert diagnostic in output
+    if drift is None:
+        assert "(24.0h old)" in output
     if drift == "reset":
         assert "Serve HTTPS 8443 (hosted Achilles): missing or unexpected" in output
         assert "Serve HTTPS 10000 (pages): missing or unexpected" in output

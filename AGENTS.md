@@ -50,12 +50,13 @@ each service serves only `<route>/api`, `<route>/api/*`, and `GET <route>/health
 
 ## manage services
 
-run these commands on macOS with Bun and Caddy on `PATH` and an active user GUI session. only `status`, `doctor`, `logs`, `runs`, and `new` may run outside the deploy checkout (`READ_ONLY` in `platform/src/nm_platform/cli.py`). every other command, including `up`, `down`, `expose`, and `unexpose`, refuses to run from any checkout other than `~/fun/machine/.worktrees/deploy` (`DEPLOY`), and the error names that path:
+run these commands on macOS with Bun and Caddy on `PATH` and an active user GUI session. only `status`, `doctor`, `logs`, `runs`, and `new` may run outside the deploy checkout (`READ_ONLY` in `platform/src/nm_platform/cli.py`). every other command, including `up`, `down`, `backup`, `expose`, and `unexpose`, refuses to run from any checkout other than `~/fun/machine/.worktrees/deploy` (`DEPLOY`), and the error names that path:
 
 - `bin/nm up [name]`: sync the Python workspace with `uv sync --locked`, then install locked web dependencies and build the app. a failed sync or build leaves `web/dist` unchanged. activate the selected service (all if omitted), dashboard, and Caddy. wait up to about 30 seconds for HTTP 200 from each activated service's `/healthz` route on loopback. on timeout, exit nonzero and name the services that did not respond with 200; there is no automatic rollback. the gateway uses `NM_GATEWAY_PORT` (default `8080`).
 - `bin/nm down [name]`: stop the selected service and remove its LaunchAgent. omit the name to also stop Caddy. run `down` before removing a service from the checkout.
 - `bin/nm status`: show each job's launchd state and probe service health directly on loopback.
-- `bin/nm doctor`: check secret names (present or missing), `.env` permissions, rendered loopback listeners, launchd jobs, pages origin, all three exact Serve HTTPS mappings, and whether Funnel is off. read-only; exits nonzero on problems.
+- `bin/nm doctor`: check secret names (present or missing), `.env` permissions, rendered loopback listeners, launchd jobs, pages origin, all three exact Serve HTTPS mappings, whether Funnel is off, and whether the newest complete SQLite backup is at most 36 hours old. read-only; exits nonzero on problems.
+- `bin/nm backup`: make a complete SQLite snapshot set now from the deploy checkout.
 - `bin/nm logs <name> [-f]`: show stdout and stderr from `NM_LOG_DIR` (`~/.neenmachine/logs` by default). use `caddy` for gateway logs.
 
 only the deploy checkout may talk to the live Caddy admin port (`127.0.0.1:2019`) or the `dev.neenmachine.*` launchd jobs. everywhere else, set `NM_CADDY_ADMIN_PORT` to a free loopback port and pass `--address 127.0.0.1:<that port>` to every `caddy reload` or `caddy stop`: without `--address`, both fall back to the live `localhost:2019`, even with `admin off`. use `off` only for a Caddy you never reload or stop (the test suite sets it). to change `NM_CADDY_ADMIN_PORT` on a running deploy, run `bin/nm down` and then `bin/nm up`.
@@ -80,6 +81,16 @@ use absolute paths under your home directory for custom `NM_HOME`, `NM_LOG_DIR`,
 - rolling back artifacts to a revision before the folders release breaks uploads: the old code inserts by position, and the table now has a `folder_id` column. forward-fix instead.
 - stop: `bin/nm unexpose` resets the entire host's Serve configuration, removing the gateway, hosted Achilles, and pages mappings together. `bin/nm expose` restores all three from the same settings. use `bin/nm down` separately to stop neenmachine processes. neither exposure command starts or stops hosted Achilles.
 - after an approved exposure change, run `bin/nm doctor` from deploy. verify the gateway, hosted Achilles, and an approved published pages URL from a tailnet client; verify the pages upstream receives no Tailscale identity headers. testing reset and restoration interrupts all three endpoints and needs separate approval.
+
+## sqlite backup and restore
+
+before `bin/nm up`, set `NM_BACKUP_DIR` in the deploy `.env` or exported environment to an existing absolute directory on the mounted external SSD. the dashboard backs up SQLite nightly at 03:30 local time. only the latest 30 complete `nm-backup-*` sets are kept; manual backups count toward that limit. artifact blobs are not included.
+
+from deploy, restore only the affected database:
+
+1. choose `<name>.db` from a complete set and run `sqlite3 -readonly "$snapshot" 'PRAGMA integrity_check;'`; proceed only if it returns exactly `ok`.
+2. run `bin/nm down <name>` and confirm the service is stopped. move its old database and any `-wal`, `-shm`, or `-journal` files aside together so no old SQLite journal can be replayed against the restored database.
+3. copy the verified snapshot to `$NM_DATA_DIR/<name>/<name>.db` (default data root `~/.neenmachine/data`). run `bin/nm up <name>`, then verify health with `bin/nm status`.
 
 ## artifacts
 

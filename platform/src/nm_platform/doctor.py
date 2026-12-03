@@ -7,9 +7,12 @@ import re
 import stat
 import subprocess
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
+from nm_core.backup import latest_backup
+from nm_core.config import data_dir as service_data_dir
 from nm_core.config import load_env, read_env
 from nm_core.github import GitHub, GitHubError
 from nm_core.manifest import LOOPBACK, Manifest
@@ -112,6 +115,26 @@ def doctor(
         report(".env", False, "", "could not load configuration")
 
     env = file_values | os.environ
+    try:
+        completed = latest_backup(
+            service_data_dir(environ=env), env.get("NM_BACKUP_DIR")
+        )
+    except (OSError, ValueError) as exc:
+        detail = exc.strerror if isinstance(exc, OSError) else str(exc)
+        report("backup", False, "", detail)
+    else:
+        age = datetime.now(UTC) - completed
+        detail = f"newest complete set: {completed.isoformat()} ({age.total_seconds() / 3600:.1f}h old)"
+        if age < timedelta(0):
+            report("backup", False, "", f"{detail}; backup time is in the future")
+        else:
+            report(
+                "backup",
+                age <= timedelta(hours=36),
+                detail,
+                f"{detail}; stale (limit 36h)",
+            )
+
     artifacts_dir = env.get("NM_ARTIFACTS_DIR")
     if artifacts_dir:
         try:
