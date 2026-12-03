@@ -33,7 +33,7 @@
   /* Added and deleted line counts as text: darker than --green and --red, so 12px text keeps 5:1 on the page. */
   --added: #1a7f37;
   --deleted: #c4302b;
-  --sidebar-width: 224px;
+  --sidebar-width: 240px;
   --header-height: 48px;
   --radius-control: 3px;
   --radius-panel: 5px;
@@ -891,7 +891,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 /* An icon button's tooltip (name and key), shown in the desktop sidebar. */
 .tip { display: none; }
 @media (min-width: 701px) {
-  .app.collapsed { grid-template-columns: 52px minmax(0, 1fr); }
+  .app.collapsed { grid-template-columns: 56px minmax(0, 1fr); }
   .collapsed .sidebar { padding-inline: 8px; }
   @media (pointer: coarse) { .app.collapsed { grid-template-columns: calc(var(--target) + 17px) minmax(0, 1fr); } }
   .collapsed .sidebar-top { flex-direction: column; gap: 8px; height: auto; margin-right: 0; }

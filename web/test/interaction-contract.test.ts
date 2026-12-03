@@ -14,6 +14,17 @@ test('migrated interactions cannot own target or focus geometry outside primitiv
 })
 
 test.each([
+  ['direct class', '.brand'],
+  ['direct data attribute', '[data-ui="button"]'],
+  ['class inside :is', ':is(.brand)'],
+  ['descendant inside :where', ':where(.sidebar nav a)'],
+  ['data attribute inside descendant :is', '.shell :is([data-ui="button"])'],
+  ['class inside nested functional selectors', ':is(:where(.brand))'],
+])('recognizes migrated selectors in %s', (_, selector) => {
+  expect(interactionGeometryViolations(`${selector} { height: 1px }`)).toHaveLength(1)
+})
+
+test.each([
   'height: 40px',
   'min-height: var(--target)',
   'width: calc(100% - 1rem)',

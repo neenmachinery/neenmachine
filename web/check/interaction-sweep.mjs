@@ -5,20 +5,69 @@ const base = process.argv[2]
 assert.ok(base, 'usage: bun run test:interactions http://127.0.0.1:<port>')
 
 const now = '2026-12-03T12:00:00Z'
-const fixtures = [{
-  label: 'home shell',
-  path: '/',
-  sentinel: (page) => page.getByText('ux-shell-service', { exact: true }),
-  responses: {
-    '/api/services': {
-      checked_at: now,
-      error: null,
-      revision: 'ux-shell-revision',
-      storage: { data: { total: 1000, free: 500 }, artifacts: { total: 1000, free: 500 }, shared: true },
-      services: [{ name: 'ux-shell-service', route: '/ux-shell', health: { state: 'up', latency_ms: 2, detail: null }, schedule: [] }],
+const emptyPage = { items: [], total: 0, limit: 50, offset: 0 }
+const artifact = {
+  id: 'ux-artifact-id', name: 'ux-route-artifact.bin', mime: 'application/octet-stream', kind: 'other', size: 12,
+  sha256: 'a'.repeat(64), created_at: now, folder_id: null,
+  raw_url: '/artifacts/api/files/ux-artifact-id/raw', download_url: '/artifacts/api/files/ux-artifact-id/raw?download=1',
+}
+const fixtures = [
+  {
+    label: 'home', path: '/', sentinel: (page) => page.getByText('ux-shell-service', { exact: true }),
+    responses: {
+      '/api/services': {
+        checked_at: now, error: null, revision: 'ux-shell-revision',
+        storage: { data: { total: 1000, free: 500 }, artifacts: { total: 1000, free: 500 }, shared: true },
+        services: [{ name: 'ux-shell-service', route: '/ux-shell', health: { state: 'up', latency_ms: 2, detail: null }, schedule: [] }],
+      },
     },
   },
-}]
+  {
+    label: 'activity', path: '/activity', sentinel: (page) => page.getByText('ux route activity', { exact: true }),
+    responses: {
+      '/activity/api/sources': {
+        sources: ['github', 'linear', 'neenmachine'].map((name) => ({ name, status: 'never', last_polled_at: null, last_success_at: null, error: null })),
+        kinds: { github: ['pr_opened'], linear: ['issue_created'], neenmachine: ['service_up'] },
+      },
+      '/activity/api/events': {
+        next: null,
+        events: [{ id: 1, source: 'neenmachine', kind: 'service_up', title: 'ux route activity', url: null, scope: null, actor: null, occurred_at: now }],
+      },
+    },
+  },
+  {
+    label: 'artifacts', path: '/artifacts', sentinel: (page) => page.getByText(artifact.name, { exact: true }),
+    responses: {
+      '/artifacts/api/files': { folders: [], path: [], items: [artifact], total: 1 },
+      '/artifacts/api/limits': { max_bytes: 2_000_000 },
+    },
+  },
+  {
+    label: 'hello', path: '/hello', sentinel: (page) => page.getByText('hello from neenmachine.', { exact: true }),
+    responses: { '/hello/api/status': { server_time: now, last_run: null } },
+  },
+  {
+    label: 'pages', path: '/pages', sentinel: (page) => page.getByText('ux route page', { exact: true }),
+    responses: {
+      '/artifacts/api/pages': [{ id: 'ux-page-id', title: 'ux route page', url: 'https://pages.invalid/p/ux', updated_at: now, size: 128, file_count: 1 }],
+    },
+  },
+  {
+    label: 'relay', path: '/relay', sentinel: (page) => page.getByText('no messages in the last 24 hours. messages appear here when a joined agent sends one.', { exact: true }),
+    responses: { '/relay/api/admin/messages': { items: [], next_cursor: null } },
+  },
+  {
+    label: 'tasks', path: '/tasks', sentinel: (page) => page.getByText('no projects yet. create a project first, then add tickets to it.', { exact: true }),
+    responses: {
+      '/tasks/api/projects': emptyPage,
+      '/tasks/api/tickets': emptyPage,
+    },
+  },
+  {
+    label: 'artifact detail', path: '/artifacts/ux-artifact-id', sentinel: (page) => page.getByRole('heading', { name: artifact.name, exact: true }),
+    responses: { '/artifacts/api/files/ux-artifact-id': artifact },
+  },
+]
 
 const matrices = [
   { name: 'desktop', viewport: { width: 1440, height: 900 }, minimum: 40, coarse: false },
@@ -27,19 +76,26 @@ const matrices = [
 const themes = ['light', 'dark']
 const browsers = [['chromium', chromium], ['webkit', webkit]]
 const inventory = []
+const brands = []
+let matrixCases = 0
+let stateCount = 0
 
 async function installFixture(page, fixture) {
   await page.route('**/*', async (route) => {
     const request = route.request()
     const url = new URL(request.url())
-    if (url.origin !== new URL(base).origin || !url.pathname.startsWith('/api/')) return route.continue()
+    if (url.origin !== new URL(base).origin) return route.continue()
+    if (!(url.pathname in fixture.responses)) {
+      assert.ok(!url.pathname.includes('/api/') && url.pathname !== '/api/services', `missing fixture for ${url.pathname}`)
+      return route.continue()
+    }
     assert.equal(request.method(), 'GET', `unexpected mutation ${request.method()} ${url.pathname}`)
-    assert.ok(url.pathname in fixture.responses, `missing fixture for ${url.pathname}`)
     await route.fulfill({ json: fixture.responses[url.pathname] })
   })
 }
 
 async function inspect(page, label, minimum, tabKey) {
+  stateCount++
   const items = await page.locator('[data-ui]').evaluateAll((nodes, { label, minimum }) => {
     const modal = document.querySelector('dialog:modal')
     const visible = (node) => {
@@ -100,6 +156,11 @@ async function inspect(page, label, minimum, tabKey) {
 
 async function exercise(page, fixture, matrix, label, tabKey) {
   await fixture.sentinel(page).waitFor({ state: 'visible' })
+  if (!matrix.coarse) {
+    const brand = await page.locator('.brand .nav-label').evaluate((node) => ({ width: node.clientWidth, fullWidth: node.scrollWidth }))
+    assert.ok(brand.width + .01 >= brand.fullWidth, `${label}: neenmachine brand is clipped`)
+    brands.push({ label, ...brand })
+  }
   await inspect(page, `${label} loaded`, matrix.minimum, tabKey)
 
   await page.getByRole('button', { name: 'go to a page or search' }).click()
@@ -112,10 +173,19 @@ async function exercise(page, fixture, matrix, label, tabKey) {
     await page.getByRole('button', { name: 'open menu' }).click()
     await page.getByRole('navigation', { name: 'pages' }).getByRole('link', { name: 'tasks' }).waitFor()
     await inspect(page, `${label} navigation menu`, matrix.minimum, tabKey)
+    await page.keyboard.press('Escape')
   } else {
     await page.getByRole('button', { name: 'keyboard shortcuts' }).click()
     await page.getByRole('dialog', { name: 'keyboard shortcuts' }).waitFor()
     await inspect(page, `${label} shortcuts menu`, matrix.minimum, tabKey)
+    await page.keyboard.press('Escape')
+
+    await page.evaluate(() => localStorage.setItem('nm.sidebar-collapsed', '1'))
+    await page.reload()
+    await fixture.sentinel(page).waitFor({ state: 'visible' })
+    assert.equal(await page.evaluate(() => localStorage.getItem('nm.sidebar-collapsed')), '1', `${label}: collapsed state was not persisted`)
+    await page.locator('.app.collapsed').waitFor()
+    await inspect(page, `${label} persisted collapsed shell`, matrix.minimum, tabKey)
   }
 }
 
@@ -133,6 +203,7 @@ for (const [browserName, browserType] of browsers) {
       const coarse = await page.evaluate(() => matchMedia('(pointer: coarse)').matches)
       assert.equal(coarse, matrix.coarse, `${browserName} ${matrix.name}: pointer fixture mismatch`)
       const label = `${browserName} ${matrix.name} ${colorScheme} ${fixture.label}`
+      matrixCases++
       await exercise(page, fixture, matrix, label, browserName === 'webkit' ? 'Alt+Tab' : 'Tab')
       assert.deepEqual(errors, [], `${label}: browser errors`)
       await context.close()
@@ -142,4 +213,10 @@ for (const [browserName, browserType] of browsers) {
   }
 }
 
-console.log(`PASS interaction sweep: 8 matrix cases, 24 loaded/conditional states, ${inventory.length} primitive instances`)
+const smallestWidth = Math.min(...inventory.map(({ width }) => width))
+const smallestHeight = Math.min(...inventory.map(({ height }) => height))
+const narrowestBrand = Math.min(...brands.map(({ width }) => width))
+const widestBrandText = Math.max(...brands.map(({ fullWidth }) => fullWidth))
+console.log(`PASS interaction sweep: ${matrixCases} route/browser/viewport/theme cases, ${stateCount} loaded/conditional states, ${inventory.length} primitive instances`)
+console.log(`targets: ${smallestWidth.toFixed(2)}px minimum width, ${smallestHeight.toFixed(2)}px minimum height`)
+console.log(`expanded desktop brand: ${narrowestBrand}px available for ${widestBrandText}px neenmachine label`)

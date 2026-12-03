@@ -21,7 +21,6 @@
 [data-ui="button"] { padding: 0 10px; }
 [data-ui="icon-button"] { width: var(--target-pointer); height: var(--target-pointer); padding: 0; }
 [data-ui="link-button"] { padding: 0 6px; }
-.sidebar-top .brand[data-ui="link-button"] { min-width: 0; }
 [data-ui="list-row"] { padding: 0 8px; }
 [data-ui="breadcrumb"] { padding: 0 6px; }
 [data-ui="menu-item"] {

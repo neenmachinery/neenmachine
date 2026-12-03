@@ -181,7 +181,7 @@ export function AppShell({ pages, revision }: { pages: { path: string; name: str
         </nav>
         <div className="sidebar-foot">
           {revision && !collapsed && <small className="revision" title="deployed git revision">deployed <code>{revision}</code></small>}
-          <Menu label="keyboard shortcuts" icon="help" hotkey={shortcuts.everywhere.help.keys[0]}>{() => <Shortcuts />}</Menu>
+          <Menu label="keyboard shortcuts" icon="help" hotkey={shortcuts.everywhere.help.keys[0]} primitive>{() => <Shortcuts />}</Menu>
         </div>
         {!collapsed && <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={180} max={() => 360} column={() => sidebar.current} />}
       </aside>
@@ -308,7 +308,7 @@ function Palette({ pages, onClose }: { pages: { path: string; name: string }[]; 
           aria-expanded="true" aria-controls={id} aria-autocomplete="list" aria-activedescendant={options.length ? `${id}-${index}` : undefined}
           autoComplete="off" spellCheck={false} enterKeyHint="go" name="palette-query"
           value={text} onChange={(event) => { setText(event.target.value); setIndex(0) }} />
-        <OptionList id={id} options={options} active={index} onActive={setIndex} onPick={pick} aria-label="pages and searches" />
+        <OptionList id={id} options={options} active={index} onActive={setIndex} onPick={pick} aria-label="pages and searches" primitive />
         <p className="palette-foot" aria-hidden="true">
           {Object.values(shortcuts['menus and the palette']).map((shortcut) => <span key={shortcut.what}><Caps shortcut={shortcut} /> {shortcut.what}</span>)}
         </p>

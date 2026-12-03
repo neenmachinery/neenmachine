@@ -235,7 +235,7 @@ function useMenuBounds(open: boolean, button: { current: HTMLButtonElement | nul
 
 // Focus moves in on open and returns on trigger toggle, Escape, or content close (unless it opts out).
 // Outside dismissal leaves focus alone. The hotkey only restores focus if it was on the dialog itself.
-export function Menu({ label, icon, text, hotkey, children }: { label: string; icon?: string; text?: ReactNode; hotkey?: string; children: (close: (refocus?: boolean) => void) => ReactNode }) {
+export function Menu({ label, icon, text, hotkey, primitive = false, children }: { label: string; icon?: string; text?: ReactNode; hotkey?: string; primitive?: boolean; children: (close: (refocus?: boolean) => void) => ReactNode }) {
   const [session, setSession] = useState<symbol | null>(null)
   const requested = useRef(session)
   const open = session !== null
@@ -295,7 +295,7 @@ export function Menu({ label, icon, text, hotkey, children }: { label: string; i
 
   return (
     <span ref={anchor} className="menu-anchor">
-      {text ? <Button ref={button}
+      {primitive ? text ? <Button ref={button}
         title={hotkey ? undefined : label} aria-keyshortcuts={hotkey} aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => transition('toggle', true)}>
         {icon && <Glyph name={icon} />}<span className="label">{text}</span>
         {hotkey && <span className="tip" aria-hidden="true">{label}<kbd>{hotkey}</kbd></span>}
@@ -303,7 +303,11 @@ export function Menu({ label, icon, text, hotkey, children }: { label: string; i
         title={hotkey ? undefined : label} aria-keyshortcuts={hotkey} aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => transition('toggle', true)}>
         {icon && <Glyph name={icon} />}
         {hotkey && <span className="tip" aria-hidden="true">{label}<kbd>{hotkey}</kbd></span>}
-      </IconButton>}
+      </IconButton> : <button ref={button} type="button" className={text ? 'button' : 'icon-button'} aria-label={text ? undefined : label}
+        title={hotkey ? undefined : label} aria-keyshortcuts={hotkey} aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => transition('toggle', true)}>
+        {icon && <Glyph name={icon} />}{text && <span className="label">{text}</span>}
+        {hotkey && <span className="tip" aria-hidden="true">{label}<kbd>{hotkey}</kbd></span>}
+      </button>}
       {open && <div ref={pop} id={id} className="menu" role="dialog" aria-label={label} tabIndex={-1}>
         {children((refocus = true) => transition('close', refocus, session))}
       </div>}
@@ -340,12 +344,13 @@ export function typeahead(options: Option[], active: number, key: string): numbe
 
 // A listbox of options, with section labels where the group changes. Focus stays on the element that owns
 // `aria-activedescendant` (the listbox itself or a filter input); `${id}-${index}` names each option.
-export function OptionList({ id, options, active, selected, onActive, onPick, ...focus }: {
+export function OptionList({ id, options, active, selected, onActive, onPick, primitive = false, ...focus }: {
   id: string; options: Option[]; active: number; selected?: string; onActive: (index: number) => void; onPick: (option: Option) => void
-  tabIndex?: number; 'aria-activedescendant'?: string; 'aria-label'?: string; onKeyDown?: (event: KeyEvent) => void
+  primitive?: boolean; tabIndex?: number; 'aria-activedescendant'?: string; 'aria-label'?: string; onKeyDown?: (event: KeyEvent) => void
 }) {
   const list = useRef<HTMLDivElement>(null)
   const icons = options.some((option) => option.icon)
+  const Row = primitive ? MenuItem : 'div'
   // A block body: Chrome's scrollIntoView returns a promise, which React would call as a cleanup.
   useEffect(() => {
     list.current?.querySelector(`[id="${id}-${active}"]`)?.scrollIntoView({ block: 'nearest' })
@@ -354,7 +359,8 @@ export function OptionList({ id, options, active, selected, onActive, onPick, ..
     <div ref={list} id={id} role="listbox" className="option-list" {...focus}>
       {options.map((option, index) => <div key={option.value} role="presentation">
         {option.group && option.group !== options[index - 1]?.group && <div aria-hidden="true" className="option-group">{option.group}</div>}
-        <MenuItem id={`${id}-${index}`} role="option" tabIndex={-1} aria-selected={option.value === selected} className={index === active ? 'option active' : 'option'}
+        <Row id={`${id}-${index}`} role="option" tabIndex={primitive ? -1 : undefined} aria-selected={option.value === selected}
+          className={`${primitive ? '' : 'menu-row '}${index === active ? 'option active' : 'option'}`}
           onPointerMove={() => index !== active && onActive(index)} onPointerDown={(event) => event.preventDefault()} onClick={() => onPick(option)}>
           {icons && <span className="option-icon">{option.icon}</span>}
           <span className="option-copy">
@@ -362,7 +368,7 @@ export function OptionList({ id, options, active, selected, onActive, onPick, ..
             {option.hint && <span className="option-hint">{option.hint}</span>}
           </span>
           <svg className="option-check" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-        </MenuItem>
+        </Row>
       </div>)}
     </div>
   )
