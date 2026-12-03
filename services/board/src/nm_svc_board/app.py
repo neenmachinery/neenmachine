@@ -30,6 +30,7 @@ from .scene import MAX_SCENE_BYTES
 from .stream import EventStream, Notifier
 
 logger = logging.getLogger("nm_core.board")
+MAX_INTEGER_DIGITS = len(str(MAX_INTEGER))
 
 
 @asynccontextmanager
@@ -126,7 +127,7 @@ def _author(request: Request) -> Author:
 
 def _bounded_int(value: str) -> int:
     digits = value.removeprefix("-")
-    if len(digits) > 19:
+    if len(digits) > MAX_INTEGER_DIGITS:
         raise BoardError(
             422, "invalid_number", "JSON integers must fit in a signed 64-bit value."
         )
@@ -319,6 +320,7 @@ def _stream_cursor(request: Request) -> int:
         or not values[0]
         or not values[0].isascii()
         or not values[0].isdigit()
+        or len(values[0]) > MAX_INTEGER_DIGITS
     ):
         raise BoardError(
             400,

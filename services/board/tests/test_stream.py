@@ -24,7 +24,8 @@ async def server():
     async with (
         app.router.lifespan_context(app),
         httpx2.AsyncClient(
-            transport=httpx2.ASGITransport(app=app), base_url="http://test"
+            transport=httpx2.ASGITransport(app=app, raise_app_exceptions=False),
+            base_url="http://test",
         ) as client,
     ):
         yield client
@@ -198,6 +199,7 @@ async def test_pruned_and_future_cursors_reset_once_and_are_actionable(monkeypat
         "&after=-1",
         "&after=1.0",
         "&after=9223372036854775808",
+        "&after=" + "9" * 5_000,
         "&after=1&after=2",
     ],
 )
