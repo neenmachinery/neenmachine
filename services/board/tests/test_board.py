@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from nm_core.manifest import discover
 from nm_svc_board import render, storage
 from nm_svc_board.app import app
+from nm_svc_board.identity import is_reserved_agent_id
 from nm_svc_board.model import Author, BoardError
 from nm_svc_board.scene import PADDING, element_bounds, scene_bounds, validate_scene
 
@@ -952,3 +953,539 @@ def test_manifest_discovers_real_board_package():
         8106,
         False,
     )
+
+
+def test_semantic_codec_canonical_escaping_locations_references_and_limits():
+    from nm_svc_board.semantic import emit, parse, quote
+
+    values = {
+        "newline": "line\nnext",
+        "quote": 'say "yes"',
+        "slash": "a\\b",
+        "controls": "\x00\b\f\r\t",
+        "bidi": "\u202eleft\u2066",
+        "keyword": "node format connect",
+        "multibyte": "é雪",
+        "separator": "line\u2028separator",
+    }
+    for value in values.values():
+        assert "\n" not in quote(value)
+        document = parse(f"format board/v1\ntext note {quote(value)} in root\n")
+        assert document["items"][0]["text"] == value
+        assert parse(emit(document)) == document
+    assert quote(values["controls"]) == '"\\u0000\\b\\f\\r\\t"'
+    assert quote(values["bidi"]) == '"\\u202Eleft\\u2066"'
+
+    with pytest.raises(BoardError) as error:
+        parse(
+            'format board/v1\ntext ok "é" in root\nnode bad "x" shape box in missing\n'
+        )
+    assert error.value.body == {
+        "code": "invalid_structure",
+        "detail": "unknown parent missing",
+        "location": {"line": 3, "column": 1, "byte_offset": 37},
+    }
+    invalid = [
+        'node n "x" shape box in root x 1',
+        'node n "x" shape nope in root',
+        "connect c n -> n",
+        'text N "x" in root',
+    ]
+    for record in invalid:
+        with pytest.raises(BoardError) as rejected:
+            parse(f"format board/v1\n{record}\n")
+        assert rejected.value.body["code"] == "invalid_structure"
+        assert "location" in rejected.value.body
+
+    with pytest.raises(BoardError, match="text exceeds"):
+        parse(f"format board/v1\ntext note {quote('x' * 501)} in root\n")
+    records = "\n".join(f'node n{i} "n" shape box in root' for i in range(200))
+    assert len(parse(f"format board/v1\n{records}\n")["items"]) == 200
+    with pytest.raises(BoardError, match="count exceeds"):
+        parse(f'format board/v1\n{records}\nnode overflow "n" shape box in root\n')
+    limit_documents = {
+        "text": [f'text t{i} "t" in root' for i in range(101)],
+        "container": [f'container c{i} "c" direction right in root' for i in range(31)],
+        "group": ['node a "a" shape box in root', 'node b "b" shape box in root']
+        + [f'group g{i} "g" members a,b' for i in range(51)],
+        "connection": ['node a "a" shape box in root', 'node b "b" shape box in root']
+        + [f"connect e{i} a -> b" for i in range(301)],
+    }
+    for lines in limit_documents.values():
+        with pytest.raises(BoardError, match="count exceeds"):
+            parse("format board/v1\n" + "\n".join(lines) + "\n")
+    maximum = (
+        [f'node n{i} "n" shape box in root' for i in range(200)]
+        + [f'text t{i} "t" in root' for i in range(100)]
+        + [f'container c{i} "c" direction right in root' for i in range(30)]
+        + [f'group g{i} "g" members n0,n1' for i in range(50)]
+        + [f"connect e{i} n0 -> n1" for i in range(120)]
+    )
+    assert len(parse("format board/v1\n" + "\n".join(maximum) + "\n")["items"]) == 500
+    with pytest.raises(BoardError, match="count exceeds"):
+        parse(
+            "format board/v1\n" + "\n".join(maximum) + "\nconnect overflow n0 -> n1\n"
+        )
+    with pytest.raises(BoardError) as too_large:
+        parse("format board/v1\n#" + "x" * (256 * 1024))
+    assert (too_large.value.status, too_large.value.body["code"]) == (
+        413,
+        "board_too_large",
+    )
+
+
+def _public_board_state(client, board_id):
+    return (
+        client.get(f"/board/api/boards/{board_id}/document").json(),
+        client.get(f"/board/api/boards/{board_id}/history").json(),
+    )
+
+
+def test_duplicate_json_keys_reject_before_every_mutation_and_leave_state_unchanged(
+    client,
+):
+    board = create(client)
+    board_id = board["id"]
+    unchanged = _public_board_state(client, board_id)
+
+    duplicate_handoff = client.post(
+        f"/board/api/boards/{board_id}/handoff",
+        content='{"version":1,"version":1}',
+        headers={"Content-Type": "application/json"},
+    )
+    assert (duplicate_handoff.status_code, duplicate_handoff.json()["code"]) == (
+        422,
+        "invalid_request",
+    )
+    assert _public_board_state(client, board_id) == unchanged
+
+    duplicate_scene = json.dumps(rectangle()).replace(
+        '"id": "shape"', '"id":"other","id":"shape"', 1
+    )
+    duplicate_save = client.put(
+        f"/board/api/boards/{board_id}/human",
+        content=f'{{"version":1,"elements":[{duplicate_scene}]}}',
+        headers={"Content-Type": "application/json"},
+    )
+    assert (duplicate_save.status_code, duplicate_save.json()["code"]) == (
+        422,
+        "invalid_request",
+    )
+    assert _public_board_state(client, board_id) == unchanged
+
+    turn_id, claimed = _handoff_claim(client, board)
+    active = _public_board_state(client, board_id)
+    structure = json.dumps('format board/v1\nnode api "API" shape box in root\n')
+    summary = json.dumps("duplicate boundary")
+    version = claimed["version"]
+    apply_bodies = [
+        f'{{"version":{version},"version":{version},"turn_id":"{turn_id}","structure_text":{structure},"summary":{summary}}}',
+        f'{{"version":{version},"turn_id":"{turn_id}","turn_id":"{turn_id}","structure_text":{structure},"summary":{summary}}}',
+        f'{{"version":{version},"turn_id":"{turn_id}","structure_text":{structure},"structure_text":{structure},"summary":{summary}}}',
+        f'{{"version":{version},"turn_id":"{turn_id}","structure_text":{structure},"summary":{summary},"extra":{{"scene":{{"id":"a","id":"b"}}}}}}',
+    ]
+    for body in apply_bodies:
+        rejected = client.put(
+            f"/board/api/boards/{board_id}/structure",
+            content=body,
+            headers={"Content-Type": "application/json", **_agent_headers()},
+        )
+        assert (rejected.status_code, rejected.json()["code"]) == (
+            422,
+            "invalid_request",
+        )
+        assert _public_board_state(client, board_id) == active
+
+
+def test_semantic_apply_request_cap_is_stable_json(client):
+    board = create(client)
+    response = client.put(
+        f"/board/api/boards/{board['id']}/structure",
+        content=b"{" + b" " * (2 * 1024 * 1024),
+        headers={"Content-Type": "application/json"},
+    )
+    assert (response.status_code, response.json()["code"]) == (413, "board_too_large")
+
+
+def _agent_headers(name="zeta-board"):
+    return {"X-Neenmachine-Author": name}
+
+
+def _handoff_claim(client, board):
+    handed = client.post(
+        f"/board/api/boards/{board['id']}/handoff", json={"version": board["version"]}
+    )
+    assert handed.status_code == 200, handed.text
+    turn_id = handed.json()["turn"]["turn_id"]
+    claimed = client.post(
+        f"/board/api/boards/{board['id']}/turns/{turn_id}/claim",
+        json={"version": handed.json()["version"]},
+        headers=_agent_headers(),
+    )
+    assert claimed.status_code == 200, claimed.text
+    return turn_id, claimed.json()
+
+
+def _apply(
+    client,
+    board_id,
+    turn_id,
+    version,
+    text='format board/v1\nnode api "API" shape box in root\n',
+):
+    return client.put(
+        f"/board/api/boards/{board_id}/structure",
+        headers=_agent_headers(),
+        json={
+            "version": version,
+            "turn_id": turn_id,
+            "structure_text": text,
+            "summary": "added API",
+        },
+    )
+
+
+def test_compiled_semantic_identity_is_board_scoped_locked_and_reserved_from_humans(
+    client,
+):
+    board = create(client)
+    turn_id, claimed = _handoff_claim(client, board)
+    applied = _apply(client, board["id"], turn_id, claimed["version"])
+    assert applied.status_code == 200, applied.text
+
+    compiled = storage.render_source(board["id"], applied.json()["version"])
+    assert len(compiled) == 2
+    assert all(element["locked"] for element in compiled)
+    assert all(is_reserved_agent_id(element["id"]) for element in compiled)
+    assert {element["customData"]["board"]["semanticId"] for element in compiled} == {
+        "api"
+    }
+    assert {element["customData"]["board"]["role"] for element in compiled} == {
+        "node",
+        "node-label",
+    }
+    other = create(client, "same semantic ids")
+    other_turn_id, other_claimed = _handoff_claim(client, other)
+    other_applied = _apply(client, other["id"], other_turn_id, other_claimed["version"])
+    assert other_applied.status_code == 200, other_applied.text
+    other_compiled = storage.render_source(other["id"], other_applied.json()["version"])
+    assert {element["id"] for element in compiled}.isdisjoint(
+        element["id"] for element in other_compiled
+    )
+
+    finished = client.post(
+        f"/board/api/boards/{board['id']}/turns/{turn_id}/finish",
+        json={"version": applied.json()["version"], "summary": "done"},
+        headers=_agent_headers(),
+    )
+    assert finished.status_code == 200, finished.text
+    unchanged = _public_board_state(client, board["id"])
+    collision = client.put(
+        f"/board/api/boards/{board['id']}/human",
+        json={
+            "version": finished.json()["version"],
+            "elements": [rectangle(compiled[0]["id"])],
+        },
+    )
+    assert (collision.status_code, collision.json()["code"]) == (422, "invalid_scene")
+    assert "reserved agent namespace" in collision.json()["detail"]
+    assert _public_board_state(client, board["id"]) == unchanged
+
+
+def test_agent_turn_apply_finish_exact_base_undo_and_persisted_anchor(client):
+    board = create(client)
+    human = client.put(
+        f"/board/api/boards/{board['id']}/human",
+        json={"version": 1, "elements": [rectangle(x=-17, y=19, width=101, height=60)]},
+    ).json()
+    turn_id, claimed = _handoff_claim(client, human)
+    applied = _apply(client, board["id"], turn_id, claimed["version"])
+    assert applied.status_code == 200, applied.text
+    value = applied.json()
+    assert (
+        value["structure_text"] == 'format board/v1\nnode api "API" shape box in root\n'
+    )
+    assert value["layout"]["anchor"] == {"x": 352, "y": 0}
+    semantic_png = client.get(value["image"]["url"])
+    assert semantic_png.status_code == 200, semantic_png.text
+    assert semantic_png.content.startswith(b"\x89PNG\r\n\x1a\n")
+    first_geometry = value["layout"]["items"]
+
+    resized = _apply(
+        client,
+        board["id"],
+        turn_id,
+        value["version"],
+        'format board/v1\nnode api "A much longer API label" shape box in root\n',
+    )
+    assert resized.status_code == 200, resized.text
+    assert resized.json()["layout"]["anchor"] == {"x": 352, "y": 0}
+    assert resized.json()["layout"]["items"] != first_geometry
+
+    wrong = client.post(
+        f"/board/api/boards/{board['id']}/turns/{turn_id}/finish",
+        json={"version": resized.json()["version"], "summary": "done"},
+        headers=_agent_headers("other"),
+    )
+    assert (wrong.status_code, wrong.json()["code"]) == (
+        403,
+        "turn_owned_by_other_agent",
+    )
+    finished = client.post(
+        f"/board/api/boards/{board['id']}/turns/{turn_id}/finish",
+        json={"version": resized.json()["version"], "summary": "done"},
+        headers=_agent_headers(),
+    )
+    assert finished.status_code == 200, finished.text
+    assert finished.json()["turn"]["state"] == "human"
+    overlap = client.put(
+        f"/board/api/boards/{board['id']}/human",
+        json={
+            "version": finished.json()["version"],
+            "elements": [rectangle("overlap", x=350, y=20)],
+        },
+    )
+    assert (overlap.status_code, overlap.json()["code"]) == (
+        409,
+        "scene_overlaps_agent_layer",
+    )
+    assert overlap.json()["element_ids"] == ["overlap"]
+    storage.initialize()
+    assert (
+        client.get(f"/board/api/boards/{board['id']}/document").json()["version"]
+        == finished.json()["version"]
+    )
+    finished_history = client.get(f"/board/api/boards/{board['id']}/history").json()
+    assert finished_history["turns"][0]["can_undo"]
+
+    undone = client.post(
+        f"/board/api/boards/{board['id']}/turns/{turn_id}/undo",
+        json={"version": finished.json()["version"]},
+    )
+    assert undone.status_code == 200, undone.text
+    assert undone.json()["structure"] == {"format": "board/v1", "items": []}
+    assert undone.json()["layout"] == {"anchor": None, "items": [], "bounds": None}
+    history = client.get(f"/board/api/boards/{board['id']}/history").json()
+    assert [item["kind"] for item in history["items"][:3]] == [
+        "agent_undone",
+        "agent_finished",
+        "agent_applied",
+    ]
+    assert history["turns"][0]["turn_id"] == turn_id
+    assert history["turns"][0]["state"] == "undone"
+    assert not history["turns"][0]["can_take_back"]
+    assert not history["turns"][0]["can_undo"]
+
+
+def test_turn_recovery_duplicate_stale_newer_work_and_no_partial_apply(
+    client, monkeypatch
+):
+    board = create(client)
+    turn_id, claimed = _handoff_claim(client, board)
+    before = client.get(f"/board/api/boards/{board['id']}/document").json()
+    human_apply = client.put(
+        f"/board/api/boards/{board['id']}/structure",
+        json={
+            "version": claimed["version"],
+            "turn_id": turn_id,
+            "structure_text": "not parsed",
+            "summary": "wrong owner",
+        },
+    )
+    assert (human_apply.status_code, human_apply.json()["code"]) == (
+        403,
+        "human_cannot_apply",
+    )
+
+    def unavailable(_document):
+        raise BoardError(503, "layout_unavailable", "failed safely")
+
+    actual_layout = storage.local_layout
+    monkeypatch.setattr(storage, "local_layout", unavailable)
+    failed = _apply(client, board["id"], turn_id, claimed["version"])
+    assert (failed.status_code, failed.json()["code"]) == (503, "layout_unavailable")
+    assert client.get(f"/board/api/boards/{board['id']}/document").json() == before
+    monkeypatch.setattr(storage, "local_layout", actual_layout)
+
+    applied = _apply(client, board["id"], turn_id, claimed["version"])
+    assert applied.status_code == 200, applied.text
+    duplicate = _apply(client, board["id"], turn_id, claimed["version"])
+    assert (duplicate.status_code, duplicate.json()["code"]) == (409, "stale_version")
+    taken = client.post(
+        f"/board/api/boards/{board['id']}/turns/{turn_id}/take-back",
+        json={"version": applied.json()["version"]},
+    )
+    assert taken.status_code == 200, taken.text
+    assert taken.json()["structure"]["items"] == []
+
+    second_turn, second_claim = _handoff_claim(client, taken.json())
+    second_apply = _apply(
+        client, board["id"], second_turn, second_claim["version"]
+    ).json()
+    finished = client.post(
+        f"/board/api/boards/{board['id']}/turns/{second_turn}/finish",
+        json={"version": second_apply["version"], "summary": "done"},
+        headers=_agent_headers(),
+    ).json()
+    newer = client.put(
+        f"/board/api/boards/{board['id']}/human",
+        json={"version": finished["version"], "elements": [rectangle("later", x=-300)]},
+    ).json()
+    rejected = client.post(
+        f"/board/api/boards/{board['id']}/turns/{second_turn}/undo",
+        json={"version": newer["version"]},
+    )
+    assert (rejected.status_code, rejected.json()["code"]) == (409, "undo_unavailable")
+    assert (
+        client.get(f"/board/api/boards/{board['id']}/document").json()["elements"][0][
+            "id"
+        ]
+        == "later"
+    )
+
+
+def test_semantic_overlap_and_extent_reject_without_commit(client, monkeypatch):
+    board = create(client)
+    turn_id, claimed = _handoff_claim(client, board)
+    baseline = client.get(f"/board/api/boards/{board['id']}/document").json()
+
+    def overlap(_document):
+        return {
+            "items": [
+                {
+                    "id": "api",
+                    "kind": "node",
+                    "x": 0,
+                    "y": 0,
+                    "width": 100,
+                    "height": 60,
+                }
+            ],
+            "bounds": {"min_x": 0, "min_y": 0, "max_x": 5000, "max_y": 60},
+        }
+
+    monkeypatch.setattr(storage, "local_layout", overlap)
+    rejected = _apply(client, board["id"], turn_id, claimed["version"])
+    assert (rejected.status_code, rejected.json()["code"]) == (413, "board_too_large")
+    assert client.get(f"/board/api/boards/{board['id']}/document").json() == baseline
+
+
+def test_concurrent_handoff_claim_and_apply_have_one_atomic_winner(client):
+    board = create(client)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(
+            pool.map(
+                lambda _: client.post(
+                    f"/board/api/boards/{board['id']}/handoff", json={"version": 1}
+                ),
+                range(2),
+            )
+        )
+    assert sorted(response.status_code for response in responses) == [200, 409]
+    handed = next(
+        response.json() for response in responses if response.status_code == 200
+    )
+    turn_id = handed["turn"]["turn_id"]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        claims = list(
+            pool.map(
+                lambda name: client.post(
+                    f"/board/api/boards/{board['id']}/turns/{turn_id}/claim",
+                    json={"version": handed["version"]},
+                    headers=_agent_headers(name),
+                ),
+                ("agent-a", "agent-b"),
+            )
+        )
+    assert sorted(response.status_code for response in claims) == [200, 409]
+    winner = next(response.json() for response in claims if response.status_code == 200)
+    owner = winner["turn"]["agent"]
+
+    def concurrent_apply(label):
+        return client.put(
+            f"/board/api/boards/{board['id']}/structure",
+            headers=_agent_headers(owner),
+            json={
+                "version": winner["version"],
+                "turn_id": turn_id,
+                "structure_text": f'format board/v1\nnode api "{label}" shape box in root\n',
+                "summary": label,
+            },
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        applies = list(pool.map(concurrent_apply, ("one", "two")))
+    assert sorted(response.status_code for response in applies) == [200, 409]
+    current = client.get(f"/board/api/boards/{board['id']}/document").json()
+    successful = next(
+        response.json() for response in applies if response.status_code == 200
+    )
+    assert current["version"] == successful["version"]
+    assert current["structure"] == successful["structure"]
+    with storage._connection() as db:
+        assert (
+            db.execute(
+                "SELECT count(*) FROM board_events WHERE board_id=? AND kind='agent_applied'",
+                (board["id"],),
+            ).fetchone()[0]
+            == 1
+        )
+
+
+def test_every_turn_transition_rolls_back_when_projection_fails(client, monkeypatch):
+    human = Author("local", None, "human")
+    agent = Author("zeta-board", None, "agent")
+    board = create(client)
+    actual_record = storage._record
+
+    def fail_projection(*_args, **_kwargs):
+        raise RuntimeError("projection cancelled")
+
+    def must_rollback(call):
+        before = storage.get_document(board["id"])
+        monkeypatch.setattr(storage, "_record", fail_projection)
+        with pytest.raises(RuntimeError, match="projection cancelled"):
+            call()
+        monkeypatch.setattr(storage, "_record", actual_record)
+        assert storage.get_document(board["id"]) == before
+
+    must_rollback(lambda: storage.handoff(board["id"], 1, human))
+    handed = storage.handoff(board["id"], 1, human)
+    turn_id = handed["turn"]["turn_id"]
+    must_rollback(lambda: storage.claim(board["id"], turn_id, handed["version"], agent))
+    claimed = storage.claim(board["id"], turn_id, handed["version"], agent)
+    structure = 'format board/v1\nnode api "API" shape box in root\n'
+    must_rollback(
+        lambda: storage.apply_structure(
+            board["id"], claimed["version"], turn_id, structure, "apply", agent
+        )
+    )
+    applied = storage.apply_structure(
+        board["id"], claimed["version"], turn_id, structure, "apply", agent
+    )
+    must_rollback(
+        lambda: storage.take_back(board["id"], turn_id, applied["version"], human)
+    )
+    must_rollback(
+        lambda: storage.finish(
+            board["id"], turn_id, applied["version"], "finish", agent
+        )
+    )
+    finished = storage.finish(board["id"], turn_id, applied["version"], "finish", agent)
+    must_rollback(
+        lambda: storage.undo(board["id"], turn_id, finished["version"], human)
+    )
+
+
+def test_empty_semantic_document_releases_anchor_and_readdition_places_again(client):
+    board = create(client)
+    turn_id, claimed = _handoff_claim(client, board)
+    first = _apply(client, board["id"], turn_id, claimed["version"]).json()
+    assert first["layout"]["anchor"] == {"x": 0, "y": 0}
+    empty = _apply(
+        client, board["id"], turn_id, first["version"], "format board/v1\n"
+    ).json()
+    assert empty["layout"] == {"anchor": None, "items": [], "bounds": None}
+    restored = _apply(client, board["id"], turn_id, empty["version"]).json()
+    assert restored["layout"]["anchor"] == {"x": 0, "y": 0}

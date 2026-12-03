@@ -15,7 +15,16 @@ from nm_core.web import install_guard
 from pydantic import BaseModel, ValidationError
 
 from . import storage
-from .model import MAX_INTEGER, Author, BoardCreate, BoardError, HumanSave
+from .model import (
+    MAX_INTEGER,
+    ApplyStructure,
+    Author,
+    BoardCreate,
+    BoardError,
+    FinishTurn,
+    HumanSave,
+    VersionRequest,
+)
 from .render import font_manifest, render_png
 from .scene import MAX_SCENE_BYTES
 
@@ -41,16 +50,19 @@ async def no_store(request: Request, call_next):
     if (
         request.method == "PUT"
         and request.url.path.startswith("/board/api/boards/")
-        and request.url.path.endswith("/human")
+        and request.url.path.endswith(("/human", "/structure"))
         and response.status_code == 413
-        and response.headers.get("content-length") == "30"
     ):
         body = b"".join([chunk async for chunk in response.body_iterator])
-        if body == b'{"detail":"Content Too Large"}':
+        if body in {b"Content Too Large", b'{"detail":"Content Too Large"}'}:
             response = JSONResponse(
                 {
                     "code": "board_too_large",
-                    "detail": "human request exceeds the 2 MiB limit.",
+                    "detail": (
+                        "human request exceeds the 2 MiB limit."
+                        if request.url.path.endswith("/human")
+                        else "semantic request exceeds the 2 MiB limit."
+                    ),
                 },
                 status_code=413,
             )
@@ -132,6 +144,19 @@ def _reject_constant(value: str) -> float:
     raise BoardError(422, "invalid_number", f"JSON constant {value} is not finite.")
 
 
+class _DuplicateKey(ValueError):
+    pass
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise _DuplicateKey(key)
+        result[key] = value
+    return result
+
+
 async def _mutation_payload[PayloadModel: BaseModel](
     request: Request, model: type[PayloadModel]
 ) -> PayloadModel:
@@ -141,9 +166,16 @@ async def _mutation_payload[PayloadModel: BaseModel](
             parse_int=_bounded_int,
             parse_float=_bounded_float,
             parse_constant=_reject_constant,
+            object_pairs_hook=_reject_duplicate_keys,
         )
     except BoardError:
         raise
+    except _DuplicateKey as exc:
+        raise BoardError(
+            422,
+            "invalid_request",
+            f"request body contains duplicate key {exc.args[0]}.",
+        ) from exc
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise BoardError(
             422, "invalid_request", "request body must be valid JSON."
@@ -207,6 +239,75 @@ async def save_human(
 @api.get("/boards/{board_id}/read")
 def read_board(board_id: str):
     return storage.read_board(board_id)
+
+
+@api.post("/boards/{board_id}/handoff")
+async def handoff(
+    board_id: str, request: Request, author: Actor, content_type: JsonOnly
+):
+    payload = await _mutation_payload(request, VersionRequest)
+    return await to_thread(storage.handoff, board_id, payload.version, author)
+
+
+@api.post("/boards/{board_id}/turns/{turn_id}/claim")
+async def claim(
+    board_id: str, turn_id: str, request: Request, author: Actor, content_type: JsonOnly
+):
+    payload = await _mutation_payload(request, VersionRequest)
+    return await to_thread(storage.claim, board_id, turn_id, payload.version, author)
+
+
+@api.put("/boards/{board_id}/structure", max_body_size=MAX_SCENE_BYTES)
+async def apply_structure(
+    board_id: str, request: Request, author: Actor, content_type: JsonOnly
+):
+    payload = await _mutation_payload(request, ApplyStructure)
+    return await to_thread(
+        storage.apply_structure,
+        board_id,
+        payload.version,
+        payload.turn_id,
+        payload.structure_text,
+        payload.summary,
+        author,
+    )
+
+
+@api.post("/boards/{board_id}/turns/{turn_id}/finish")
+async def finish(
+    board_id: str, turn_id: str, request: Request, author: Actor, content_type: JsonOnly
+):
+    payload = await _mutation_payload(request, FinishTurn)
+    return await to_thread(
+        storage.finish, board_id, turn_id, payload.version, payload.summary, author
+    )
+
+
+@api.post("/boards/{board_id}/turns/{turn_id}/take-back")
+async def take_back(
+    board_id: str, turn_id: str, request: Request, author: Actor, content_type: JsonOnly
+):
+    payload = await _mutation_payload(request, VersionRequest)
+    return await to_thread(
+        storage.take_back, board_id, turn_id, payload.version, author
+    )
+
+
+@api.post("/boards/{board_id}/turns/{turn_id}/undo")
+async def undo(
+    board_id: str, turn_id: str, request: Request, author: Actor, content_type: JsonOnly
+):
+    payload = await _mutation_payload(request, VersionRequest)
+    return await to_thread(storage.undo, board_id, turn_id, payload.version, author)
+
+
+@api.get("/boards/{board_id}/history")
+def history(
+    board_id: str,
+    limit: Limit = 50,
+    before: int | None = Query(default=None, ge=1, le=MAX_INTEGER),
+):
+    return storage.history(board_id, limit, before)
 
 
 @api.get("/boards/{board_id}/render.png")

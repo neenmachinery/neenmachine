@@ -12,6 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from .identity import semantic_identity
 from .model import BoardError
 from .scene import PADDING, scene_bounds
 
@@ -227,3 +228,183 @@ def render_png(
             "board renderer diagnostics did not match the document; retry shortly.",
         )
     return stdout, raster_warnings
+
+
+def _semantic_common(
+    board_id: str,
+    semantic_id: str,
+    role: str,
+    kind: str,
+    x: float,
+    y: float,
+    width: float,
+    height: float,
+) -> dict[str, Any]:
+    return {
+        **semantic_identity(board_id, semantic_id, role),
+        "type": kind,
+        "x": x,
+        "y": y,
+        "width": width,
+        "height": height,
+        "angle": 0,
+        "strokeColor": "#1f2023",
+        "backgroundColor": "transparent",
+        "fillStyle": "solid",
+        "strokeWidth": 1,
+        "strokeStyle": "solid",
+        "roughness": 0,
+        "opacity": 100,
+        "seed": 1,
+        "groupIds": [],
+        "frameId": None,
+        "roundness": None,
+        "boundElements": [],
+        "locked": True,
+    }
+
+
+def _semantic_text(
+    board_id: str,
+    semantic_id: str,
+    role: str,
+    value: str,
+    x: float,
+    y: float,
+    width: float,
+    height: float,
+) -> dict[str, Any]:
+    element = _semantic_common(board_id, semantic_id, role, "text", x, y, width, height)
+    element.update(
+        {
+            "fontSize": 20,
+            "fontFamily": 5,
+            "text": value,
+            "textAlign": "left",
+            "verticalAlign": "top",
+            "containerId": None,
+            "originalText": value,
+            "autoResize": True,
+            "lineHeight": 1.25,
+        }
+    )
+    return element
+
+
+def _compile_connection(
+    board_id: str, item: dict[str, Any], geometry: dict[str, Any]
+) -> list[dict[str, Any]]:
+    points = geometry["points"]
+    origin_x = min(point[0] for point in points)
+    origin_y = min(point[1] for point in points)
+    element = _semantic_common(
+        board_id,
+        item["id"],
+        "connection",
+        "arrow",
+        origin_x,
+        origin_y,
+        max(1, max(point[0] for point in points) - origin_x),
+        max(1, max(point[1] for point in points) - origin_y),
+    )
+    element.update(
+        {
+            "points": [[x - origin_x, y - origin_y] for x, y in points],
+            "lastCommittedPoint": None,
+            "startBinding": None,
+            "endBinding": None,
+            "startArrowhead": None,
+            "endArrowhead": "arrow",
+            "elbowed": False,
+        }
+    )
+    output = [element]
+    if item.get("label"):
+        output.append(
+            _semantic_text(
+                board_id,
+                item["id"],
+                "connection-label",
+                item["label"],
+                geometry["x"],
+                geometry["y"],
+                max(96, len(item["label"]) * 14),
+                26,
+            )
+        )
+    return output
+
+
+def _compiled_shape_kind(item: dict[str, Any]) -> str:
+    if item["kind"] in {"container", "group"}:
+        return "frame"
+    if item.get("shape") == "ellipse":
+        return "ellipse"
+    if item.get("shape") == "diamond":
+        return "diamond"
+    return "rectangle"
+
+
+def _compile_shape(
+    board_id: str, item: dict[str, Any], geometry: dict[str, Any]
+) -> list[dict[str, Any]]:
+    kind = _compiled_shape_kind(item)
+    shape = _semantic_common(
+        board_id,
+        item["id"],
+        item["kind"],
+        kind,
+        geometry["x"],
+        geometry["y"],
+        geometry["width"],
+        geometry["height"],
+    )
+    if kind == "frame":
+        shape.update(
+            {"name": item["label"], "strokeColor": "#777777", "strokeWidth": 2}
+        )
+        return [shape]
+    label = _semantic_text(
+        board_id,
+        item["id"],
+        "node-label",
+        item["label"],
+        geometry["x"] + 12,
+        geometry["y"] + 12,
+        max(72, geometry["width"] - 24),
+        30,
+    )
+    return [shape, label]
+
+
+def _compile_semantic_item(
+    board_id: str, item: dict[str, Any], geometry: dict[str, Any]
+) -> list[dict[str, Any]]:
+    if item["kind"] == "connection":
+        return _compile_connection(board_id, item, geometry)
+    if item["kind"] == "text":
+        return [
+            _semantic_text(
+                board_id,
+                item["id"],
+                "text",
+                item["text"],
+                geometry["x"],
+                geometry["y"],
+                geometry["width"],
+                geometry["height"],
+            )
+        ]
+    return _compile_shape(board_id, item, geometry)
+
+
+def semantic_elements(
+    board_id: str, structure: dict[str, Any], layout: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Compile persisted semantic geometry to locked Excalidraw export elements."""
+    semantic = {item["id"]: item for item in structure["items"]}
+    output: list[dict[str, Any]] = []
+    for geometry in layout.get("items", []):
+        item = semantic[geometry["id"]]
+        output.extend(_compile_semantic_item(board_id, item, geometry))
+    return output
