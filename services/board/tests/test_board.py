@@ -252,6 +252,12 @@ def test_renderer_preserves_every_start_and_end_arrowhead():
             validate_scene([arrow(endArrowhead="circle_outline")])[0]
         )[0]
     )
+    with pytest.raises(
+        BoardError, match="element arrow arrowheads require at least two points"
+    ):
+        validate_scene(
+            [arrow(points=[[0, 0]], startArrowhead="bar", endArrowhead="diamond")]
+        )
 
 
 def test_renderer_unsafe_numbers_are_rejected_without_commit(client):
@@ -265,6 +271,26 @@ def test_renderer_unsafe_numbers_are_rejected_without_commit(client):
             json={"version": 1, "elements": [rectangle(**{field: value})]},
         )
         assert (response.status_code, response.json()["code"]) == expected
+        assert (
+            client.get(f"/board/api/boards/{board['id']}/document").json()["version"]
+            == 1
+        )
+
+
+def test_huge_integer_is_rejected_without_commit():
+    with TestClient(app, raise_server_exceptions=False) as client:
+        board = create(client, "huge integer")
+        response = client.put(
+            f"/board/api/boards/{board['id']}/human",
+            json={"version": 1, "elements": [rectangle(x=10**400)]},
+        )
+        assert (response.status_code, response.json()) == (
+            422,
+            {
+                "code": "invalid_scene",
+                "detail": "element shape x must be a finite number.",
+            },
+        )
         assert (
             client.get(f"/board/api/boards/{board['id']}/document").json()["version"]
             == 1
