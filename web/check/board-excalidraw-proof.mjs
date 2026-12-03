@@ -1,5 +1,6 @@
 // Manual external-seam proof against the isolated Vite fixture. Not imported by the product app.
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -11,6 +12,25 @@ await mkdir(shots, { recursive: true })
 
 const expectedIds = ['bound-shape', 'arrow-target', 'bound-arrow', 'overlap-back', 'overlap-front', 'pressure-stroke', 'proof-frame', 'bound-text']
 const reports = []
+
+async function waitForStableRender(page) {
+  await page.evaluate(async () => {
+    await document.fonts.ready
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  })
+}
+
+async function captureScene(page) {
+  const bounds = await page.locator('main > section').boundingBox()
+  assert(bounds, 'canvas bounds are available')
+  return page.screenshot({
+    animations: 'disabled',
+    caret: 'hide',
+    clip: { x: bounds.x + 64, y: bounds.y + 72, width: bounds.width - 128, height: bounds.height - 112 },
+  })
+}
+
+const sha256 = value => createHash('sha256').update(value).digest('hex')
 for (const [engine, browserType] of Object.entries({ chromium, webkit })) {
   const browser = await browserType.launch()
   try {
@@ -19,7 +39,9 @@ for (const [engine, browserType] of Object.entries({ chromium, webkit })) {
     page.on('pageerror', error => pageErrors.push(error.message))
     await page.goto(`${base}/proof/board/`)
     await page.waitForFunction(() => window.boardProof?.actionState().ids.length === 8)
-    await page.screenshot({ path: join(shots, `${engine}-before.png`) })
+    await waitForStableRender(page)
+    const beforePixels = await captureScene(page)
+    await page.screenshot({ path: join(shots, `${engine}-before.png`), animations: 'disabled', caret: 'hide' })
 
     const beforeActions = await page.evaluate(() => window.boardProof.actionState())
     assert.deepEqual(beforeActions.ids, expectedIds, `${engine}: fixture order`)
@@ -68,10 +90,20 @@ for (const [engine, browserType] of Object.entries({ chromium, webkit })) {
     assert.deepEqual(byId['pressure-stroke'].pressures, [0.18, 0.55, 0.92, 0.35], `${engine}: freehand pressure`)
     assert.equal(byId['pressure-stroke'].simulatePressure, false, `${engine}: pressure mode`)
 
-    await page.screenshot({ path: join(shots, `${engine}-after.png`) })
+    await waitForStableRender(page)
+    const afterPixels = await captureScene(page)
+    assert.deepEqual(afterPixels, beforePixels, `${engine}: stable canvas pixels changed after fresh-instance reload`)
+    await page.screenshot({ path: join(shots, `${engine}-after.png`), animations: 'disabled', caret: 'hide' })
     assert.deepEqual(pageErrors, [], `${engine}: browser errors`)
-    reports.push({ engine, ids: expectedIds, blocked, imageShortcut: imageShortcut.activeTool, screenshots: [`${engine}-before.png`, `${engine}-after.png`] })
-    console.log(`ok ${engine}: ordered canonical subset survived save/reload; unsupported actions stayed closed`)
+    reports.push({
+      engine,
+      ids: expectedIds,
+      blocked,
+      imageShortcut: imageShortcut.activeTool,
+      sceneSha256: sha256(afterPixels),
+      screenshots: [`${engine}-before.png`, `${engine}-after.png`],
+    })
+    console.log(`ok ${engine}: canonical JSON and stable canvas pixels survived save/reload; unsupported actions stayed closed`)
   } finally {
     await browser.close()
   }

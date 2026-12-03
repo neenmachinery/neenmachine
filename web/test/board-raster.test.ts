@@ -44,6 +44,12 @@ describe('board raster proof', () => {
     await expect(rasterize(new Uint8Array(4 * 1024 * 1024 + 1))).rejects.toThrow('input size is outside')
   })
 
+  test('rejects oversized intrinsic SVG dimensions before rendering', async () => {
+    const intrinsic = (width: number, height: number) => svg.replace('width="320" height="120"', `width="${width}" height="${height}"`)
+    await expect(rasterize(input(fontPath, { svg: intrinsic(2049, 2049), width: 1, height: 1 }))).rejects.toThrow('intrinsic SVG dimensions differ from the request or exceed raster limits')
+    await expect(rasterize(input(fontPath, { svg: intrinsic(100_000, 100_000), width: 1, height: 1 }))).rejects.toThrow('intrinsic SVG dimensions differ from the request or exceed raster limits')
+  })
+
   test('rejects invalid, wrong-size, and oversized renderer output', () => {
     expect(() => validateRasterOutput(new Uint8Array(8), 1, 1, 1, 1)).toThrow('bounded PNG')
     const signature = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])

@@ -15,10 +15,10 @@ const BY_TYPE: Record<string, string[]> = {
 
 const jsonClone = (value: unknown) => JSON.parse(JSON.stringify(value))
 
-export function validateCanonicalScene(input: unknown): Record<string, unknown>[] {
+function canonicalizeElements(input: unknown): Record<string, unknown>[] {
   if (!Array.isArray(input) || input.length === 0 || input.length > 1000) throw new Error('scene must contain 1..1000 elements')
   const ids = new Set<string>()
-  const canonical = input.map((raw, index) => {
+  return input.map((raw, index) => {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`element ${index} must be an object`)
     const element = raw as Record<string, unknown>
     if (typeof element.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(element.id) || ids.has(element.id)) throw new Error(`element ${index} has invalid id`)
@@ -31,6 +31,9 @@ export function validateCanonicalScene(input: unknown): Record<string, unknown>[
     for (const field of fields) if (element[field] !== undefined) output[field] = jsonClone(element[field])
     return output
   })
+}
+
+function validateCrossReferences(canonical: Record<string, unknown>[]): void {
   const byId = new Map(canonical.map(element => [element.id, element]))
   for (const element of canonical) {
     for (const group of (element.groupIds as string[] | undefined) ?? []) if (typeof group !== 'string') throw new Error('group ids must be strings')
@@ -41,6 +44,11 @@ export function validateCanonicalScene(input: unknown): Record<string, unknown>[
       if (binding && (!binding.elementId || !byId.has(binding.elementId))) throw new Error('arrow binding does not resolve')
     }
   }
+}
+
+export function validateCanonicalScene(input: unknown): Record<string, unknown>[] {
+  const canonical = canonicalizeElements(input)
+  validateCrossReferences(canonical)
   return canonical
 }
 

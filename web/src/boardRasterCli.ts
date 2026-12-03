@@ -173,11 +173,15 @@ export async function rasterize(inputBytes: Uint8Array): Promise<{ png: Uint8Arr
   const input = parseInput(inputBytes)
   const manifest = await loadManifest(input.font_path)
   const replaced = replaceUnsupportedSvgText(input.svg, manifest.cmap_ranges)
-  const rendered = new Resvg(replaced.svg, {
+  const renderer = new Resvg(replaced.svg, {
     fitTo: { mode: 'original' },
     font: { fontFiles: [input.font_path], loadSystemFonts: false, defaultFontFamily: 'Noto Sans' },
     logLevel: 'off',
-  }).render()
+  })
+  if (renderer.width !== input.width || renderer.height !== input.height || renderer.width > MAX_DIMENSION || renderer.height > MAX_DIMENSION || renderer.width * renderer.height > MAX_PIXELS) {
+    throw new Error('intrinsic SVG dimensions differ from the request or exceed raster limits')
+  }
+  const rendered = renderer.render()
   const png = new Uint8Array(rendered.asPng())
   validateRasterOutput(png, rendered.width, rendered.height, input.width, input.height)
   return { png, warnings: replaced.warnings, pixels: new Uint8Array(rendered.pixels) }

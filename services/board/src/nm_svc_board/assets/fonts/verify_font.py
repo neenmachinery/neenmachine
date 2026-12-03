@@ -50,65 +50,71 @@ def family_names(name: bytes) -> set[str]:
     return names
 
 
+def decode_cmap_format_12(cmap: bytes, subtable: int) -> set[int]:
+    length, groups = u32(cmap, subtable + 4), u32(cmap, subtable + 12)
+    if subtable + length > len(cmap) or 16 + groups * 12 > length:
+        raise ValueError("invalid cmap format 12")
+    scalars: set[int] = set()
+    for group in range(groups):
+        start = u32(cmap, subtable + 16 + group * 12)
+        end = u32(cmap, subtable + 20 + group * 12)
+        start_glyph = u32(cmap, subtable + 24 + group * 12)
+        if start > end or end > 0x10FFFF:
+            raise ValueError("invalid cmap scalar range")
+        scalars.update(
+            value for value in range(start, end + 1) if start_glyph + value - start != 0
+        )
+    return scalars
+
+
+def decode_cmap_format_4(cmap: bytes, subtable: int) -> set[int]:
+    length = u16(cmap, subtable + 2)
+    if subtable + length > len(cmap):
+        raise ValueError("invalid cmap format 4")
+    segment_count = u16(cmap, subtable + 6) // 2
+    ends = subtable + 14
+    starts = ends + segment_count * 2 + 2
+    deltas = starts + segment_count * 2
+    range_offsets = deltas + segment_count * 2
+    scalars: set[int] = set()
+    for segment in range(segment_count):
+        start, end = (
+            u16(cmap, starts + segment * 2),
+            u16(cmap, ends + segment * 2),
+        )
+        delta, range_offset = (
+            u16(cmap, deltas + segment * 2),
+            u16(cmap, range_offsets + segment * 2),
+        )
+        for value in range(start, min(end, 0xFFFE) + 1):
+            if range_offset == 0:
+                glyph = (value + delta) & 0xFFFF
+            else:
+                glyph_offset = (
+                    range_offsets + segment * 2 + range_offset + (value - start) * 2
+                )
+                glyph = (
+                    u16(cmap, glyph_offset)
+                    if glyph_offset + 2 <= subtable + length
+                    else 0
+                )
+                if glyph:
+                    glyph = (glyph + delta) & 0xFFFF
+            if glyph:
+                scalars.add(value)
+    return scalars
+
+
 def cmap_scalars(cmap: bytes) -> set[int]:
     scalars: set[int] = set()
+    decoders = {4: decode_cmap_format_4, 12: decode_cmap_format_12}
     for index in range(u16(cmap, 2)):
         subtable = u32(cmap, 4 + index * 8 + 4)
         if subtable + 2 > len(cmap):
             raise ValueError("cmap subtable extends beyond the table")
-        format_ = u16(cmap, subtable)
-        if format_ == 12:
-            length, groups = u32(cmap, subtable + 4), u32(cmap, subtable + 12)
-            if subtable + length > len(cmap) or 16 + groups * 12 > length:
-                raise ValueError("invalid cmap format 12")
-            for group in range(groups):
-                start = u32(cmap, subtable + 16 + group * 12)
-                end = u32(cmap, subtable + 20 + group * 12)
-                start_glyph = u32(cmap, subtable + 24 + group * 12)
-                if start > end or end > 0x10FFFF:
-                    raise ValueError("invalid cmap scalar range")
-                scalars.update(
-                    value
-                    for value in range(start, end + 1)
-                    if start_glyph + value - start != 0
-                )
-        elif format_ == 4:
-            length = u16(cmap, subtable + 2)
-            if subtable + length > len(cmap):
-                raise ValueError("invalid cmap format 4")
-            segment_count = u16(cmap, subtable + 6) // 2
-            ends = subtable + 14
-            starts = ends + segment_count * 2 + 2
-            deltas = starts + segment_count * 2
-            range_offsets = deltas + segment_count * 2
-            for segment in range(segment_count):
-                start, end = (
-                    u16(cmap, starts + segment * 2),
-                    u16(cmap, ends + segment * 2),
-                )
-                delta, range_offset = (
-                    u16(cmap, deltas + segment * 2),
-                    u16(cmap, range_offsets + segment * 2),
-                )
-                for value in range(start, min(end, 0xFFFE) + 1):
-                    if range_offset == 0:
-                        glyph = (value + delta) & 0xFFFF
-                    else:
-                        glyph_offset = (
-                            range_offsets
-                            + segment * 2
-                            + range_offset
-                            + (value - start) * 2
-                        )
-                        glyph = (
-                            u16(cmap, glyph_offset)
-                            if glyph_offset + 2 <= subtable + length
-                            else 0
-                        )
-                        if glyph:
-                            glyph = (glyph + delta) & 0xFFFF
-                    if glyph:
-                        scalars.add(value)
+        decoder = decoders.get(u16(cmap, subtable))
+        if decoder:
+            scalars.update(decoder(cmap, subtable))
     return scalars
 
 
