@@ -104,7 +104,7 @@ if verification fails, roll back while the old copy is still intact: run `bin/nm
 
 ## publish pages
 
-send these commands to the main app, not the pages origin. replace the host and id placeholders. multipart create also saves the source as an artifact. replacement keeps the page `url` and replaces the whole tree; it does not save another source artifact. the publication API returns the stable link, not a snapshot token. the link opens on the separate pages origin after its Serve mapping is configured.
+send these commands to the main app, not the pages origin. replace the host and id placeholders. multipart create stores the upload only in the page-owned snapshot; it does not create an artifact. replacement keeps the page `url` and replaces the whole tree. the publication API returns the stable link, not a snapshot token. the link opens on the separate pages origin after its Serve mapping is configured.
 
 ```sh
 api='https://<machine>.<tailnet>.ts.net/artifacts/api'

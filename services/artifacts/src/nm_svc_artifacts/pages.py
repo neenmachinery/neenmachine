@@ -7,7 +7,7 @@ import zlib
 from contextlib import closing, contextmanager
 from copy import copy
 from dataclasses import dataclass
-from hashlib import file_digest, sha256
+from hashlib import sha256
 from pathlib import PurePosixPath
 from struct import Struct
 from typing import BinaryIO
@@ -214,14 +214,6 @@ class PagePublisher:
         id = uuid4().hex
         with self.storage.write_blobs() as affected:
             snapshot = self._create_snapshot(source, affected)
-            if isinstance(source, UploadSource):
-                size = source.file.seek(0, 2)
-                source.file.seek(0)
-                digest = file_digest(source.file, "sha256").hexdigest()
-                name = source.name
-                self._add_artifact(
-                    source.file, name, mime_type(name, ""), size, digest, None, affected
-                )
             now = _created_at()
             db.execute(
                 "INSERT INTO pages (id, title, current_snapshot_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
