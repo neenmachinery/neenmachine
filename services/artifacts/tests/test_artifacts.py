@@ -488,6 +488,7 @@ def test_multipart_publication_replaces_and_revokes(artifacts):
         ("report.HTML", b"html", "report"),
         ("report.HtM", b"htm", "report"),
         ("report.ZIP", page_zip(("index.html", b"zip"))[1], "report"),
+        (".html", b"html", ".html"),
     ],
 )
 def test_multipart_publication_default_title(artifacts, filename, data, expected):

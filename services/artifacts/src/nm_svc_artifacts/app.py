@@ -390,7 +390,9 @@ async def create_page(request: Request):
             request,
             request.app.state.publisher.create,
             source,
-            _PAGE_TITLE_SUFFIX.sub("", source.name) if title is None else title,
+            (_PAGE_TITLE_SUFFIX.sub("", source.name) or source.name)
+            if title is None
+            else title,
         )
 
 
