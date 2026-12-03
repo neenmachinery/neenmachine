@@ -87,7 +87,8 @@ const fixtures = [
 const matrices = [
   { name: 'desktop', viewport: { width: 1440, height: 900 }, minimum: 40, coarse: false },
   { name: 'phone', viewport: { width: 390, height: 844 }, minimum: 44, coarse: true },
-  { name: 'narrow phone', viewport: { width: 320, height: 844 }, minimum: 44, coarse: true },
+  // Reuse the narrow layout cases to exercise the non-Mac shortcut on a Mac host.
+  { name: 'narrow phone', viewport: { width: 320, height: 844 }, minimum: 44, coarse: true, platform: 'Linux x86_64' },
 ]
 const themes = ['light', 'dark']
 const browsers = [['chromium', chromium], ['webkit', webkit]]
@@ -209,13 +210,14 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
   await inspect(page, `${label} loaded`, matrix.minimum, tabKey)
   await assertScrollContainment(page, label, realWheel)
 
-  await page.getByRole('button', { name: 'go to a page or search' }).click()
-  await page.getByRole('dialog', { name: 'go to a page or search' }).waitFor()
+  await page.keyboard.press(await paletteShortcut(page))
+  const palette = modal(page, 'go to a page or search')
+  await palette.waitFor()
   await page.getByRole('option', { name: /home/ }).waitFor()
   await page.locator('.dialog[data-open]:not([data-starting-style])').evaluate((node) => Promise.all(node.getAnimations().map((animation) => animation.finished)))
   await inspect(page, `${label} command palette`, matrix.minimum, tabKey)
-  await page.keyboard.press('Escape')
-  await page.getByRole('dialog', { name: 'go to a page or search' }).waitFor({ state: 'hidden' })
+  await (matrix.coarse ? button(palette, 'close search') : palette.getByRole('combobox')).focus()
+  await checkModalShortcut(page, palette)
 
   if (matrix.coarse) {
     await page.getByRole('button', { name: 'open menu' }).click()
@@ -240,6 +242,27 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
 const focused = (target) => target.and(target.page().locator(':focus')).waitFor({ timeout: 5000 })
 const button = (scope, name) => scope.getByRole('button', { name, exact: true })
 const modal = (page, name) => page.getByRole('dialog', { name, exact: true })
+const paletteShortcut = (page) => page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta+k' : 'Control+k')
+
+async function checkModalShortcut(page, dialog) {
+  const visible = page.getByRole('dialog', { includeHidden: true }).filter({ visible: true })
+  const shortcut = await paletteShortcut(page)
+  assert.equal(await visible.count(), 1, `${dialog}: expected one visible dialog before ${shortcut}`)
+  const before = await dialog.evaluateHandle((node) => ({ node, focus: document.activeElement, ariaHidden: node.getAttribute('aria-hidden') }))
+  try {
+    assert.ok(await before.evaluate(({ node, focus }) => node.contains(focus)), `${dialog}: focus must start inside the dialog`)
+    await page.keyboard.press(shortcut)
+    assert.ok(await before.evaluate(({ node }) => node.hasAttribute('data-open')), `${dialog}: ${shortcut} closed the visible dialog`)
+    assert.equal(await visible.count(), 1, `${dialog}: ${shortcut} must leave exactly one visible dialog`)
+    assert.ok(await before.evaluate(({ node, ariaHidden }) => node.getAttribute('aria-hidden') === ariaHidden), `${dialog}: ${shortcut} changed aria-hidden`)
+    assert.ok(await before.evaluate(({ focus }) => document.activeElement === focus), `${dialog}: ${shortcut} moved focus`)
+  } finally {
+    await before.dispose()
+  }
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'detached', timeout: 5000 })
+  assert.equal(await visible.count(), 0, `${dialog}: first Escape must dismiss the only visible dialog`)
+}
 
 async function checkDismiss(page, dialog, opener, initial, matrix, outside = false) {
   await opener.waitFor()
@@ -264,12 +287,16 @@ async function checkDismiss(page, dialog, opener, initial, matrix, outside = fal
     assert.ok(box.width <= 560 || await dialog.evaluate((node) => node.classList.contains('viewer')))
   }
   await page.waitForFunction(() => [document.documentElement, document.body].some((el) => getComputedStyle(el).overflowY === 'hidden'), undefined, { timeout: 5000 })
+  await checkModalShortcut(page, dialog)
+  await focused(opener)
   if (outside) {
+    await (matrix.coarse ? opener.tap() : opener.click())
+    await focused(initial)
     if (matrix.coarse) await page.touchscreen.tap(4, 4)
     else await page.mouse.click(4, 4)
-  } else await page.keyboard.press('Escape')
-  await dialog.waitFor({ state: 'detached', timeout: 5000 })
-  await focused(opener)
+    await dialog.waitFor({ state: 'detached', timeout: 5000 })
+    await focused(opener)
+  }
   await page.waitForFunction((wasLocked) => [document.documentElement, document.body].some((el) => getComputedStyle(el).overflowY === 'hidden') === wasLocked, alreadyLocked, { timeout: 5000 })
   await scrollShim.evaluate((node) => node.remove())
   await scrollShim.dispose()
@@ -303,8 +330,8 @@ async function exercisePublication(page, matrix) {
   await replace.getByRole('alert').waitFor()
   await button(replace, 'retry sources').click()
   await replace.getByText('no HTML or ZIP files in this batch.').waitFor()
-  await page.keyboard.press('Escape')
-  await replace.waitFor({ state: 'detached' })
+  await replace.getByRole('combobox', { name: 'source artifact' }).focus()
+  await checkModalShortcut(page, replace)
   await focused(trigger)
 
   const remove = modal(page, 'delete page ux route page?')
@@ -316,14 +343,16 @@ async function exerciseArtifacts(page) {
   await page.goto(new URL('/artifacts?folder=ux-folder', base).href)
   const trigger = button(page, 'ux folder folder actions')
   const menu = modal(page, 'ux folder folder actions')
-  for (const [action, name, initial] of [['rename', 'rename ux folder', 'textbox'], ['delete', 'delete ux folder?', 'button'],
-    ['publish folder', 'publish folder', 'textbox']]) {
+  for (const [action, name, initial, closeKey] of [['rename', 'rename ux folder', 'textbox'], ['delete', 'delete ux folder?', 'button'],
+    ['publish folder', 'publish folder', 'textbox'], ['delete', 'delete ux folder?', 'button', 'Enter']]) {
     await trigger.click()
     await button(menu, action).click()
     const dialog = modal(page, name)
     await focused(dialog.getByRole(initial, { name: initial === 'button' ? 'cancel' : /title|folder name/ }))
-    await page.keyboard.press(action === 'delete' ? 'Enter' : 'Escape')
-    await dialog.waitFor({ state: 'detached' })
+    if (closeKey) {
+      await page.keyboard.press(closeKey)
+      await dialog.waitFor({ state: 'detached' })
+    } else await checkModalShortcut(page, dialog)
     await focused(trigger)
   }
 }
@@ -417,6 +446,7 @@ for (const [browserName, browserType] of browsers) {
     await replayPopupTab(browser)
     for (const matrix of matrices) for (const colorScheme of themes) for (const fixture of fixtures) {
       const context = await browser.newContext({ viewport: matrix.viewport, colorScheme, hasTouch: matrix.coarse, isMobile: matrix.coarse, serviceWorkers: 'block' })
+      if (matrix.platform) await context.addInitScript((platform) => Object.defineProperty(navigator, 'platform', { value: platform }), matrix.platform)
       const page = await context.newPage()
       const errors = []
       page.on('console', (message) => message.type() === 'error' && errors.push(`console: ${message.text()}`))
