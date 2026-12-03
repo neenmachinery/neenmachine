@@ -1,6 +1,7 @@
 import type { LayoutItem, SemanticDocument, SemanticItem } from './boardLayout'
 
-const TYPES = new Set(['freedraw', 'text', 'rectangle', 'ellipse', 'diamond', 'line', 'arrow', 'frame'])
+export const isHumanElementType = (type: unknown) => type === 'rectangle' || type === 'text' || type === 'freedraw'
+const CANONICAL_TYPES = new Set(['freedraw', 'text', 'rectangle', 'ellipse', 'diamond', 'line', 'arrow', 'frame'])
 const TRANSIENT = new Set(['version', 'versionNonce', 'updated', 'index', 'isDeleted'])
 const COMMON = [
   'id', 'type', 'x', 'y', 'width', 'height', 'angle', 'strokeColor', 'backgroundColor', 'fillStyle',
@@ -19,6 +20,12 @@ export const AGENT_ID_PREFIX = '__nm_board_agent__'
 const clone = (value: unknown) => JSON.parse(JSON.stringify(value))
 
 export function canonicalizeHumanElements(input: unknown): Record<string, unknown>[] {
+  const scene = canonicalizeScene(input)
+  for (const element of scene) if (!isHumanElementType(element.type)) throw new Error(`unsupported human element: ${element.id} (${element.type}); remove it before saving`)
+  return scene
+}
+
+function canonicalizeScene(input: unknown): Record<string, unknown>[] {
   if (!Array.isArray(input) || input.length > 1000) throw new Error('scene must contain at most 1000 elements')
   const active = input.filter(raw => !raw || typeof raw !== 'object' || (raw as Record<string, unknown>).isDeleted !== true)
   const ids = new Set<string>()
@@ -26,7 +33,7 @@ export function canonicalizeHumanElements(input: unknown): Record<string, unknow
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`element ${index} must be an object`)
     const element = raw as Record<string, unknown>
     if (typeof element.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(element.id) || element.id.startsWith(AGENT_ID_PREFIX) || ids.has(element.id)) throw new Error(`element ${index} has invalid id`)
-    if (typeof element.type !== 'string' || !TYPES.has(element.type)) throw new Error(`element ${index} has unsupported type`)
+    if (typeof element.type !== 'string' || !CANONICAL_TYPES.has(element.type)) throw new Error(`element ${index} has unsupported type`)
     if (element.link != null || element.fileId != null || element.customData != null) throw new Error(`element ${index} has unsupported external content`)
     ids.add(element.id)
     const fields = new Set([...COMMON, ...BY_TYPE[element.type]])
@@ -50,7 +57,7 @@ export function canonicalizeHumanElements(input: unknown): Record<string, unknow
 
 export function saveProofRequest(input: unknown): Record<string, unknown>[] {
   if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).join(',') !== 'human_scene') throw new Error('request must contain only human_scene')
-  return canonicalizeHumanElements((input as { human_scene: unknown }).human_scene)
+  return canonicalizeScene((input as { human_scene: unknown }).human_scene)
 }
 
 export const blockedProofInputs = [

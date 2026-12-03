@@ -31,18 +31,19 @@
 }
 .board-readonly strong { color: var(--fg); font-weight: 600; }
 .board-recovery { justify-content: space-between; color: var(--fg); }
+.board-recovery code { overflow-wrap: anywhere; }
 .board-recovery > div { display: flex; gap: 4px; flex: none; }
 .board-recovery button, .board-outline button {
   min-height: 32px; border: 0; background: none; color: var(--fg); font: inherit; text-decoration: underline;
   text-underline-offset: 3px; cursor: pointer; touch-action: manipulation;
 }
-.board-canvas { position: relative; min-height: 0; overflow: hidden; background: #fff; isolation: isolate; }
-.board-canvas .excalidraw { --color-primary: var(--accent); --border-radius-md: 4px; --border-radius-lg: 6px; color: #1f2023; }
+.board-canvas { position: relative; min-height: 0; overflow: hidden; background: var(--bg); isolation: isolate; }
+.board-canvas .excalidraw { --color-primary: var(--accent); --border-radius-md: 4px; --border-radius-lg: 6px; color: var(--fg); }
 .board-canvas .excalidraw .shapes-section {
   position: absolute; top: calc(100% - max(76px, calc(64px + env(safe-area-inset-bottom)))); left: 50%;
   transform: translateX(-50%);
 }
-.board-canvas .excalidraw .App-menu_top .App-toolbar { border: 1px solid rgb(0 0 0 / .14); border-radius: 6px; box-shadow: 0 4px 14px rgb(0 0 0 / .12); }
+.board-canvas .excalidraw .App-menu_top .App-toolbar { border: 1px solid var(--line-control); border-radius: 6px; box-shadow: none; }
 .board-canvas .excalidraw .App-menu_bottom { bottom: max(12px, env(safe-area-inset-bottom)); }
 .board-canvas .excalidraw .zoom-actions { display: none; }
 .board-canvas .excalidraw label[title^="Diamond"],
@@ -65,22 +66,24 @@
 .board-canvas.read-only .App-menu_top { display: none; }
 .board-zoom {
   position: absolute; z-index: 4; bottom: max(12px, env(safe-area-inset-bottom)); left: 14px; display: flex;
-  border: 1px solid rgb(0 0 0 / .08); border-radius: 4px; background: rgb(255 255 255 / .94); color: #1f2023;
-  box-shadow: 0 1px 4px rgb(0 0 0 / .06);
+  border: 1px solid var(--line-control); border-radius: 4px; background: var(--bg-pop); color: var(--fg);
+
 }
 .board-zoom button { min-width: 40px; min-height: 32px; padding: 0 6px; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; touch-action: manipulation; }
 .board-zoom button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .board-minimap {
   position: absolute; z-index: 3; top: 12px; right: 12px; width: 112px; height: 76px; padding: 5px;
-  border: 1px solid rgb(0 0 0 / .14); border-radius: 4px; background: rgb(255 255 255 / .94); color: #62656c;
+  border: 1px solid var(--line-control); border-radius: 4px; background: var(--bg-pop); color: var(--muted);
   pointer-events: none;
 }
-.board-minimap rect { fill: rgb(31 32 35 / .18); stroke: #62656c; vector-effect: non-scaling-stroke; }
+.board-reserved { position: absolute; z-index: 2; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.board-reserved rect { fill: none; stroke: var(--accent); stroke-width: 2px; stroke-dasharray: 6 4; }
+.board-minimap rect { fill: var(--bg-selected); stroke: var(--muted); vector-effect: non-scaling-stroke; }
 .board-minimap rect.agent { fill: rgb(94 106 210 / .14); stroke: var(--accent); stroke-width: 2px; }
 .board-minimap.empty { display: grid; place-items: center; box-sizing: border-box; font-size: 11px; }
 .board-lock-note {
-  position: absolute; z-index: 3; right: 12px; bottom: 100px; padding: 5px 8px; border: 1px solid rgb(0 0 0 / .16);
-  border-radius: 4px; background: #fff; color: #1f2023; font-size: 12px; box-shadow: 0 2px 8px rgb(0 0 0 / .1);
+  position: absolute; z-index: 3; right: 12px; bottom: 100px; padding: 5px 8px; border: 1px solid var(--line-control);
+  border-radius: 4px; background: var(--bg-pop); color: var(--fg); font-size: 12px; box-shadow: 0 2px 8px rgb(0 0 0 / .1);
 }
 
 .board-dialog { width: min(420px, calc(100vw - 32px)); max-height: min(680px, calc(100dvh - 32px)); padding: 0; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--bg-pop); color: var(--fg); box-shadow: var(--shadow-pop); }
@@ -102,7 +105,7 @@
 .board-loading { display: grid; grid-template-rows: 52px minmax(0, 1fr); gap: 1px; background: var(--line-soft); }
 .board-bar-skeleton, .board-canvas-skeleton { background: var(--bg-group); }
 .board-bar-skeleton { background-image: linear-gradient(90deg, transparent, var(--bg-hover), transparent); background-size: 35% 100%; }
-.board-canvas-skeleton { background: #fff; }
+.board-canvas-skeleton { background: var(--bg-pop); }
 .board-unavailable { display: grid; place-content: center; justify-items: start; }
 
 @media (pointer: coarse) {
@@ -127,7 +130,8 @@
   .board-canvas .excalidraw .App-menu_bottom { right: auto; bottom: calc(14px + env(safe-area-inset-bottom)); left: 156px; width: auto; }
   .board-canvas .excalidraw .App-menu_bottom .undo-redo-buttons { min-width: 96px; padding: 0; background: transparent; box-shadow: none; }
   .board-zoom { bottom: calc(14px + env(safe-area-inset-bottom)); left: 8px; }
-  .board-minimap { top: 8px; right: 8px; width: 88px; height: 60px; }
+  .board-minimap { top: 8px; right: max(8px, env(safe-area-inset-right)); width: 88px; height: 60px; }
+  .board-minimap.empty { width: auto; height: auto; padding: 4px 8px; border: none; background: transparent; }
   .board-dialog { width: 100vw; max-width: none; height: 100dvh; max-height: none; margin: 0; border: 0; border-radius: 0; }
   .board-dialog > form, .board-dialog > div { padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom)); }
 }
@@ -136,5 +140,5 @@
 }
 @media (prefers-contrast: more) {
   .board-bar, .board-readonly, .board-recovery { border-color: currentColor; }
-  .board-minimap { border-color: #1f2023; }
+  .board-minimap { border-color: var(--fg); }
 }

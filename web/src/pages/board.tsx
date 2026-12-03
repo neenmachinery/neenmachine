@@ -1,22 +1,18 @@
-import { Excalidraw } from '@excalidraw/excalidraw'
-import type { ExcalidrawImperativeAPI } from '@excalidraw/excalidraw/types'
+import { CaptureUpdateAction, Excalidraw, restoreElements } from '@excalidraw/excalidraw'
+import type { ExcalidrawImperativeAPI, ExcalidrawProps } from '@excalidraw/excalidraw/types'
 import '@excalidraw/excalidraw/index.css'
-import { type FormEvent, type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useParams } from 'react-router'
-import { canonicalizeHumanElements, compileAgentElements, semanticLabel, AGENT_ID_PREFIX } from '../boardScene'
+import { isHumanElementType, semanticLabel, AGENT_ID_PREFIX } from '../boardScene'
 import { IconButton } from '../ui'
-import { type BoardDocument, type BoardFailure, getBoard, handoffBoard, isBoardEvent, isResetEvent, saveBoard } from './boardApi'
+import { type BoardView, createBoardSession, emptyBoardView } from './boardSession'
 import './board.css'
 
-type SaveState = 'saved' | 'unsaved' | 'saving' | 'conflict'
-type Connection = 'connecting' | 'live' | 'offline' | 'reconnecting' | 'resyncing'
 type Dialog = 'details' | 'handoff' | null
-const RETRIES = [1000, 2000, 5000, 10000, 30000]
-const DISABLED_CANVAS_KEYS = new Set(['9', '0'])
-
-const humanElements = (elements: readonly Record<string, unknown>[]) => elements.filter(element => typeof element.id === 'string' && !element.id.startsWith(AGENT_ID_PREFIX))
-const signature = (elements: readonly Record<string, unknown>[]) => humanElements(elements).map(element => `${element.id}:${element.version ?? 0}:${element.isDeleted ?? false}`).join('|')
-const message = (error: unknown) => error instanceof Error ? error.message : 'the board could not save this change.'
+const DISABLED_CANVAS_KEYS = new Set(['3', '4', '5', '6', '9', '0', 'd', 'o', 'a', 'l', 'e', 'f', 'k', 'h', 'q', '/'])
+const systemTheme = () => window.matchMedia('(prefers-color-scheme: dark)')
+const activeToolAllowed = (type: string) => type === 'selection' || isHumanElementType(type)
+const agent = (element: Record<string, unknown>) => String(element.id).startsWith(AGENT_ID_PREFIX)
 
 function trapDialogFocus(event: KeyboardEvent<HTMLDialogElement>) {
   if (event.key !== 'Tab') return
@@ -29,268 +25,96 @@ function trapDialogFocus(event: KeyboardEvent<HTMLDialogElement>) {
 
 export function Component() {
   const { id = '' } = useParams()
-  const [document, setDocument] = useState<BoardDocument>()
-  const [loadingError, setLoadingError] = useState('')
-  const [saveState, setSaveState] = useState<SaveState>('saved')
-  const [connection, setConnection] = useState<Connection>(navigator.onLine ? 'connecting' : 'offline')
-  const [notice, setNotice] = useState('')
-  const [failure, setFailure] = useState('')
+  return <BoardEditor key={id} id={id} />
+}
+
+function BoardEditor({ id }: { id: string }) {
+  const [view, setView] = useState(emptyBoardView)
+  const { document, scene, draft, save: saveState, failure, connection, notice, overlap, handingOff } = view
+  const session = useRef<ReturnType<typeof createBoardSession>>(null)
   const [dialog, setDialog] = useState<Dialog>(null)
   const [selected, setSelected] = useState<string[]>([])
-  const [minimap, setMinimap] = useState<Record<string, unknown>[]>([])
   const [zoom, setZoom] = useState(1)
+  const [theme, setTheme] = useState(() => systemTheme().matches ? 'dark' as const : 'light' as const)
   const api = useRef<ExcalidrawImperativeAPI>(null)
   const dialogRef = useRef<HTMLDialogElement>(null)
-  const mounted = useRef(true)
-  const version = useRef(0)
-  const cursor = useRef(0)
-  const current = useRef<BoardDocument | null>(null)
-  const eventSource = useRef<EventSource | null>(null)
-  const retryTimer = useRef<number | null>(null)
-  const retryIndex = useRef(0)
-  const requestToken = useRef(0)
-  const requests = useRef(new Set<AbortController>())
-  const pending = useRef<readonly Record<string, unknown>[]>([])
-  const draftSequence = useRef(0)
-  const savedSequence = useRef(0)
-  const savedSignature = useRef('')
-  const latestSignature = useRef('')
-  const saveTimer = useRef<number | null>(null)
-  const savePromise = useRef<Promise<boolean> | null>(null)
-  const commitDraftRef = useRef<() => Promise<boolean>>(async () => false)
-  const suppressChange = useRef(true)
-  const settleFrame = useRef<number | null>(null)
-  const pointerDown = useRef(false)
-  const conflictSnapshot = useRef<BoardDocument | null>(null)
-
-  const abortable = useCallback(async <T,>(run: (signal: AbortSignal) => Promise<T>): Promise<T> => {
-    const controller = new AbortController(); requests.current.add(controller)
-    try { return await run(controller.signal) } finally { requests.current.delete(controller) }
-  }, [])
-
-  const merged = useCallback(async (next: BoardDocument) => [...next.elements, ...await compileAgentElements(next.id, next.structure, next.layout)], [])
-
-  const settleCanvas = useCallback(() => {
-    if (settleFrame.current) cancelAnimationFrame(settleFrame.current)
-    suppressChange.current = true
-    settleFrame.current = requestAnimationFrame(() => {
-      settleFrame.current = requestAnimationFrame(() => {
-        settleFrame.current = null
-        const elements = api.current?.getSceneElementsIncludingDeleted() as unknown as Record<string, unknown>[] | undefined
-        if (elements) {
-          pending.current = humanElements(elements)
-          latestSignature.current = signature(elements)
-          savedSignature.current = latestSignature.current
-        }
-        suppressChange.current = false
-      })
-    })
-  }, [])
-
-  const install = useCallback(async (next: BoardDocument, announce = '') => {
-    const elements = await merged(next)
-    if (!mounted.current || next.version < version.current) return false
-    current.current = next; version.current = next.version; cursor.current = next.change_cursor
-    setDocument(next); setMinimap(elements); setLoadingError(''); setFailure('')
-    savedSignature.current = signature(next.elements); latestSignature.current = savedSignature.current
-    pending.current = next.elements; savedSequence.current = draftSequence.current
-    setSaveState('saved'); conflictSnapshot.current = null
-    if (api.current) {
-      suppressChange.current = true
-      api.current.updateScene({ elements: elements as never })
-      api.current.history.clear()
-      settleCanvas()
-    }
-    if (announce) setNotice(announce)
-    return true
-  }, [merged, settleCanvas])
-
-  const stopStream = useCallback(() => {
-    eventSource.current?.close(); eventSource.current = null
-    if (retryTimer.current) window.clearTimeout(retryTimer.current)
-    retryTimer.current = null
-  }, [])
-
-  const dirty = useCallback(() => draftSequence.current > savedSequence.current, [])
-
-  const load = useCallback(async (expected = 0, reset = false) => {
-    const token = ++requestToken.current
-    if (reset) setConnection('resyncing')
-    try {
-      const next = await abortable(signal => getBoard(id, signal))
-      if (!mounted.current || token !== requestToken.current || next.version < expected || next.version < version.current) return false
-      if (dirty()) {
-        conflictSnapshot.current = next; cursor.current = next.change_cursor
-        setSaveState('conflict'); setFailure('the server changed while this drawing was unsaved. download it or reload the server version.')
-        stopStream()
-        return false
-      }
-      return install(next, next.version > version.current && next.turn.agent ? `${next.turn.agent} updated the board.` : '')
-    } catch (error) {
-      if ((error as Error).name === 'AbortError') return false
-      if (!current.current) setLoadingError(message(error))
-      else setFailure(`live updates could not resync. ${message(error)}`)
-      return false
-    }
-  }, [abortable, dirty, id, install, stopStream])
-
-  const scheduleSave = useCallback((delay = 500) => {
-    if (saveTimer.current) window.clearTimeout(saveTimer.current)
-    saveTimer.current = window.setTimeout(() => { saveTimer.current = null; void commitDraftRef.current() }, delay)
-  }, [])
-
-  async function commitDraft(): Promise<boolean> {
-    if (savePromise.current) return savePromise.current
-    if (!current.current || current.current.turn.state !== 'human' || !dirty() || saveState === 'conflict') return saveState !== 'conflict'
-    const sequence = draftSequence.current
-    let elements: Record<string, unknown>[]
-    try { elements = canonicalizeHumanElements(pending.current) }
-    catch (error) { setSaveState('conflict'); setFailure(message(error)); return false }
-    setSaveState('saving'); setFailure('')
-    const run = (async () => {
-      try {
-        const next = await abortable(signal => saveBoard(id, version.current, elements, signal))
-        if (!mounted.current || next.version < version.current) return false
-        current.current = next; version.current = next.version; cursor.current = Math.max(cursor.current, next.change_cursor); setDocument(next)
-        savedSequence.current = sequence; savedSignature.current = signature(elements)
-        if (sequence === draftSequence.current) { setSaveState('saved'); setNotice(`saved version ${next.version}.`); openStream() }
-        else { setSaveState('unsaved'); scheduleSave(0) }
-        return true
-      } catch (error) {
-        if ((error as Error).name === 'AbortError') return false
-        const failed = error as BoardFailure
-        if ([409, 412].includes(failed.status)) {
-          setSaveState('conflict'); setFailure('the board changed before this drawing could save. download it or reload the server version.')
-          await load(version.current, true)
-        } else {
-          setSaveState('unsaved')
-          setFailure(failed.status === 503 ? 'the board is busy. your drawing is still here and will retry.' : `your drawing is still here. ${message(error)}`)
-          if (failed.status === 503) scheduleSave(2000)
-        }
-        return false
-      } finally { savePromise.current = null }
-    })()
-    savePromise.current = run
-    return run
-  }
-
-  commitDraftRef.current = commitDraft
-
-  const openStream = useCallback(() => {
-    stopStream()
-    if (!mounted.current || !current.current || dirty() || !navigator.onLine) { if (!navigator.onLine) setConnection('offline'); return }
-    setConnection(retryIndex.current ? 'reconnecting' : 'connecting')
-    const source = new EventSource(`/board/api/stream?board_id=${encodeURIComponent(id)}&after=${cursor.current}`)
-    eventSource.current = source
-    source.onopen = () => { if (eventSource.current !== source) return; retryIndex.current = 0; setConnection('live') }
-    source.addEventListener('board', event => {
-      if (eventSource.current !== source) return
-      const eventCursor = Number(event.lastEventId)
-      let body: unknown
-      try { body = JSON.parse(event.data) } catch { source.close(); setFailure('live updates sent an invalid event. reconnecting…'); return scheduleReconnect() }
-      if (!Number.isSafeInteger(eventCursor) || eventCursor <= cursor.current || !isBoardEvent(body)) return
-      cursor.current = eventCursor
-      if (body.version <= version.current) return
-      source.close(); eventSource.current = null
-      if (dirty()) {
-        setSaveState('conflict'); setFailure('the server changed while this drawing was unsaved. download it or reload the server version.')
-        return
-      }
-      void load(body.version).then(ok => { if (ok) openStream(); else if (!dirty()) scheduleReconnect() })
-    })
-    source.addEventListener('reset', event => {
-      if (eventSource.current !== source) return
-      let body: unknown
-      try { body = JSON.parse(event.data) } catch { body = null }
-      source.close(); eventSource.current = null
-      if (!isResetEvent(body)) { setFailure('live updates could not reset safely. reconnecting…'); return scheduleReconnect() }
-      void load(body.current_version, true).then(ok => { if (ok) openStream() })
-    })
-    source.onerror = () => {
-      if (eventSource.current !== source) return
-      source.close(); eventSource.current = null
-      setConnection(navigator.onLine ? 'reconnecting' : 'offline')
-      scheduleReconnect()
-    }
-  // scheduleReconnect and openStream are recursive stable callbacks through refs/state-free branches.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dirty, id, load, stopStream])
-
-  const scheduleReconnect = useCallback(() => {
-    if (!mounted.current || dirty() || retryTimer.current || !navigator.onLine) return
-    setConnection('reconnecting')
-    const delay = RETRIES[Math.min(retryIndex.current++, RETRIES.length - 1)]
-    retryTimer.current = window.setTimeout(() => { retryTimer.current = null; openStream() }, delay)
-  }, [dirty, openStream])
+  const detailsButton = useRef<HTMLButtonElement>(null)
+  const [viewport, setViewport] = useState({ x: 0, y: 0, zoom: 1 })
+  const activeScene = useRef<BoardView['scene'] | null>(null)
+  const canvasSignature = useRef('')
+  const appliedScene = useRef(scene)
+  const minimap = [...draft, ...scene.filter(agent)]
+  const canonicalIds = useMemo(() => new Set(scene.filter(element => !agent(element)).map(element => element.id)), [scene])
 
   useEffect(() => {
-    mounted.current = true
-    void load().then(ok => { if (ok) openStream() })
-    const online = () => { retryIndex.current = 0; openStream() }
-    const offline = () => { stopStream(); setConnection('offline') }
-    const visible = () => { if (globalThis.document.visibilityState === 'visible') { retryIndex.current = 0; openStream() } }
-    window.addEventListener('online', online); window.addEventListener('offline', offline); globalThis.document.addEventListener('visibilitychange', visible)
+    const owner = createBoardSession(id, setView)
+    session.current = owner
+    const visible = () => { if (globalThis.document.visibilityState === 'visible') owner.reconnect() }
+    const media = systemTheme()
+    const syncTheme = () => setTheme(media.matches ? 'dark' : 'light')
+    syncTheme()
+    media.addEventListener('change', syncTheme)
+    window.addEventListener('online', owner.reconnect); window.addEventListener('offline', owner.reconnect)
+    globalThis.document.addEventListener('visibilitychange', visible)
     return () => {
-      mounted.current = false; stopStream(); if (saveTimer.current) window.clearTimeout(saveTimer.current)
-      if (settleFrame.current) cancelAnimationFrame(settleFrame.current)
-      for (const request of requests.current) request.abort()
-      window.removeEventListener('online', online); window.removeEventListener('offline', offline); globalThis.document.removeEventListener('visibilitychange', visible)
+      owner.dispose(); session.current = null
+      media.removeEventListener('change', syncTheme)
+      window.removeEventListener('online', owner.reconnect); window.removeEventListener('offline', owner.reconnect)
+      globalThis.document.removeEventListener('visibilitychange', visible)
     }
-  }, [id]) // The route id owns one complete editor lifecycle.
+  }, [id])
 
-  useEffect(() => {
-    if (!dialog) return
-    dialogRef.current?.showModal()
-  }, [dialog])
+  useEffect(() => { if (dialog) dialogRef.current?.showModal() }, [dialog])
+  useLayoutEffect(() => {
+    if (document?.turn.state !== 'human' && !dialog && globalThis.document.activeElement === globalThis.document.body) detailsButton.current?.focus()
+  }, [document?.turn.state, dialog])
 
-  const onCanvasChange = (elements: readonly Record<string, unknown>[], appState: { selectedElementIds: Record<string, boolean>; zoom: { value: number } }) => {
-    if (appState.zoom.value !== zoom) setZoom(appState.zoom.value)
-    const selectedIds = Object.keys(appState.selectedElementIds).filter(key => appState.selectedElementIds[key])
-    const selectedKey = selectedIds.join('|')
-    if (selectedKey !== selected.join('|')) setSelected(selectedIds)
-    if (suppressChange.current) { pending.current = humanElements(elements); latestSignature.current = signature(elements); return }
-    if (!current.current || current.current.turn.state !== 'human') return
-    const nextSignature = signature(elements)
-    if (nextSignature === latestSignature.current) return
-    latestSignature.current = nextSignature; pending.current = humanElements(elements)
-    if (!dirty()) stopStream()
-    draftSequence.current += 1
-    if (saveState !== 'unsaved') setSaveState('unsaved')
-    if (!pointerDown.current) scheduleSave()
+  const initialData = useMemo(() => ({ elements: restoreElements(scene as never, null), appState: { viewBackgroundColor: '#ffffff' } }), [scene])
+  const locked = useMemo(() => initialData.elements.filter(agent).map(element => ({ ...element })), [initialData])
+  const captureApi = useCallback((next: ExcalidrawImperativeAPI) => { api.current = next }, [])
+  useLayoutEffect(() => {
+    if (appliedScene.current === scene || !api.current) return
+    appliedScene.current = scene
+    activeScene.current = null
+    api.current.updateScene({ elements: initialData.elements, captureUpdate: CaptureUpdateAction.NEVER })
+    api.current.history.clear()
+  }, [initialData, scene])
+
+  const onCanvasChange: NonNullable<ExcalidrawProps['onChange']> = (elements, state) => {
+    if (!activeToolAllowed(state.activeTool.type)) api.current?.setActiveTool({ type: 'selection' })
+    const admissible = (e: (typeof elements)[number]) => e.isDeleted || canonicalIds.has(e.id) || (isHumanElementType(e.type) && e.link == null && e.customData == null)
+    const liveAgent = elements.filter(agent)
+    // Excalidraw's context menu can unlock its own elements; compiled marks are never human edits.
+    const agentChanged = liveAgent.length !== locked.length || liveAgent.some((e, i) => e.id !== locked[i].id || e.isDeleted || !e.locked || e.version !== locked[i].version || e.versionNonce !== locked[i].versionNonce)
+    if (agentChanged || elements.some(e => !agent(e) && !admissible(e))) {
+      api.current?.updateScene({ elements: [...elements.filter(e => !agent(e) && admissible(e)), ...locked.map(e => ({ ...e }))], captureUpdate: CaptureUpdateAction.NEVER })
+      return
+    }
+    const key = elements.filter(e => !agent(e)).map(e => `${e.id}:${e.version}:${e.versionNonce}:${e.isDeleted}`).join('|')
+    if (activeScene.current !== scene) { activeScene.current = scene; canvasSignature.current = key }
+    if (key !== canvasSignature.current) { canvasSignature.current = key; session.current?.edit(elements) }
+    if (state.zoom.value !== zoom) setZoom(state.zoom.value)
+    const selectedIds = Object.keys(state.selectedElementIds).filter(key => state.selectedElementIds[key])
+    if (selectedIds.join('|') !== selected.join('|')) setSelected(selectedIds)
+    if (overlap && (viewport.x !== state.scrollX || viewport.y !== state.scrollY || viewport.zoom !== state.zoom.value)) setViewport({ x: state.scrollX, y: state.scrollY, zoom: state.zoom.value })
   }
-
-  const captureApi = useCallback((next: ExcalidrawImperativeAPI) => { api.current = next; settleCanvas() }, [settleCanvas])
-  const initialData = useMemo(() => document ? merged(document).then(elements => ({ elements: elements as never, appState: { viewBackgroundColor: '#ffffff' } })) : undefined, [document?.id])
 
   async function handoff() {
-    setDialog(null)
-    if (!await commitDraft() || !current.current) return
-    setSaveState('saving')
-    try {
-      const next = await abortable(signal => handoffBoard(id, version.current, signal))
-      await install(next, 'the board is waiting for an agent.')
-    } catch (error) {
-      setSaveState(dirty() ? 'unsaved' : 'saved'); setFailure(message(error))
-    }
+    dialogRef.current?.close()
+    await session.current?.handoff()
   }
 
   function downloadDraft() {
-    const blob = new Blob([JSON.stringify({ version: version.current, elements: canonicalizeHumanElements(pending.current) }, null, 2)], { type: 'application/json' })
-    const link = globalThis.document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = `${current.current?.title ?? 'board'}-local-drawing.json`; link.click(); URL.revokeObjectURL(link.href)
+    const elements = draft.filter(e => !e.isDeleted)
+    const blob = new Blob([JSON.stringify({ version: document?.version, elements }, null, 2)], { type: 'application/json' })
+    const link = globalThis.document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = `${document?.title ?? 'board'}-local-drawing.json`; link.click(); URL.revokeObjectURL(link.href)
   }
 
-  async function reloadServer() {
-    const next = conflictSnapshot.current ?? await abortable(signal => getBoard(id, signal))
-    draftSequence.current = savedSequence.current
-    await install(next, 'server version loaded.')
-    openStream()
-  }
-
-  if (!document && !loadingError) return <main className="board-loading" aria-label="loading board"><div className="board-bar-skeleton" /><div className="board-canvas-skeleton" /></main>
-  if (!document) return <main className="board-unavailable"><h1>board unavailable</h1><p role="alert">{loadingError}</p><button className="button" onClick={() => void load().then(ok => { if (ok) openStream() })}>retry</button></main>
+  if (!document && !failure) return <main className="board-loading" aria-label="loading board"><div className="board-bar-skeleton" /><div className="board-canvas-skeleton" /></main>
+  if (!document) return <main className="board-unavailable"><h1>board unavailable</h1><p role="alert">{failure}</p><button className="button" onClick={() => session.current?.reconnect()}>retry</button></main>
 
   const readOnly = document.turn.state !== 'human'
-  const status = saveState === 'saved' ? `saved · version ${document.version}` : saveState === 'saving' ? 'saving…' : saveState === 'unsaved' ? 'unsaved' : 'save conflict'
+  const status = handingOff ? 'handing off…' : saveState === 'saved' ? `saved · version ${document.version}` : saveState === 'saving' ? 'saving…' : saveState === 'unsaved' ? 'unsaved' : 'save conflict'
   const connectionText = connection === 'live' ? 'live' : connection === 'offline' ? 'offline; changes stay local' : connection === 'connecting' ? 'connecting to live updates…' : connection === 'resyncing' ? 'resyncing live updates…' : 'live updates disconnected; reconnecting…'
   const selectedAgent = selected.some(value => value.startsWith(AGENT_ID_PREFIX))
   const selectedHuman = document.elements.find(element => selected.includes(element.id as string))
@@ -299,26 +123,30 @@ export function Component() {
     <header className="board-bar">
       <div className="board-title"><h1 title={document.title}>{document.title}</h1><p aria-live="polite"><span>{status}</span><span className={`board-connection ${connection}`}>{connectionText}</span></p></div>
       <div className="board-actions">
-        {document.turn.state === 'human' ? <button className="button primary" disabled={saveState === 'saving' || saveState === 'conflict'} onClick={() => setDialog('handoff')}>hand to agent</button> : <span className="board-turn">{document.turn.state === 'agent_waiting' ? 'waiting for agent' : `${document.turn.agent ?? 'agent'} is working`}</span>}
-        <button className="button ghost" onClick={() => setDialog('details')}>details</button>
+        {document.turn.state === 'human' ? <button className="button primary" aria-disabled={handingOff || saveState === 'saving' || saveState === 'conflict'} onClick={() => { if (!handingOff && saveState !== 'saving' && saveState !== 'conflict') setDialog('handoff') }}>hand to agent</button> : <span className="board-turn">{document.turn.state === 'agent_waiting' ? 'waiting for agent' : `${document.turn.agent ?? 'agent'} is working`}</span>}
+        <button ref={detailsButton} className="button ghost" onClick={() => setDialog('details')}>details</button>
       </div>
     </header>
     {readOnly && <div className="board-readonly" role="status"><strong>agent turn</strong><span>the drawing is read-only while {document.turn.agent ?? 'an agent'} works.</span></div>}
-    {(failure || saveState === 'conflict') && <div className="board-recovery" role="alert"><span>{failure}</span><div>{saveState === 'conflict' && <><button onClick={downloadDraft}>download local drawing</button><button onClick={() => void reloadServer()}>reload server version</button></>} {saveState === 'unsaved' && <button onClick={() => void commitDraft()}>retry saving</button>}</div></div>}
-    <section className={`board-canvas ${readOnly ? 'read-only' : ''}`} aria-label="board canvas" onKeyDownCapture={event => {
-      if (DISABLED_CANVAS_KEYS.has(event.key) || ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k')) { event.preventDefault(); event.stopPropagation() }
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') { event.preventDefault(); void commitDraft() }
+    {(failure || saveState === 'conflict') && <div className="board-recovery" role="alert"><span>{failure}{overlap?.length ? <> marks: <code>{overlap.join(', ')}</code>.</> : null}</span><div>{saveState === 'conflict' && <><button onClick={downloadDraft}>download local drawing</button><button onClick={() => void session.current?.reload()}>reload server version</button></>} {saveState === 'unsaved' && <button onClick={() => void session.current?.save()}>retry saving</button>}</div></div>}
+    <section className={`board-canvas ${readOnly ? 'read-only' : ''}`} aria-label="board canvas" onPointerDownCapture={event => {
+      const editor = api.current
+      if (editor && !activeToolAllowed(editor.getAppState().activeTool.type)) { event.stopPropagation(); editor.setActiveTool({ type: 'selection' }) }
+    }} onDropCapture={event => { event.preventDefault(); event.stopPropagation() }} onKeyDownCapture={event => {
+      if (event.target instanceof HTMLElement && event.target.closest('textarea, input:not([type="radio"]), [contenteditable="true"]')) return
+      const key = event.key.toLowerCase()
+      if ((!(event.metaKey || event.ctrlKey || event.altKey) && DISABLED_CANVAS_KEYS.has(key)) || ((event.metaKey || event.ctrlKey) && key === 'k')) { event.preventDefault(); event.stopPropagation() }
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') { event.preventDefault(); event.stopPropagation(); void session.current?.save() }
     }}>
       <Excalidraw
         excalidrawAPI={captureApi}
-        initialData={initialData as never}
-        onChange={onCanvasChange as never}
-        onPointerUpdate={({ button }) => {
-          pointerDown.current = button === 'down'
-          if (button === 'up') { setMinimap([...(pending.current as Record<string, unknown>[]), ...minimap.filter(element => String(element.id).startsWith(AGENT_ID_PREFIX))]); scheduleSave() }
-        }}
+        initialData={initialData}
+        onChange={onCanvasChange}
+        onPaste={data => !data.spreadsheet && !data.elements?.some(e => !isHumanElementType(e.type) || ('link' in e && e.link != null) || ('customData' in e && e.customData != null))}
+        onPointerUpdate={({ button }) => session.current?.pointer(button === 'down')}
         autoFocus
-        viewModeEnabled={readOnly}
+        theme={theme}
+        viewModeEnabled={readOnly || handingOff}
         zenModeEnabled
         UIOptions={{ tools: { image: false }, canvasActions: { loadScene: false, saveToActiveFile: false, export: false, saveAsImage: false, toggleTheme: false } }}
         validateEmbeddable={() => false}
@@ -328,6 +156,10 @@ export function Component() {
         <button aria-label="reset zoom" onClick={() => api.current?.updateScene({ appState: { zoom: { value: 1 } } as never })}>{Math.round(zoom * 100)}%</button>
         <button aria-label="zoom in" onClick={() => api.current?.updateScene({ appState: { zoom: { value: Math.min(4, zoom + .1) } } as never })}>+</button>
       </div>
+      {overlap && document.layout.bounds && <svg className="board-reserved" aria-label="reserved agent region" role="img">
+        <rect x={(document.layout.bounds.min_x - 64 + viewport.x) * viewport.zoom} y={(document.layout.bounds.min_y - 64 + viewport.y) * viewport.zoom}
+          width={(document.layout.bounds.max_x - document.layout.bounds.min_x + 128) * viewport.zoom} height={(document.layout.bounds.max_y - document.layout.bounds.min_y + 128) * viewport.zoom} />
+      </svg>}
       <MiniMap elements={minimap} />
       {selectedAgent && <div className="board-lock-note" role="status">agent content · locked</div>}
     </section>
