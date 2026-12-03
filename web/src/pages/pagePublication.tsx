@@ -17,7 +17,7 @@ function PublishLimits() {
 }
 
 export function PageUrl({ url }: { url: string }) {
-  return <a className="published-url" href={url} target="_blank" rel="noopener noreferrer">{url}</a>
+  return <a className="published-url" href={url} title={url} target="_blank" rel="noopener noreferrer">{url}</a>
 }
 
 export function CopyPageUrl({ url }: { url: string }) {
@@ -125,8 +125,10 @@ export function Publication({ command, onClose, onSaved }: {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [published, setPublished] = useState<PublishedPage>()
+  const errorMessage = useRef<HTMLParagraphElement>(null)
 
   useEffect(() => { if (published) dialog.current?.querySelector('h2')?.focus() }, [published])
+  useEffect(() => { if (error) errorMessage.current?.focus() }, [error])
 
   const close = () => dialog.current?.close()
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -174,7 +176,7 @@ export function Publication({ command, onClose, onSaved }: {
         ? <label>HTML or ZIP file<input className="input" type="file" name="file" accept=".html,.htm,.zip" required disabled={busy} /></label>
         : <SourcePicker key={kind} kind={kind} value={source} onChange={setSource} disabled={busy} />)}
       <PublishLimits />
-      {error && <p className="form-error" role="alert">{error}</p>}
+      {error && <p ref={errorMessage} className="form-error" role="alert" tabIndex={-1}>{error}</p>}
       <div className="actions">
         <button type="button" className="button ghost" disabled={busy} onClick={close}>cancel</button>
         <button type="submit" className="button primary" disabled={busy || (kind !== 'upload' && !source)}>

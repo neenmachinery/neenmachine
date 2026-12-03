@@ -159,7 +159,7 @@ export function InteractivePagePreview({ name, src, source, actions }: { name: s
           <button type="button" className="button ghost toggle" aria-pressed={!showSource} onClick={() => setShowSource(false)}>interactive</button>
           <button type="button" className="button ghost toggle" aria-pressed={showSource} onClick={() => setShowSource(true)}>source</button>
         </div>}
-        <a className="button" href={src} target="_blank" rel="noopener noreferrer">open in new tab</a>
+        <a className="button" href={src} target="_blank" rel="noopener noreferrer">open live page</a>
         {actions}
       </div>
       {showSource ? source : <HtmlFrame key={src} name={name} src={src} canShowSource={!!source} />}
