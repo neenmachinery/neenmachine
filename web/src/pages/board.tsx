@@ -12,6 +12,7 @@ type SaveState = 'saved' | 'unsaved' | 'saving' | 'conflict'
 type Connection = 'connecting' | 'live' | 'offline' | 'reconnecting' | 'resyncing'
 type Dialog = 'details' | 'handoff' | null
 const RETRIES = [1000, 2000, 5000, 10000, 30000]
+const DISABLED_CANVAS_KEYS = new Set(['9', '0'])
 
 const humanElements = (elements: readonly Record<string, unknown>[]) => elements.filter(element => typeof element.id === 'string' && !element.id.startsWith(AGENT_ID_PREFIX))
 const signature = (elements: readonly Record<string, unknown>[]) => humanElements(elements).map(element => `${element.id}:${element.version ?? 0}:${element.isDeleted ?? false}`).join('|')
@@ -305,7 +306,7 @@ export function Component() {
     {readOnly && <div className="board-readonly" role="status"><strong>agent turn</strong><span>the drawing is read-only while {document.turn.agent ?? 'an agent'} works.</span></div>}
     {(failure || saveState === 'conflict') && <div className="board-recovery" role="alert"><span>{failure}</span><div>{saveState === 'conflict' && <><button onClick={downloadDraft}>download local drawing</button><button onClick={() => void reloadServer()}>reload server version</button></>} {saveState === 'unsaved' && <button onClick={() => void commitDraft()}>retry saving</button>}</div></div>}
     <section className={`board-canvas ${readOnly ? 'read-only' : ''}`} aria-label="board canvas" onKeyDownCapture={event => {
-      if (event.key === '9' || event.key === '0' || ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k')) { event.preventDefault(); event.stopPropagation() }
+      if (DISABLED_CANVAS_KEYS.has(event.key) || ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k')) { event.preventDefault(); event.stopPropagation() }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') { event.preventDefault(); void commitDraft() }
     }}>
       <Excalidraw
