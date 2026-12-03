@@ -87,7 +87,8 @@ const fixtures = [
 const matrices = [
   { name: 'desktop', viewport: { width: 1440, height: 900 }, minimum: 40, coarse: false },
   { name: 'phone', viewport: { width: 390, height: 844 }, minimum: 44, coarse: true },
-  { name: 'narrow phone', viewport: { width: 320, height: 844 }, minimum: 44, coarse: true },
+  // Reuse the narrow layout cases to exercise the non-Mac shortcut on a Mac host.
+  { name: 'narrow phone', viewport: { width: 320, height: 844 }, minimum: 44, coarse: true, platform: 'Linux x86_64' },
 ]
 const themes = ['light', 'dark']
 const browsers = [['chromium', chromium], ['webkit', webkit]]
@@ -209,7 +210,7 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
   await inspect(page, `${label} loaded`, matrix.minimum, tabKey)
   await assertScrollContainment(page, label, realWheel)
 
-  await page.getByRole('button', { name: 'go to a page or search' }).click()
+  await page.keyboard.press(await paletteShortcut(page))
   const palette = modal(page, 'go to a page or search')
   await palette.waitFor()
   await page.getByRole('option', { name: /home/ }).waitFor()
@@ -241,10 +242,11 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
 const focused = (target) => target.and(target.page().locator(':focus')).waitFor({ timeout: 5000 })
 const button = (scope, name) => scope.getByRole('button', { name, exact: true })
 const modal = (page, name) => page.getByRole('dialog', { name, exact: true })
+const paletteShortcut = (page) => page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta+k' : 'Control+k')
 
 async function checkModalShortcut(page, dialog) {
   const visible = page.getByRole('dialog', { includeHidden: true }).filter({ visible: true })
-  const shortcut = await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta+k' : 'Control+k')
+  const shortcut = await paletteShortcut(page)
   assert.equal(await visible.count(), 1, `${dialog}: expected one visible dialog before ${shortcut}`)
   const before = await dialog.evaluateHandle((node) => ({ node, focus: document.activeElement, ariaHidden: node.getAttribute('aria-hidden') }))
   try {
@@ -444,6 +446,7 @@ for (const [browserName, browserType] of browsers) {
     await replayPopupTab(browser)
     for (const matrix of matrices) for (const colorScheme of themes) for (const fixture of fixtures) {
       const context = await browser.newContext({ viewport: matrix.viewport, colorScheme, hasTouch: matrix.coarse, isMobile: matrix.coarse, serviceWorkers: 'block' })
+      if (matrix.platform) await context.addInitScript((platform) => Object.defineProperty(navigator, 'platform', { value: platform }), matrix.platform)
       const page = await context.newPage()
       const errors = []
       page.on('console', (message) => message.type() === 'error' && errors.push(`console: ${message.text()}`))
