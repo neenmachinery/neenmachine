@@ -10,6 +10,8 @@ import './board.css'
 
 type BoardModal = 'details' | 'handoff' | null
 const DISABLED_CANVAS_KEYS = new Set(['3', '4', '5', '6', '9', '0', 'd', 'o', 'a', 'l', 'e', 'f', 'k', 'h', 'q', '/'])
+// Excalidraw's action registry accepts action names here, though 0.18.1 omits hyperlink from its CanvasActions type.
+const CANVAS_ACTIONS = { loadScene: false, saveToActiveFile: false, export: false, saveAsImage: false, toggleTheme: false, hyperlink: false } as NonNullable<NonNullable<ExcalidrawProps['UIOptions']>['canvasActions']>
 const systemTheme = () => window.matchMedia('(prefers-color-scheme: dark)')
 const activeToolAllowed = (type: string) => type === 'selection' || isHumanElementType(type)
 const agent = (element: Record<string, unknown>) => String(element.id).startsWith(AGENT_ID_PREFIX)
@@ -119,7 +121,7 @@ function BoardEditor({ id }: { id: string }) {
     }} onDropCapture={event => { event.preventDefault(); event.stopPropagation() }} onKeyDownCapture={event => {
       if (event.target instanceof HTMLElement && event.target.closest('textarea, input:not([type="radio"]), [contenteditable="true"]')) return
       const key = event.key.toLowerCase()
-      if ((!(event.metaKey || event.ctrlKey || event.altKey) && DISABLED_CANVAS_KEYS.has(key)) || ((event.metaKey || event.ctrlKey) && key === 'k')) { event.preventDefault(); event.stopPropagation() }
+      if (!(event.metaKey || event.ctrlKey || event.altKey) && DISABLED_CANVAS_KEYS.has(key)) { event.preventDefault(); event.stopPropagation() }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') { event.preventDefault(); event.stopPropagation(); void session.current?.save() }
     }}>
       <Excalidraw
@@ -132,7 +134,7 @@ function BoardEditor({ id }: { id: string }) {
         theme={theme}
         viewModeEnabled={readOnly || handingOff}
         zenModeEnabled
-        UIOptions={{ tools: { image: false }, canvasActions: { loadScene: false, saveToActiveFile: false, export: false, saveAsImage: false, toggleTheme: false } }}
+        UIOptions={{ tools: { image: false }, canvasActions: CANVAS_ACTIONS }}
         validateEmbeddable={() => false}
       />
       <div className="board-zoom" aria-label="canvas zoom">

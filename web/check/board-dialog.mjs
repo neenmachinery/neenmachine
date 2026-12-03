@@ -11,18 +11,39 @@ const board = {
 }
 const failures = []
 const key = process.platform === 'darwin' ? 'Meta+k' : 'Control+k'
+const serveBoard = route => {
+  if (new URL(route.request().url()).pathname.endsWith('/document')) return route.fulfill({ json: board })
+  return route.fulfill({ contentType: 'text/event-stream', body: ': heartbeat\n\n' })
+}
 for (const [engine, type] of Object.entries({ chromium, webkit })) {
   const browser = await type.launch()
   try {
+    const canvasPage = await browser.newPage({ reducedMotion: 'reduce', serviceWorkers: 'block' })
+    canvasPage.setDefaultTimeout(5000)
+    try {
+      await canvasPage.route('**/board/api/**', serveBoard)
+      await canvasPage.goto(new URL(`/board/${id}`, base).href)
+      await canvasPage.waitForFunction(() => document.activeElement?.closest('.board-canvas'))
+      const paletteButton = canvasPage.locator('button[aria-label="go to a page or search"]')
+      assert.equal(await paletteButton.getAttribute('aria-expanded'), 'false', `${engine} ${key} canvas: palette must start closed`)
+      await canvasPage.keyboard.press(key)
+      const palette = canvasPage.getByRole('dialog').filter({ hasText: 'go to a page or search' })
+      await palette.waitFor()
+      assert.equal(await paletteButton.getAttribute('aria-expanded'), 'true', `${engine} ${key} canvas: platform shortcut must open the palette`)
+      console.log(`pass: ${engine} ${key} focused canvas opens palette`)
+    } catch (error) {
+      failures.push(error)
+      console.error(error)
+    } finally {
+      await canvasPage.close()
+    }
+
     for (const [trigger, title] of [['details', 'board details'], ['hand to agent', 'hand to agent']]) {
       const label = `${engine} ${key} ${title}`
       const page = await browser.newPage({ reducedMotion: 'reduce', serviceWorkers: 'block' })
       page.setDefaultTimeout(5000)
       try {
-        await page.route('**/board/api/**', route => {
-          if (new URL(route.request().url()).pathname.endsWith('/document')) return route.fulfill({ json: board })
-          return route.fulfill({ contentType: 'text/event-stream', body: ': heartbeat\n\n' })
-        })
+        await page.route('**/board/api/**', serveBoard)
         await page.goto(new URL(`/board/${id}`, base).href)
         const opener = page.getByRole('button', { name: trigger, exact: true })
         const dialogs = page.getByRole('dialog', { includeHidden: true })
