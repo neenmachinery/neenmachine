@@ -317,11 +317,11 @@ def author(args):
 
 def structure_file(path):
     try:
-        raw = (
-            sys.stdin.buffer.read(MAX_STRUCTURE_BYTES + 1)
-            if path == "-"
-            else Path(path).read_bytes()
-        )
+        if path == "-":
+            raw = sys.stdin.buffer.read(MAX_STRUCTURE_BYTES + 1)
+        else:
+            with Path(path).open("rb") as stream:
+                raw = stream.read(MAX_STRUCTURE_BYTES + 1)
     except OSError:
         raise Failure(
             2,
