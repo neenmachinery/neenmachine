@@ -1,3 +1,4 @@
+import { Dialog, openDialog } from './Dialog'
 import { Popover } from '@base-ui/react/popover'
 import { Fragment, type MouseEvent, type PointerEvent, type ReactElement, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Outlet, useLocation, useMatch, useNavigate, useSearchParams } from 'react-router'
@@ -174,7 +175,7 @@ export function AppShell({ pages, revision }: { pages: { path: string; name: str
           <Tooltip content="search" shortcut={<Caps shortcut={shortcuts.everywhere.palette} />}>
             <IconButton className="search-button" aria-haspopup="dialog" aria-expanded={palette} aria-label="go to a page or search"
               aria-keyshortcuts={ariaKeys(shortcuts.everywhere.palette)}
-              onClick={() => { setOpen(false); setPalette(true) }}>
+              onClick={(event) => openDialog(event, () => { setOpen(false); setPalette(true) })}>
               <Icon name="search" /><span className="touch-label">search</span>
             </IconButton>
           </Tooltip>
@@ -205,7 +206,7 @@ export function AppShell({ pages, revision }: { pages: { path: string; name: str
         <Outlet />
       </div>
       <Toaster />
-      {palette && <Palette pages={[{ path: '/', name: 'home' }, ...pages]} onClose={() => setPalette(false)} />}
+      <Palette open={palette} pages={[{ path: '/', name: 'home' }, ...pages]} onOpenChange={setPalette} />
     </div>
   )
 }
@@ -287,46 +288,33 @@ export function paletteOptions(pages: { path: string; name: string }[], text: st
 }
 
 // The dialog owns dismissal; the inline combobox owns the result list and keyboard selection.
-function Palette({ pages, onClose }: { pages: { path: string; name: string }[]; onClose: () => void }) {
-  const [text, setText] = useState('')
-  const dialog = useRef<HTMLDialogElement>(null)
-  const backdropDown = useRef(false)
+function Palette({ open, pages, onOpenChange }: { open: boolean; pages: { path: string; name: string }[]; onOpenChange: (open: boolean) => void }) {
   const navigate = useNavigate()
+  return <Dialog open={open} onOpenChange={onOpenChange} title="go to a page or search" className="palette" closeLabel="close search">
+    {(cancel, complete) => <PaletteSearch pages={pages} pick={(value) => complete(() => navigate(value, { viewTransition: true }))} cancel={cancel} />}
+  </Dialog>
+}
+
+function PaletteSearch({ pages, pick, cancel }: { pages: { path: string; name: string }[]; pick: (value: string) => void; cancel: React.ReactNode }) {
+  const [text, setText] = useState('')
   const options = paletteOptions(pages, text)
-
-  useEffect(() => {
-    const origin = document.activeElement as HTMLElement | null
-    dialog.current?.showModal()
-    return () => origin?.focus({ preventScroll: true })
-  }, [])
-
-  const pick = (value: string) => {
-    onClose()
-    navigate(value, { viewTransition: true })
-  }
-
-  return (
-    <dialog ref={dialog} className="palette" aria-label="go to a page or search" onClose={onClose}
-      onKeyDown={(event) => {
-        if (event.defaultPrevented || composing(event) || event.key !== 'Enter' || !(event.target instanceof HTMLInputElement)) return
-        const active = event.target.getAttribute('aria-activedescendant')
-        if (active) {
-          // Base UI leaves modified Enter to the host; the palette accepts it like Enter.
-          if (event.metaKey) document.getElementById(active)?.click()
-        } else if (options[0]) {
-          pick(options[0].value)
-        }
-      }}
-      // A drag that starts in the box and ends outside is a text selection, not a click outside.
-      onPointerDown={(event) => { backdropDown.current = event.target === event.currentTarget }}
-      onClick={(event) => backdropDown.current && event.target === event.currentTarget && onClose()}>
-      <div className="palette-body">
-        <Combobox label="page or search text" value="" options={options} onValueChange={pick} query={text} onQueryChange={setText}
-          placeholder="go to a page or search…" inline />
-        <p className="palette-foot" aria-hidden="true">
-          {Object.values(shortcuts['menus and the palette']).map((shortcut) => <span key={shortcut.what}><Caps shortcut={shortcut} /> {shortcut.what}</span>)}
-        </p>
-      </div>
-    </dialog>
-  )
+  return <div className="palette-body" onKeyDown={(event) => {
+    if (event.defaultPrevented || composing(event) || event.key !== 'Enter' || !(event.target instanceof HTMLInputElement)) return
+    const active = event.target.getAttribute('aria-activedescendant')
+    if (active) {
+      // Base UI leaves modified Enter to the host; the palette accepts it like Enter.
+      if (event.metaKey) document.getElementById(active)?.click()
+    } else if (options[0]) {
+      pick(options[0].value)
+    }
+  }}>
+    <Combobox label="page or search text" value="" options={options} onValueChange={pick} query={text} onQueryChange={setText}
+      placeholder="go to a page or search…" inline />
+    <div className="palette-footer">
+      <p className="palette-foot" aria-hidden="true">
+        {Object.values(shortcuts['menus and the palette']).map((shortcut) => <span key={shortcut.what}><Caps shortcut={shortcut} /> {shortcut.what}</span>)}
+      </p>
+      {cancel}
+    </div>
+  </div>
 }

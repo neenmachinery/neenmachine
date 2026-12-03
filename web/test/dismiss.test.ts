@@ -36,7 +36,7 @@ test('a pointercancel (a scroll) disarms the swallow', () => {
 test('a modal over the menu closes it on focus, and its presses and clicks are its own', () => {
   let closed = 0
   const modal = { contains: () => false }
-  const inModal = { closest: (selector: string) => (selector === 'dialog[open]' ? modal : null) }
+  const inModal = { closest: (selector: string) => (selector === '.dialog[data-open]' ? modal : null) }
   const release = closeOnOutsidePress(() => menu, () => closed++)
   expect(fire('pointerdown', inModal)).toBe(false)
   expect(closed).toBe(0)

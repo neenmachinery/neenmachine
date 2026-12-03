@@ -19,6 +19,9 @@ const artifact = {
   sha256: 'a'.repeat(64), created_at: now, folder_id: null,
   raw_url: '/artifacts/api/files/ux-artifact-id/raw', download_url: '/artifacts/api/files/ux-artifact-id/raw?download=1',
 }
+const folder = { id: 'ux-folder', name: 'ux folder', parent_id: null, created_at: now }
+const image = { ...artifact, name: 'ux image.png', kind: 'image', mime: 'image/png' }
+const publishedPage = { id: 'ux-page-id', title: 'ux route page', url: new URL('/ux-fixture-page.html', base).href, updated_at: now, size: 128, file_count: 1 }
 const fixtures = [
   {
     label: 'home', path: '/', sentinel: (page) => page.getByText('ux-shell-service', { exact: true }),
@@ -57,7 +60,7 @@ const fixtures = [
   {
     label: 'pages', path: '/pages', sentinel: (page) => page.getByText('ux route page', { exact: true }),
     responses: {
-      '/artifacts/api/pages': [{ id: 'ux-page-id', title: 'ux route page', url: 'https://pages.invalid/p/ux', updated_at: now, size: 128, file_count: 1 }],
+      '/artifacts/api/pages': [publishedPage],
     },
   },
   {
@@ -73,7 +76,7 @@ const fixtures = [
   },
   {
     label: 'artifact detail', path: '/artifacts/ux-artifact-id', sentinel: (page) => page.getByRole('heading', { name: artifact.name, exact: true }),
-    responses: { '/artifacts/api/files/ux-artifact-id': artifact },
+    responses: { '/artifacts/api/files/ux-artifact-id': artifact, '/artifacts/api/files': { folders: [], path: [], items: [], total: 0 }, '/artifacts/api/limits': { max_bytes: 2_000_000 } },
   },
   {
     label: 'not found', path: '/ux-sweep-not-found', sentinel: (page) => page.getByRole('heading', { name: 'not found', exact: true }),
@@ -99,6 +102,7 @@ async function installFixture(page, fixture) {
     const request = route.request()
     const url = new URL(request.url())
     if (url.origin !== new URL(base).origin) return route.continue()
+    if (url.pathname === '/ux-fixture-page.html') return route.fulfill({ contentType: 'text/html', body: '<p>fixture</p>' })
     if (!(url.pathname in fixture.responses)) {
       assert.ok(!url.pathname.includes('/api/') && url.pathname !== '/api/services', `missing fixture for ${url.pathname}`)
       return route.continue()
@@ -112,7 +116,7 @@ async function installFixture(page, fixture) {
 async function inspect(page, label, minimum, tabKey) {
   stateCount++
   const items = await page.locator('[data-ui]').evaluateAll((nodes, { label, minimum }) => {
-    const modal = document.querySelector('dialog:modal')
+    const modal = document.querySelector('.dialog[data-open]')
     const visible = (node) => {
       const style = getComputedStyle(node)
       return (!modal || modal.contains(node)) && style.display !== 'none' && style.visibility !== 'hidden' && node.getClientRects().length > 0
@@ -208,6 +212,7 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
   await page.getByRole('button', { name: 'go to a page or search' }).click()
   await page.getByRole('dialog', { name: 'go to a page or search' }).waitFor()
   await page.getByRole('option', { name: /home/ }).waitFor()
+  await page.locator('.dialog[data-open]:not([data-starting-style])').evaluate((node) => Promise.all(node.getAnimations().map((animation) => animation.finished)))
   await inspect(page, `${label} command palette`, matrix.minimum, tabKey)
   await page.keyboard.press('Escape')
   await page.getByRole('dialog', { name: 'go to a page or search' }).waitFor({ state: 'hidden' })
@@ -230,6 +235,150 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
     await page.locator('.app.collapsed').waitFor()
     await inspect(page, `${label} persisted collapsed shell`, matrix.minimum, tabKey)
   }
+}
+
+const focused = (target) => target.and(target.page().locator(':focus')).waitFor({ timeout: 5000 })
+const button = (scope, name) => scope.getByRole('button', { name, exact: true })
+const modal = (page, name) => page.getByRole('dialog', { name, exact: true })
+
+async function checkDismiss(page, dialog, opener, initial, matrix, outside = false) {
+  await opener.waitFor()
+  const scrollShim = await page.evaluateHandle(() => {
+    const spacer = document.createElement('div')
+    spacer.style.height = '120vh'
+    document.body.append(spacer)
+    return spacer
+  })
+  const alreadyLocked = await page.evaluate(() => [document.documentElement, document.body].some((el) => getComputedStyle(el).overflowY === 'hidden'))
+  await (matrix.coarse ? opener.tap() : opener.click())
+  await focused(initial)
+  await dialog.evaluate((node) => Promise.all(node.getAnimations().map((animation) => animation.finished)))
+  const box = await dialog.boundingBox()
+  const { width, height } = matrix.viewport
+  if (matrix.coarse) {
+    assert.equal(box.width, width)
+    assert.equal(box.y + box.height, height)
+  } else {
+    assert.equal(Math.round(box.x + box.width / 2), width / 2)
+    assert.equal(Math.round(box.y + box.height / 2), height / 2)
+    assert.ok(box.width <= 560 || await dialog.evaluate((node) => node.classList.contains('viewer')))
+  }
+  await page.waitForFunction(() => [document.documentElement, document.body].some((el) => getComputedStyle(el).overflowY === 'hidden'), undefined, { timeout: 5000 })
+  if (outside) {
+    if (matrix.coarse) await page.touchscreen.tap(4, 4)
+    else await page.mouse.click(4, 4)
+  } else await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'detached', timeout: 5000 })
+  await focused(opener)
+  await page.waitForFunction((wasLocked) => [document.documentElement, document.body].some((el) => getComputedStyle(el).overflowY === 'hidden') === wasLocked, alreadyLocked, { timeout: 5000 })
+  await scrollShim.evaluate((node) => node.remove())
+  await scrollShim.dispose()
+}
+
+async function exercisePublication(page, matrix) {
+  const upload = modal(page, 'publish page')
+  await checkDismiss(page, upload, button(page, 'publish page'), upload.getByRole('textbox'), matrix, true)
+  await page.goto(new URL('/pages?id=ux-page-id', base).href)
+  const replace = modal(page, 'replace page')
+  const source = replace.getByRole('combobox', { name: 'source upload file' })
+  const trigger = button(page, 'replace…')
+  await trigger.click()
+  await focused(source)
+  await source.click()
+  const list = page.getByRole('listbox')
+  await list.waitFor()
+  await page.keyboard.press('Escape')
+  await list.waitFor({ state: 'hidden' })
+  await replace.waitFor()
+  await focused(source)
+
+  let attempt = 0
+  await page.route('**/artifacts/api/files?*', async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    await route.fulfill({ json: attempt++ ? { folders: [], path: [], items: [], total: 0 } : {} })
+  })
+  await source.click()
+  await page.getByRole('option', { name: 'artifact', exact: true }).click()
+  await replace.getByText('loading sources…').waitFor()
+  await replace.getByRole('alert').waitFor()
+  await button(replace, 'retry sources').click()
+  await replace.getByText('no HTML or ZIP files in this batch.').waitFor()
+  await page.keyboard.press('Escape')
+  await replace.waitFor({ state: 'detached' })
+  await focused(trigger)
+
+  const remove = modal(page, 'delete page ux route page?')
+  await checkDismiss(page, remove, button(page, 'delete…'), button(remove, 'cancel'), matrix, true)
+}
+
+async function exerciseArtifacts(page) {
+  await page.route('**/artifacts/api/files?*', (route) => route.fulfill({ json: { folders: [], items: [], path: [folder], total: 0 } }))
+  await page.goto(new URL('/artifacts?folder=ux-folder', base).href)
+  const trigger = button(page, 'ux folder folder actions')
+  const menu = modal(page, 'ux folder folder actions')
+  for (const [action, name, initial] of [['rename', 'rename ux folder', 'textbox'], ['delete', 'delete ux folder?', 'button'],
+    ['publish folder', 'publish folder', 'textbox']]) {
+    await trigger.click()
+    await button(menu, action).click()
+    const dialog = modal(page, name)
+    await focused(dialog.getByRole(initial, { name: initial === 'button' ? 'cancel' : /title|folder name/ }))
+    await page.keyboard.press(action === 'delete' ? 'Enter' : 'Escape')
+    await dialog.waitFor({ state: 'detached' })
+    await focused(trigger)
+  }
+}
+
+async function exerciseViewer(page, matrix) {
+  await page.route(`**/artifacts/api/files/${artifact.id}`, (route) => route.fulfill({ json: image }))
+  await page.route(`**${image.raw_url}`, (route) => route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="green"/></svg>' }))
+  await page.reload()
+  const opener = button(page, `view ${image.name} larger`)
+  const viewer = modal(page, image.name)
+  await checkDismiss(page, viewer, opener, button(viewer, 'close viewer'), matrix, !matrix.coarse)
+  const broken = { ...image, id: 'broken', name: 'broken.png', raw_url: '/artifacts/api/files/broken/raw' }
+  await page.route('**/artifacts/api/files?*', (route) => route.fulfill({ json: { folders: [], path: [], items: [image, broken], total: 2 } }))
+  await page.route(`**${broken.raw_url}`, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    await route.fulfill({ contentType: 'image/png', body: '' })
+  })
+  await opener.click()
+  await viewer.getByText('1 of 2').waitFor()
+  if (matrix.coarse) await page.keyboard.press('ArrowRight')
+  else await button(viewer, 'next image').click()
+  const brokenViewer = modal(page, broken.name)
+  await brokenViewer.getByText('loading…', { exact: true }).waitFor()
+  await brokenViewer.getByRole('alert').waitFor()
+  await button(brokenViewer, 'close viewer').click()
+  await brokenViewer.waitFor({ state: 'detached' })
+  await focused(opener)
+}
+
+async function exerciseProject(page, matrix, errors) {
+  await page.route('**/tasks/api/projects/UX*', async (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: taskProject })
+    await new Promise((resolve) => setTimeout(resolve, 700))
+    await route.fulfill({ status: 409, json: { code: 'stale_update', current: { ...taskProject, version: 2, ticket_count: 25 } } })
+  })
+  await page.route('**/tasks/api/projects/UX/arcs?*', (route) => route.fulfill({ json: emptyPage }))
+  await page.goto(new URL('/tasks?view=projects&id=UX', base).href)
+  const dialog = modal(page, 'delete project UX?')
+  const opener = button(page, 'delete')
+  const cancel = button(dialog, 'cancel')
+  await checkDismiss(page, dialog, opener, cancel, matrix)
+  await opener.click()
+  await focused(cancel)
+  await button(dialog, 'delete UX').click()
+  await button(dialog, 'deleting…').waitFor()
+  await page.keyboard.press('Escape')
+  await page.mouse.click(4, 4)
+  assert.equal(await dialog.getAttribute('aria-busy'), 'true')
+  await dialog.getByText(/changed since you opened/).waitFor()
+  await dialog.getByText(/25 tickets/).waitFor()
+  await cancel.click()
+  await dialog.waitFor({ state: 'detached' })
+  await focused(opener)
+  const expected = errors.findIndex((line) => /409|Conflict/.test(line))
+  if (expected !== -1) errors.splice(expected, 1)
 }
 
 // NM-24/R6 (f07): the docs project popup must not send Tab focus to the page body.
@@ -270,6 +419,10 @@ for (const [browserName, browserType] of browsers) {
       const label = `${browserName} ${matrix.name} ${colorScheme} ${fixture.label}`
       matrixCases++
       await exercise(page, fixture, matrix, label, browserName === 'webkit' ? 'Alt+Tab' : 'Tab', browserName !== 'webkit' || !matrix.coarse)
+      if (fixture.label === 'pages') await exercisePublication(page, matrix)
+      if (fixture.label === 'artifacts') await exerciseArtifacts(page)
+      if (fixture.label === 'artifact detail') await exerciseViewer(page, matrix)
+      if (fixture.label === 'tasks') await exerciseProject(page, matrix, errors)
       assert.deepEqual(errors, [], `${label}: browser errors`)
       await context.close()
     }
@@ -282,6 +435,13 @@ for (const [browserName, browserType] of browsers) {
     await failurePage.goto(new URL('/', base).href)
     await failurePage.getByRole('alert').waitFor()
     assert.match(await failurePage.getByRole('alert').innerText(), /fixture failure/, `${browserName}: failed API state was not visible`)
+    await failurePage.emulateMedia({ reducedMotion: 'reduce' })
+    const palette = modal(failurePage, 'go to a page or search')
+    const search = button(failurePage, 'go to a page or search')
+    await search.click()
+    assert.equal(await palette.evaluate((node) => getComputedStyle(node).transitionDuration), '0s')
+    await failurePage.keyboard.press('Escape')
+    await focused(search)
     await inspect(failurePage, `${browserName} desktop light failed API`, 40, browserName === 'webkit' ? 'Alt+Tab' : 'Tab')
     await failureContext.close()
   } finally {

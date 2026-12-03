@@ -1,6 +1,7 @@
+import { Dialog, openDialog } from '../Dialog'
 import { Publication, PublishSource } from './pagePublication'
 import { CopyButton, errorText, failure, mutate, shellQuote, unreachable } from './artifactCommands'
-import { type ReactNode, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, matchPath, useLoaderData, useNavigate, useNavigation, useRevalidator, useSearchParams } from 'react-router'
 import { readJson } from '../api'
 import { ListDetail } from '../ListDetail'
@@ -9,7 +10,7 @@ import { size } from '../size'
 import { Time } from '../Time'
 import { toast } from '../Toast'
 import { shortcuts } from '../shortcuts'
-import { CutStart, Glyph, Icon, ignoreHotkey, LegacyMenu as Menu, PageHeader, PageState, SearchField, underModal, useFinderColumns } from '../ui'
+import { CutStart, Glyph, Icon, ignoreHotkey, LegacyMenu as Menu, PageHeader, PageState, SearchField, useFinderColumns } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 import { ArtifactHead, useArtifact, Where } from '../ArtifactPreview'
 import { ArtifactView, moveFile, movedNotice } from './artifact'
@@ -161,7 +162,7 @@ export function Component() {
   const selected = params.get('id')
   const fileDelete = useRef<HTMLButtonElement>(null)
   const [publishFolder, setPublishFolder] = useState<Crumb>()
-  const [folderCommand, setFolderCommand] = useState<(FolderCommand & { opener: Element | null }) | null>(null)
+  const [folderCommand, setFolderCommand] = useState<FolderCommand | null>(null)
   const listUrl = useRef('')
   listUrl.current = `${data.folder}:${params}`
   const shown = useRef(data)
@@ -395,8 +396,7 @@ export function Component() {
           // The key resets the menu when the folder changes: it must not stay open, mid-confirm, on the parent.
           <Menu key={current.id} label={`${current.name} folder actions`} icon="more">
             {(close) => <><button type="button" className="button publish-trigger" onClick={() => { close(); setPublishFolder(current) }}>publish folder</button>
-              <FolderActions folder={current} empty={data.q ? undefined : !folderCount && !total} onRenamed={() => { close(); void revalidate() }}
-              onDeleted={() => { close(); toast(`deleted folder ${current.name}.`); navigate(folderUrl(path.at(-2)?.id), { replace: true }) }} /></>}
+              <FolderCommands empty={data.q ? undefined : !folderCount && !total} onCommand={(_, mode) => { close(); setFolderCommand({ folder: current, mode }) }} /></>}
           </Menu>
         )}
       </>}>
@@ -468,8 +468,7 @@ export function Component() {
       </p>
       {showColumns ? (
         <Columns listing={data.listing} folder={data.folder} selected={selected} items={items} more={moreRows}
-          // Capture before the dialog mounts: in WebKit the autofocus control can already blur the column.
-          onFolderCommand={(command) => setFolderCommand({ ...command, opener: document.activeElement })}
+          onFolderCommand={setFolderCommand}
           onFileDelete={() => fileDelete.current?.click()} onMove={dragMove}
           preview={selected && !selected.startsWith('folder-') && (
             <Panel key={selected} id={selected} item={items.find(({ id }) => id === selected)} deleteTrigger={fileDelete}
@@ -523,13 +522,14 @@ export function Component() {
         </ListDetail>
       )}
 
-      {showColumns && folderCommand && <FolderCommandDialog key={folderCommand.folder.id} command={folderCommand}
+      {folderCommand && <FolderCommandDialog key={folderCommand.folder.id} command={folderCommand}
         onClose={() => setFolderCommand(null)} onRenamed={() => void revalidate()}
         onDeleted={() => {
           const { folder } = folderCommand
           toast(`deleted folder ${folder.name}.`)
-          if (path.some(({ id }) => id === folder.id) || selected === `folder-${folder.id}`) {
-            void navigate(folderUrl(folder.parent_id), { replace: true })
+          const index = path.findIndex(({ id }) => id === folder.id)
+          if (index >= 0 || selected === `folder-${folder.id}`) {
+            void navigate(folderUrl(index >= 0 ? path[index - 1]?.id : data.folder), { replace: true })
           } else void revalidate()
         }} />}
       {publishFolder && <Publication command={{ action: 'publish', kind: 'folder', source: publishFolder }} onClose={() => setPublishFolder(undefined)} />}
@@ -570,7 +570,7 @@ function NameInput({ id, defaultValue, invalid, describedBy, label }: { id?: str
   const [length, setLength] = useState(defaultValue?.length ?? 0)
   return (
     <>
-      <input id={id} className="input" name="name" aria-label={label} defaultValue={defaultValue} required maxLength={nameLimit} autoFocus={!!defaultValue}
+      <input id={id} className="input" name="name" aria-label={label} defaultValue={defaultValue} required maxLength={nameLimit}
         autoComplete="off" spellCheck={false} aria-invalid={invalid || undefined} aria-describedby={describedBy}
         onFocus={(event) => defaultValue && event.target.select()} onInput={(event) => setLength(event.currentTarget.value.length)} />
       {length >= nameLimit && <p className="muted name-limit" role="status">{nameLimit} characters is the limit.</p>}
@@ -578,118 +578,63 @@ function NameInput({ id, defaultValue, invalid, describedBy, label }: { id?: str
   )
 }
 
-function FolderCommandDialog({ command, onClose, onRenamed, onDeleted }: {
-  command: FolderCommand & { opener: Element | null }; onClose: () => void; onRenamed: () => void; onDeleted: () => void
+function FolderCommandDialog({ command: { folder, mode }, onClose, onRenamed, onDeleted }: {
+  command: FolderCommand; onClose: () => void; onRenamed: () => void; onDeleted: () => void
 }) {
-  const dialog = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
-    const element = dialog.current!
-    element.showModal()
-    element.querySelector<HTMLElement>(command.mode === 'rename' ? 'input' : 'button.ghost')?.focus()
-  }, [command.mode])
-  const label = `${command.mode === 'rename' ? 'rename' : 'delete'} ${command.folder.name}`
-  const close = () => dialog.current?.close()
-  return <dialog ref={dialog} className="finder-command" aria-label={label} onClose={(event) => {
-    const { opener } = command
-    const active = document.activeElement
-    // WebKit can leave focus on the closed dialog. Don't override native restoration or navigation after deletion.
-    if (event.currentTarget.returnValue !== 'deleted' && (active === document.body || event.currentTarget.contains(active))
-      && opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true })
-    onClose()
-  }}>
-    <FolderActions folder={command.folder} initialMode={command.mode} onCancel={close}
-      onRenamed={() => { close(); onRenamed() }} onDeleted={() => { dialog.current?.close('deleted'); onDeleted() }} />
-  </dialog>
-}
-
-// Rename, or delete when empty: the panel of a selected folder and the menu of the current folder.
-// `empty` is known in the folder's own menu; false offers no delete. Undefined leaves it to the API.
-function FolderActions({ folder, empty, onRenamed, onDeleted, initialMode = 'idle', onCancel }: {
-  folder: Crumb; empty?: boolean; onRenamed: () => void; onDeleted: () => void;
-  initialMode?: 'idle' | FolderCommand['mode']; onCancel?: () => void
-}) {
-  const [mode, setMode] = useState(initialMode)
-  const cancel = () => { setMode('idle'); setError(''); onCancel?.() }
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const renameButton = useRef<HTMLButtonElement>(null)
-  const renamed = useRef(false)
-  // After a save the form goes away: focus goes back to "rename", where the user started.
-  useEffect(() => {
-    if (mode !== 'idle' || !renamed.current) return
-    renamed.current = false
-    renameButton.current?.focus()
-  }, [mode])
-
-  useEffect(() => {
-    if (mode === 'idle' || busy) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || underModal()) return
-      event.preventDefault()
-      setMode('idle')
-      setError('')
-    }
-    // Capture: escape cancels this before the panel or menu around it sees it and closes.
-    window.addEventListener('keydown', onKeyDown, true)
-    return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [mode, busy])
-
-  async function run(action: () => Promise<void>) {
-    setBusy(true)
-    setError('')
-    try {
-      await action()
-    } catch (error) {
-      setError(failure(error))
-    }
-    setBusy(false)
-  }
-
+  const rename = mode === 'rename'
   const path = `/folders/${encodeURIComponent(folder.id)}`
-  return (
-    <div className="folder-actions">
-      {mode === 'rename' ? (
-        <form className="rename" onSubmit={(event) => {
-          event.preventDefault()
-          const name = new FormData(event.currentTarget).get('name') as string
-          void run(async () => {
-            if (name !== folder.name) {
-              await mutate('PATCH', path, { name })
-              toast(`renamed to ${name}.`)
-            }
-            renamed.current = true
-            setMode('idle')
-            onRenamed()
-          })
-        }}>
-          <NameInput label="folder name" defaultValue={folder.name} invalid={!!error} />
-          <button type="submit" className="button primary" disabled={busy}>{busy ? 'saving…' : 'save'}</button>
-          <button type="button" className="button ghost" onClick={cancel} disabled={busy}>cancel</button>
-        </form>
-      ) : mode === 'confirm' ? (
-        <span className="confirm">
-          <span>delete this folder?</span>
-          <button type="button" className="button danger" disabled={busy} onClick={() => void run(async () => {
-            await mutate('DELETE', path)
-            onDeleted()
-          })}>{busy ? 'deleting…' : 'delete'}</button>
-          {/* Focus on cancel, so enter does not delete. */}
-          <button type="button" className="button ghost" autoFocus onClick={cancel} disabled={busy}>cancel</button>
-        </span>
-      ) : (
-        <span className="actions">
-          <button ref={renameButton} type="button" className="button" onClick={() => setMode('rename')}>rename</button>
-          <button type="button" className="button" disabled={empty === false} aria-describedby={empty === false ? 'folder-not-empty' : undefined}
-            onClick={() => setMode('confirm')}>delete</button>
-        </span>
-      )}
-      {mode === 'idle' && empty === false && <p id="folder-not-empty" className="muted hint">only an empty folder can be deleted.</p>}
-      <p className="form-error" role="alert">{error}</p>
+  return <Dialog open title={`${rename ? 'rename' : 'delete'} ${folder.name}${rename ? '' : '?'}`}
+    description={rename ? undefined : 'only an empty folder can be deleted. this cannot be undone.'}
+    intent={rename ? 'default' : 'danger'} busy={busy} onOpenChange={onClose}>
+    {(cancel, complete) => <form onSubmit={async (event) => {
+      event.preventDefault()
+      if (busy) return
+      const name = String(new FormData(event.currentTarget).get('name') ?? '')
+      setBusy(true)
+      setError('')
+      try {
+        if (!rename) await mutate('DELETE', path)
+        else if (name !== folder.name) {
+          await mutate('PATCH', path, { name })
+          toast(`renamed to ${name}.`)
+        }
+        complete(rename ? onRenamed : onDeleted)
+      } catch (error) {
+        setError(failure(error))
+      } finally {
+        setBusy(false)
+      }
+    }}>
+      {rename && <fieldset disabled={busy}><NameInput label="folder name" defaultValue={folder.name} invalid={!!error} /></fieldset>}
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <div className="actions dialog-actions">
+        {cancel}
+        <button type="submit" className={`button ${rename ? 'primary' : 'danger'}`} disabled={busy}>
+          {rename ? busy ? 'saving…' : 'save' : busy ? 'deleting…' : 'delete folder'}
+        </button>
+      </div>
+    </form>}
+  </Dialog>
+}
+
+function FolderCommands({ empty, onCommand }: {
+  empty?: boolean; onCommand: (event: React.MouseEvent<HTMLButtonElement>, mode: FolderCommand['mode']) => void
+}) {
+  const hint = useId()
+  return <div className="folder-actions">
+    <div className="actions">
+      <button type="button" className="button" aria-haspopup="dialog" onClick={(event) => onCommand(event, 'rename')}>rename</button>
+      <button type="button" className="button" aria-haspopup="dialog" disabled={empty === false} aria-describedby={empty === false ? hint : undefined}
+        onClick={(event) => onCommand(event, 'confirm')}>delete</button>
     </div>
-  )
+    {empty === false && <p id={hint} className="muted hint">only an empty folder can be deleted.</p>}
+  </div>
 }
 
 function FolderPanel({ folder, onRenamed, onDeleted }: { folder: Folder; onRenamed: () => void; onDeleted: () => void }) {
+  const [command, setCommand] = useState<FolderCommand>()
   return (
     <>
       <p className="event-kind"><Glyph name="folder" />folder</p>
@@ -697,7 +642,9 @@ function FolderPanel({ folder, onRenamed, onDeleted }: { folder: Folder; onRenam
       <p className="meta"><span>created <Time iso={folder.created_at} /></span></p>
       <div className="artifact-actions"><Link className="button primary" to={folderUrl(folder.id)}>open folder</Link>
         <PublishSource kind="folder" source={folder} /></div>
-      <FolderActions folder={folder} onRenamed={onRenamed} onDeleted={() => { toast(`deleted folder ${folder.name}.`); onDeleted() }} />
+      <FolderCommands onCommand={(event, mode) => openDialog(event, () => setCommand({ folder, mode }))} />
+      {command && <FolderCommandDialog command={command} onClose={() => setCommand(undefined)} onRenamed={onRenamed}
+        onDeleted={() => { toast(`deleted folder ${folder.name}.`); onDeleted() }} />}
       <p className="muted hint">only an empty folder can be deleted.</p>
     </>
   )
