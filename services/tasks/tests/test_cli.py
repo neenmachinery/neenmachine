@@ -37,6 +37,14 @@ TICKET = {
 }
 STAMP = "2026-12-01T12:00:00.123456Z"
 DOC = {"id": "a" * 32, "title": "Architecture", "body": "# Plan\n", "updated_at": STAMP}
+ARC = {
+    "id": "c" * 32,
+    "title": "Host Achilles",
+    "description": "Plan",
+    "status": "active",
+    "version": 2,
+    "progress": {"done": 1, "total": 3},
+}
 COMMENT = {
     "id": "b" * 32,
     "author": {"name": "zeta", "login": None},
@@ -459,6 +467,151 @@ class TestCLI(unittest.TestCase):
             "DELETE",
             f"/docs/{DOC['id']}?updated_at=2026-12-01T12%3A00%3A00.123456Z",
             author="zeta",
+        )
+
+    def test_arc_commands_and_ticket_assignment(self):
+        body = self.home / "arc.md"
+        body.write_text("# Arc\n")
+        self.replies.extend(
+            [
+                (201, ARC),
+                (200, page(ARC)),
+                (200, ARC),
+                (200, ARC),
+                (200, {**ARC, "version": 3}),
+                (200, {**ARC, "version": 3}),
+                (204, None),
+                (200, page(TICKET)),
+                (201, TICKET),
+                (200, TICKET),
+                (200, {**TICKET, "version": 4}),
+            ]
+        )
+        self.assertEqual(
+            self.json_result(
+                self.tk(
+                    "arc",
+                    "create",
+                    "NM",
+                    "Host Achilles",
+                    "--body-file",
+                    str(body),
+                    "--status",
+                    "active",
+                )
+            ),
+            ARC,
+        )
+        self.expect(
+            "POST",
+            "/projects/NM/arcs",
+            author="zeta",
+            body={
+                "title": "Host Achilles",
+                "description": "# Arc\n",
+                "status": "active",
+            },
+        )
+        self.assertEqual(
+            self.json_result(
+                self.tk(
+                    "arc",
+                    "list",
+                    "NM",
+                    "--status",
+                    "planned",
+                    "--status",
+                    "active",
+                    "--search",
+                    "host",
+                    "--limit",
+                    "2",
+                    "--offset",
+                    "1",
+                )
+            ),
+            page(ARC),
+        )
+        self.expect(
+            "GET",
+            "/projects/NM/arcs?limit=2&offset=1&q=host&status=planned%2Cactive",
+        )
+        self.assertEqual(self.json_result(self.tk("arc", "show", ARC["id"])), ARC)
+        self.expect("GET", f"/arcs/{ARC['id']}")
+        self.assertEqual(
+            self.json_result(
+                self.tk("arc", "edit", ARC["id"], "--title", "Hosted", "--body", "New")
+            )["version"],
+            3,
+        )
+        self.expect("GET", f"/arcs/{ARC['id']}")
+        self.expect(
+            "PATCH",
+            f"/arcs/{ARC['id']}",
+            author="zeta",
+            body={"title": "Hosted", "description": "New", "version": 2},
+        )
+        assert self.json_result(self.tk("arc", "delete", ARC["id"], "--yes")) == {
+            "deleted": ARC["id"]
+        }
+        self.expect("GET", f"/arcs/{ARC['id']}")
+        self.expect("DELETE", f"/arcs/{ARC['id']}?version=3", author="zeta")
+
+        self.json_result(self.tk("ticket", "list", "--arc", ARC["id"]))
+        self.expect("GET", f"/tickets?arc={ARC['id']}")
+        self.json_result(self.tk("ticket", "create", "NM", "Ship", "--arc", ARC["id"]))
+        self.expect(
+            "POST",
+            "/projects/NM/tickets",
+            author="zeta",
+            body={"title": "Ship", "arc_id": ARC["id"]},
+        )
+        self.json_result(self.tk("ticket", "edit", "NM-12", "--no-arc"))
+        self.expect("GET", "/tickets/NM-12")
+        self.expect(
+            "PATCH",
+            "/tickets/NM-12",
+            author="zeta",
+            body={"arc_id": None, "version": 3},
+        )
+
+        before = len(self.requests)
+        for command in (
+            ("arc", "edit", ARC["id"]),
+            ("arc", "delete", ARC["id"]),
+            ("ticket", "edit", "NM-12", "--arc", ARC["id"], "--no-arc"),
+        ):
+            assert self.json_result(self.tk(*command), 2)["code"] == "usage"
+        assert len(self.requests) == before
+
+    def test_arc_human_list_and_stale_fix(self):
+        stale = {
+            "code": "stale_update",
+            "detail": "arc changed.",
+            "current": ARC,
+        }
+        self.replies.extend([(200, page(ARC)), (200, ARC), (409, stale)])
+        proc = self.tk("arc", "list", "NM", flags=["--server", self.url])
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("DONE/TOTAL", proc.stdout)
+        self.assertIn("1/3", proc.stdout)
+        self.expect("GET", "/projects/NM/arcs")
+        proc = self.tk(
+            "arc",
+            "edit",
+            ARC["id"],
+            "--status",
+            "done",
+            flags=["--server", self.url, "--as", "zeta"],
+        )
+        self.assertEqual(proc.returncode, 4)
+        self.assertIn(f"run 'tk arc show {ARC['id']}'", proc.stderr)
+        self.expect("GET", f"/arcs/{ARC['id']}")
+        self.expect(
+            "PATCH",
+            f"/arcs/{ARC['id']}",
+            author="zeta",
+            body={"status": "done", "version": 2},
         )
 
     def test_config_precedence_and_permissions(self):

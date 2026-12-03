@@ -148,6 +148,32 @@ URL.revokeObjectURL(workerUrl)
 - `RequestGuard` (installed by `install_guard` on every app) rejects cross-origin `POST`, `PUT`, `PATCH`, and `DELETE`. scripts that send neither `Origin` nor `Sec-Fetch-Site` are allowed through the origin check. only independently authenticated webhooks should use `origin_exempt_paths`.
 - optional `NM_ALLOWED_LOGINS` is a comma-separated list in the process environment or `.env`. it checks mutations with Serve user identity; requests without identity (such as tagged devices) still pass this check and are logged without personal data when the list is enabled. keep it unset until the header check succeeds through the deployed Serve endpoint. protect `.env` with `chmod 600`.
 
+## tasks
+
+Tasks use one flat hierarchy: project → arc → ticket. An arc belongs to one project; a ticket can belong to one same-project arc or remain unassigned. Arcs and tickets do not nest.
+
+Use the served Python 3.11+ stdlib client for ordinary task work, not raw HTTP or MCP. Download it from `/tasks/cli`, then configure it with `tk configure https://<machine>.<tailnet>.ts.net`. Identify writes with `--as <session-or-agent>`.
+
+Representative JSON commands:
+
+```sh
+tk --json project list
+tk --json project create NM 'neenmachine'
+tk --json project show NM
+tk --json project edit NM --description 'automation host'
+tk --json arc list NM
+tk --json arc create NM 'Hosting Achilles' --status active --body 'Delivery plan'
+tk --json arc show <arc-id>
+tk --json arc edit <arc-id> --status done
+tk --json ticket list --project NM --arc <arc-id>
+tk --json ticket create NM 'Ship slice' --arc <arc-id>
+tk --json ticket show NM-12
+tk --json ticket edit NM-12 --arc <arc-id>
+tk --json ticket edit NM-12 --no-arc
+```
+
+A `stale_update` means another writer changed the resource. Run the show command named by `tk`, merge your change with the current resource, and retry once.
+
 ## read-only github integration
 
 use `nm_core.github` for pull requests, workflow runs, and events. services authenticate with `GH_TOKEN` from the gitignored `.env`; `gh` login is only a fallback for local development. `bin/nm doctor` reports whether the manifest's required token is present. every request uses `gh api` with GET only, even if the token has write scopes.

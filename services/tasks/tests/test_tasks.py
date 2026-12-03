@@ -59,6 +59,209 @@ def create_doc(client, **fields):
     )
 
 
+def create_arc(client, project="NM", **fields):
+    return result(
+        client.post(
+            f"{API}/projects/{project}/arcs",
+            json={"title": "Host Achilles", **fields},
+        ),
+        201,
+    )
+
+
+def test_arc_migration_preserves_existing_tickets_and_is_idempotent(database):
+    database.parent.mkdir(parents=True)
+    audit = """created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        created_by TEXT NOT NULL, created_login TEXT, updated_by TEXT NOT NULL,
+        updated_login TEXT"""
+    with closing(sqlite3.connect(database)) as db:
+        db.executescript(
+            f"""
+            CREATE TABLE projects (
+                id TEXT PRIMARY KEY, key TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '', next_ticket_number INTEGER NOT NULL DEFAULT 1,
+                version INTEGER NOT NULL DEFAULT 1, archived_at TEXT, deleted_at TEXT, {audit}
+            );
+            CREATE TABLE tickets (
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+                number INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'backlog', priority TEXT NOT NULL DEFAULT 'none',
+                version INTEGER NOT NULL DEFAULT 1, {audit}, UNIQUE(project_id, number)
+            );
+            """
+        )
+        values = ("2026-01-01T00:00:00.000000Z", "local", None)
+        db.execute(
+            """INSERT INTO projects(id,key,name,created_at,updated_at,created_by,created_login,updated_by,updated_login)
+                VALUES ('p','NM','Machine',?,?,?,?,?,?)""",
+            (values[0], values[0], values[1], values[2], values[1], values[2]),
+        )
+        db.execute(
+            """INSERT INTO tickets(id,project_id,number,title,created_at,updated_at,created_by,created_login,updated_by,updated_login)
+                VALUES ('t','p',1,'Existing',?,?,?,?,?,?)""",
+            (values[0], values[0], values[1], values[2], values[1], values[2]),
+        )
+        db.commit()
+    storage.initialize()
+    storage.initialize()
+    with closing(sqlite3.connect(database)) as db:
+        assert [row[1] for row in db.execute("PRAGMA table_info(tickets)")].count(
+            "arc_id"
+        ) == 1
+        assert db.execute("SELECT arc_id FROM tickets WHERE id = 't'").fetchone() == (
+            None,
+        )
+
+
+def test_arc_crud_assignment_progress_filters_and_lifecycle(client, database):
+    project = create_project(client)
+    planned = create_arc(client, description="Straße plan")
+    active = create_arc(client, title="Active", status="active")
+    done = create_arc(client, title="Done", status="done")
+    canceled = create_arc(client, title="Canceled", status="canceled")
+    assert re.fullmatch(r"[0-9a-f]{32}", planned["id"])
+    assert planned["project"]["key"] == "NM"
+    assert planned["progress"] == {"done": 0, "total": 0}
+    assert planned["version"] == 1
+    listed = result(client.get(f"{PROJECT}/arcs"))["items"]
+    assert [arc["id"] for arc in listed] == [
+        planned["id"],
+        active["id"],
+        done["id"],
+        canceled["id"],
+    ]
+    assert result(client.get(f"{PROJECT}/arcs", params={"q": "STRASSE"}))["items"] == [
+        planned
+    ]
+    assert (
+        result(client.get(f"{PROJECT}/arcs", params={"status": "active,done"}))["total"]
+        == 2
+    )
+    assert result(client.get(f"{API}/arcs/{planned['id']}")) == planned
+
+    edited = result(
+        client.patch(
+            f"{API}/arcs/{planned['id']}",
+            json={"version": 1, "title": "Hosting Achilles", "status": "active"},
+        )
+    )
+    assert edited["version"] == 2 and edited["updated_at"] > planned["updated_at"]
+    stale = result(
+        client.patch(
+            f"{API}/arcs/{planned['id']}", json={"version": 1, "status": "done"}
+        ),
+        409,
+    )
+    assert stale["code"] == "stale_update" and stale["current"] == edited
+
+    ticket = create_ticket(client, arc_id=planned["id"], status="todo")
+    assert ticket["arc"] == {
+        "id": planned["id"],
+        "title": "Hosting Achilles",
+        "status": "active",
+    }
+    assert result(client.get(f"{API}/arcs/{planned['id']}"))["progress"] == {
+        "done": 0,
+        "total": 1,
+    }
+    ticket = result(client.patch(TICKET, json={"version": 1, "status": "done"}))
+    assert result(client.get(f"{API}/arcs/{planned['id']}"))["progress"] == {
+        "done": 1,
+        "total": 1,
+    }
+    ticket = result(client.patch(TICKET, json={"version": 2, "status": "canceled"}))
+    assert result(client.get(f"{API}/arcs/{planned['id']}"))["progress"] == {
+        "done": 0,
+        "total": 0,
+    }
+    assert result(client.get(TICKETS, params={"arc": planned["id"]}))["total"] == 1
+    assert result(client.get(TICKETS, params={"arc": "none"}))["total"] == 0
+    ticket = result(client.patch(TICKET, json={"version": 3, "arc_id": None}))
+    assert ticket["arc"] is None
+    assert result(client.get(TICKETS, params={"arc": "none"}))["total"] == 1
+    ticket = result(client.patch(TICKET, json={"version": 4, "arc_id": active["id"]}))
+    assert result(client.get(TICKETS, params={"arc": planned["id"]}))["total"] == 0
+    assert result(client.get(TICKETS, params={"arc": active["id"]}))["total"] == 1
+    ticket = result(client.patch(TICKET, json={"version": 5, "arc_id": planned["id"]}))
+
+    stale_delete = result(
+        client.delete(f"{API}/arcs/{planned['id']}", params={"version": 1}), 409
+    )
+    assert stale_delete["current"]["version"] == 2
+    assert result(client.get(TICKET))["arc"]["id"] == planned["id"]
+    result(client.delete(f"{API}/arcs/{planned['id']}", params={"version": 2}), 204)
+    kept = result(client.get(TICKET))
+    assert kept["id"] == ticket["id"] and kept["arc"] is None
+    assert result(client.get(PROJECT))["arc_count"] == 3
+    temporary = create_ticket(client, arc_id=active["id"], status="todo")
+    assert result(client.get(f"{API}/arcs/{active['id']}"))["progress"]["total"] == 1
+    result(
+        client.delete(
+            f"{TICKETS}/{temporary['key']}", params={"version": temporary["version"]}
+        ),
+        204,
+    )
+    assert result(client.get(f"{API}/arcs/{active['id']}"))["progress"]["total"] == 0
+
+    archived = result(
+        client.patch(PROJECT, json={"version": project["version"], "archived": True})
+    )
+    assert result(client.get(f"{PROJECT}/arcs"))["total"] == 3
+    assert result(client.get(TICKETS))["total"] == 0
+    before = result(client.get(EVENTS))["next_after"]
+    result(client.delete(PROJECT, params={"version": archived["version"]}), 204)
+    assert (
+        result(client.get(EVENTS, params={"after": before}))["events"][0]["kind"]
+        == "project_deleted"
+    )
+    with closing(sqlite3.connect(database)) as db:
+        assert db.execute("SELECT count(1) FROM arcs").fetchone() == (0,)
+
+
+def test_arc_cross_project_errors_and_delete_clears_all_assignments(client):
+    create_project(client)
+    create_project(client, key="ZZ")
+    arc = create_arc(client)
+    other = create_arc(client, project="ZZ")
+    missing = "0" * 32
+    assert (
+        result(
+            client.post(f"{PROJECT}/tickets", json={"title": "x", "arc_id": missing}),
+            404,
+        )["code"]
+        == "arc_not_found"
+    )
+    mismatch = result(
+        client.post(f"{PROJECT}/tickets", json={"title": "x", "arc_id": other["id"]}),
+        422,
+    )
+    assert mismatch == {
+        "code": "arc_project_mismatch",
+        "detail": f"arc {other['id']} does not belong to project NM.",
+    }
+    assert (
+        result(client.get(TICKETS, params={"project": "NM", "arc": other["id"]}), 422)[
+            "code"
+        ]
+        == "arc_project_mismatch"
+    )
+    assert (
+        result(client.get(TICKETS, params={"arc": "BAD"}), 422)["code"]
+        == "invalid_request"
+    )
+    assert (
+        result(
+            client.post(f"{PROJECT}/tickets", json={"title": "x", "arc_id": "BAD"}), 422
+        )["code"]
+        == "invalid_request"
+    )
+    first = create_ticket(client, arc_id=arc["id"])
+    second = create_ticket(client, arc_id=arc["id"])
+    result(client.delete(f"{API}/arcs/{arc['id']}", params={"version": 1}), 204)
+    assert result(client.get(f"{TICKETS}/{first['key']}"))["arc"] is None
+    assert result(client.get(f"{TICKETS}/{second['key']}"))["arc"] is None
+
+
 def test_project_crud_archive_search_counts_and_retired_key(client, database):
     assert result(client.get("/tasks/healthz")) == {"status": "ok"}
     project = create_project(client, name=" Machine ", description="Straße 100%")
@@ -694,6 +897,35 @@ def test_two_connections_ticket_update_vs_project_delete(
     assert [e["kind"] for e in result(client.get(EVENTS))["events"]] == [
         "project_deleted"
     ]
+
+
+@pytest.mark.parametrize("delete_first", [False, True])
+def test_two_connections_arc_delete_vs_ticket_assignment(
+    client, monkeypatch, delete_first
+):
+    create_project(client)
+    arc = create_arc(client)
+    ticket = create_ticket(client)
+
+    def assign():
+        return storage.update_ticket(
+            "NM-1",
+            TicketPatch(version=ticket["version"], arc_id=arc["id"]),
+            LOCAL,
+        )
+
+    def delete():
+        return storage.delete_arc(arc["id"], arc["version"])
+
+    if delete_first:
+        deleted, assigned = race_writes(monkeypatch, delete, assign)
+        assert isinstance(assigned, TaskError)
+        assert assigned.status == 404 and assigned.body["code"] == "arc_not_found"
+    else:
+        assigned, deleted = race_writes(monkeypatch, assign, delete)
+        assert assigned["arc"]["id"] == arc["id"]
+    assert deleted is None
+    assert result(client.get(TICKET))["arc"] is None
 
 
 def test_two_connections_concurrent_ticket_creation_get_distinct_numbers(
