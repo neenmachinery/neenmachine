@@ -27,8 +27,10 @@ from .model import (
 )
 from .render import font_manifest, render_png
 from .scene import MAX_SCENE_BYTES
+from .stream import EventStream, Notifier
 
 logger = logging.getLogger("nm_core.board")
+MAX_INTEGER_DIGITS = len(str(MAX_INTEGER))
 
 
 @asynccontextmanager
@@ -36,7 +38,11 @@ async def lifespan(app: FastAPI):
     configure_logging("board")
     await to_thread(font_manifest)
     await to_thread(storage.initialize)
-    yield
+    app.state.notifier = Notifier()
+    try:
+        yield
+    finally:
+        app.state.notifier.close()
 
 
 app = FastAPI(lifespan=lifespan, openapi_url=None, redirect_slashes=False)
@@ -121,7 +127,7 @@ def _author(request: Request) -> Author:
 
 def _bounded_int(value: str) -> int:
     digits = value.removeprefix("-")
-    if len(digits) > 19:
+    if len(digits) > MAX_INTEGER_DIGITS:
         raise BoardError(
             422, "invalid_number", "JSON integers must fit in a signed 64-bit value."
         )
@@ -218,7 +224,7 @@ def boards(limit: Limit = 50, offset: Offset = 0):
 @api.post("/boards", status_code=201)
 async def create_board(request: Request, author: Actor, content_type: JsonOnly):
     payload = await _mutation_payload(request, BoardCreate)
-    return await to_thread(storage.create_board, payload.title, author)
+    return await app.state.notifier.write(storage.create_board, payload.title, author)
 
 
 @api.get("/boards/{board_id}/document")
@@ -231,7 +237,7 @@ async def save_human(
     board_id: str, request: Request, author: Actor, content_type: JsonOnly
 ):
     payload = await _mutation_payload(request, HumanSave)
-    return await to_thread(
+    return await app.state.notifier.write(
         storage.save_human, board_id, payload.version, payload.elements, author
     )
 
@@ -246,7 +252,9 @@ async def handoff(
     board_id: str, request: Request, author: Actor, content_type: JsonOnly
 ):
     payload = await _mutation_payload(request, VersionRequest)
-    return await to_thread(storage.handoff, board_id, payload.version, author)
+    return await app.state.notifier.write(
+        storage.handoff, board_id, payload.version, author
+    )
 
 
 @api.post("/boards/{board_id}/turns/{turn_id}/claim")
@@ -254,7 +262,9 @@ async def claim(
     board_id: str, turn_id: str, request: Request, author: Actor, content_type: JsonOnly
 ):
     payload = await _mutation_payload(request, VersionRequest)
-    return await to_thread(storage.claim, board_id, turn_id, payload.version, author)
+    return await app.state.notifier.write(
+        storage.claim, board_id, turn_id, payload.version, author
+    )
 
 
 @api.put("/boards/{board_id}/structure", max_body_size=MAX_SCENE_BYTES)
@@ -262,7 +272,7 @@ async def apply_structure(
     board_id: str, request: Request, author: Actor, content_type: JsonOnly
 ):
     payload = await _mutation_payload(request, ApplyStructure)
-    return await to_thread(
+    return await app.state.notifier.write(
         storage.apply_structure,
         board_id,
         payload.version,
@@ -278,7 +288,7 @@ async def finish(
     board_id: str, turn_id: str, request: Request, author: Actor, content_type: JsonOnly
 ):
     payload = await _mutation_payload(request, FinishTurn)
-    return await to_thread(
+    return await app.state.notifier.write(
         storage.finish, board_id, turn_id, payload.version, payload.summary, author
     )
 
@@ -288,7 +298,7 @@ async def take_back(
     board_id: str, turn_id: str, request: Request, author: Actor, content_type: JsonOnly
 ):
     payload = await _mutation_payload(request, VersionRequest)
-    return await to_thread(
+    return await app.state.notifier.write(
         storage.take_back, board_id, turn_id, payload.version, author
     )
 
@@ -298,7 +308,43 @@ async def undo(
     board_id: str, turn_id: str, request: Request, author: Actor, content_type: JsonOnly
 ):
     payload = await _mutation_payload(request, VersionRequest)
-    return await to_thread(storage.undo, board_id, turn_id, payload.version, author)
+    return await app.state.notifier.write(
+        storage.undo, board_id, turn_id, payload.version, author
+    )
+
+
+def _stream_cursor(request: Request) -> int:
+    values = request.query_params.getlist("after")
+    if (
+        len(values) != 1
+        or not values[0]
+        or not values[0].isascii()
+        or not values[0].isdigit()
+        or len(values[0]) > MAX_INTEGER_DIGITS
+    ):
+        raise BoardError(
+            400,
+            "bad_cursor",
+            "stream after must be one non-negative decimal SQLite integer.",
+        )
+    after = int(values[0])
+    if after > MAX_INTEGER:
+        raise BoardError(
+            400,
+            "bad_cursor",
+            "stream after must be one non-negative decimal SQLite integer.",
+        )
+    return after
+
+
+@api.get("/stream")
+async def stream(request: Request, board_id: str = Query(min_length=1)):
+    after = _stream_cursor(request)
+    initial = await to_thread(storage.stream_batch, board_id, after)
+    return EventStream(
+        app.state.notifier.events(board_id, after, initial),
+        media_type="text/event-stream",
+    )
 
 
 @api.get("/boards/{board_id}/history")

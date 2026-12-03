@@ -224,7 +224,7 @@ h2 { margin: 2rem 0 .75rem; font-size: 15px; font-weight: 600; }
 .viewer-button:active:not(:disabled), .viewer-nav:active { background: rgb(255 255 255 / .16); color: #fff; }
 
 /* Key caps (help, palette foot, search hint): the system font, so ↑ ↓ ↵ ⌘ are full size and centered. */
-:is(.shortcuts, .palette-foot, .search-field, .keys, .tip, .key-hint) kbd {
+:is(.shortcuts, .palette-foot, .search-field, .keys, .choice-tooltip, .key-hint) kbd {
   display: inline-grid; place-items: center; box-sizing: border-box; min-width: 18px; height: 18px; padding: 0 4px;
   border: 1px solid var(--line-control); border-radius: 4px; background: var(--bg-group); color: var(--muted);
   font: 500 11px/1 -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif;
@@ -865,12 +865,6 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 @media (width > 700px) {
   .sidebar .menu { top: auto; right: auto; bottom: calc(100% + 4px); left: 0; }
 }
-.shortcuts-title { margin: 0 0 2px; font-size: inherit; font-weight: 600; }
-.menu .shortcuts-group { margin: 12px 0 6px; color: var(--faint); font-size: 11px; font-weight: 500; }
-.shortcuts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; }
-.shortcuts div { display: contents; }
-.shortcuts dt { display: flex; flex-wrap: wrap; gap: 4px; }
-.shortcuts dd { color: var(--fg); }
 
 /* A thin line shows on hover, focus and drag; the hit area is 8px wide, centered on the column edge. */
 .resize-handle { position: absolute; top: 0; right: -4px; bottom: 0; z-index: 6; width: 8px; cursor: col-resize; touch-action: none; }
@@ -893,25 +887,25 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 }
 /* Collapsed: an icon rail; the labels stay for screen readers. */
 /* An icon button's tooltip (name and key), shown in the desktop sidebar. */
-.tip { display: none; }
+.touch-label { display: none; }
+@media (max-width: 700px) and (pointer: coarse) { .sidebar .touch-label { display: inline; } }
 @media (min-width: 701px) {
   .app.collapsed { grid-template-columns: 56px minmax(0, 1fr); }
   .collapsed .sidebar { padding-inline: 8px; }
   @media (pointer: coarse) { .app.collapsed { grid-template-columns: calc(var(--target) + 17px) minmax(0, 1fr); } }
   .collapsed .sidebar-top { flex-direction: column; gap: 8px; height: auto; margin-right: 0; }
   .collapsed .sidebar nav a { justify-content: center; }
-  .collapsed .sidebar-foot .menu-anchor { margin-inline: auto; }
-  /* Tooltips: the sidebar's icon buttons show their name and key; in the rail, the link names show the same way
-     (and stay the links' accessible names). */
+  .collapsed .sidebar-foot .icon-button { margin-inline: auto; }
+  /* The collapsed rail keeps the names of its links available on focus and hover. */
   .sidebar :is(a, .icon-button) { position: relative; }
-  :is(.collapsed .nav-label, .sidebar .tip) {
+  .collapsed .sidebar nav .nav-label {
     position: absolute; top: 50%; left: calc(100% + 8px); z-index: 30; display: flex; align-items: center; gap: 6px;
     padding: 4px 8px; border-radius: 4px; background: var(--bg-pop); box-shadow: var(--shadow-pop); color: var(--fg);
     font-size: 12px; font-weight: 500; white-space: nowrap; opacity: 0; translate: 0 -50%; pointer-events: none;
   }
-  .sidebar :is(a, .icon-button):focus-visible > :is(.nav-label, .tip) { opacity: 1; }
+  .sidebar :is(a, .icon-button):focus-visible > .nav-label { opacity: 1; }
   @media (hover: hover) {
-    .sidebar :is(a, .icon-button):hover > :is(.nav-label, .tip) { opacity: 1; transition: opacity .1s ease .3s; }
+    .sidebar :is(a, .icon-button):hover > .nav-label { opacity: 1; transition: opacity .1s ease .3s; }
   }
 }
 @media (max-width: 700px) {
@@ -1090,6 +1084,14 @@ dialog.viewer:focus { outline: none; }
 }
 .token-notice .button + .button { margin-left: 6px; }
 
+.shortcuts-title { margin: 0 0 2px; font-size: inherit; font-weight: 600; }
+.shortcuts-popup .shortcuts-group { margin: 12px 0 6px; color: var(--faint); font-size: 11px; font-weight: 500; }
+.shortcuts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; }
+.shortcuts div { display: contents; }
+.shortcuts dt { display: flex; flex-wrap: wrap; gap: 4px; }
+.shortcuts dd { color: var(--fg); }
+.shortcuts-popup { overflow: auto; padding: 12px; }
+
 /* Command palette (⌘K): a modal dialog high in the window, a large filter box over the shared option rows,
    and a quiet key hint at the foot. */
 .sidebar-top .brand { margin-right: auto; }
@@ -1100,29 +1102,19 @@ dialog.palette {
 }
 dialog.palette::backdrop { background: var(--scrim); }
 .palette-body { display: flex; flex-direction: column; max-height: inherit; }
-.palette-input {
-  border: 0; border-bottom: 1px solid var(--line-soft); background: none;
-  color: var(--fg); font: inherit; font-size: 15px;
-}
-.palette-input::placeholder { color: var(--faint); }
-.palette .option-list { max-height: min(22rem, 50dvh); padding: 4px 6px; }
-.palette .option-icon { color: var(--muted); }
-.palette .option-check { display: none; }
+.palette .choice-field-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.palette .choice-icon { color: var(--muted); }
+.palette .choice-check { display: none; }
 .palette-foot {
   display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; padding: 8px 16px; border-top: 1px solid var(--line-soft); color: var(--faint); font-size: 12px;
 }
 .palette-foot span { display: inline-flex; align-items: center; gap: 4px; }
 @media (pointer: coarse) {
-  .palette-input { font-size: 16px; }
-  /* Room for every page (7 rows and the group label) without a cut row. */
-  .palette .option-list { max-height: min(26rem, 60dvh); }
   .palette-foot { display: none; }
 }
 @media (max-width: 700px) {
-  /* Phone: at the top, and at most 40dvh of rows, so they stay above the on-screen keyboard. The cap is cut down to
-     whole 44px rows under the ~29px group label, so no row shows half. */
+  /* Phone: keep the palette above the on-screen keyboard. */
   dialog.palette { width: calc(100vw - 16px); max-height: calc(100dvh - 16px - env(safe-area-inset-top)); margin-top: calc(8px + env(safe-area-inset-top)); }
-  .palette .option-list { max-height: calc(round(down, 40dvh - 29px, var(--target)) + 29px); }
 }
 
 /* ==== tasks page (/tasks): every rule here is scoped to the tasks page or a .tasks- class ==== */

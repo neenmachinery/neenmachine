@@ -1,8 +1,9 @@
-import { Fragment, type KeyboardEvent as KeyEvent, type MouseEvent, type PointerEvent, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { Popover } from '@base-ui/react/popover'
+import { Fragment, type MouseEvent, type PointerEvent, type ReactElement, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Outlet, useLocation, useMatch, useNavigate, useSearchParams } from 'react-router'
 import { ariaKeys, caps, mac, type Shortcut, shortcuts } from './shortcuts'
 import { Toaster } from './Toast'
-import { caretKey, composing, Icon, IconButton, ignoreHotkey, Input, LinkButton, ListRow, listStep, Menu, type Option, OptionList, underModal, useFinderColumns } from './ui'
+import { Combobox, composing, type ChoiceOption, Glyph, Icon, IconButton, ignoreHotkey, LinkButton, ListRow, Tooltip, underModal, useFinderColumns } from './ui'
 
 // localStorage that may throw (blocked site data): reads give null, writes are skipped.
 const stored = (key: string) => {
@@ -107,6 +108,7 @@ export function AppShell({ pages, revision }: { pages: { path: string; name: str
   const [palette, setPalette] = useState(false)
   const [collapsed, setCollapsed] = useState(() => stored(collapsedKey) === '1')
   const sidebar = useRef<HTMLElement>(null)
+  const shortcutMenu = useRef<HTMLButtonElement>(null)
   const { pathname } = useLocation()
   useEffect(() => setOpen(false), [pathname])
   // The open menu is the topmost layer: escape closes it first (capture runs before the list's
@@ -123,6 +125,16 @@ export function AppShell({ pages, revision }: { pages: { path: string; name: str
       window.removeEventListener('keydown', onKeyDown, true)
     }
   }, [open])
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== shortcuts.everywhere.help.keys[0] || ignoreHotkey(event)) return
+      event.preventDefault()
+      shortcutMenu.current?.click()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   const toggle = () => {
     store(collapsedKey, collapsed ? '0' : '1')
@@ -159,19 +171,23 @@ export function AppShell({ pages, revision }: { pages: { path: string; name: str
           <LinkButton to="/" className="brand" viewTransition>
             <span className="brand-mark" aria-hidden="true">n</span><span className="nav-label">neenmachine</span>
           </LinkButton>
-          <IconButton aria-haspopup="dialog" aria-expanded={palette} aria-label="go to a page or search"
-            aria-keyshortcuts={ariaKeys(shortcuts.everywhere.palette)}
-            onClick={() => { setOpen(false); setPalette(true) }}>
-            <Icon name="search" /><span className="tip" aria-hidden="true">search<Caps shortcut={shortcuts.everywhere.palette} /></span>
-          </IconButton>
+          <Tooltip content="search" shortcut={<Caps shortcut={shortcuts.everywhere.palette} />}>
+            <IconButton className="search-button" aria-haspopup="dialog" aria-expanded={palette} aria-label="go to a page or search"
+              aria-keyshortcuts={ariaKeys(shortcuts.everywhere.palette)}
+              onClick={() => { setOpen(false); setPalette(true) }}>
+              <Icon name="search" /><span className="touch-label">search</span>
+            </IconButton>
+          </Tooltip>
           <IconButton className="menu-button" aria-expanded={open} aria-controls="site-nav"
             aria-label={open ? 'close menu' : 'open menu'} onClick={() => setOpen(!open)}>
             <Icon name={open ? 'close' : 'menu'} />
           </IconButton>
-          <IconButton className="collapse-button" aria-expanded={!collapsed} aria-controls="site-nav"
-            aria-label={collapsed ? 'expand sidebar' : 'collapse sidebar'} aria-keyshortcuts={ariaKeys(shortcuts.everywhere.sidebar)} onClick={toggle}>
-            <Icon name="sidebar" /><span className="tip" aria-hidden="true">{collapsed ? 'expand' : 'collapse'} sidebar<Caps shortcut={shortcuts.everywhere.sidebar} /></span>
-          </IconButton>
+          <Tooltip content={`${collapsed ? 'expand' : 'collapse'} sidebar`} shortcut={<Caps shortcut={shortcuts.everywhere.sidebar} />}>
+            <IconButton className="collapse-button" aria-expanded={!collapsed} aria-controls="site-nav"
+              aria-label={collapsed ? 'expand sidebar' : 'collapse sidebar'} aria-keyshortcuts={ariaKeys(shortcuts.everywhere.sidebar)} onClick={toggle}>
+              <Icon name="sidebar" />
+            </IconButton>
+          </Tooltip>
         </div>
         <nav id="site-nav" aria-label="pages" className={open ? 'open' : undefined}>
           <ListRow to="/" end viewTransition><Icon name="home" /><span className="nav-label">home</span></ListRow>
@@ -181,7 +197,7 @@ export function AppShell({ pages, revision }: { pages: { path: string; name: str
         </nav>
         <div className="sidebar-foot">
           {revision && !collapsed && <small className="revision" title="deployed git revision">deployed <code>{revision}</code></small>}
-          <Menu label="keyboard shortcuts" icon="help" hotkey={shortcuts.everywhere.help.keys[0]} primitive>{() => <Shortcuts />}</Menu>
+          <Shortcuts trigger={<IconButton ref={shortcutMenu} aria-label="keyboard shortcuts" aria-keyshortcuts={shortcuts.everywhere.help.keys[0]}><Glyph name="help" /></IconButton>} />
         </div>
         {!collapsed && <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={180} max={() => 360} column={() => sidebar.current} />}
       </aside>
@@ -200,33 +216,42 @@ export function Caps({ shortcut }: { shortcut: Shortcut }) {
 }
 
 // The `?` help adds artifact shortcuts only where they apply.
-function Shortcuts() {
+function Shortcuts({ trigger }: { trigger: ReactElement }) {
   const artifacts = useMatch('/artifacts')
   const file = useMatch('/artifacts/:id')
   const [params] = useSearchParams()
   const columns = useFinderColumns(params.get('q') ?? '') && artifacts
   return (
-    <>
-      <h2 className="shortcuts-title">keyboard shortcuts</h2>
-      {Object.entries(shortcuts).map(([group, rows]) => {
-        if (group === 'finder columns' && !columns) return null
-        if (group === 'lists' && columns) return null
-        const visible: Shortcut[] = group === 'artifacts'
-          ? file ? [shortcuts.artifacts.file, shortcuts.artifacts.back] : artifacts && !columns ? [shortcuts.artifacts.up] : []
-          : Object.values(rows)
-        if (!visible.length) return null
-        return (
-          <Fragment key={group}>
-            <h3 className="shortcuts-group">{group}</h3>
-            <dl className="shortcuts">
-              {visible.map((shortcut) => (
-                <div key={shortcut.what}><dt><Caps shortcut={shortcut} /></dt><dd>{shortcut.what}</dd></div>
-              ))}
-            </dl>
-          </Fragment>
-        )
-      })}
-    </>
+    <Popover.Root>
+      <Tooltip content="keyboard shortcuts" shortcut={<kbd>?</kbd>}>
+        <Popover.Trigger render={trigger} />
+      </Tooltip>
+      <Popover.Portal>
+        <Popover.Positioner className="choice-positioner" side="top" align="start" sideOffset={4}>
+          <Popover.Popup className="choice-popup shortcuts-popup">
+            <Popover.Title className="shortcuts-title">keyboard shortcuts</Popover.Title>
+            {Object.entries(shortcuts).map(([group, rows]) => {
+              if (group === 'finder columns' && !columns) return null
+              if (group === 'lists' && columns) return null
+              const visible: Shortcut[] = group === 'artifacts'
+                ? file ? [shortcuts.artifacts.file, shortcuts.artifacts.back] : artifacts && !columns ? [shortcuts.artifacts.up] : []
+                : Object.values(rows)
+              if (!visible.length) return null
+              return (
+                <Fragment key={group}>
+                  <h3 className="shortcuts-group">{group}</h3>
+                  <dl className="shortcuts">
+                    {visible.map((shortcut) => (
+                      <div key={shortcut.what}><dt><Caps shortcut={shortcut} /></dt><dd>{shortcut.what}</dd></div>
+                    ))}
+                  </dl>
+                </Fragment>
+              )
+            })}
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
   )
 }
 
@@ -248,67 +273,56 @@ const paletteKey = (event: KeyboardEvent) =>
 
 // The palette's rows for the typed text: the pages whose name or path holds it, then, for any text,
 // a search of activity titles and of artifact names everywhere. The value is the URL to open.
-export function paletteOptions(pages: { path: string; name: string }[], text: string): Option[] {
+export function paletteOptions(pages: { path: string; name: string }[], text: string): ChoiceOption[] {
   const q = text.trim()
   const needle = q.toLowerCase()
-  const found: Option[] = pages.filter(({ path, name }) => `${name} ${path}`.toLowerCase().includes(needle))
-    .map(({ path, name }) => ({ value: path, label: name, group: 'pages', icon: <Icon name={name} />, hint: path }))
+  const found: ChoiceOption[] = pages.filter(({ path, name }) => `${name} ${path}`.toLowerCase().includes(needle))
+    .map(({ path, name }) => ({ value: path, label: name, icon: <Icon name={name} />, hint: path }))
   if (!q) return found
   // Built here, not imported from the pages, so the shell does not pull page code into the first download.
   return [...found,
-    { value: `/activity?${new URLSearchParams({ q })}`, label: `search activity for “${q}”`, group: 'actions', icon: <Icon name="search" /> },
-    { value: `/artifacts?${new URLSearchParams({ q, everywhere: '1' })}`, label: `search artifacts for “${q}”`, group: 'actions', icon: <Icon name="search" /> },
+    { value: `/activity?${new URLSearchParams({ q })}`, label: `search activity for “${q}”`, icon: <Icon name="search" /> },
+    { value: `/artifacts?${new URLSearchParams({ q, everywhere: '1' })}`, label: `search artifacts for “${q}”`, icon: <Icon name="search" /> },
   ]
 }
 
-// The command palette: a modal dialog with a filter box over a listbox of pages and searches. Focus stays in the
-// box (Tab does nothing); arrows move the active row, and Home/End do when the box is empty. Escape, a click
-// outside or ⌘K closes it, and focus goes back where it was.
+// The dialog owns dismissal; the inline combobox owns the result list and keyboard selection.
 function Palette({ pages, onClose }: { pages: { path: string; name: string }[]; onClose: () => void }) {
   const [text, setText] = useState('')
-  const [index, setIndex] = useState(0)
   const dialog = useRef<HTMLDialogElement>(null)
-  const input = useRef<HTMLInputElement>(null)
   const backdropDown = useRef(false)
   const navigate = useNavigate()
-  const id = useId()
   const options = paletteOptions(pages, text)
 
   useEffect(() => {
     const origin = document.activeElement as HTMLElement | null
     dialog.current?.showModal()
-    input.current?.focus()
     return () => origin?.focus({ preventScroll: true })
   }, [])
 
-  const pick = (option: Option) => {
+  const pick = (value: string) => {
     onClose()
-    navigate(option.value, { viewTransition: true })
-  }
-  // On the dialog, not the input: a click on a group label or the foot moves focus to the dialog itself.
-  const onKeyDown = (event: KeyEvent) => {
-    if (composing(event) || caretKey(event)) return
-    const next = listStep(event.key, index, options.length)
-    if (next !== null) setIndex(Math.max(next, 0))
-    else if (event.key === 'Enter' && options[index]) pick(options[index])
-    else if (event.key === 'Escape') onClose()
-    // Focus stays in the box: the dialog has nothing else to tab to.
-    else if (event.key !== 'Tab') return
-    event.preventDefault()
+    navigate(value, { viewTransition: true })
   }
 
   return (
-    <dialog ref={dialog} className="palette" aria-label="go to a page or search" onClose={onClose} onKeyDown={onKeyDown}
-      onFocus={(event) => event.target === event.currentTarget && input.current?.focus()}
+    <dialog ref={dialog} className="palette" aria-label="go to a page or search" onClose={onClose}
+      onKeyDown={(event) => {
+        if (event.defaultPrevented || composing(event) || event.key !== 'Enter' || !(event.target instanceof HTMLInputElement)) return
+        const active = event.target.getAttribute('aria-activedescendant')
+        if (active) {
+          // Base UI leaves modified Enter to the host; the palette accepts it like Enter.
+          if (event.metaKey) document.getElementById(active)?.click()
+        } else if (options[0]) {
+          pick(options[0].value)
+        }
+      }}
       // A drag that starts in the box and ends outside is a text selection, not a click outside.
       onPointerDown={(event) => { backdropDown.current = event.target === event.currentTarget }}
       onClick={(event) => backdropDown.current && event.target === event.currentTarget && onClose()}>
       <div className="palette-body">
-        <Input ref={input} className="palette-input" type="text" role="combobox" aria-label="page or search text" placeholder="go to a page or search…"
-          aria-expanded="true" aria-controls={id} aria-autocomplete="list" aria-activedescendant={options.length ? `${id}-${index}` : undefined}
-          autoComplete="off" spellCheck={false} enterKeyHint="go" name="palette-query"
-          value={text} onChange={(event) => { setText(event.target.value); setIndex(0) }} />
-        <OptionList id={id} options={options} active={index} onActive={setIndex} onPick={pick} aria-label="pages and searches" primitive />
+        <Combobox label="page or search text" value="" options={options} onValueChange={pick} query={text} onQueryChange={setText}
+          placeholder="go to a page or search…" inline />
         <p className="palette-foot" aria-hidden="true">
           {Object.values(shortcuts['menus and the palette']).map((shortcut) => <span key={shortcut.what}><Caps shortcut={shortcut} /> {shortcut.what}</span>)}
         </p>

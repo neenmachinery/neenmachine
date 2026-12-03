@@ -2,6 +2,8 @@ import { type ButtonHTMLAttributes, forwardRef, type InputHTMLAttributes, type K
 import { Link, NavLink, type LinkProps, type NavLinkProps } from 'react-router'
 import { ariaKeys, shortcuts } from './shortcuts'
 
+export { Checkbox, Combobox, Menu, MultiSelect, RadioGroup, Select, Tooltip, type ChoiceOption } from './choices'
+
 const classes = (...names: (string | undefined)[]) => names.filter(Boolean).join(' ')
 
 export const Button = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement>>(function Button({ className, type = 'button', ...props }, ref) {
@@ -22,10 +24,6 @@ export function ListRow({ className, ...props }: Omit<NavLinkProps, 'className'>
 
 export function Breadcrumb({ className, ...props }: LinkProps) {
   return <Link {...props} className={classes('breadcrumb', className)} data-ui="breadcrumb" />
-}
-
-export function MenuItem({ className, type = 'button', ...props }: ButtonHTMLAttributes<HTMLButtonElement>) {
-  return <button {...props} type={type} className={classes('menu-row', className)} data-ui="menu-item" />
 }
 
 export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(function Input({ className, ...props }, ref) {
@@ -92,8 +90,8 @@ export const typing = (event: KeyboardEvent) => (event.target as HTMLElement).cl
 export const underModal = () => document.querySelector('dialog[open]') !== null
 
 // Window hotkeys match the expected Meta state and yield to text fields, menus, modals, and handled events.
-export const ignoreHotkey = (event: KeyboardEvent, metaKey = false, focusException?: HTMLElement | null) =>
-  event.defaultPrevented || Boolean(event.metaKey) !== metaKey || event.ctrlKey || event.altKey || (event.target !== focusException && typing(event)) || underModal()
+export const ignoreHotkey = (event: KeyboardEvent, metaKey = false) =>
+  event.defaultPrevented || Boolean(event.metaKey) !== metaKey || event.ctrlKey || event.altKey || typing(event) || underModal()
 
 // A key that ends an IME composition (CJK input) belongs to the composition, not to the list. 229: Safari.
 export const composing = (event: KeyEvent) => event.nativeEvent.isComposing || event.keyCode === 229
@@ -234,8 +232,8 @@ function useMenuBounds(open: boolean, button: { current: HTMLButtonElement | nul
 }
 
 // Focus moves in on open and returns on trigger toggle, Escape, or content close (unless it opts out).
-// Outside dismissal leaves focus alone. The hotkey only restores focus if it was on the dialog itself.
-export function Menu({ label, icon, text, hotkey, primitive = false, children }: { label: string; icon?: string; text?: ReactNode; hotkey?: string; primitive?: boolean; children: (close: (refocus?: boolean) => void) => ReactNode }) {
+// Outside dismissal leaves focus alone.
+export function LegacyMenu({ label, icon, text, children }: { label: string; icon?: string; text?: ReactNode; children: (close: (refocus?: boolean) => void) => ReactNode }) {
   const [session, setSession] = useState<symbol | null>(null)
   const requested = useRef(session)
   const open = session !== null
@@ -255,18 +253,6 @@ export function Menu({ label, icon, text, hotkey, primitive = false, children }:
     setSession(next)
     if (!next && restore) trigger.focus()
   }, [])
-
-  useEffect(() => {
-    if (!hotkey) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      // The menu's own hotkey can close it from the dialog, but not from a control inside it.
-      if (event.key !== hotkey || ignoreHotkey(event, false, pop.current)) return
-      event.preventDefault()
-      transition('toggle', event.target === pop.current)
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [hotkey, transition])
 
   useEffect(() => {
     const dialog = pop.current
@@ -295,19 +281,10 @@ export function Menu({ label, icon, text, hotkey, primitive = false, children }:
 
   return (
     <span ref={anchor} className="menu-anchor">
-      {primitive ? text ? <Button ref={button}
-        title={hotkey ? undefined : label} aria-keyshortcuts={hotkey} aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => transition('toggle', true)}>
-        {icon && <Glyph name={icon} />}<span className="label">{text}</span>
-        {hotkey && <span className="tip" aria-hidden="true">{label}<kbd>{hotkey}</kbd></span>}
-      </Button> : <IconButton ref={button} aria-label={label}
-        title={hotkey ? undefined : label} aria-keyshortcuts={hotkey} aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => transition('toggle', true)}>
-        {icon && <Glyph name={icon} />}
-        {hotkey && <span className="tip" aria-hidden="true">{label}<kbd>{hotkey}</kbd></span>}
-      </IconButton> : <button ref={button} type="button" className={text ? 'button' : 'icon-button'} aria-label={text ? undefined : label}
-        title={hotkey ? undefined : label} aria-keyshortcuts={hotkey} aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => transition('toggle', true)}>
+      <button ref={button} type="button" className={text ? 'button' : 'icon-button'} aria-label={text ? undefined : label}
+        title={label} aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => transition('toggle', true)}>
         {icon && <Glyph name={icon} />}{text && <span className="label">{text}</span>}
-        {hotkey && <span className="tip" aria-hidden="true">{label}<kbd>{hotkey}</kbd></span>}
-      </button>}
+      </button>
       {open && <div ref={pop} id={id} className="menu" role="dialog" aria-label={label} tabIndex={-1}>
         {children((refocus = true) => transition('close', refocus, session))}
       </div>}
@@ -344,13 +321,12 @@ export function typeahead(options: Option[], active: number, key: string): numbe
 
 // A listbox of options, with section labels where the group changes. Focus stays on the element that owns
 // `aria-activedescendant` (the listbox itself or a filter input); `${id}-${index}` names each option.
-export function OptionList({ id, options, active, selected, onActive, onPick, primitive = false, ...focus }: {
+function OptionList({ id, options, active, selected, onActive, onPick, ...focus }: {
   id: string; options: Option[]; active: number; selected?: string; onActive: (index: number) => void; onPick: (option: Option) => void
-  primitive?: boolean; tabIndex?: number; 'aria-activedescendant'?: string; 'aria-label'?: string; onKeyDown?: (event: KeyEvent) => void
+  tabIndex?: number; 'aria-activedescendant'?: string; 'aria-label'?: string; onKeyDown?: (event: KeyEvent) => void
 }) {
   const list = useRef<HTMLDivElement>(null)
   const icons = options.some((option) => option.icon)
-  const Row = primitive ? MenuItem : 'div'
   // A block body: Chrome's scrollIntoView returns a promise, which React would call as a cleanup.
   useEffect(() => {
     list.current?.querySelector(`[id="${id}-${active}"]`)?.scrollIntoView({ block: 'nearest' })
@@ -359,8 +335,8 @@ export function OptionList({ id, options, active, selected, onActive, onPick, pr
     <div ref={list} id={id} role="listbox" className="option-list" {...focus}>
       {options.map((option, index) => <div key={option.value} role="presentation">
         {option.group && option.group !== options[index - 1]?.group && <div aria-hidden="true" className="option-group">{option.group}</div>}
-        <Row id={`${id}-${index}`} role="option" tabIndex={primitive ? -1 : undefined} aria-selected={option.value === selected}
-          className={`${primitive ? '' : 'menu-row '}${index === active ? 'option active' : 'option'}`}
+        <div id={`${id}-${index}`} role="option" aria-selected={option.value === selected}
+          className={`menu-row ${index === active ? 'option active' : 'option'}`}
           onPointerMove={() => index !== active && onActive(index)} onPointerDown={(event) => event.preventDefault()} onClick={() => onPick(option)}>
           {icons && <span className="option-icon">{option.icon}</span>}
           <span className="option-copy">
@@ -368,7 +344,7 @@ export function OptionList({ id, options, active, selected, onActive, onPick, pr
             {option.hint && <span className="option-hint">{option.hint}</span>}
           </span>
           <svg className="option-check" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-        </Row>
+        </div>
       </div>)}
     </div>
   )

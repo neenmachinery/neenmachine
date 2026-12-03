@@ -16,13 +16,13 @@ const pages = [{ path: '/', name: 'home' }, { path: '/activity', name: 'activity
 
 test('the palette lists only pages for empty text and filters them by name or path', () => {
   expect(paletteOptions(pages, '  ').map((option) => option.value)).toEqual(['/', '/activity', '/artifacts', '/hello'])
-  expect(paletteOptions(pages, 'ART').filter((option) => option.group === 'pages').map((option) => option.value)).toEqual(['/artifacts'])
-  expect(paletteOptions(pages, '/he').filter((option) => option.group === 'pages').map((option) => option.value)).toEqual(['/hello'])
+  expect(paletteOptions(pages, 'ART').filter((option) => !option.value.includes('?')).map((option) => option.value)).toEqual(['/artifacts'])
+  expect(paletteOptions(pages, '/he').filter((option) => !option.value.includes('?')).map((option) => option.value)).toEqual(['/hello'])
 })
 
 test('palette searches hand the exact trimmed text to activity and artifacts everywhere', () => {
   const text = ' a&b #1 ü+? '
-  const [activity, artifacts] = paletteOptions(pages, text).filter((option) => option.group === 'actions').map((option) => new URL(option.value, 'http://x'))
+  const [activity, artifacts] = paletteOptions(pages, text).slice(-2).map((option) => new URL(option.value, 'http://x'))
   expect(activity.pathname).toBe('/activity')
   expect([...activity.searchParams]).toEqual([['q', 'a&b #1 ü+?']])
   expect(artifacts.pathname).toBe('/artifacts')
