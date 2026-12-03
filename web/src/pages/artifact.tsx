@@ -3,7 +3,7 @@ import { Link, type LoaderFunctionArgs, useLoaderData, useNavigate, useRevalidat
 import { readJson } from '../api'
 import { ArtifactMeta, Preview } from '../ArtifactPreview'
 import { toast } from '../Toast'
-import { Glyph, ignoreHotkey, Menu, PageHeader, PageState, underModal } from '../ui'
+import { Glyph, ignoreHotkey, LegacyMenu as Menu, PageHeader, PageState, underModal } from '../ui'
 import { Crumbs, Curl } from './artifacts'
 import { errorText, failure, mutate, shellQuote } from './artifactCommands'
 import { PublishSource, canPublish } from './pagePublication'

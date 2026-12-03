@@ -76,6 +76,7 @@ const fixtures = [
 const matrices = [
   { name: 'desktop', viewport: { width: 1440, height: 900 }, minimum: 40, coarse: false },
   { name: 'phone', viewport: { width: 390, height: 844 }, minimum: 44, coarse: true },
+  { name: 'narrow phone', viewport: { width: 320, height: 844 }, minimum: 44, coarse: true },
 ]
 const themes = ['light', 'dark']
 const browsers = [['chromium', chromium], ['webkit', webkit]]
@@ -94,6 +95,7 @@ async function installFixture(page, fixture) {
       return route.continue()
     }
     assert.equal(request.method(), 'GET', `unexpected mutation ${request.method()} ${url.pathname}`)
+    if (url.pathname === '/api/services') await new Promise((resolve) => setTimeout(resolve, 75))
     await route.fulfill({ json: fixture.responses[url.pathname] })
   })
 }
@@ -172,6 +174,7 @@ async function exercise(page, fixture, matrix, label, tabKey) {
   await page.getByRole('option', { name: /home/ }).waitFor()
   await inspect(page, `${label} command palette`, matrix.minimum, tabKey)
   await page.keyboard.press('Escape')
+  await page.getByRole('dialog', { name: 'go to a page or search' }).waitFor({ state: 'hidden' })
 
   if (matrix.coarse) {
     await page.getByRole('button', { name: 'open menu' }).click()
@@ -212,6 +215,17 @@ for (const [browserName, browserType] of browsers) {
       assert.deepEqual(errors, [], `${label}: browser errors`)
       await context.close()
     }
+
+    const failureContext = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light', serviceWorkers: 'block' })
+    const failurePage = await failureContext.newPage()
+    await installFixture(failurePage, {
+      responses: { '/api/services': { checked_at: now, error: 'fixture failure', revision: 'ux-shell-revision', storage: { data: null, artifacts: null, shared: null }, services: [] } },
+    })
+    await failurePage.goto(new URL('/', base).href)
+    await failurePage.getByRole('alert').waitFor()
+    assert.match(await failurePage.getByRole('alert').innerText(), /fixture failure/, `${browserName}: failed API state was not visible`)
+    await inspect(failurePage, `${browserName} desktop light failed API`, 40, browserName === 'webkit' ? 'Alt+Tab' : 'Tab')
+    await failureContext.close()
   } finally {
     await browser.close()
   }

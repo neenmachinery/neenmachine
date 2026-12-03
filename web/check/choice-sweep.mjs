@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict'
+import { chromium, webkit } from 'playwright'
+
+const base = process.argv[2]
+assert.ok(base, 'usage: bun run test:choices http://127.0.0.1:<vite-dev-port>')
+const browsers = [['chromium', chromium], ['webkit', webkit]]
+const matrices = [
+  { name: 'desktop light', viewport: { width: 1440, height: 900 }, colorScheme: 'light', minimum: 40 },
+  { name: 'desktop dark', viewport: { width: 1440, height: 900 }, colorScheme: 'dark', minimum: 40 },
+  { name: 'phone light', viewport: { width: 390, height: 844 }, colorScheme: 'light', minimum: 44, touch: true },
+  { name: 'phone dark 320', viewport: { width: 320, height: 700 }, colorScheme: 'dark', minimum: 44, touch: true },
+]
+const states = [
+  { name: 'empty', query: 'count=0' },
+  { name: 'disabled', query: 'count=12&disabled=1' },
+  { name: 'long', query: 'count=12&long=1' },
+  { name: 'virtual 1000', query: 'count=1000' },
+]
+
+for (const [browserName, engine] of browsers) {
+  const browser = await engine.launch()
+  try {
+    for (const matrix of matrices) {
+      for (const state of states) {
+        const context = await browser.newContext({ viewport: matrix.viewport, colorScheme: matrix.colorScheme, hasTouch: matrix.touch, reducedMotion: 'no-preference' })
+        const page = await context.newPage()
+        const errors = []
+        page.on('console', (message) => message.type() === 'error' && errors.push(message.text()))
+        page.on('pageerror', (error) => errors.push(error.message))
+        const label = `${browserName} ${matrix.name} ${state.name}`
+        await page.goto(`${base}/check/choices-harness.html?${state.query}`)
+        await page.locator('[data-loaded]').waitFor()
+        const metrics = await page.locator('[data-ui]').evaluateAll((nodes, minimum) => ({
+          undersized: nodes.filter((node) => { const box = node.getBoundingClientRect(); return box.width + .01 < minimum || box.height + .01 < minimum }).map((node) => `${node.getAttribute('data-ui')}:${node.getAttribute('aria-label') || node.textContent}`),
+          clipped: nodes.filter((node) => { const style = getComputedStyle(node); return style.overflow === 'hidden' || style.overflowX === 'hidden' || style.overflowY === 'hidden' }).map((node) => node.outerHTML),
+          overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        }), matrix.minimum)
+        assert.deepEqual(metrics.undersized, [], `${label}: undersized targets`)
+        assert.deepEqual(metrics.clipped, [], `${label}: clipped primitive focus`)
+        assert.ok(metrics.overflow <= 1, `${label}: document overflow ${metrics.overflow}px`)
+
+        if (state.name === 'empty') {
+          await page.getByRole('combobox', { name: 'select choice' }).click()
+          await page.getByText('no options').waitFor()
+          await page.keyboard.press('Escape')
+        } else if (state.name === 'disabled') {
+          assert.equal(await page.getByRole('combobox', { name: 'select choice' }).isDisabled(), true, `${label}: select is enabled`)
+          assert.equal(await page.getByRole('checkbox', { name: 'include archived' }).isDisabled(), true, `${label}: checkbox is enabled`)
+        } else {
+          if (state.name === 'virtual 1000') {
+            const input = page.getByRole('combobox', { name: 'find choice' })
+            await input.click()
+            await page.getByRole('listbox').waitFor()
+            assert.ok(await page.getByRole('option').count() < 100, `${label}: options were not virtualized`)
+            await input.fill('00999')
+            await page.getByRole('option', { name: 'option 00999' }).waitFor()
+            await page.keyboard.press('Enter')
+          } else {
+            const trigger = page.getByRole('combobox', { name: 'select choice' })
+            await trigger.click()
+            await page.getByRole('listbox').waitFor()
+            await page.keyboard.type('option 00002')
+            await page.keyboard.press('Enter')
+            await page.waitForFunction((id) => document.activeElement?.id === id, await trigger.getAttribute('id'))
+            assert.equal(await trigger.evaluate((node) => node === document.activeElement), true, `${label}: select did not return focus`)
+          }
+
+          const menu = page.getByRole('button', { name: 'more choices' })
+          await menu.focus()
+          await page.keyboard.press('ArrowDown')
+          await page.keyboard.type('second')
+          await page.waitForFunction(() => document.activeElement?.textContent === 'second action')
+          assert.equal(await page.getByRole('menuitem', { name: 'second action' }).evaluate((node) => node === document.activeElement), true, `${label}: menu typeahead failed`)
+          await page.keyboard.press('Escape')
+          await page.waitForFunction((id) => document.activeElement?.id === id, await menu.getAttribute('id'))
+          assert.equal(await menu.evaluate((node) => node === document.activeElement), true, `${label}: menu did not return focus`)
+        }
+
+        if (!matrix.touch) {
+          await page.getByRole('button', { name: 'details' }).hover()
+          await page.getByRole('tooltip', { name: 'extra context' }).waitFor({ timeout: 1000 })
+        } else {
+          assert.equal(await page.getByRole('button', { name: 'details' }).innerText(), 'details', `${label}: touch label is not visible`)
+        }
+        assert.deepEqual(errors, [], `${label}: console errors`)
+        await context.close()
+      }
+    }
+
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
+    const page = await context.newPage()
+    await page.goto(`${base}/check/choices-harness.html?count=1000`)
+    await page.locator('[data-loaded]').waitFor()
+    assert.equal(await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches), true, `${browserName}: reduced motion did not apply`)
+    await page.evaluate(() => { document.documentElement.style.zoom = '2' })
+    assert.ok(await page.getByRole('combobox', { name: 'select choice' }).isVisible(), `${browserName}: 200% zoom hid select`)
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth) <= 1, `${browserName}: 200% zoom overflow`)
+    await context.close()
+  } finally {
+    await browser.close()
+  }
+}
+console.log(`choice primitives: ${browsers.length} browsers × ${matrices.length} matrices × ${states.length} states; keyboard, typeahead, focus return, touch labels, tooltip delay, virtualization, reduced motion, and 200% zoom passed`)

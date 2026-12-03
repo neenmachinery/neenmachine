@@ -4,7 +4,7 @@ import { ListDetail, selectId } from '../ListDetail'
 import { Markdown } from '../Markdown'
 import { Ago, Time } from '../Time'
 import { toast } from '../Toast'
-import { FilterMenu, Glyph, Menu, type Option, PageHeader, SearchField } from '../ui'
+import { FilterMenu, Glyph, LegacyMenu as Menu, type Option, PageHeader, SearchField, Select } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 import {
   ApiError, type Arc, arcPath, arcStatuses, type ArcStatus, type Author, type Comment, type Doc, docPath, failure, formatLinks, get, invalidField,
@@ -195,7 +195,7 @@ export function Component() {
   const active = data.projects.filter(({ archived }) => !archived)
   // Active projects, and the chosen one when it is archived (a direct link).
   const pickable = current?.archived ? [...active, current] : active
-  const projectOptions: Option[] = pickable.map(({ key, name, archived }) => ({ value: key, label: archived ? `${name} (archived)` : name, hint: key }))
+  const projectOptions = pickable.map(({ key, name, archived }) => ({ value: key, label: archived ? `${name} (archived)` : name, hint: key }))
   const viewUrl = (name: View) => `/tasks?${query({ view: name, project: name === 'projects' ? undefined : project })}`
   const arcOptions: Option[] = (data.arcs ?? []).map(({ id, title, status }) => ({ value: id, label: title, hint: statusName(status) }))
   const newLabel = { projects: 'new project', tickets: 'new ticket', docs: 'new doc' }[view]
@@ -216,8 +216,8 @@ export function Component() {
 
       <div className="filter-bar" role="search" aria-label={view}>
         {view !== 'projects' && (
-          <FilterMenu label="project" value={project} active={!!project} onChange={(key) => setFilter({ project: key, arc: null, id: null, tab: null })}
-            options={view === 'tickets' ? [{ value: '', label: 'all active projects' }, ...projectOptions] : [...(project ? [] : [{ value: '', label: 'choose a project' }]), ...projectOptions]} />
+          <Select label="project" value={project} onValueChange={(key) => setFilter({ project: key, arc: null, id: null, tab: null })}
+            placeholder="choose a project" options={view === 'tickets' ? [{ value: '', label: 'all active projects' }, ...projectOptions] : projectOptions} />
         )}
         {view === 'tickets' && <>
           {project && <span className="tasks-arc-filter"><FilterMenu label="arc" value={filters.arc} active={!!filters.arc}
