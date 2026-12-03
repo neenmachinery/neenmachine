@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Verify and regenerate the pinned Noto Sans raster manifest with stdlib only."""
 
 from __future__ import annotations
@@ -68,7 +67,11 @@ def cmap_scalars(cmap: bytes) -> set[int]:
                 start_glyph = u32(cmap, subtable + 24 + group * 12)
                 if start > end or end > 0x10FFFF:
                     raise ValueError("invalid cmap scalar range")
-                scalars.update(value for value in range(start, end + 1) if start_glyph + value - start != 0)
+                scalars.update(
+                    value
+                    for value in range(start, end + 1)
+                    if start_glyph + value - start != 0
+                )
         elif format_ == 4:
             length = u16(cmap, subtable + 2)
             if subtable + length > len(cmap):
@@ -79,14 +82,29 @@ def cmap_scalars(cmap: bytes) -> set[int]:
             deltas = starts + segment_count * 2
             range_offsets = deltas + segment_count * 2
             for segment in range(segment_count):
-                start, end = u16(cmap, starts + segment * 2), u16(cmap, ends + segment * 2)
-                delta, range_offset = u16(cmap, deltas + segment * 2), u16(cmap, range_offsets + segment * 2)
+                start, end = (
+                    u16(cmap, starts + segment * 2),
+                    u16(cmap, ends + segment * 2),
+                )
+                delta, range_offset = (
+                    u16(cmap, deltas + segment * 2),
+                    u16(cmap, range_offsets + segment * 2),
+                )
                 for value in range(start, min(end, 0xFFFE) + 1):
                     if range_offset == 0:
                         glyph = (value + delta) & 0xFFFF
                     else:
-                        glyph_offset = range_offsets + segment * 2 + range_offset + (value - start) * 2
-                        glyph = u16(cmap, glyph_offset) if glyph_offset + 2 <= subtable + length else 0
+                        glyph_offset = (
+                            range_offsets
+                            + segment * 2
+                            + range_offset
+                            + (value - start) * 2
+                        )
+                        glyph = (
+                            u16(cmap, glyph_offset)
+                            if glyph_offset + 2 <= subtable + length
+                            else 0
+                        )
                         if glyph:
                             glyph = (glyph + delta) & 0xFFFF
                     if glyph:
@@ -144,7 +162,9 @@ def main() -> None:
         manifest_path.write_text(encoded, encoding="utf-8")
     elif manifest_path.read_text(encoding="utf-8") != encoded:
         raise SystemExit("font metrics manifest does not match the pinned font")
-    print(f"verified Noto Sans v2.015: {len(actual['cmap_ranges'])} cmap ranges, U+FFFD present")
+    print(
+        f"verified Noto Sans v2.015: {len(actual['cmap_ranges'])} cmap ranges, U+FFFD present"
+    )
 
 
 if __name__ == "__main__":
