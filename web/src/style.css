@@ -1225,7 +1225,7 @@ dialog.tasks-dialog::backdrop { background: var(--scrim); }
   .tasks .page-header h1 { flex: 1 1 0; }
   .tasks-views { order: 1; flex: 1 1 100%; }
   .tasks-views a { flex: 1; }
-  .tasks-label-field { flex: 1 1 10rem; width: auto; }
+  .tasks-label-field { flex: 1 1 100%; width: auto; }
   .tasks-arc-filter { display: block; flex: 1 1 100%; }
   .tasks-arc-filter .filter-menu, .tasks-arc-filter .filter-menu > .button { width: 100%; }
   .tasks-arc-row .row-title {

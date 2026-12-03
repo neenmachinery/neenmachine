@@ -170,7 +170,43 @@ async function inspect(page, label, minimum, tabKey) {
   inventory.push(...items.measured)
 }
 
-async function checkInvalidTaskLabel(page, fixture, errors, label) {
+async function inspectNativeTaskFilters(page, label, widths) {
+  const original = page.viewportSize()
+  const failures = []
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: original.height })
+    const result = await page.getByRole('search', { name: 'tickets' }).locator('button, input, select, textarea, a[href]').evaluateAll((nodes) => {
+      const visible = (node) => {
+        const style = getComputedStyle(node)
+        return style.display !== 'none' && style.visibility !== 'hidden' && node.getClientRects().length > 0
+      }
+      const controls = nodes.filter(visible).map((node) => {
+        const rect = node.getBoundingClientRect()
+        const name = node.getAttribute('aria-label') || node.getAttribute('title') || node.textContent?.trim().replace(/\s+/g, ' ').slice(0, 60) || node.tagName.toLowerCase()
+        return { node, name, rect }
+      })
+      const failures = []
+      for (const control of controls) {
+        if (control.rect.width + .01 < 44 || control.rect.height + .01 < 44) failures.push(`${control.name}: ${control.rect.width.toFixed(1)}×${control.rect.height.toFixed(1)} below 44`)
+        const top = document.elementFromPoint(control.rect.left + control.rect.width / 2, control.rect.top + control.rect.height / 2)
+        if (top && top !== control.node && !control.node.contains(top) && !top.contains(control.node)) failures.push(`${control.name}: center covered by ${top.tagName}.${top.className}`)
+      }
+      for (let left = 0; left < controls.length; left++) for (let right = left + 1; right < controls.length; right++) {
+        const a = controls[left]
+        const b = controls[right]
+        const overlapX = Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left)
+        const overlapY = Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top)
+        if (overlapX > .01 && overlapY > .01) failures.push(`${a.name}: overlaps ${b.name} by ${overlapX.toFixed(1)}×${overlapY.toFixed(1)}`)
+      }
+      return failures
+    })
+    failures.push(...result.map((failure) => `${width}px ${failure}`))
+  }
+  await page.setViewportSize(original)
+  assert.deepEqual(failures, [], `${label}: native task filter targets`)
+}
+
+async function checkInvalidTaskLabel(page, fixture, errors, label, phone) {
   const invalid = 'long typed draft that should not vanish'
   const requests = []
   const failures = []
@@ -206,6 +242,7 @@ async function checkInvalidTaskLabel(page, fixture, errors, label) {
     requests: [], failures: [], consoleErrors: [], url: '', filterVisible: true, value: invalid,
     error: 'use 1–32 letters, numbers, underscores, or hyphens; start with a letter or number.', contentVisible: true,
   }, `${label}: invalid task label stays a field draft`)
+  if (phone) await inspectNativeTaskFilters(page, label, [390, 320])
 }
 
 async function assertScrollContainment(page, label, realWheel) {
@@ -236,7 +273,7 @@ async function assertScrollContainment(page, label, realWheel) {
 
 async function exercise(page, fixture, matrix, label, tabKey, errors, realWheel) {
   await fixture.sentinel(page).waitFor({ state: 'visible' })
-  if (fixture.label === 'tasks') await checkInvalidTaskLabel(page, fixture, errors, label)
+  if (fixture.label === 'tasks') await checkInvalidTaskLabel(page, fixture, errors, label, matrix.coarse)
   if (!matrix.coarse) {
     const brand = await page.locator('.brand .nav-label').evaluate((node) => ({ width: node.clientWidth, fullWidth: node.scrollWidth }))
     assert.ok(brand.width + .01 >= brand.fullWidth, `${label}: neenmachine brand is clipped`)
