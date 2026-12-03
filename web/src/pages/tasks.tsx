@@ -929,6 +929,7 @@ function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, arcErro
         <label className="field-label" htmlFor="ticket-arc">arc</label>
         <select id="ticket-arc" className="select" name="arc_id" value={chosenArc} autoComplete="off" onChange={(event) => setChosenArc(event.target.value)}>
           <option value="">unassigned</option>
+          {ticket?.arc && !listedArcs.some(({ id }) => id === ticket.arc?.id) && <option value={ticket.arc.id}>{ticket.arc.title} ({statusName(ticket.arc.status)})</option>}
           {listedArcs.map((item) => <option key={item.id} value={item.id}>{item.title} ({statusName(item.status)})</option>)}
         </select>
         {(arcError || !Array.isArray(availableArcs)) && <p className="form-error" role="alert">{arcError || (availableArcs as { error: string }).error}</p>}
