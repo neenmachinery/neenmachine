@@ -151,18 +151,18 @@ export function AppShell({ pages, revision }: { pages: { path: string; name: str
     return () => window.removeEventListener('keydown', onKeyDown)
   })
 
-  // ⌘K / ctrl+K toggles the palette from anywhere, text fields too. It does not open over another modal (the image viewer).
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (!paletteKey(event)) return
+      // Suppress the browser shortcut even when a dialog is open.
       event.preventDefault()
-      if (event.repeat || (!palette && underModal())) return
+      if (event.repeat || underModal()) return
       setOpen(false)
-      setPalette(!palette)
+      setPalette(true)
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [palette])
+  }, [])
 
   return (
     <div className={collapsed ? 'app collapsed' : 'app'} onMouseOver={fullTextTip}>

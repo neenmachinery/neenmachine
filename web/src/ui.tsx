@@ -87,7 +87,7 @@ export function useFinderColumns(search: string) {
 // Keys typed into a text field are text, and keys in an open menu (move picker, curl help) belong to it: not shortcuts.
 export const typing = (event: KeyboardEvent) => (event.target as HTMLElement).closest('input, textarea, select, [contenteditable=true], .menu') !== null
 
-// A modal dialog (the image viewer) is open: page layers under it (menus, forms, confirms) leave its escape alone.
+// Shared dialogs own Escape; page layers and global shortcuts yield while one is open.
 export const underModal = () => document.querySelector(modalSelector) !== null
 
 // Window hotkeys match the expected Meta state and yield to text fields, menus, modals, and handled events.
