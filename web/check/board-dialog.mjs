@@ -13,12 +13,12 @@ const failures = []
 for (const [engine, type] of Object.entries({ chromium, webkit })) {
   const browser = await type.launch()
   try {
-    for (const [trigger, title] of [['details', 'board details'], ['hand to agent', 'hand to agent']]) {
-      const label = `${engine} ${title}`
+    for (const [platform, key] of [['MacIntel', 'Meta+k'], ['Linux x86_64', 'Control+k']]) for (const [trigger, title] of [['details', 'board details'], ['hand to agent', 'hand to agent']]) {
+      const label = `${engine} ${key} ${title}`
       const page = await browser.newPage({ reducedMotion: 'reduce', serviceWorkers: 'block' })
       page.setDefaultTimeout(5000)
       try {
-        await page.addInitScript(() => Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' }))
+        await page.addInitScript(value => Object.defineProperty(navigator, 'platform', { get: () => value }), platform)
         await page.route('**/board/api/**', route => {
           if (new URL(route.request().url()).pathname.endsWith('/document')) return route.fulfill({ json: board })
           return route.fulfill({ contentType: 'text/event-stream', body: ': heartbeat\n\n' })
@@ -32,10 +32,11 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         await opener.focus()
         await page.keyboard.press('Enter')
         await modal.waitFor()
-        await page.keyboard.press('Meta+k')
+        const focused = await modal.locator(':focus').elementHandle()
+        await page.keyboard.press(key)
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-        assert.equal(await palette.count(), 0, `${label}: Cmd+K must not mount a palette behind the board dialog`)
-        assert.equal(await modal.evaluate(node => node.contains(document.activeElement) && !document.activeElement.closest('[aria-hidden="true"]')), true, `${label}: focus must stay accessible inside the board dialog`)
+        assert.equal(await palette.count(), 0, `${label}: ${key} must not mount a palette behind the board dialog`)
+        assert.equal(await focused.evaluate(node => node === document.activeElement && !node.closest('[aria-hidden="true"]')), true, `${label}: focus must stay accessible inside the board dialog`)
         await page.keyboard.press('Escape')
         await modal.waitFor({ state: 'hidden' })
         await opener.and(page.locator(':focus')).waitFor()
