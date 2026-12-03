@@ -15,14 +15,17 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 STATUSES = ("backlog", "todo", "in_progress", "done", "canceled")
 PRIORITIES = ("none", "low", "medium", "high", "urgent")
+ARC_STATUSES = ("planned", "active", "done", "canceled")
 COMMANDS = """commands (use tk RESOURCE COMMAND --help for all options):
   configure SERVER_URL
   project list [--all] | show KEY | create KEY NAME | edit KEY
   project archive KEY | unarchive KEY | rm KEY --yes
-  ticket list [--project KEY] | show KEY | create PROJECT TITLE | edit KEY
+  arc list PROJECT | show ID | create PROJECT TITLE | edit ID | delete ID --yes
+  ticket list [--project KEY] [--arc ID] | show KEY | create PROJECT TITLE | edit KEY
   ticket comment KEY (--body TEXT | --body-file PATH) | comments KEY | delete KEY
   doc list PROJECT | show ID | create PROJECT TITLE | edit ID | delete ID
 
+  arc create/edit accepts --body TEXT or --body-file PATH for its description.
   ticket create accepts repeatable --label LABEL and --link URL.
   ticket edit accepts repeatable --add-label LABEL, --remove-label LABEL,
   --add-link URL, and --remove-link URL. --body-file - reads stdin."""
@@ -58,6 +61,7 @@ def parser():
     groups.add_parser("configure").add_argument("origin", metavar="SERVER_URL")
     for resource, commands in {
         "project": "list show create edit archive unarchive rm",
+        "arc": "list show create edit delete",
         "ticket": "list show create edit comment comments delete",
         "doc": "list show create edit delete",
     }.items():
@@ -66,14 +70,17 @@ def parser():
             p = sub.add_parser(action)
             if action == "list":
                 p.add_argument("--search", metavar="TEXT")
-                if resource == "doc":
+                if resource in {"arc", "doc"}:
                     p.add_argument("project", metavar="PROJECT")
+                    if resource == "arc":
+                        p.add_argument("--status", choices=ARC_STATUSES, action="append")
                 elif resource == "project":
                     p.add_argument(
                         "--all", action="store_true", help="include archived"
                     )
                 else:
                     p.add_argument("--project", metavar="KEY")
+                    p.add_argument("--arc", metavar="ID")
                     p.add_argument("--status", choices=STATUSES, action="append")
                     p.add_argument("--priority", choices=PRIORITIES, action="append")
                     p.add_argument("--label", action="append")
@@ -81,7 +88,7 @@ def parser():
                 p.add_argument("project", metavar="PROJECT")
             else:
                 p.add_argument(
-                    "identifier", metavar="ID" if resource == "doc" else "KEY"
+                    "identifier", metavar="ID" if resource in {"arc", "doc"} else "KEY"
                 )
             if action in {"list", "comments"}:
                 p.add_argument("--limit", type=int)
@@ -94,6 +101,8 @@ def parser():
                     p.add_argument(f"--{field}")
                 if resource == "project":
                     p.add_argument("--description")
+                if resource == "arc":
+                    p.add_argument("--status", choices=ARC_STATUSES)
                 if resource == "ticket":
                     p.add_argument("--status", choices=STATUSES)
                     p.add_argument("--priority", choices=PRIORITIES)
@@ -104,13 +113,19 @@ def parser():
                     )
                     for flag in flags:
                         p.add_argument(f"--{flag}", action="append")
+                    arc = p.add_mutually_exclusive_group()
+                    arc.add_argument("--arc", metavar="ID")
+                    if action == "edit":
+                        arc.add_argument(
+                            "--no-arc", action="store_true", default=argparse.SUPPRESS
+                        )
             if resource != "project" and action in {"create", "edit", "comment"}:
                 body = p.add_mutually_exclusive_group(required=action == "comment")
                 body.add_argument("--body", metavar="TEXT")
                 body.add_argument(
                     "--body-file", metavar="PATH", help="read UTF-8; - reads stdin"
                 )
-            if action == "rm":
+            if action == "rm" or (resource == "arc" and action == "delete"):
                 p.add_argument("--yes", action="store_true", required=True)
     return root
 
@@ -344,6 +359,13 @@ def execute(args, config):
         for key in ("name", "description", "title", "body", "status", "priority")
         if key in values
     }
+    if resource == "arc" and "body" in options:
+        options["description"] = options.pop("body")
+    if resource == "ticket":
+        if "arc" in values:
+            options["arc_id"] = values["arc"]
+        elif values.get("no_arc"):
+            options["arc_id"] = None
     author = args.author if args.author is not None else os.environ.get("TK_AUTHOR")
     mutation = action not in {"list", "show", "comments"}
     if (
@@ -369,18 +391,22 @@ def execute(args, config):
         path = f"/{resource}s"
         if action == "comments":
             path = f"{item}/comments"
-        elif resource == "doc":
-            path = f"{parent}/docs"
+        elif resource in {"arc", "doc"}:
+            path = f"{parent}/{resource}s"
         elif resource == "project" and args.all:
             query["archived"] = "all"
         elif resource == "ticket":
             if project is not None:
                 query["project"] = project
+            if "arc" in values:
+                query["arc"] = values["arc"]
             for key in ("status", "priority"):
                 if key in values:
                     query[key] = ",".join(values[key])
             if "label" in values:
                 query["label"] = args.label
+        if resource == "arc" and "status" in values:
+            query["status"] = ",".join(values["status"])
         return client.request("GET", path, query=query)
     if action == "show":
         return client.request("GET", item)
@@ -464,9 +490,21 @@ def human(args, result):
     if args.action == "comments":
         return "\n".join(map(comment_line, result["items"])) or "no comments"
     if args.action == "list":
-        fields = LIST_COLUMNS[args.resource]
-        rows = [tuple(field.upper() for field in fields)]
-        rows.extend(tuple(str(item[key]) for key in fields) for item in result["items"])
+        if args.resource == "arc":
+            rows = [("ID", "STATUS", "DONE/TOTAL", "TITLE")]
+            rows.extend(
+                (
+                    item["id"],
+                    item["status"],
+                    f"{item['progress']['done']}/{item['progress']['total']}",
+                    item["title"],
+                )
+                for item in result["items"]
+            )
+        else:
+            fields = LIST_COLUMNS[args.resource]
+            rows = [tuple(field.upper() for field in fields)]
+            rows.extend(tuple(str(item[key]) for key in fields) for item in result["items"])
         widths = [max(map(len, column)) for column in zip(*rows)]
         return "\n".join(
             "  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip()

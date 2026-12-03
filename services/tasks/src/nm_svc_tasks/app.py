@@ -1,6 +1,7 @@
 """The guarded JSON interface for projects, tickets, docs, and the tasks outbox."""
 
 import logging
+import re
 from asyncio import to_thread
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal
@@ -13,9 +14,12 @@ from nm_core.web import install_guard
 
 from . import storage
 from .model import (
+    ARC_STATUSES,
     MAX_INTEGER,
     PRIORITIES,
     STATUSES,
+    ArcCreate,
+    ArcPatch,
     Author,
     CommentCreate,
     DocCreate,
@@ -149,21 +153,67 @@ def delete_project(key: str, version: Version, author: Actor):
     return Response(status_code=204)
 
 
+@api.get("/projects/{project_key}/arcs")
+def arcs(
+    project_key: str,
+    status: str | None = None,
+    q: Search = "",
+    limit: Limit = 50,
+    offset: Offset = 0,
+):
+    return storage.list_arcs(
+        project_key.strip().upper(),
+        _choices("status", status, ARC_STATUSES),
+        q,
+        limit,
+        offset,
+    )
+
+
+@api.post("/projects/{project_key}/arcs", status_code=201)
+def create_arc(project_key: str, payload: ArcCreate, author: Actor):
+    return storage.create_arc(project_key.strip().upper(), payload, author)
+
+
+@api.get("/arcs/{arc_id}")
+def arc(arc_id: str):
+    return storage.get_arc(arc_id.strip())
+
+
+@api.patch("/arcs/{arc_id}")
+def update_arc(arc_id: str, payload: ArcPatch, author: Actor):
+    return storage.update_arc(arc_id.strip(), payload, author)
+
+
+@api.delete("/arcs/{arc_id}", status_code=204)
+def delete_arc(arc_id: str, version: Version):
+    storage.delete_arc(arc_id.strip(), version)
+    return Response(status_code=204)
+
+
 @api.get("/tickets")
 def tickets(
     project: str | None = None,
     status: str | None = None,
     priority: str | None = None,
     label: Annotated[list[Label] | None, Query(max_length=20)] = None,
+    arc: str | None = None,
     q: Search = "",
     limit: Limit = 50,
     offset: Offset = 0,
 ):
+    if arc is not None and arc != "none" and not re.fullmatch(r"[0-9a-f]{32}", arc):
+        raise TaskError(
+            422,
+            "invalid_request",
+            "arc must be a lowercase 32-character hexadecimal ID or none.",
+        )
     return storage.list_tickets(
         project.strip().upper() if project is not None else None,
         _choices("status", status, STATUSES),
         _choices("priority", priority, PRIORITIES),
         label or (),
+        arc,
         q,
         limit,
         offset,

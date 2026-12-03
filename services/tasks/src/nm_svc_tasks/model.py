@@ -2,7 +2,7 @@
 
 import re
 from dataclasses import dataclass
-from typing import Annotated, Literal, get_args
+from typing import Annotated, ClassVar, Literal, get_args
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -16,8 +16,10 @@ from pydantic import (
 
 Status = Literal["backlog", "todo", "in_progress", "done", "canceled"]
 Priority = Literal["none", "low", "medium", "high", "urgent"]
+ArcStatus = Literal["planned", "active", "done", "canceled"]
 STATUSES = get_args(Status)
 PRIORITIES = get_args(Priority)
+ARC_STATUSES = get_args(ArcStatus)
 MAX_INTEGER = 2**63 - 1
 
 
@@ -71,6 +73,7 @@ Label = Annotated[
     str, StringConstraints(strip_whitespace=True, pattern=r"^[a-z0-9][a-z0-9_-]{0,31}$")
 ]
 Version = Annotated[int, Field(ge=1, le=MAX_INTEGER)]
+ArcId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
 
 
 class Payload(BaseModel):
@@ -78,12 +81,14 @@ class Payload(BaseModel):
 
 
 class Patch(Payload):
+    nullable_fields: ClassVar[frozenset[str]] = frozenset()
+
     @model_validator(mode="before")
     @classmethod
     def validate_patch(cls, data):
         if isinstance(data, dict):
             for field, value in data.items():
-                if value is None:
+                if value is None and field not in cls.nullable_fields:
                     raise ValueError(f"{field} must not be null")
             if not data.keys() - {"version", "updated_at"}:
                 raise ValueError("supply at least one mutable field")
@@ -131,6 +136,19 @@ def _unique_urls(links: list[Link]) -> list[Link]:
 Links = Annotated[list[Link], Field(max_length=20), AfterValidator(_unique_urls)]
 
 
+class ArcCreate(Payload):
+    title: Title
+    description: Description = ""
+    status: ArcStatus = "planned"
+
+
+class ArcPatch(Patch):
+    version: Version
+    title: Title | None = None
+    description: Description | None = None
+    status: ArcStatus | None = None
+
+
 class TicketCreate(Payload):
     title: Title
     body: Body = ""
@@ -138,9 +156,12 @@ class TicketCreate(Payload):
     priority: Priority = "none"
     labels: Labels = Field(default_factory=list)
     links: Links = Field(default_factory=list)
+    arc_id: ArcId | None = None
 
 
 class TicketPatch(Patch):
+    nullable_fields = frozenset({"arc_id"})
+
     version: Version
     title: Title | None = None
     body: Body | None = None
@@ -148,6 +169,7 @@ class TicketPatch(Patch):
     priority: Priority | None = None
     labels: Labels | None = None
     links: Links | None = None
+    arc_id: ArcId | None = None
 
 
 class DocCreate(Payload):

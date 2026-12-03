@@ -9,9 +9,12 @@ from uuid import uuid4
 from nm_core.db import connect
 
 from .model import (
+    ARC_STATUSES,
     MAX_INTEGER,
     PRIORITIES,
     STATUSES,
+    ArcCreate,
+    ArcPatch,
     Author,
     DocCreate,
     DocPatch,
@@ -42,9 +45,20 @@ CREATE TABLE IF NOT EXISTS projects (
     deleted_at TEXT,
     {_AUDIT}
 );
+CREATE TABLE IF NOT EXISTS arcs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'planned' CHECK (status IN {ARC_STATUSES}),
+    version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+    {_AUDIT}
+);
+CREATE INDEX IF NOT EXISTS arcs_project_status ON arcs(project_id, status, updated_at DESC, id);
 CREATE TABLE IF NOT EXISTS tickets (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES projects(id),
+    arc_id TEXT REFERENCES arcs(id) ON DELETE SET NULL,
     number INTEGER NOT NULL CHECK (number > 0),
     title TEXT NOT NULL,
     body TEXT NOT NULL DEFAULT '',
@@ -113,8 +127,19 @@ def _connection():
 
 
 def initialize():
-    with closing(_connection()) as db:
-        db.executescript(f"BEGIN IMMEDIATE;\n{_SCHEMA}\nCOMMIT;")
+    with closing(_connection()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        for statement in _SCHEMA.split(";"):
+            if statement.strip():
+                db.execute(statement)
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(tickets)")}
+        if "arc_id" not in columns:
+            db.execute(
+                "ALTER TABLE tickets ADD COLUMN arc_id TEXT REFERENCES arcs(id) ON DELETE SET NULL"
+            )
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS tickets_arc_status ON tickets(arc_id, status, updated_at DESC, number DESC)"
+        )
 
 
 @contextmanager
@@ -227,7 +252,7 @@ def _update(db, table, row, now, author, values, precondition):
 
 def _page(db, columns, from_sql, where, params, order, limit, offset, serialize):
     source = f"{from_sql} WHERE {' AND '.join(where)}"
-    total = db.execute(f"SELECT count(*) {source}", params).fetchone()[0]
+    total = db.execute(f"SELECT count(1) {source}", params).fetchone()[0]
     rows = db.execute(
         f"SELECT {columns} {source} ORDER BY {order} LIMIT ? OFFSET ?",
         (*params, limit, offset),
@@ -250,16 +275,21 @@ def _search(where, params, term, *columns):
         params.extend([term.casefold()] * len(columns))
 
 
-_PROJECT_COLUMNS = """p.*,
-    (SELECT count(*) FROM tickets WHERE project_id = p.id) AS ticket_count,
-    (SELECT count(*) FROM tickets WHERE project_id = p.id AND status NOT IN ('done','canceled')) AS open_ticket_count,
-    (SELECT count(*) FROM docs WHERE project_id = p.id) AS doc_count"""
+_PROJECT_ROW_COLUMNS = """p.id, p.key, p.name, p.description, p.next_ticket_number,
+    p.version, p.archived_at, p.deleted_at, p.created_at, p.updated_at,
+    p.created_by, p.created_login, p.updated_by, p.updated_login"""
+_PROJECT_COLUMNS = f"""{_PROJECT_ROW_COLUMNS},
+    (SELECT count(1) FROM tickets WHERE project_id = p.id) AS ticket_count,
+    (SELECT count(1) FROM tickets WHERE project_id = p.id AND status NOT IN ('done','canceled')) AS open_ticket_count,
+    (SELECT count(1) FROM docs WHERE project_id = p.id) AS doc_count,
+    (SELECT count(1) FROM arcs WHERE project_id = p.id) AS arc_count"""
 
 
 def _project(db, key):
     return _required(
         db.execute(
-            "SELECT * FROM projects WHERE key = ? AND deleted_at IS NULL", (key,)
+            f"SELECT {_PROJECT_ROW_COLUMNS} FROM projects p WHERE key = ? AND deleted_at IS NULL",
+            (key,),
         ).fetchone(),
         "project",
         key,
@@ -279,6 +309,7 @@ def _project_resource(row):
                 "ticket_count",
                 "open_ticket_count",
                 "doc_count",
+                "arc_count",
             )
         },
         "archived": row["archived_at"] is not None,
@@ -371,6 +402,7 @@ def delete_project(key, version, author: Author):
         _check(row["version"], version, key, lambda: _project_detail(db, key))
         db.execute("DELETE FROM tickets WHERE project_id = ?", (row["id"],))
         db.execute("DELETE FROM docs WHERE project_id = ?", (row["id"],))
+        db.execute("DELETE FROM arcs WHERE project_id = ?", (row["id"],))
         db.execute("DELETE FROM events WHERE project_key = ?", (key,))
         now = _now(row["updated_at"])
         result = db.execute(
@@ -382,10 +414,121 @@ def delete_project(key, version, author: Author):
 
 
 _PROJECT_REF = "p.id AS ref_id, p.key AS ref_key, p.name AS ref_name"
+_ARC_ROW_COLUMNS = """a.id, a.project_id, a.title, a.description, a.status, a.version,
+    a.created_at, a.updated_at, a.created_by, a.created_login, a.updated_by, a.updated_login"""
+_ARC_COLUMNS = f"""{_ARC_ROW_COLUMNS}, {_PROJECT_REF},
+    (SELECT count(1) FROM tickets WHERE arc_id = a.id AND status = 'done') AS progress_done,
+    (SELECT count(1) FROM tickets WHERE arc_id = a.id AND status != 'canceled') AS progress_total"""
+_ARC_FROM = "FROM arcs a JOIN projects p ON p.id = a.project_id"
+
+
+def _arc_resource(row):
+    return {
+        **{
+            field: row[field]
+            for field in ("id", "title", "description", "status", "version")
+        },
+        "progress": {"done": row["progress_done"], "total": row["progress_total"]},
+        "project": _project_ref(row),
+        **_audit(row),
+    }
+
+
+def _arc(db, arc_id, expected_project=None):
+    if not re.fullmatch(r"[0-9a-f]{32}", arc_id):
+        raise _missing("arc", arc_id)
+    row = db.execute(
+        f"SELECT {_ARC_COLUMNS} {_ARC_FROM} WHERE p.deleted_at IS NULL AND a.id = ?",
+        (arc_id,),
+    ).fetchone()
+    row = _required(row, "arc", arc_id)
+    if expected_project is not None and row["project_id"] != expected_project["id"]:
+        raise TaskError(
+            422,
+            "arc_project_mismatch",
+            f"arc {arc_id} does not belong to project {expected_project['key']}.",
+        )
+    return row
+
+
+def get_arc(arc_id):
+    with _transaction() as db:
+        return _arc_resource(_arc(db, arc_id))
+
+
+def list_arcs(project_key, statuses, q, limit, offset):
+    with _transaction() as db:
+        project = _project(db, project_key)
+        where, params = ["a.project_id = ?"], [project["id"]]
+        if statuses:
+            where.append(f"a.status IN ({','.join('?' for _ in statuses)})")
+            params.extend(statuses)
+        _search(where, params, q, "a.title", "a.description")
+        return _page(
+            db,
+            _ARC_COLUMNS,
+            _ARC_FROM,
+            where,
+            params,
+            f"{_rank('a.status', ARC_STATUSES)}, a.updated_at DESC, a.id",
+            limit,
+            offset,
+            _arc_resource,
+        )
+
+
+def create_arc(project_key, payload: ArcCreate, author: Author):
+    with _transaction(write=True) as db:
+        project = _project(db, project_key)
+        arc_id = uuid4().hex
+        _create(
+            db,
+            "arcs",
+            arc_id,
+            _now(),
+            author,
+            {**payload.model_dump(), "project_id": project["id"]},
+        )
+        return _arc_resource(_arc(db, arc_id))
+
+
+def update_arc(arc_id, payload: ArcPatch, author: Author):
+    with _transaction(write=True) as db:
+        row = _arc(db, arc_id)
+
+        def current():
+            return _arc_resource(_arc(db, arc_id))
+
+        _check(row["version"], payload.version, arc_id, current)
+        values = payload.model_dump(exclude_unset=True, exclude={"version"})
+        values["version"] = row["version"] + 1
+        _conditional(
+            _update(
+                db, "arcs", row, _now(row["updated_at"]), author, values, "version"
+            ),
+            arc_id,
+            current,
+        )
+        return current()
+
+
+def delete_arc(arc_id, version):
+    with _transaction(write=True) as db:
+        row = _arc(db, arc_id)
+        result = db.execute(
+            "DELETE FROM arcs WHERE id = ? AND version = ?", (row["id"], version)
+        )
+        _conditional(result, arc_id, lambda: _arc_resource(_arc(db, arc_id)))
+
+
 _HUMAN_KEY = "p.key || '-' || t.number"
+_TICKET_ROW_COLUMNS = """t.id, t.project_id, t.arc_id, t.number, t.title, t.body,
+    t.status, t.priority, t.version, t.created_at, t.updated_at, t.created_by,
+    t.created_login, t.updated_by, t.updated_login"""
 _TICKET_FIELDS = f"""{_PROJECT_REF}, {_HUMAN_KEY} AS key,
-    (SELECT count(*) FROM comments WHERE ticket_id = t.id) AS comment_count"""
-_TICKET_FROM = "FROM tickets t JOIN projects p ON p.id = t.project_id"
+    (SELECT count(1) FROM comments WHERE ticket_id = t.id) AS comment_count,
+    a.id AS arc_ref_id, a.title AS arc_ref_title, a.status AS arc_ref_status"""
+_TICKET_FROM = "FROM tickets t JOIN projects p ON p.id = t.project_id LEFT JOIN arcs a ON a.id = t.arc_id"
 
 
 def _project_ref(row):
@@ -398,7 +541,7 @@ def _ticket(db, key):
         raise _missing("ticket", key)
     return _required(
         db.execute(
-            f"SELECT t.*, {_TICKET_FIELDS} {_TICKET_FROM} WHERE p.deleted_at IS NULL AND p.key = ? AND t.number = ?",
+            f"SELECT {_TICKET_ROW_COLUMNS}, {_TICKET_FIELDS} {_TICKET_FROM} WHERE p.deleted_at IS NULL AND p.key = ? AND t.number = ?",
             (match[1], int(match[2])),
         ).fetchone(),
         "ticket",
@@ -424,6 +567,15 @@ def _ticket_resource(db, row, *, full=True):
             )
         },
         "project": _project_ref(row),
+        "arc": (
+            {
+                "id": row["arc_ref_id"],
+                "title": row["arc_ref_title"],
+                "status": row["arc_ref_status"],
+            }
+            if row["arc_ref_id"] is not None
+            else None
+        ),
         "labels": [
             label[0]
             for label in db.execute(
@@ -465,14 +617,21 @@ def _rank(column, choices):
 _TICKET_ORDER = f"{_rank('t.status', STATUSES)}, {_rank('t.priority', reversed(PRIORITIES))}, t.updated_at DESC, t.number DESC, t.id"
 
 
-def list_tickets(project, statuses, priorities, labels, q, limit, offset):
+def list_tickets(project, statuses, priorities, labels, arc, q, limit, offset):
     where, params = ["p.deleted_at IS NULL"], []
     with _transaction() as db:
         if project is None:
             where.append("p.archived_at IS NULL")
         else:
+            project_row = _project(db, project)
             where.append("t.project_id = ?")
-            params.append(_project(db, project)["id"])
+            params.append(project_row["id"])
+        if arc == "none":
+            where.append("t.arc_id IS NULL")
+        elif arc is not None:
+            arc_row = _arc(db, arc, project_row if project is not None else None)
+            where.append("t.arc_id = ?")
+            params.append(arc_row["id"])
         for field, choices in (("status", statuses), ("priority", priorities)):
             if choices:
                 where.append(f"t.{field} IN ({','.join('?' for _ in choices)})")
@@ -483,7 +642,7 @@ def list_tickets(project, statuses, priorities, labels, q, limit, offset):
             )
             params.append(label)
         _search(where, params, q, _HUMAN_KEY, "t.title", "t.body")
-        columns = f"""t.id, t.number, t.title, t.status, t.priority, t.version,
+        columns = f"""t.id, t.arc_id, t.number, t.title, t.status, t.priority, t.version,
             t.created_at, t.updated_at, {_TICKET_FIELDS}"""
         return _page(
             db,
@@ -517,6 +676,8 @@ def _replace_links(db, ticket_id, links):
 def create_ticket(project_key, payload: TicketCreate, author: Author):
     with _transaction(write=True) as db:
         project = _project(db, project_key)
+        if payload.arc_id is not None:
+            _arc(db, payload.arc_id, project)
         number = project["next_ticket_number"]
         key, ticket_id, now = f"{project_key}-{number}", uuid4().hex, _now()
         db.execute(
@@ -554,6 +715,9 @@ def update_ticket(key, payload: TicketPatch, author: Author):
     with _transaction(write=True) as db:
         row = _ticket(db, key)
         _check(row["version"], payload.version, key, lambda: _ticket_resource(db, row))
+        if "arc_id" in payload.model_fields_set and payload.arc_id is not None:
+            project = {"id": row["project_id"], "key": row["ref_key"]}
+            _arc(db, payload.arc_id, project)
         now = _now(row["updated_at"])
         values = payload.model_dump(
             exclude_unset=True, exclude={"version", "labels", "links"}
@@ -588,7 +752,9 @@ def delete_ticket(key, version):
         _conditional(result, key, lambda: _ticket_resource(db, _ticket(db, key)))
 
 
-_DOC_COLUMNS = f"d.*, {_PROJECT_REF}"
+_DOC_ROW_COLUMNS = """d.id, d.project_id, d.title, d.body, d.created_at, d.updated_at,
+    d.created_by, d.created_login, d.updated_by, d.updated_login"""
+_DOC_COLUMNS = f"{_DOC_ROW_COLUMNS}, {_PROJECT_REF}"
 _DOC_FROM = "FROM docs d JOIN projects p ON p.id = d.project_id"
 
 
@@ -688,7 +854,7 @@ def list_comments(key, limit, offset):
         row = _ticket(db, key)
         return _page(
             db,
-            "*",
+            "id, ticket_id, body, created_at, author, author_login",
             "FROM comments",
             ["ticket_id = ?"],
             [row["id"]],
@@ -744,10 +910,15 @@ def _event(db, kind, title, project_key, author, now, ticket_id=None, ticket_key
     )
 
 
+_EVENT_COLUMNS = """id, kind, ticket_id, ticket_key, title, project_key, author,
+    author_login, occurred_at"""
+
+
 def list_events(after, limit):
     with _transaction() as db:
         rows = db.execute(
-            "SELECT * FROM events WHERE id > ? ORDER BY id LIMIT ?", (after, limit + 1)
+            f"SELECT {_EVENT_COLUMNS} FROM events WHERE id > ? ORDER BY id LIMIT ?",
+            (after, limit + 1),
         ).fetchall()
     items = []
     for row in rows[:limit]:
