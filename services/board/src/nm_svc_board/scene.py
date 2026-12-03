@@ -152,10 +152,21 @@ def _number(
     return number
 
 
+def _coordinate(value: Any, label: str) -> float:
+    number = _number(value, label)
+    if abs(number) > MAX_EXTENT:
+        raise BoardError(
+            413,
+            "board_too_large",
+            f"{label} is outside the 4096 CSS-pixel coordinate limit.",
+        )
+    return number
+
+
 def _point(value: Any, label: str) -> tuple[float, float]:
     if not isinstance(value, list) or len(value) != 2:
         raise _invalid(f"{label} must be an [x,y] pair.")
-    return _number(value[0], f"{label} x"), _number(value[1], f"{label} y")
+    return _coordinate(value[0], f"{label} x"), _coordinate(value[1], f"{label} y")
 
 
 def _binding(value: Any, label: str) -> None:
@@ -170,18 +181,55 @@ def _binding(value: Any, label: str) -> None:
         raise _invalid(f"{label} is not a canonical binding.")
     if not isinstance(value.get("elementId"), str):
         raise _invalid(f"{label}.elementId is required.")
-    _number(value.get("focus"), f"{label}.focus")
-    _number(value.get("gap"), f"{label}.gap", 0)
+    _number(value.get("focus"), f"{label}.focus", -1, 1)
+    _number(value.get("gap"), f"{label}.gap", 0, MAX_EXTENT)
     if value.get("fixedPoint") is not None:
-        _point(value["fixedPoint"], f"{label}.fixedPoint")
+        fixed = value["fixedPoint"]
+        if not isinstance(fixed, list) or len(fixed) != 2:
+            raise _invalid(f"{label}.fixedPoint must be an [x,y] pair.")
+        _number(fixed[0], f"{label}.fixedPoint x", 0, 1)
+        _number(fixed[1], f"{label}.fixedPoint y", 0, 1)
 
 
-def _canonical_element(raw: Any, index: int) -> dict[str, Any]:
-    if not isinstance(raw, dict):
-        raise _invalid(f"element {index} must be an object.")
-    kind = raw.get("type")
-    if kind not in _TYPES:
-        raise _invalid(f"element {index} has an unsupported type.")
+def _validate_bound_elements(raw: dict[str, Any], identifier: str) -> None:
+    bound = raw["boundElements"]
+    if bound is None:
+        return
+    if not isinstance(bound, list):
+        raise _invalid(f"element {identifier} boundElements must be a list or null.")
+    references = []
+    for reference in bound:
+        if (
+            not isinstance(reference, dict)
+            or set(reference) != {"id", "type"}
+            or reference["type"] not in {"text", "arrow"}
+            or not isinstance(reference["id"], str)
+            or not _ID.fullmatch(reference["id"])
+        ):
+            raise _invalid(f"element {identifier} has an invalid bound element.")
+        references.append((reference["id"], reference["type"]))
+    if len(set(references)) != len(references):
+        raise _invalid(f"element {identifier} has duplicate bound elements.")
+
+
+def _validate_roundness(raw: dict[str, Any], identifier: str) -> None:
+    roundness = raw.get("roundness")
+    if roundness is None:
+        return
+    if (
+        not isinstance(roundness, dict)
+        or set(roundness) - {"type", "value"}
+        or isinstance(roundness.get("type"), bool)
+        or not isinstance(roundness.get("type"), int)
+    ):
+        raise _invalid(f"element {identifier} roundness is invalid.")
+    if "value" in roundness:
+        _number(
+            roundness["value"], f"element {identifier} roundness value", 0, MAX_EXTENT
+        )
+
+
+def _validate_common(raw: dict[str, Any], index: int, kind: str) -> str:
     allowed = frozenset(_COMMON + _TYPE_FIELDS[kind])
     unknown = set(raw) - allowed - _TRANSIENT
     if unknown:
@@ -192,8 +240,9 @@ def _canonical_element(raw: Any, index: int) -> dict[str, Any]:
     identifier = raw["id"]
     if not isinstance(identifier, str) or not _ID.fullmatch(identifier):
         raise _invalid(f"element {index} has an invalid id.")
-    for key in ("x", "y", "angle"):
-        _number(raw[key], f"element {identifier} {key}")
+    for key in ("x", "y"):
+        _coordinate(raw[key], f"element {identifier} {key}")
+    _number(raw["angle"], f"element {identifier} angle", -math.tau, math.tau)
     for key in ("width", "height"):
         _number(raw[key], f"element {identifier} {key}", 0, MAX_EXTENT)
     for key in ("strokeWidth", "roughness"):
@@ -221,133 +270,226 @@ def _canonical_element(raw: Any, index: int) -> dict[str, Any]:
         not isinstance(raw["frameId"], str) or not _ID.fullmatch(raw["frameId"])
     ):
         raise _invalid(f"element {identifier} frameId is invalid.")
-    bound = raw["boundElements"]
-    if bound is not None:
-        if not isinstance(bound, list):
-            raise _invalid(
-                f"element {identifier} boundElements must be a list or null."
-            )
-        references = []
-        for reference in bound:
-            if (
-                not isinstance(reference, dict)
-                or set(reference) != {"id", "type"}
-                or reference["type"] not in {"text", "arrow"}
-                or not isinstance(reference["id"], str)
-                or not _ID.fullmatch(reference["id"])
-            ):
-                raise _invalid(f"element {identifier} has an invalid bound element.")
-            references.append((reference["id"], reference["type"]))
-        if len(set(references)) != len(references):
-            raise _invalid(f"element {identifier} has duplicate bound elements.")
+    _validate_bound_elements(raw, identifier)
     if "locked" in raw and not isinstance(raw["locked"], bool):
         raise _invalid(f"element {identifier} locked must be boolean.")
-    roundness = raw.get("roundness")
-    if roundness is not None:
-        if (
-            not isinstance(roundness, dict)
-            or set(roundness) - {"type", "value"}
-            or isinstance(roundness.get("type"), bool)
-            or not isinstance(roundness.get("type"), int)
-        ):
-            raise _invalid(f"element {identifier} roundness is invalid.")
-        if "value" in roundness:
-            _number(roundness["value"], f"element {identifier} roundness value", 0)
-    if kind in {"line", "arrow", "freedraw"}:
-        points = raw.get("points")
-        if (
-            not isinstance(points, list)
-            or not points
-            or len(points) > MAX_POINTS_PER_ELEMENT
-        ):
-            raise _invalid(
-                f"element {identifier} points must contain 1..{MAX_POINTS_PER_ELEMENT} points."
-            )
-        for point_index, point in enumerate(points):
-            _point(point, f"element {identifier} point {point_index}")
-    if kind in {"line", "arrow"}:
-        if raw.get("lastCommittedPoint") is not None:
-            _point(
-                raw["lastCommittedPoint"], f"element {identifier} lastCommittedPoint"
-            )
-        if "elbowed" in raw and not isinstance(raw["elbowed"], bool):
-            raise _invalid(f"element {identifier} elbowed must be boolean.")
-        _binding(raw.get("startBinding"), f"element {identifier} startBinding")
-        _binding(raw.get("endBinding"), f"element {identifier} endBinding")
-        for key in ("startArrowhead", "endArrowhead"):
-            if raw.get(key) not in {
-                None,
-                "arrow",
-                "bar",
-                "dot",
-                "triangle",
-                "triangle_outline",
-                "circle",
-                "circle_outline",
-                "diamond",
-                "diamond_outline",
-                "crowfoot_one",
-                "crowfoot_many",
-                "crowfoot_one_or_many",
-            }:
-                raise _invalid(f"element {identifier} {key} is unsupported.")
-    if kind == "freedraw":
-        if raw.get("lastCommittedPoint") is not None:
-            _point(
-                raw["lastCommittedPoint"], f"element {identifier} lastCommittedPoint"
-            )
-        pressures = raw.get("pressures")
-        if not isinstance(pressures, list) or len(pressures) not in {
-            0,
-            len(raw["points"]),
-        }:
-            raise _invalid(
-                f"element {identifier} pressures must be empty or match points."
-            )
-        for pressure in pressures:
-            _number(pressure, f"element {identifier} pressure", 0, 1)
-        if not isinstance(raw.get("simulatePressure"), bool):
-            raise _invalid(f"element {identifier} simulatePressure must be boolean.")
-    if kind == "text":
-        text = raw.get("text")
-        if (
-            not isinstance(text, str)
-            or len(text) > 5000
-            or _byte_length(text, f"element {identifier} text") > 20_000
-        ):
-            raise _invalid(f"element {identifier} text exceeds its limit.")
-        _number(raw.get("fontSize"), f"element {identifier} fontSize", 1, 512)
-        _number(raw.get("lineHeight"), f"element {identifier} lineHeight", 0.5, 4)
-        if isinstance(raw.get("fontFamily"), bool) or not isinstance(
-            raw.get("fontFamily"), int
-        ):
-            raise _invalid(f"element {identifier} fontFamily must be an integer.")
-        if (
-            not isinstance(raw.get("originalText"), str)
-            or len(raw["originalText"]) > 5000
-            or _byte_length(raw["originalText"], f"element {identifier} originalText")
-            > 20_000
-        ):
-            raise _invalid(f"element {identifier} originalText exceeds its limit.")
-        if not isinstance(raw.get("autoResize"), bool):
-            raise _invalid(f"element {identifier} autoResize must be boolean.")
-        if raw.get("textAlign") not in {"left", "center", "right"} or raw.get(
-            "verticalAlign"
-        ) not in {"top", "middle", "bottom"}:
-            raise _invalid(f"element {identifier} text alignment is unsupported.")
-        if raw.get("containerId") is not None and not isinstance(
-            raw["containerId"], str
-        ):
-            raise _invalid(f"element {identifier} containerId is invalid.")
-    if kind == "frame":
-        name = raw.get("name")
-        if name is not None and (
-            not isinstance(name, str)
-            or len(name) > 500
-            or _byte_length(name, f"element {identifier} frame name") > 2000
-        ):
-            raise _invalid(f"element {identifier} frame name exceeds its limit.")
+    _validate_roundness(raw, identifier)
+    return identifier
+
+
+def _validate_points(raw: dict[str, Any], identifier: str) -> None:
+    points = raw.get("points")
+    if (
+        not isinstance(points, list)
+        or not points
+        or len(points) > MAX_POINTS_PER_ELEMENT
+    ):
+        raise _invalid(
+            f"element {identifier} points must contain 1..{MAX_POINTS_PER_ELEMENT} points."
+        )
+    for point_index, point in enumerate(points):
+        _point(point, f"element {identifier} point {point_index}")
+
+
+def _validate_line(raw: dict[str, Any], identifier: str) -> None:
+    _validate_points(raw, identifier)
+    if raw.get("lastCommittedPoint") is not None:
+        _point(raw["lastCommittedPoint"], f"element {identifier} lastCommittedPoint")
+    if "elbowed" in raw and not isinstance(raw["elbowed"], bool):
+        raise _invalid(f"element {identifier} elbowed must be boolean.")
+    _binding(raw.get("startBinding"), f"element {identifier} startBinding")
+    _binding(raw.get("endBinding"), f"element {identifier} endBinding")
+    arrowheads = {
+        None,
+        "arrow",
+        "bar",
+        "dot",
+        "triangle",
+        "triangle_outline",
+        "circle",
+        "circle_outline",
+        "diamond",
+        "diamond_outline",
+        "crowfoot_one",
+        "crowfoot_many",
+        "crowfoot_one_or_many",
+    }
+    for key in ("startArrowhead", "endArrowhead"):
+        if raw.get(key) not in arrowheads:
+            raise _invalid(f"element {identifier} {key} is unsupported.")
+
+
+def _validate_freedraw(raw: dict[str, Any], identifier: str) -> None:
+    _validate_points(raw, identifier)
+    if raw.get("lastCommittedPoint") is not None:
+        _point(raw["lastCommittedPoint"], f"element {identifier} lastCommittedPoint")
+    pressures = raw.get("pressures")
+    if not isinstance(pressures, list) or len(pressures) not in {0, len(raw["points"])}:
+        raise _invalid(f"element {identifier} pressures must be empty or match points.")
+    for pressure in pressures:
+        _number(pressure, f"element {identifier} pressure", 0, 1)
+    if not isinstance(raw.get("simulatePressure"), bool):
+        raise _invalid(f"element {identifier} simulatePressure must be boolean.")
+
+
+def _validate_text(raw: dict[str, Any], identifier: str) -> None:
+    text = raw.get("text")
+    if (
+        not isinstance(text, str)
+        or len(text) > 5000
+        or _byte_length(text, f"element {identifier} text") > 20_000
+    ):
+        raise _invalid(f"element {identifier} text exceeds its limit.")
+    _number(raw.get("fontSize"), f"element {identifier} fontSize", 1, 512)
+    _number(raw.get("lineHeight"), f"element {identifier} lineHeight", 0.5, 4)
+    if isinstance(raw.get("fontFamily"), bool) or not isinstance(
+        raw.get("fontFamily"), int
+    ):
+        raise _invalid(f"element {identifier} fontFamily must be an integer.")
+    original = raw.get("originalText")
+    if (
+        not isinstance(original, str)
+        or len(original) > 5000
+        or _byte_length(original, f"element {identifier} originalText") > 20_000
+    ):
+        raise _invalid(f"element {identifier} originalText exceeds its limit.")
+    if not isinstance(raw.get("autoResize"), bool):
+        raise _invalid(f"element {identifier} autoResize must be boolean.")
+    if raw.get("textAlign") not in {"left", "center", "right"} or raw.get(
+        "verticalAlign"
+    ) not in {"top", "middle", "bottom"}:
+        raise _invalid(f"element {identifier} has unsupported text alignment.")
+    container = raw.get("containerId")
+    if container is not None and (
+        not isinstance(container, str) or not _ID.fullmatch(container)
+    ):
+        raise _invalid(f"element {identifier} containerId is invalid.")
+
+
+def _validate_frame(raw: dict[str, Any], identifier: str) -> None:
+    name = raw.get("name")
+    if name is not None and (
+        not isinstance(name, str)
+        or len(name) > 500
+        or _byte_length(name, f"element {identifier} frame name") > 2000
+    ):
+        raise _invalid(f"element {identifier} frame name exceeds its limit.")
+
+
+def _validate_shape(_raw: dict[str, Any], _identifier: str) -> None:
+    return
+
+
+_TYPE_VALIDATORS = {
+    "rectangle": _validate_shape,
+    "ellipse": _validate_shape,
+    "diamond": _validate_shape,
+    "frame": _validate_frame,
+    "text": _validate_text,
+    "line": _validate_line,
+    "arrow": _validate_line,
+    "freedraw": _validate_freedraw,
+}
+
+
+def _canonical_element(raw: Any, index: int) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise _invalid(f"element {index} must be an object.")
+    kind = raw.get("type")
+    if kind not in _TYPES:
+        raise _invalid(f"element {index} has an unsupported type.")
+    identifier = _validate_common(raw, index, kind)
+    _TYPE_VALIDATORS[kind](raw, identifier)
     return {key: raw[key] for key in _COMMON + _TYPE_FIELDS[kind] if key in raw}
+
+
+def _validate_frame_reference(
+    element: dict[str, Any], by_id: dict[str, dict[str, Any]]
+) -> None:
+    identifier = element["id"]
+    frame_id = element.get("frameId")
+    if frame_id is not None and (
+        frame_id not in by_id
+        or by_id[frame_id]["type"] != "frame"
+        or frame_id == identifier
+    ):
+        raise _invalid(
+            f"element {identifier} frame reference does not resolve to another frame."
+        )
+
+
+def _validate_container_reference(
+    element: dict[str, Any], by_id: dict[str, dict[str, Any]]
+) -> None:
+    identifier = element["id"]
+    container_id = element.get("containerId")
+    if container_id is None:
+        return
+    if container_id not in by_id or by_id[container_id]["type"] in {
+        "text",
+        "freedraw",
+        "line",
+        "arrow",
+    }:
+        raise _invalid(f"element {identifier} container reference is invalid.")
+    if {"id": identifier, "type": "text"} not in (
+        by_id[container_id].get("boundElements") or []
+    ):
+        raise _invalid(
+            f"element {identifier} container reference is not bidirectional."
+        )
+
+
+def _validate_bindings(
+    element: dict[str, Any], by_id: dict[str, dict[str, Any]]
+) -> None:
+    identifier = element["id"]
+    for key in ("startBinding", "endBinding"):
+        binding = element.get(key)
+        if binding is None:
+            continue
+        target_id = binding["elementId"]
+        if (
+            target_id not in by_id
+            or target_id == identifier
+            or by_id[target_id]["type"] in {"text", "freedraw", "line", "arrow"}
+        ):
+            raise _invalid(f"element {identifier} binding does not resolve.")
+        if {"id": identifier, "type": "arrow"} not in (
+            by_id[target_id].get("boundElements") or []
+        ):
+            raise _invalid(f"element {identifier} binding is not bidirectional.")
+
+
+def _validate_bound_references(
+    element: dict[str, Any], by_id: dict[str, dict[str, Any]]
+) -> None:
+    identifier = element["id"]
+    for bound in element.get("boundElements") or []:
+        target = by_id.get(bound["id"])
+        if target is None or target["type"] != bound["type"]:
+            raise _invalid(f"element {identifier} bound reference does not resolve.")
+        points_back = target.get("containerId") == identifier or any(
+            target.get(key, {}).get("elementId") == identifier
+            for key in ("startBinding", "endBinding")
+            if isinstance(target.get(key), dict)
+        )
+        if not points_back:
+            raise _invalid(
+                f"element {identifier} bound reference is not bidirectional."
+            )
+
+
+def _validate_frame_chain(
+    element: dict[str, Any], by_id: dict[str, dict[str, Any]]
+) -> None:
+    seen = {element["id"]}
+    parent = element.get("frameId")
+    while parent is not None:
+        if parent in seen:
+            raise _invalid("frame membership may not cycle.")
+        seen.add(parent)
+        parent = by_id[parent].get("frameId")
 
 
 def _references(elements: list[dict[str, Any]]) -> None:
@@ -355,63 +497,11 @@ def _references(elements: list[dict[str, Any]]) -> None:
     if len(by_id) != len(elements):
         raise _invalid("element ids must be unique.")
     for element in elements:
-        identifier = element["id"]
-        frame_id = element.get("frameId")
-        if frame_id is not None and (
-            frame_id not in by_id
-            or by_id[frame_id]["type"] != "frame"
-            or frame_id == identifier
-        ):
-            raise _invalid(
-                f"element {identifier} frame reference does not resolve to another frame."
-            )
-        container_id = element.get("containerId")
-        if container_id is not None and (
-            container_id not in by_id
-            or by_id[container_id]["type"] in {"text", "freedraw", "line", "arrow"}
-        ):
-            raise _invalid(f"element {identifier} container reference is invalid.")
-        if container_id is not None and {"id": identifier, "type": "text"} not in (
-            by_id[container_id].get("boundElements") or []
-        ):
-            raise _invalid(
-                f"element {identifier} container reference is not bidirectional."
-            )
-        for key in ("startBinding", "endBinding"):
-            binding = element.get(key)
-            if binding is not None and (
-                binding["elementId"] not in by_id
-                or binding["elementId"] == identifier
-                or by_id[binding["elementId"]]["type"]
-                in {"text", "freedraw", "line", "arrow"}
-            ):
-                raise _invalid(f"element {identifier} binding does not resolve.")
-            if binding is not None and {"id": identifier, "type": "arrow"} not in (
-                by_id[binding["elementId"]].get("boundElements") or []
-            ):
-                raise _invalid(f"element {identifier} binding is not bidirectional.")
-        for bound in element.get("boundElements") or []:
-            target = by_id.get(bound["id"])
-            if target is None or target["type"] != bound["type"]:
-                raise _invalid(
-                    f"element {identifier} bound reference does not resolve."
-                )
-            points_back = target.get("containerId") == identifier or any(
-                target.get(key, {}).get("elementId") == identifier
-                for key in ("startBinding", "endBinding")
-                if isinstance(target.get(key), dict)
-            )
-            if not points_back:
-                raise _invalid(
-                    f"element {identifier} bound reference is not bidirectional."
-                )
-        seen = {identifier}
-        parent = frame_id
-        while parent is not None:
-            if parent in seen:
-                raise _invalid("frame membership may not cycle.")
-            seen.add(parent)
-            parent = by_id[parent].get("frameId")
+        _validate_frame_reference(element, by_id)
+        _validate_container_reference(element, by_id)
+        _validate_bindings(element, by_id)
+        _validate_bound_references(element, by_id)
+        _validate_frame_chain(element, by_id)
 
 
 def _rotated(bounds: Bounds, angle: float, center_x: float, center_y: float) -> Bounds:
@@ -463,8 +553,11 @@ def element_bounds(element: dict[str, Any]) -> Bounds:
                 max(raw.max_x, x + len(element["name"]) * 16 * 2.84),
                 raw.max_y,
             )
+    has_arrowhead = any(
+        element.get(key) is not None for key in ("startArrowhead", "endArrowhead")
+    )
     extra = float(element["strokeWidth"]) / 2 + (
-        max(8, float(element["strokeWidth"]) * 4) if element["type"] == "arrow" else 0
+        max(8, float(element["strokeWidth"]) * 4) if has_arrowhead else 0
     )
     raw = Bounds(
         raw.min_x - extra, raw.min_y - extra, raw.max_x + extra, raw.max_y + extra
