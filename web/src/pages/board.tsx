@@ -1,7 +1,7 @@
 import { Excalidraw } from '@excalidraw/excalidraw'
 import type { ExcalidrawImperativeAPI } from '@excalidraw/excalidraw/types'
 import '@excalidraw/excalidraw/index.css'
-import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type FormEvent, type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams } from 'react-router'
 import { canonicalizeHumanElements, compileAgentElements, semanticLabel, AGENT_ID_PREFIX } from '../boardScene'
 import { IconButton } from '../ui'
@@ -16,6 +16,15 @@ const RETRIES = [1000, 2000, 5000, 10000, 30000]
 const humanElements = (elements: readonly Record<string, unknown>[]) => elements.filter(element => typeof element.id === 'string' && !element.id.startsWith(AGENT_ID_PREFIX))
 const signature = (elements: readonly Record<string, unknown>[]) => humanElements(elements).map(element => `${element.id}:${element.version ?? 0}:${element.isDeleted ?? false}`).join('|')
 const message = (error: unknown) => error instanceof Error ? error.message : 'the board could not save this change.'
+
+function trapDialogFocus(event: KeyboardEvent<HTMLDialogElement>) {
+  if (event.key !== 'Tab') return
+  const controls = [...event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), [href], input:not(:disabled), [tabindex]:not([tabindex="-1"])')]
+  if (!controls.length) return
+  const [first] = controls, last = controls.at(-1)!
+  if (event.shiftKey && (document.activeElement === first || document.activeElement === event.currentTarget)) { event.preventDefault(); last.focus() }
+  else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus() }
+}
 
 export function Component() {
   const { id = '' } = useParams()
@@ -322,7 +331,7 @@ export function Component() {
       {selectedAgent && <div className="board-lock-note" role="status">agent content · locked</div>}
     </section>
     <span className="sr-only" aria-live="polite">{notice}</span>
-    <dialog ref={dialogRef} className="board-dialog" onClose={() => setDialog(null)}>
+    <dialog ref={dialogRef} className="board-dialog" onKeyDown={trapDialogFocus} onClose={() => setDialog(null)}>
       {dialog === 'handoff' ? <form method="dialog" onSubmit={(event: FormEvent) => { event.preventDefault(); void handoff() }}>
         <div className="board-dialog-head"><h2>hand to agent</h2><IconButton aria-label="close" onClick={() => dialogRef.current?.close()}>×</IconButton></div>
         <p>the board becomes read-only until the agent finishes.</p>
