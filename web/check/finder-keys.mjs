@@ -77,14 +77,6 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         await navLink.focus()
         await hotkey()
       }, navLink],
-      ['click → same-name rename (content close)', async () => {
-        await page.goto(`${base}/artifacts?folder=nested`)
-        await folderActions.click()
-      }, async () => {
-        await rename.click()
-        assert.equal(await folderMenu.getByRole('textbox', { name: 'folder name' }).inputValue(), 'nested')
-        await folderMenu.getByRole('button', { name: 'save', exact: true }).click()
-      }, folderActions, folderMenu, rename],
     ]) {
       await open()
       await dialog.waitFor()
@@ -95,6 +87,17 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       assert.equal(active, 'expected target', `${engine}: ${name} close focus (active: ${active})`)
       console.log(`ok ${engine} ${name}: dialog and close focus`)
     }
+
+    await page.goto(`${base}/artifacts?folder=nested`)
+    await folderActions.click()
+    await rename.click()
+    const renameDialog = page.getByRole('dialog', { name: 'rename nested', exact: true })
+    const nameInput = renameDialog.getByRole('textbox', { name: 'folder name' })
+    await nameInput.and(page.locator(':focus')).waitFor()
+    assert.equal(await nameInput.inputValue(), 'nested')
+    await renameDialog.getByRole('button', { name: 'save', exact: true }).click()
+    await renameDialog.waitFor({ state: 'detached' })
+    await folderActions.and(page.locator(':focus')).waitFor()
 
     await helpButton.press('Enter')
     const rows = await help.locator('dl > div').evaluateAll(nodes => nodes.map(node => [
@@ -118,7 +121,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     for (const [key, name, control, dismiss] of [
       ['Enter', 'rename nested', 'textbox', 'click'],
       ['Enter', 'rename nested', 'textbox', 'Escape'],
-      ['Meta+Backspace', 'delete nested', 'button', 'click'],
+      ['Meta+Backspace', 'delete nested?', 'button', 'click'],
     ]) {
       await page.goto(`${base}/artifacts?folder=nested`)
       await opener.getByRole('option', { name: 'nested', selected: true }).waitFor()
@@ -127,10 +130,10 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       const dialog = page.getByRole('dialog', { name })
       const cancel = dialog.getByRole('button', { name: 'cancel' })
       const initial = control === 'textbox' ? dialog.getByRole('textbox', { name: 'folder name' }) : cancel
-      assert.equal(await initial.evaluate(el => el === document.activeElement), true, `${engine}: ${name} should focus ${control}`)
+      await initial.and(page.locator(':focus')).waitFor()
       if (dismiss === 'click') await cancel.click()
       else await page.keyboard.press(dismiss)
-      await page.locator(`dialog[aria-label="${name}"]`).waitFor({ state: 'detached' })
+      await dialog.waitFor({ state: 'detached' })
       const active = await opener.evaluate(el => el === document.activeElement ? 'opener' : document.activeElement.tagName)
       assert.equal(active, 'opener', `${engine}: ${name} ${dismiss} should restore the Finder opener`)
       await page.keyboard.press('ArrowLeft')

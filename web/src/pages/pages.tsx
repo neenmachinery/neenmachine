@@ -1,3 +1,4 @@
+import { openDialog } from '../Dialog'
 import { useEffect, useRef, useState } from 'react'
 import { type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useNavigate, useRevalidator, useSearchParams } from 'react-router'
 import { InteractivePagePreview } from '../ArtifactPreview'
@@ -47,10 +48,7 @@ export function Component() {
   return <main className="pages">
     <title>pages · neenmachine</title>
     <PageHeader title="pages">
-      <button ref={uploadButton} type="button" className="button primary" aria-haspopup="dialog" onClick={(event) => {
-        event.currentTarget.focus()
-        setUpload(true)
-      }}><Glyph name="upload" />publish page</button>
+      <button ref={uploadButton} type="button" className="button primary" aria-haspopup="dialog" onClick={(event) => openDialog(event, () => setUpload(true))}><Glyph name="upload" />publish page</button>
     </PageHeader>
     <ListDetail items={pages} backLabel="back to pages" href={(page) => page.url}
       title={(page) => <><Glyph name="html" /><span className="row-text">
@@ -89,8 +87,8 @@ function PageDetail({ page, onDeleted }: { page: PublishedPage; onDeleted: () =>
     <div className="preview">
       <InteractivePagePreview key={page.updated_at} name={page.title} src={page.url} actions={<div className="actions">
         <CopyPageUrl url={page.url} />
-        <button type="button" className="button" aria-haspopup="dialog" onClick={(event) => { event.currentTarget.focus(); setAction('replace') }}>replace…</button>
-        <button type="button" className="button" aria-haspopup="dialog" onClick={(event) => { event.currentTarget.focus(); setAction('delete') }}>delete…</button>
+        <button type="button" className="button" aria-haspopup="dialog" onClick={(event) => openDialog(event, () => setAction('replace'))}>replace…</button>
+        <button type="button" className="button" aria-haspopup="dialog" onClick={(event) => openDialog(event, () => setAction('delete'))}>delete…</button>
       </div>} />
     </div>
     {action === 'replace' && <Publication command={{ action, page }} onClose={() => setAction(undefined)} onSaved={async () => {
