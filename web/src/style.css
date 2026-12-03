@@ -752,7 +752,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
    overlays the list up to 1100px, the phone menu backdrop, a neutral search clear button, and the
    panel's close button on the event's kind line. */
 /* ListDetail keeps rows still when rows are put in front, in every browser, so scroll anchoring is off. */
-.list-column { container-type: inline-size; overflow-anchor: none; }
+.list-column { position: relative; container-type: inline-size; overflow-anchor: none; overscroll-behavior: contain; }
 /* The list takes focus after a folder opens; its rows show the focus, not the column. */
 .list-column:focus { outline: none; }
 .row { grid-template-columns: minmax(13rem, 1fr); }
