@@ -21,8 +21,16 @@ export function Component() {
   const navigate = useNavigate()
   const { revalidate } = useRevalidator()
   const [upload, setUpload] = useState(false)
+  const [deletedId, setDeletedId] = useState<string>()
   const uploadButton = useRef<HTMLButtonElement>(null)
   const selected = params.get('id')
+
+  useEffect(() => {
+    // Let ListDetail finish its close-focus handoff before focusing the publish button.
+    if (!deletedId || selected || pages.some(({ id }) => id === deletedId)) return
+    setDeletedId(undefined)
+    uploadButton.current?.focus()
+  }, [deletedId, pages, selected])
 
   return <main className="pages">
     <title>pages · neenmachine</title>
@@ -40,9 +48,9 @@ export function Component() {
       meta={(page) => <span className="page-row-meta"><Time iso={page.updated_at} /><span>{page.file_count} {page.file_count === 1 ? 'file' : 'files'}</span><span>{size(page.size)}</span></span>}
       panel={(id, page) => page
         ? <PageDetail key={id} page={page} onDeleted={async () => {
+          setDeletedId(id)
           await navigate('/pages', { replace: true })
           await revalidate()
-          uploadButton.current?.focus()
         }} />
         : <><h2 className="artifact-name">page not found</h2><p className="muted">it was deleted, or the link is wrong.</p></>}
     >
