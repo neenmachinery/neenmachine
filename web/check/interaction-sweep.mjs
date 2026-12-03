@@ -337,16 +337,25 @@ async function exerciseViewer(page, matrix) {
   await checkDismiss(page, viewer, opener, button(viewer, 'close viewer'), matrix, !matrix.coarse)
   const broken = { ...image, id: 'broken', name: 'broken.png', raw_url: '/artifacts/api/files/broken/raw' }
   await page.route('**/artifacts/api/files?*', (route) => route.fulfill({ json: { folders: [], path: [], items: [image, broken], total: 2 } }))
+  // The viewer can preload its neighbor before we advance to it.
+  const responseGate = Promise.withResolvers()
   await page.route(`**${broken.raw_url}`, async (route) => {
-    await new Promise((resolve) => setTimeout(resolve, 400))
+    await responseGate.promise
     await route.fulfill({ contentType: 'image/png', body: '' })
   })
-  await opener.click()
-  await viewer.getByText('1 of 2').waitFor()
-  if (matrix.coarse) await page.keyboard.press('ArrowRight')
-  else await button(viewer, 'next image').click()
   const brokenViewer = modal(page, broken.name)
-  await brokenViewer.getByText('loading…', { exact: true }).waitFor()
+  try {
+    await opener.click()
+    await viewer.getByText('1 of 2').waitFor()
+    if (matrix.coarse) {
+      // WebKit can leave focus on the opener while the viewer becomes visible.
+      await focused(button(viewer, 'close viewer'))
+      await page.keyboard.press('ArrowRight')
+    } else await button(viewer, 'next image').click()
+    await brokenViewer.getByText('loading…', { exact: true }).waitFor()
+  } finally {
+    responseGate.resolve()
+  }
   await brokenViewer.getByRole('alert').waitFor()
   await button(brokenViewer, 'close viewer').click()
   await brokenViewer.waitFor({ state: 'detached' })
