@@ -216,19 +216,21 @@ def _validate_bound_elements(raw: dict[str, Any], identifier: str) -> None:
 
 def _validate_roundness(raw: dict[str, Any], identifier: str) -> None:
     roundness = raw.get("roundness")
+    expected = (
+        3
+        if raw["type"] == "rectangle"
+        else 2
+        if raw["type"] in {"diamond", "line", "arrow"}
+        else None
+    )
     if roundness is None:
         return
     if (
         not isinstance(roundness, dict)
-        or set(roundness) - {"type", "value"}
-        or isinstance(roundness.get("type"), bool)
-        or not isinstance(roundness.get("type"), int)
+        or set(roundness) != {"type"}
+        or roundness["type"] != expected
     ):
-        raise _invalid(f"element {identifier} roundness is invalid.")
-    if "value" in roundness:
-        _number(
-            roundness["value"], f"element {identifier} roundness value", 0, MAX_EXTENT
-        )
+        raise _invalid(f"element {identifier} roundness is not emitted by the canvas.")
 
 
 def _validate_geometry(raw: dict[str, Any], identifier: str) -> None:
@@ -237,15 +239,30 @@ def _validate_geometry(raw: dict[str, Any], identifier: str) -> None:
     _number(raw["angle"], f"element {identifier} angle", -math.tau, math.tau)
     for key in ("width", "height"):
         _number(raw[key], f"element {identifier} {key}", 0, MAX_EXTENT)
-    for key in ("strokeWidth", "roughness"):
-        _number(raw[key], f"element {identifier} {key}", 0, 100)
-    _number(raw["opacity"], f"element {identifier} opacity", 0, 100)
+    if raw["strokeWidth"] not in {1, 2, 4}:
+        raise _invalid(
+            f"element {identifier} strokeWidth is not emitted by the canvas."
+        )
+    if raw["roughness"] not in {0, 1, 2}:
+        raise _invalid(f"element {identifier} roughness is not emitted by the canvas.")
+    if (
+        isinstance(raw["opacity"], bool)
+        or not isinstance(raw["opacity"], int)
+        or raw["opacity"] not in range(10, 101, 10)
+    ):
+        raise _invalid(
+            f"element {identifier} opacity is not an accepted visible canvas value."
+        )
     _validate_roundness(raw, identifier)
 
 
 def _validate_style(raw: dict[str, Any], identifier: str) -> None:
-    if isinstance(raw["seed"], bool) or not isinstance(raw["seed"], int):
-        raise _invalid(f"element {identifier} seed must be an integer.")
+    if (
+        isinstance(raw["seed"], bool)
+        or not isinstance(raw["seed"], int)
+        or not 0 <= raw["seed"] < 2**31
+    ):
+        raise _invalid(f"element {identifier} seed is outside the canvas PRNG range.")
     for key in ("strokeColor", "backgroundColor"):
         if not isinstance(raw[key], str) or not _COLOR.fullmatch(raw[key]):
             raise _invalid(f"element {identifier} {key} is not a safe color.")
@@ -294,14 +311,16 @@ def _validate_points(raw: dict[str, Any], identifier: str) -> None:
     points = raw.get("points")
     if (
         not isinstance(points, list)
-        or not points
+        or len(points) < 2
         or len(points) > MAX_POINTS_PER_ELEMENT
     ):
         raise _invalid(
-            f"element {identifier} points must contain 1..{MAX_POINTS_PER_ELEMENT} points."
+            f"element {identifier} points must contain 2..{MAX_POINTS_PER_ELEMENT} points."
         )
     for point_index, point in enumerate(points):
         _point(point, f"element {identifier} point {point_index}")
+    if len({tuple(point) for point in points}) < 2:
+        raise _invalid(f"element {identifier} points must contain two distinct points.")
 
 
 def _validate_line(raw: dict[str, Any], identifier: str) -> None:
@@ -349,10 +368,18 @@ def _validate_freedraw(raw: dict[str, Any], identifier: str) -> None:
     pressures = raw.get("pressures")
     if not isinstance(pressures, list) or len(pressures) not in {0, len(raw["points"])}:
         raise _invalid(f"element {identifier} pressures must be empty or match points.")
-    for pressure in pressures:
-        _number(pressure, f"element {identifier} pressure", 0, 1)
     if not isinstance(raw.get("simulatePressure"), bool):
         raise _invalid(f"element {identifier} simulatePressure must be boolean.")
+    if raw["simulatePressure"] and pressures:
+        raise _invalid(
+            f"element {identifier} simulated pressure must use an empty pressures list."
+        )
+    if not raw["simulatePressure"] and len(pressures) != len(raw["points"]):
+        raise _invalid(
+            f"element {identifier} captured pressure must match every point."
+        )
+    for pressure in pressures:
+        _number(pressure, f"element {identifier} pressure", sys.float_info.min, 1)
 
 
 def _validate_text(raw: dict[str, Any], identifier: str) -> None:
@@ -364,11 +391,15 @@ def _validate_text(raw: dict[str, Any], identifier: str) -> None:
     ):
         raise _invalid(f"element {identifier} text exceeds its limit.")
     _number(raw.get("fontSize"), f"element {identifier} fontSize", 1, 512)
-    _number(raw.get("lineHeight"), f"element {identifier} lineHeight", 0.5, 4)
-    if isinstance(raw.get("fontFamily"), bool) or not isinstance(
-        raw.get("fontFamily"), int
-    ):
-        raise _invalid(f"element {identifier} fontFamily must be an integer.")
+    line_heights = {5: 1.25, 6: 1.35, 8: 1.15}
+    if raw.get("fontFamily") not in line_heights:
+        raise _invalid(
+            f"element {identifier} fontFamily is not emitted by the canvas picker."
+        )
+    if raw.get("lineHeight") != line_heights[raw["fontFamily"]]:
+        raise _invalid(
+            f"element {identifier} lineHeight does not match its canvas font."
+        )
     original = raw.get("originalText")
     if (
         not isinstance(original, str)
@@ -390,6 +421,18 @@ def _validate_text(raw: dict[str, Any], identifier: str) -> None:
 
 
 def _validate_frame(raw: dict[str, Any], identifier: str) -> None:
+    expected = {
+        "strokeColor": "#bbb",
+        "backgroundColor": "transparent",
+        "fillStyle": "solid",
+        "strokeWidth": 2,
+        "strokeStyle": "solid",
+        "roughness": 0,
+        "opacity": 100,
+        "roundness": None,
+    }
+    if any(raw[key] != value for key, value in expected.items()):
+        raise _invalid(f"element {identifier} frame style is not canonical.")
     name = raw.get("name")
     if name is not None and (
         not isinstance(name, str)

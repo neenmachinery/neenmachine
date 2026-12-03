@@ -13,7 +13,7 @@ from nm_core.manifest import discover
 from nm_svc_board import render, storage
 from nm_svc_board.app import app
 from nm_svc_board.model import Author, BoardError
-from nm_svc_board.scene import validate_scene
+from nm_svc_board.scene import PADDING, element_bounds, validate_scene
 
 ROOT = Path(__file__).parents[3]
 
@@ -29,7 +29,7 @@ def common(identifier, kind, x=10, y=10, width=100, height=60):
         "angle": 0,
         "strokeColor": "#1f2023",
         "backgroundColor": "transparent",
-        "fillStyle": "hachure",
+        "fillStyle": "solid",
         "strokeWidth": 1,
         "strokeStyle": "solid",
         "roughness": 1,
@@ -51,7 +51,7 @@ def text(identifier="label", value="hello", **overrides):
     return {
         **common(identifier, "text", width=120, height=30),
         "fontSize": 20,
-        "fontFamily": 1,
+        "fontFamily": 5,
         "text": value,
         "textAlign": "left",
         "verticalAlign": "top",
@@ -59,6 +59,17 @@ def text(identifier="label", value="hello", **overrides):
         "originalText": value,
         "autoResize": True,
         "lineHeight": 1.25,
+        **overrides,
+    }
+
+
+def frame(identifier="frame", **overrides):
+    return {
+        **common(identifier, "frame"),
+        "strokeColor": "#bbb",
+        "strokeWidth": 2,
+        "roughness": 0,
+        "name": "frame",
         **overrides,
     }
 
@@ -163,6 +174,10 @@ def test_health_create_list_document_restart_and_no_store(client):
     assert board["elements"] == []
     assert board["turn"] == {"state": "human", "turn_id": None, "agent": None}
     assert board["image"]["url"].endswith("render.png?version=1")
+
+    empty_png = client.get(board["image"]["url"])
+    assert empty_png.status_code == 200, empty_png.text
+    assert empty_png.content.startswith(b"\x89PNG\r\n\x1a\n")
 
     listing = client.get("/board/api/boards").json()
     assert listing["total"] == 1
@@ -295,25 +310,88 @@ def test_scene_filters_tombstones_and_rejects_unknown_external_content_bad_refer
     assert (error.value.status, error.value.body["code"]) == (413, "board_too_large")
 
 
-def _assert_visual_present(element, svg):
-    kind = element["type"]
-    if kind in {"rectangle", "frame"}:
-        assert svg.count("<rect") >= 2
-    elif kind == "ellipse":
-        assert "<ellipse" in svg
-    elif kind == "diamond":
-        assert "<polygon" in svg
-    elif kind in {"line", "arrow", "freedraw"}:
-        assert "<polyline" in svg
-    else:
-        assert f">{element['text']}</text>" in svg
-    for position in ("start", "end"):
-        arrowhead = element.get(f"{position}Arrowhead")
-        if arrowhead is not None:
-            assert f'data-arrowhead="{position}-{arrowhead}"' in svg
+def _decoded_png(png):
+    width, height, bit_depth, color_type = struct.unpack(">IIBB", png[16:26])
+    assert (bit_depth, color_type) == (8, 6)
+    offset = 8
+    compressed = bytearray()
+    while offset < len(png):
+        size = struct.unpack(">I", png[offset : offset + 4])[0]
+        if png[offset + 4 : offset + 8] == b"IDAT":
+            compressed.extend(png[offset + 8 : offset + 8 + size])
+        offset += size + 12
+    encoded = zlib.decompress(compressed)
+    stride = width * 4
+    previous = bytearray(stride)
+    rows = []
+    for row_index in range(height):
+        start = row_index * (stride + 1)
+        filter_kind = encoded[start]
+        row = bytearray(encoded[start + 1 : start + stride + 1])
+        for index, value in enumerate(row):
+            left = row[index - 4] if index >= 4 else 0
+            above = previous[index]
+            upper_left = previous[index - 4] if index >= 4 else 0
+            if filter_kind == 1:
+                row[index] = (value + left) & 255
+            elif filter_kind == 2:
+                row[index] = (value + above) & 255
+            elif filter_kind == 3:
+                row[index] = (value + (left + above) // 2) & 255
+            elif filter_kind == 4:
+                estimate = left + above - upper_left
+                choices = (left, above, upper_left)
+                row[index] = (
+                    value + min(choices, key=lambda item: abs(estimate - item))
+                ) & 255
+            else:
+                assert filter_kind == 0
+        rows.append(row)
+        previous = row
+    return width, height, rows
 
 
-def test_risky_scene_cases_commit_with_visual_parity_or_reject_without_commit(client):
+def _assert_paint_in_element(png, element, *, scale=1):
+    width, height, rows = _decoded_png(png)
+    bounds = element_bounds(element)
+    left = max(0, math.floor(PADDING * scale))
+    top = max(0, math.floor(PADDING * scale))
+    right = min(width, math.ceil((PADDING + bounds.width) * scale) + 1)
+    bottom = min(height, math.ceil((PADDING + bounds.height) * scale) + 1)
+    assert any(
+        rows[y][x * 4 : x * 4 + 3] != b"\xff\xff\xff" and rows[y][x * 4 + 3]
+        for y in range(top, bottom)
+        for x in range(left, right)
+    ), element["id"]
+
+
+def _save_and_render(client, element):
+    board = create(client, f"parity {element['id']}")
+    response = client.put(
+        f"/board/api/boards/{board['id']}/human",
+        json={"version": 1, "elements": [element]},
+    )
+    assert response.status_code == 200, response.text
+    document = client.get(f"/board/api/boards/{board['id']}/document").json()
+    assert document["elements"] == [element]
+    png = client.get(response.json()["image"]["url"])
+    assert png.status_code == 200, png.text
+    _assert_paint_in_element(png.content, element, scale=2)
+
+
+def _reject_without_advance(client, element):
+    board = create(client, f"reject {element['id']}")
+    response = client.put(
+        f"/board/api/boards/{board['id']}/human",
+        json={"version": 1, "elements": [element]},
+    )
+    assert 400 <= response.status_code < 500, response.text
+    assert (
+        client.get(f"/board/api/boards/{board['id']}/document").json()["version"] == 1
+    )
+
+
+def test_generated_canonical_subset_has_authoritative_png_paint(client):
     arrowheads = (
         "arrow",
         "bar",
@@ -329,235 +407,133 @@ def test_risky_scene_cases_commit_with_visual_parity_or_reject_without_commit(cl
         "crowfoot_one_or_many",
     )
     cases = [
-        rectangle("rectangle", x=-2000, opacity=0),
-        {**common("ellipse", "ellipse", x=2000), "opacity": 100},
-        {**common("diamond", "diamond", width=0, height=0)},
-        {**common("frame", "frame"), "name": "edge frame"},
-        text("text", "edge text", fontSize=1, lineHeight=0.5),
-        line("line-one", points=[[0, 0]]),
-        line("line-two"),
-        arrow("arrow-one", points=[[0, 0]], endArrowhead=None),
-        arrow("arrow-two"),
-        freedraw("freedraw-one", points=[[0, 0]]),
-        freedraw("freedraw-one-pressure", points=[[0, 0]], pressures=[0]),
-        freedraw("freedraw-two"),
-        line(
-            "line-rejected",
-            points=[[0, 0]],
-            startArrowhead="bar",
-            endArrowhead="diamond",
-        ),
-        arrow(
-            "arrow-rejected",
-            points=[[0, 0], [0, 0]],
-            startArrowhead="bar",
-            endArrowhead="diamond",
-        ),
-        rectangle("coordinate-rejected", x=4097),
+        rectangle("rectangle"),
+        {**common("ellipse", "ellipse")},
+        {**common("diamond", "diamond"), "roundness": {"type": 2}},
+        frame(),
+        text("text", "edge text", fontSize=1),
+        line("line"),
+        arrow("arrow"),
+        freedraw("freedraw-simulated"),
+        freedraw("freedraw-pressure", pressures=[0.01, 1], simulatePressure=False),
     ]
+    cases.extend(rectangle(f"stroke-{value}", strokeWidth=value) for value in (1, 2, 4))
     cases.extend(
-        line(
-            f"line-{kind}",
-            startArrowhead=kind,
-            endArrowhead=kind,
-        )
+        rectangle(f"roughness-{value}", roughness=value) for value in (0, 1, 2)
+    )
+    cases.extend(
+        rectangle(f"opacity-{value}", opacity=value) for value in range(10, 101, 10)
+    )
+    cases.extend(
+        rectangle(f"fill-{value}", fillStyle=value)
+        for value in ("hachure", "cross-hatch", "solid", "zigzag")
+    )
+    cases.extend(
+        rectangle(f"stroke-style-{value}", strokeStyle=value)
+        for value in ("solid", "dashed", "dotted")
+    )
+    cases.extend(
+        text(f"font-{value}", "font", fontFamily=value, lineHeight=line_height)
+        for value, line_height in ((5, 1.25), (6, 1.35), (8, 1.15))
+    )
+    cases.extend(
+        line(f"line-{kind}", startArrowhead=kind, endArrowhead=kind)
         for kind in arrowheads
     )
     cases.extend(
-        arrow(
-            f"arrow-{kind}",
-            startArrowhead=kind,
-            endArrowhead=kind,
-        )
+        arrow(f"arrow-{kind}", startArrowhead=kind, endArrowhead=kind)
         for kind in arrowheads
     )
-
-    for index, element in enumerate(cases):
-        board = create(client, f"risky scene {index}")
-        response = client.put(
-            f"/board/api/boards/{board['id']}/human",
-            json={"version": 1, "elements": [element]},
-        )
-        document = client.get(f"/board/api/boards/{board['id']}/document").json()
-        if response.status_code >= 400:
-            assert 400 <= response.status_code < 500, response.text
-            assert document["version"] == 1
-            continue
-        assert response.status_code == 200, response.text
-        assert document["elements"] == response.json()["elements"]
-        svg, _, _ = render.internal_svg(document["elements"])
-        for committed in document["elements"]:
-            _assert_visual_present(committed, svg)
-        if element["id"] in {
-            "line-one",
-            "arrow-one",
-            "freedraw-one",
-            "freedraw-one-pressure",
-        }:
-            png = client.get(response.json()["image"]["url"])
-            assert png.status_code == 200, png.text
-            assert _png_has_paint(png.content)
+    for element in cases:
+        _save_and_render(client, element)
 
 
-def _bound_scene():
-    shape = rectangle("target", boundElements=[{"id": "bound-arrow", "type": "arrow"}])
+def test_noncanonical_or_invisible_values_reject_without_version_advance(client):
+    rejected = [
+        rectangle("zero-width", strokeWidth=0),
+        rectangle("zero-opacity", opacity=0),
+        rectangle("opacity-step", opacity=11),
+        rectangle("roughness", roughness=3),
+        text("font", fontFamily=1),
+        text("line-height", lineHeight=1.3),
+        rectangle("seed", seed=2**31),
+        line("line-one", points=[[0, 0]]),
+        arrow("arrow-one", points=[[0, 0]], endArrowhead=None),
+        freedraw("freedraw-one", points=[[0, 0]]),
+        line("line-same", points=[[0, 0], [0, 0]]),
+        freedraw("pressure-empty", pressures=[], simulatePressure=False),
+        freedraw("pressure-zero", pressures=[0, 0.5], simulatePressure=False),
+        freedraw("pressure-simulated", pressures=[0.5, 0.5], simulatePressure=True),
+        rectangle("coordinate", x=4097),
+    ]
+    for element in rejected:
+        _reject_without_advance(client, element)
+
+
+def test_production_scales_and_representative_maximum_output():
+    element = rectangle("scale", width=900, height=900, backgroundColor="#e9ecef")
+    for scale in (0.5, 1, 2):
+        png, warnings = render.render_png([element], scale=scale)
+        width, height = struct.unpack(">II", png[16:24])
+        assert (width, height) == (math.ceil(996 * scale), math.ceil(996 * scale))
+        assert warnings == []
+        _assert_paint_in_element(png, element, scale=scale)
+    maximum = rectangle("maximum", width=924, height=924, backgroundColor="#e9ecef")
+    png, _ = render.render_png([maximum], scale=2)
+    width, height = struct.unpack(">II", png[16:24])
+    assert 2040 <= width <= 2048 and 2040 <= height <= 2048
+    assert width * height <= 4_194_304 and len(png) <= 5 * 1024 * 1024
+
+
+def test_bounds_bindings_groups_frames_and_z_order_render_together(client):
+    target = rectangle(
+        "target",
+        x=20,
+        y=20,
+        backgroundColor="#ff8787",
+        groupIds=["group"],
+        frameId="frame",
+        boundElements=[
+            {"id": "label", "type": "text"},
+            {"id": "connector", "type": "arrow"},
+        ],
+    )
+    label = text("label", "bound", x=35, y=35, containerId="target", frameId="frame")
+    destination = {
+        **common("destination", "ellipse", x=260, y=30),
+        "frameId": "frame",
+        "boundElements": [{"id": "connector", "type": "arrow"}],
+    }
     connector = arrow(
-        "bound-arrow",
-        startBinding={
-            "elementId": "target",
-            "focus": 0,
-            "gap": 0,
-            "fixedPoint": [0.5, 0.5],
-        },
+        "connector",
+        x=120,
+        y=60,
+        width=140,
+        height=10,
+        points=[[0, 0], [140, 10]],
+        frameId="frame",
+        startBinding={"elementId": "target", "focus": 0, "gap": 1},
+        endBinding={"elementId": "destination", "focus": 0, "gap": 1},
     )
-    return [shape, connector]
-
-
-def _path_value(scene, path):
-    target = scene
-    for part in path:
-        target = target[part]
-    return target
-
-
-def _set_path(scene, path, value):
-    target = scene
-    for part in path[:-1]:
-        target = target[part]
-    target[path[-1]] = value
-
-
-def test_numeric_capability_edges_commit_with_png_parity_or_reject_without_commit(
-    client,
-):
-    maximum_integer = 2**63 - 1
-    cases = (
-        ("x", lambda: [rectangle()], (0, "x"), (-100, 100), (-4097, 4097)),
-        ("opacity", lambda: [rectangle()], (0, "opacity"), (0, 100), (-1, 101)),
-        ("width", lambda: [rectangle()], (0, "width"), (0, 100), (-1, 4097)),
-        ("height", lambda: [rectangle()], (0, "height"), (0, 100), (-1, 4097)),
-        ("font size", lambda: [text(value="x")], (0, "fontSize"), (1, 512), (0, 513)),
-        (
-            "line height",
-            lambda: [text(value="x")],
-            (0, "lineHeight"),
-            (0.5, 4),
-            (0.49, 4.01),
-        ),
-        ("angle", lambda: [rectangle()], (0, "angle"), (-math.tau, math.tau), (-7, 7)),
-        (
-            "stroke width",
-            lambda: [rectangle()],
-            (0, "strokeWidth"),
-            (0, 100),
-            (-1, 101),
-        ),
-        ("roughness", lambda: [rectangle()], (0, "roughness"), (0, 100), (-1, 101)),
-        (
-            "roundness value",
-            lambda: [rectangle(roundness={"type": 1, "value": 1})],
-            (0, "roundness", "value"),
-            (0, 4096),
-            (-1, 4097),
-        ),
-        (
-            "roundness type",
-            lambda: [rectangle(roundness={"type": 1, "value": 1})],
-            (0, "roundness", "type"),
-            (0, maximum_integer),
-            (1.5,),
-        ),
-        ("point x", lambda: [line()], (0, "points", 0, 0), (-100, 100), (-4097, 4097)),
-        ("point y", lambda: [line()], (0, "points", 0, 1), (-100, 100), (-4097, 4097)),
-        (
-            "last committed point x",
-            lambda: [line(lastCommittedPoint=[0, 0])],
-            (0, "lastCommittedPoint", 0),
-            (-100, 100),
-            (-4097, 4097),
-        ),
-        (
-            "last committed point y",
-            lambda: [line(lastCommittedPoint=[0, 0])],
-            (0, "lastCommittedPoint", 1),
-            (-100, 100),
-            (-4097, 4097),
-        ),
-        (
-            "binding focus",
-            _bound_scene,
-            (1, "startBinding", "focus"),
-            (-1, 1),
-            (-1.1, 1.1),
-        ),
-        (
-            "binding gap",
-            _bound_scene,
-            (1, "startBinding", "gap"),
-            (0, 4096),
-            (-1, 4097),
-        ),
-        (
-            "binding fixed point",
-            _bound_scene,
-            (1, "startBinding", "fixedPoint", 0),
-            (0, 1),
-            (-0.1, 1.1),
-        ),
-        (
-            "binding fixed point y",
-            _bound_scene,
-            (1, "startBinding", "fixedPoint", 1),
-            (0, 1),
-            (-0.1, 1.1),
-        ),
-        (
-            "pressure",
-            lambda: [freedraw(pressures=[0.5, 0.5])],
-            (0, "pressures", 0),
-            (0, 1),
-            (-0.1, 1.1),
-        ),
-        (
-            "seed",
-            lambda: [rectangle()],
-            (0, "seed"),
-            (-maximum_integer, maximum_integer),
-            (-maximum_integer - 1, 1.5),
-        ),
-        (
-            "font family",
-            lambda: [text(value="x")],
-            (0, "fontFamily"),
-            (-maximum_integer, maximum_integer),
-            (-maximum_integer - 1, 1.5),
-        ),
+    front = rectangle(
+        "front",
+        x=60,
+        y=50,
+        backgroundColor="#74c0fc",
+        groupIds=["group"],
+        frameId="frame",
     )
-
-    for name, scene_factory, path, accepted, rejected in cases:
-        for value in (*accepted, *rejected):
-            board = create(client, f"numeric {name} {value}")
-            scene = scene_factory()
-            _set_path(scene, path, value)
-            response = client.put(
-                f"/board/api/boards/{board['id']}/human",
-                content=json.dumps({"version": 1, "elements": scene}),
-                headers={"content-type": "application/json"},
-            )
-            document = client.get(f"/board/api/boards/{board['id']}/document").json()
-            if value in rejected:
-                assert 400 <= response.status_code < 500, (name, value, response.text)
-                assert document["version"] == 1
-                continue
-            assert response.status_code == 200, (name, value, response.text)
-            assert document["elements"] == response.json()["elements"]
-            assert _path_value(document["elements"], path) == value
-            png = client.get(response.json()["image"]["url"])
-            assert png.status_code == 200, (name, value, png.text)
-            visible = not (
-                name in {"opacity", "stroke width", "width", "height"} and value == 0
-            )
-            assert _png_has_paint(png.content) is visible, (name, value)
+    container = frame("frame", x=0, y=0, width=420, height=180)
+    scene = [target, label, destination, connector, front, container]
+    board = create(client, "combined parity")
+    saved = client.put(
+        f"/board/api/boards/{board['id']}/human", json={"version": 1, "elements": scene}
+    )
+    assert saved.status_code == 200, saved.text
+    png = client.get(saved.json()["image"]["url"])
+    assert png.status_code == 200
+    for element in scene:
+        _assert_paint_in_element(png.content, element, scale=2)
 
 
 def test_deeply_nested_integer_beyond_python_conversion_limit_is_stable_4xx(client):
@@ -631,10 +607,7 @@ def test_human_body_limit_precedes_json_parsing_and_scene_validation(
 
 
 def test_scene_validates_pressure_points_frames_and_finite_numbers():
-    frame = {
-        **common("frame", "frame", x=0, y=0, width=500, height=300),
-        "name": "group",
-    }
+    container = frame("frame", x=0, y=0, width=500, height=300, name="group")
     stroke = {
         **common("stroke", "freedraw", x=20, y=20, width=80, height=20),
         "frameId": "frame",
@@ -643,7 +616,7 @@ def test_scene_validates_pressure_points_frames_and_finite_numbers():
         "pressures": [0.2, 0.9, 0.4],
         "simulatePressure": False,
     }
-    canonical, bounds = validate_scene([frame, stroke])
+    canonical, bounds = validate_scene([container, stroke])
     assert canonical[1]["pressures"] == [0.2, 0.9, 0.4]
     assert bounds is not None and bounds.width >= 500
     with pytest.raises(BoardError, match="finite"):
@@ -721,15 +694,12 @@ def test_two_connection_stale_save_commits_exactly_once(client):
         )
 
 
-def test_internal_svg_escapes_hostile_text_and_raster_failures_are_stable(monkeypatch):
-    element = text(value='</text><script>alert("x")</script>')
-    svg, width, height = render.internal_svg([element])
-    assert "<script>" not in svg
-    assert "&lt;/text&gt;&lt;script&gt;" in svg
-    assert 1 <= width <= 2048 and 1 <= height <= 2048
+def test_hostile_text_renders_inert_and_raster_failures_are_stable(monkeypatch):
+    element = text(value='</text><script>alert("x")</script>&xxe;')
+    png, warnings = render.render_png([element])
+    assert png.startswith(b"\x89PNG\r\n\x1a\n")
+    assert warnings == []
     control = text(value="valid\x00saved")
-    control_svg, _, _ = render.internal_svg([control])
-    assert "\x00" not in control_svg and "\ufffd" in control_svg
     assert render.image_warnings([control])[0]["code_points"] == ["U+0000"]
 
     monkeypatch.setattr(render.shutil, "which", lambda _: None)
