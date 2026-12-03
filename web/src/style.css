@@ -333,7 +333,8 @@ dd { margin: 0; }
   /* The sidebar becomes a top bar; its menu button opens the nav as a popover. */
   .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .sidebar { position: relative; z-index: 8; padding: calc(4px + env(safe-area-inset-top)) 8px 4px 10px; border-right: 0; border-bottom: 1px solid var(--line-soft); }
-  .sidebar-top { height: var(--target); }
+  .sidebar-top { height: var(--target); margin-right: 0; }
+  .sidebar-top :is(.brand, .icon-button) { min-height: var(--target); min-width: var(--target); }
   .sidebar .menu-button { display: inline-grid; }
   .sidebar nav {
     position: absolute; top: calc(100% + 4px); right: 8px; left: 8px; display: none; padding: 6px;
@@ -1120,6 +1121,7 @@ dialog.palette::backdrop { background: var(--scrim); }
   /* Phone: at the top, and at most 40dvh of rows, so they stay above the on-screen keyboard. The cap is cut down to
      whole 44px rows under the ~29px group label, so no row shows half. */
   dialog.palette { width: calc(100vw - 16px); max-height: calc(100dvh - 16px - env(safe-area-inset-top)); margin-top: calc(8px + env(safe-area-inset-top)); }
+  .palette .option { --menu-row: var(--target); }
   .palette .option-list { max-height: calc(round(down, 40dvh - 29px, var(--target)) + 29px); }
 }
 
@@ -1261,10 +1263,10 @@ dialog.tasks-dialog::backdrop { background: var(--scrim); }
   .app:has(.pages .detail-panel) :is(.sidebar, .pages .page-header, .pages .list-column) { visibility: hidden; }
   .page-row-meta { max-width: 7rem; gap: 0 8px; }
 }
-@media (pointer: coarse) {
+@media (max-width: 700px), (pointer: coarse) {
   :is(.pages, .publication) :is(.button, .input, .published-url, .publish-limits > summary), .publish-trigger.button {
     min-height: var(--target); min-width: var(--target);
   }
   :is(.pages, .publication) .published-url, .publish-limits > summary { align-content: center; }
-  .publication .input { font-size: 16px; }
+  .publication .input { height: var(--target); font-size: 16px; }
 }

@@ -6,7 +6,7 @@ import { size } from '../size'
 import { Time } from '../Time'
 import { toast } from '../Toast'
 import { Glyph, PageHeader } from '../ui'
-import { CopyPageUrl, PageUrl, Publication } from './pagePublication'
+import { CopyPageUrl, DeletePublication, PageUrl, Publication } from './pagePublication'
 import { listPages, pageLink, type PublishedPage } from './pagesApi'
 
 export const loader = ({ request }: LoaderFunctionArgs) => listPages(request.signal)
@@ -73,10 +73,12 @@ function PageDetail({ page, onDeleted }: { page: PublishedPage; onDeleted: () =>
         <button type="button" className="button" aria-haspopup="dialog" onClick={(event) => { event.currentTarget.focus(); setAction('delete') }}>delete…</button>
       </div>} />
     </div>
-    {action && <Publication command={{ action, page }} onClose={() => setAction(undefined)} onSaved={async () => {
+    {action === 'replace' && <Publication command={{ action, page }} onClose={() => setAction(undefined)} onSaved={async () => {
       await revalidate()
       heading.current?.focus({ preventScroll: true })
       toast('page replaced. the published link is unchanged.')
-    }} onDeleted={() => { toast('page deleted. the published link is revoked.'); onDeleted() }} />}
+    }} />}
+    {action === 'delete' && <DeletePublication page={page} onClose={() => setAction(undefined)}
+      onDeleted={() => { toast('page deleted. the published link is revoked.'); onDeleted() }} />}
   </>
 }
