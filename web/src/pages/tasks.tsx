@@ -57,7 +57,7 @@ export async function loader({ request: { url, signal } }: LoaderFunctionArgs) {
   const { view, project, q, arc } = filters
   if (view === 'projects') {
     const path = `/projects?${query({ q, archived: filters.archived ? 'all' : undefined, limit: String(pageSize) })}`
-    return { filters, path, projects: [] as Project[], arcs: [] as Arc[], list: await get<Page<Project>>(path, isPage(isProject), signal) }
+    return { filters, path, projects: [] as Project[], arcs: undefined as Arc[] | undefined, list: await get<Page<Project>>(path, isPage(isProject), signal) }
   }
   const path = view === 'tickets'
     ? `/tickets?${query({ project, status: filters.status.join(','), priority: filters.priority.join(','), label: filters.label, arc, q, limit: String(pageSize) })}`
@@ -68,7 +68,7 @@ export async function loader({ request: { url, signal } }: LoaderFunctionArgs) {
     view === 'docs' && !project ? null : orMissing(get<Page<TicketSummary | Doc>>(path, isPage(view === 'tickets' ? isTicketSummary : isDoc), signal), ['project_not_found', 'arc_not_found']),
     view === 'tickets' && project ? orMissing(get<Page<Arc>>(`${projectPath(project)}/arcs?limit=${pageSize}`, isPage(isArc), signal)) : null,
   ])
-  return { filters, path, projects: projects.items, arcs: arcs?.items ?? [], list: rows }
+  return { filters, path, projects: projects.items, arcs: arcs?.items, list: rows }
 }
 
 // Moving the selection (`?id=`) keeps the loaded rows and their "more" pages; other changes reload.
@@ -197,7 +197,7 @@ export function Component() {
   const pickable = current?.archived ? [...active, current] : active
   const projectOptions: Option[] = pickable.map(({ key, name, archived }) => ({ value: key, label: archived ? `${name} (archived)` : name, hint: key }))
   const viewUrl = (name: View) => `/tasks?${query({ view: name, project: name === 'projects' ? undefined : project })}`
-  const arcOptions: Option[] = data.arcs.map(({ id, title, status }) => ({ value: id, label: title, hint: statusName(status) }))
+  const arcOptions: Option[] = (data.arcs ?? []).map(({ id, title, status }) => ({ value: id, label: title, hint: statusName(status) }))
   const newLabel = { projects: 'new project', tickets: 'new ticket', docs: 'new doc' }[view]
   const pending = navigation.state === 'loading' && navigation.location.pathname === '/tasks'
   const missing = view !== 'projects' && project && !data.list
@@ -299,7 +299,7 @@ function Projects({ data, path, q, onCreated, onDeleted, onChanged }: { data: Pa
 }
 
 function Tickets({ data, path, filters, projects, arcs, missing, onCreated, onDeleted, onChanged }:
-  { data: Page<TicketSummary> | null; path: string; filters: Filters; projects: Project[]; arcs: Arc[]; missing: boolean } & Callbacks<Ticket>) {
+  { data: Page<TicketSummary> | null; path: string; filters: Filters; projects: Project[]; arcs?: Arc[]; missing: boolean } & Callbacks<Ticket>) {
   const paging = usePaging(data, path, isTicketSummary)
   // Tickets are selected by their human key, so `?id=NM-12` opens even when NM-12 is not loaded.
   const rows = useMemo(() => paging.items.map((ticket) => ({ ...ticket, id: ticket.key })), [paging.items])
@@ -742,17 +742,16 @@ function ProjectForm({ project, busy, error, formRef, onSubmit, onCancel, onSave
 // ---- tickets
 
 function useProjectArcs(project: string, initial?: Arc[]) {
-  const [value, setValue] = useState<Arc[] | { error: string }>(() => initial?.filter((arc) => arc.project.key === project) ?? [])
+  const [loaded, setLoaded] = useState<{ project: string; value: Arc[] | { error: string } }>(() => ({ project, value: initial ?? [] }))
   useEffect(() => {
     if (!project) return
-    const existing = initial?.filter((arc) => arc.project.key === project)
-    if (initial && (initial.length === 0 || existing!.length > 0)) { setValue(existing!); return }
+    if (initial !== undefined) { setLoaded({ project, value: initial }); return }
     const controller = new AbortController()
     get<Page<Arc>>(`${projectPath(project)}/arcs?limit=${pageSize}`, isPage(isArc), controller.signal)
-      .then((page) => setValue(page.items)).catch((error) => { if (!controller.signal.aborted) setValue({ error: failure(error) }) })
+      .then((page) => setLoaded({ project, value: page.items })).catch((error) => { if (!controller.signal.aborted) setLoaded({ project, value: { error: failure(error) } }) })
     return () => controller.abort()
   }, [project, initial])
-  return value
+  return loaded.project === project ? loaded.value : []
 }
 
 function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: string; onChanged: () => void; onDeleted: () => void }) {
