@@ -451,15 +451,7 @@ def test_multipart_publication_replaces_and_revokes(artifacts):
     }
     assert token not in response.text
     assert snapshot_bytes(root, token) == {"index.html": b"first"}
-    (source,) = client.get(_FILES).json()["items"]
-    with closing(sqlite3.connect(root.parent / "artifacts.db")) as db:
-        (preview,) = db.execute(
-            """SELECT s.token FROM artifact_previews p JOIN page_snapshots s ON s.id = p.snapshot_id
-               WHERE p.artifact_id = ?""",
-            (source["id"],),
-        ).fetchone()
-    assert preview != token
-    assert snapshot_bytes(root, preview) == {"index.html": b"first"}
+    assert client.get(_FILES).json()["items"] == []
     assert client.get(f"/s/{token}/").status_code == 404
     assert client.put(url, files={"file": ("same.html", b"first")}).status_code == 200
     next_token = page_token(root, id)
@@ -487,12 +479,23 @@ def test_multipart_publication_replaces_and_revokes(artifacts):
     assert client.get(url).status_code == client.delete(url).status_code == 404
     assert client.get(_PAGES).json() == []
     assert snapshot_bytes(root, new_token) == {}
-    assert (
-        len(list(root.glob("*/*"))) == 1
-    )  # The original source + preview still own "first".
-    assert client.delete(f"{_FILES}/{source['id']}").status_code == 204
-    assert snapshot_bytes(root, preview) == {}
     assert list(root.glob("*/*")) == []
+
+
+@pytest.mark.parametrize(
+    ("filename", "data", "expected"),
+    [
+        ("report.HTML", b"html", "report"),
+        ("report.HtM", b"htm", "report"),
+        ("report.ZIP", page_zip(("index.html", b"zip"))[1], "report"),
+    ],
+)
+def test_multipart_publication_default_title(artifacts, filename, data, expected):
+    client, _ = artifacts
+    response = client.post(_PAGES, files={"file": (filename, data)})
+    assert response.status_code == 201, response.text
+    assert response.json()["title"] == expected
+    assert client.get(_FILES).json()["items"] == []
 
 
 def test_publish_and_replace_from_sources_survive_source_move_and_delete(artifacts):
@@ -501,17 +504,16 @@ def test_publish_and_replace_from_sources_survive_source_move_and_delete(artifac
     response = client.post(_PAGES, files={"file": zip_data})
     assert response.status_code == 201, response.text
     uploaded = response.json()
-    assert uploaded["title"] == "bundle.zip"
-    (artifact_zip,) = client.get(_FILES).json()["items"]
-    assert client.get(artifact_zip["raw_url"]).content == zip_data[1]
+    assert uploaded["title"] == "bundle"
+    artifact_source = upload(client, "source.html", b"artifact")
     folder = client.post(_FOLDERS, json={"name": "site"}).json()["id"]
     file = upload(client, "index.html", b"folder")
     file_url = f"{_FILES}/{file['id']}"
     assert client.patch(file_url, json={"folder_id": folder}).status_code == 200
     sources = {
         "from-artifact": (
-            {"artifact_id": artifact_zip["id"]},
-            {"index.html": b"zip", "app.js": b"js"},
+            {"artifact_id": artifact_source["id"]},
+            {"index.html": b"artifact"},
         ),
         "from-folder": ({"folder_id": folder}, {"index.html": b"folder"}),
     }
@@ -533,9 +535,9 @@ def test_publish_and_replace_from_sources_survive_source_move_and_delete(artifac
     assert client.patch(file_url, json={"folder_id": None}).status_code == 200
     assert client.delete(f"{_FOLDERS}/{folder}").status_code == 204
     assert client.delete(file_url).status_code == 204
-    assert client.delete(f"{_FILES}/{artifact_zip['id']}").status_code == 204
+    assert client.delete(f"{_FILES}/{artifact_source['id']}").status_code == 204
     for page in client.get(_PAGES).json():
-        expected = b"zip" if page["title"] == "from-artifact" else b"folder"
+        expected = b"artifact" if page["title"] == "from-artifact" else b"folder"
         assert (
             snapshot_bytes(root, page_token(root, page["id"]))["index.html"] == expected
         )
@@ -563,6 +565,8 @@ def test_publication_failure_preserves_pointer_token_and_bytes(artifacts):
             CREATE TABLE reject_commit (id REFERENCES page_snapshots(id) DEFERRABLE INITIALLY DEFERRED);
             CREATE TRIGGER reject_replacement AFTER UPDATE ON pages
             BEGIN INSERT INTO reject_commit VALUES ('missing'); END;
+            CREATE TRIGGER reject_page AFTER INSERT ON pages
+            BEGIN INSERT INTO reject_commit VALUES ('missing'); END;
             CREATE TRIGGER reject_preview AFTER INSERT ON artifact_previews
             BEGIN INSERT INTO reject_commit VALUES ('missing'); END;
         """)
@@ -575,7 +579,7 @@ def test_publication_failure_preserves_pointer_token_and_bytes(artifacts):
     assert client.get(_PAGES).json() == [facts]
     assert page_token(root, id) == old_token
     assert snapshot_bytes(root, old_token) == {"index.html": b"old"}
-    assert len(client.get(_FILES).json()["items"]) == 1
+    assert client.get(_FILES).json()["items"] == []
     assert [blob.read_bytes() for blob in root.glob("*/*")] == [b"old"]
 
 
