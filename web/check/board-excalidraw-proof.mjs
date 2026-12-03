@@ -63,6 +63,7 @@ for (const [engine, browserType] of Object.entries({ chromium, webkit })) {
     assert.deepEqual(byId['overlap-front'].groupIds, ['proof-group'], `${engine}: group front member`)
     assert.equal(result.after.indexOf(byId['overlap-front']) > result.after.indexOf(byId['overlap-back']), true, `${engine}: visible overlap z-order`)
     assert.equal(byId['bound-arrow'].seed, 303, `${engine}: arrow seed`)
+    assert.equal(byId['pressure-stroke'].seed, 606, `${engine}: freehand seed`)
     assert.deepEqual(byId['pressure-stroke'].points, [[0, 0], [35, -25], [70, 25], [110, -5]], `${engine}: freehand points`)
     assert.deepEqual(byId['pressure-stroke'].pressures, [0.18, 0.55, 0.92, 0.35], `${engine}: freehand pressure`)
     assert.equal(byId['pressure-stroke'].simulatePressure, false, `${engine}: pressure mode`)
