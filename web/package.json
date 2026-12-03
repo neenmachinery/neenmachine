@@ -12,6 +12,8 @@
     "test:interactions": "node check/interaction-sweep.mjs"
   },
   "dependencies": {
+    "@excalidraw/excalidraw": "0.18.1",
+    "@resvg/resvg-js": "2.6.2",
     "hast-util-to-jsx-runtime": "^2.3.7",
     "highlight.js": "^11.12.0",
     "mermaid": "^12.4.1",
