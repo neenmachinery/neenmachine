@@ -4,19 +4,24 @@
 export const api = '/tasks/api'
 export const statuses = ['backlog', 'todo', 'in_progress', 'done', 'canceled'] as const
 export const priorities = ['none', 'low', 'medium', 'high', 'urgent'] as const
+export const arcStatuses = ['planned', 'active', 'done', 'canceled'] as const
 export type Status = (typeof statuses)[number]
 export type Priority = (typeof priorities)[number]
+export type ArcStatus = (typeof arcStatuses)[number]
 
 export type Author = { name: string; login: string | null }
 export type Audit = { created_at: string; updated_at: string; created_by: Author; updated_by: Author }
 export type Ref = { id: string; key: string; name: string }
 export type Project = Audit & {
   id: string; key: string; name: string; description: string; archived: boolean; version: number
-  ticket_count: number; open_ticket_count: number; doc_count: number
+  ticket_count: number; open_ticket_count: number; doc_count: number; arc_count: number
 }
+export type ArcRef = { id: string; title: string; status: ArcStatus }
+export type Progress = { done: number; total: number }
+export type Arc = Audit & ArcRef & { description: string; version: number; progress: Progress; project: Ref }
 export type TicketSummary = {
   id: string; key: string; number: number; title: string; status: Status; priority: Priority; labels: string[]
-  comment_count: number; version: number; created_at: string; updated_at: string; project: Ref
+  comment_count: number; version: number; created_at: string; updated_at: string; project: Ref; arc: ArcRef | null
 }
 export type Link = { url: string; title: string }
 export type Ticket = TicketSummary & Audit & { body: string; links: Link[] }
@@ -30,13 +35,18 @@ const count = (value: unknown) => Number.isInteger(value) && (value as number) >
 const time = (value: unknown) => typeof value === 'string' && Number.isFinite(Date.parse(value))
 const isAuthor: Check = (body) => text(body?.name) && (body.login === null || text(body.login))
 const isAudit: Check = (body) => time(body?.created_at) && time(body?.updated_at) && isAuthor(body?.created_by) && isAuthor(body?.updated_by)
-const isRef: Check = (body) => text(body?.id) && text(body?.key) && text(body?.name)
+const id = (value: unknown) => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value)
+const isRef: Check = (body) => id(body?.id) && text(body?.key) && text(body?.name)
 
+export const isArcRef: Check = (body) => id(body?.id) && text(body?.title) && arcStatuses.includes(body?.status)
+export const isArc: Check = (body) => isArcRef(body) && text(body.description) && count(body.version) && isRef(body.project) &&
+  count(body?.progress?.done) && count(body?.progress?.total) && body.progress.done <= body.progress.total && isAudit(body)
 export const isProject: Check = (body) => isRef(body) && text(body.description) && typeof body.archived === 'boolean' &&
-  count(body.version) && count(body.ticket_count) && count(body.open_ticket_count) && count(body.doc_count) && isAudit(body)
-export const isTicketSummary: Check = (body) => text(body?.id) && text(body?.key) && count(body?.number) && text(body?.title) &&
+  count(body.version) && count(body.ticket_count) && count(body.open_ticket_count) && count(body.doc_count) && count(body.arc_count) && isAudit(body)
+export const isTicketSummary: Check = (body) => id(body?.id) && text(body?.key) && count(body?.number) && text(body?.title) &&
   statuses.includes(body?.status) && priorities.includes(body?.priority) && Array.isArray(body?.labels) && body.labels.every(text) &&
-  count(body?.comment_count) && count(body?.version) && time(body?.created_at) && time(body?.updated_at) && isRef(body?.project)
+  count(body?.comment_count) && count(body?.version) && time(body?.created_at) && time(body?.updated_at) && isRef(body?.project) &&
+  (body.arc === null || isArcRef(body.arc))
 export const isTicket: Check = (body) => isTicketSummary(body) && text(body.body) && isAudit(body) &&
   Array.isArray(body.links) && body.links.every((link: any) => text(link?.url) && text(link?.title))
 export const isDoc: Check = (body) => text(body?.id) && text(body?.title) && text(body?.body) && isRef(body?.project) && isAudit(body)
@@ -83,6 +93,7 @@ export const query = (params: Record<string, string | undefined>) =>
 
 export const ticketPath = (key: string) => `/tickets/${encodeURIComponent(key)}`
 export const projectPath = (key: string) => `/projects/${encodeURIComponent(key)}`
+export const arcPath = (id: string) => `/arcs/${encodeURIComponent(id)}`
 export const docPath = (id: string) => `/docs/${encodeURIComponent(id)}`
 
 // The form field a 422 detail names first ("title: ...", "links.0.url: ..."), so the page can focus it.
