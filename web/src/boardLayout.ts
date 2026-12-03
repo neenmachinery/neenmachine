@@ -19,10 +19,16 @@ const round = (value: number | undefined): number => {
   if (value === undefined || !Number.isFinite(value)) throw new Error('ELK returned non-finite geometry')
   return Math.round(value)
 }
+const FONT_SIZE = 20
+// Pinned Noto Sans v2.015 metrics; layout must bound the repository font, not a host font.
+const MAXIMUM_HORIZONTAL_ADVANCE = 2840
+const UNITS_PER_EM = 1000
+const MAX_GLYPH_WIDTH = Math.ceil(MAXIMUM_HORIZONTAL_ADVANCE * FONT_SIZE / UNITS_PER_EM)
+
 function textSize(value: string): { width: number; height: number } {
-  const lines = value.split('\n')
+  const lines = value.split('\n').map(line => line.replaceAll('\t', '    '))
   return {
-    width: Math.max(96, 32 + Math.max(...lines.map(line => [...line].length)) * 57),
+    width: Math.max(96, 32 + Math.max(...lines.map(line => [...line].length)) * MAX_GLYPH_WIDTH),
     height: Math.max(40, lines.length * 30 + 24),
   }
 }

@@ -24,3 +24,11 @@ test('layout is integer-valued and byte-deterministic', async () => {
 test('empty document has no geometry', async () => {
   expect(await layoutBoard({ format: 'board/v1', items: [] })).toEqual({ items: [], bounds: null })
 })
+
+test('text dimensions use pinned-font worst-case width and normalized tabs', async () => {
+  const result = await layoutBoard({
+    format: 'board/v1',
+    items: [{ kind: 'text', id: 'tab', text: '\t', parent: 'root' }],
+  })
+  expect(result.items[0].width).toBe(260)
+})
