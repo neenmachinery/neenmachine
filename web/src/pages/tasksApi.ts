@@ -1,3 +1,5 @@
+import { HttpError } from '../api'
+
 // The /tasks/api interface as the page uses it: shapes, runtime checks of every success response, and
 // errors that keep the API's code (stale_update, *_not_found) and the current resource of a conflict.
 
@@ -56,9 +58,9 @@ export const isPage = (item: Check): Check => (body) =>
   Array.isArray(body?.items) && body.items.every(item) && count(body?.total) && count(body?.limit) && count(body?.offset)
 
 // A refused request. `code` is the API's stable code; `current` is the resource now stored (409 only).
-export class ApiError extends Error {
-  constructor(readonly status: number, readonly code: string, message: string, readonly current: unknown = null) {
-    super(message)
+export class ApiError extends HttpError {
+  constructor(status: number, readonly code: string, message: string, readonly current: unknown = null) {
+    super(status, message)
   }
 }
 

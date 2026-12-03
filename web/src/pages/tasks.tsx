@@ -24,6 +24,11 @@ const arcValue = (value: string | null, view: View) => {
   if (value === 'none' && view === 'tickets' || value === NEW && view === 'projects') return value
   return /^[0-9a-f]{32}$/.test(value ?? '') ? value! : ''
 }
+const labelPattern = /^[a-z0-9][a-z0-9_-]{0,31}$/
+export const labelValue = (value: string) => {
+  const normalized = value.trim().toLowerCase()
+  return !normalized || labelPattern.test(normalized) ? normalized : null
+}
 
 // The page state in the URL. An unknown view opens tickets, the daily view of all active projects.
 export function readFilters(params: URLSearchParams) {
@@ -34,7 +39,7 @@ export function readFilters(params: URLSearchParams) {
     project,
     status: list(params.get('status'), statuses) as Status[],
     priority: list(params.get('priority'), priorities) as Priority[],
-    label: (params.get('label') ?? '').trim().toLowerCase(),
+    label: labelValue(params.get('label') ?? '') ?? '',
     arc: view === 'tickets' && !project ? '' : arcValue(params.get('arc'), view),
     q: params.get('q') ?? '',
     archived: params.get('archived') === 'all',
@@ -149,7 +154,8 @@ export function Component() {
   const { filters } = data
   const [, setParams] = useSearchParams()
   const navigation = useNavigation()
-  const { key } = useLocation()
+  const location = useLocation()
+  const { key } = location
   const navigationType = useNavigationType()
   const main = useRef<HTMLElement>(null)
   const panelOpeners = useRef(new Map<string, string>())
@@ -178,6 +184,11 @@ export function Component() {
     }
     return next
   }, { replace: true, preventScrollReset: true })
+  useEffect(() => {
+    const raw = new URLSearchParams(location.search).get('label')
+    const label = labelValue(raw ?? '')
+    if (raw !== null && label !== raw) setFilter({ label })
+  }, [location.search])
   const select = (id: string | null) => setParams((current) => selectId(current, id), { replace: true, preventScrollReset: true })
   const created = (id: string, text: string) => {
     toast(text)
@@ -225,9 +236,7 @@ export function Component() {
             options={[{ value: '', label: 'all arcs' }, { value: 'none', label: 'unassigned' }, ...arcOptions]} /></span>}
           <Choices label="status" all={statusOptions} value={filters.status} onChange={(value) => setFilter({ status: value.join(',') })} />
           <Choices label="priority" all={priorityOptions} value={filters.priority} onChange={(value) => setFilter({ priority: value.join(',') })} />
-          <input key={filters.label} className="input tasks-label-filter" type="search" aria-label="label" placeholder="label" defaultValue={filters.label}
-            autoComplete="off" spellCheck={false} onBlur={(event) => event.target.value.trim().toLowerCase() !== filters.label && setFilter({ label: event.target.value.trim().toLowerCase() })}
-            onKeyDown={(event) => event.key === 'Enter' && event.currentTarget.blur()} />
+          <LabelFilter value={filters.label} onChange={(label) => setFilter({ label })} />
           {(project || filters.arc || filters.status.length > 0 || filters.priority.length > 0 || filters.label) && (
             <button type="button" className="button ghost filter-clear" onClick={(event) => {
               event.currentTarget.parentElement?.querySelector('button')?.focus()
@@ -250,6 +259,29 @@ export function Component() {
       {view === 'docs' && <Docs data={data.list as Page<Doc> | null} path={data.path} filters={filters} project={current} missing={!!missing}
         onCreated={(doc) => created(doc.id, `created ${doc.title}.`)} onDeleted={(title) => deleted(`deleted ${title}.`)} onChanged={() => void revalidate()} />}
     </main>
+  )
+}
+
+const labelError = 'use 1–32 letters, numbers, underscores, or hyphens; start with a letter or number.'
+function LabelFilter({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const [draft, setDraft] = useState(value)
+  const [error, setError] = useState('')
+  useEffect(() => { setDraft(value); setError('') }, [value])
+  const commit = () => {
+    const label = labelValue(draft)
+    if (label === null) { setError(labelError); return }
+    setDraft(label)
+    setError('')
+    if (label !== value) onChange(label)
+  }
+  return (
+    <span className="tasks-label-field">
+      <input className="input tasks-label-filter" type="search" name="label" aria-label="label" placeholder="label" value={draft} aria-invalid={!!error}
+        aria-describedby={error ? 'tasks-label-error' : undefined} autoComplete="off" spellCheck={false}
+        onChange={(event) => { setDraft(event.target.value); setError('') }} onBlur={commit}
+        onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); commit() } }} />
+      {error && <span id="tasks-label-error" className="form-error" role="alert">{error}</span>}
+    </span>
   )
 }
 

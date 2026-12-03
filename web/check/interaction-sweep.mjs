@@ -89,6 +89,9 @@ async function installFixture(page, fixture) {
     const request = route.request()
     const url = new URL(request.url())
     if (url.origin !== new URL(base).origin) return route.continue()
+    if (url.pathname === '/tasks/api/tickets' && url.searchParams.get('label') === 'long typed draft that should not vanish') {
+      return route.fulfill({ status: 422, json: { detail: 'label: String should match pattern ^[a-z0-9][a-z0-9_-]{0,31}$', code: 'invalid_request' } })
+    }
     if (!(url.pathname in fixture.responses)) {
       assert.ok(!url.pathname.includes('/api/') && url.pathname !== '/api/services', `missing fixture for ${url.pathname}`)
       return route.continue()
@@ -158,8 +161,47 @@ async function inspect(page, label, minimum, tabKey) {
   inventory.push(...items.measured)
 }
 
-async function exercise(page, fixture, matrix, label, tabKey) {
+async function checkInvalidTaskLabel(page, fixture, errors, label) {
+  const invalid = 'long typed draft that should not vanish'
+  const requests = []
+  const failures = []
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (url.pathname === '/tasks/api/tickets' && url.searchParams.get('label') === invalid) requests.push(url.pathname + url.search)
+  })
+  page.on('response', (response) => {
+    if (response.status() >= 400 && response.status() < 500) failures.push(`${response.status()} ${new URL(response.url()).pathname}`)
+  })
+
+  const field = page.getByRole('searchbox', { name: 'label' })
+  await field.fill(invalid)
+  await field.press('Enter')
+  await Promise.race([
+    page.getByText('use 1–32 letters, numbers, underscores, or hyphens; start with a letter or number.', { exact: true }).waitFor(),
+    page.getByText('cannot reach this service. check the connection, then retry.', { exact: true }).waitFor(),
+  ])
+
+  const fieldPresent = await field.count() > 0
+  const describedBy = fieldPresent ? await field.getAttribute('aria-describedby') : null
+  const result = {
+    requests,
+    failures,
+    consoleErrors: errors.slice(),
+    url: new URL(page.url()).search,
+    filterVisible: await page.getByRole('search', { name: 'tickets' }).isVisible().catch(() => false),
+    value: fieldPresent ? await field.inputValue() : null,
+    error: describedBy ? await page.locator(`#${describedBy}`).textContent() : null,
+    contentVisible: await fixture.sentinel(page).isVisible().catch(() => false),
+  }
+  assert.deepEqual(result, {
+    requests: [], failures: [], consoleErrors: [], url: '', filterVisible: true, value: invalid,
+    error: 'use 1–32 letters, numbers, underscores, or hyphens; start with a letter or number.', contentVisible: true,
+  }, `${label}: invalid task label stays a field draft`)
+}
+
+async function exercise(page, fixture, matrix, label, tabKey, errors) {
   await fixture.sentinel(page).waitFor({ state: 'visible' })
+  if (fixture.label === 'tasks') await checkInvalidTaskLabel(page, fixture, errors, label)
   if (!matrix.coarse) {
     const brand = await page.locator('.brand .nav-label').evaluate((node) => ({ width: node.clientWidth, fullWidth: node.scrollWidth }))
     assert.ok(brand.width + .01 >= brand.fullWidth, `${label}: neenmachine brand is clipped`)
@@ -208,7 +250,7 @@ for (const [browserName, browserType] of browsers) {
       assert.equal(coarse, matrix.coarse, `${browserName} ${matrix.name}: pointer fixture mismatch`)
       const label = `${browserName} ${matrix.name} ${colorScheme} ${fixture.label}`
       matrixCases++
-      await exercise(page, fixture, matrix, label, browserName === 'webkit' ? 'Alt+Tab' : 'Tab')
+      await exercise(page, fixture, matrix, label, browserName === 'webkit' ? 'Alt+Tab' : 'Tab', errors)
       assert.deepEqual(errors, [], `${label}: browser errors`)
       await context.close()
     }

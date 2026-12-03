@@ -68,8 +68,12 @@ test('a malformed success response is rejected; a refusal keeps its code and cur
   expect([down.status, down.code, down.message]).toEqual([502, '', 'request failed (502)'])
 })
 
-test('arc URL values stay canonical', () => {
+test('arc and label URL values stay canonical', () => {
   const id = 'c'.repeat(32)
+  expect(readFilters(new URLSearchParams({ label: ' Web_bug-2 ' })).label).toBe('web_bug-2')
+  expect(readFilters(new URLSearchParams({ label: 'long typed draft that should not vanish' })).label).toBe('')
+  expect(readFilters(new URLSearchParams({ label: '-bug' })).label).toBe('')
+  expect(readFilters(new URLSearchParams({ label: 'a'.repeat(33) })).label).toBe('')
   expect(readFilters(new URLSearchParams({ view: 'tickets', project: 'NM', arc: 'none' })).arc).toBe('none')
   expect(readFilters(new URLSearchParams({ view: 'tickets', project: 'NM', arc: id })).arc).toBe(id)
   expect(readFilters(new URLSearchParams({ view: 'projects', id: 'NM', arc: 'new' })).arc).toBe('new')

@@ -1132,7 +1132,9 @@ dialog.palette::backdrop { background: var(--scrim); }
 .tasks .list-column { height: 100%; overflow: auto; }
 .tasks-views { display: flex; gap: 2px; }
 .tasks-views a[aria-current] { background: var(--bg-selected); color: var(--fg); }
-.tasks-label-filter { width: 8rem; }
+.tasks-label-field { display: grid; gap: 4px; width: 12rem; }
+.tasks-label-filter { width: 100%; }
+.tasks-label-field .form-error { line-height: 1.3; }
 .tasks-arc-filter { display: contents; }
 /* The multi-choice filters (a Menu button) read like the FilterMenu chips beside them. */
 .tasks .filter-bar .menu-anchor:not(.filter-menu) > .button { color: var(--muted); font-weight: 400; }
@@ -1223,7 +1225,7 @@ dialog.tasks-dialog::backdrop { background: var(--scrim); }
   .tasks .page-header h1 { flex: 1 1 0; }
   .tasks-views { order: 1; flex: 1 1 100%; }
   .tasks-views a { flex: 1; }
-  .tasks-label-filter { flex: 1 1 6rem; width: auto; }
+  .tasks-label-field { flex: 1 1 10rem; width: auto; }
   .tasks-arc-filter { display: block; flex: 1 1 100%; }
   .tasks-arc-filter .filter-menu, .tasks-arc-filter .filter-menu > .button { width: 100%; }
   .tasks-arc-row .row-title {

@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router'
 import { ListDetail, selectId } from '../ListDetail'
 import { toast } from '../Toast'
 import { Ago, Time } from '../Time'
-import { readJson } from '../api'
+import { HttpError, readJson } from '../api'
 import { Menu, PageHeader, StateMessage } from '../ui'
 import { CopyButton, shellQuote } from './artifactCommands'
 import { conversations, type Conversation, type Message } from './relayConversations'
@@ -35,11 +35,13 @@ export const validPage = (item: (value: any) => boolean) => (body: any) =>
   Array.isArray(body?.items) && body.items.every(item) && (body.next_cursor === null || (text(body.next_cursor) && body.next_cursor.length > 0))
 
 // The admin identity (the Tailscale login that Serve adds) is not the relay admin, or the request guard said no.
-export class Forbidden extends Error {}
+export class Forbidden extends HttpError {
+  constructor() { super(403, 'not authorized') }
+}
 
 async function call<T>(path: string, valid: (body: any) => boolean, init?: RequestInit & { method?: 'POST' | 'DELETE' }) {
   const response = await fetch(`${api}/${path}`, { cache: 'no-store', ...init })
-  if (response.status === 403) throw new Forbidden('not authorized')
+  if (response.status === 403) throw new Forbidden()
   return readJson<T>(response, valid)
 }
 

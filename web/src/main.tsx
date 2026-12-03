@@ -1,7 +1,8 @@
 import { createRoot } from 'react-dom/client'
-import { createBrowserRouter, Link, useRouteLoaderData } from 'react-router'
+import { createBrowserRouter, Link, useRouteError, useRouteLoaderData } from 'react-router'
 import { RouterProvider } from 'react-router/dom'
 import { AppShell, Caps } from './AppShell'
+import { routeErrorMessage } from './api'
 import { shortcuts } from './shortcuts'
 import { PageState } from './ui'
 import './style.css'
@@ -46,8 +47,8 @@ function Loading({ name }: { name: string }) {
 
 // The page keeps its title. A full reload, not a revalidation: it also recovers a page whose code changed in a deploy.
 function Unavailable({ name }: { name: string }) {
-  return <PageState title={name} role="alert" message="cannot reach this service. check the connection, then retry."
-    action={<a className="button" href="">retry</a>} />
+  const error = useRouteError()
+  return <PageState title={name} role="alert" message={routeErrorMessage(error)} action={<a className="button" href="">retry</a>} />
 }
 
 function NotFound() {
