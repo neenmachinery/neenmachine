@@ -158,11 +158,60 @@ def _transform(element: dict[str, Any]) -> str:
     return f' transform="rotate({math.degrees(element["angle"]):g} {cx:g} {cy:g})"'
 
 
+def _arrowhead(
+    kind: str,
+    endpoint: tuple[float, float],
+    adjacent: tuple[float, float],
+    position: str,
+    element: dict[str, Any],
+) -> str:
+    x, y = endpoint
+    angle = math.degrees(math.atan2(y - adjacent[1], x - adjacent[0]))
+    size = max(8.0, float(element["strokeWidth"]) * 4)
+    half = size / 2
+    stroke = element["strokeColor"]
+    stroke_width = max(1.0, float(element["strokeWidth"]))
+    attributes = (
+        f'data-arrowhead="{position}-{kind}" transform="translate({x:g} {y:g}) '
+        f'rotate({angle:g})" stroke="{stroke}" stroke-width="{stroke_width:g}" '
+        'stroke-linecap="round" stroke-linejoin="round"'
+    )
+    if kind == "arrow":
+        shape = (
+            f'<path d="M {-size:g},{-half:g} L 0,0 L {-size:g},{half:g}" fill="none"/>'
+        )
+    elif kind == "bar":
+        shape = f'<path d="M 0,{-half:g} L 0,{half:g}" fill="none"/>'
+    elif kind == "crowfoot_one":
+        shape = f'<path d="M {-size:g},{-half:g} L {-size:g},{half:g}" fill="none"/>'
+    elif kind == "dot":
+        shape = f'<circle cx="{-half:g}" cy="0" r="{half:g}" fill="{stroke}"/>'
+    elif kind in {"triangle", "triangle_outline"}:
+        fill = stroke if kind == "triangle" else "none"
+        shape = f'<polygon points="0,0 {-size:g},{-half:g} {-size:g},{half:g}" fill="{fill}"/>'
+    elif kind in {"circle", "circle_outline"}:
+        fill = stroke if kind == "circle" else "none"
+        shape = f'<circle cx="{-half:g}" cy="0" r="{half:g}" fill="{fill}"/>'
+    elif kind in {"diamond", "diamond_outline"}:
+        fill = stroke if kind == "diamond" else "none"
+        shape = f'<polygon points="0,0 {-half:g},{-half:g} {-size:g},0 {-half:g},{half:g}" fill="{fill}"/>'
+    else:
+        many = f"M 0,0 L {-size:g},{-half:g} M 0,0 L {-size:g},0 M 0,0 L {-size:g},{half:g}"
+        one = (
+            f" M {-size:g},{-half:g} L {-size:g},{half:g}"
+            if kind == "crowfoot_one_or_many"
+            else ""
+        )
+        shape = f'<path d="{many}{one}" fill="none"/>'
+    return f"<g {attributes}>{shape}</g>"
+
+
 def _polyline(element: dict[str, Any]) -> str:
     absolute = [(element["x"] + x, element["y"] + y) for x, y in element["points"]]
     points = " ".join(f"{x:g},{y:g}" for x, y in absolute)
     output = [
-        f'<polyline points="{points}" fill="none" {_stroke(element)} stroke-linecap="round" stroke-linejoin="round"{_transform(element)}/>'
+        f"<g{_transform(element)}>",
+        f'<polyline points="{points}" fill="none" {_stroke(element)} stroke-linecap="round" stroke-linejoin="round"/>',
     ]
     if element["type"] == "freedraw" and element.get("pressures"):
         for (x, y), pressure in zip(absolute, element["pressures"], strict=True):
@@ -170,19 +219,16 @@ def _polyline(element: dict[str, Any]) -> str:
             output.append(
                 f'<ellipse cx="{x:g}" cy="{y:g}" rx="{radius:g}" ry="{radius:g}" fill="{element["strokeColor"]}"/>'
             )
-    if (
-        element["type"] == "arrow"
-        and element.get("endArrowhead") is not None
-        and len(absolute) > 1
-    ):
-        (x1, y1), (x2, y2) = absolute[-2:]
-        angle = math.atan2(y2 - y1, x2 - x1)
-        size = max(8, element["strokeWidth"] * 4)
-        left = (x2 - size * math.cos(angle - 0.5), y2 - size * math.sin(angle - 0.5))
-        right = (x2 - size * math.cos(angle + 0.5), y2 - size * math.sin(angle + 0.5))
-        output.append(
-            f'<polygon points="{x2:g},{y2:g} {left[0]:g},{left[1]:g} {right[0]:g},{right[1]:g}" fill="{element["strokeColor"]}"/>'
-        )
+    if len(absolute) > 1:
+        for key, endpoint, adjacent, position in (
+            ("startArrowhead", absolute[0], absolute[1], "start"),
+            ("endArrowhead", absolute[-1], absolute[-2], "end"),
+        ):
+            if element.get(key) is not None:
+                output.append(
+                    _arrowhead(element[key], endpoint, adjacent, position, element)
+                )
+    output.append("</g>")
     return "".join(output)
 
 

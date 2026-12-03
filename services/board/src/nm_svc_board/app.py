@@ -14,6 +14,7 @@ from nm_core.web import install_guard
 from . import storage
 from .model import MAX_INTEGER, Author, BoardCreate, BoardError, HumanSave
 from .render import font_manifest, render_png
+from .scene import MAX_SCENE_BYTES
 
 logger = logging.getLogger("nm_core.board")
 
@@ -34,6 +35,24 @@ api = APIRouter(prefix="/board/api")
 @app.middleware("http")
 async def no_store(request: Request, call_next):
     response = await call_next(request)
+    if (
+        request.method == "PUT"
+        and request.url.path.startswith("/board/api/boards/")
+        and request.url.path.endswith("/human")
+        and response.status_code == 413
+        and response.headers.get("content-length") == "30"
+    ):
+        body = b"".join([chunk async for chunk in response.body_iterator])
+        if body == b'{"detail":"Content Too Large"}':
+            response = JSONResponse(
+                {
+                    "code": "board_too_large",
+                    "detail": "human request exceeds the 2 MiB limit.",
+                },
+                status_code=413,
+            )
+        else:
+            response = Response(body, status_code=413, headers=dict(response.headers))
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -117,7 +136,7 @@ def document(board_id: str):
     return storage.get_document(board_id)
 
 
-@api.put("/boards/{board_id}/human")
+@api.put("/boards/{board_id}/human", max_body_size=MAX_SCENE_BYTES)
 def save_human(
     board_id: str, payload: HumanSave, author: Actor, content_type: JsonOnly
 ):
