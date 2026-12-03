@@ -1,3 +1,5 @@
+import { Publication, PublishSource } from './pagePublication'
+import { CopyButton, errorText, failure, mutate, shellQuote, unreachable } from './artifactCommands'
 import { type ReactNode, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, matchPath, useLoaderData, useNavigate, useNavigation, useRevalidator, useSearchParams } from 'react-router'
 import { readJson } from '../api'
@@ -37,48 +39,6 @@ export function shouldRevalidate({ currentUrl, nextUrl, defaultShouldRevalidate 
     return `${url.pathname}?${params}`
   }
   return currentUrl.search !== nextUrl.search && rest(currentUrl) === rest(nextUrl) ? false : defaultShouldRevalidate
-}
-
-// API details in the page's own words; others are shown lowercased.
-const copy: [RegExp, string][] = [
-  [/Use 1–100 characters/, 'use 1–100 characters: no slashes, no leading or trailing spaces, not . or ..'],
-  [/already exists/, 'a folder with that name is already here.'],
-  [/not empty/, 'only an empty folder can be deleted.'],
-]
-
-// The API error detail when there is one, else the status.
-export function errorText(status: number, body: string) {
-  try {
-    const detail = JSON.parse(body).detail
-    if (typeof detail === 'string' && detail) {
-      return copy.find(([pattern]) => pattern.test(detail))?.[1] ?? detail.charAt(0).toLowerCase() + detail.slice(1)
-    }
-  } catch {}
-  return `request failed (${status})`
-}
-
-export const unreachable = 'cannot reach the artifacts service. check the connection and try again.'
-export const failure = (error: unknown) => (error instanceof TypeError ? unreachable : (error as Error).message)
-
-// Send a JSON mutation; throw the API's detail text when it fails.
-export async function mutate(method: string, path: string, body?: object) {
-  const response = await fetch(`${api}${path}`, {
-    method, ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
-  })
-  if (!response.ok) throw new Error(errorText(response.status, await response.text()))
-  return response.status === 204 ? null : response.json()
-}
-
-// One POSIX shell word: single quotes, each embedded quote as '\''.
-export const shellQuote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`
-
-// Copy a command; the note says whether it worked.
-export function CopyButton({ text }: { text: string }) {
-  return (
-    <button type="button" className="button ghost copy" onClick={() => {
-      navigator.clipboard.writeText(text).then(() => toast('copied.'), () => toast('cannot copy here. select the text and copy it.'))
-    }}>copy</button>
-  )
 }
 
 // Quiet, collapsed curl help for sending files from another machine. `copy` is the command as plain text.
@@ -200,6 +160,7 @@ export function Component() {
   const showColumns = useFinderColumns(data.q)
   const selected = params.get('id')
   const fileDelete = useRef<HTMLButtonElement>(null)
+  const [publishFolder, setPublishFolder] = useState<Crumb>()
   const [folderCommand, setFolderCommand] = useState<(FolderCommand & { opener: Element | null }) | null>(null)
   const listUrl = useRef('')
   listUrl.current = `${data.folder}:${params}`
@@ -433,8 +394,9 @@ export function Component() {
         {current && (
           // The key resets the menu when the folder changes: it must not stay open, mid-confirm, on the parent.
           <Menu key={current.id} label={`${current.name} folder actions`} icon="more">
-            {(close) => <FolderActions folder={current} empty={data.q ? undefined : !folderCount && !total} onRenamed={() => { close(); void revalidate() }}
-              onDeleted={() => { close(); toast(`deleted folder ${current.name}.`); navigate(folderUrl(path.at(-2)?.id), { replace: true }) }} />}
+            {(close) => <><button type="button" className="button publish-trigger" onClick={() => { close(); setPublishFolder(current) }}>publish folder</button>
+              <FolderActions folder={current} empty={data.q ? undefined : !folderCount && !total} onRenamed={() => { close(); void revalidate() }}
+              onDeleted={() => { close(); toast(`deleted folder ${current.name}.`); navigate(folderUrl(path.at(-2)?.id), { replace: true }) }} /></>}
           </Menu>
         )}
       </>}>
@@ -570,6 +532,7 @@ export function Component() {
             void navigate(folderUrl(folder.parent_id), { replace: true })
           } else void revalidate()
         }} />}
+      {publishFolder && <Publication command={{ action: 'publish', kind: 'folder', source: publishFolder }} onClose={() => setPublishFolder(undefined)} />}
       {dragging && <div className="drop-target" aria-hidden="true">drop to upload{current ? ` into ${current.name}` : ''}</div>}
     </main>
   )
@@ -732,7 +695,8 @@ function FolderPanel({ folder, onRenamed, onDeleted }: { folder: Folder; onRenam
       <p className="event-kind"><Glyph name="folder" />folder</p>
       <h2 className="artifact-name">{folder.name}</h2>
       <p className="meta"><span>created <Time iso={folder.created_at} /></span></p>
-      <p className="artifact-actions"><Link className="button primary" to={folderUrl(folder.id)}>open folder</Link></p>
+      <div className="artifact-actions"><Link className="button primary" to={folderUrl(folder.id)}>open folder</Link>
+        <PublishSource kind="folder" source={folder} /></div>
       <FolderActions folder={folder} onRenamed={onRenamed} onDeleted={() => { toast(`deleted folder ${folder.name}.`); onDeleted() }} />
       <p className="muted hint">only an empty folder can be deleted.</p>
     </>

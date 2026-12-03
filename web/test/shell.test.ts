@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import { paletteOptions } from '../src/AppShell'
 import { shortcuts } from '../src/shortcuts'
-import { shellQuote } from '../src/pages/artifacts'
+import { shellQuote } from '../src/pages/artifactCommands'
 
 test('shellQuote makes any filename one inert shell word', () => {
   expect(shellQuote("a'b")).toBe(`'a'\\''b'`)

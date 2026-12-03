@@ -147,23 +147,27 @@ export function Preview({ artifact, alone }: { artifact: Artifact; alone?: boole
 }
 
 function HtmlPreview({ artifact }: { artifact: Extract<Artifact, { kind: 'html' }> }) {
-  const [source, setSource] = useState(false)
-  const { name, preview_url: src } = artifact
+  return <InteractivePagePreview name={artifact.name} src={artifact.preview_url} source={<TextPreview artifact={artifact} />} />
+}
+
+export function InteractivePagePreview({ name, src, source, actions }: { name: string; src: string; source?: ReactNode; actions?: ReactNode }) {
+  const [showSource, setShowSource] = useState(false)
   return (
     <>
       <div className="html-preview-controls">
-        <div className="html-preview-modes" role="group" aria-label="preview mode">
-          <button type="button" className="button ghost toggle" aria-pressed={!source} onClick={() => setSource(false)}>interactive</button>
-          <button type="button" className="button ghost toggle" aria-pressed={source} onClick={() => setSource(true)}>source</button>
-        </div>
+        {source && <div className="html-preview-modes" role="group" aria-label="preview mode">
+          <button type="button" className="button ghost toggle" aria-pressed={!showSource} onClick={() => setShowSource(false)}>interactive</button>
+          <button type="button" className="button ghost toggle" aria-pressed={showSource} onClick={() => setShowSource(true)}>source</button>
+        </div>}
         <a className="button" href={src} target="_blank" rel="noopener noreferrer">open in new tab</a>
+        {actions}
       </div>
-      {source ? <TextPreview artifact={artifact} /> : <HtmlFrame key={src} name={name} src={src} />}
+      {showSource ? source : <HtmlFrame key={src} name={name} src={src} canShowSource={!!source} />}
     </>
   )
 }
 
-function HtmlFrame({ name, src }: { name: string; src: string }) {
+function HtmlFrame({ name, src, canShowSource }: { name: string; src: string; canShowSource: boolean }) {
   const [state, setState] = useState<'checking' | 'loading' | 'ready' | 'failed'>('checking')
   useEffect(() => {
     const controller = new AbortController()
@@ -183,7 +187,7 @@ function HtmlFrame({ name, src }: { name: string; src: string }) {
     }
   }, [src])
 
-  if (state === 'failed') return <p className="alert" role="alert">cannot load the interactive preview. switch to source or try opening it in a new tab.</p>
+  if (state === 'failed') return <p className="alert" role="alert">cannot load the interactive preview. {canShowSource ? 'switch to source or try opening it in a new tab.' : 'try opening it in a new tab.'}</p>
   return (
     <div className="html-preview-frame">
       {state !== 'ready' && <p className="muted" role="status">loading interactive preview…</p>}
