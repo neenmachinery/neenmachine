@@ -22,6 +22,7 @@ export function Component() {
   const { revalidate } = useRevalidator()
   const [upload, setUpload] = useState(false)
   const [deletedId, setDeletedId] = useState<string>()
+  const [restoreUploadFocus, setRestoreUploadFocus] = useState(false)
   const uploadButton = useRef<HTMLButtonElement>(null)
   const selected = params.get('id')
 
@@ -31,11 +32,17 @@ export function Component() {
       setDeletedId(undefined)
       return
     }
-    // Let ListDetail finish its close-focus handoff before focusing the publish button.
     if (selected || pages.some(({ id }) => id === deletedId)) return
     setDeletedId(undefined)
-    uploadButton.current?.focus()
+    setRestoreUploadFocus(true)
   }, [deletedId, pages, selected])
+
+  // Focus on the render after ListDetail has closed the deleted page and finished its own handoff.
+  useEffect(() => {
+    if (!restoreUploadFocus) return
+    setRestoreUploadFocus(false)
+    uploadButton.current?.focus()
+  }, [restoreUploadFocus])
 
   return <main className="pages">
     <title>pages · neenmachine</title>
