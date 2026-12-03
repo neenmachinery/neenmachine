@@ -213,7 +213,15 @@ def _polyline(element: dict[str, Any]) -> str:
         f"<g{_transform(element)}>",
         f'<polyline points="{points}" fill="none" {_stroke(element)} stroke-linecap="round" stroke-linejoin="round"/>',
     ]
-    if element["type"] == "freedraw" and element.get("pressures"):
+    if len(absolute) == 1:
+        x, y = absolute[0]
+        radius = element["strokeWidth"] / 2
+        if element.get("pressures"):
+            radius = max(0.5, element["strokeWidth"] * element["pressures"][0])
+        output.append(
+            f'<ellipse cx="{x:g}" cy="{y:g}" rx="{radius:g}" ry="{radius:g}" fill="{element["strokeColor"]}" opacity="{element["opacity"] / 100:g}"/>'
+        )
+    if len(absolute) > 1 and element["type"] == "freedraw" and element.get("pressures"):
         for (x, y), pressure in zip(absolute, element["pressures"], strict=True):
             radius = max(0.5, element["strokeWidth"] * pressure)
             output.append(

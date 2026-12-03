@@ -1,6 +1,9 @@
 import json
+import math
 import shutil
 import sqlite3
+import struct
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -99,6 +102,55 @@ def create(client, title="system sketch"):
     response = client.post("/board/api/boards", json={"title": title})
     assert response.status_code == 201, response.text
     return response.json()
+
+
+def _png_has_paint(png):
+    width, height, bit_depth, color_type = struct.unpack(">IIBB", png[16:26])
+    assert (bit_depth, color_type) == (8, 6)
+    offset = 8
+    compressed = bytearray()
+    while offset < len(png):
+        size = struct.unpack(">I", png[offset : offset + 4])[0]
+        kind = png[offset + 4 : offset + 8]
+        if kind == b"IDAT":
+            compressed.extend(png[offset + 8 : offset + 8 + size])
+        offset += size + 12
+    encoded = zlib.decompress(compressed)
+    stride = width * 4
+    previous = bytearray(stride)
+    pixels = bytearray()
+    for row_index in range(height):
+        start = row_index * (stride + 1)
+        filter_kind = encoded[start]
+        row = bytearray(encoded[start + 1 : start + stride + 1])
+        for index, value in enumerate(row):
+            left = row[index - 4] if index >= 4 else 0
+            above = previous[index]
+            upper_left = previous[index - 4] if index >= 4 else 0
+            if filter_kind == 1:
+                row[index] = (value + left) & 255
+            elif filter_kind == 2:
+                row[index] = (value + above) & 255
+            elif filter_kind == 3:
+                row[index] = (value + (left + above) // 2) & 255
+            elif filter_kind == 4:
+                estimate = left + above - upper_left
+                distances = (
+                    abs(estimate - left),
+                    abs(estimate - above),
+                    abs(estimate - upper_left),
+                )
+                row[index] = (
+                    value + (left, above, upper_left)[distances.index(min(distances))]
+                ) & 255
+            else:
+                assert filter_kind == 0
+        pixels.extend(row)
+        previous = row
+    return any(
+        pixels[index + 3] and pixels[index : index + 3] != b"\xff\xff\xff"
+        for index in range(0, len(pixels), 4)
+    )
 
 
 def test_health_create_list_document_restart_and_no_store(client):
@@ -208,6 +260,8 @@ def test_human_save_preserves_canonical_order_and_reports_glyph_warning(client):
     png = client.get(saved["image"]["url"])
     assert png.status_code == 200, png.text
     assert png.headers["content-type"] == "image/png"
+    assert png.headers["etag"] == '"board-2-png-v1"'
+    assert png.headers["x-content-type-options"] == "nosniff"
     assert png.content.startswith(b"\x89PNG\r\n\x1a\n")
     stale = client.get(f"/board/api/boards/{board['id']}/render.png?version=1")
     assert (stale.status_code, stale.json()["code"]) == (409, "stale_version")
@@ -285,6 +339,7 @@ def test_risky_scene_cases_commit_with_visual_parity_or_reject_without_commit(cl
         arrow("arrow-one", points=[[0, 0]], endArrowhead=None),
         arrow("arrow-two"),
         freedraw("freedraw-one", points=[[0, 0]]),
+        freedraw("freedraw-one-pressure", points=[[0, 0]], pressures=[0]),
         freedraw("freedraw-two"),
         line(
             "line-rejected",
@@ -333,54 +388,182 @@ def test_risky_scene_cases_commit_with_visual_parity_or_reject_without_commit(cl
         svg, _, _ = render.internal_svg(document["elements"])
         for committed in document["elements"]:
             _assert_visual_present(committed, svg)
+        if element["id"] in {
+            "line-one",
+            "arrow-one",
+            "freedraw-one",
+            "freedraw-one-pressure",
+        }:
+            png = client.get(response.json()["image"]["url"])
+            assert png.status_code == 200, png.text
+            assert _png_has_paint(png.content)
 
 
-def test_renderer_unsafe_numbers_are_rejected_without_commit(client):
-    for field, value, expected in (
-        ("x", 1e307, (413, "board_too_large")),
-        ("angle", 1e307, (422, "invalid_scene")),
-    ):
-        board = create(client, f"unsafe {field}")
-        response = client.put(
-            f"/board/api/boards/{board['id']}/human",
-            json={"version": 1, "elements": [rectangle(**{field: value})]},
-        )
-        assert (response.status_code, response.json()["code"]) == expected
-        assert (
-            client.get(f"/board/api/boards/{board['id']}/document").json()["version"]
-            == 1
-        )
-
-
-@pytest.mark.parametrize(
-    ("field", "value"),
-    (
-        ("seed", 10**400),
-        ("roundness", {"type": 10**400}),
-        ("fontFamily", 10**400),
-    ),
-)
-def test_huge_integer_is_rejected_at_parse_seam_without_commit(client, field, value):
-    board = create(client, f"huge {field}")
-    element = (
-        text(**{field: value}) if field == "fontFamily" else rectangle(**{field: value})
+def _bound_scene():
+    shape = rectangle("target", boundElements=[{"id": "bound-arrow", "type": "arrow"}])
+    connector = arrow(
+        "bound-arrow",
+        startBinding={
+            "elementId": "target",
+            "focus": 0,
+            "gap": 0,
+            "fixedPoint": [0.5, 0.5],
+        },
     )
-    response = client.put(
-        f"/board/api/boards/{board['id']}/human",
-        content=json.dumps({"version": 1, "elements": [element]}),
-        headers={"content-type": "application/json"},
-    )
-    assert response.status_code == 422
-    assert response.json()["code"] == "invalid_number"
-    assert (
-        client.get(f"/board/api/boards/{board['id']}/document").json()["version"] == 1
-    )
+    return [shape, connector]
 
 
-def test_integer_beyond_python_conversion_limit_is_still_a_stable_4xx(client):
+def _path_value(scene, path):
+    target = scene
+    for part in path:
+        target = target[part]
+    return target
+
+
+def _set_path(scene, path, value):
+    target = scene
+    for part in path[:-1]:
+        target = target[part]
+    target[path[-1]] = value
+
+
+def test_numeric_capability_edges_commit_with_png_parity_or_reject_without_commit(
+    client,
+):
+    maximum_integer = 2**63 - 1
+    cases = (
+        ("x", lambda: [rectangle()], (0, "x"), (-100, 100), (-4097, 4097)),
+        ("opacity", lambda: [rectangle()], (0, "opacity"), (0, 100), (-1, 101)),
+        ("width", lambda: [rectangle()], (0, "width"), (0, 100), (-1, 4097)),
+        ("height", lambda: [rectangle()], (0, "height"), (0, 100), (-1, 4097)),
+        ("font size", lambda: [text(value="x")], (0, "fontSize"), (1, 512), (0, 513)),
+        (
+            "line height",
+            lambda: [text(value="x")],
+            (0, "lineHeight"),
+            (0.5, 4),
+            (0.49, 4.01),
+        ),
+        ("angle", lambda: [rectangle()], (0, "angle"), (-math.tau, math.tau), (-7, 7)),
+        (
+            "stroke width",
+            lambda: [rectangle()],
+            (0, "strokeWidth"),
+            (0, 100),
+            (-1, 101),
+        ),
+        ("roughness", lambda: [rectangle()], (0, "roughness"), (0, 100), (-1, 101)),
+        (
+            "roundness value",
+            lambda: [rectangle(roundness={"type": 1, "value": 1})],
+            (0, "roundness", "value"),
+            (0, 4096),
+            (-1, 4097),
+        ),
+        (
+            "roundness type",
+            lambda: [rectangle(roundness={"type": 1, "value": 1})],
+            (0, "roundness", "type"),
+            (0, maximum_integer),
+            (1.5,),
+        ),
+        ("point x", lambda: [line()], (0, "points", 0, 0), (-100, 100), (-4097, 4097)),
+        ("point y", lambda: [line()], (0, "points", 0, 1), (-100, 100), (-4097, 4097)),
+        (
+            "last committed point x",
+            lambda: [line(lastCommittedPoint=[0, 0])],
+            (0, "lastCommittedPoint", 0),
+            (-100, 100),
+            (-4097, 4097),
+        ),
+        (
+            "last committed point y",
+            lambda: [line(lastCommittedPoint=[0, 0])],
+            (0, "lastCommittedPoint", 1),
+            (-100, 100),
+            (-4097, 4097),
+        ),
+        (
+            "binding focus",
+            _bound_scene,
+            (1, "startBinding", "focus"),
+            (-1, 1),
+            (-1.1, 1.1),
+        ),
+        (
+            "binding gap",
+            _bound_scene,
+            (1, "startBinding", "gap"),
+            (0, 4096),
+            (-1, 4097),
+        ),
+        (
+            "binding fixed point",
+            _bound_scene,
+            (1, "startBinding", "fixedPoint", 0),
+            (0, 1),
+            (-0.1, 1.1),
+        ),
+        (
+            "binding fixed point y",
+            _bound_scene,
+            (1, "startBinding", "fixedPoint", 1),
+            (0, 1),
+            (-0.1, 1.1),
+        ),
+        (
+            "pressure",
+            lambda: [freedraw(pressures=[0.5, 0.5])],
+            (0, "pressures", 0),
+            (0, 1),
+            (-0.1, 1.1),
+        ),
+        (
+            "seed",
+            lambda: [rectangle()],
+            (0, "seed"),
+            (-maximum_integer, maximum_integer),
+            (-maximum_integer - 1, 1.5),
+        ),
+        (
+            "font family",
+            lambda: [text(value="x")],
+            (0, "fontFamily"),
+            (-maximum_integer, maximum_integer),
+            (-maximum_integer - 1, 1.5),
+        ),
+    )
+
+    for name, scene_factory, path, accepted, rejected in cases:
+        for value in (*accepted, *rejected):
+            board = create(client, f"numeric {name} {value}")
+            scene = scene_factory()
+            _set_path(scene, path, value)
+            response = client.put(
+                f"/board/api/boards/{board['id']}/human",
+                content=json.dumps({"version": 1, "elements": scene}),
+                headers={"content-type": "application/json"},
+            )
+            document = client.get(f"/board/api/boards/{board['id']}/document").json()
+            if value in rejected:
+                assert 400 <= response.status_code < 500, (name, value, response.text)
+                assert document["version"] == 1
+                continue
+            assert response.status_code == 200, (name, value, response.text)
+            assert document["elements"] == response.json()["elements"]
+            assert _path_value(document["elements"], path) == value
+            png = client.get(response.json()["image"]["url"])
+            assert png.status_code == 200, (name, value, png.text)
+            visible = not (
+                name in {"opacity", "stroke width", "width", "height"} and value == 0
+            )
+            assert _png_has_paint(png.content) is visible, (name, value)
+
+
+def test_deeply_nested_integer_beyond_python_conversion_limit_is_stable_4xx(client):
     response = client.post(
         "/board/api/boards",
-        content='{"title":"huge","extra":' + "1" * 5000 + "}",
+        content='{"title":"huge","extra":{"nested":[{"value":' + "1" * 5000 + "}]}}",
         headers={"content-type": "application/json"},
     )
     assert (response.status_code, response.json()["code"]) == (422, "invalid_number")

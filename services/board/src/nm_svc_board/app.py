@@ -213,7 +213,14 @@ def read_board(board_id: str):
 def render(board_id: str, version: Version):
     elements = storage.render_source(board_id, version)
     png, _ = render_png(elements)
-    return Response(png, media_type="image/png")
+    return Response(
+        png,
+        media_type="image/png",
+        headers={
+            "ETag": f'"board-{version}-png-v1"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 app.include_router(api)
