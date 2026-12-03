@@ -1,0 +1,954 @@
+import json
+import math
+import shutil
+import sqlite3
+import struct
+import zlib
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from nm_core.manifest import discover
+from nm_svc_board import render, storage
+from nm_svc_board.app import app
+from nm_svc_board.model import Author, BoardError
+from nm_svc_board.scene import PADDING, element_bounds, scene_bounds, validate_scene
+
+ROOT = Path(__file__).parents[3]
+
+
+def common(identifier, kind, x=10, y=10, width=100, height=60):
+    return {
+        "id": identifier,
+        "type": kind,
+        "x": x,
+        "y": y,
+        "width": width,
+        "height": height,
+        "angle": 0,
+        "strokeColor": "#1f2023",
+        "backgroundColor": "transparent",
+        "fillStyle": "solid",
+        "strokeWidth": 1,
+        "strokeStyle": "solid",
+        "roughness": 1,
+        "opacity": 100,
+        "seed": 123,
+        "groupIds": [],
+        "frameId": None,
+        "roundness": None,
+        "boundElements": [],
+        "locked": False,
+    }
+
+
+def rectangle(identifier="shape", **overrides):
+    return {**common(identifier, "rectangle"), **overrides}
+
+
+def text(identifier="label", value="hello", **overrides):
+    return {
+        **common(identifier, "text", width=120, height=30),
+        "fontSize": 20,
+        "fontFamily": 5,
+        "text": value,
+        "textAlign": "left",
+        "verticalAlign": "top",
+        "containerId": None,
+        "originalText": value,
+        "autoResize": True,
+        "lineHeight": 1.25,
+        **overrides,
+    }
+
+
+def frame(identifier="frame", **overrides):
+    return {
+        **common(identifier, "frame"),
+        "strokeColor": "#bbb",
+        "strokeWidth": 2,
+        "roughness": 0,
+        "name": "frame",
+        **overrides,
+    }
+
+
+def arrow(identifier="arrow", **overrides):
+    return {**line(identifier, kind="arrow", endArrowhead="arrow"), **overrides}
+
+
+def line(identifier="line", kind="line", **overrides):
+    return {
+        **common(identifier, kind),
+        "points": [[0, 0], [100, 60]],
+        "lastCommittedPoint": None,
+        "startBinding": None,
+        "endBinding": None,
+        "startArrowhead": None,
+        "endArrowhead": None,
+        "elbowed": False,
+        **overrides,
+    }
+
+
+def freedraw(identifier="stroke", **overrides):
+    return {
+        **common(identifier, "freedraw"),
+        "points": [[0, 0], [100, 60]],
+        "lastCommittedPoint": None,
+        "pressures": [],
+        "simulatePressure": True,
+        **overrides,
+    }
+
+
+@pytest.fixture
+def client():
+    with TestClient(app) as value:
+        yield value
+
+
+def create(client, title="system sketch"):
+    response = client.post("/board/api/boards", json={"title": title})
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def test_health_create_list_document_restart_and_no_store(client):
+    health = client.get("/board/healthz")
+    assert health.status_code == 200
+    assert health.headers["cache-control"] == "no-store"
+
+    board = create(client)
+    assert board["version"] == 1
+    assert board["elements"] == []
+    assert board["turn"] == {"state": "human", "turn_id": None, "agent": None}
+    assert board["image"]["url"].endswith("render.png?version=1")
+
+    empty_png = client.get(board["image"]["url"])
+    assert empty_png.status_code == 200, empty_png.text
+    assert empty_png.content.startswith(b"\x89PNG\r\n\x1a\n")
+
+    listing = client.get("/board/api/boards").json()
+    assert listing["total"] == 1
+    assert listing["items"][0]["id"] == board["id"]
+    storage.initialize()
+    assert (
+        client.get(f"/board/api/boards/{board['id']}/document").json()["version"] == 1
+    )
+
+
+def test_request_guard_json_contract_and_agent_scene_rejection(client):
+    denied = client.post(
+        "/board/api/boards",
+        json={"title": "cross origin"},
+        headers={"Origin": "https://evil.invalid"},
+    )
+    assert denied.status_code == 403
+    assert (
+        client.post(
+            "/board/api/boards", content="{}", headers={"content-type": "text/plain"}
+        ).status_code
+        == 415
+    )
+    assert (
+        client.post("/board/api/boards", json={"title": "x", "extra": True}).json()[
+            "code"
+        ]
+        == "invalid_request"
+    )
+    agent = client.post(
+        "/board/api/boards",
+        json={"title": "agent sketch"},
+        headers={"X-Neenmachine-Author": "zeta-board"},
+    )
+    assert agent.status_code == 201
+    denied_save = client.put(
+        f"/board/api/boards/{agent.json()['id']}/human",
+        json={"version": 1, "elements": []},
+        headers={"X-Neenmachine-Author": "zeta-board"},
+    )
+    assert (denied_save.status_code, denied_save.json()["code"]) == (
+        403,
+        "agent_cannot_edit_scene",
+    )
+
+
+def test_schema_has_one_turn_owner_and_partial_unique_index(client):
+    board = create(client)
+    with storage._connection() as db:
+        columns = {row[1] for row in db.execute("PRAGMA table_info(boards)")}
+        assert not columns & {"turn_state", "turn_id", "agent_name"}
+        index_sql = db.execute(
+            "SELECT sql FROM sqlite_master WHERE name = 'board_turns_one_open'"
+        ).fetchone()[0]
+        assert "WHERE state IN ('waiting','active')" in index_sql
+        values = ("turn-1", board["id"], "waiting", None, 1, "{}", "{}", 1, "")
+        db.execute(
+            "INSERT INTO board_turns(id,board_id,state,agent_name,base_version,base_structure_json,base_layout_json,last_version,summary,created_at) VALUES (?,?,?,?,?,?,?,?,?,datetime('now'))",
+            values,
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute(
+                "INSERT INTO board_turns(id,board_id,state,agent_name,base_version,base_structure_json,base_layout_json,last_version,summary,created_at) VALUES (?,?,?,?,?,?,?,?,?,datetime('now'))",
+                ("turn-2", board["id"], "active", "agent", 1, "{}", "{}", 1, ""),
+            )
+        db.commit()
+    document = client.get(f"/board/api/boards/{board['id']}/document").json()
+    assert document["turn"] == {
+        "state": "agent_waiting",
+        "turn_id": "turn-1",
+        "agent": None,
+    }
+
+
+def test_human_save_preserves_canonical_order_and_reports_glyph_warning(client):
+    board = create(client)
+    shape = rectangle("shape", boundElements=[{"id": "label", "type": "text"}])
+    label = text("label", "exact 😀", containerId="shape")
+    scene = [shape, label]
+    response = client.put(
+        f"/board/api/boards/{board['id']}/human", json={"version": 1, "elements": scene}
+    )
+    assert response.status_code == 200, response.text
+    saved = response.json()
+    assert saved["version"] == 2
+    assert [element["id"] for element in saved["elements"]] == ["shape", "label"]
+    assert saved["elements"] == scene
+    warning = saved["image"]["warnings"][0]
+    assert warning["code_points"] == ["U+1F600"]
+    assert warning["replacement_count"] == 1
+    read = client.get(f"/board/api/boards/{board['id']}/read").json()
+    assert read["human_summary"]["text_content"] == ["exact 😀"]
+    assert read["image"]["warnings"] == saved["image"]["warnings"]
+
+    png = client.get(saved["image"]["url"])
+    assert png.status_code == 200, png.text
+    assert png.headers["content-type"] == "image/png"
+    assert png.headers["etag"] == '"board-2-png-v1"'
+    assert png.headers["x-content-type-options"] == "nosniff"
+    assert png.content.startswith(b"\x89PNG\r\n\x1a\n")
+    stale = client.get(f"/board/api/boards/{board['id']}/render.png?version=1")
+    assert (stale.status_code, stale.json()["code"]) == (409, "stale_version")
+
+    supported = create(client, "supported text")
+    supported_save = client.put(
+        f"/board/api/boards/{supported['id']}/human",
+        json={"version": 1, "elements": [text(value="supported\ntext")]},
+    )
+    assert supported_save.status_code == 200, supported_save.text
+    assert supported_save.json()["image"]["warnings"] == []
+    supported_png = client.get(supported_save.json()["image"]["url"])
+    assert supported_png.status_code == 200, supported_png.text
+    _assert_paint_in_element(supported_png.content, text(value="supported\ntext"))
+
+
+def test_scene_filters_tombstones_and_rejects_unknown_external_content_bad_references_and_outliers():
+    deleted = {"type": "image", "id": "gone", "isDeleted": True, "fileId": "external"}
+    canonical, _ = validate_scene(
+        [
+            {
+                **rectangle(),
+                "version": 1,
+                "versionNonce": 2,
+                "updated": 3,
+                "index": "a0",
+            },
+            deleted,
+        ]
+    )
+    assert canonical == [rectangle()]
+    with pytest.raises(BoardError, match="unknown field link"):
+        validate_scene([{**rectangle(), "link": "https://example.invalid"}])
+    with pytest.raises(BoardError, match="bound reference does not resolve"):
+        validate_scene([rectangle(boundElements=[{"id": "missing", "type": "text"}])])
+    with pytest.raises(BoardError, match="not bidirectional"):
+        validate_scene(
+            [rectangle(boundElements=[{"id": "label", "type": "text"}]), text()]
+        )
+    with pytest.raises(BoardError) as error:
+        validate_scene([rectangle("origin"), rectangle("outlier", x=-10_000)])
+    assert (error.value.status, error.value.body["code"]) == (413, "board_too_large")
+
+
+def _decoded_png(png):
+    width, height, bit_depth, color_type = struct.unpack(">IIBB", png[16:26])
+    assert (bit_depth, color_type) == (8, 6)
+    offset = 8
+    compressed = bytearray()
+    while offset < len(png):
+        size = struct.unpack(">I", png[offset : offset + 4])[0]
+        if png[offset + 4 : offset + 8] == b"IDAT":
+            compressed.extend(png[offset + 8 : offset + 8 + size])
+        offset += size + 12
+    encoded = zlib.decompress(compressed)
+    stride = width * 4
+    previous = bytearray(stride)
+    rows = []
+    for row_index in range(height):
+        start = row_index * (stride + 1)
+        filter_kind = encoded[start]
+        row = bytearray(encoded[start + 1 : start + stride + 1])
+        for index, value in enumerate(row):
+            left = row[index - 4] if index >= 4 else 0
+            above = previous[index]
+            upper_left = previous[index - 4] if index >= 4 else 0
+            if filter_kind == 1:
+                row[index] = (value + left) & 255
+            elif filter_kind == 2:
+                row[index] = (value + above) & 255
+            elif filter_kind == 3:
+                row[index] = (value + (left + above) // 2) & 255
+            elif filter_kind == 4:
+                estimate = left + above - upper_left
+                choices = (left, above, upper_left)
+                row[index] = (
+                    value + min(choices, key=lambda item: abs(estimate - item))
+                ) & 255
+            else:
+                assert filter_kind == 0
+        rows.append(row)
+        previous = row
+    return width, height, rows
+
+
+def _element_pixel_region(png, element, *, elements=None, scale=None):
+    width, height, rows = _decoded_png(png)
+    bounds = element_bounds(element)
+    origin = scene_bounds(elements or [element])
+    assert origin is not None
+    if scale is None:
+        scale = render._render_scale(elements or [element], None)
+    left = max(0, math.floor((PADDING + bounds.min_x - origin.min_x) * scale))
+    top = max(0, math.floor((PADDING + bounds.min_y - origin.min_y) * scale))
+    right = min(width, math.ceil((PADDING + bounds.max_x - origin.min_x) * scale) + 1)
+    bottom = min(height, math.ceil((PADDING + bounds.max_y - origin.min_y) * scale) + 1)
+    return rows, left, top, right, bottom
+
+
+def _assert_paint_in_element(png, element, *, elements=None, scale=None):
+    rows, left, top, right, bottom = _element_pixel_region(
+        png, element, elements=elements, scale=scale
+    )
+    assert any(
+        rows[y][x * 4 : x * 4 + 3] != b"\xff\xff\xff" and rows[y][x * 4 + 3]
+        for y in range(top, bottom)
+        for x in range(left, right)
+    ), element["id"]
+
+
+def _save_scene_png(client, elements):
+    board = create(client, f"parity {elements[0]['id']}")
+    response = client.put(
+        f"/board/api/boards/{board['id']}/human",
+        json={"version": 1, "elements": elements},
+    )
+    assert response.status_code == 200, response.text
+    document = client.get(f"/board/api/boards/{board['id']}/document").json()
+    assert document["elements"] == elements
+    png = client.get(response.json()["image"]["url"])
+    assert png.status_code == 200, png.text
+    return png.content
+
+
+def _save_scene_and_render(client, elements):
+    png = _save_scene_png(client, elements)
+    for element in elements:
+        _assert_paint_in_element(png, element, elements=elements)
+
+
+def _save_and_render(client, element):
+    _save_scene_and_render(client, [element])
+
+
+def _reject_scene_without_advance(client, elements):
+    board = create(client, f"reject {elements[0]['id']}")
+    response = client.put(
+        f"/board/api/boards/{board['id']}/human",
+        json={"version": 1, "elements": elements},
+    )
+    assert 400 <= response.status_code < 500, response.text
+    assert (
+        client.get(f"/board/api/boards/{board['id']}/document").json()["version"] == 1
+    )
+
+
+def _reject_without_advance(client, element):
+    _reject_scene_without_advance(client, [element])
+
+
+def test_generated_canonical_subset_has_authoritative_png_paint(client):
+    arrowheads = (
+        "arrow",
+        "bar",
+        "dot",
+        "triangle",
+        "triangle_outline",
+        "circle",
+        "circle_outline",
+        "diamond",
+        "diamond_outline",
+        "crowfoot_one",
+        "crowfoot_many",
+        "crowfoot_one_or_many",
+    )
+    cases = [
+        rectangle("rectangle"),
+        {**common("ellipse", "ellipse")},
+        {**common("diamond", "diamond"), "roundness": {"type": 2}},
+        frame(),
+        text("text", "edge text", fontSize=1),
+        line("line"),
+        arrow("arrow"),
+        freedraw("freedraw-simulated"),
+        freedraw("freedraw-pressure", pressures=[0.01, 1], simulatePressure=False),
+    ]
+    cases.extend(
+        [
+            rectangle("x-min", x=-4096),
+            rectangle("x-max", x=4096),
+            rectangle("y-min", y=-4096),
+            rectangle("y-max", y=4096),
+            rectangle("angle-min", angle=-math.tau),
+            rectangle("angle-max", angle=math.tau),
+            rectangle("width-min", width=0),
+            rectangle("width-max", width=3999),
+            rectangle("height-min", height=0),
+            rectangle("height-max", height=3999),
+            rectangle("seed-min", seed=0),
+            rectangle("seed-max", seed=2**31 - 1),
+            line("point-x-min", x=4096, points=[[-4096, 0], [-4095, 1]]),
+            line("point-x-max", x=-4096, points=[[4095, 0], [4096, 1]]),
+            line("point-y-min", y=4096, points=[[0, -4096], [1, -4095]]),
+            line("point-y-max", y=-4096, points=[[0, 4095], [1, 4096]]),
+            line("committed-min", lastCommittedPoint=[-4096, -4096]),
+            line("committed-max", lastCommittedPoint=[4096, 4096]),
+            freedraw(
+                "pressure-min",
+                pressures=[float.fromhex("0x1.0p-1022"), 1],
+                simulatePressure=False,
+            ),
+            text("font-size-max", "x", fontSize=512, width=400, height=640),
+            rectangle("round-rectangle", roundness={"type": 3}),
+            line("round-line", roundness={"type": 2}),
+            arrow("round-arrow", roundness={"type": 2}),
+            rectangle("locked", locked=True),
+            line("elbowed", elbowed=True),
+            text("manual-size", "manual", autoResize=False),
+        ]
+    )
+    cases.extend(
+        rectangle(f"stroke-color-{index}", strokeColor=value)
+        for index, value in enumerate(
+            ("#123", "#1231", "#123f", "#112233", "#11223301", "#112233ff")
+        )
+    )
+    cases.extend(
+        rectangle(f"background-color-{index}", backgroundColor=value)
+        for index, value in enumerate(
+            ("transparent", "#123", "#1230", "#112233", "#11223300")
+        )
+    )
+    cases.extend(rectangle(f"stroke-{value}", strokeWidth=value) for value in (1, 2, 4))
+    cases.extend(
+        rectangle(f"roughness-{value}", roughness=value) for value in (0, 1, 2)
+    )
+    cases.extend(
+        rectangle(f"opacity-{value}", opacity=value) for value in range(10, 101, 10)
+    )
+    cases.extend(
+        rectangle(f"fill-{value}", fillStyle=value)
+        for value in ("hachure", "cross-hatch", "solid", "zigzag")
+    )
+    cases.extend(
+        rectangle(f"stroke-style-{value}", strokeStyle=value)
+        for value in ("solid", "dashed", "dotted")
+    )
+    cases.extend(
+        text(f"font-{value}", "font", fontFamily=value, lineHeight=line_height)
+        for value, line_height in ((5, 1.25), (6, 1.35), (8, 1.15))
+    )
+    cases.extend(
+        text(f"horizontal-{value}", "align", textAlign=value)
+        for value in ("left", "center", "right")
+    )
+    cases.extend(
+        text(f"vertical-{value}", "align", verticalAlign=value)
+        for value in ("top", "middle", "bottom")
+    )
+    cases.extend(
+        line(f"line-{kind}", startArrowhead=kind, endArrowhead=kind)
+        for kind in arrowheads
+    )
+    cases.extend(
+        arrow(f"arrow-{kind}", startArrowhead=kind, endArrowhead=kind)
+        for kind in arrowheads
+    )
+    for element in cases:
+        _save_and_render(client, element)
+
+    canvas_equivalent_strokes = (
+        "transparent",
+        "#0000",
+        "#00000000",
+        "#fff",
+        "#ffffff",
+        "#fff0",
+        "#ffffff00",
+        "#fff1",
+        "#ffffff01",
+    )
+    for index, stroke_color in enumerate(canvas_equivalent_strokes):
+        element = rectangle(
+            f"white-on-white-{index}",
+            strokeColor=stroke_color,
+            strokeWidth=4,
+            roughness=0,
+        )
+        png = _save_scene_png(client, [element])
+        rows, left, top, right, bottom = _element_pixel_region(png, element)
+        assert all(
+            rows[y][x * 4 : x * 4 + 3] == b"\xff\xff\xff"
+            for y in range(top, bottom)
+            for x in range(left, right)
+        ), stroke_color
+
+    dark_fill_strokes = {
+        "transparent": None,
+        "#0000": None,
+        "#00000000": None,
+        "#fff": b"\xff\xff\xff",
+        "#ffffff": b"\xff\xff\xff",
+        "#fff0": None,
+        "#ffffff00": None,
+        "#fff1": b"\x31\x31\x31",
+        "#ffffff01": b"\x23\x23\x23",
+    }
+    for index, (stroke_color, expected_stroke) in enumerate(dark_fill_strokes.items()):
+        element = rectangle(
+            f"white-on-dark-{index}",
+            strokeColor=stroke_color,
+            backgroundColor="#222",
+            strokeWidth=4,
+            roughness=0,
+        )
+        png = _save_scene_png(client, [element])
+        rows, left, top, right, _ = _element_pixel_region(png, element)
+        top_stroke_colors = {
+            bytes(rows[y][x * 4 : x * 4 + 3])
+            for y in range(top, top + 10)
+            for x in range(left + 10, right - 10)
+        }
+        if expected_stroke is None:
+            assert top_stroke_colors == {b"\x22\x22\x22"}, stroke_color
+        else:
+            assert top_stroke_colors == {
+                b"\x22\x22\x22",
+                expected_stroke,
+            }, stroke_color
+
+    for label, binding in (
+        ("focus-min", {"elementId": "target", "focus": -1, "gap": 1}),
+        ("focus-max", {"elementId": "target", "focus": 1, "gap": 1}),
+        ("gap-min", {"elementId": "target", "focus": 0, "gap": 0}),
+        ("gap-max", {"elementId": "target", "focus": 0, "gap": 4096}),
+        (
+            "fixed-min",
+            {"elementId": "target", "focus": 0, "gap": 1, "fixedPoint": [0, 0]},
+        ),
+        (
+            "fixed-max",
+            {"elementId": "target", "focus": 0, "gap": 1, "fixedPoint": [1, 1]},
+        ),
+    ):
+        connector = arrow(label, startBinding=binding)
+        target = rectangle(
+            "target", x=150, boundElements=[{"id": label, "type": "arrow"}]
+        )
+        _save_scene_and_render(client, [target, connector])
+
+
+def test_noncanonical_values_reject_without_version_advance(client):
+    rejected = [
+        rectangle("zero-width", strokeWidth=0),
+        rectangle("zero-opacity", opacity=0),
+        text("empty-text", ""),
+        text("blank-text", "   "),
+        text("carriage-return", "a\rb"),
+        text("tab", "a\tb"),
+        text("empty-original", "visible", originalText=""),
+        text("carriage-original", "visible", originalText="a\rb"),
+        rectangle("opacity-step", opacity=11),
+        rectangle("opacity-above", opacity=110),
+        rectangle("roughness", roughness=3),
+        text("font", fontFamily=1),
+        text("line-height", lineHeight=1.3),
+        rectangle("x-below", x=-4097),
+        rectangle("x-above", x=4097),
+        rectangle("y-below", y=-4097),
+        rectangle("y-above", y=4097),
+        rectangle("angle-below", angle=math.nextafter(-math.tau, -math.inf)),
+        rectangle("angle-above", angle=math.nextafter(math.tau, math.inf)),
+        rectangle("width-below", width=-math.ulp(1.0)),
+        rectangle("width-above", width=4000),
+        rectangle("height-below", height=-math.ulp(1.0)),
+        rectangle("height-above", height=4000),
+        rectangle("seed-below", seed=-1),
+        rectangle("seed-above", seed=2**31),
+        text("font-size-below", "x", fontSize=math.nextafter(1, -math.inf)),
+        text("font-size-above", "x", fontSize=math.nextafter(512, math.inf)),
+        line("point-x-below", x=4096, points=[[-4097, 0], [-4096, 1]]),
+        line("point-x-above", x=-4096, points=[[4096, 0], [4097, 1]]),
+        line("point-y-below", y=4096, points=[[0, -4097], [1, -4096]]),
+        line("point-y-above", y=-4096, points=[[0, 4096], [1, 4097]]),
+        line("committed-below", lastCommittedPoint=[-4097, 0]),
+        line("committed-above", lastCommittedPoint=[4097, 0]),
+        line("line-one", points=[[0, 0]]),
+        arrow("arrow-one", points=[[0, 0]], endArrowhead=None),
+        freedraw("freedraw-one", points=[[0, 0]]),
+        line("line-same", points=[[0, 0], [0, 0]]),
+        freedraw("pressure-empty", pressures=[], simulatePressure=False),
+        freedraw("pressure-zero", pressures=[0, 0.5], simulatePressure=False),
+        freedraw(
+            "pressure-above",
+            pressures=[math.nextafter(1, math.inf), 0.5],
+            simulatePressure=False,
+        ),
+        freedraw("pressure-simulated", pressures=[0.5, 0.5], simulatePressure=True),
+        rectangle("coordinate", x=4097),
+    ]
+    for element in rejected:
+        _reject_without_advance(client, element)
+
+    invalid_bindings = (
+        {"elementId": "target", "focus": math.nextafter(-1, -math.inf), "gap": 1},
+        {"elementId": "target", "focus": math.nextafter(1, math.inf), "gap": 1},
+        {"elementId": "target", "focus": 0, "gap": -math.ulp(1.0)},
+        {"elementId": "target", "focus": 0, "gap": math.nextafter(4096, math.inf)},
+        {
+            "elementId": "target",
+            "focus": 0,
+            "gap": 1,
+            "fixedPoint": [math.nextafter(0, -math.inf), 0],
+        },
+        {
+            "elementId": "target",
+            "focus": 0,
+            "gap": 1,
+            "fixedPoint": [math.nextafter(1, math.inf), 1],
+        },
+    )
+    for index, binding in enumerate(invalid_bindings):
+        identifier = f"bad-binding-{index}"
+        target = rectangle(
+            "target", boundElements=[{"id": identifier, "type": "arrow"}]
+        )
+        _reject_scene_without_advance(
+            client, [target, arrow(identifier, startBinding=binding)]
+        )
+
+
+def test_production_scales_and_representative_maximum_output():
+    element = rectangle("scale", width=900, height=900, backgroundColor="#e9ecef")
+    for scale in (0.5, 1, 2):
+        png, warnings = render.render_png([element], scale=scale)
+        width, height = struct.unpack(">II", png[16:24])
+        assert (width, height) == (math.ceil(996 * scale), math.ceil(996 * scale))
+        assert warnings == []
+        _assert_paint_in_element(png, element, scale=scale)
+    maximum = rectangle("maximum", width=924, height=924, backgroundColor="#e9ecef")
+    png, _ = render.render_png([maximum], scale=2)
+    width, height = struct.unpack(">II", png[16:24])
+    assert 2040 <= width <= 2048 and 2040 <= height <= 2048
+    assert width * height <= 4_194_304 and len(png) <= 5 * 1024 * 1024
+
+
+def test_bounds_bindings_groups_frames_and_z_order_render_together(client):
+    target = rectangle(
+        "target",
+        x=20,
+        y=20,
+        backgroundColor="#ff8787",
+        groupIds=["group"],
+        frameId="frame",
+        boundElements=[
+            {"id": "label", "type": "text"},
+            {"id": "connector", "type": "arrow"},
+        ],
+    )
+    label = text("label", "bound", x=35, y=35, containerId="target", frameId="frame")
+    destination = {
+        **common("destination", "ellipse", x=260, y=30),
+        "frameId": "frame",
+        "boundElements": [{"id": "connector", "type": "arrow"}],
+    }
+    connector = arrow(
+        "connector",
+        x=120,
+        y=60,
+        width=140,
+        height=10,
+        points=[[0, 0], [140, 10]],
+        frameId="frame",
+        startBinding={"elementId": "target", "focus": 0, "gap": 1},
+        endBinding={"elementId": "destination", "focus": 0, "gap": 1},
+    )
+    front = rectangle(
+        "front",
+        x=60,
+        y=50,
+        backgroundColor="#74c0fc",
+        groupIds=["group"],
+        frameId="frame",
+    )
+    container = frame("frame", x=0, y=0, width=420, height=180)
+    scene = [target, label, destination, connector, front, container]
+    board = create(client, "combined parity")
+    saved = client.put(
+        f"/board/api/boards/{board['id']}/human", json={"version": 1, "elements": scene}
+    )
+    assert saved.status_code == 200, saved.text
+    png = client.get(saved.json()["image"]["url"])
+    assert png.status_code == 200
+    for element in scene:
+        _assert_paint_in_element(png.content, element, elements=scene)
+
+
+def test_deeply_nested_integer_beyond_python_conversion_limit_is_stable_4xx(client):
+    response = client.post(
+        "/board/api/boards",
+        content='{"title":"huge","extra":{"nested":[{"value":' + "1" * 5000 + "}]}}",
+        headers={"content-type": "application/json"},
+    )
+    assert (response.status_code, response.json()["code"]) == (422, "invalid_number")
+
+
+@pytest.mark.parametrize("constant", ("NaN", "Infinity", "-Infinity", "1e400"))
+def test_non_finite_json_number_is_rejected_by_every_mutation_parse_seam(
+    client, constant
+):
+    create_response = client.post(
+        "/board/api/boards",
+        content=f'{{"title":"bad number","extra":{constant}}}',
+        headers={"content-type": "application/json"},
+    )
+    assert (create_response.status_code, create_response.json()["code"]) == (
+        422,
+        "invalid_number",
+    )
+
+    board = create(client, f"non-finite {constant}")
+    save_response = client.put(
+        f"/board/api/boards/{board['id']}/human",
+        content=f'{{"version":1,"elements":[],"extra":{constant}}}',
+        headers={"content-type": "application/json"},
+    )
+    assert (save_response.status_code, save_response.json()["code"]) == (
+        422,
+        "invalid_number",
+    )
+    assert (
+        client.get(f"/board/api/boards/{board['id']}/document").json()["version"] == 1
+    )
+
+
+def test_human_body_limit_precedes_json_parsing_and_scene_validation(
+    client, monkeypatch
+):
+    validated = False
+
+    def validate_scene(_elements):
+        nonlocal validated
+        validated = True
+        return [], None
+
+    monkeypatch.setattr(storage, "validate_scene", validate_scene)
+    board = create(client)
+    body = json.dumps(
+        {"version": 1, "elements": [{"padding": "x" * (2 * 1024 * 1024)}]},
+        separators=(",", ":"),
+    )
+    response = client.put(
+        f"/board/api/boards/{board['id']}/human",
+        content=(
+            body[index : index + 64 * 1024].encode()
+            for index in range(0, len(body), 64 * 1024)
+        ),
+        headers={"content-type": "application/json"},
+    )
+
+    assert (response.status_code, response.json()) == (
+        413,
+        {"code": "board_too_large", "detail": "human request exceeds the 2 MiB limit."},
+    )
+    assert validated is False
+
+
+def test_scene_validates_pressure_points_frames_and_finite_numbers():
+    container = frame("frame", x=0, y=0, width=500, height=300, name="group")
+    stroke = {
+        **common("stroke", "freedraw", x=20, y=20, width=80, height=20),
+        "frameId": "frame",
+        "points": [[0, 0], [40, 20], [80, 0]],
+        "lastCommittedPoint": None,
+        "pressures": [0.2, 0.9, 0.4],
+        "simulatePressure": False,
+    }
+    canonical, bounds = validate_scene([container, stroke])
+    assert canonical[1]["pressures"] == [0.2, 0.9, 0.4]
+    assert bounds is not None and bounds.width >= 500
+    with pytest.raises(BoardError, match="finite"):
+        validate_scene([rectangle(x=float("nan"))])
+    with pytest.raises(BoardError, match="valid Unicode"):
+        validate_scene([text(value="\ud800")])
+    with pytest.raises(BoardError, match="safe color"):
+        validate_scene([rectangle(strokeColor="#12345")])
+
+
+def test_reserved_region_overlap_rejects_without_commit(client):
+    board = create(client)
+    with storage._connection() as db:
+        db.execute(
+            "UPDATE boards SET layout_json = ? WHERE id = ?",
+            (
+                json.dumps(
+                    {
+                        "anchor": {"x": 0, "y": 0},
+                        "items": [],
+                        "bounds": {
+                            "min_x": 100,
+                            "min_y": 100,
+                            "max_x": 300,
+                            "max_y": 300,
+                        },
+                    }
+                ),
+                board["id"],
+            ),
+        )
+        db.commit()
+    response = client.put(
+        f"/board/api/boards/{board['id']}/human",
+        json={"version": 1, "elements": [rectangle(x=150, y=150)]},
+    )
+    assert (response.status_code, response.json()["code"]) == (
+        409,
+        "scene_overlaps_agent_layer",
+    )
+    assert (
+        client.get(f"/board/api/boards/{board['id']}/document").json()["version"] == 1
+    )
+
+
+def test_two_connection_stale_save_commits_exactly_once(client):
+    board = create(client)
+
+    def save(identifier):
+        try:
+            return storage.save_human(
+                board["id"], 1, [rectangle(identifier)], Author("local")
+            )
+        except BoardError as error:
+            return error
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(save, ("first", "second")))
+    successes = [result for result in results if isinstance(result, dict)]
+    failures = [result for result in results if isinstance(result, BoardError)]
+    assert len(successes) == len(failures) == 1
+    assert (successes[0]["version"], failures[0].body["code"]) == (2, "stale_version")
+    with storage._connection() as db:
+        assert (
+            db.execute(
+                "SELECT count(*) FROM board_events WHERE board_id = ?", (board["id"],)
+            ).fetchone()[0]
+            == 2
+        )
+        assert (
+            db.execute(
+                "SELECT version FROM boards WHERE id = ?", (board["id"],)
+            ).fetchone()[0]
+            == 2
+        )
+
+
+def test_hostile_text_renders_inert_and_raster_failures_are_stable(monkeypatch):
+    element = text(value='</text><script>alert("x")</script>&xxe;')
+    png, warnings = render.render_png([element])
+    assert png.startswith(b"\x89PNG\r\n\x1a\n")
+    assert warnings == []
+    control = text(value="valid\x00saved")
+    expected_warning = render.image_warnings([control])
+    assert expected_warning[0]["code_points"] == ["U+0000"]
+    control_png, actual_warning = render.render_png([control])
+    assert control_png.startswith(b"\x89PNG\r\n\x1a\n")
+    assert actual_warning == expected_warning
+
+    monkeypatch.setattr(render.shutil, "which", lambda _: None)
+    with pytest.raises(BoardError) as error:
+        render.render_png([element])
+    assert (error.value.status, error.value.body["code"]) == (503, "render_unavailable")
+
+
+def test_raster_timeout_and_output_caps_fail_closed(monkeypatch):
+    class TimeoutProcess:
+        returncode = None
+
+        def __init__(self, *args, **kwargs):
+            self.calls = 0
+
+        def communicate(self, payload=None, timeout=None):
+            self.calls += 1
+            if self.calls == 1:
+                raise render.subprocess.TimeoutExpired("bun", timeout)
+
+        def kill(self):
+            self.returncode = -9
+
+    monkeypatch.setattr(render.shutil, "which", lambda _: "/usr/bin/bun")
+    monkeypatch.setattr(render.subprocess, "Popen", TimeoutProcess)
+    with pytest.raises(BoardError) as timeout:
+        render.render_png([rectangle()])
+    assert timeout.value.body["code"] == "render_unavailable"
+
+    class LoudProcess:
+        returncode = 0
+
+        def __init__(self, *args, **kwargs):
+            self.stdout = kwargs["stdout"]
+            self.stderr = kwargs["stderr"]
+
+        def communicate(self, payload=None, timeout=None):
+            self.stdout.write(b"x" * (6 * 1024 * 1024 + 1))
+            self.stderr.write(b'{"warnings":[]}')
+
+    monkeypatch.setattr(render.subprocess, "Popen", LoudProcess)
+    with pytest.raises(BoardError) as loud:
+        render.render_png([rectangle()])
+    assert loud.value.body["code"] == "render_unavailable"
+
+
+def test_font_assets_verify_and_corruption_fails_closed(tmp_path, monkeypatch):
+    original = render._assets()
+    copied = tmp_path / "fonts"
+    shutil.copytree(original, copied)
+    monkeypatch.setattr(render, "_assets", lambda: copied)
+    render.font_manifest.cache_clear()
+    assert render.font_manifest()["family_name"] == "Noto Sans"
+    font = copied / "NotoSans-Regular-v2.015.ttf"
+    font.write_bytes(font.read_bytes()[:-1] + b"x")
+    render.font_manifest.cache_clear()
+    with pytest.raises(RuntimeError, match="verification"):
+        render.font_manifest()
+    render.font_manifest.cache_clear()
+
+
+def test_manifest_discovers_real_board_package():
+    boards = [manifest for manifest in discover(ROOT) if manifest.name == "board"]
+    assert len(boards) == 1
+    assert (boards[0].route, boards[0].port, boards[0].public) == (
+        "/board",
+        8106,
+        False,
+    )
