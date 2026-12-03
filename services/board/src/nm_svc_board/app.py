@@ -1,6 +1,8 @@
 """Guarded JSON board interface and bounded PNG delivery."""
 
+import json
 import logging
+import math
 from asyncio import to_thread
 from contextlib import asynccontextmanager
 from typing import Annotated
@@ -10,6 +12,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from nm_core.logging import configure_logging
 from nm_core.web import install_guard
+from pydantic import BaseModel, ValidationError
 
 from . import storage
 from .model import MAX_INTEGER, Author, BoardCreate, BoardError, HumanSave
@@ -62,14 +65,19 @@ async def board_error(request: Request, exc: BoardError):
     return JSONResponse(exc.body, status_code=exc.status)
 
 
-@app.exception_handler(RequestValidationError)
-async def request_error(request: Request, exc: RequestValidationError):
+def _validation_detail(errors: list[dict]) -> str:
     details = []
-    for error in exc.errors():
+    for error in errors:
         location = ".".join(str(part) for part in error["loc"] if part != "body")
         details.append(f"{location}: {error['msg']}" if location else error["msg"])
+    return "; ".join(details)
+
+
+@app.exception_handler(RequestValidationError)
+async def request_error(request: Request, exc: RequestValidationError):
     return JSONResponse(
-        {"code": "invalid_request", "detail": "; ".join(details)}, status_code=422
+        {"code": "invalid_request", "detail": _validation_detail(exc.errors())},
+        status_code=422,
     )
 
 
@@ -97,6 +105,55 @@ def _author(request: Request) -> Author:
             "X-Neenmachine-Author must be a single name of 1–100 printable characters.",
         )
     return Author(claim, login, "agent")
+
+
+def _bounded_int(value: str) -> int:
+    digits = value.removeprefix("-")
+    if len(digits) > 19:
+        raise BoardError(
+            422, "invalid_number", "JSON integers must fit in a signed 64-bit value."
+        )
+    number = int(value)
+    if not -MAX_INTEGER <= number <= MAX_INTEGER:
+        raise BoardError(
+            422, "invalid_number", "JSON integers must fit in a signed 64-bit value."
+        )
+    return number
+
+
+def _bounded_float(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        raise BoardError(422, "invalid_number", "JSON numbers must be finite.")
+    return number
+
+
+def _reject_constant(value: str) -> float:
+    raise BoardError(422, "invalid_number", f"JSON constant {value} is not finite.")
+
+
+async def _mutation_payload[PayloadModel: BaseModel](
+    request: Request, model: type[PayloadModel]
+) -> PayloadModel:
+    try:
+        parsed = json.loads(
+            await request.body(),
+            parse_int=_bounded_int,
+            parse_float=_bounded_float,
+            parse_constant=_reject_constant,
+        )
+    except BoardError:
+        raise
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise BoardError(
+            422, "invalid_request", "request body must be valid JSON."
+        ) from exc
+    try:
+        return model.model_validate(parsed)
+    except ValidationError as exc:
+        raise BoardError(
+            422, "invalid_request", _validation_detail(exc.errors())
+        ) from exc
 
 
 def _json_only(request: Request) -> None:
@@ -127,8 +184,9 @@ def boards(limit: Limit = 50, offset: Offset = 0):
 
 
 @api.post("/boards", status_code=201)
-def create_board(payload: BoardCreate, author: Actor, content_type: JsonOnly):
-    return storage.create_board(payload.title, author)
+async def create_board(request: Request, author: Actor, content_type: JsonOnly):
+    payload = await _mutation_payload(request, BoardCreate)
+    return await to_thread(storage.create_board, payload.title, author)
 
 
 @api.get("/boards/{board_id}/document")
@@ -137,10 +195,13 @@ def document(board_id: str):
 
 
 @api.put("/boards/{board_id}/human", max_body_size=MAX_SCENE_BYTES)
-def save_human(
-    board_id: str, payload: HumanSave, author: Actor, content_type: JsonOnly
+async def save_human(
+    board_id: str, request: Request, author: Actor, content_type: JsonOnly
 ):
-    return storage.save_human(board_id, payload.version, payload.elements, author)
+    payload = await _mutation_payload(request, HumanSave)
+    return await to_thread(
+        storage.save_human, board_id, payload.version, payload.elements, author
+    )
 
 
 @api.get("/boards/{board_id}/read")

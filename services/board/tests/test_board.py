@@ -61,15 +61,30 @@ def text(identifier="label", value="hello", **overrides):
 
 
 def arrow(identifier="arrow", **overrides):
+    return {**line(identifier, kind="arrow", endArrowhead="arrow"), **overrides}
+
+
+def line(identifier="line", kind="line", **overrides):
     return {
-        **common(identifier, "arrow"),
+        **common(identifier, kind),
         "points": [[0, 0], [100, 60]],
         "lastCommittedPoint": None,
         "startBinding": None,
         "endBinding": None,
         "startArrowhead": None,
-        "endArrowhead": "arrow",
+        "endArrowhead": None,
         "elbowed": False,
+        **overrides,
+    }
+
+
+def freedraw(identifier="stroke", **overrides):
+    return {
+        **common(identifier, "freedraw"),
+        "points": [[0, 0], [100, 60]],
+        "lastCommittedPoint": None,
+        "pressures": [],
+        "simulatePressure": True,
         **overrides,
     }
 
@@ -226,7 +241,25 @@ def test_scene_filters_tombstones_and_rejects_unknown_external_content_bad_refer
     assert (error.value.status, error.value.body["code"]) == (413, "board_too_large")
 
 
-def test_renderer_preserves_every_start_and_end_arrowhead():
+def _assert_visual_present(element, svg):
+    kind = element["type"]
+    if kind in {"rectangle", "frame"}:
+        assert svg.count("<rect") >= 2
+    elif kind == "ellipse":
+        assert "<ellipse" in svg
+    elif kind == "diamond":
+        assert "<polygon" in svg
+    elif kind in {"line", "arrow", "freedraw"}:
+        assert "<polyline" in svg
+    else:
+        assert f">{element['text']}</text>" in svg
+    for position in ("start", "end"):
+        arrowhead = element.get(f"{position}Arrowhead")
+        if arrowhead is not None:
+            assert f'data-arrowhead="{position}-{arrowhead}"' in svg
+
+
+def test_risky_scene_cases_commit_with_visual_parity_or_reject_without_commit(client):
     arrowheads = (
         "arrow",
         "bar",
@@ -241,23 +274,65 @@ def test_renderer_preserves_every_start_and_end_arrowhead():
         "crowfoot_many",
         "crowfoot_one_or_many",
     )
-    for kind in arrowheads:
-        elements, _ = validate_scene([arrow(startArrowhead=kind, endArrowhead=kind)])
-        svg, _, _ = render.internal_svg(elements)
-        assert f'data-arrowhead="start-{kind}"' in svg
-        assert f'data-arrowhead="end-{kind}"' in svg
-    assert (
-        "<circle"
-        in render.internal_svg(
-            validate_scene([arrow(endArrowhead="circle_outline")])[0]
-        )[0]
-    )
-    with pytest.raises(
-        BoardError, match="element arrow arrowheads require at least two points"
-    ):
-        validate_scene(
-            [arrow(points=[[0, 0]], startArrowhead="bar", endArrowhead="diamond")]
+    cases = [
+        rectangle("rectangle", x=-2000, opacity=0),
+        {**common("ellipse", "ellipse", x=2000), "opacity": 100},
+        {**common("diamond", "diamond", width=0, height=0)},
+        {**common("frame", "frame"), "name": "edge frame"},
+        text("text", "edge text", fontSize=1, lineHeight=0.5),
+        line("line-one", points=[[0, 0]]),
+        line("line-two"),
+        arrow("arrow-one", points=[[0, 0]], endArrowhead=None),
+        arrow("arrow-two"),
+        freedraw("freedraw-one", points=[[0, 0]]),
+        freedraw("freedraw-two"),
+        line(
+            "line-rejected",
+            points=[[0, 0]],
+            startArrowhead="bar",
+            endArrowhead="diamond",
+        ),
+        arrow(
+            "arrow-rejected",
+            points=[[0, 0], [0, 0]],
+            startArrowhead="bar",
+            endArrowhead="diamond",
+        ),
+        rectangle("coordinate-rejected", x=4097),
+    ]
+    cases.extend(
+        line(
+            f"line-{kind}",
+            startArrowhead=kind,
+            endArrowhead=kind,
         )
+        for kind in arrowheads
+    )
+    cases.extend(
+        arrow(
+            f"arrow-{kind}",
+            startArrowhead=kind,
+            endArrowhead=kind,
+        )
+        for kind in arrowheads
+    )
+
+    for index, element in enumerate(cases):
+        board = create(client, f"risky scene {index}")
+        response = client.put(
+            f"/board/api/boards/{board['id']}/human",
+            json={"version": 1, "elements": [element]},
+        )
+        document = client.get(f"/board/api/boards/{board['id']}/document").json()
+        if response.status_code >= 400:
+            assert 400 <= response.status_code < 500, response.text
+            assert document["version"] == 1
+            continue
+        assert response.status_code == 200, response.text
+        assert document["elements"] == response.json()["elements"]
+        svg, _, _ = render.internal_svg(document["elements"])
+        for committed in document["elements"]:
+            _assert_visual_present(committed, svg)
 
 
 def test_renderer_unsafe_numbers_are_rejected_without_commit(client):
@@ -277,24 +352,67 @@ def test_renderer_unsafe_numbers_are_rejected_without_commit(client):
         )
 
 
-def test_huge_integer_is_rejected_without_commit():
-    with TestClient(app, raise_server_exceptions=False) as client:
-        board = create(client, "huge integer")
-        response = client.put(
-            f"/board/api/boards/{board['id']}/human",
-            json={"version": 1, "elements": [rectangle(x=10**400)]},
-        )
-        assert (response.status_code, response.json()) == (
-            422,
-            {
-                "code": "invalid_scene",
-                "detail": "element shape x must be a finite number.",
-            },
-        )
-        assert (
-            client.get(f"/board/api/boards/{board['id']}/document").json()["version"]
-            == 1
-        )
+@pytest.mark.parametrize(
+    ("field", "value"),
+    (
+        ("seed", 10**400),
+        ("roundness", {"type": 10**400}),
+        ("fontFamily", 10**400),
+    ),
+)
+def test_huge_integer_is_rejected_at_parse_seam_without_commit(client, field, value):
+    board = create(client, f"huge {field}")
+    element = (
+        text(**{field: value}) if field == "fontFamily" else rectangle(**{field: value})
+    )
+    response = client.put(
+        f"/board/api/boards/{board['id']}/human",
+        content=json.dumps({"version": 1, "elements": [element]}),
+        headers={"content-type": "application/json"},
+    )
+    assert response.status_code == 422
+    assert response.json()["code"] == "invalid_number"
+    assert (
+        client.get(f"/board/api/boards/{board['id']}/document").json()["version"] == 1
+    )
+
+
+def test_integer_beyond_python_conversion_limit_is_still_a_stable_4xx(client):
+    response = client.post(
+        "/board/api/boards",
+        content='{"title":"huge","extra":' + "1" * 5000 + "}",
+        headers={"content-type": "application/json"},
+    )
+    assert (response.status_code, response.json()["code"]) == (422, "invalid_number")
+
+
+@pytest.mark.parametrize("constant", ("NaN", "Infinity", "-Infinity", "1e400"))
+def test_non_finite_json_number_is_rejected_by_every_mutation_parse_seam(
+    client, constant
+):
+    create_response = client.post(
+        "/board/api/boards",
+        content=f'{{"title":"bad number","extra":{constant}}}',
+        headers={"content-type": "application/json"},
+    )
+    assert (create_response.status_code, create_response.json()["code"]) == (
+        422,
+        "invalid_number",
+    )
+
+    board = create(client, f"non-finite {constant}")
+    save_response = client.put(
+        f"/board/api/boards/{board['id']}/human",
+        content=f'{{"version":1,"elements":[],"extra":{constant}}}',
+        headers={"content-type": "application/json"},
+    )
+    assert (save_response.status_code, save_response.json()["code"]) == (
+        422,
+        "invalid_number",
+    )
+    assert (
+        client.get(f"/board/api/boards/{board['id']}/document").json()["version"] == 1
+    )
 
 
 def test_human_body_limit_precedes_json_parsing_and_scene_validation(

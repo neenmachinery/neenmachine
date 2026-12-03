@@ -330,12 +330,16 @@ def _validate_line(raw: dict[str, Any], identifier: str) -> None:
     for key in ("startArrowhead", "endArrowhead"):
         if raw.get(key) not in arrowheads:
             raise _invalid(f"element {identifier} {key} is unsupported.")
+    arrowhead_fields = tuple(
+        field for field in _TYPE_FIELDS[raw["type"]] if field.endswith("Arrowhead")
+    )
     if (
-        raw["type"] == "arrow"
-        and len(raw["points"]) == 1
-        and any(raw.get(key) is not None for key in ("startArrowhead", "endArrowhead"))
+        any(raw.get(field) is not None for field in arrowhead_fields)
+        and len({tuple(point) for point in raw["points"]}) < 2
     ):
-        raise _invalid(f"element {identifier} arrowheads require at least two points.")
+        raise _invalid(
+            f"element {identifier} arrowheads require at least two distinct points."
+        )
 
 
 def _validate_freedraw(raw: dict[str, Any], identifier: str) -> None:
