@@ -5,6 +5,7 @@ import { AppShell, Caps } from './AppShell'
 import { shortcuts } from './shortcuts'
 import { PageState } from './ui'
 import './style.css'
+import './primitives.css'
 
 type Page = { path: string; name: string; lazy: () => Promise<object> }
 

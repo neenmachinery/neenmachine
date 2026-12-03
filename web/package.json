@@ -8,7 +8,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "oxlint src public/sw.js check",
     "build": "vite build",
-    "test": "bun test"
+    "test": "bun test",
+    "test:interactions": "node check/interaction-sweep.mjs"
   },
   "dependencies": {
     "@excalidraw/excalidraw": "0.18.1",
@@ -31,6 +32,9 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
     "oxlint": "^1.96.0",
+    "playwright": "1.65.1",
+    "postcss": "8.5.34",
+    "postcss-selector-parser": "7.1.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.0"
   }

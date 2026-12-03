@@ -1,0 +1,42 @@
+/* Interactive geometry has one owner. Page styles may set color and layout, not target or focus paint. */
+:is([data-ui="button"], [data-ui="icon-button"], [data-ui="link-button"], [data-ui="list-row"],
+  [data-ui="breadcrumb"], [data-ui="menu-item"], [data-ui="input"]) {
+  box-sizing: border-box;
+  min-width: var(--target-pointer);
+  border-radius: var(--radius-control);
+  min-height: var(--target-pointer);
+  outline: 0 solid transparent;
+  outline-offset: var(--focus-ring-offset);
+  scroll-margin: var(--focus-space);
+  touch-action: manipulation;
+}
+
+:is([data-ui="button"], [data-ui="icon-button"], [data-ui="link-button"], [data-ui="list-row"],
+  [data-ui="breadcrumb"], [data-ui="menu-item"], [data-ui="input"]):focus-visible {
+  outline: var(--focus-ring-width) solid var(--accent);
+  outline-offset: var(--focus-ring-offset);
+}
+
+[data-ui="button"], [data-ui="input"] { height: var(--target-pointer); }
+[data-ui="button"] { padding: 0 10px; }
+[data-ui="icon-button"] { width: var(--target-pointer); height: var(--target-pointer); padding: 0; }
+[data-ui="link-button"] { padding: 0 6px; }
+[data-ui="list-row"] { padding: 0 8px; }
+[data-ui="breadcrumb"] { padding: 0 6px; }
+[data-ui="menu-item"] {
+  width: 100%; padding: 8px 10px; border: 0; background: none; color: inherit; font: inherit; text-align: left;
+}
+[data-ui="input"] { padding: 0 10px; }
+.palette-input[data-ui="input"] { height: 48px; margin: var(--focus-space); padding: 0 13px; }
+.collapsed .brand[data-ui="link-button"] { padding: 6px; }
+.collapsed .sidebar [data-ui="list-row"] { padding: 0; }
+
+@media (pointer: coarse) {
+  :is([data-ui="button"], [data-ui="icon-button"], [data-ui="link-button"], [data-ui="list-row"],
+    [data-ui="breadcrumb"], [data-ui="menu-item"], [data-ui="input"]) {
+    min-width: var(--target-coarse);
+    min-height: var(--target-coarse);
+  }
+  [data-ui="button"], [data-ui="input"] { height: var(--target-coarse); }
+  [data-ui="icon-button"] { width: var(--target-coarse); height: var(--target-coarse); }
+}
