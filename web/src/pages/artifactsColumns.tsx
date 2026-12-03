@@ -3,12 +3,12 @@ import { Link, useNavigate } from 'react-router'
 import { Glyph, composing, listStep } from '../ui'
 import { size } from '../size'
 import { shortcuts } from '../shortcuts'
-import { type Artifact, type Folder, type Listing, folderUrl, list, selectIn } from './artifactsApi'
+import { type Artifact, type Crumb, type Folder, type Listing, folderUrl, list, selectIn } from './artifactsApi'
 
 type Row = { id: string; folder: Folder; file?: undefined } | { id: string; file: Artifact; folder?: undefined }
 export const folderRow = (folder: Folder): Row => ({ id: `folder-${folder.id}`, folder })
 export const fileRow = (file: Artifact): Row => ({ id: file.id, file })
-export type FolderCommand = { folder: Folder; mode: 'rename' | 'confirm' }
+export type FolderCommand = { folder: Crumb; mode: 'rename' | 'confirm' }
 const finder = shortcuts['finder columns']
 const dragType = 'application/x-nm-artifact'
 

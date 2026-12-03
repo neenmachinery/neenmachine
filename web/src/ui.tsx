@@ -1,3 +1,4 @@
+import { modalSelector } from './Dialog'
 import { type ButtonHTMLAttributes, forwardRef, type InputHTMLAttributes, type KeyboardEvent as KeyEvent, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Link, NavLink, type LinkProps, type NavLinkProps } from 'react-router'
 import { ariaKeys, shortcuts } from './shortcuts'
@@ -87,7 +88,7 @@ export function useFinderColumns(search: string) {
 export const typing = (event: KeyboardEvent) => (event.target as HTMLElement).closest('input, textarea, select, [contenteditable=true], .menu') !== null
 
 // A modal dialog (the image viewer) is open: page layers under it (menus, forms, confirms) leave its escape alone.
-export const underModal = () => document.querySelector('dialog[open]') !== null
+export const underModal = () => document.querySelector(modalSelector) !== null
 
 // Window hotkeys match the expected Meta state and yield to text fields, menus, modals, and handled events.
 export const ignoreHotkey = (event: KeyboardEvent, metaKey = false) =>
@@ -132,7 +133,7 @@ export function Glyph({ name }: { name: string }) {
 // A modal dialog (the palette) that opens over the menu closes it too, and presses in that modal are its own.
 export function closeOnOutsidePress(inside: () => Node | null | undefined, close: () => void) {
   const inOtherModal = (target: EventTarget | null) => {
-    const modal = (target as Element | null)?.closest?.('dialog[open]')
+    const modal = (target as Element | null)?.closest?.(modalSelector)
     return !!modal && !modal.contains(inside() ?? null)
   }
   const onFocusIn = (event: FocusEvent) => inOtherModal(event.target) && close()

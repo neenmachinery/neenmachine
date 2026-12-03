@@ -694,9 +694,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .artifacts .event-kind .glyph { color: var(--muted); }
 .artifact-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 16px 0 0; }
 .folder-actions { margin-top: 12px; }
-.folder-actions :is(.actions, .rename, .confirm) { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.folder-actions .rename .input { flex: 1 1 10rem; }
-.folder-actions .form-error { margin-top: 6px; }
+.folder-actions .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .menu .folder-actions { margin: 0; }
 .confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .confirm > span:first-child { margin-right: 4px; font-size: 13px; }
@@ -741,7 +739,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .artifact-page { padding: 16px; }
   .artifact-actions > .button,
   .artifact-actions > :is(.menu-anchor, .confirm) > .button,
-  .artifact-actions + .folder-actions > :is(.actions, .rename, .confirm) > .button { min-height: var(--target); }
+  .artifact-actions + .folder-actions > .actions > .button { min-height: var(--target); }
   .html-preview-controls .button { min-height: var(--target); }
   /* The second shadow is the scrim; a tap on it lands on the page, where closeOnOutsidePress swallows it. */
   .menu, .sidebar .menu, .artifact-actions .menu { position: fixed; top: auto; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); left: 8px; width: auto; min-width: 0; max-width: none; max-height: 60dvh; translate: none; box-shadow: var(--shadow-pop), 0 0 0 100vmax var(--scrim); }
@@ -912,18 +910,62 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .resize-handle, .collapse-button, .sidebar-foot { display: none; }
 }
 
+/* Modal layers stay above route panels and below portaled choices. */
+.dialog-backdrop, .dialog {
+  position: fixed; z-index: 24; opacity: 1;
+  --ease-out: cubic-bezier(.23, 1, .32, 1);
+  transition: opacity 160ms var(--ease-out);
+}
+.dialog-backdrop { inset: 0; background: var(--scrim); }
+.dialog {
+  box-sizing: border-box; inset: 0; margin: auto; width: min(560px, calc(100% - 32px)); height: fit-content;
+  max-height: calc(100dvh - 32px); overflow: auto; overscroll-behavior: contain; padding: 16px;
+  border: 1px solid var(--line-strong); border-radius: var(--radius-float); background: var(--bg-pop); color: var(--fg);
+  box-shadow: var(--shadow-pop); font-size: 13px; overflow-wrap: anywhere;
+  transition-property: opacity, scale;
+}
+.dialog:focus { outline: none; }
+:is(.dialog, .dialog-backdrop)[data-ending-style] { transition-duration: 120ms; }
+:is(.dialog, .dialog-backdrop):is([data-starting-style], [data-ending-style]) { opacity: 0; }
+.dialog:not(.viewer):is([data-starting-style], [data-ending-style]) { scale: .97; }
+.dialog-title { margin: 0 0 12px; font-size: 15px; }
+:is(.palette, .viewer) > .dialog-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.dialog p { margin-block: 0 10px; }
+.dialog .palette-foot { margin: 0; }
+.dialog-actions { display: flex; gap: 6px; margin-top: 10px; }
+.dialog fieldset { border: 0; padding: 0; margin: 0; }
+.dialog fieldset .input { box-sizing: border-box; width: 100%; }
+@media (max-width: 700px) {
+  .dialog { inset: auto 0 0; width: 100%; max-height: calc(100dvh - max(12px, env(safe-area-inset-top)));
+    padding: 16px max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+    border-radius: var(--radius-float) var(--radius-float) 0 0; transform-origin: center bottom; }
+  .dialog .input { font-size: 16px; }
+}
+@media (max-width: 700px), (pointer: coarse) {
+  .dialog :is(.button, .input) { min-height: var(--target); min-width: var(--target); }
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.dialog, .dialog-backdrop):is([data-open], [data-closed]) { transition: none; scale: none; }
+  .viewer-stage img { transition: none; }
+}
+
 /* Artifacts: the full-screen image and video viewer (ImageViewer.tsx). Dark in both themes, like Linear's. */
 .preview-open { display: block; max-width: 100%; padding: 0; border: 0; border-radius: 4px; background: none; cursor: zoom-in; }
 .preview-larger { margin-top: 8px; }
-dialog.viewer[open] {
-  position: fixed; inset: 0; display: grid; grid-template-rows: auto 1fr; box-sizing: border-box;
-  width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0;
-  background: #0e0e10; color: #e4e5e9; overscroll-behavior: contain;
+.dialog.viewer {
+  inset: 12px; width: auto; height: auto; max-height: none; margin: 0; padding: 0; border: 0;
+  background: #0e0e10; color: #e4e5e9; overflow: hidden;
 }
-dialog.viewer::backdrop { background: none; }
+.viewer-content { display: grid; grid-template-rows: auto 1fr; height: 100%; }
+.viewer .dialog-close { color: #e4e5e9; }
+.viewer .dialog-close:hover { background: rgb(255 255 255 / .12); }
+@media (max-width: 700px) {
+  .dialog.viewer { inset: 0; border-radius: 0; }
+  .viewer-content { box-sizing: border-box; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+}
 .viewer-bar {
   display: flex; align-items: center; gap: 12px; min-width: 0; height: 48px; padding: 0 8px 0 16px;
-  padding-top: env(safe-area-inset-top); font-size: 13px;
+  font-size: 13px;
 }
 .viewer-name { overflow: hidden; min-width: 0; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .viewer-count, .viewer-status { flex: none; color: #9b9ea6; font-variant-numeric: tabular-nums; }
@@ -935,7 +977,6 @@ dialog.viewer::backdrop { background: none; }
 .viewer-zoom { min-width: 52px; }
 .viewer-button:disabled { opacity: .35; cursor: default; }
 .viewer :focus-visible { outline: 2px solid #7c86e6; outline-offset: -2px; }
-dialog.viewer:focus { outline: none; }
 .viewer-zoom-tools { display: contents; }
 @media (pointer: coarse) and (max-width: 700px) { .viewer-zoom-tools { display: none; } }
 .viewer-stage { position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden; min-height: 0; padding: 8px 16px; }
@@ -1092,30 +1133,27 @@ dialog.viewer:focus { outline: none; }
 .shortcuts dd { color: var(--fg); }
 .shortcuts-popup { overflow: auto; padding: 12px; }
 
-/* Command palette (⌘K): a modal dialog high in the window, a large filter box over the shared option rows,
-   and a quiet key hint at the foot. */
+/* Command palette: inline results and the key hint. */
 .sidebar-top .brand { margin-right: auto; }
 .collapsed .sidebar-top .brand { margin-right: 0; }
-dialog.palette {
-  box-sizing: border-box; width: min(40rem, calc(100vw - 24px)); max-width: none; max-height: calc(88dvh - 8px); margin: 12vh auto auto; padding: 0;
-  border: 0; border-radius: var(--radius-float); background: var(--bg-pop); color: var(--fg); box-shadow: var(--shadow-pop); font-size: 13px;
-}
-dialog.palette::backdrop { background: var(--scrim); }
+.dialog.palette { padding: 0; }
+.palette-footer { display: flex; justify-content: space-between; align-items: center; gap: 6px; border-top: 1px solid var(--line-soft); padding: 6px 12px; }
+.palette-footer .dialog-close { margin-left: auto; }
 .palette-body { display: flex; flex-direction: column; max-height: inherit; }
 .palette .choice-field-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .palette .choice-icon { color: var(--muted); }
 .palette .choice-check { display: none; }
 .palette-foot {
-  display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; padding: 8px 16px; border-top: 1px solid var(--line-soft); color: var(--faint); font-size: 12px;
+  display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; color: var(--faint); font-size: 12px;
 }
 .palette-foot span { display: inline-flex; align-items: center; gap: 4px; }
 @media (pointer: coarse) {
   .palette-foot { display: none; }
 }
 @media (max-width: 700px) {
-  /* Phone: keep the palette above the on-screen keyboard. */
-  dialog.palette { width: calc(100vw - 16px); max-height: calc(100dvh - 16px - env(safe-area-inset-top)); margin-top: calc(8px + env(safe-area-inset-top)); }
+  .dialog.palette { padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 }
+
 
 /* ==== tasks page (/tasks): every rule here is scoped to the tasks page or a .tasks- class ==== */
 /* The page fills the area like activity: header and filters stay put, the list and the panel scroll on their own. */
@@ -1202,13 +1240,6 @@ dialog.palette::backdrop { background: var(--scrim); }
 .tasks-comments { margin-top: 2rem; }
 .tasks-comments .comment .meta { gap: 0 1ch; }
 .tasks-comment-form { display: grid; gap: 8px; margin-top: 1rem; }
-dialog.tasks-dialog {
-  box-sizing: border-box; width: min(28rem, calc(100vw - 24px)); padding: 20px; border: 0; border-radius: 8px;
-  background: var(--bg-pop); color: var(--fg); box-shadow: var(--shadow-pop);
-}
-dialog.tasks-dialog::backdrop { background: var(--scrim); }
-.tasks-dialog h2 { margin: 0 0 12px; font-size: 15px; }
-.tasks-dialog p { margin: 0 0 10px; font-size: 13px; }
 @media (max-width: 700px) {
   /* The header wraps: title and the new button on the first line, the views under them. */
   .tasks .page-header { flex-wrap: wrap; height: auto; padding-block: 6px; gap: 6px 8px; }
@@ -1258,8 +1289,7 @@ dialog.tasks-dialog::backdrop { background: var(--scrim); }
 .finder-crumb .glyph { width: 12px; height: 12px; }
 .finder-crumb a { padding: 3px 6px; border-radius: 4px; color: inherit; }
 .finder-crumb a[aria-current] { color: var(--fg); }
-.finder-command { max-width: min(440px, calc(100% - 32px)); border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); }
-.finder-command::backdrop { background: var(--scrim); }
+
 
 /* Published pages use the shared list and preview panel. */
 .content > main.pages { display: flex; flex-direction: column; height: 100%; max-width: none; padding: 0; }
@@ -1284,9 +1314,7 @@ dialog.tasks-dialog::backdrop { background: var(--scrim); }
   .pages .panel-body { overflow: auto; }
   .pages .html-preview-frame { height: auto; min-height: 15rem; }
 }
-.publication { box-sizing: border-box; width: 440px; max-height: calc(100dvh - 32px); overflow: auto; overflow-wrap: anywhere; }
-.publication h2 { margin: 0 0 12px; font-size: 15px; }
-.publication h2:focus { outline: none; }
+.publication .choice-trigger { margin-bottom: 10px; }
 .publication :is(p, label, details, .publication-picker) { margin: 0 0 10px; }
 .publication label { display: grid; gap: 4px; }
 .publication .input { box-sizing: border-box; width: 100%; min-width: 0; }

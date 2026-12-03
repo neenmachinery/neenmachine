@@ -1,3 +1,4 @@
+import { Dialog, openDialog } from '../Dialog'
 import { type FormEvent, type KeyboardEvent as KeyEvent, type MouseEvent, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from 'react'
 import { data, Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useLocation, useNavigation, useNavigationType, useRevalidator, useSearchParams } from 'react-router'
 import { ListDetail, selectId } from '../ListDetail'
@@ -524,7 +525,7 @@ function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { projectKey: 
           <Link className="button primary" to={tickets}>open tickets</Link>
           <button type="button" className="button" onClick={() => setMode('edit')}>edit</button>
           <button type="button" className="button" disabled={writes.busy} onClick={() => void patch({ archived: !project.archived })}>{project.archived ? 'unarchive' : 'archive'}</button>
-          <button type="button" className="button danger" onClick={() => setMode('delete')}>delete</button>
+          <button type="button" className="button danger" aria-haspopup="dialog" onClick={(event) => openDialog(event, () => setMode('delete'))}>delete</button>
         </Actions>
         {writes.conflict && <Conflict what="project" editing={false} onReload={() => void reload().then(() => writes.reset())} />}
         <p className="form-error" role="alert">{writes.error}</p>
@@ -699,45 +700,39 @@ function ArcForm({ arc, project, busy, error, formRef, onSubmit, onCancel, onSav
 // The permanent delete: a modal that names what goes with the project, from the loaded counts, and sends the
 // loaded version. When the project changed meanwhile, the API refuses; the dialog shows the new counts to confirm again.
 function DeleteProject({ project, onClose, onDeleted, onChanged }: { project: Project; onClose: () => void; onDeleted: () => void; onChanged: (project: Project) => void }) {
-  const dialog = useRef<HTMLDialogElement>(null)
-  const cancel = useRef<HTMLButtonElement>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [changed, setChanged] = useState(false)
-  useEffect(() => {
-    dialog.current?.showModal()
-    // After showModal, which focuses the first button (delete): enter must not delete.
-    cancel.current?.focus()
-  }, [])
-  async function remove() {
+  async function remove(deleted: () => void) {
     setBusy(true)
     setError('')
     try {
       await request('DELETE', `${projectPath(project.key)}?version=${project.version}`, null)
-      onDeleted()
+      deleted()
       return
     } catch (error) {
       if (error instanceof ApiError && error.code === 'stale_update' && isProject(error.current)) {
         onChanged(error.current as Project)
         setChanged(true)
-      } else if (error instanceof ApiError && error.code === 'project_not_found') return onDeleted()
+      } else if (error instanceof ApiError && error.code === 'project_not_found') return deleted()
       else setError(failure(error))
     }
     setBusy(false)
   }
-  return (
-    <dialog ref={dialog} className="tasks-dialog" aria-labelledby="delete-project-title" onClose={onClose}>
-      <h2 id="delete-project-title">delete project {project.key}?</h2>
-      {changed && <p className="tasks-conflict" role="alert">this project changed since you opened it. check the counts again.</p>}
+  return <Dialog open title={`delete project ${project.key}?`} intent="danger" onOpenChange={onClose} busy={busy}
+    description={<>
       <p><strong>{plural(project.ticket_count, 'ticket')}, {plural(project.arc_count, 'arc')}, and {plural(project.doc_count, 'doc')}</strong> will be permanently deleted, with their comments.</p>
       <p className="muted">this cannot be undone. the key {project.key} cannot be used again. to hide the project but keep its content, archive it.</p>
-      <p className="form-error" role="alert">{error}</p>
+    </>}>
+    {(cancel, complete) => <>
+      {changed && <p className="tasks-conflict" role="alert">this project changed since you opened it. check the counts again.</p>}
+      {error && <p className="form-error" role="alert">{error}</p>}
       <div className="tasks-actions">
-        <button type="button" className="button danger" disabled={busy} onClick={() => void remove()}>{busy ? 'deleting…' : `delete ${project.key}`}</button>
-        <button ref={cancel} type="button" className="button ghost" disabled={busy} onClick={onClose}>cancel</button>
+        {cancel}
+        <button type="button" className="button danger" disabled={busy} onClick={() => void remove(() => complete(onDeleted))}>{busy ? 'deleting…' : `delete ${project.key}`}</button>
       </div>
-    </dialog>
-  )
+    </>}
+  </Dialog>
 }
 
 // Create (no `project`) or edit a project. The key is fixed once created.

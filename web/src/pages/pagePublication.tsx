@@ -1,6 +1,7 @@
-import { type FormEvent, type ReactNode, type RefObject, useEffect, useId, useRef, useState } from 'react'
+import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
-import { Glyph } from '../ui'
+import { Dialog, openDialog } from '../Dialog'
+import { Glyph, Select } from '../ui'
 import { CopyButton, failure } from './artifactCommands'
 import { type Artifact, type Crumb, type Listing, list, pageSize } from './artifactsApi'
 import { deletePage, pageLink, publishPage, type PublishedPage, type SourceKind } from './pagesApi'
@@ -37,51 +38,25 @@ export function PublishSource({ kind, source }: { kind: SourceKind; source: Crum
   const [open, setOpen] = useState(false)
   const command = { action: 'publish' as const, kind, source }
   return <>
-    <button type="button" className="button publish-trigger" aria-haspopup="dialog" onClick={(event) => {
-      event.currentTarget.focus()
-      setOpen(true)
-    }}>{publicationLabel(command)}</button>
+    <button type="button" className="button publish-trigger" aria-haspopup="dialog" onClick={(event) => openDialog(event, () => setOpen(true))}>{publicationLabel(command)}</button>
     {open && <Publication command={command} onClose={() => setOpen(false)} />}
   </>
-}
-
-function PublicationDialog({ dialog, title, busy, onClose, children }: {
-  dialog: RefObject<HTMLDialogElement | null>; title: string; busy: boolean; onClose: () => void; children: ReactNode
-}) {
-  const id = useId()
-  const opener = useRef<HTMLElement>(null)
-  useEffect(() => {
-    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    dialog.current!.showModal()
-  }, [dialog])
-
-  return <dialog ref={dialog} className="finder-command publication" aria-labelledby={id} onClose={(event) => {
-    if (document.activeElement === document.body || event.currentTarget.contains(document.activeElement)) opener.current?.focus({ preventScroll: true })
-    onClose()
-  }} onCancel={(event) => { if (busy) event.preventDefault() }}>
-    <h2 id={id} tabIndex={-1}>{title}</h2>
-    {children}
-  </dialog>
 }
 
 export function DeletePublication({ page, onClose, onDeleted }: {
   page: PublishedPage; onClose: () => void; onDeleted: () => void
 }) {
-  const dialog = useRef<HTMLDialogElement>(null)
-  const cancel = useRef<HTMLButtonElement>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  useEffect(() => { cancel.current?.focus() }, [])
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>, saved: () => void) {
     event.preventDefault()
     if (busy) return
     setBusy(true)
     setError('')
     try {
       await deletePage(page)
-      dialog.current?.close()
-      onDeleted()
+      saved()
     } catch (error) {
       setError(failure(error))
     } finally {
@@ -89,16 +64,16 @@ export function DeletePublication({ page, onClose, onDeleted }: {
     }
   }
 
-  return <PublicationDialog dialog={dialog} title="delete page" busy={busy} onClose={onClose}>
-    <form onSubmit={submit}>
-      <p>delete <strong>{page.title}</strong>? its published link will stop working. this cannot be undone.</p>
+  return <Dialog open title={`delete page ${page.title}?`} intent="danger" busy={busy} className="publication" onOpenChange={onClose}
+    description="its published link will stop working. this cannot be undone.">
+    {(cancel, complete) => <form onSubmit={(event) => void submit(event, () => complete(onDeleted))}>
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="actions">
-        <button ref={cancel} type="button" className="button ghost" disabled={busy} onClick={() => dialog.current?.close()}>cancel</button>
+        {cancel}
         <button type="submit" className="button danger" disabled={busy}>{busy ? 'deleting…' : 'delete page'}</button>
       </div>
-    </form>
-  </PublicationDialog>
+    </form>}
+  </Dialog>
 }
 
 function savePublication(command: Command, form: FormData, kind: 'upload' | SourceKind, source: string) {
@@ -116,22 +91,17 @@ function PublishTitle({ command, busy }: { command: Exclude<Command, { action: '
   </label>
 }
 
+const sourceKinds = [{ value: 'upload', label: 'upload file' }, { value: 'artifact', label: 'artifact' }, { value: 'folder', label: 'folder' }]
+
 export function Publication({ command, onClose, onSaved }: {
   command: Command; onClose: () => void; onSaved?: (page: PublishedPage) => void
 }) {
-  const dialog = useRef<HTMLDialogElement>(null)
   const [kind, setKind] = useState<'upload' | SourceKind>('upload')
   const [source, setSource] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [published, setPublished] = useState<PublishedPage>()
-  const errorMessage = useRef<HTMLParagraphElement>(null)
-
-  useEffect(() => { if (published) dialog.current?.querySelector('h2')?.focus() }, [published])
-  useEffect(() => { if (error) errorMessage.current?.focus() }, [error])
-
-  const close = () => dialog.current?.close()
-  async function submit(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>, saved: (page: PublishedPage) => void) {
     event.preventDefault()
     if (busy) return
     const form = new FormData(event.currentTarget)
@@ -139,9 +109,7 @@ export function Publication({ command, onClose, onSaved }: {
     setError('')
     try {
       const result = await savePublication(command, form, kind, source)
-      if (!onSaved) return setPublished(result)
-      close()
-      onSaved(result)
+      saved(result)
     } catch (error) {
       setError(failure(error))
     } finally {
@@ -150,41 +118,38 @@ export function Publication({ command, onClose, onSaved }: {
   }
 
   const label = publicationLabel(command)
-  if (published) return <PublicationDialog dialog={dialog} title="page published" busy={busy} onClose={onClose}>
-    <PageUrl url={published.url} />
-    <div className="actions">
-      <CopyPageUrl url={published.url} />
-      <Link className="button" to={pageLink(published.id)} onClick={close}>manage page</Link>
-      <button type="button" className="button ghost" onClick={close}>done</button>
-    </div>
-  </PublicationDialog>
-
-  return <PublicationDialog dialog={dialog} title={label} busy={busy} onClose={onClose}>
-    <form onSubmit={submit}>
+  return <Dialog open title={published ? 'page published' : label} busy={busy} className="publication" onOpenChange={onClose}
+    closeLabel={published ? 'done' : 'cancel'}>
+    {(cancel, complete) => published ? <>
+      <PageUrl url={published.url} />
+      <div className="actions">
+        <CopyPageUrl url={published.url} />
+        <Link className="button" to={pageLink(published.id)}>manage page</Link>
+        {cancel}
+      </div>
+    </> : <form onSubmit={(event) => void submit(event, (result) => onSaved ? complete(() => onSaved(result)) : setPublished(result))}>
       {command.action === 'publish' && <p>from <strong>{command.source.name}</strong></p>}
       {command.action === 'replace' ? <>
         <p>replace all files in <strong>{command.page.title}</strong>. its published link stays the same.</p>
-        <label>source<select aria-label="source" className="input" value={kind} disabled={busy} onChange={(event) => {
-          setKind(event.target.value as typeof kind)
+        <Select label="source" value={kind} disabled={busy} options={sourceKinds} onValueChange={(value) => {
+          setKind(value as typeof kind)
           setSource('')
           setError('')
-        }}>
-          <option value="upload">upload file</option><option value="artifact">artifact</option><option value="folder">folder</option>
-        </select></label>
+        }} />
       </> : <PublishTitle command={command} busy={busy} />}
       {command.action !== 'publish' && (kind === 'upload'
         ? <label>HTML or ZIP file<input className="input" type="file" name="file" accept=".html,.htm,.zip" required disabled={busy} /></label>
         : <SourcePicker key={kind} kind={kind} value={source} onChange={setSource} disabled={busy} />)}
       <PublishLimits />
-      {error && <p ref={errorMessage} className="form-error" role="alert" tabIndex={-1}>{error}</p>}
+      {error && <p className="form-error" role="alert">{error}</p>}
       <div className="actions">
-        <button type="button" className="button ghost" disabled={busy} onClick={close}>cancel</button>
+        {cancel}
         <button type="submit" className="button primary" disabled={busy || (kind !== 'upload' && !source)}>
           {busy ? 'publishing…' : label}
         </button>
       </div>
-    </form>
-  </PublicationDialog>
+    </form>}
+  </Dialog>
 }
 
 function SourcePicker({ kind, value, onChange, disabled }: { kind: SourceKind; value: string; onChange: (id: string) => void; disabled: boolean }) {

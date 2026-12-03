@@ -1,9 +1,8 @@
-import { type PointerEvent as ReactPointerEvent, type KeyboardEvent as ReactKeyboardEvent, useEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { type PointerEvent as ReactPointerEvent, type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useRef, useState } from 'react'
+import { Dialog, openDialog } from './Dialog'
 import { type Artifact, list } from './pages/artifactsApi'
 
-// A full-screen viewer over the whole app: a modal <dialog>, so the page behind is inert and
-// focus stays inside; closing it returns focus to the preview that opened it.
+// A full-screen media stage inside the shared modal.
 // Images: fit to the screen; click, +/-, ctrl/cmd+wheel or a pinch zooms; drag pans when zoomed;
 // 0 fits again; left/right (or a swipe) go to the previous/next image in the file's folder (not with `alone`).
 // Videos: the same overlay with a native player.
@@ -18,7 +17,6 @@ const maxScale = 8
 const folderPage = 200
 
 const icons = {
-  close: 'M4 4l8 8M12 4l-8 8',
   minus: 'M3.5 8h9',
   plus: 'M3.5 8h9M8 3.5v9',
   download: 'M8 2.5v8M4.5 7 8 10.5 11.5 7M2.5 13.5h11',
@@ -37,13 +35,12 @@ function Svg({ name }: { name: keyof typeof icons }) {
 // The image preview in the panel, full page and phone sheet: a click opens it in the viewer.
 export function ImagePreview({ artifact, alone, onError }: { artifact: Artifact; alone?: boolean; onError: () => void }) {
   const [open, setOpen] = useState(false)
-  const opener = useRef<HTMLButtonElement>(null)
   return (
     <>
-      <button ref={opener} type="button" className="preview-open" aria-label={`view ${artifact.name} larger`} title="view larger" onClick={() => setOpen(true)}>
+      <button type="button" className="preview-open" aria-label={`view ${artifact.name} larger`} title="view larger" aria-haspopup="dialog" onClick={(event) => openDialog(event, () => setOpen(true))}>
         <img src={artifact.raw_url} alt={artifact.name} onError={onError} />
       </button>
-      {open && <Viewer artifact={artifact} alone={alone} onClose={() => { setOpen(false); opener.current?.focus() }} />}
+      {open && <Viewer artifact={artifact} alone={alone} onClose={() => setOpen(false)} />}
     </>
   )
 }
@@ -52,15 +49,14 @@ export function ImagePreview({ artifact, alone, onError }: { artifact: Artifact;
 export function VideoPreview({ artifact, onError }: { artifact: Artifact; onError: () => void }) {
   const [start, setStart] = useState<number | null>(null)
   const video = useRef<HTMLVideoElement>(null)
-  const opener = useRef<HTMLButtonElement>(null)
   return (
     <>
       <video ref={video} src={artifact.raw_url} controls preload="metadata" playsInline onError={onError} />
-      <button ref={opener} type="button" className="button ghost preview-larger" onClick={() => {
+      <button type="button" className="button ghost preview-larger" aria-haspopup="dialog" onClick={(event) => openDialog(event, () => {
         video.current?.pause()
         setStart(video.current?.currentTime ?? 0)
-      }}><Svg name="expand" />open larger</button>
-      {start !== null && <Viewer artifact={artifact} start={start} onClose={() => { setStart(null); opener.current?.focus() }} />}
+      })}><Svg name="expand" />open larger</button>
+      {start !== null && <Viewer artifact={artifact} start={start} onClose={() => setStart(null)} />}
     </>
   )
 }
@@ -120,7 +116,6 @@ function useFolderImages(artifact: Artifact, alone: boolean, onMove: () => void)
 }
 
 function Viewer({ artifact, alone = false, start = 0, onClose }: { artifact: Artifact; alone?: boolean; start?: number; onClose: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null)
   const stage = useRef<HTMLDivElement>(null)
   const media = useRef<HTMLImageElement>(null)
   const isImage = artifact.kind === 'image'
@@ -131,12 +126,6 @@ function Viewer({ artifact, alone = false, start = 0, onClose }: { artifact: Art
     setState('loading')
   })
   const current = images[index] ?? artifact
-
-  useEffect(() => {
-    dialog.current?.showModal()
-    // The dialog itself, not its first button: no focus ring on open (WebKit draws one after a tap); Tab reaches the buttons.
-    dialog.current?.focus()
-  }, [])
 
   // The point under the pointer, from the stage's center (the image's resting center).
   const point = (event: { clientX: number; clientY: number }): Point => {
@@ -163,14 +152,12 @@ function Viewer({ artifact, alone = false, start = 0, onClose }: { artifact: Art
       const ratio = to / from.scale
       return bound({ scale: to, x: at.x - (at.x - from.x) * ratio, y: at.y - (at.y - from.y) * ratio })
     })
-  const close = () => dialog.current?.close()
-
   // Wheel: ctrl/cmd (and a trackpad pinch, which Chromium and Safari send as ctrl+wheel) zooms, plain wheel pans.
-  // A native listener, so preventDefault keeps the page behind from scrolling or zooming.
+  // A non-passive listener keeps wheel gestures on the image, not the browser zoom.
   const latest = useRef({ zoom, bound, point })
   latest.current = { zoom, bound, point }
-  useEffect(() => {
-    const element = stage.current
+  const setStage = useCallback((element: HTMLDivElement | null) => {
+    stage.current = element
     if (!element || !isImage) return
     const onWheel = (event: WheelEvent) => {
       event.preventDefault()
@@ -190,7 +177,7 @@ function Viewer({ artifact, alone = false, start = 0, onClose }: { artifact: Art
   }, [])
 
   // Drag pans, two fingers pinch, a horizontal swipe at fit goes to the next/previous image.
-  // A press that barely moves is a click: on the image it zooms in or back to fit, on the backdrop it closes.
+  // A press that barely moves is a click: on the image it zooms in or back to fit.
   // (Handled on pointer up, not click: the pointer capture would send the click to the stage.)
   const pointers = useRef(new Map<number, Point>())
   const gesture = useRef({ travel: 0, swipe: 0, pinch: 0, target: null as EventTarget | null })
@@ -232,23 +219,20 @@ function Viewer({ artifact, alone = false, start = 0, onClose }: { artifact: Art
       if (target === media.current) {
         if (view.scale > 1) setView(fit)
         else zoom(() => 2.5, point(event))
-      } else if (target === stage.current) close()
+      }
     } else if (event.pointerType === 'touch' && Math.abs(swipe) > 60 && Math.abs(swipe) > travel * .6) go(swipe < 0 ? 1 : -1)
   }
 
   const onKeyDown = (event: ReactKeyboardEvent) => {
-    // The page's own shortcuts (list j/k, enter, escape) must not act behind the modal.
-    event.stopPropagation()
-    if (event.metaKey || event.ctrlKey || event.altKey) return
-    const actions: Record<string, () => void> = isImage ? {
-      Escape: close,
+    if (!isImage || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
+    const actions: Record<string, () => void> = {
       ArrowLeft: () => go(-1),
       ArrowRight: () => go(1),
       '+': () => zoom((scale) => scale * 1.5),
       '=': () => zoom((scale) => scale * 1.5),
       '-': () => zoom((scale) => scale / 1.5),
       '0': () => setView(fit),
-    } : { Escape: close }
+    }
     const action = actions[event.key]
     if (!action) return
     event.preventDefault()
@@ -266,8 +250,8 @@ function Viewer({ artifact, alone = false, start = 0, onClose }: { artifact: Art
   const actual = state === 'loaded' && image?.naturalWidth ? view.scale * image.offsetWidth / image.naturalWidth : null
   const many = images.length > 1
 
-  return createPortal(
-    <dialog ref={dialog} className="viewer" tabIndex={-1} aria-label={current.name} onClose={onClose} onKeyDown={onKeyDown}>
+  return <Dialog open onOpenChange={onClose} title={current.name} className="viewer" closeLabel="close viewer" initialFocus="cancel">
+    {(cancel) => <div className="viewer-content" onKeyDown={onKeyDown}>
       <div className="viewer-bar">
         <span className="viewer-name" title={current.name}>{current.name}</span>
         {many && <span className="viewer-count">{index + 1} of {images.length}{more ? '+' : ''}</span>}
@@ -284,11 +268,11 @@ function Viewer({ artifact, alone = false, start = 0, onClose }: { artifact: Art
             </span>
           )}
           <a className="viewer-button" href={current.download_url} download={current.name} aria-label="download" title="download"><Svg name="download" /></a>
-          <button type="button" className="viewer-button" aria-label="close" title="close (esc)" onClick={close}><Svg name="close" /></button>
+          {cancel}
         </span>
       </div>
-      <div ref={stage} className={isImage ? 'viewer-stage image' : 'viewer-stage'}
-        {...(isImage ? { onPointerDown, onPointerMove, onPointerUp, onPointerCancel: onPointerUp } : { onClick: (event) => event.target === stage.current && close() })}>
+      <div ref={setStage} className={isImage ? 'viewer-stage image' : 'viewer-stage'}
+        {...(isImage ? { onPointerDown, onPointerMove, onPointerUp, onPointerCancel: onPointerUp } : {})}>
         {!isImage ? <video src={`${artifact.raw_url}#t=${start}`} controls autoPlay playsInline />
           : state === 'error' ? <p className="viewer-error" role="alert">cannot load this image. download it to open it.</p>
           : <img key={current.id} ref={media} src={current.raw_url} alt={current.name} draggable={false}
@@ -302,7 +286,6 @@ function Viewer({ artifact, alone = false, start = 0, onClose }: { artifact: Art
           </>
         )}
       </div>
-    </dialog>,
-    document.body,
-  )
+    </div>}
+  </Dialog>
 }
