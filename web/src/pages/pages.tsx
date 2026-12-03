@@ -26,8 +26,13 @@ export function Component() {
   const selected = params.get('id')
 
   useEffect(() => {
+    if (!deletedId) return
+    if (selected && selected !== deletedId) {
+      setDeletedId(undefined)
+      return
+    }
     // Let ListDetail finish its close-focus handoff before focusing the publish button.
-    if (!deletedId || selected || pages.some(({ id }) => id === deletedId)) return
+    if (selected || pages.some(({ id }) => id === deletedId)) return
     setDeletedId(undefined)
     uploadButton.current?.focus()
   }, [deletedId, pages, selected])
