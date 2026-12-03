@@ -228,6 +228,44 @@ def _register(
     items.append(item)
 
 
+def _parse_content_line(
+    structure_text: str,
+    raw: str,
+    line_number: int,
+    line_start: int,
+    saw_format: bool,
+    locations: dict[str, Location],
+    counts: dict[str, int],
+    items: list[dict[str, Any]],
+) -> bool:
+    stripped = raw.lstrip(" ")
+    if not stripped or stripped.startswith("#"):
+        return saw_format
+    token = _tokens(structure_text, raw, line_number, line_start)
+    if not saw_format:
+        if [value for value, _ in token] != ["format", "board/v1"]:
+            _fail(
+                structure_text,
+                line_number,
+                0,
+                line_start,
+                "expected 'format board/v1'",
+            )
+        return True
+    item = _record(structure_text, token, line_number, line_start)
+    _register(
+        structure_text,
+        item,
+        token,
+        line_number,
+        line_start,
+        locations,
+        counts,
+        items,
+    )
+    return True
+
+
 def _parse_lines(
     structure_text: str,
 ) -> tuple[list[dict[str, Any]], dict[str, Location]]:
@@ -239,33 +277,16 @@ def _parse_lines(
     lines = structure_text.split("\n")
     for line_number, segment in enumerate(lines, 1):
         raw_with_end = segment + ("\n" if line_number < len(lines) else "")
-        raw = segment.removesuffix("\r")
-        stripped = raw.lstrip(" ")
-        if stripped and not stripped.startswith("#"):
-            token = _tokens(structure_text, raw, line_number, line_start)
-            values = [value for value, _ in token]
-            if not saw_format:
-                if values != ["format", "board/v1"]:
-                    _fail(
-                        structure_text,
-                        line_number,
-                        0,
-                        line_start,
-                        "expected 'format board/v1'",
-                    )
-                saw_format = True
-            else:
-                item = _record(structure_text, token, line_number, line_start)
-                _register(
-                    structure_text,
-                    item,
-                    token,
-                    line_number,
-                    line_start,
-                    locations,
-                    counts,
-                    items,
-                )
+        saw_format = _parse_content_line(
+            structure_text,
+            segment.removesuffix("\r"),
+            line_number,
+            line_start,
+            saw_format,
+            locations,
+            counts,
+            items,
+        )
         line_start += len(raw_with_end)
     if not saw_format:
         _fail(structure_text, 1, 0, 0, "expected 'format board/v1'")
