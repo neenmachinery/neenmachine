@@ -16,6 +16,7 @@ from .scene import Bounds, element_bounds, validate_scene
 from .semantic import emit, parse
 
 BUSY_TIMEOUT_MS = 5000
+CHANGE_RETENTION = 10_000
 _EMPTY_STRUCTURE = {"format": "board/v1", "items": []}
 _EMPTY_LAYOUT = {"anchor": None, "items": [], "bounds": None}
 _SCHEMA = """
@@ -218,14 +219,11 @@ def _record(
     kind: str,
     author: Author,
     occurred_at: str,
-    turn: sqlite3.Row | None = None,
     *,
     event_turn_id: str | None = None,
     summary: str = "",
 ) -> None:
-    turn_view = _turn(
-        turn if turn is not None and turn["state"] in {"waiting", "active"} else None
-    )
+    turn_view = _turn(_open_turn(db, board_id))
     _insert(
         db,
         "board_events",
@@ -258,8 +256,58 @@ def _record(
         },
     )
     db.execute(
-        "DELETE FROM board_changes WHERE id NOT IN (SELECT id FROM board_changes ORDER BY id DESC LIMIT 10000)"
+        "DELETE FROM board_changes WHERE id NOT IN (SELECT id FROM board_changes ORDER BY id DESC LIMIT ?)",
+        (CHANGE_RETENTION,),
     )
+
+
+def stream_batch(board_id: str, after: int) -> dict:
+    """Read reset state or all retained changes after one global cursor."""
+    with _transaction() as db:
+        board = _board(db, board_id)
+        cursor = _cursor(db)
+        first = db.execute("SELECT MIN(id) FROM board_changes").fetchone()[0]
+        reason = None
+        if after > cursor:
+            reason = "cursor_ahead"
+        elif after and first is not None and after < first - 1:
+            reason = "cursor_pruned"
+        if reason is not None:
+            return {
+                "reset": {
+                    "board_id": board_id,
+                    "reason": reason,
+                    "current_cursor": cursor,
+                    "current_version": board["version"],
+                },
+                "events": [],
+            }
+        rows = db.execute(
+            "SELECT * FROM board_changes WHERE board_id=? AND id>? ORDER BY id",
+            (board_id, after),
+        ).fetchall()
+        return {
+            "reset": None,
+            "events": [
+                {
+                    "cursor": row["id"],
+                    "board_id": row["board_id"],
+                    "version": row["version"],
+                    "kind": row["kind"],
+                    "turn": {
+                        "state": row["turn_state"],
+                        "turn_id": row["turn_id"],
+                        "agent": row["agent_name"],
+                    },
+                    "actor": {
+                        "kind": row["actor_kind"],
+                        "name": row["actor_name"],
+                    },
+                    "summary": row["summary"],
+                }
+                for row in rows
+            ],
+        }
 
 
 def create_board(title: str, author: Author) -> dict:
@@ -545,8 +593,7 @@ def handoff(board_id: str, version: int, author: Author) -> dict:
             "UPDATE boards SET version=?,updated_at=?,updated_by=?,updated_login=? WHERE id=?",
             (next_version, now, author.name, author.login, board_id),
         )
-        turn = _open_turn(db, board_id)
-        _record(db, board_id, next_version, "agent_handoff", author, now, turn)
+        _record(db, board_id, next_version, "agent_handoff", author, now)
         return _document(db, _board(db, board_id))
 
 
@@ -584,8 +631,7 @@ def claim(board_id: str, turn_id: str, version: int, author: Author) -> dict:
             "UPDATE boards SET version=?,updated_at=?,updated_by=?,updated_login=? WHERE id=?",
             (next_version, now, author.name, author.login, board_id),
         )
-        active = _named_turn(db, board_id, turn_id)
-        _record(db, board_id, next_version, "agent_claimed", author, now, active)
+        _record(db, board_id, next_version, "agent_claimed", author, now)
         return _document(db, _board(db, board_id))
 
 
@@ -645,7 +691,6 @@ def apply_structure(
             "UPDATE board_turns SET last_version=?,summary=? WHERE id=?",
             (next_version, summary, turn_id),
         )
-        active = _named_turn(db, board_id, turn_id)
         _record(
             db,
             board_id,
@@ -653,7 +698,6 @@ def apply_structure(
             "agent_applied",
             author,
             now,
-            active,
             summary=summary,
         )
         result = _document(db, _board(db, board_id))
