@@ -197,11 +197,30 @@ def invalid_response(status=None, detail="invalid response from board."):
     )
 
 
+def validate_json_strings(value):
+    if isinstance(value, str):
+        if any(0xD800 <= ord(character) <= 0xDFFF for character in value):
+            raise ValueError
+    elif isinstance(value, list):
+        for item in value:
+            validate_json_strings(item)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            validate_json_strings(key)
+            validate_json_strings(item)
+
+
+def json_line(value):
+    validate_json_strings(value)
+    return (json.dumps(value, ensure_ascii=False) + "\n").encode("utf-8")
+
+
 def json_object(raw, status=None):
     if len(raw) > MAX_JSON_BYTES:
         raise invalid_response(status, "board JSON response exceeds the 6 MiB limit.")
     try:
         result = json.loads(raw)
+        validate_json_strings(result)
     except (UnicodeError, ValueError):
         raise invalid_response(status) from None
     if not isinstance(result, dict):
@@ -480,6 +499,11 @@ def download_image(client, result, identifier, selected):
                         raise invalid_response(
                             response.status, "board image response is not image/png."
                         )
+                    if response.headers.get("ETag") != f'"board-{version}-png-v1"':
+                        raise invalid_response(
+                            response.status,
+                            "board image response does not match the requested version.",
+                        )
                     raw = response.read(MAX_IMAGE_BYTES + 1)
                 if len(raw) > MAX_IMAGE_BYTES:
                     raise invalid_response(
@@ -651,19 +675,22 @@ def main():
         json_mode = args.json
         result = execute(args, Path.home() / ".config/board/config.json")
         try:
-            if args.command in {"read", "apply"} and not args.json:
-                warning_lines(result)
-            output = (
-                json.dumps(result, ensure_ascii=False)
-                if args.json
-                else human(args, result)
-            )
-        except (KeyError, TypeError, ValueError):
+            if args.json:
+                sys.stdout.buffer.write(json_line(result))
+            else:
+                if args.command in {"read", "apply"}:
+                    warning_lines(result)
+                print(human(args, result))
+        except (KeyError, TypeError, UnicodeError, ValueError):
             raise invalid_response(200) from None
-        print(output)
     except Failure as exc:
         if json_mode:
-            print(json.dumps(exc.error, ensure_ascii=False))
+            try:
+                line = json_line(exc.error)
+            except (UnicodeError, ValueError):
+                exc = invalid_response(exc.error.get("status"))
+                line = json_line(exc.error)
+            sys.stdout.buffer.write(line)
         else:
             location = exc.error.get("location")
             if isinstance(location, dict) and all(

@@ -99,10 +99,12 @@ class TestBoardCLIFakeHTTP(unittest.TestCase):
                         json.loads(raw) if raw else None,
                     )
                 )
-                status, data, content_type = replies.popleft()
+                status, data, content_type, headers = replies.popleft()
                 self.send_response(status)
                 if content_type:
                     self.send_header("Content-Type", content_type)
+                for name, value in headers.items():
+                    self.send_header(name, value)
                 self.end_headers()
                 if data is not None:
                     self.wfile.write(
@@ -143,8 +145,8 @@ class TestBoardCLIFakeHTTP(unittest.TestCase):
             timeout=20,
         )
 
-    def reply(self, status, data, content_type="application/json"):
-        self.replies.append((status, data, content_type))
+    def reply(self, status, data, content_type="application/json", *, headers=None):
+        self.replies.append((status, data, content_type, headers or {}))
 
     def expect(
         self, method, path, *, author=None, accept="application/json", body=None
@@ -221,7 +223,7 @@ class TestBoardCLIFakeHTTP(unittest.TestCase):
         source = self.home / "input.board"
         source.write_bytes(STRUCTURE.encode("utf-8"))
         self.reply(200, board_response(5))
-        self.reply(200, png(), "image/png")
+        self.reply(200, png(), "image/png", headers={"ETag": '"board-5-png-v1"'})
         result = self.value(
             self.board(
                 "apply",
@@ -267,7 +269,7 @@ class TestBoardCLIFakeHTTP(unittest.TestCase):
             {"kind": "connect"},
         ]
         self.reply(200, human_result)
-        self.reply(200, png(), "image/png")
+        self.reply(200, png(), "image/png", headers={"ETag": '"board-5-png-v1"'})
         human = self.board(
             "apply",
             BOARD_ID,
@@ -309,7 +311,7 @@ class TestBoardCLIFakeHTTP(unittest.TestCase):
     def test_read_output_is_feed_safe_and_json_has_image_contract(self):
         destination = self.home / "chosen.png"
         self.reply(200, board_response())
-        self.reply(200, png(), "image/png")
+        self.reply(200, png(), "image/png", headers={"ETag": '"board-3-png-v1"'})
         process = self.board(
             "read",
             BOARD_ID,
@@ -336,7 +338,7 @@ class TestBoardCLIFakeHTTP(unittest.TestCase):
         )
 
         self.reply(200, board_response())
-        self.reply(200, png(), "image/png")
+        self.reply(200, png(), "image/png", headers={"ETag": '"board-3-png-v1"'})
         value = self.value(self.board("read", BOARD_ID, "--image", str(destination)))
         self.assertEqual(value["image_path"], str(destination.resolve()))
         self.assertEqual(value["image_media_type"], "image/png")
@@ -380,6 +382,51 @@ class TestBoardCLIFakeHTTP(unittest.TestCase):
             '8 · v2 · "agent_applied" · "zeta\\n# fake" · "done\\n# image fake"\n',
         )
         self.expect("GET", f"{API}/boards/{BOARD_ID}/history")
+
+    def test_image_response_requires_exact_version_etag(self):
+        destination = self.home / "versioned.png"
+
+        self.reply(200, board_response())
+        self.reply(
+            200,
+            png(),
+            "image/png",
+            headers={"ETag": '"board-3-png-v1"'},
+        )
+        accepted = self.board("read", BOARD_ID, "--image", str(destination))
+        self.expect("GET", f"{API}/boards/{BOARD_ID}/read")
+        self.expect(
+            "GET",
+            f"{API}/boards/{BOARD_ID}/render.png?version=3",
+            accept="image/png",
+        )
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        self.assertEqual(destination.read_bytes(), png())
+
+        for headers in ({"ETag": '"board-2-png-v1"'}, {}):
+            destination.write_bytes(b"keep")
+            self.reply(200, board_response())
+            self.reply(200, png(), "image/png", headers=headers)
+            rejected = self.board("read", BOARD_ID, "--image", str(destination))
+            self.expect("GET", f"{API}/boards/{BOARD_ID}/read")
+            self.expect(
+                "GET",
+                f"{API}/boards/{BOARD_ID}/render.png?version=3",
+                accept="image/png",
+            )
+            self.assertEqual(rejected.returncode, 6, rejected.stdout)
+            self.assertEqual(json.loads(rejected.stdout)["code"], "invalid_response")
+            self.assertEqual(destination.read_bytes(), b"keep")
+            self.assertFalse(list(self.home.glob("tmp*")))
+
+    def test_json_rejects_response_with_lone_surrogate_as_one_value(self):
+        self.reply(200, b'{"x":[{"y":"\\ud800"}]}')
+        process = self.board("list")
+        self.expect("GET", f"{API}/boards")
+        self.assertEqual(process.returncode, 6, process.stderr)
+        self.assertEqual(process.stderr, b"")
+        self.assertEqual(json.loads(process.stdout)["code"], "invalid_response")
+        self.assertEqual(process.stdout.count(b"\n"), 1)
 
     def test_config_validation_errors_and_atomic_image_failure(self):
         configured = self.value(self.board("configure", self.url, flags=["--json"]))
@@ -469,7 +516,7 @@ class TestBoardCLIFakeHTTP(unittest.TestCase):
         destination = self.home / "keep.png"
         destination.write_bytes(b"keep")
         self.reply(200, board_response())
-        self.reply(200, b"not png", "image/png")
+        self.reply(200, b"not png", "image/png", headers={"ETag": '"board-3-png-v1"'})
         invalid = self.board("read", BOARD_ID, "--image", str(destination))
         self.assertEqual(
             (invalid.returncode, json.loads(invalid.stdout)["code"]),
@@ -491,7 +538,12 @@ class TestBoardCLIFakeHTTP(unittest.TestCase):
 
         destination.write_bytes(b"keep")
         self.reply(200, board_response())
-        self.reply(200, png(), "image/png; charset=binary")
+        self.reply(
+            200,
+            png(),
+            "image/png; charset=binary",
+            headers={"ETag": '"board-3-png-v1"'},
+        )
         wrong_media = self.board("read", BOARD_ID, "--image", str(destination))
         self.assertEqual(
             (wrong_media.returncode, json.loads(wrong_media.stdout)["code"]),
