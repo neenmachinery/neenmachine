@@ -160,8 +160,8 @@ export function AppShell({ pages, revision }: { pages: { path: string; name: str
       setOpen(false)
       setPalette(true)
     }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [])
 
   return (

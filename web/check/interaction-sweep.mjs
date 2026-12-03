@@ -210,9 +210,10 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
   await inspect(page, `${label} loaded`, matrix.minimum, tabKey)
   await assertScrollContainment(page, label, realWheel)
 
-  await page.keyboard.press(await paletteShortcut(page))
+  await button(page, 'go to a page or search').focus()
+  await pressPaletteShortcut(page, await paletteShortcut(page))
   const palette = modal(page, 'go to a page or search')
-  await palette.waitFor()
+  await palette.waitFor({ timeout: 5000 })
   await page.getByRole('option', { name: /home/ }).waitFor()
   await page.locator('.dialog[data-open]:not([data-starting-style])').evaluate((node) => Promise.all(node.getAnimations().map((animation) => animation.finished)))
   await inspect(page, `${label} command palette`, matrix.minimum, tabKey)
@@ -244,6 +245,16 @@ const button = (scope, name) => scope.getByRole('button', { name, exact: true })
 const modal = (page, name) => page.getByRole('dialog', { name, exact: true })
 const paletteShortcut = (page) => page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta+k' : 'Control+k')
 
+async function pressPaletteShortcut(page, shortcut) {
+  // Model a focused editor that keeps the keydown from reaching window in bubble phase.
+  await page.locator(':focus').evaluate((node) => node.addEventListener('keydown', function stop(event) {
+    if (event.key.toLowerCase() !== 'k') return
+    event.stopPropagation()
+    node.removeEventListener('keydown', stop)
+  }))
+  await page.keyboard.press(shortcut)
+}
+
 async function checkModalShortcut(page, dialog) {
   const visible = page.getByRole('dialog', { includeHidden: true }).filter({ visible: true })
   const shortcut = await paletteShortcut(page)
@@ -252,7 +263,7 @@ async function checkModalShortcut(page, dialog) {
   const before = await dialog.evaluateHandle((node) => ({ node, focus: document.activeElement, ariaHidden: node.getAttribute('aria-hidden') }))
   try {
     assert.ok(await before.evaluate(({ node, focus }) => node.contains(focus)), `${dialog}: focus must start inside the dialog`)
-    await page.keyboard.press(shortcut)
+    await pressPaletteShortcut(page, shortcut)
     assert.ok(await before.evaluate(({ node }) => node.hasAttribute('data-open')), `${dialog}: ${shortcut} closed the visible dialog`)
     assert.equal(await visible.count(), 1, `${dialog}: ${shortcut} must leave exactly one visible dialog`)
     assert.ok(await before.evaluate(({ node, ariaHidden }) => node.getAttribute('aria-hidden') === ariaHidden), `${dialog}: ${shortcut} changed aria-hidden`)
