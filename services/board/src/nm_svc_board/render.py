@@ -227,3 +227,160 @@ def render_png(
             "board renderer diagnostics did not match the document; retry shortly.",
         )
     return stdout, raster_warnings
+
+
+def semantic_elements(
+    structure: dict[str, Any], layout: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Compile persisted semantic geometry to locked Excalidraw export elements."""
+    semantic = {item["id"]: item for item in structure["items"]}
+    output: list[dict[str, Any]] = []
+
+    def common(
+        identifier: str, kind: str, x: float, y: float, width: float, height: float
+    ) -> dict[str, Any]:
+        return {
+            "id": f"agent-{identifier}-{kind}",
+            "type": kind,
+            "x": x,
+            "y": y,
+            "width": width,
+            "height": height,
+            "angle": 0,
+            "strokeColor": "#1f2023",
+            "backgroundColor": "transparent",
+            "fillStyle": "solid",
+            "strokeWidth": 1,
+            "strokeStyle": "solid",
+            "roughness": 0,
+            "opacity": 100,
+            "seed": 1,
+            "groupIds": [],
+            "frameId": None,
+            "roundness": None,
+            "boundElements": [],
+            "locked": True,
+        }
+
+    for geometry in layout.get("items", []):
+        item = semantic[geometry["id"]]
+        if item["kind"] == "connection":
+            points = geometry["points"]
+            origin_x = min(point[0] for point in points)
+            origin_y = min(point[1] for point in points)
+            element = common(
+                item["id"],
+                "arrow",
+                origin_x,
+                origin_y,
+                max(1, max(point[0] for point in points) - origin_x),
+                max(1, max(point[1] for point in points) - origin_y),
+            )
+            element.update(
+                {
+                    "points": [[x - origin_x, y - origin_y] for x, y in points],
+                    "lastCommittedPoint": None,
+                    "startBinding": None,
+                    "endBinding": None,
+                    "startArrowhead": None,
+                    "endArrowhead": "arrow",
+                    "elbowed": False,
+                }
+            )
+            output.append(element)
+            if item.get("label"):
+                label = common(
+                    item["id"] + "-label",
+                    "text",
+                    geometry["x"],
+                    geometry["y"],
+                    max(96, len(item["label"]) * 14),
+                    26,
+                )
+                label.update(
+                    {
+                        "fontSize": 20,
+                        "fontFamily": 5,
+                        "text": item["label"],
+                        "textAlign": "left",
+                        "verticalAlign": "top",
+                        "containerId": None,
+                        "originalText": item["label"],
+                        "autoResize": True,
+                        "lineHeight": 1.25,
+                    }
+                )
+                output.append(label)
+            continue
+        if item["kind"] == "text":
+            shape = common(
+                item["id"],
+                "text",
+                geometry["x"],
+                geometry["y"],
+                geometry["width"],
+                geometry["height"],
+            )
+            shape.update(
+                {
+                    "fontSize": 20,
+                    "fontFamily": 5,
+                    "text": item["text"],
+                    "textAlign": "left",
+                    "verticalAlign": "top",
+                    "containerId": None,
+                    "originalText": item["text"],
+                    "autoResize": True,
+                    "lineHeight": 1.25,
+                }
+            )
+            output.append(shape)
+            continue
+        kind = (
+            "frame"
+            if item["kind"] in {"container", "group"}
+            else "ellipse"
+            if item.get("shape") == "ellipse"
+            else "diamond"
+            if item.get("shape") == "diamond"
+            else "rectangle"
+        )
+        shape = common(
+            item["id"],
+            kind,
+            geometry["x"],
+            geometry["y"],
+            geometry["width"],
+            geometry["height"],
+        )
+        if kind == "frame":
+            shape.update(
+                {"name": item["label"], "strokeColor": "#777777", "strokeWidth": 2}
+            )
+        output.append(shape)
+        if kind == "frame":
+            continue
+        label_text = item["label"]
+        label = common(
+            item["id"] + "-label",
+            "text",
+            geometry["x"] + 12,
+            geometry["y"] + 12,
+            max(72, geometry["width"] - 24),
+            30,
+        )
+        label.update(
+            {
+                "fontSize": 20,
+                "fontFamily": 5,
+                "text": label_text,
+                "textAlign": "left",
+                "verticalAlign": "top",
+                "containerId": None,
+                "originalText": label_text,
+                "autoResize": True,
+                "lineHeight": 1.25,
+            }
+        )
+        output.append(label)
+    return output

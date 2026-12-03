@@ -9,9 +9,11 @@ from uuid import uuid4
 
 from nm_core.db import connect
 
+from .layout import local_layout, place
 from .model import Author, BoardError
-from .render import image_warnings
+from .render import image_warnings, semantic_elements
 from .scene import Bounds, element_bounds, validate_scene
+from .semantic import emit, parse
 
 BUSY_TIMEOUT_MS = 5000
 _EMPTY_STRUCTURE = {"format": "board/v1", "items": []}
@@ -190,12 +192,14 @@ def _summary(row: sqlite3.Row, turn: sqlite3.Row | None) -> dict:
 def _document(db: sqlite3.Connection, row: sqlite3.Row) -> dict:
     turn = _open_turn(db, row["id"])
     elements = json.loads(row["human_scene_json"])
-    warnings = image_warnings(elements)
+    structure = json.loads(row["structure_json"])
+    layout = json.loads(row["layout_json"])
+    warnings = image_warnings(elements + semantic_elements(structure, layout))
     return {
         **_summary(row, turn),
         "elements": elements,
-        "structure": json.loads(row["structure_json"]),
-        "layout": json.loads(row["layout_json"]),
+        "structure": structure,
+        "layout": layout,
         "change_cursor": _cursor(db),
         "image": {
             "media_type": "image/png",
@@ -213,8 +217,13 @@ def _record(
     author: Author,
     occurred_at: str,
     turn: sqlite3.Row | None = None,
+    *,
+    event_turn_id: str | None = None,
+    summary: str = "",
 ) -> None:
-    turn_view = _turn(turn)
+    turn_view = _turn(
+        turn if turn is not None and turn["state"] in {"waiting", "active"} else None
+    )
     _insert(
         db,
         "board_events",
@@ -222,11 +231,11 @@ def _record(
             "board_id": board_id,
             "version": version,
             "kind": kind,
-            "turn_id": turn_view["turn_id"],
+            "turn_id": event_turn_id or turn_view["turn_id"],
             "actor_kind": author.kind,
             "actor_name": author.name,
             "actor_login": author.login,
-            "summary": "",
+            "summary": summary,
             "occurred_at": occurred_at,
         },
     )
@@ -242,7 +251,7 @@ def _record(
             "agent_name": turn_view["agent"],
             "actor_kind": author.kind,
             "actor_name": author.name,
-            "summary": "",
+            "summary": summary,
             "occurred_at": occurred_at,
         },
     )
@@ -307,19 +316,22 @@ def _overlap(elements: list[dict], layout: dict) -> None:
         float(semantic["max_y"]),
     )
     human_bounds = [element_bounds(element) for element in elements]
-    if human_bounds:
-        combined = Bounds(
+    combined = (
+        Bounds(
             min(semantic_bounds.min_x, *(item.min_x for item in human_bounds)),
             min(semantic_bounds.min_y, *(item.min_y for item in human_bounds)),
             max(semantic_bounds.max_x, *(item.max_x for item in human_bounds)),
             max(semantic_bounds.max_y, *(item.max_y for item in human_bounds)),
         )
-        if combined.width + 96 > 4096 or combined.height + 96 > 4096:
-            raise BoardError(
-                413,
-                "board_too_large",
-                f"combined board measures {math.ceil(combined.width + 96)} × {math.ceil(combined.height + 96)} CSS pixels including padding; the limit is 4096 × 4096.",
-            )
+        if human_bounds
+        else semantic_bounds
+    )
+    if combined.width + 96 > 4096 or combined.height + 96 > 4096:
+        raise BoardError(
+            413,
+            "board_too_large",
+            f"combined board measures {math.ceil(combined.width + 96)} × {math.ceil(combined.height + 96)} CSS pixels including padding; the limit is 4096 × 4096.",
+        )
     reserved = Bounds(
         semantic_bounds.min_x - 64,
         semantic_bounds.min_y - 64,
@@ -407,7 +419,10 @@ def render_source(board_id: str, version: int) -> list[dict]:
                 f"board changed since version {version}; read version {row['version']} before retrying.",
                 _summary(row, _open_turn(db, board_id)),
             )
-        return json.loads(row["human_scene_json"])
+        elements = json.loads(row["human_scene_json"])
+        structure = json.loads(row["structure_json"])
+        layout = json.loads(row["layout_json"])
+        return elements + semantic_elements(structure, layout)
 
 
 def read_board(board_id: str) -> dict:
@@ -441,10 +456,378 @@ def read_board(board_id: str) -> dict:
                     and element.get("name")
                 ],
             },
-            "structure_text": "format board/v1\n",
+            "structure_text": emit(json.loads(row["structure_json"])),
             "image": {
                 "media_type": "image/png",
                 "url": f"/board/api/boards/{board_id}/render.png?version={row['version']}",
-                "warnings": image_warnings(elements),
+                "warnings": image_warnings(
+                    elements
+                    + semantic_elements(
+                        json.loads(row["structure_json"]),
+                        json.loads(row["layout_json"]),
+                    )
+                ),
             },
+        }
+
+
+def _require_version(db: sqlite3.Connection, row: sqlite3.Row, version: int) -> None:
+    if row["version"] != version:
+        raise BoardError(
+            409,
+            "stale_version",
+            f"board changed since version {version}; read version {row['version']} before retrying.",
+            _summary(row, _open_turn(db, row["id"])),
+        )
+
+
+def _human(author: Author) -> None:
+    if author.kind != "human":
+        raise BoardError(
+            403,
+            "agent_cannot_edit_scene",
+            "agents cannot hand off, take back, or undo a human-owned board.",
+        )
+
+
+def _agent(turn: sqlite3.Row, author: Author) -> None:
+    if author.kind != "agent":
+        raise BoardError(
+            403,
+            "human_cannot_apply",
+            "a human cannot use the agent structure interface.",
+        )
+    if turn["agent_name"] != author.name:
+        raise BoardError(
+            403,
+            "turn_owned_by_other_agent",
+            f"this turn is owned by {turn['agent_name']}.",
+        )
+
+
+def handoff(board_id: str, version: int, author: Author) -> dict:
+    _human(author)
+    with _transaction(write=True) as db:
+        row = _board(db, board_id)
+        _require_version(db, row, version)
+        if _open_turn(db, board_id) is not None:
+            raise BoardError(
+                409,
+                "turn_conflict",
+                "this board already has an open agent turn.",
+                _summary(row, _open_turn(db, board_id)),
+            )
+        turn_id, next_version, now = uuid4().hex, version + 1, _now(row["updated_at"])
+        _insert(
+            db,
+            "board_turns",
+            {
+                "id": turn_id,
+                "board_id": board_id,
+                "state": "waiting",
+                "agent_name": None,
+                "base_version": version,
+                "base_structure_json": row["structure_json"],
+                "base_layout_json": row["layout_json"],
+                "last_version": next_version,
+                "finished_version": None,
+                "summary": "",
+                "created_at": now,
+                "claimed_at": None,
+                "finished_at": None,
+                "undone_at": None,
+            },
+        )
+        db.execute(
+            "UPDATE boards SET version=?,updated_at=?,updated_by=?,updated_login=? WHERE id=?",
+            (next_version, now, author.name, author.login, board_id),
+        )
+        turn = _open_turn(db, board_id)
+        _record(db, board_id, next_version, "agent_handoff", author, now, turn)
+        return _document(db, _board(db, board_id))
+
+
+def _named_turn(db: sqlite3.Connection, board_id: str, turn_id: str) -> sqlite3.Row:
+    row = db.execute(
+        "SELECT * FROM board_turns WHERE id=? AND board_id=?", (turn_id, board_id)
+    ).fetchone()
+    if row is None:
+        raise BoardError(404, "turn_not_found", f"turn {turn_id} was not found.")
+    return row
+
+
+def claim(board_id: str, turn_id: str, version: int, author: Author) -> dict:
+    if author.kind != "agent":
+        raise BoardError(
+            403, "human_cannot_apply", "an agent identity is required to claim a turn."
+        )
+    with _transaction(write=True) as db:
+        row = _board(db, board_id)
+        _require_version(db, row, version)
+        turn = _named_turn(db, board_id, turn_id)
+        if turn["state"] != "waiting":
+            raise BoardError(
+                409,
+                "turn_conflict",
+                "only a waiting turn can be claimed.",
+                _summary(row, _open_turn(db, board_id)),
+            )
+        next_version, now = version + 1, _now(row["updated_at"])
+        db.execute(
+            "UPDATE board_turns SET state='active',agent_name=?,last_version=?,claimed_at=? WHERE id=?",
+            (author.name, next_version, now, turn_id),
+        )
+        db.execute(
+            "UPDATE boards SET version=?,updated_at=?,updated_by=?,updated_login=? WHERE id=?",
+            (next_version, now, author.name, author.login, board_id),
+        )
+        active = _named_turn(db, board_id, turn_id)
+        _record(db, board_id, next_version, "agent_claimed", author, now, active)
+        return _document(db, _board(db, board_id))
+
+
+def apply_structure(
+    board_id: str,
+    version: int,
+    turn_id: str,
+    structure_text: str,
+    summary: str,
+    author: Author,
+) -> dict:
+    with _transaction() as db:
+        initial = _board(db, board_id)
+        _require_version(db, initial, version)
+        initial_turn = _named_turn(db, board_id, turn_id)
+        if initial_turn["state"] != "active":
+            raise BoardError(
+                409,
+                "turn_conflict",
+                "the requested turn is not active.",
+                _summary(initial, _open_turn(db, board_id)),
+            )
+        _agent(initial_turn, author)
+    document = parse(structure_text)
+    local = local_layout(document)
+    with _transaction(write=True) as db:
+        row = _board(db, board_id)
+        _require_version(db, row, version)
+        turn = _named_turn(db, board_id, turn_id)
+        if turn["state"] != "active" or _open_turn(db, board_id)["id"] != turn_id:
+            raise BoardError(
+                409,
+                "turn_conflict",
+                "the requested turn is not active.",
+                _summary(row, _open_turn(db, board_id)),
+            )
+        _agent(turn, author)
+        elements = json.loads(row["human_scene_json"])
+        prior = json.loads(row["layout_json"]).get("anchor")
+        layout = place(local, elements, prior)
+        _overlap(elements, layout)
+        next_version, now = version + 1, _now(row["updated_at"])
+        db.execute(
+            "UPDATE boards SET version=?,structure_json=?,layout_json=?,updated_at=?,updated_by=?,updated_login=? WHERE id=? AND version=?",
+            (
+                next_version,
+                _json(document),
+                _json(layout),
+                now,
+                author.name,
+                author.login,
+                board_id,
+                version,
+            ),
+        )
+        db.execute(
+            "UPDATE board_turns SET last_version=?,summary=? WHERE id=?",
+            (next_version, summary, turn_id),
+        )
+        active = _named_turn(db, board_id, turn_id)
+        _record(
+            db,
+            board_id,
+            next_version,
+            "agent_applied",
+            author,
+            now,
+            active,
+            summary=summary,
+        )
+        result = _document(db, _board(db, board_id))
+        result["structure_text"] = emit(document)
+        return result
+
+
+def finish(
+    board_id: str, turn_id: str, version: int, summary: str, author: Author
+) -> dict:
+    with _transaction(write=True) as db:
+        row = _board(db, board_id)
+        _require_version(db, row, version)
+        turn = _named_turn(db, board_id, turn_id)
+        if turn["state"] != "active":
+            raise BoardError(
+                409,
+                "turn_conflict",
+                "only an active turn can finish.",
+                _summary(row, _open_turn(db, board_id)),
+            )
+        _agent(turn, author)
+        next_version, now = version + 1, _now(row["updated_at"])
+        db.execute(
+            "UPDATE board_turns SET state='finished',last_version=?,finished_version=?,summary=?,finished_at=? WHERE id=?",
+            (next_version, next_version, summary, now, turn_id),
+        )
+        db.execute(
+            "UPDATE boards SET version=?,updated_at=?,updated_by=?,updated_login=? WHERE id=?",
+            (next_version, now, author.name, author.login, board_id),
+        )
+        _record(
+            db,
+            board_id,
+            next_version,
+            "agent_finished",
+            author,
+            now,
+            event_turn_id=turn_id,
+            summary=summary,
+        )
+        return _document(db, _board(db, board_id))
+
+
+def take_back(board_id: str, turn_id: str, version: int, author: Author) -> dict:
+    _human(author)
+    with _transaction(write=True) as db:
+        row = _board(db, board_id)
+        _require_version(db, row, version)
+        turn = _named_turn(db, board_id, turn_id)
+        if turn["state"] not in {"waiting", "active"}:
+            raise BoardError(
+                409,
+                "turn_conflict",
+                "only an open turn can be taken back.",
+                _summary(row, _open_turn(db, board_id)),
+            )
+        next_version, now = version + 1, _now(row["updated_at"])
+        db.execute(
+            "UPDATE board_turns SET state='taken_back',last_version=?,undone_at=? WHERE id=?",
+            (next_version, now, turn_id),
+        )
+        db.execute(
+            "UPDATE boards SET version=?,structure_json=?,layout_json=?,updated_at=?,updated_by=?,updated_login=? WHERE id=?",
+            (
+                next_version,
+                turn["base_structure_json"],
+                turn["base_layout_json"],
+                now,
+                author.name,
+                author.login,
+                board_id,
+            ),
+        )
+        _record(
+            db,
+            board_id,
+            next_version,
+            "agent_taken_back",
+            author,
+            now,
+            event_turn_id=turn_id,
+        )
+        return _document(db, _board(db, board_id))
+
+
+def undo(board_id: str, turn_id: str, version: int, author: Author) -> dict:
+    _human(author)
+    with _transaction(write=True) as db:
+        row = _board(db, board_id)
+        _require_version(db, row, version)
+        turn = _named_turn(db, board_id, turn_id)
+        newest = db.execute(
+            "SELECT id FROM board_turns WHERE board_id=? AND state='finished' ORDER BY finished_at DESC,id DESC LIMIT 1",
+            (board_id,),
+        ).fetchone()
+        if (
+            turn["state"] != "finished"
+            or newest is None
+            or newest["id"] != turn_id
+            or turn["finished_version"] != version
+        ):
+            raise BoardError(
+                409,
+                "undo_unavailable",
+                "only the latest finished turn can be undone before newer work.",
+                _summary(row, _open_turn(db, board_id)),
+            )
+        next_version, now = version + 1, _now(row["updated_at"])
+        db.execute(
+            "UPDATE board_turns SET state='undone',last_version=?,undone_at=? WHERE id=?",
+            (next_version, now, turn_id),
+        )
+        db.execute(
+            "UPDATE boards SET version=?,structure_json=?,layout_json=?,updated_at=?,updated_by=?,updated_login=? WHERE id=?",
+            (
+                next_version,
+                turn["base_structure_json"],
+                turn["base_layout_json"],
+                now,
+                author.name,
+                author.login,
+                board_id,
+            ),
+        )
+        _record(
+            db,
+            board_id,
+            next_version,
+            "agent_undone",
+            author,
+            now,
+            event_turn_id=turn_id,
+        )
+        return _document(db, _board(db, board_id))
+
+
+def history(board_id: str, limit: int, before: int | None) -> dict:
+    with _transaction() as db:
+        board = _board(db, board_id)
+        clause, values = (
+            ("AND id < ?", (board_id, before, limit))
+            if before is not None
+            else ("", (board_id, limit))
+        )
+        rows = db.execute(
+            f"SELECT id,version,kind,turn_id,actor_kind,actor_name,summary,occurred_at FROM board_events WHERE board_id=? {clause} ORDER BY id DESC LIMIT ?",
+            values,
+        ).fetchall()
+        turn_ids = {row["turn_id"] for row in rows if row["turn_id"]}
+        notable = db.execute(
+            "SELECT id FROM board_turns WHERE board_id=? AND (state IN ('waiting','active') OR finished_at=(SELECT max(finished_at) FROM board_turns WHERE board_id=? AND finished_at IS NOT NULL))",
+            (board_id, board_id),
+        ).fetchall()
+        turn_ids.update(row["id"] for row in notable)
+        turns = []
+        if turn_ids:
+            placeholders = ",".join("?" for _ in turn_ids)
+            turn_rows = db.execute(
+                f"SELECT id,state,agent_name,base_version,last_version,finished_version,summary,created_at,claimed_at,finished_at,undone_at FROM board_turns WHERE id IN ({placeholders}) ORDER BY created_at DESC,id DESC",
+                tuple(turn_ids),
+            ).fetchall()
+            for turn in turn_rows:
+                value = dict(turn)
+                value["turn_id"] = value.pop("id")
+                value["agent"] = value.pop("agent_name")
+                value["can_take_back"] = (
+                    turn["state"] in {"waiting", "active"}
+                    and board["version"] == turn["last_version"]
+                )
+                value["can_undo"] = (
+                    turn["state"] == "finished"
+                    and board["version"] == turn["finished_version"]
+                )
+                turns.append(value)
+        return {
+            "items": [dict(row) for row in rows],
+            "turns": turns,
+            "next_before": rows[-1]["id"] if len(rows) == limit else None,
         }
