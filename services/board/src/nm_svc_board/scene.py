@@ -3,6 +3,7 @@
 import json
 import math
 import re
+import sys
 from dataclasses import dataclass
 from typing import Any
 
@@ -135,11 +136,12 @@ def _byte_length(value: str, label: str) -> int:
 def _number(
     value: Any, label: str, minimum: float | None = None, maximum: float | None = None
 ) -> float:
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float))
-        or not math.isfinite(value)
-    ):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise _invalid(f"{label} must be a finite number.")
+    if isinstance(value, int):
+        if not -sys.float_info.max <= value <= sys.float_info.max:
+            raise _invalid(f"{label} must be a finite number.")
+    elif not math.isfinite(value):
         raise _invalid(f"{label} must be a finite number.")
     number = float(value)
     if (
@@ -328,6 +330,12 @@ def _validate_line(raw: dict[str, Any], identifier: str) -> None:
     for key in ("startArrowhead", "endArrowhead"):
         if raw.get(key) not in arrowheads:
             raise _invalid(f"element {identifier} {key} is unsupported.")
+    if (
+        raw["type"] == "arrow"
+        and len(raw["points"]) == 1
+        and any(raw.get(key) is not None for key in ("startArrowhead", "endArrowhead"))
+    ):
+        raise _invalid(f"element {identifier} arrowheads require at least two points.")
 
 
 def _validate_freedraw(raw: dict[str, Any], identifier: str) -> None:
