@@ -1,13 +1,16 @@
 import { afterEach, expect, test } from 'bun:test'
-import { ApiError, get, invalidField, isPage, isProject, isTicket, isTicketSummary, parseLabels, parseLinks, request } from '../src/pages/tasksApi'
+import { ApiError, get, invalidField, isArc, isArcRef, isPage, isProject, isTicket, isTicketSummary, parseLabels, parseLinks, query, request } from '../src/pages/tasksApi'
+import { readFilters } from '../src/pages/tasks'
 
 const author = { name: 'zeta', login: null }
 const audit = { created_at: '2026-12-01T10:00:00.000000Z', updated_at: '2026-12-01T11:00:00.000000Z', created_by: author, updated_by: { name: 'henry', login: 'henry@example' } }
 const ref = { id: 'a'.repeat(32), key: 'NM', name: 'neenmachine' }
-const project = { ...ref, description: '', archived: false, version: 3, ticket_count: 2, open_ticket_count: 1, doc_count: 0, ...audit }
+const project = { ...ref, description: '', archived: false, version: 3, ticket_count: 2, open_ticket_count: 1, doc_count: 0, arc_count: 1, ...audit }
+const arcRef = { id: 'c'.repeat(32), title: 'ship arcs', status: 'active' }
+const arc = { ...arcRef, description: 'arc body', version: 2, progress: { done: 1, total: 2 }, project: ref, ...audit }
 const summary = {
   id: 'b'.repeat(32), key: 'NM-1', number: 1, title: 'ship', status: 'todo', priority: 'high', labels: ['web'],
-  comment_count: 0, version: 1, created_at: audit.created_at, updated_at: audit.updated_at, project: ref,
+  comment_count: 0, version: 1, created_at: audit.created_at, updated_at: audit.updated_at, project: ref, arc: arcRef,
 }
 const ticket = { ...summary, ...audit, body: '', links: [{ url: 'https://example.com', title: '' }] }
 
@@ -21,13 +24,21 @@ const respond = (status: number, body?: unknown) => {
 
 test('validators accept the API shapes and reject malformed ones', () => {
   expect(isProject(project)).toBe(true)
+  expect(isArcRef(arcRef)).toBe(true)
+  expect(isArc(arc)).toBe(true)
   expect(isTicket(ticket)).toBe(true)
+  expect(isTicket({ ...ticket, arc: null })).toBe(true)
   expect(isPage(isTicketSummary)({ items: [summary], total: 1, limit: 50, offset: 0 })).toBe(true)
 
   expect(isProject({ ...project, version: '3' })).toBe(false)
+  expect(isProject({ ...project, arc_count: -1 })).toBe(false)
+  expect(isArc({ ...arc, status: 'paused' })).toBe(false)
+  expect(isArc({ ...arc, progress: { done: 3, total: 2 } })).toBe(false)
+  expect(isArcRef({ ...arcRef, id: 'not-an-id' })).toBe(false)
   expect(isProject({ ...project, doc_count: -1 })).toBe(false)
   expect(isProject({ ...project, created_by: { name: 'x' } })).toBe(false)
   expect(isTicketSummary({ ...summary, status: 'started' })).toBe(false)
+  expect(isTicketSummary({ ...summary, arc: undefined })).toBe(false)
   expect(isTicketSummary({ ...summary, labels: [1] })).toBe(false)
   expect(isTicketSummary({ ...summary, updated_at: 'yesterday' })).toBe(false)
   expect(isTicketSummary({ ...summary, project: null })).toBe(false)
@@ -55,6 +66,15 @@ test('a malformed success response is rejected; a refusal keeps its code and cur
   respond(502)
   const down = await get('/projects', isPage(isProject)).catch((error) => error)
   expect([down.status, down.code, down.message]).toEqual([502, '', 'request failed (502)'])
+})
+
+test('arc URL values stay canonical', () => {
+  const id = 'c'.repeat(32)
+  expect(readFilters(new URLSearchParams({ view: 'tickets', project: 'NM', arc: 'none' })).arc).toBe('none')
+  expect(readFilters(new URLSearchParams({ view: 'tickets', project: 'NM', arc: id })).arc).toBe(id)
+  expect(readFilters(new URLSearchParams({ view: 'projects', id: 'NM', arc: 'new' })).arc).toBe('new')
+  expect(readFilters(new URLSearchParams({ view: 'tickets', arc: id.toUpperCase() })).arc).toBe('')
+  expect(query({ project: 'NM', arc: 'none' })).toBe('project=NM&arc=none')
 })
 
 test('a 422 names the field to focus; labels and links parse as typed', () => {

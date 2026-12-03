@@ -7,9 +7,9 @@ import { toast } from '../Toast'
 import { FilterMenu, Glyph, Menu, type Option, PageHeader, SearchField } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 import {
-  ApiError, type Author, type Comment, type Doc, docPath, failure, formatLinks, get, invalidField, isComment, isCommentAdded, isDoc, isPage,
-  isProject, isTicket, isTicketSummary, type Page, parseLabels, parseLinks, priorities, type Priority, type Project, projectPath, query, request,
-  type Status, statuses, type Ticket, type TicketSummary, ticketPath,
+  ApiError, type Arc, arcPath, arcStatuses, type ArcStatus, type Author, type Comment, type Doc, docPath, failure, formatLinks, get, invalidField,
+  isArc, isComment, isCommentAdded, isDoc, isPage, isProject, isTicket, isTicketSummary, type Page, parseLabels, parseLinks, priorities,
+  type Priority, type Project, projectPath, query, request, type Status, statuses, type Ticket, type TicketSummary, ticketPath,
 } from './tasksApi'
 
 const views = ['projects', 'tickets', 'docs'] as const
@@ -18,18 +18,24 @@ const pageSize = 50
 // The panel of `?id=new` is the create form of the current view; no project key, ticket key or doc id is "new".
 const NEW = 'new'
 
-const statusName = (status: Status) => status.replace('_', ' ')
+const statusName = (status: string) => status.replace('_', ' ')
 const list = (value: string | null, allowed: readonly string[]) => (value ?? '').split(',').filter((part) => allowed.includes(part))
+const arcValue = (value: string | null, view: View) => {
+  if (value === 'none' && view === 'tickets' || value === NEW && view === 'projects') return value
+  return /^[0-9a-f]{32}$/.test(value ?? '') ? value! : ''
+}
 
 // The page state in the URL. An unknown view opens tickets, the daily view of all active projects.
 export function readFilters(params: URLSearchParams) {
   const view = views.find((name) => name === params.get('view')) ?? 'tickets'
+  const project = (params.get('project') ?? '').trim().toUpperCase()
   return {
     view,
-    project: (params.get('project') ?? '').trim().toUpperCase(),
+    project,
     status: list(params.get('status'), statuses) as Status[],
     priority: list(params.get('priority'), priorities) as Priority[],
     label: (params.get('label') ?? '').trim().toLowerCase(),
+    arc: view === 'tickets' && !project ? '' : arcValue(params.get('arc'), view),
     q: params.get('q') ?? '',
     archived: params.get('archived') === 'all',
   }
@@ -37,31 +43,32 @@ export function readFilters(params: URLSearchParams) {
 type Filters = ReturnType<typeof readFilters>
 
 // A list that cannot exist (docs without a project) or whose project is gone is null.
-async function orMissing<T>(load: Promise<T>): Promise<T | null> {
+async function orMissing<T>(load: Promise<T>, codes = ['project_not_found']): Promise<T | null> {
   try {
     return await load
   } catch (error) {
-    if (error instanceof ApiError && error.code === 'project_not_found') return null
+    if (error instanceof ApiError && codes.includes(error.code)) return null
     throw error
   }
 }
 
 export async function loader({ request: { url, signal } }: LoaderFunctionArgs) {
   const filters = readFilters(new URL(url).searchParams)
-  const { view, project, q } = filters
+  const { view, project, q, arc } = filters
   if (view === 'projects') {
     const path = `/projects?${query({ q, archived: filters.archived ? 'all' : undefined, limit: String(pageSize) })}`
-    return { filters, path, projects: [] as Project[], list: await get<Page<Project>>(path, isPage(isProject), signal) }
+    return { filters, path, projects: [] as Project[], arcs: undefined as Arc[] | undefined, list: await get<Page<Project>>(path, isPage(isProject), signal) }
   }
   const path = view === 'tickets'
-    ? `/tickets?${query({ project, status: filters.status.join(','), priority: filters.priority.join(','), label: filters.label, q, limit: String(pageSize) })}`
+    ? `/tickets?${query({ project, status: filters.status.join(','), priority: filters.priority.join(','), label: filters.label, arc, q, limit: String(pageSize) })}`
     : `${projectPath(project)}/docs?${query({ q, limit: String(pageSize) })}`
   // shortcut: the project pickers load the first 500 projects; page them when there are more.
-  const [projects, rows] = await Promise.all([
+  const [projects, rows, arcs] = await Promise.all([
     get<Page<Project>>('/projects?archived=all&limit=500', isPage(isProject), signal),
-    view === 'docs' && !project ? null : orMissing(get<Page<TicketSummary | Doc>>(path, isPage(view === 'tickets' ? isTicketSummary : isDoc), signal)),
+    view === 'docs' && !project ? null : orMissing(get<Page<TicketSummary | Doc>>(path, isPage(view === 'tickets' ? isTicketSummary : isDoc), signal), ['project_not_found', 'arc_not_found']),
+    view === 'tickets' && project ? orMissing(get<Page<Arc>>(`${projectPath(project)}/arcs?limit=${pageSize}`, isPage(isArc), signal)) : null,
   ])
-  return { filters, path, projects: projects.items, list: rows }
+  return { filters, path, projects: projects.items, arcs: arcs?.items, list: rows }
 }
 
 // Moving the selection (`?id=`) keeps the loaded rows and their "more" pages; other changes reload.
@@ -122,6 +129,10 @@ const statusGlyphs: Record<Status, [string, ReactNode]> = {
 function StatusGlyph({ status }: { status: Status }) {
   const [tone, shape] = statusGlyphs[status]
   return <svg className={`glyph ${tone}`} viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">{shape}</svg>
+}
+function ArcStatusGlyph({ status }: { status: ArcStatus }) {
+  const mapped: Record<ArcStatus, Status> = { planned: 'todo', active: 'in_progress', done: 'done', canceled: 'canceled' }
+  return <StatusGlyph status={mapped[status]} />
 }
 
 const statusOptions: Option[] = statuses.map((value) => ({ value, label: statusName(value), icon: <StatusGlyph status={value} /> }))
@@ -186,6 +197,7 @@ export function Component() {
   const pickable = current?.archived ? [...active, current] : active
   const projectOptions: Option[] = pickable.map(({ key, name, archived }) => ({ value: key, label: archived ? `${name} (archived)` : name, hint: key }))
   const viewUrl = (name: View) => `/tasks?${query({ view: name, project: name === 'projects' ? undefined : project })}`
+  const arcOptions: Option[] = (data.arcs ?? []).map(({ id, title, status }) => ({ value: id, label: title, hint: statusName(status) }))
   const newLabel = { projects: 'new project', tickets: 'new ticket', docs: 'new doc' }[view]
   const pending = navigation.state === 'loading' && navigation.location.pathname === '/tasks'
   const missing = view !== 'projects' && project && !data.list
@@ -204,19 +216,22 @@ export function Component() {
 
       <div className="filter-bar" role="search" aria-label={view}>
         {view !== 'projects' && (
-          <FilterMenu label="project" value={project} active={!!project} onChange={(key) => setFilter({ project: key, id: null })}
+          <FilterMenu label="project" value={project} active={!!project} onChange={(key) => setFilter({ project: key, arc: null, id: null, tab: null })}
             options={view === 'tickets' ? [{ value: '', label: 'all active projects' }, ...projectOptions] : [...(project ? [] : [{ value: '', label: 'choose a project' }]), ...projectOptions]} />
         )}
         {view === 'tickets' && <>
+          {project && <span className="tasks-arc-filter"><FilterMenu label="arc" value={filters.arc} active={!!filters.arc}
+            onChange={(arc) => setFilter({ arc, id: null, tab: null })}
+            options={[{ value: '', label: 'all arcs' }, { value: 'none', label: 'unassigned' }, ...arcOptions]} /></span>}
           <Choices label="status" all={statusOptions} value={filters.status} onChange={(value) => setFilter({ status: value.join(',') })} />
           <Choices label="priority" all={priorityOptions} value={filters.priority} onChange={(value) => setFilter({ priority: value.join(',') })} />
           <input key={filters.label} className="input tasks-label-filter" type="search" aria-label="label" placeholder="label" defaultValue={filters.label}
             autoComplete="off" spellCheck={false} onBlur={(event) => event.target.value.trim().toLowerCase() !== filters.label && setFilter({ label: event.target.value.trim().toLowerCase() })}
             onKeyDown={(event) => event.key === 'Enter' && event.currentTarget.blur()} />
-          {(project || filters.status.length > 0 || filters.priority.length > 0 || filters.label) && (
+          {(project || filters.arc || filters.status.length > 0 || filters.priority.length > 0 || filters.label) && (
             <button type="button" className="button ghost filter-clear" onClick={(event) => {
               event.currentTarget.parentElement?.querySelector('button')?.focus()
-              setFilter({ project: null, status: null, priority: null, label: null })
+              setFilter({ project: null, arc: null, status: null, priority: null, label: null, id: null, tab: null })
             }}>clear</button>
           )}
         </>}
@@ -230,7 +245,7 @@ export function Component() {
 
       {view === 'projects' && <Projects data={data.list as Page<Project>} path={data.path} q={filters.q}
         onCreated={(project) => created(project.key, `created project ${project.key}.`)} onDeleted={(key) => deleted(`deleted project ${key}.`)} onChanged={() => void revalidate()} />}
-      {view === 'tickets' && <Tickets data={data.list as Page<TicketSummary> | null} path={data.path} filters={filters} projects={active} missing={!!missing}
+      {view === 'tickets' && <Tickets data={data.list as Page<TicketSummary> | null} path={data.path} filters={filters} projects={active} arcs={data.arcs} missing={!!missing}
         onCreated={(ticket) => created(ticket.key, `created ${ticket.key}.`)} onDeleted={(key) => deleted(`deleted ${key}.`)} onChanged={() => void revalidate()} />}
       {view === 'docs' && <Docs data={data.list as Page<Doc> | null} path={data.path} filters={filters} project={current} missing={!!missing}
         onCreated={(doc) => created(doc.id, `created ${doc.title}.`)} onDeleted={(title) => deleted(`deleted ${title}.`)} onChanged={() => void revalidate()} />}
@@ -283,26 +298,26 @@ function Projects({ data, path, q, onCreated, onDeleted, onChanged }: { data: Pa
   )
 }
 
-function Tickets({ data, path, filters, projects, missing, onCreated, onDeleted, onChanged }:
-  { data: Page<TicketSummary> | null; path: string; filters: Filters; projects: Project[]; missing: boolean } & Callbacks<Ticket>) {
+function Tickets({ data, path, filters, projects, arcs, missing, onCreated, onDeleted, onChanged }:
+  { data: Page<TicketSummary> | null; path: string; filters: Filters; projects: Project[]; arcs?: Arc[]; missing: boolean } & Callbacks<Ticket>) {
   const paging = usePaging(data, path, isTicketSummary)
   // Tickets are selected by their human key, so `?id=NM-12` opens even when NM-12 is not loaded.
   const rows = useMemo(() => paging.items.map((ticket) => ({ ...ticket, id: ticket.key })), [paging.items])
-  const filtered = filters.status.length || filters.priority.length || filters.label || filters.q
+  const filtered = filters.arc || filters.status.length || filters.priority.length || filters.label || filters.q
   return (
     <ListDetail items={rows} group={(ticket) => statusName(ticket.status)}
       title={(ticket) => <><StatusGlyph status={ticket.status} /><span className="tasks-key">{ticket.key}</span><span className="row-title">{ticket.title}</span></>}
       meta={(ticket) => <>
-        <span className="cell tasks-labels">{ticket.labels.map((label) => <span key={label} className="tasks-tag">{label}</span>)}</span>
+        <span className="cell tasks-labels">{ticket.arc && <span className="tasks-tag tasks-arc-tag">{ticket.arc.title}</span>}{ticket.labels.map((label) => <span key={label} className="tasks-tag">{label}</span>)}</span>
         <span className={`cell tasks-priority ${ticket.priority}`}>{ticket.priority === 'none' ? '' : ticket.priority}</span>
         <Cell iso={ticket.updated_at} />
       </>}
       href={() => null}
       panel={(id) => id === NEW
-        ? <TicketForm projects={projects} project={filters.project} onSaved={onCreated} />
+        ? <TicketForm projects={projects} project={filters.project} arcs={arcs} arc={filters.arc} onSaved={onCreated} />
         : <TicketPanel key={id} ticketKey={id} onChanged={onChanged} onDeleted={() => onDeleted(id)} />}>
       <p className="sr-only" aria-live="polite">{plural(paging.total, 'ticket')}</p>
-      {missing ? <p className="list-note muted">project {filters.project} does not exist. it was deleted, or the link is wrong. <Link to="/tasks">all tickets</Link></p>
+      {missing ? <p className="list-note muted">{filters.arc && filters.arc !== 'none' ? <>arc unavailable. <Link to={`/tasks?view=tickets&project=${encodeURIComponent(filters.project)}`}>choose another arc</Link>.</> : <>project {filters.project} does not exist. it was deleted, or the link is wrong. <Link to="/tasks">all tickets</Link></>}</p>
         : rows.length === 0 && (filtered || projects.length
           ? <p className="list-note muted">{filtered ? 'no tickets match these filters.' : 'no tickets yet. choose new ticket to add one.'}</p>
           : <div className="empty-state">
@@ -349,7 +364,7 @@ function useResource<T>(path: string, valid: (body: any) => boolean, item?: T) {
     }
   }
   useEffect(() => {
-    if (item) return
+    if (item || !path) return
     const controller = new AbortController()
     void reload(controller.signal)
     return () => controller.abort()
@@ -442,10 +457,14 @@ function Audit({ value }: { value: { created_at: string; updated_at: string; cre
 // ---- projects
 
 function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { projectKey: string; item?: Project; onChanged: () => void; onDeleted: () => void }) {
+  const [params, setParams] = useSearchParams()
+  const nested = arcValue(params.get('arc'), 'projects')
   const [project, setProject, reload] = useResource<Project>(projectPath(projectKey), isProject, item)
   const [mode, setMode] = useState<'view' | 'edit' | 'delete'>('view')
   const writes = useWrites('project', () => setProject('gone'))
   if (!ready(project)) return <Loading value={project} gone={`project ${projectKey} was deleted. its key cannot be used again.`} />
+  const showProject = (replace = false) => setParams((current) => { const next = new URLSearchParams(current); next.delete('arc'); return next }, { replace, preventScrollReset: true })
+  if (nested) return <ArcPanel key={nested} project={project} arcId={nested} onBack={() => showProject()} onMismatch={() => showProject(true)} onChanged={onChanged} />
 
   const patch = (fields: object) => writes.run(async () => {
     const saved = await request<Project>('PATCH', projectPath(project.key), isProject, { version: project.version, ...fields })
@@ -464,12 +483,14 @@ function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { projectKey: 
           onSubmit={(fields) => patch(fields)} onCancel={() => { writes.reset(); setMode('view') }} />
       </> : <>
         <h2>{project.name}</h2>
-        <p className="meta">
+        <p className="meta tasks-project-summary">
           <Link to={tickets}>{plural(project.ticket_count, 'ticket')}</Link>
           <span>{project.open_ticket_count} open</span>
+          <span>{plural(project.arc_count, 'arc')}</span>
           <Link to={`/tasks?view=docs&project=${encodeURIComponent(project.key)}`}>{plural(project.doc_count, 'doc')}</Link>
         </p>
         {project.description ? <Markdown text={project.description} /> : <p className="muted tasks-empty">no description.</p>}
+        <ProjectOverview project={project} />
         <Audit value={project} />
         <Actions>
           <Link className="button primary" to={tickets}>open tickets</Link>
@@ -484,6 +505,167 @@ function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { projectKey: 
         onChanged={(fresh) => { setProject(fresh); onChanged() }} />}
     </div>
   )
+}
+
+function ProjectOverview({ project }: { project: Project }) {
+  const [content, setContent] = useState<{ arcs: Page<Arc>; tickets: Page<TicketSummary> } | { error: string }>()
+  const [attempt, setAttempt] = useState(0)
+  const [retrying, setRetrying] = useState(false)
+  const focusAfterRetry = useRef(false)
+  const heading = useRef<HTMLHeadingElement>(null)
+  useEffect(() => {
+    const controller = new AbortController()
+    Promise.all([
+      get<Page<Arc>>(`${projectPath(project.key)}/arcs?limit=${pageSize}`, isPage(isArc), controller.signal),
+      get<Page<TicketSummary>>(`/tickets?${query({ project: project.key, arc: 'none', limit: String(pageSize) })}`, isPage(isTicketSummary), controller.signal),
+    ]).then(([arcs, tickets]) => setContent({ arcs, tickets })).catch((error) => { if (!controller.signal.aborted) setContent({ error: failure(error) }) })
+      .finally(() => { if (!controller.signal.aborted) setRetrying(false) })
+    return () => controller.abort()
+  }, [attempt, project.key])
+  useEffect(() => {
+    if (content && !('error' in content) && focusAfterRetry.current) {
+      focusAfterRetry.current = false
+      heading.current?.focus({ preventScroll: true })
+    }
+  }, [content])
+  const nested = (arc: string) => `/tasks?view=projects&id=${encodeURIComponent(project.key)}&arc=${encodeURIComponent(arc)}`
+  if (!content) return <p className="muted tasks-empty" role="status">loading arcs and unassigned tickets…</p>
+  if ('error' in content) return <div className="alert tasks-empty tasks-overview-error" role="alert" aria-busy={retrying}>
+    <p>{content.error}</p>
+    <button type="button" className="button" disabled={retrying} onClick={() => { focusAfterRetry.current = true; setRetrying(true); setAttempt((value) => value + 1) }}>
+      {retrying ? 'retrying…' : 'retry'}
+    </button>
+  </div>
+  return <>
+    <div className="tasks-section-heading"><h3 ref={heading} tabIndex={-1}>arcs</h3><Link className="button" data-panel-opener="new-arc" to={nested(NEW)}>new arc</Link></div>
+    {content.arcs.items.length ? <ul className="tasks-nested-list">
+      {content.arcs.items.map((arc) => <li key={arc.id}><Link className="tasks-arc-row" data-panel-opener={`arc-${arc.id}`} to={nested(arc.id)}>
+        <ArcStatusGlyph status={arc.status} /><span className="row-title">{arc.title}</span><span className="tasks-arc-meta">{statusName(arc.status)} · <Progress arc={arc} /></span>
+      </Link></li>)}
+    </ul> : <p className="muted tasks-empty">no arcs yet.</p>}
+    {content.arcs.total > content.arcs.items.length && <p className="muted tasks-hint">showing {content.arcs.items.length} of {content.arcs.total} arcs.</p>}
+    <div className="tasks-section-heading"><h3>unassigned tickets</h3><Link className="tasks-overview-all" to={`/tasks?view=tickets&project=${encodeURIComponent(project.key)}&arc=none`}>view all</Link></div>
+    {content.tickets.items.length ? <ul className="tasks-nested-list">
+      {content.tickets.items.map((ticket) => <li key={ticket.id}><Link to={`/tasks?view=tickets&project=${encodeURIComponent(project.key)}&arc=none&id=${encodeURIComponent(ticket.key)}`}>
+        <StatusGlyph status={ticket.status} /><span className="tasks-key">{ticket.key}</span><span className="row-title">{ticket.title}</span>
+      </Link></li>)}
+    </ul> : <p className="muted tasks-empty">no unassigned tickets.</p>}
+  </>
+}
+
+function Progress({ arc }: { arc: Arc }) {
+  const percent = arc.progress.total ? Math.round(arc.progress.done * 100 / arc.progress.total) : 0
+  return <span className="tasks-progress"><span>{arc.progress.done} / {arc.progress.total}</span><span className="tasks-progress-track" aria-hidden="true"><span style={{ width: `${percent}%` }} /></span></span>
+}
+
+function ArcPanel({ project, arcId, onBack, onMismatch, onChanged }: { project: Project; arcId: string; onBack: () => void; onMismatch: () => void; onChanged: () => void }) {
+  const [, setParams] = useSearchParams()
+  const [arc, setArc, reload] = useResource<Arc>(arcId === NEW ? '' : arcPath(arcId), isArc)
+  const [tickets, setTickets] = useState<Page<TicketSummary> | { error: string }>()
+  const [mode, setMode] = useState<'view' | 'edit' | 'delete'>('view')
+  const writes = useWrites('arc', () => setArc('gone'))
+  const ticketUrl = (id?: string) => `/tasks?${query({ view: 'tickets', project: project.key, arc: arcId, id })}`
+  useEffect(() => { if (ready(arc) && arc.project.key !== project.key) onMismatch() }, [arc, project.key])
+  useEffect(() => {
+    if (arcId === NEW) return
+    const controller = new AbortController()
+    get<Page<TicketSummary>>(`/tickets?${query({ project: project.key, arc: arcId, limit: String(pageSize) })}`, isPage(isTicketSummary), controller.signal)
+      .then(setTickets).catch((error) => { if (!controller.signal.aborted) setTickets({ error: failure(error) }) })
+    return () => controller.abort()
+  }, [arcId, project.key])
+  if (arcId === NEW) return <div className="tasks-panel"><button type="button" className="button ghost tasks-back" onClick={onBack}>back to project</button>
+    <ArcForm project={project} onSaved={(saved) => {
+      toast(`created arc ${saved.title}.`)
+      setParams((current) => { const next = new URLSearchParams(current); next.set('arc', saved.id); return next }, { replace: true, preventScrollReset: true })
+      onChanged()
+    }} /></div>
+  if (!ready(arc)) return <div className="tasks-panel"><button type="button" className="button ghost tasks-back" onClick={onBack}>back to project</button>
+    <Loading value={arc} gone="this arc was deleted. its tickets are now unassigned." /></div>
+
+  const patch = (fields: object) => writes.run(async () => {
+    const saved = await request<Arc>('PATCH', arcPath(arc.id), isArc, { version: arc.version, ...fields })
+    setArc(saved)
+    setMode('view')
+    onChanged()
+  })
+  const reloadCurrent = () => void reload().then((fresh) => {
+    if (!fresh) return
+    if (mode === 'edit') writes.setConflict('reloaded')
+    else { writes.reset(); setMode('view') }
+  })
+  const grouped = statuses.map((status) => [status, !tickets || 'error' in tickets ? [] : tickets.items.filter((ticket) => ticket.status === status)] as const)
+  const ticketCount = tickets && !('error' in tickets) ? tickets.total : null
+  return <div className="tasks-panel">
+    <button type="button" className="button ghost tasks-back" onClick={onBack}>back to project</button>
+    <p className="event-kind"><ArcStatusGlyph status={arc.status} /> arc <span className="tasks-key">{project.key}</span></p>
+    {mode === 'edit' ? <>
+      {writes.conflict && <Conflict what="arc" editing reloaded={writes.conflict === 'reloaded'} onReload={reloadCurrent} />}
+      <ArcForm arc={arc} project={project} busy={writes.busy} error={writes.error} formRef={writes.form}
+        onSubmit={(fields) => patch(fields)} onCancel={() => { writes.reset(); setMode('view') }} />
+    </> : <>
+      <h2>{arc.title}</h2>
+      <p className="meta"><span>{statusName(arc.status)}</span><span>{arc.progress.done} of {arc.progress.total} done</span></p>
+      {arc.description ? <Markdown text={arc.description} /> : <p className="muted tasks-empty">no description.</p>}
+      <Audit value={arc} />
+      <div className="tasks-section-heading"><h3>tickets</h3><Link className="button primary" to={ticketUrl(NEW)}>new ticket</Link></div>
+      {!tickets ? <p className="muted tasks-empty" role="status">loading tickets…</p>
+        : 'error' in tickets ? <p className="alert tasks-empty" role="alert">{tickets.error}</p>
+          : tickets.items.length ? <div className="tasks-ticket-groups">{grouped.map(([status, rows]) => rows.length > 0 && <section key={status}>
+            <h4>{statusName(status)} <span className="count">{rows.length}</span></h4>
+            <ul className="tasks-nested-list">{rows.map((ticket) => <li key={ticket.id}><Link to={ticketUrl(ticket.key)}>
+              <StatusGlyph status={ticket.status} /><span className="tasks-key">{ticket.key}</span><span className="row-title">{ticket.title}</span>
+            </Link></li>)}</ul>
+          </section>)}</div> : <p className="muted tasks-empty">no tickets in this arc.</p>}
+      {tickets && !('error' in tickets) && tickets.total > tickets.items.length && <Link className="tasks-view-all" to={ticketUrl()}>view all {tickets.total} tickets</Link>}
+      {mode === 'delete'
+        ? <Confirm text={`delete ${arc.title}? ${plural(ticketCount!, 'ticket')} will remain and become unassigned.`} busy={writes.busy} label="delete arc"
+          onCancel={() => setMode('view')} onConfirm={() => void writes.run(async () => {
+            await request('DELETE', `${arcPath(arc.id)}?version=${arc.version}`, null)
+            toast(`deleted arc ${arc.title}.`)
+            onBack()
+            onChanged()
+          })} />
+        : <Actions><button type="button" className="button" onClick={() => { writes.reset(); setMode('edit') }}>edit</button>
+          <button type="button" className="button danger" disabled={ticketCount === null} onClick={() => setMode('delete')}>delete</button></Actions>}
+      {writes.conflict && <Conflict what="arc" editing={false} onReload={reloadCurrent} />}
+      <p className="form-error" role="alert">{writes.error}</p>
+    </>}
+  </div>
+}
+
+type ArcFields = { title: string; description: string; status: ArcStatus }
+function ArcForm({ arc, project, busy, error, formRef, onSubmit, onCancel, onSaved }: {
+  arc?: Arc; project: Project; busy?: boolean; error?: string; formRef?: RefObject<HTMLFormElement | null>
+  onSubmit?: (fields: ArcFields) => void; onCancel?: () => void; onSaved?: (arc: Arc) => void
+}) {
+  const writes = useWrites('arc', () => {})
+  const [description, setDescription] = useState(arc?.description ?? '')
+  const [preview, setPreview] = useState(false)
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    const fields = { title: form.get('title') as string, description, status: form.get('status') as ArcStatus }
+    if (onSubmit) return onSubmit(fields)
+    void writes.run(async () => onSaved?.(await request<Arc>('POST', `${projectPath(project.key)}/arcs`, isArc, fields)))
+  }
+  const pending = busy ?? writes.busy
+  return <form ref={formRef ?? writes.form} className="form tasks-form" onSubmit={submit} onKeyDown={submitKey}>
+    {!arc && <h2>new arc in {project.key}</h2>}
+    <div className="field"><label className="field-label" htmlFor="arc-title">title</label>
+      <input id="arc-title" className="input" name="title" required maxLength={200} defaultValue={arc?.title} autoFocus autoComplete="off" /></div>
+    <div className="field"><label className="field-label" htmlFor="arc-status">status</label>
+      <select id="arc-status" className="select" name="status" defaultValue={arc?.status ?? 'planned'} autoComplete="off">
+        {arcStatuses.map((status) => <option key={status} value={status}>{statusName(status)}</option>)}
+      </select></div>
+    <div className="field"><div className="field-label"><label htmlFor="arc-description">description <span className="count">markdown</span></label>
+      <span className="tasks-toggle"><button type="button" className="button ghost toggle" aria-pressed={!preview} onClick={() => setPreview(false)}>write</button>
+        <button type="button" className="button ghost toggle" aria-pressed={preview} onClick={() => setPreview(true)}>preview</button></span></div>
+      <textarea id="arc-description" className="input" name="description" rows={10} maxLength={20_000} value={description} hidden={preview} onChange={(event) => setDescription(event.target.value)} />
+      {preview && (description ? <div className="tasks-preview"><Markdown text={description} /></div> : <p className="muted tasks-empty">nothing to preview.</p>)}</div>
+    <p className="form-error" role="alert">{error ?? writes.error}</p>
+    <div className="form-actions"><button type="submit" className="button primary" disabled={pending}>{pending ? 'saving…' : arc ? 'save' : 'create arc'}</button>
+      {onCancel && <button type="button" className="button ghost" disabled={pending} onClick={onCancel}>cancel</button>}</div>
+  </form>
 }
 
 // The permanent delete: a modal that names what goes with the project, from the loaded counts, and sends the
@@ -519,7 +701,7 @@ function DeleteProject({ project, onClose, onDeleted, onChanged }: { project: Pr
     <dialog ref={dialog} className="tasks-dialog" aria-labelledby="delete-project-title" onClose={onClose}>
       <h2 id="delete-project-title">delete project {project.key}?</h2>
       {changed && <p className="tasks-conflict" role="alert">this project changed since you opened it. check the counts again.</p>}
-      <p><strong>{plural(project.ticket_count, 'ticket')} and {plural(project.doc_count, 'doc')}</strong> will be permanently deleted, with their comments.</p>
+      <p><strong>{plural(project.ticket_count, 'ticket')}, {plural(project.arc_count, 'arc')}, and {plural(project.doc_count, 'doc')}</strong> will be permanently deleted, with their comments.</p>
       <p className="muted">this cannot be undone. the key {project.key} cannot be used again. to hide the project but keep its content, archive it.</p>
       <p className="form-error" role="alert">{error}</p>
       <div className="tasks-actions">
@@ -575,11 +757,25 @@ function ProjectForm({ project, busy, error, formRef, onSubmit, onCancel, onSave
 
 // ---- tickets
 
+function useProjectArcs(project: string, initial?: Arc[]) {
+  const [loaded, setLoaded] = useState<{ project: string; value: Arc[] | { error: string } }>(() => ({ project, value: initial ?? [] }))
+  useEffect(() => {
+    if (!project) return
+    if (initial !== undefined) { setLoaded({ project, value: initial }); return }
+    const controller = new AbortController()
+    get<Page<Arc>>(`${projectPath(project)}/arcs?limit=${pageSize}`, isPage(isArc), controller.signal)
+      .then((page) => setLoaded({ project, value: page.items })).catch((error) => { if (!controller.signal.aborted) setLoaded({ project, value: { error: failure(error) } }) })
+    return () => controller.abort()
+  }, [project, initial])
+  return loaded.project === project ? loaded.value : []
+}
+
 function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: string; onChanged: () => void; onDeleted: () => void }) {
   // Always fetched: the list rows have no body, links or authors.
   const [ticket, setTicket, reload] = useResource<Ticket>(ticketPath(ticketKey), isTicket)
   const [mode, setMode] = useState<'view' | 'edit' | 'delete'>('view')
   const writes = useWrites('ticket', () => setTicket('gone'))
+  const arcs = useProjectArcs(ready(ticket) ? ticket.project.key : '')
   if (!ready(ticket)) return <Loading value={ticket} gone={`${ticketKey} was deleted.`} />
 
   const patch = (fields: object) => writes.run(async () => {
@@ -605,16 +801,17 @@ function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: string; o
       {mode === 'edit' ? <>
         {writes.conflict && <Conflict what="ticket" editing reloaded={writes.conflict === 'reloaded'} onReload={reloadCurrent}>
           <details className="tasks-current"><summary>show the current ticket</summary><h3>{ticket.title}</h3>
-            <p className="meta">{statusName(ticket.status)} · {ticket.priority} priority{ticket.labels.length > 0 && ` · ${ticket.labels.join(', ')}`}</p>
+            <p className="meta">{statusName(ticket.status)} · {ticket.priority} priority{ticket.arc && ` · ${ticket.arc.title}`}{ticket.labels.length > 0 && ` · ${ticket.labels.join(', ')}`}</p>
             {ticket.body && <Markdown text={ticket.body} />}</details>
         </Conflict>}
-        <TicketForm ticket={ticket} busy={writes.busy} error={writes.error} formRef={writes.form}
+        <TicketForm ticket={ticket} arcs={Array.isArray(arcs) ? arcs : []} arcError={Array.isArray(arcs) ? '' : arcs.error} busy={writes.busy} error={writes.error} formRef={writes.form}
           onSubmit={(fields) => patch(fields)} onCancel={() => { writes.reset(); setMode('view') }} />
       </> : <>
         <h2>{ticket.title}</h2>
         <div className="tasks-controls">
           <FilterMenu label="status" value={ticket.status} options={statusOptions} onChange={(status) => void patch({ status })} />
           <FilterMenu label="priority" value={ticket.priority} options={priorityOptions} onChange={(priority) => void patch({ priority })} />
+          {ticket.arc && <Link className="tasks-tag" to={`/tasks?view=projects&id=${encodeURIComponent(ticket.project.key)}&arc=${ticket.arc.id}`}>{ticket.arc.title}</Link>}
           {ticket.labels.map((label) => <Link key={label} className="tasks-tag" to={`/tasks?view=tickets&label=${encodeURIComponent(label)}`}>{label}</Link>)}
         </div>
         {writes.conflict && <Conflict what="ticket" editing={false} onReload={reloadCurrent} />}
@@ -697,14 +894,20 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
   )
 }
 
-type TicketFields = { title: string; body: string; status: Status; priority: Priority; labels: string[]; links: { url: string; title: string }[] }
+type TicketFields = { title: string; body: string; status: Status; priority: Priority; arc_id: string | null; labels: string[]; links: { url: string; title: string }[] }
 
 // Create (with a project choice) or edit a ticket. Fields are uncontrolled, so a refused save keeps every value.
-function TicketForm({ ticket, projects, project, busy, error, formRef, onSubmit, onCancel, onSaved }: {
-  ticket?: Ticket; projects?: Project[]; project?: string; busy?: boolean; error?: string; formRef?: RefObject<HTMLFormElement | null>
+function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, arcError, busy, error, formRef, onSubmit, onCancel, onSaved }: {
+  ticket?: Ticket; projects?: Project[]; project?: string; arcs?: Arc[]; arc?: string; arcError?: string; busy?: boolean; error?: string; formRef?: RefObject<HTMLFormElement | null>
   onSubmit?: (fields: TicketFields) => void; onCancel?: () => void; onSaved?: (ticket: Ticket) => void
 }) {
   const writes = useWrites('ticket', () => {})
+  const firstProject = projects?.some(({ key }) => key === project) ? project! : projects?.[0]?.key
+  const [chosenProject, setChosenProject] = useState(firstProject ?? ticket?.project.key ?? '')
+  const initialProject = firstProject ?? ticket?.project.key
+  const availableArcs = useProjectArcs(chosenProject, chosenProject === initialProject ? initialArcs : undefined)
+  const startingArc = arc && arc !== 'none' && initialArcs?.some(({ id }) => id === arc) ? arc : ticket?.arc?.id ?? ''
+  const [chosenArc, setChosenArc] = useState(startingArc)
   if (projects && !projects.length) {
     return <>
       <h2>new ticket</h2>
@@ -719,24 +922,33 @@ function TicketForm({ ticket, projects, project, busy, error, formRef, onSubmit,
     const form = new FormData(event.currentTarget)
     const fields: TicketFields = {
       title: form.get('title') as string, body: form.get('body') as string, status: form.get('status') as Status, priority: form.get('priority') as Priority,
-      labels: parseLabels(form.get('labels') as string), links: parseLinks(form.get('links') as string),
+      arc_id: (form.get('arc_id') as string) || null, labels: parseLabels(form.get('labels') as string), links: parseLinks(form.get('links') as string),
     }
     if (onSubmit) return onSubmit(fields)
     void writes.run(async () => onSaved?.(await request<Ticket>('POST', `${projectPath(form.get('project') as string)}/tickets`, isTicket, fields)))
   }
   const pending = busy ?? writes.busy
-  const chosen = projects?.some(({ key }) => key === project) ? project : projects?.[0]?.key
+  const listedArcs = Array.isArray(availableArcs) ? availableArcs : []
   return (
     <form ref={formRef ?? writes.form} className="form tasks-form" onSubmit={submit} onKeyDown={submitKey}>
       {!ticket && <h2>new ticket</h2>}
       {projects && (
         <div className="field">
           <label className="field-label" htmlFor="ticket-project">project</label>
-          <select id="ticket-project" className="select" name="project" defaultValue={chosen}>
+          <select id="ticket-project" className="select" name="project" value={chosenProject} autoComplete="off" onChange={(event) => { setChosenProject(event.target.value); setChosenArc('') }}>
             {projects.map(({ key, name }) => <option key={key} value={key}>{name} ({key})</option>)}
           </select>
         </div>
       )}
+      <div className="field">
+        <label className="field-label" htmlFor="ticket-arc">arc</label>
+        <select id="ticket-arc" className="select" name="arc_id" value={chosenArc} autoComplete="off" onChange={(event) => setChosenArc(event.target.value)}>
+          <option value="">unassigned</option>
+          {ticket?.arc && !listedArcs.some(({ id }) => id === ticket.arc?.id) && <option value={ticket.arc.id}>{ticket.arc.title} ({statusName(ticket.arc.status)})</option>}
+          {listedArcs.map((item) => <option key={item.id} value={item.id}>{item.title} ({statusName(item.status)})</option>)}
+        </select>
+        {(arcError || !Array.isArray(availableArcs)) && <p className="form-error" role="alert">{arcError || (availableArcs as { error: string }).error}</p>}
+      </div>
       <div className="field">
         <label className="field-label" htmlFor="ticket-title">title</label>
         <input id="ticket-title" className="input" name="title" required maxLength={200} defaultValue={ticket?.title} autoFocus autoComplete="off" />
