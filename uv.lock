@@ -9,6 +9,7 @@ members = [
     "neenmachine-platform",
     "neenmachine-service-activity",
     "neenmachine-service-artifacts",
+    "neenmachine-service-board",
     "neenmachine-service-hello",
     "neenmachine-service-relay",
     "neenmachine-service-tasks",
@@ -169,6 +170,7 @@ dependencies = [
     { name = "neenmachine-platform" },
     { name = "neenmachine-service-activity" },
     { name = "neenmachine-service-artifacts" },
+    { name = "neenmachine-service-board" },
     { name = "neenmachine-service-hello" },
     { name = "neenmachine-service-relay" },
     { name = "neenmachine-service-tasks" },
@@ -188,6 +190,7 @@ requires-dist = [
     { name = "neenmachine-platform", editable = "platform" },
     { name = "neenmachine-service-activity", editable = "services/activity" },
     { name = "neenmachine-service-artifacts", editable = "services/artifacts" },
+    { name = "neenmachine-service-board", editable = "services/board" },
     { name = "neenmachine-service-hello", editable = "services/hello" },
     { name = "neenmachine-service-relay", editable = "services/relay" },
     { name = "neenmachine-service-tasks", editable = "services/tasks" },
@@ -256,6 +259,17 @@ requires-dist = [
     { name = "neenmachine-core", editable = "core" },
     { name = "python-multipart", specifier = ">=0.0.34" },
 ]
+
+[[package]]
+name = "neenmachine-service-board"
+version = "0.1.0"
+source = { editable = "services/board" }
+dependencies = [
+    { name = "neenmachine-core" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "neenmachine-core", editable = "core" }]
 
 [[package]]
 name = "neenmachine-service-hello"

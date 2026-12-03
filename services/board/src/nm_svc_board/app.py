@@ -1,0 +1,139 @@
+"""Guarded JSON board interface and bounded PNG delivery."""
+
+import logging
+from asyncio import to_thread
+from contextlib import asynccontextmanager
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, FastAPI, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, Response
+from nm_core.logging import configure_logging
+from nm_core.web import install_guard
+
+from . import storage
+from .model import MAX_INTEGER, Author, BoardCreate, BoardError, HumanSave
+from .render import font_manifest, render_png
+
+logger = logging.getLogger("nm_core.board")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    configure_logging("board")
+    await to_thread(font_manifest)
+    await to_thread(storage.initialize)
+    yield
+
+
+app = FastAPI(lifespan=lifespan, openapi_url=None, redirect_slashes=False)
+install_guard(app)
+api = APIRouter(prefix="/board/api")
+
+
+@app.middleware("http")
+async def no_store(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.exception_handler(BoardError)
+async def board_error(request: Request, exc: BoardError):
+    return JSONResponse(exc.body, status_code=exc.status)
+
+
+@app.exception_handler(RequestValidationError)
+async def request_error(request: Request, exc: RequestValidationError):
+    details = []
+    for error in exc.errors():
+        location = ".".join(str(part) for part in error["loc"] if part != "body")
+        details.append(f"{location}: {error['msg']}" if location else error["msg"])
+    return JSONResponse(
+        {"code": "invalid_request", "detail": "; ".join(details)}, status_code=422
+    )
+
+
+@app.exception_handler(Exception)
+async def unexpected_error(request: Request, exc: Exception):
+    logger.exception("unexpected board request failure", exc_info=exc)
+    return JSONResponse(
+        {"code": "internal_error", "detail": "board could not complete the request."},
+        status_code=500,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+def _author(request: Request) -> Author:
+    logins = request.headers.getlist("tailscale-user-login")
+    login = (logins[0] or None) if len(logins) == 1 else None
+    claims = request.headers.getlist("x-neenmachine-author")
+    if not claims:
+        return Author(login or "local", login, "human")
+    claim = claims[0].strip()
+    if len(claims) != 1 or not 1 <= len(claim) <= 100 or not claims[0].isprintable():
+        raise BoardError(
+            422,
+            "invalid_request",
+            "X-Neenmachine-Author must be a single name of 1–100 printable characters.",
+        )
+    return Author(claim, login, "agent")
+
+
+def _json_only(request: Request) -> None:
+    if (
+        request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        != "application/json"
+    ):
+        raise BoardError(
+            415, "unsupported_media_type", "board mutations require application/json."
+        )
+
+
+Actor = Annotated[Author, Depends(_author)]
+JsonOnly = Annotated[None, Depends(_json_only)]
+Limit = Annotated[int, Query(ge=1, le=50)]
+Offset = Annotated[int, Query(ge=0, le=MAX_INTEGER)]
+Version = Annotated[int, Query(ge=1, le=MAX_INTEGER)]
+
+
+@app.get("/board/healthz")
+def healthz():
+    return {"status": "ok"}
+
+
+@api.get("/boards")
+def boards(limit: Limit = 50, offset: Offset = 0):
+    return storage.list_boards(limit, offset)
+
+
+@api.post("/boards", status_code=201)
+def create_board(payload: BoardCreate, author: Actor, content_type: JsonOnly):
+    return storage.create_board(payload.title, author)
+
+
+@api.get("/boards/{board_id}/document")
+def document(board_id: str):
+    return storage.get_document(board_id)
+
+
+@api.put("/boards/{board_id}/human")
+def save_human(
+    board_id: str, payload: HumanSave, author: Actor, content_type: JsonOnly
+):
+    return storage.save_human(board_id, payload.version, payload.elements, author)
+
+
+@api.get("/boards/{board_id}/read")
+def read_board(board_id: str):
+    return storage.read_board(board_id)
+
+
+@api.get("/boards/{board_id}/render.png")
+def render(board_id: str, version: Version):
+    elements = storage.render_source(board_id, version)
+    png, _ = render_png(elements)
+    return Response(png, media_type="image/png")
+
+
+app.include_router(api)
