@@ -229,17 +229,7 @@ def _validate_roundness(raw: dict[str, Any], identifier: str) -> None:
         )
 
 
-def _validate_common(raw: dict[str, Any], index: int, kind: str) -> str:
-    allowed = frozenset(_COMMON + _TYPE_FIELDS[kind])
-    unknown = set(raw) - allowed - _TRANSIENT
-    if unknown:
-        raise _invalid(f"element {index} has unknown field {min(unknown)}.")
-    missing = _REQUIRED - set(raw)
-    if missing:
-        raise _invalid(f"element {index} is missing {min(missing)}.")
-    identifier = raw["id"]
-    if not isinstance(identifier, str) or not _ID.fullmatch(identifier):
-        raise _invalid(f"element {index} has an invalid id.")
+def _validate_geometry(raw: dict[str, Any], identifier: str) -> None:
     for key in ("x", "y"):
         _coordinate(raw[key], f"element {identifier} {key}")
     _number(raw["angle"], f"element {identifier} angle", -math.tau, math.tau)
@@ -248,6 +238,10 @@ def _validate_common(raw: dict[str, Any], index: int, kind: str) -> str:
     for key in ("strokeWidth", "roughness"):
         _number(raw[key], f"element {identifier} {key}", 0, 100)
     _number(raw["opacity"], f"element {identifier} opacity", 0, 100)
+    _validate_roundness(raw, identifier)
+
+
+def _validate_style(raw: dict[str, Any], identifier: str) -> None:
     if isinstance(raw["seed"], bool) or not isinstance(raw["seed"], int):
         raise _invalid(f"element {identifier} seed must be an integer.")
     for key in ("strokeColor", "backgroundColor"):
@@ -257,6 +251,9 @@ def _validate_common(raw: dict[str, Any], index: int, kind: str) -> str:
         "strokeStyle"
     ] not in {"solid", "dashed", "dotted"}:
         raise _invalid(f"element {identifier} has an unsupported style.")
+
+
+def _validate_membership(raw: dict[str, Any], identifier: str) -> None:
     if (
         not isinstance(raw["groupIds"], list)
         or any(
@@ -273,7 +270,21 @@ def _validate_common(raw: dict[str, Any], index: int, kind: str) -> str:
     _validate_bound_elements(raw, identifier)
     if "locked" in raw and not isinstance(raw["locked"], bool):
         raise _invalid(f"element {identifier} locked must be boolean.")
-    _validate_roundness(raw, identifier)
+
+
+def _validate_common(raw: dict[str, Any], index: int, kind: str) -> str:
+    unknown = set(raw) - frozenset(_COMMON + _TYPE_FIELDS[kind]) - _TRANSIENT
+    if unknown:
+        raise _invalid(f"element {index} has unknown field {min(unknown)}.")
+    missing = _REQUIRED - set(raw)
+    if missing:
+        raise _invalid(f"element {index} is missing {min(missing)}.")
+    identifier = raw["id"]
+    if not isinstance(identifier, str) or not _ID.fullmatch(identifier):
+        raise _invalid(f"element {index} has an invalid id.")
+    _validate_geometry(raw, identifier)
+    _validate_style(raw, identifier)
+    _validate_membership(raw, identifier)
     return identifier
 
 
