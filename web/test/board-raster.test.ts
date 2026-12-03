@@ -63,6 +63,7 @@ describe('authoritative board export', () => {
     await expect(renderBoard(new TextEncoder().encode('{'))).rejects.toThrow('valid UTF-8 JSON')
     await expect(renderBoard(input(fontPath, { scale: 3 }))).rejects.toThrow('input fields are invalid')
     await expect(renderBoard(input(fontPath, { extra: true }))).rejects.toThrow('input keys must be exactly')
+    await expect(renderBoard(input(fontPath, { elements: [shape('oversized', 'rectangle', 0, 0, 3000, 3000)] }))).rejects.toThrow('raster dimensions exceed')
     await expect(renderBoard(new Uint8Array(4 * 1024 * 1024 + 1))).rejects.toThrow('input size is outside')
   })
 

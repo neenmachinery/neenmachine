@@ -206,8 +206,12 @@ async function loadManifest(fontPath: string): Promise<Manifest> {
   return manifest
 }
 
-function validateRasterOutput(png: Uint8Array, width: number, height: number): void {
+function validateDimensions(width: number, height: number): void {
   if (width < 1 || height < 1 || width > MAX_DIMENSION || height > MAX_DIMENSION || width * height > MAX_PIXELS) throw new Error('raster dimensions exceed 2048 per side or 4194304 pixels')
+}
+
+function validateRasterOutput(png: Uint8Array, width: number, height: number): void {
+  validateDimensions(width, height)
   if (png.byteLength > MAX_OUTPUT_BYTES || ![137, 80, 78, 71, 13, 10, 26, 10].every((byte, index) => png[index] === byte)) throw new Error('renderer output is not a bounded PNG')
 }
 
@@ -223,6 +227,7 @@ export async function renderBoard(inputBytes: Uint8Array): Promise<{ png: Uint8A
   const width = Math.ceil(Number(svgNode.attributes.get('width')))
   const height = Math.ceil(Number(svgNode.attributes.get('height')))
   if (!Number.isFinite(width) || !Number.isFinite(height)) throw new Error('export dimensions are invalid')
+  validateDimensions(width, height)
   svgNode.setAttribute('width', width)
   svgNode.setAttribute('height', height)
   const serialized = sanitizeExport(svgNode)
