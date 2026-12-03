@@ -34,6 +34,7 @@ neenmachine-service-tasks = { workspace = true }
 
 [tool.uv.workspace]
 members = ["core", "platform", "services/*"]
+exclude = ["services/board"]
 
 [tool.ruff]
 target-version = "py312"
