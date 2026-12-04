@@ -4,7 +4,10 @@ from pathlib import Path
 
 import pytest
 
-_ARTIFACTS = Path(__file__).resolve().parents[1] / "services" / "artifacts"
+_SERVICES = Path(__file__).resolve().parents[1] / "services"
+# Code that reads or writes a schema that grows by ADD COLUMN must name its columns.
+# Task tests still write their own synthetic tables positionally, so only tasks code is audited.
+_AUDITED = [_SERVICES / "artifacts", _SERVICES / "tasks/src", _SERVICES / "tasks/check"]
 _IDENTIFIER = r'(?:\w+\b|"quoted"|\{[^{}]*\}|%s)'
 _TARGET = rf"{_IDENTIFIER}(?:\s*\.\s*{_IDENTIFIER})?"
 _POSITIONAL_INSERT = re.compile(
@@ -68,11 +71,14 @@ def _violations(path):
                 yield f"line {node.lineno}: {message}"
 
 
-def test_artifact_sql_names_columns():
+@pytest.mark.parametrize(
+    "root", _AUDITED, ids=lambda root: str(root.relative_to(_SERVICES))
+)
+def test_service_sql_names_columns(root):
     problems = sorted(
         {
-            f"{path.relative_to(_ARTIFACTS)}: {message}"
-            for path in _ARTIFACTS.rglob("*")
+            f"{path.relative_to(root)}: {message}"
+            for path in root.rglob("*")
             if path.suffix in {".py", ".sql"}
             for message in _violations(path)
         }
