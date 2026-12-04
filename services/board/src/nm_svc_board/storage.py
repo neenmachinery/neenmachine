@@ -835,6 +835,25 @@ def undo(board_id: str, turn_id: str, version: int, author: Author) -> dict:
         return _document(db, _board(db, board_id))
 
 
+def _semantic_changes(base: dict, current: dict) -> list[dict[str, str]]:
+    before = {item["id"]: item for item in base["items"]}
+    after = {item["id"]: item for item in current["items"]}
+    return [
+        {
+            "id": item_id,
+            "status": (
+                "added"
+                if item_id not in before
+                else "removed"
+                if item_id not in after
+                else "changed"
+            ),
+        }
+        for item_id in sorted(before.keys() | after.keys())
+        if before.get(item_id) != after.get(item_id)
+    ]
+
+
 def history(board_id: str, limit: int, before: int | None) -> dict:
     with _transaction() as db:
         board = _board(db, board_id)
@@ -852,18 +871,29 @@ def history(board_id: str, limit: int, before: int | None) -> dict:
             "SELECT id FROM board_turns WHERE board_id=? AND (state IN ('waiting','active') OR finished_at=(SELECT max(finished_at) FROM board_turns WHERE board_id=? AND finished_at IS NOT NULL))",
             (board_id, board_id),
         ).fetchall()
-        turn_ids.update(row["id"] for row in notable)
+        notable_ids = {row["id"] for row in notable}
+        turn_ids.update(notable_ids)
         turns = []
         if turn_ids:
             placeholders = ",".join("?" for _ in turn_ids)
             turn_rows = db.execute(
-                f"SELECT id,state,agent_name,base_version,last_version,finished_version,summary,created_at,claimed_at,finished_at,undone_at FROM board_turns WHERE id IN ({placeholders}) ORDER BY created_at DESC,id DESC",
+                f"SELECT id,state,agent_name,base_version,base_structure_json,last_version,finished_version,summary,created_at,claimed_at,finished_at,undone_at FROM board_turns WHERE id IN ({placeholders}) ORDER BY created_at DESC,id DESC",
                 tuple(turn_ids),
             ).fetchall()
+            current_structure = json.loads(board["structure_json"])
+            open_turn = next(
+                (turn for turn in turn_rows if turn["state"] in {"waiting", "active"}),
+                None,
+            )
+            finished_lineage_current = (
+                open_turn is None
+                or json.loads(open_turn["base_structure_json"]) == current_structure
+            )
             for turn in turn_rows:
                 value = dict(turn)
                 value["turn_id"] = value.pop("id")
                 value["agent"] = value.pop("agent_name")
+                base_structure = json.loads(value.pop("base_structure_json"))
                 value["can_take_back"] = (
                     turn["state"] in {"waiting", "active"}
                     and board["version"] == turn["last_version"]
@@ -871,6 +901,26 @@ def history(board_id: str, limit: int, before: int | None) -> dict:
                 value["can_undo"] = (
                     turn["state"] == "finished"
                     and board["version"] == turn["finished_version"]
+                )
+                value["apply_count"] = db.execute(
+                    "SELECT count(*) FROM board_events WHERE board_id=? AND turn_id=? AND kind='agent_applied'",
+                    (board_id, turn["id"]),
+                ).fetchone()[0]
+                live_review = turn["id"] in notable_ids and (
+                    turn["state"] in {"waiting", "active"}
+                    or (turn["state"] == "finished" and finished_lineage_current)
+                )
+                value["changes"] = (
+                    _semantic_changes(base_structure, current_structure)
+                    if live_review
+                    else None
+                )
+                value["undo_unavailable_reason"] = (
+                    "newer work exists; this turn can no longer be undone."
+                    if turn["id"] in notable_ids
+                    and turn["state"] == "finished"
+                    and not value["can_undo"]
+                    else None
                 )
                 turns.append(value)
         return {
