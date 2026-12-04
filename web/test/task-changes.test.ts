@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test'
 import { focusManager, InfiniteQueryObserver, MutationObserver, onlineManager, QueryClient, QueryObserver } from '@tanstack/react-query'
-import { serverVersion, taskChangeFeed, ticketListQuery, ticketQuery, ticketStatusChange } from '../src/pages/tasksQuery'
+import { type FeedState, serverVersion, taskChangeFeed, ticketListQuery, ticketQuery, ticketStatusChange } from '../src/pages/tasksQuery'
 import type { Status, TaskChange, Ticket } from '../src/pages/tasksApi'
 
 const time = '2026-12-02T00:00:00.000000Z'
@@ -12,7 +12,11 @@ const make = (n: number, fields: Partial<Ticket> = {}): Ticket => ({
   comment_count: 0, created_at: time, updated_at: time, created_by: author, updated_by: author, ...fields,
 })
 const rank: Status[] = ['canceled', 'done', 'in_progress', 'todo', 'backlog']
+// Queue order: status group, then newest first.
+const queue = (a: Ticket, b: Ticket) => rank.indexOf(b.status) - rank.indexOf(a.status) || b.number - a.number
 const path = '/tickets?limit=50'
+const project = { id: projectId, key: 'NM', name: 'test', description: '', archived: false, version: 1, ticket_count: 0, open_ticket_count: 0,
+  doc_count: 0, arc_count: 0, created_at: time, updated_at: time, created_by: author, updated_by: author }
 
 // The tasks API as the feed and the queries use it: tickets, a PATCH that bumps versions, and the change log.
 function server() {
@@ -20,6 +24,8 @@ function server() {
   const changes: TaskChange[] = []
   let pruned = 0, failing = false
   const requests: string[] = []
+  // A cursor keeps the queue position of the row it was made from, as the server's keyset cursor does.
+  const cursors = new Map<string, Ticket>()
   const log = (ticket: Ticket, op: TaskChange['op']) => changes.push({ id: changes.length + 1, entity_type: 'ticket', entity_id: ticket.id,
     project_id: projectId, op, version: op === 'delete' ? null : ticket.version, occurred_at: time })
   const write = (ticket: Ticket, op: TaskChange['op'] = 'update') => {
@@ -43,10 +49,17 @@ function server() {
       return Response.json({ items, next_cursor: items.at(-1)?.id ?? cursor, has_more: cursor + 200 < high, reset_required: false })
     }
     if (route === '/tickets') {
-      const items = [...tickets.values()].sort((a, b) => rank.indexOf(b.status) - rank.indexOf(a.status) || b.number - a.number)
-        .map(({ body: _b, links: _l, created_by: _c, updated_by: _u, ...summary }) => summary)
-      return Response.json({ items, next_cursor: null, has_more: false })
+      // Pages by limit; the cursor is the key of the last row returned; `id` keeps only those tickets.
+      const limit = Number(url.searchParams.get('limit')), after = url.searchParams.get('cursor'), ids = url.searchParams.get('id')?.split(',')
+      const all = [...tickets.values()].sort(queue)
+        .filter((ticket) => !after || queue(ticket, cursors.get(after)!) > 0)
+        .filter((ticket) => !ids || ids.includes(ticket.id))
+      const items = all.slice(0, limit).map(({ body: _b, links: _l, created_by: _c, updated_by: _u, ...summary }) => summary)
+      const more = all.length > limit
+      if (more) cursors.set(items.at(-1)!.key, tickets.get(items.at(-1)!.key)!)
+      return Response.json({ items, next_cursor: more ? items.at(-1)!.key : null, has_more: more })
     }
+    if (route === '/projects/NM') return Response.json(project)
     const key = decodeURIComponent(route.split('/')[2])
     if (!tickets.has(key)) return Response.json({ code: 'ticket_not_found', detail: 'gone' }, { status: 404 })
     if (init.method === 'PATCH') {
@@ -56,22 +69,26 @@ function server() {
     }
     return Response.json(tickets.get(key))
   }) as typeof fetch
+  const rename = (name: string) => {
+    project.name = name
+    changes.push({ id: changes.length + 1, entity_type: 'project', entity_id: projectId, project_id: projectId, op: 'update', version: 2, occurred_at: time })
+  }
   return {
-    tickets, changes, requests, write, edit,
+    tickets, changes, requests, write, edit, rename,
     prune: () => { pruned = changes.length },
     fail: (value: boolean) => { failing = value },
   }
 }
 
 // One tab: a QueryClient with the ticket list and one detail mounted, and its feed on a manual clock.
-async function tab(start: number | null, { atTop = () => true, dirty = (_key: string) => false } = {}) {
+async function tab(start: number | null, { atTop = () => true, dirty = (_key: string) => false, list: listPath = path } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity, retry: false } } })
-  const list = new InfiniteQueryObserver(client, ticketListQuery(client, path))
+  const list = new InfiniteQueryObserver(client, ticketListQuery(client, listPath))
   const detail = new QueryObserver(client, ticketQuery(client, 'NM-1'))
   const off = [list.subscribe(() => {}), detail.subscribe(() => {})]
   await until(() => list.getCurrentResult().isSuccess && detail.getCurrentResult().isSuccess)
   const timers: { ms: number; run: () => void; canceled: boolean }[] = []
-  const states: { paused: boolean; updates: number }[] = []
+  const states: FeedState[] = []
   const feed = taskChangeFeed(client, start, {
     atTop: () => atTop(), dirty: (key) => dirty(key), onState: (state) => states.push(state),
     schedule: (run, ms) => {
@@ -81,13 +98,14 @@ async function tab(start: number | null, { atTop = () => true, dirty = (_key: st
     },
   })
   const rows = () => list.getCurrentResult().data!.flatMap((page) => page!.items.map(({ key, title, status, version }) => `${key} ${title} ${status} v${version}`))
+  const names = () => list.getCurrentResult().data!.flatMap((page) => page!.items.map(({ project }) => project.name))
   // Run the newest pending timer, as the clock would, and wait for its poll to schedule the next one.
   const tick = async () => {
     const count = timers.length
     timers.at(-1)!.run()
     await until(() => timers.length > count)
   }
-  return { client, feed, timers, states, rows, tick, detail: () => detail.getCurrentResult().data,
+  return { client, feed, timers, states, rows, names, tick, refetch: () => list.refetch(), detail: () => detail.getCurrentResult().data,
     close: () => { feed.stop(); off.forEach((stop) => stop()); client.clear() } }
 }
 
@@ -164,7 +182,7 @@ test('failures back off to 30 s with a paused status; offline keeps stale rows a
     api.fail(true)
     for (let n = 0; n < 5; n++) await a.tick()
     expect(a.timers.map(({ ms }) => ms)).toEqual([2000, 4000, 8000, 16000, 30000, 30000])
-    expect(a.states.at(-1)).toEqual({ paused: true, updates: 0 })
+    expect(a.states.at(-1)).toEqual({ paused: 'failed', updates: 0 })
     expect(a.rows()).toEqual(['NM-1 ticket 1 todo v1'])
 
     onlineManager.setOnline(false)
@@ -177,7 +195,7 @@ test('failures back off to 30 s with a paused status; offline keeps stale rows a
     api.fail(false)
     api.edit('NM-1', { title: 'back online' })
     onlineManager.setOnline(true)
-    await until(() => a.states.at(-1)?.paused === false)
+    await until(() => a.states.at(-1)?.paused === null)
     expect(a.timers.at(-1)!.ms).toBe(2000)
     expect(a.rows()).toEqual(['NM-1 back online todo v2'])
   } finally { a.close() }
@@ -213,18 +231,18 @@ test('a dirty selected ticket keeps its detail and learns the newer version; mov
     expect(serverVersion(a.client, make(1).id)).toBe(2)
     // The in-place title edit shows in the list; the new row waits for the reader.
     expect(a.rows()).toEqual(['NM-1 from elsewhere todo v2'])
-    expect(a.states.at(-1)).toEqual({ paused: false, updates: 1 })
+    expect(a.states.at(-1)).toEqual({ paused: null, updates: 1 })
 
     await a.feed.showUpdates()
-    expect(a.states.at(-1)).toEqual({ paused: false, updates: 0 })
+    expect(a.states.at(-1)).toEqual({ paused: null, updates: 0 })
     expect(a.rows()).toEqual(['NM-2 ticket 2 todo v1', 'NM-1 from elsewhere todo v2'])
 
     top = true
     api.write(make(1), 'delete')
     await a.tick()
     expect(a.rows()).toEqual(['NM-2 ticket 2 todo v1'])
-    expect(serverVersion(a.client, make(1).id)).toBe(Number.MAX_SAFE_INTEGER)
-    expect(a.detail()?.title).toBe('ticket 1')
+    // The panel keeps the open form and its draft; the query only says the ticket is gone.
+    expect(a.detail()).toBeNull()
   } finally { a.close() }
 })
 
@@ -245,4 +263,65 @@ test('two tabs converge on one write through the overlay', async () => {
     expect(b.rows()).toEqual(expected)
     expect(b.detail()).toEqual(api.tickets.get('NM-1'))
   } finally { a.close(); b.close() }
+})
+
+test('N updates counts each ticket once, only for changes to the loaded list; renames apply in place; a refetch clears it', async () => {
+  const api = server()
+  for (let n = 1; n <= 4; n++) api.write(make(n), 'create')
+  const a = await tab(4, { atTop: () => false, list: '/tickets?limit=2' })
+  try {
+    await until(() => a.timers.length === 1)
+    expect(a.rows()).toEqual(['NM-4 ticket 4 todo v1', 'NM-3 ticket 3 todo v1'])
+    // An edit to an unloaded ticket, a new ticket beyond the loaded page, and a project rename move no loaded row.
+    api.edit('NM-2', { title: 'unloaded' })
+    api.write(make(5, { status: 'canceled' }), 'create')
+    api.rename('renamed')
+    await a.tick()
+    api.edit('NM-2', { title: 'unloaded again' })
+    await a.tick()
+    expect(a.states.at(-1)?.updates).toBe(0)
+    expect(a.names()).toEqual(['renamed', 'renamed'])
+
+    // A loaded row that changes status counts once, however often it changes; a new ticket in the loaded range counts.
+    api.edit('NM-4', { status: 'in_progress' })
+    await a.tick()
+    api.edit('NM-4', { priority: 'high' })
+    api.write(make(6), 'create')
+    await a.tick()
+    expect(a.states.at(-1)?.updates).toBe(2)
+    expect(a.rows()).toEqual(['NM-4 ticket 4 todo v1', 'NM-3 ticket 3 todo v1'])
+
+    // A refetch (the focus backstop) applies them, so the count clears.
+    await a.refetch()
+    expect(a.rows()).toEqual(['NM-6 ticket 6 todo v1', 'NM-3 ticket 3 todo v1'])
+    expect(a.states.at(-1)?.updates).toBe(0)
+  } finally { a.close() }
+})
+
+test('the feed does not read a ticket again when this tab holds that version (its own write)', async () => {
+  const api = server()
+  api.write(make(1), 'create')
+  const a = await tab(1)
+  try {
+    await until(() => a.timers.length === 1)
+    await new MutationObserver(a.client, ticketStatusChange(a.client)).mutate({ ticket: a.detail()!, fields: { status: 'done' } })
+    const reads = () => api.requests.filter((request) => request === 'GET /tickets/NM-1').length
+    const before = reads()
+    await a.tick()
+    expect(a.rows()).toEqual(['NM-1 ticket 1 done v2'])
+    expect(reads()).toBe(before)
+  } finally { a.close() }
+})
+
+test('offline shows the quiet paused status before any request fails', async () => {
+  const api = server()
+  api.write(make(1), 'create')
+  const a = await tab(1)
+  try {
+    await until(() => a.timers.length === 1)
+    onlineManager.setOnline(false)
+    expect(a.states.at(-1)).toEqual({ paused: 'offline', updates: 0 })
+    onlineManager.setOnline(true)
+    await until(() => a.states.at(-1)?.paused === null)
+  } finally { a.close() }
 })

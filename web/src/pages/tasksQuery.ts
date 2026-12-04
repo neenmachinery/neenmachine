@@ -2,7 +2,7 @@ import { isWriteRefusal, UnknownWrite } from '../api'
 import { focusManager, type InfiniteData, infiniteQueryOptions, mutationOptions, onlineManager, type Query, queryOptions, type QueryClient, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { FieldPatches } from '../fieldPatches'
-import { ApiError, type ChangePage, failure, get, isChangePage, isTicket, isTicketPage, request, type Status, type TaskChange, type Ticket, type TicketPage, type TicketSummary, ticketPath } from './tasksApi'
+import { ApiError, type Arc, arcPath, type ChangePage, failure, get, isArc, isChangePage, isProject, isTicket, isTicketPage, type Project, projectPath, request, type Status, type TaskChange, type Ticket, type TicketPage, type TicketSummary, ticketPath } from './tasksApi'
 
 const root = ['tickets'] as const
 const ledgers = new WeakMap<QueryClient, FieldPatches>()
@@ -184,14 +184,13 @@ export function useServerVersion(id: string) {
 }
 
 const rowsOf = (read: Read): TicketSummary[] => !read.raw.value ? [] : read.raw.kind === 'ticket' ? [read.raw.value] : read.raw.value.items
-const cachedTicket = (query: Query, id: string) => reads(query.state.data as Cached | undefined).flatMap(rowsOf).find((row) => row.id === id)
+const rowsIn = (query: Query) => reads(query.state.data as Cached | undefined).flatMap(rowsOf)
 const isList = (query: Query) => query.queryKey[1] === 'list'
-// Whether a list can hold a ticket of this project: unfiltered, or filtered to it (known from a loaded row).
-function listsProject(query: Query, projectId: string) {
-  if (!new URLSearchParams(String(query.queryKey[2]).split('?')[1]).get('project')) return true
-  const row = reads(query.state.data as Cached | undefined).flatMap(rowsOf)[0]
-  return !row || row.project.id === projectId
-}
+const ticketQueries = (client: QueryClient) => client.getQueryCache().findAll({ queryKey: root })
+const orGone = <T>(load: Promise<T>, ...codes: string[]) => load.catch((error) => {
+  if (error instanceof ApiError && codes.includes(error.code)) return null
+  throw error
+})
 // Rewrite the server layer of every read in one query; the overlay is projected again over it.
 function rewrite(client: QueryClient, query: Query, change: (raw: Payload) => Payload) {
   client.setQueryData<Cached>(query.queryKey, (data) => remap(data, (read) => {
@@ -199,58 +198,103 @@ function rewrite(client: QueryClient, query: Query, change: (raw: Payload) => Pa
     return raw === read.raw ? read : { raw, fence: read.fence, shown: project(client, raw, read.fence) }
   }))
 }
-function remove(client: QueryClient, queries: Query[], id: string, dirty: (key: string) => boolean) {
-  for (const query of queries) {
-    if (!cachedTicket(query, id)) continue
-    if (!isList(query) && dirty(String(query.queryKey[2]))) markNewer(client, id, Number.MAX_SAFE_INTEGER)
-    else rewrite(client, query, (raw) => raw.kind === 'ticket' ? { ...raw, value: null }
-      : raw.value ? { ...raw, value: { ...raw.value, items: raw.value.items.filter((row) => row.id !== id) } } : raw)
+// Change or drop (null) cached rows in every ticket query, in place: no row moves.
+function mapRows(client: QueryClient, change: <T extends TicketSummary>(row: T) => T | null) {
+  for (const query of ticketQueries(client)) rewrite(client, query, (raw) => {
+    if (!raw.value) return raw
+    if (raw.kind === 'ticket') {
+      const value = change(raw.value)
+      return value === raw.value ? raw : { ...raw, value }
+    }
+    const items = raw.value.items.map((row) => change(row))
+    return items.every((row, n) => row === raw.value!.items[n]) ? raw
+      : { ...raw, value: { ...raw.value, items: items.filter((row): row is TicketSummary => row !== null) } }
+  })
+}
+const remove = (client: QueryClient, id: string) => mapRows(client, (row) => row.id === id ? null : row)
+
+type Batch = {
+  client: QueryClient; dirty: (key: string) => boolean; signal?: AbortSignal
+  created: Set<string>; inserted: string[]; moved: Map<string, number>
+}
+
+// A project rename shows on its cached rows at once.
+async function changeProject({ client, signal }: Batch, change: TaskChange) {
+  const row = change.op === 'update' && ticketQueries(client).flatMap(rowsIn).find(({ project }) => project.id === change.project_id)
+  if (!row) return
+  const fresh = await orGone(get<Project>(projectPath(row.project.key), isProject, signal), 'project_not_found')
+  if (fresh) mapRows(client, (row) => row.project.id === fresh.id && row.project.name !== fresh.name ? { ...row, project: { ...row.project, name: fresh.name } } : row)
+}
+
+// An arc rename shows on its cached rows at once; a deleted arc leaves its tickets unassigned (with no new ticket versions).
+async function changeArc({ client, signal }: Batch, change: TaskChange) {
+  if (change.op === 'delete') return mapRows(client, (row) => row.arc?.id === change.entity_id ? { ...row, arc: null } : row)
+  if (change.op !== 'update' || !ticketQueries(client).flatMap(rowsIn).some(({ arc }) => arc?.id === change.entity_id)) return
+  const fresh = await orGone(get<Arc>(arcPath(change.entity_id), isArc, signal), 'arc_not_found')
+  if (fresh) mapRows(client, (row) => row.arc?.id === fresh.id && (row.arc.title !== fresh.title || row.arc.status !== fresh.status)
+    ? { ...row, arc: { id: fresh.id, title: fresh.title, status: fresh.status } } : row)
+}
+
+// A loaded ticket is read again: an edit that keeps its row in place applies at once, a status or priority change
+// waits as a move of the active list, and a dirty detail keeps its draft. Edits to unloaded tickets wait for the
+// focus refetch; new ones are checked against the active lists after the batch.
+async function changeTicket(batch: Batch, change: TaskChange) {
+  const { client, dirty, signal } = batch
+  if (change.op === 'delete') return remove(client, change.entity_id)
+  const known = ticketQueries(client).flatMap(rowsIn).filter((row) => row.id === change.entity_id)
+  if (!known.length) return void (batch.created.has(change.entity_id) && batch.inserted.push(change.entity_id))
+  // This tab already holds this version, for example its own write.
+  if (known.some((row) => row.version >= change.version!)) return
+  const fresh = await orGone(get<Ticket>(ticketPath(known[0].key), isTicket, signal), 'ticket_not_found')
+  if (!fresh) return remove(client, change.entity_id)
+  const { body: _body, links: _links, created_by: _by, updated_by: _updatedBy, ...summary } = fresh
+  for (const query of ticketQueries(client)) {
+    const row = rowsIn(query).find(({ id }) => id === fresh.id)
+    if (!row || row.version >= fresh.version) continue
+    if (!isList(query)) {
+      if (dirty(String(query.queryKey[2]))) markNewer(client, fresh.id, fresh.version)
+      else rewrite(client, query, (raw) => raw.kind === 'ticket' ? { ...raw, value: fresh } : raw)
+    } else if (row.status === fresh.status && row.priority === fresh.priority) {
+      rewrite(client, query, (raw) => raw.kind === 'list' && raw.value
+        ? { ...raw, value: { ...raw.value, items: raw.value.items.map((item) => item.id === fresh.id ? summary : item) } } : raw)
+    } else if (query.isActive()) batch.moved.set(fresh.id, fresh.version)
   }
 }
 
-// Merge one batch into the ticket caches. Returns how many changes would insert or move list rows: the
-// caller shows those now or buffers them. Edits that keep a row in place, and deletes, apply at once.
-export async function applyTaskChanges(client: QueryClient, changes: TaskChange[], dirty: (key: string) => boolean, signal?: AbortSignal) {
-  const latest = new Map(changes.map((change) => [`${change.entity_type}:${change.entity_id}`, change]))
-  let moves = 0
-  for (const change of latest.values()) {
-    const queries = client.getQueryCache().findAll({ queryKey: root })
-    const lists = queries.filter(isList)
-    if (change.entity_type !== 'ticket') {
-      // Arc and project names show on ticket rows, and a deleted arc unassigns tickets without new versions.
-      if (!(change.entity_type === 'arc' && change.op !== 'create') && !(change.entity_type === 'project' && change.op === 'update')) continue
-      await client.invalidateQueries({ queryKey: [...root, 'ticket'], predicate: (query) =>
-        reads(query.state.data as Cached | undefined).some((read) => rowsOf(read)[0]?.project.id === change.project_id) && !dirty(String(query.queryKey[2])) })
-      if (lists.some((query) => listsProject(query, change.project_id))) moves++
-      continue
+// New tickets count only where an active list's filter holds them within its loaded pages: the server answers
+// which of them the list holds, and which of those lie beyond its last loaded page.
+async function countInserts({ client, signal, inserted, moved }: Batch) {
+  if (!inserted.length) return
+  for (const query of ticketQueries(client).filter((query) => isList(query) && query.isActive())) {
+    const [route, search] = String(query.queryKey[2]).split('?')
+    const ask = async (cursor?: string | null) => {
+      const params = new URLSearchParams(search)
+      params.set('limit', '200')
+      params.set('id', inserted.join(','))
+      if (cursor) params.set('cursor', cursor)
+      const page = await orGone(get<TicketPage>(`${route}?${params}`, isTicketPage, signal), 'project_not_found', 'arc_not_found')
+      return page?.items.map(({ id }) => id) ?? []
     }
-    if (change.op === 'delete') { remove(client, queries, change.entity_id, dirty); continue }
-    const known = queries.map((query) => cachedTicket(query, change.entity_id)).filter((row) => !!row)
-    if (known.some((row) => row.version >= change.version!)) continue
-    if (!known.length) {
-      if (lists.some((query) => listsProject(query, change.project_id))) moves++
-      continue
-    }
-    const fresh = await get<Ticket>(ticketPath(known[0].key), isTicket, signal).catch((error) => {
-      if (error instanceof ApiError && error.code === 'ticket_not_found') return null
-      throw error
-    })
-    if (!fresh) { remove(client, queries, change.entity_id, dirty); continue }
-    const { body: _body, links: _links, created_by: _by, updated_by: _updatedBy, ...summary } = fresh
-    let moved = false
-    for (const query of queries) {
-      const row = cachedTicket(query, fresh.id)
-      if (!row || row.version >= fresh.version) continue
-      if (!isList(query)) {
-        if (dirty(String(query.queryKey[2]))) markNewer(client, fresh.id, fresh.version)
-        else rewrite(client, query, (raw) => raw.kind === 'ticket' ? { ...raw, value: fresh } : raw)
-      } else if (row.status !== fresh.status || row.priority !== fresh.priority) moved = true
-      else rewrite(client, query, (raw) => raw.kind === 'list' && raw.value
-        ? { ...raw, value: { ...raw.value, items: raw.value.items.map((item) => item.id === fresh.id ? summary : item) } } : raw)
-    }
-    if (moved) moves++
+    const held = await ask()
+    const next = (query.state.data as InfiniteData<ListRead> | undefined)?.pages.at(-1)?.raw.value?.next_cursor
+    const beyond = held.length && next ? await ask(next) : []
+    for (const id of held) if (!beyond.includes(id)) moved.set(id, 1)
   }
-  return moves
+}
+
+const handlers: Partial<Record<TaskChange['entity_type'], (batch: Batch, change: TaskChange) => Promise<void> | void>> = {
+  project: changeProject, arc: changeArc, ticket: changeTicket,
+}
+
+// Merge one batch into the ticket caches. Returns the tickets (with their versions) whose change would insert, move or
+// remove a row of the active list: the caller shows those now or buffers them. Everything else applies at once.
+export async function applyTaskChanges(client: QueryClient, changes: TaskChange[], dirty: (key: string) => boolean, signal?: AbortSignal) {
+  const created = new Set(changes.filter(({ op }) => op === 'create').map(({ entity_id }) => entity_id))
+  const batch: Batch = { client, dirty, signal, created, inserted: [], moved: new Map() }
+  const latest = new Map(changes.map((change) => [`${change.entity_type}:${change.entity_id}`, change]))
+  for (const change of latest.values()) await handlers[change.entity_type]?.(batch, change)
+  await countInserts(batch)
+  return batch.moved
 }
 
 export const changeInterval = 2_000
@@ -260,18 +304,29 @@ const timer: Schedule = (run, ms) => {
   const id = setTimeout(run, ms)
   return () => clearTimeout(id)
 }
-export type FeedState = { paused: boolean; updates: number }
+export type FeedState = { paused: 'offline' | 'failed' | null; updates: number }
 type FeedOptions = { dirty: (key: string) => boolean; atTop: () => boolean; onState: (state: FeedState) => void; schedule?: Schedule }
+
+let feeds = 0
+// Whether a page's feed already owns its cursor, so the page loader need not read another.
+export const feedRunning = () => feeds > 0
 
 // One tab's cursor over /tasks/api/changes. It polls only while the page is visible and online, drains
 // `has_more` at once, retries with backoff, and stops for good on `stop()`. `start` is the cursor read
 // before this tab's ticket queries; null reads the current one first.
 export function taskChangeFeed(client: QueryClient, start: number | null, { dirty, atTop, onState, schedule = timer }: FeedOptions) {
-  let cursor = start, failures = 0, updates = 0, stopped = false, running = false
+  let cursor = start, failures = 0, stopped = false, running = false, shown = ''
+  // Buffered tickets, once each: the version that changes the active list and when the feed saw it.
+  const pending = new Map<string, { version: number; at: number }>()
   let cancel = () => {}
   const abort = new AbortController()
   const live = () => !stopped && focusManager.isFocused() && onlineManager.isOnline()
-  const report = () => stopped || onState({ paused: failures > 0, updates })
+  const report = () => {
+    const state: FeedState = { paused: !onlineManager.isOnline() ? 'offline' : failures ? 'failed' : null, updates: pending.size }
+    if (stopped || JSON.stringify(state) === shown) return
+    shown = JSON.stringify(state)
+    onState(state)
+  }
   const reconcile = () => client.invalidateQueries({ queryKey: [...root, 'list'] })
 
   async function drain() {
@@ -279,14 +334,15 @@ export function taskChangeFeed(client: QueryClient, start: number | null, { dirt
       const page = await get<ChangePage>(`/changes${cursor === null ? '' : `?after=${cursor}`}`, isChangePage, abort.signal)
       if (page.reset_required) {
         // The changes since this tab's reads are gone: reread every active task query, then go on from the high water.
-        updates = 0
+        pending.clear()
         await client.invalidateQueries({ queryKey: root })
       } else if (cursor !== null) {
-        const moves = await applyTaskChanges(client, page.items, dirty, abort.signal)
-        if (moves && atTop()) {
-          updates = 0
+        const moved = await applyTaskChanges(client, page.items, dirty, abort.signal)
+        for (const { entity_type, op, entity_id } of page.items) if (entity_type === 'ticket' && op === 'delete') pending.delete(entity_id)
+        if (moved.size && atTop()) {
+          pending.clear()
           await reconcile()
-        } else updates += moves
+        } else for (const [id, version] of moved) pending.set(id, { version, at: performance.now() })
       }
       cursor = page.next_cursor
       if (!page.has_more) return
@@ -309,19 +365,33 @@ export function taskChangeFeed(client: QueryClient, start: number | null, { dirt
     if (live()) cancel = schedule(() => void poll(), failures ? Math.min(changeInterval * 2 ** failures, maxRetry) : changeInterval)
   }
 
-  const unsubscribe = [focusManager, onlineManager].map((manager) => manager.subscribe((on: boolean) => { if (on) void poll() }))
+  // A list read that started after a buffered change, or that holds its version, has applied it.
+  const unwatch = client.getQueryCache().subscribe((event) => {
+    if (event.type !== 'updated' || event.action.type !== 'success' || event.action.manual || !isList(event.query) || !event.query.isActive()) return
+    const fence = oldest(event.query.state.data as Cached), rows = rowsIn(event.query)
+    for (const [id, { version, at }] of pending) if (at < fence || rows.some((row) => row.id === id && row.version >= version)) pending.delete(id)
+    report()
+  })
+  const unsubscribe = [focusManager, onlineManager].map((manager) => manager.subscribe((on: boolean) => {
+    report()
+    if (on) void poll()
+  }))
+  feeds++
   void poll()
   return {
     poll,
     async showUpdates() {
-      updates = 0
+      pending.clear()
       report()
       await reconcile()
     },
     stop() {
+      if (stopped) return
       stopped = true
+      feeds--
       cancel()
       abort.abort()
+      unwatch()
       for (const off of unsubscribe) off()
     },
   }
@@ -329,7 +399,7 @@ export function taskChangeFeed(client: QueryClient, start: number | null, { dirt
 
 export function useTaskChanges(start: number | null, dirty: (key: string) => boolean, atTop: () => boolean) {
   const client = useQueryClient()
-  const [state, setState] = useState<FeedState>({ paused: false, updates: 0 })
+  const [state, setState] = useState<FeedState>({ paused: null, updates: 0 })
   const feed = useRef<ReturnType<typeof taskChangeFeed>>(null)
   const latest = useRef({ dirty, atTop })
   latest.current = { dirty, atTop }
@@ -339,5 +409,5 @@ export function useTaskChanges(start: number | null, dirty: (key: string) => boo
     return () => running.stop()
     // The first cursor only: later loader runs do not restart this tab's feed.
   }, [client])
-  return { ...state, retry: () => void feed.current?.poll(), showUpdates: () => feed.current?.showUpdates() ?? Promise.resolve() }
+  return { ...state, retry: () => feed.current?.poll() ?? Promise.resolve(), showUpdates: () => feed.current?.showUpdates() ?? Promise.resolve() }
 }
