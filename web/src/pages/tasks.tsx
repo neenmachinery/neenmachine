@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import { refreshTickets, ticketListQuery, ticketQuery, useTicketPages, useTicketStatusChange } from './tasksQuery'
+import { feedRunning, refreshTickets, ticketListQuery, ticketQuery, useServerVersion, useTaskChanges, useTicketPages, useTicketStatusChange } from './tasksQuery'
 import { Dialog, openDialog } from '../Dialog'
-import { type FormEvent, type KeyboardEvent as KeyEvent, type MouseEvent, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from 'react'
+import { type FormEvent, type KeyboardEvent as KeyEvent, type MouseEvent, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { data, Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useLocation, useNavigation, useNavigationType, useRevalidator, useSearchParams } from 'react-router'
 import { ListDetail, selectId } from '../ListDetail'
 import { Markdown } from '../Markdown'
@@ -11,7 +11,7 @@ import { FilterMenu, Glyph, LegacyMenu as Menu, type Option, PageHeader, SearchF
 import { useUrlSearch } from '../useUrlSearch'
 import {
   ApiError, type Arc, arcPath, arcStatuses, type ArcStatus, type Author, type Comment, type Doc, docPath, failure, formatLinks, get, invalidField,
-  isArc, isComment, isCommentAdded, isDoc, isPage, isProject, isTicket, type Page, parseLabels, parseLinks, priorities,
+  type ChangePage, isArc, isChangePage, isComment, isCommentAdded, isDoc, isPage, isProject, isTicket, type Page, parseLabels, parseLinks, priorities,
   type Priority, type Project, projectPath, query, request, type Status, statuses, type Ticket, ticketPath,
 } from './tasksApi'
 
@@ -70,9 +70,13 @@ export async function loader(args: LoaderFunctionArgs) {
 async function loadTasks({ request: { url, signal } }: LoaderFunctionArgs) {
   const filters = readFilters(new URL(url).searchParams)
   const { view, project, q, arc } = filters
+  // The change feed's first cursor, read beside the loader's reads and before any ticket query of this page,
+  // once per page mount (a running feed keeps its own). The feed reads it itself if this fails.
+  const reading = feedRunning() ? null : get<ChangePage>('/changes', isChangePage, signal).then(({ next_cursor }) => next_cursor, () => null)
   if (view === 'projects') {
     const path = `/projects?${query({ q, archived: filters.archived ? 'all' : undefined, limit: String(pageSize) })}`
-    return { filters, path, projects: [] as Project[], arcs: undefined as Arc[] | undefined, list: await get<Page<Project>>(path, isPage(isProject), signal) }
+    const list = await get<Page<Project>>(path, isPage(isProject), signal)
+    return { filters, path, cursor: await reading, projects: [] as Project[], arcs: undefined as Arc[] | undefined, list }
   }
   const path = view === 'tickets'
     ? `/tickets?${query({ project, status: filters.status.join(','), priority: filters.priority.join(','), label: validLabel(filters.label) ? filters.label : undefined, arc, q, limit: String(pageSize) })}`
@@ -83,7 +87,7 @@ async function loadTasks({ request: { url, signal } }: LoaderFunctionArgs) {
     view === 'tickets' || !project ? null : orMissing(get<Page<Doc>>(path, isPage(isDoc), signal)),
     view === 'tickets' && project ? orMissing(get<Page<Arc>>(`${projectPath(project)}/arcs?limit=${pageSize}`, isPage(isArc), signal)) : null,
   ])
-  return { filters, path, projects: projects.items, arcs: arcs?.items, list: rows }
+  return { filters, path, cursor: await reading, projects: projects.items, arcs: arcs?.items, list: rows }
 }
 
 // Moving the selection (`?id=`) keeps the loaded rows and their "more" pages; other changes reload.
@@ -204,6 +208,37 @@ export function Component() {
   const client = useQueryClient()
   const revalidate = () => { void refreshTickets(client); return refreshRoute() }
   const [search, setSearch] = useUrlSearch({ drop: ['id'] })
+  const ticketList = () => main.current?.querySelector<HTMLElement>('.tasks-tickets .list-column')
+  // Updates that would move ticket rows wait while the reader is scrolled into the list.
+  const changes = useTaskChanges(data.cursor, (key) => ticketDrafts.has(key), () => !ticketList()?.scrollTop)
+  const anchor = useRef<{ id: string; top: number }>(null)
+  // The feed's controls go away once they have done their job. When one had focus, focus moves on to the list
+  // (or the current view), not to the page.
+  const dropped = useRef(false)
+  // Stable, so React runs its cleanup only when the control unmounts (before it leaves the document).
+  const keepFocus = useCallback((node: HTMLElement | null) => () => { if (node === document.activeElement) dropped.current = true }, [])
+  useLayoutEffect(() => {
+    if (!dropped.current) return
+    dropped.current = false
+    ;(ticketList() ?? main.current?.querySelector<HTMLElement>('.tasks-views a[aria-current]'))?.focus({ preventScroll: true })
+  })
+  const showUpdates = () => {
+    const list = ticketList()
+    const top = list?.getBoundingClientRect().top ?? 0
+    const row = [...list?.querySelectorAll<HTMLElement>('.rows [data-id]') ?? []].find((row) => row.getBoundingClientRect().bottom > top)
+    anchor.current = row ? { id: row.dataset.id!, top: row.getBoundingClientRect().top - top } : null
+    void changes.showUpdates().finally(() => requestAnimationFrame(() => {
+      // Then on to the row the reader was looking at.
+      const list = ticketList(), active = document.activeElement
+      const target = anchor.current && list?.querySelector<HTMLElement>(`.rows [data-id="${CSS.escape(anchor.current.id)}"]`)
+      if (active === list || active === document.body) {
+        ;(target || list)?.focus({ preventScroll: true })
+        // The row's scroll margin keeps it clear of the sticky group label.
+        target?.scrollIntoView({ block: 'nearest' })
+      }
+      anchor.current = null
+    }))
+  }
 
   const setFilter = (changes: Record<string, string | null>) => setParams((current) => {
     const next = new URLSearchParams(current)
@@ -241,6 +276,11 @@ export function Component() {
     <main ref={main} className="tasks" aria-busy={pending || undefined} onClickCapture={rememberPanelOpener}>
       <title>{`${view}${current ? ` · ${current.key}` : ''} · tasks · neenmachine`}</title>
       <PageHeader title="tasks">
+        <span className="tasks-feed" role="status">
+          {changes.paused && <span className="tasks-feed-text muted">updates paused</span>}
+          {changes.paused === 'failed' && <button ref={keepFocus} type="button" className="button ghost" onClick={() => void changes.retry()}>retry</button>}
+          {view === 'tickets' && changes.updates > 0 && <button ref={keepFocus} type="button" className="button" onClick={showUpdates}>{plural(changes.updates, 'update')}</button>}
+        </span>
         <nav className="tasks-views" aria-label="views">
           {views.map((name) => <Link key={name} className="button ghost" to={viewUrl(name)} aria-current={name === view ? 'page' : undefined}>{name}</Link>)}
         </nav>
@@ -278,7 +318,7 @@ export function Component() {
 
       {view === 'projects' && <Projects data={data.list as Page<Project>} path={data.path} q={filters.q}
         onCreated={(project) => created(project.key, `created project ${project.key}.`)} onDeleted={(key) => deleted(`deleted project ${key}.`)} onChanged={() => void revalidate()} />}
-      {view === 'tickets' && <Tickets path={data.path} filters={filters} projects={active} arcs={data.arcs}
+      {view === 'tickets' && <Tickets path={data.path} filters={filters} projects={active} arcs={data.arcs} anchor={anchor}
         onCreated={(ticket) => created(ticket.key, `created ${ticket.key}.`)} onDeleted={(key) => deleted(`deleted ${key}.`)} onChanged={() => void revalidate()} />}
       {view === 'docs' && <Docs data={data.list as Page<Doc> | null} path={data.path} filters={filters} project={current} missing={!!missing}
         onCreated={(doc) => created(doc.id, `created ${doc.title}.`)} onDeleted={(title) => deleted(`deleted ${title}.`)} onChanged={() => void revalidate()} />}
@@ -349,14 +389,31 @@ function Projects({ data, path, q, onCreated, onDeleted, onChanged }: { data: Pa
   )
 }
 
-function Tickets({ path, filters, projects, arcs, onCreated, onDeleted, onChanged }:
-  { path: string; filters: Filters; projects: Project[]; arcs?: Arc[] } & Callbacks<Ticket>) {
+function Tickets({ path, filters, projects, arcs, anchor, onCreated, onDeleted, onChanged }:
+  { path: string; filters: Filters; projects: Project[]; arcs?: Arc[]; anchor: RefObject<{ id: string; top: number } | null> } & Callbacks<Ticket>) {
   const paging = useTicketPages(path)
+  const box = useRef<HTMLDivElement>(null)
   // Tickets are selected by their human key, so `?id=NM-12` opens even when NM-12 is not loaded.
   // Pages arrive in queue order (status group, most urgent, newest), so new rows append below the reader.
   const rows = useMemo(() => paging.items.map((ticket) => ({ ...ticket, id: ticket.key })), [paging.items])
+  const focused = useRef<{ id: string; index: number }>(null)
+  const rowAt = (id: string) => box.current?.querySelector<HTMLElement>(`.rows [data-id="${CSS.escape(id)}"]`)
+  useLayoutEffect(() => {
+    // After `N updates`, the row that was first on screen returns to the same place (after ListDetail's own adjustment).
+    const list = box.current?.querySelector<HTMLElement>('.list-column')
+    const row = anchor.current && rowAt(anchor.current.id)
+    if (list && row) list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top - anchor.current!.top
+    // A focused row deleted elsewhere hands focus to the row that took its place, or the one before it.
+    const gone = focused.current
+    if (gone && document.activeElement === document.body && rows.length && !rows.some(({ id }) => id === gone.id)) {
+      rowAt(rows[Math.min(gone.index, rows.length - 1)].id)?.focus({ preventScroll: true })
+    }
+  }, [paging.items])
   const filtered = filters.arc || filters.status.length || filters.priority.length || (validLabel(filters.label) && filters.label) || filters.q
-  return (
+  return (<div ref={box} className="tasks-tickets" onFocus={(event) => {
+    const id = (event.target as HTMLElement).closest<HTMLElement>('.rows [data-id]')?.dataset.id
+    focused.current = id ? { id, index: rows.findIndex((row) => row.id === id) } : null
+  }}>
     <ListDetail items={rows} group={(ticket) => statusName(ticket.status)}
       title={(ticket) => <><StatusGlyph status={ticket.status} /><span className="tasks-key">{ticket.key}</span><span className="row-title">{ticket.title}</span></>}
       meta={(ticket) => <>
@@ -380,7 +437,7 @@ function Tickets({ path, filters, projects, arcs, onCreated, onDeleted, onChange
           </div>)}
       <More left={paging.hasMore ? null : 0} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>
-  )
+  </div>)
 }
 
 function Docs({ data, path, filters, project, missing, onCreated, onDeleted, onChanged }:
@@ -819,14 +876,39 @@ function useProjectArcs(project: string, initial?: Arc[]) {
 function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: string; onChanged: () => void; onDeleted: () => void }) {
   const client = useQueryClient()
   const query = useQuery(ticketQuery(client, ticketKey))
-  const ticket: Loaded<Ticket> = query.data === null ? 'gone' : query.data ?? (query.isError ? { error: failure(query.error) } : undefined)
+  const loaded: Loaded<Ticket> = query.data === null ? 'gone' : query.data ?? (query.isError ? { error: failure(query.error) } : undefined)
   const reload = () => query.refetch().then(({ data }) => data)
   const statusChange = useTicketStatusChange()
   const [mode, setMode] = useState<'view' | 'edit' | 'delete'>(() => ticketDrafts.has(ticketKey) ? 'edit' : 'view')
+  // A ticket deleted elsewhere while its form is open keeps the form, so the draft is never lost.
+  const last = useRef<Ticket>(null)
+  if (ready(loaded)) last.current = loaded
+  const deleted = loaded === 'gone' && mode === 'edit' && !!last.current
+  const ticket = deleted ? last.current! : loaded
   const writes = useWrites('ticket', () => { void reload() })
   const arcs = useProjectArcs(ready(ticket) ? ticket.project.key : '')
   const draft = useTicketDraft(ticketKey, ready(ticket) ? ticket.version : undefined)
   const currentWrite = useRef(0)
+  const serverVersion = useServerVersion(ready(ticket) ? ticket.id : '')
+  // The version the form shows. A clean form follows the server; a dirty one keeps its base until it is saved or loaded again.
+  const [formVersion, setFormVersion] = useState(0)
+  // Focus before the form is rebuilt: it stays where it was, or moves to the same field of the new form.
+  const focusBefore = useRef<Element>(null)
+  if (ready(ticket) && formVersion !== ticket.version && (mode !== 'edit' || !ticketDrafts.has(ticketKey))) {
+    focusBefore.current = mode === 'edit' ? document.activeElement : null
+    setFormVersion(ticket.version)
+  }
+  useLayoutEffect(() => {
+    const before = focusBefore.current as HTMLInputElement | null
+    focusBefore.current = null
+    if (!before) return
+    if (before === document.body) (document.activeElement as HTMLElement | null)?.blur()
+    else if (before.isConnected) before.focus({ preventScroll: true })
+    else if (before.name) writes.form.current?.querySelector<HTMLElement>(`[name="${CSS.escape(before.name)}"]`)?.focus()
+  }, [formVersion])
+  // The feed left the detail alone while the form was open; read it once the form closes.
+  const behind = ready(ticket) && mode !== 'edit' && serverVersion > ticket.version
+  useEffect(() => { if (behind) void query.refetch() }, [behind])
   if (!ready(ticket)) return <Loading value={ticket} gone={`${ticketKey} was deleted.`} />
 
   const patch = (fields: TicketFields | { priority: Priority } | { status: Status }) => {
@@ -851,6 +933,10 @@ function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: string; o
       } } })
     })
   }
+  const loadServer = () => {
+    draft.clear()
+    void reload()
+  }
   const reloadCurrent = () => void reload().then((fresh) => {
     if (!fresh) return
     if (mode === 'edit') { draft.rebase(fresh.version); writes.setConflict('reloaded') }
@@ -870,8 +956,14 @@ function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: string; o
             <p className="meta">{statusName(ticket.status)} · {ticket.priority} priority{ticket.arc && ` · ${ticket.arc.title}`}{ticket.labels.length > 0 && ` · ${ticket.labels.join(', ')}`}</p>
             {ticket.body && <Markdown text={ticket.body} />}</details>
         </Conflict>}
-        <TicketForm ticket={ticket} arcs={Array.isArray(arcs) ? arcs : []} arcError={Array.isArray(arcs) ? '' : arcs.error} busy={statusChange.isPending} error={writes.error} formRef={writes.form} draft={draft}
+        <TicketForm key={formVersion} ticket={ticket} arcs={Array.isArray(arcs) ? arcs : []} arcError={Array.isArray(arcs) ? '' : arcs.error} busy={statusChange.isPending} gone={deleted} error={writes.error} formRef={writes.form} draft={draft}
           onSubmit={(fields) => patch(fields)} onCancel={() => { draft.clear(); writes.reset(); setMode('view') }} />
+        {/* After the form actions: a notice must not move or cover the field being typed in. */}
+        {deleted ? <div className="tasks-conflict" role="status"><p>{ticket.key} was deleted elsewhere, so it cannot be saved. your draft stays in the form: copy it into a new ticket if you still need it.</p></div>
+          : !writes.conflict && serverVersion > ticket.version && <div className="tasks-conflict" role="status">
+            <p>newer server version available. your draft is kept; loading the server version replaces it.</p>
+            <button type="button" className="button" onClick={loadServer}>load server version</button>
+          </div>}
       </> : <>
         <h2>{ticket.title}</h2>
         <div className="tasks-controls">
@@ -901,7 +993,7 @@ function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: string; o
             <button type="button" className="button danger" onClick={() => setMode('delete')}>delete</button>
           </Actions>}
       </>}
-      <Comments ticket={ticket} onAdded={() => { void reload() }} />
+      {!deleted && <Comments ticket={ticket} onAdded={() => { void reload() }} />}
     </div>
   )
 }
@@ -959,9 +1051,8 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
 // Local form data outlives the route while the ticket is being edited; it is never a query field.
 const ticketDrafts = new Map<string, { values: Record<string, string>; version: number }>()
 function useTicketDraft(key: string, version: number | undefined) {
-  const [initial] = useState(() => ticketDrafts.get(key))
   return {
-    values: initial?.values,
+    values: ticketDrafts.get(key)?.values,
     version: () => ticketDrafts.get(key)?.version,
     save: (form: HTMLFormElement) => {
       if (version !== undefined) ticketDrafts.set(key, { version: ticketDrafts.get(key)?.version ?? version,
@@ -975,8 +1066,8 @@ function useTicketDraft(key: string, version: number | undefined) {
 type TicketFields = { title: string; body: string; status: Status; priority: Priority; arc_id: string | null; labels: string[]; links: { url: string; title: string }[] }
 
 // Create (with a project choice) or edit a ticket. Fields are uncontrolled, so a refused save keeps every value.
-function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, arcError, busy, error, formRef, draft, onSubmit, onCancel, onSaved }: {
-  ticket?: Ticket; projects?: Project[]; project?: string; arcs?: Arc[]; arc?: string; arcError?: string; busy?: boolean; error?: string; formRef?: RefObject<HTMLFormElement | null>
+function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, arcError, busy, gone, error, formRef, draft, onSubmit, onCancel, onSaved }: {
+  ticket?: Ticket; projects?: Project[]; project?: string; arcs?: Arc[]; arc?: string; arcError?: string; busy?: boolean; gone?: boolean; error?: string; formRef?: RefObject<HTMLFormElement | null>
   draft?: ReturnType<typeof useTicketDraft>; onSubmit?: (fields: TicketFields) => void; onCancel?: () => void; onSaved?: (ticket: Ticket) => void
 }) {
   const writes = useWrites('ticket', () => {})
@@ -997,6 +1088,8 @@ function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, arcErro
   }
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    // ⌘/ctrl+enter submits past the disabled button.
+    if (gone) return
     const form = new FormData(event.currentTarget)
     const fields: TicketFields = {
       title: form.get('title') as string, body: form.get('body') as string, status: form.get('status') as Status, priority: form.get('priority') as Priority,
@@ -1056,12 +1149,12 @@ function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, arcErro
       </div>
       <div className="field">
         <label className="field-label" htmlFor="ticket-links">links</label>
-        <textarea id="ticket-links" className="input" name="links" rows={2} defaultValue={ticket && formatLinks(ticket.links)} spellCheck={false} aria-describedby="ticket-links-hint" />
+        <textarea id="ticket-links" className="input" name="links" rows={2} defaultValue={draft?.values?.links ?? (ticket && formatLinks(ticket.links))} spellCheck={false} aria-describedby="ticket-links-hint" />
         <p id="ticket-links-hint" className="muted tasks-hint">one per line: an https:// URL or a /path, then an optional title.</p>
       </div>
       <p className="form-error" role="alert">{error ?? writes.error}</p>
       <div className="form-actions">
-        <button type="submit" className="button primary" disabled={pending}>{pending ? 'saving…' : ticket ? 'save' : 'create ticket'}</button>
+        <button type="submit" className="button primary" disabled={pending || gone}>{pending ? 'saving…' : ticket ? 'save' : 'create ticket'}</button>
         {onCancel && <button type="button" className="button ghost" disabled={pending} onClick={onCancel}>cancel</button>}
       </div>
     </form>

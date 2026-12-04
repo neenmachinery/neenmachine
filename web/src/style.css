@@ -1214,6 +1214,10 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .tasks .list-detail { flex: 1; min-height: 0; }
 .tasks .list-column { height: 100%; overflow: auto; }
 .tasks-views { display: flex; gap: 2px; }
+.tasks-tickets { display: contents; }
+.tasks-feed { display: inline-flex; align-items: center; gap: 4px; min-width: 0; font-size: 12px; }
+.tasks-feed > .button { flex: none; }
+.tasks-feed-text { overflow: hidden; min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
 .tasks-views a[aria-current] { background: var(--bg-selected); color: var(--fg); }
 .tasks-label-filter { width: 8rem; }
 .tasks-label-error { order: 1; flex-basis: 100%; margin: 0; }
@@ -1297,7 +1301,9 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   /* The header wraps: title and the new button on the first line, the views under them. */
   .tasks .page-header { flex-wrap: wrap; height: auto; padding-block: 6px; gap: 6px 8px; }
   .tasks .page-actions { display: contents; }
-  .tasks .page-header h1 { flex: 1 1 0; }
+  /* The feed status takes the free space and truncates, so it never wraps the header. */
+  .tasks .page-header h1 { flex: none; }
+  .tasks-feed { flex: 1 1 0; justify-content: flex-end; }
   .tasks-views { order: 1; flex: 1 1 100%; }
   .tasks-views a { flex: 1; }
   .tasks-label-filter { flex: 1 1 6rem; width: auto; }

@@ -1,15 +1,20 @@
-"""The guarded JSON interface for projects, tickets, docs, and the tasks outbox."""
+"""The guarded JSON interface for projects, tickets, docs, the tasks outbox, and the change feed."""
 
 import logging
 import re
 from asyncio import to_thread
+from concurrent.futures import Future
 from contextlib import asynccontextmanager
+from pathlib import Path
+from threading import Event, Thread
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from nm_core.logging import configure_logging
+from nm_core.manifest import load_manifest
+from nm_core.scheduler import run_scheduler
 from nm_core.web import install_guard
 
 from . import storage
@@ -35,13 +40,32 @@ from .model import (
 )
 
 logger = logging.getLogger("nm_core.tasks")
+manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     configure_logging("tasks")
     await to_thread(storage.initialize)
-    yield
+    stop = Event()
+    ready: Future[None] = Future()
+    scheduler = Thread(
+        target=run_scheduler,
+        args=(manifest, stop),
+        kwargs={"ready": ready},
+        daemon=True,
+    )
+    scheduler.start()
+    try:
+        await to_thread(ready.result, timeout=10)
+    except BaseException:
+        stop.set()
+        raise
+    try:
+        yield
+    finally:
+        stop.set()
+        await to_thread(scheduler.join)
 
 
 app = FastAPI(lifespan=lifespan, openapi_url=None, redirect_slashes=False)
@@ -204,6 +228,7 @@ def tickets(
     cursor: str | None = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: str | None = None,
+    ids: Annotated[str | None, Query(alias="id")] = None,
 ):
     # Refuse the removed parameter so an old tk does not loop on page 1; delete once agents reinstall tk.
     if offset is not None:
@@ -218,6 +243,14 @@ def tickets(
             "invalid_request",
             "arc must be a lowercase 32-character hexadecimal ID or none.",
         )
+    # Which of these tickets the list holds: the /tasks change feed asks it of changed tickets.
+    chosen = tuple(dict.fromkeys(ids.split(","))) if ids is not None else ()
+    if len(chosen) > 200 or not all(re.fullmatch(r"[0-9a-f]{32}", i) for i in chosen):
+        raise TaskError(
+            422,
+            "invalid_request",
+            "id must be 1 to 200 comma-separated lowercase 32-character hexadecimal IDs.",
+        )
     return storage.list_tickets(
         project.strip().upper() if project is not None else None,
         _choices("status", status, STATUSES),
@@ -228,6 +261,7 @@ def tickets(
         view,
         read_ticket_cursor(cursor) if cursor is not None else None,
         limit,
+        chosen,
     )
 
 
@@ -291,6 +325,13 @@ def delete_doc(doc_id: str, updated_at: str, author: Actor):
 @api.get("/events")
 def events(after: str = "0", limit: Annotated[int, Query(ge=1, le=200)] = 200):
     return storage.list_events(event_cursor(after), limit)
+
+
+@api.get("/changes")
+def changes(after: str | None = None, limit: Annotated[int, Query(ge=1, le=200)] = 200):
+    return storage.list_changes(
+        event_cursor(after) if after is not None else None, limit
+    )
 
 
 app.include_router(api)
