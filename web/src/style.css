@@ -1219,7 +1219,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .tasks-feed > .button { flex: none; }
 .tasks-feed-text { overflow: hidden; min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
 /* A feed notice under the ticket form stays in view without moving the field being typed in. */
-.tasks-notice { position: sticky; z-index: 1; bottom: 0; }
+.tasks-notice { position: sticky; z-index: 1; bottom: 12px; }
 .tasks-views a[aria-current] { background: var(--bg-selected); color: var(--fg); }
 .tasks-label-filter { width: 8rem; }
 .tasks-label-error { order: 1; flex-basis: 100%; margin: 0; }
