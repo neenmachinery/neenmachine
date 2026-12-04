@@ -1,4 +1,4 @@
-import { toast } from '../Toast'
+import { notice } from '../notice'
 import { api } from './artifactsApi'
 
 // API details in the page's own words; others are shown lowercased.
@@ -22,12 +22,16 @@ export function errorText(status: number, body: string) {
 export const unreachable = 'cannot reach the artifacts service. check the connection and try again.'
 export const failure = (error: unknown) => (error instanceof TypeError ? unreachable : (error as Error).message)
 
+export class ArtifactRefusal extends Error {
+  constructor(readonly status: number, message: string) { super(message) }
+}
+
 // Send a JSON mutation; throw the API's detail text when it fails.
-export async function mutate(method: string, path: string, body?: object | FormData) {
+export async function mutate(method: string, path: string, body?: object | FormData, signal?: AbortSignal) {
   const response = await fetch(`${api}${path}`, {
-    method, ...(body instanceof FormData ? { body } : body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+    method, signal, ...(body instanceof FormData ? { body } : body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   })
-  if (!response.ok) throw new Error(errorText(response.status, await response.text()))
+  if (!response.ok) throw new ArtifactRefusal(response.status, errorText(response.status, await response.text().catch(() => '')))
   return response.status === 204 ? null : response.json()
 }
 
@@ -40,9 +44,9 @@ export function CopyButton({ text, label = 'copy', className = 'button ghost cop
     <button type="button" className={className} onClick={async () => {
       try {
         await navigator.clipboard.writeText(text)
-        toast('copied.')
+        notice.success('copied.')
       } catch {
-        toast('cannot copy here. select the text and copy it.')
+        notice.error('cannot copy here. select the text and copy it.')
       }
     }}>{label}</button>
   )

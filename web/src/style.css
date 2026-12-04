@@ -1045,25 +1045,20 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .artifacts .name-limit { margin: 0; font-size: 12px; flex-basis: 100%; }
 .artifact-page .artifact-name:focus { outline: none; }
 
-/* Toasts: small notes bottom left, above everything; the page under them stays usable. */
-.toasts { position: fixed; bottom: 16px; left: 16px; z-index: 40; display: grid; gap: 8px; pointer-events: none; }
-.toast {
-  display: flex; align-items: center; gap: 8px; max-width: min(26rem, calc(100vw - 32px)); padding: 6px 6px 6px 12px; border-radius: 6px;
-  background: var(--bg); box-shadow: var(--shadow-pop); font-size: 13px; pointer-events: auto;
-  animation: toast-in .15s ease-out;
+/* Sonner owns the live region and stack. Focus expands it just like pointer hover. */
+.notices[data-sonner-toaster] { z-index: 40; font-family: inherit; }
+.notices .notice {
+  display: flex; align-items: center; gap: 8px; width: var(--width); max-width: calc(100vw - 16px);
+  padding: 8px 10px; background: var(--bg-pop); color: var(--fg); border: 1px solid var(--line-control);
+  border-radius: 4px; box-shadow: var(--shadow-pop); font-size: 13px;
 }
-.toast > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.toast .button { height: 24px; padding: 0 8px; color: var(--fg); font-weight: 600; }
-@media (pointer: coarse) { .toast .button { height: var(--target); padding: 0 12px; } }
-@keyframes toast-in { from { opacity: 0; translate: 0 6px; } }
-@media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
+.notices .notice [data-content] { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.notices .notice [data-icon] { flex: none; display: flex; }
+.notices .notice [data-icon] svg { width: 16px; height: 16px; }
+.notices .notice[data-visible=false] { visibility: hidden; pointer-events: none; }
+.notices .notice [data-button] { flex: none; }
 /* Inset, so the scrolling list does not clip the ring. */
 .picker-list button:focus-visible { outline-offset: -2px; }
-
-@media (max-width: 700px) {
-  .toasts { right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); left: 8px; }
-  .toast { max-width: none; }
-}
 
 /* Relay admin page: list views like activity, and the one-time enrollment token. */
 .content > main.relay { display: flex; flex-direction: column; max-width: none; height: 100%; padding: 0; }

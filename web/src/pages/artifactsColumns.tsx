@@ -1,9 +1,11 @@
-import { type KeyboardEvent, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { listingQuery } from './artifactsQuery'
+import { type KeyboardEvent, type ReactNode, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { Glyph, composing, listStep } from '../ui'
 import { size } from '../size'
 import { shortcuts } from '../shortcuts'
-import { type Artifact, type Crumb, type Folder, type Listing, folderUrl, list, selectIn } from './artifactsApi'
+import { type Artifact, type Crumb, type Folder, type Listing, folderUrl, selectIn } from './artifactsApi'
 
 type Row = { id: string; folder: Folder; file?: undefined } | { id: string; file: Artifact; folder?: undefined }
 export const folderRow = (folder: Folder): Row => ({ id: `folder-${folder.id}`, folder })
@@ -133,24 +135,11 @@ function Column({ folder, name, current, revision, selected, more, columnRef, on
   columnRef: React.Ref<HTMLDivElement>; onKeyDown: (event: KeyboardEvent, rows: Row[], selected: string | null) => void;
   rowProps: (row: Row) => React.HTMLAttributes<HTMLDivElement>; over: string | null
 }) {
-  const [ancestor, setAncestor] = useState<Listing | null>()
-  const previous = useRef<Listing>(undefined)
-  const [error, setError] = useState(false)
   const id = useId()
   const local = current !== undefined
-  useEffect(() => {
-    if (local) {
-      previous.current = revision
-      return
-    }
-    const controller = new AbortController()
-    setError(false)
-    list(folder, '', false, 0, undefined, controller.signal).then((found) => {
-      if (!controller.signal.aborted) { previous.current = undefined; setAncestor(found) }
-    }, () => { if (!controller.signal.aborted) setError(true) })
-    return () => controller.abort()
-  }, [folder, local, revision])
-  const listing = local ? revision : previous.current ?? ancestor
+  const ancestor = useQuery({ ...listingQuery(useQueryClient(), folder), enabled: !local })
+  const error = ancestor.isError
+  const listing = local ? revision : ancestor.data
   const rows = [...(listing?.folders ?? []).map(folderRow), ...(current ?? listing?.items ?? []).map(fileRow)]
   const active = rows.findIndex((row) => row.id === selected)
   const activeId = active >= 0 ? `${id}-${active}` : undefined
