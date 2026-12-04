@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { chromium, webkit } from 'playwright'
 import { waitForArtifactFolder } from './artifact-navigation.mjs'
 import { unhandledFixtureRequest } from './fixture-request.mjs'
+import { target } from './semantic-target.mjs'
 import { sameOriginGet, staticType, verifyServedAssets } from './served-assets.mjs'
 
 const web = fileURLToPath(new URL('../', import.meta.url))
@@ -30,14 +31,14 @@ console.log(`checkout ${head}`)
 const api = '/artifacts/api'
 const created_at = '2025-01-01T00:00:00Z'
 const name = (n) => `test-${String(n).padStart(4, '0')}.zip`
-const file = (id, filename, folder_id = null) => ({ id, name: filename, kind: 'other', size: 8, mime: 'application/zip',
+const fixtureSize = 8
+const file = (id, filename, folder_id = null) => ({ id, name: filename, kind: 'other', size: fixtureSize, mime: 'application/zip',
   sha256: 'a'.repeat(64), created_at, folder_id, raw_url: `${api}/files/${id}/raw`, download_url: `${api}/files/${id}/raw?download=1` })
 const root = Array.from({ length: 1500 }, (_, n) => file(`f${n}`, name(n)))
 const rootPath = '/artifacts'
 const childPath = '/artifacts?folder=child'
 const child = { id: 'child', name: 'test folder', parent_id: null, created_at }
 const fresh = () => ({ step: 'verify assets', requests: [], failures: 0, uploads: 0, saved: [], held: Promise.withResolvers(), release: undefined })
-const button = (where, label) => where.getByRole('button', { name: label, exact: true })
 
 if (local) await localMatrix()
 else {
@@ -59,7 +60,7 @@ else {
       const shell = page.locator('main.artifacts-browser')
       await shell.getByRole('heading', { name: 'artifacts', level: 1 }).waitFor()
       await shell.getByRole('searchbox').waitFor()
-      await button(shell, 'upload').waitFor()
+      await target(shell, 'button', 'upload').waitFor()
       assert.deepEqual(escaped, [])
       console.log(`PASS ${engine.name()} deployed artifacts shell only (read-only)`)
     } finally { await browser.close() }
@@ -190,24 +191,30 @@ async function cell(context, origin, escaped, state, phone) {
   await page.goto(`${origin}${rootPath}`)
   await page.waitForFunction(() => !!navigator.serviceWorker.controller)
   const shell = page.locator('main.artifacts-browser')
-  const scroll = shell.locator('.finder-rows, .list-column').last()
-  const row = (n) => scroll.getByText(name(n), { exact: true })
-  const folder = scroll.getByText(child.name, { exact: true })
-  const tail = () => scroll.evaluate((el) => { el.scrollTop = el.scrollHeight })
+  const phoneList = shell.locator('.list-column')
+  const rootList = phone ? phoneList : target(shell, 'listbox', 'artifacts')
+  const childList = phone ? phoneList : target(shell, 'listbox', child.name)
+  const fileRow = (list, filename) => phone
+    ? target(list, 'link', filename)
+    : target(list, 'option', `${filename} ${fixtureSize} B`)
+  const row = (n) => fileRow(rootList, name(n))
+  const folder = target(rootList, phone ? 'link' : 'option', child.name)
+  const uploaded = fileRow(childList, 'same.zip')
+  const tail = () => rootList.evaluate((el) => { el.scrollTop = el.scrollHeight })
   await waitForArtifactFolder(page, 'artifacts', rootPath)
   await row(0).waitFor()
   if (!phone) {
-    const width = (await scroll.boundingBox()).width
+    const width = (await rootList.boundingBox()).width
     assert.ok(width >= 360 && width <= 440, `browser width ${width}`)
     await shell.getByText('1,500 files', { exact: false }).waitFor()
   }
   state.step = 'scroll to failed next page'
   await tail()
-  await button(shell, 'retry').waitFor()
+  await target(rootList, 'button', 'retry').waitFor()
   assert.ok(await row(0).count(), 'failed next page keeps the first rows')
   assert.equal(state.requests.filter(({ offset }) => offset === 50).length, 1)
   state.step = 'retry/load offsets'
-  await button(shell, 'retry').click()
+  await target(rootList, 'button', 'retry').click()
   await row(99).waitFor()
   await tail()
   await row(149).waitFor()
@@ -220,14 +227,14 @@ async function cell(context, origin, escaped, state, phone) {
   state.step = 'open child first time'
   await folder.click()
   await waitForArtifactFolder(page, child.name, childPath)
-  const upload = button(shell, 'upload')
+  const upload = target(shell, 'button', 'upload')
   assert.ok((await upload.boundingBox()).width >= 44 && await upload.getByText('upload', { exact: true }).isVisible())
   if (phone) {
     await shell.getByText('this folder is empty', { exact: true }).waitFor()
     state.step = 'return to root on phone'
-    await shell.getByRole('link', { name: 'back to artifacts', exact: true }).click()
+    await target(shell, 'link', 'back to artifacts').click()
     await waitForArtifactFolder(page, 'artifacts', rootPath)
-    await scroll.locator('[data-id="folder-child"]:focus').waitFor()
+    await folder.and(page.locator(':focus')).waitFor()
     state.step = 'reopen child on phone'
     await folder.click()
     await waitForArtifactFolder(page, child.name, childPath)
@@ -238,9 +245,9 @@ async function cell(context, origin, escaped, state, phone) {
   await input.setInputFiles([payload, payload])
   const uploads = shell.getByRole('list', { name: 'uploads to this folder' })
   await uploads.getByRole('progressbar').first().waitFor({ timeout: 100 })
-  await button(uploads, 'stop transfer').waitFor()
+  await target(uploads, 'button', 'stop transfer').waitFor()
   state.step = 'cancel queued transfer'
-  await button(uploads, 'cancel').press('Enter')
+  await target(uploads, 'button', 'cancel').press('Enter')
   // Wait for the synthetic server to hold the response; no product success depends on the event.
   state.step = 'wait for held fixture upload'
   const deadline = AbortSignal.timeout(2000)
@@ -250,17 +257,17 @@ async function cell(context, origin, escaped, state, phone) {
   state.release = undefined
   await uploads.getByText('fixture upload refused').waitFor()
   state.step = 'retry refused transfer'
-  await button(uploads, 'retry').click()
-  await scroll.getByText('same.zip', { exact: true }).waitFor()
+  await target(uploads, 'button', 'retry').click()
+  await uploaded.waitFor()
   await uploads.waitFor({ state: 'hidden' })
   assert.equal(state.uploads, 2, 'canceled queued duplicate never dispatched; explicit refusal retried once')
   state.step = 'open file/actions'
-  await scroll.getByText('same.zip', { exact: true }).click()
+  await uploaded.click()
   await shell.getByRole('heading', { name: 'same.zip', exact: true, level: 2 }).waitFor()
-  const actions = button(shell, 'file actions')
+  const actions = target(shell, 'button', 'file actions')
   await actions.click()
-  const menu = shell.getByRole('dialog', { name: 'file actions' })
-  for (const control of [menu.getByRole('link', { name: 'download' }), ...['publish page', 'move to folder', 'permanently delete'].map((label) => button(menu, label))]) {
+  const menu = target(shell, 'dialog', 'file actions')
+  for (const control of [target(menu, 'link', 'download'), ...['publish page', 'move to folder', 'permanently delete'].map((label) => target(menu, 'button', label))]) {
     await control.waitFor()
     assert.ok((await control.boundingBox()).height >= 44, 'action row is at least 44px')
   }
@@ -268,25 +275,26 @@ async function cell(context, origin, escaped, state, phone) {
   await page.keyboard.press('Escape')
   await menu.waitFor({ state: 'hidden' })
   if (phone) {
-    assert.equal(await scroll.isVisible(), false, 'phone shows a single pane')
+    assert.equal(await phoneList.isVisible(), false, 'phone shows a single pane')
     state.step = 'back to files on phone'
-    await button(shell, 'back to files').click()
-    await scroll.locator('[data-id="upload-2"]:focus').waitFor()
+    await target(shell, 'button', 'back to files').click()
+    await uploaded.and(page.locator(':focus')).waitFor()
   } else {
     state.step = 'back to root on desktop'
-    await shell.getByRole('link', { name: 'artifacts', exact: true }).first().click()
+    await target(shell.locator('.page-header'), 'link', 'artifacts').click()
     await waitForArtifactFolder(page, 'artifacts', rootPath)
   }
   state.step = 'search and clear'
-  const search = shell.getByRole('searchbox')
+  const search = target(shell, 'searchbox', phone ? 'search file names in this folder' : 'search top-level file names')
   await search.fill('no-matching-artifact')
   await shell.getByText('no matches', { exact: true }).waitFor()
-  await button(shell, 'clear search').click()
-  await scroll.getByText(phone ? 'same.zip' : name(0), { exact: true }).waitFor()
+  await target(shell, 'button', 'clear search').click()
+  const restored = phone ? uploaded : row(0)
+  await restored.waitFor()
   state.step = 'go offline'
   await page.evaluate(() => { Object.defineProperty(navigator, 'onLine', { configurable: true, value: false }); window.dispatchEvent(new Event('offline')) })
   await shell.getByText('offline · changes are unavailable.', { exact: true }).first().waitFor()
   assert.equal(await upload.isDisabled(), true)
-  assert.ok(await scroll.getByText(phone ? 'same.zip' : name(0), { exact: true }).isVisible(), 'offline keeps stale rows')
+  assert.ok(await restored.isVisible(), 'offline keeps stale rows')
   assert.equal(await page.evaluate(() => !!navigator.serviceWorker.controller), true)
 }
