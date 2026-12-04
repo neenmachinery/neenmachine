@@ -178,14 +178,14 @@ function serve(state) {
   })
 }
 
-function position(history) {
-  return history.evaluate(box => {
+function position(history, anchor = null) {
+  return history.evaluate((box, anchor) => {
     const top = box.getBoundingClientRect().top
     const rows = [...box.querySelectorAll('[data-message]')]
-    const first = rows.find(row => row.getBoundingClientRect().bottom > top)
+    const first = rows.find(row => anchor ? row.dataset.message === anchor : row.getBoundingClientRect().bottom > top)
     return { id: first?.getAttribute('data-message'), offset: first?.getBoundingClientRect().top - top,
       unique: new Set(rows.map(row => row.getAttribute('data-message'))).size === rows.length }
-  })
+  }, anchor)
 }
 
 async function layout(scope, minimum) {
@@ -271,8 +271,8 @@ async function localScenario(browser, settings, tag) {
     const before = await position(history)
     await retry.click()
     await hidden(earlier)
-    const after = await position(history)
-    assert.equal(after.id, before.id, 'older retry preserves the same leading message')
+    const after = await position(history, before.id)
+    assert.equal(after.id, before.id, 'older retry preserves the anchored message')
     assert.ok(Math.abs(after.offset - before.offset) <= 2 && after.unique, 'older retry preserves offset and dedupes rows')
     assert.equal(await history.getByText(oldTitle, { exact: true }).count(), 1)
 
@@ -284,7 +284,7 @@ async function localScenario(browser, settings, tag) {
     await page.clock.fastForward(4100)
     await visible(history.getByText('message 24', { exact: true }))
     assert.equal(page.url(), selected)
-    assert.equal((await position(history)).id, prior.id)
+    assert.ok(Math.abs((await position(history, prior.id)).offset - prior.offset) <= 2, 'refresh preserves anchored offset')
     await flipOffline(true)
     await visible(main.getByRole('status').filter({ hasText: 'showing saved results' }))
     await visible(heading(main, pair))
