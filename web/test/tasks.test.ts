@@ -90,3 +90,28 @@ test('a 422 names the field to focus; labels and links parse as typed', () => {
     { url: 'https://example.com/pr/1', title: 'the PR' }, { url: '/artifacts?id=x', title: '' },
   ])
 })
+
+test('history inside and back into /tasks paints cached rows without waiting for a read (NM-28)', async () => {
+  const { loader, shouldRevalidate } = await import('../src/pages/tasks')
+  const at = (search: string) => new URL(`http://nm.test/tasks${search}`)
+  const move = (from: string, to: string) => shouldRevalidate({ currentUrl: at(from), nextUrl: at(to), defaultShouldRevalidate: true } as never)
+  // Views, filters and Back/Forward between them change only the URL; the cache shows the rows.
+  expect([move('?view=projects', '?view=tickets'), move('?view=tickets', '?view=projects'), move('?view=docs&project=NM', '?view=docs&project=NM&q=x')])
+    .toEqual([false, false, false])
+  const { queryClient } = await import('../src/queryClient')
+  const { projectsQuery } = await import('../src/pages/tasksEntities')
+  const { taskChangeFeed } = await import('../src/pages/tasksQuery')
+
+  // Entering the page again with a warm cache: the feed resumes where it stopped and the rows come from the cache.
+  const requests: string[] = []
+  globalThis.fetch = (async (url: string) => {
+    requests.push(String(url))
+    return new Promise<Response>(() => {})
+  }) as unknown as typeof fetch
+  taskChangeFeed(queryClient, 7, { dirty: () => false, atTop: () => true, onState: () => {}, schedule: () => () => {} }).stop()
+  requests.length = 0
+  queryClient.setQueryData(projectsQuery('', false).queryKey, { pages: [{ items: [project], total: 1, limit: 50, offset: 0 }], pageParams: [0] })
+  const request = new Request('http://nm.test/tasks?view=projects')
+  expect(await loader({ request, params: {}, context: undefined } as never)).toEqual({ cursor: 7 })
+  expect(requests).toEqual([])
+})

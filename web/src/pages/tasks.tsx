@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { feedRunning, refreshTickets, useTaskChanges } from './tasksQuery'
+import { feedRunning, lastCursor, refreshTickets, useTaskChanges } from './tasksQuery'
 import { type MouseEvent, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useLocation, useNavigationType, useSearchParams } from 'react-router'
 import { selectId } from '../ListDetail'
@@ -14,12 +14,14 @@ import { ticketDrafts } from './tasksForms'
 import { Projects, Tickets, Docs } from './tasksLists'
 
 // The Query cache owns every row; the loader only starts the page: the change feed's first cursor, and the shown
-// view's first reads from the cache (or the network), so the page opens with its rows.
+// view's first reads from the cache (or the network on a first visit), so the page opens with its rows.
 export async function loader({ request: { url, signal } }: LoaderFunctionArgs) {
   const { view, project, q, archived } = readFilters(new URL(url).searchParams)
-  // The cursor is read beside these reads and before any ticket query of this page, once per page mount (a running
-  // feed keeps its own). The feed reads it itself if this fails.
-  const reading = feedRunning() ? null : get<ChangePage>('/changes', isChangePage, signal).then(({ next_cursor }) => next_cursor, () => null)
+  // The feed starts where the last page's feed stopped, so a page entered again (Back, Forward) waits for no read.
+  // Else the cursor is read beside these reads and before any ticket query of this page (a running feed keeps its
+  // own). The feed reads it itself if this fails.
+  const reading = feedRunning() ? null
+    : lastCursor() ?? get<ChangePage>('/changes', isChangePage, signal).then(({ next_cursor }) => next_cursor, () => null)
   // A failed read shows on the page, with its retry.
   const ensure = (read: Promise<unknown>) => read.catch(() => {})
   await Promise.all([

@@ -194,7 +194,7 @@ export function TicketForm({ ticket, project, arc, busy, gone, error, formRef, d
   const listedArcs = arcs.data?.items ?? []
   const [pickedArc, setPickedArc] = useState(draft?.values?.arc_id)
   const chosenArc = pickedArc ?? (arc && listedArcs.some(({ id }) => id === arc) ? arc : ticket?.arc?.id ?? '')
-  if (active?.length === 0 && !project) {
+  if (!ticket && active?.length === 0 && !project) {
     return <>
       <h2>new ticket</h2>
       <p className="muted">tickets belong to a project.</p>

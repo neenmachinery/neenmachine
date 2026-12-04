@@ -322,6 +322,9 @@ type FeedOptions = { dirty: (key: string) => boolean; atTop: () => boolean; onSt
 let feeds = 0
 // Whether a page's feed already owns its cursor, so the page loader need not read another.
 export const feedRunning = () => feeds > 0
+// Where the last page's feed stopped: the cached task reads are current up to it, so the next page starts there.
+let stoppedAt: number | null = null
+export const lastCursor = () => stoppedAt
 
 // One tab's cursor over /tasks/api/changes. It polls only while the page is visible and online, drains
 // `has_more` at once, retries with backoff, and stops for good on `stop()`. `start` is the cursor read
@@ -401,6 +404,7 @@ export function taskChangeFeed(client: QueryClient, start: number | null, { dirt
       if (stopped) return
       stopped = true
       feeds--
+      stoppedAt = cursor
       cancel()
       abort.abort()
       unwatch()
