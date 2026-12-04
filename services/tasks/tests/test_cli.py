@@ -420,6 +420,7 @@ class TestCLI(unittest.TestCase):
             "root_type": "ticket",
             "root_id": "f" * 32,
             "deleted_at": STAMP,
+            "deleted_by": {"name": "Ada", "login": None},
             "title": "Ship tracker",
             "key": "NM-12",
             "project": {"id": "1" * 32, "key": "NM", "name": "Machine"},
@@ -443,7 +444,7 @@ class TestCLI(unittest.TestCase):
         self.assertEqual(output.returncode, 0, output.stderr)
         self.assertEqual(
             output.stdout.splitlines()[1].split(),
-            [entry["id"], "NM", "ticket", STAMP, "Ship", "tracker"],
+            [entry["id"], "NM", "ticket", STAMP, "Ada", "Ship", "tracker"],
         )
         self.expect("GET", "/trash?q=ship")
         self.json_result(self.tk("trash", "restore", entry["id"]))

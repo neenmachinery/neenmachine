@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from nm_svc_activity import neenmachine
 from nm_svc_tasks import storage
 from nm_svc_tasks.app import app
 
@@ -152,15 +153,34 @@ def test_purge_of_a_ticket_keeps_other_history(client, database, project):
     ok(client.delete(f"{API}/trash/{ticket['id']}"), 404)
 
 
-def test_events_stay_while_trashed_and_after_restore(client, project):
-    def ticket_keys():
-        return [e["ticket_key"] for e in ok(client.get(f"{API}/events"))["events"]]
+def test_project_trash_adds_one_event_and_keeps_the_rest_until_purge(client, project):
+    def events():
+        return ok(client.get(f"{API}/events"))
 
-    before = ticket_keys()
-    whole = trash(client, "/projects/NM", version=project["nm"]["version"])
-    assert ticket_keys() == before == ["NM-1", "NM-2"]
+    before = events()["events"]
+    assert [e["ticket_key"] for e in before] == ["NM-1", "NM-2"]
+    whole = ok(
+        client.post(
+            f"{API}/projects/NM/trash",
+            params={"version": project["nm"]["version"]},
+            headers={"X-Neenmachine-Author": "Ada"},
+        )
+    )
+    page = events()
+    added = page["events"][-1]
+    assert page["events"][:-1] == before
+    assert (added["kind"], added["title"], added["author"]["name"]) == (
+        "project_deleted",
+        "moved project NM to trash",
+        "Ada",
+    )
+    activity, _ = neenmachine._task_page(page, "/tasks", 0)
+    assert activity[-1].kind == "project_deleted"
     ok(client.post(f"{API}/trash/{whole['id']}/restore"))
-    assert ticket_keys() == before
+    assert events()["events"] == page["events"]
+    whole = trash(client, "/projects/NM", version=project["nm"]["version"])
+    ok(client.delete(f"{API}/trash/{whole['id']}"), 204)
+    assert events()["events"] == []
 
 
 def test_restore_is_atomic(client, database, project):
@@ -225,14 +245,38 @@ def test_project_key_stays_reserved_in_trash(client, project):
 def test_arc_trash_unassigns_its_tickets_until_restore(client, database, project):
     after = high_water(database)
     arc = trash(client, f"/arcs/{project['arc']['id']}", version=1)
-    assert changes(database, after) == [("arc", "trash"), ("ticket", "update")]
+    assert changes(database, after) == [("arc", "trash")]
     assert batches(database, "tickets") == {
         project["first"]["id"]: None,
         project["second"]["id"]: None,
     }
     assert ok(client.get(f"{API}/tickets/NM-1"))["arc"] is None
+    after = high_water(database)
     ok(client.post(f"{API}/trash/{arc['id']}/restore"))
+    assert changes(database, after) == [("arc", "restore")]
     assert ok(client.get(f"{API}/tickets/NM-1"))["arc"]["id"] == project["arc"]["id"]
+
+
+def test_trash_lists_who_deleted_it(client, database, project):
+    trash(client, "/tickets/NM-1", version=1)
+    ok(
+        client.post(
+            f"{API}/tickets/NM-2/trash",
+            params={"version": 1},
+            headers={"X-Neenmachine-Author": "Ada", "Tailscale-User-Login": "ada"},
+        )
+    )
+    with closing(sqlite3.connect(database)) as db, db:  # a batch made before authors
+        db.execute(
+            "UPDATE task_trash_batches SET deleted_by = NULL, deleted_login = NULL"
+            " WHERE root_id = ?",
+            (project["first"]["id"],),
+        )
+    listed = ok(client.get(f"{API}/trash"))["items"]
+    assert {e["key"]: e["deleted_by"] for e in listed} == {
+        "NM-1": None,
+        "NM-2": {"name": "Ada", "login": "ada"},
+    }
 
 
 def test_trash_checks_the_precondition_and_hides_trashed_targets(client, project):
