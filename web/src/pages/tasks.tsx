@@ -958,9 +958,9 @@ function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: string; o
         </Conflict>}
         <TicketForm key={formVersion} ticket={ticket} arcs={Array.isArray(arcs) ? arcs : []} arcError={Array.isArray(arcs) ? '' : arcs.error} busy={statusChange.isPending} gone={deleted} error={writes.error} formRef={writes.form} draft={draft}
           onSubmit={(fields) => patch(fields)} onCancel={() => { draft.clear(); writes.reset(); setMode('view') }} />
-        {/* Below the form, kept in view: a notice must not move the field being typed in. */}
-        {deleted ? <div className="tasks-conflict tasks-notice" role="status"><p>{ticket.key} was deleted elsewhere, so it cannot be saved. your draft stays in the form: copy it into a new ticket if you still need it.</p></div>
-          : !writes.conflict && serverVersion > ticket.version && <div className="tasks-conflict tasks-notice" role="status">
+        {/* After the form actions: a notice must not move or cover the field being typed in. */}
+        {deleted ? <div className="tasks-conflict" role="status"><p>{ticket.key} was deleted elsewhere, so it cannot be saved. your draft stays in the form: copy it into a new ticket if you still need it.</p></div>
+          : !writes.conflict && serverVersion > ticket.version && <div className="tasks-conflict" role="status">
             <p>newer server version available. your draft is kept; loading the server version replaces it.</p>
             <button type="button" className="button" onClick={loadServer}>load server version</button>
           </div>}
