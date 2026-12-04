@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from 'bun:test'
 import { MutationObserver, QueryClient, QueryObserver } from '@tanstack/react-query'
+import { UnknownWrite } from '../src/api'
 import { artifactChange, artifactQuery, listingQuery } from '../src/pages/artifactsQuery'
 import { ticketListQuery, ticketQuery, ticketStatusChange } from '../src/pages/tasksQuery'
 import type { Artifact, Folder } from '../src/pages/artifactsApi'
@@ -220,34 +221,91 @@ test('unmount during an active reconciliation does not strand the cache on a can
   } finally { unsubscribe(); hold.resolve(); await write; cache.clear() }
 })
 
-test('unselected drag moves the id from source to cached destination before PATCH returns', async () => {
-  const cache = client()
-  const source = listingQuery(cache, '')
-  const destination = listingQuery(cache, 'target')
-  const matching = listingQuery(cache, 'target', 'FILE')
-  const excluded = listingQuery(cache, 'target', 'other')
-  const everywhere = listingQuery(cache, '', 'file', true)
+test('file move projects one membership and total per cached listing family', async () => {
+  let cache = client()
+  const families = [['', '', false], ['target', '', false], ['', 'FILE', false],
+    ['target', 'FILE', false], ['target', 'other', false], ['', 'FILE', true], ['target', 'ﬁle', false]] as const
+  const pages = () => families.map(([folder, q, everywhere]) =>
+    [0, 50].map((offset) => listingQuery(cache, folder, q, everywhere, offset)))
   let stored = file
-  const hold = gate<void>()
+  let hold = gate<void>()
+  let dispatched = false
+  let outcome = ''
+  let canceledRead = false
+  let blockRead = false
+  let latePage: ReturnType<typeof gate<void>> | undefined
   transport(async (url, init) => {
-    if (init.method === 'PATCH') { await hold.promise; stored = { ...file, folder_id: 'target' }; return json(stored) }
+    if (init.method === 'PATCH') {
+      dispatched = true
+      await hold.promise
+      if (outcome === 'refused') return json({ detail: 'refused' }, 400)
+      stored = { ...file, folder_id: 'target' }
+      if (outcome === 'canceled') init.signal?.throwIfAborted()
+      return json(stored)
+    }
     if (url.pathname.endsWith('/file')) return json(stored)
+    if (blockRead) await new Promise<void>((resolve) => init.signal?.addEventListener('abort', () => {
+      canceledRead = true
+      resolve()
+    }, { once: true }))
     const folder = url.searchParams.get('folder') || null
-    const matches = url.searchParams.get('q') !== 'other'
-    const items = matches && (url.searchParams.has('everywhere') || stored.folder_id === folder) ? [stored] : []
-    return json({ folders: [], path: [], items, total: items.length })
+    const q = url.searchParams.get('q') ?? ''
+    const everywhere = url.searchParams.has('everywhere')
+    const included = q !== 'other' && (everywhere || stored.folder_id === folder)
+    const offset = Number(url.searchParams.get('offset'))
+    if (q === 'ﬁle' && offset === 50) await latePage?.promise
+    // A repeated id in a stale everywhere page must not render twice.
+    const items = included && (offset === 0 || everywhere) ? [stored] : []
+    return json({ folders: [], path: [], items, total: 50 + Number(included) })
   })
-  const reads = [source, destination, matching, excluded, everywhere]
-  await Promise.all(reads.map((query) => cache.fetchQuery(query)))
-  const ids = () => reads.map((query) => cache.getQueryData(query.queryKey)?.shown.value?.items.map(({ id }) => id))
-  const write = new MutationObserver(cache, artifactChange(cache)).mutate({ entity: { file, kind: 'file' }, folder: 'target' })
+  const read = () => Promise.all(pages().flat().map((query) => cache.fetchQuery(query)))
+  const assertFamilies = (moved: boolean, held = false) => {
+    const members = moved ? [0, 1, 0, 1, 0, 1, Number(!held)] : [1, 0, 1, 0, 0, 1, 0]
+    const values = pages().map((family) => family.map(({ queryKey }) => cache.getQueryData(queryKey)?.shown.value))
+    expect(values.map((family) => family.map((page) => page?.total))).toEqual(members.map((n) => [50 + n, 50 + n]))
+    expect(values.map((family) => family.flatMap((page) => page?.items ?? []).filter(({ id }) => id === file.id).length)).toEqual(members)
+  }
   try {
-    expect(ids()).toEqual([[], [file.id], [file.id], [], [file.id]])
-    expect(cache.getQueryState(artifactQuery(cache, file.id).queryKey)).toBeUndefined()
-    hold.resolve()
-    await write
-    expect(ids()).toEqual([[], [file.id], [file.id], [], [file.id]])
-  } finally { hold.resolve(); await write; cache.clear() }
+    for (outcome of ['refused', 'canceled', 'success']) {
+      stored = file
+      dispatched = false
+      hold = gate<void>()
+      cache.clear()
+      await read()
+      const controller = new AbortController()
+      blockRead = outcome === 'canceled'
+      const refresh = blockRead ? observe(cache.fetchQuery(pages()[0][1])) : undefined
+      blockRead = false
+      const write = new MutationObserver(cache, artifactChange(cache)).mutate({
+        entity: { file, kind: 'file' }, folder: 'target', signal: controller.signal,
+      })
+      const result = observe(write)
+      try {
+        await until(() => dispatched)
+        assertFamilies(true, true)
+        if (outcome === 'canceled') controller.abort()
+        if (outcome === 'success') {
+          // An unproved Unicode match stays stale until the first server page
+          // arrives. Its new total must reach the still-refetching sibling.
+          latePage = gate<void>()
+          hold.resolve()
+          const [first] = pages().at(-1)!
+          await until(() => cache.getQueryData(first.queryKey)?.shown.value?.total === 51)
+          assertFamilies(true)
+        }
+      } finally { latePage?.resolve(); hold.resolve(); await result; await refresh }
+      const error = await result
+      if (outcome === 'success') expect(error).toBeNull()
+      else if (outcome === 'canceled') expect(error).toBeInstanceOf(UnknownWrite)
+      else expect(error).toHaveProperty('status', 400)
+      if (outcome === 'canceled') expect(canceledRead).toBe(true)
+      assertFamilies(outcome !== 'refused')
+    }
+    cache.clear()
+    cache = client()
+    await read()
+    assertFamilies(true)
+  } finally { cache.clear() }
 })
 
 for (const domain of ['artifact', 'ticket'] as const) {

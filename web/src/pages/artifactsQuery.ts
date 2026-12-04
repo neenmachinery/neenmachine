@@ -1,11 +1,12 @@
-import { mutationOptions, queryOptions, type QueryClient, useMutation, useQueryClient } from '@tanstack/react-query'
+import { notifyManager, replaceEqualDeep, mutationOptions, queryOptions, type QueryClient, useMutation, useQueryClient } from '@tanstack/react-query'
 import { isWriteRefusal, readJson, UnknownWrite } from '../api'
 import { FieldPatches } from '../fieldPatches'
-import { api, type Artifact, type Crumb, type Folder, type Listing, isArtifact, list } from './artifactsApi'
+import { api, type Artifact, type Crumb, type Folder, type Listing, isArtifact, list, pageSize } from './artifactsApi'
 import { ArtifactRefusal, mutate } from './artifactCommands'
 
 const root = ['artifacts'] as const
-type Move = { file: Artifact; folders: Set<string> }
+const listings = [...root, 'listing'] as const
+type Move = { file: Artifact; folders: Set<string>; started: number; pending: Set<Promise<void>> }
 const domains = new WeakMap<QueryClient, { ledger: FieldPatches; moves: Map<string, Move> }>()
 function domain(client: QueryClient) {
   if (!domains.has(client)) domains.set(client, { ledger: new FieldPatches(), moves: new Map() })
@@ -20,55 +21,138 @@ type Change = {
 }
 const entityId = (entity: Entity) => entity.kind === 'file' ? entity.file.id : entity.id
 
-type Scope = { folder: string; q: string; everywhere: boolean; offset: number }
-
 const keyOf = (kind: Entity['kind'], id: string) => `${kind}:${id}`
-type Payload = { kind: 'listing'; value: Listing | null; scope: Scope } | { kind: 'file'; value: Artifact | null }
+type ListingKey = readonly [...typeof listings, string, string, boolean, number, number | undefined]
+type ListingPayload = { kind: 'listing'; value: Listing | null }
+type Payload = ListingPayload | { kind: 'file'; value: Artifact | null }
 type Read<P = Payload> = { raw: P; shown: P; fence: number }
+type Page = [ListingKey, Read<ListingPayload>]
 
-function project<P extends Payload>(client: QueryClient, raw: P, fence: number): P {
+function projection(client: QueryClient) {
   const { ledger, moves } = domain(client)
-  const crumb = <T extends Crumb>(value: T) => ledger.overlay(keyOf('folder', value.id), value, fence)
-  const file = (value: Artifact) => {
+  const crumb = <T extends Crumb>(value: T, fence: number) => ledger.overlay(keyOf('folder', value.id), value, fence)
+  const file = (value: Artifact, fence: number) => {
     const row = ledger.overlay(keyOf('file', value.id), value, fence)
-    return row.folder_path ? { ...row, folder_path: row.folder_path.map(crumb) } : row
+    return row.folder_path ? { ...row, folder_path: row.folder_path.map((part) => crumb(part, fence)) } : row
   }
-  if (!raw.value) return raw
-  if (raw.kind === 'file') return { ...raw, value: file(raw.value) }
-  const { scope, value } = raw
-  const items = value.items.map(file)
-  // A move changes folder membership, never which names match a global search.
-  const shown = scope.everywhere ? items : items.filter((row) => (row.folder_id ?? '') === scope.folder)
-  const additions: Artifact[] = []
-  if (!scope.everywhere && scope.offset === 0) {
-    for (const [id, { file: seed }] of moves) {
-      if (shown.some((row) => row.id === id)) continue
-      const move = ledger.overlay<Partial<Artifact>>(keyOf('file', id), {}, fence)
-      if (move.folder_id === undefined || (move.folder_id ?? '') !== scope.folder || !matchesSearch(client, seed, scope.q)) continue
-      additions.push(file(seed))
-    }
-  }
-  return { ...raw, value: { ...value, path: value.path.map(crumb), folders: value.folders.map(crumb),
-    items: [...additions, ...shown], total: value.total + additions.length + shown.length - items.length } }
+  return { crumb, file, ledger, moves }
 }
 
 function matchesSearch(client: QueryClient, file: Artifact, q: string) {
-  if (!q || (!q.includes('\0') && file.name.includes(q))) return true
-  if (!q.includes('\0') && file.name.toLowerCase().includes(q.toLowerCase())) return true
-  // Python casefold differs from JS lowercasing. For non-ASCII folded matches,
-  // trust the server's prior inclusion, not an approximate client search.
-  return client.getQueriesData<Read>({ queryKey: [...root, 'listing'], predicate: ({ queryKey }) => queryKey[3] === q })
-    .some(([, read]) => read?.raw.kind === 'listing' && read.raw.value?.items.some((row) => row.id === file.id))
+  if (!q) return true
+  if (q.includes('\0')) return false
+  if ([...(file.name + q)].every((char) => char.charCodeAt(0) < 128)) return file.name.toLowerCase().includes(q.toLowerCase())
+  // Only a server match proves inclusion when Python casefold can differ.
+  return client.getQueriesData<Read<ListingPayload>>({ queryKey: listings, predicate: ({ queryKey }) => queryKey[3] === q })
+    .some(([, read]) => read?.raw.value?.items.some((row) => row.id === file.id)) || undefined
+}
+
+function projectFamily(client: QueryClient, pages: Page[]): Page[] {
+  const { crumb, file, ledger, moves } = projection(client)
+  const anchor = pages.reduce((a, b) => a[1].fence > b[1].fence ? a : b)[1]
+  const [, , folder, q, everywhere] = pages[0][0]
+  let total = anchor.raw.value?.total ?? 0
+  const membership = new Map<string, Artifact | null>()
+  if (!everywhere) for (const [id, move] of moves) {
+    if (!move.folders.has(folder)) continue
+    const after = ledger.overlay<Partial<Artifact>>(keyOf('file', id), {}, anchor.fence).folder_id
+    // The anchor already includes this move, or an overlapping write makes
+    // its before state uncertain. Use the server snapshot and refetch at settle.
+    if (after === undefined || anchor.fence >= move.started) continue
+    const before = (move.file.folder_id ?? '') === folder
+    const inside = (after ?? '') === folder
+    const matches = matchesSearch(client, move.file, q)
+    if (!matches || before === inside) continue
+    const inSnapshot = pages.some(([, read]) => read.raw.value?.items.some((row) => row.id === id))
+    if ((!before && inSnapshot) || (before && !anchor.raw.value?.total)) continue
+    total += inside ? 1 : -1
+    membership.set(id, inside ? file(move.file, anchor.fence) : null)
+  }
+  // Limits give different page boundaries (e.g. the preview uses limit 1).
+  // Share totals, but give each pagination stream its own stable-id owner.
+  const seen = new Map<number, Set<string>>()
+  return pages.sort(([a], [b]) => a[5] - b[5]).map(([key, read]) => {
+    const { value } = read.raw
+    if (!value) return [key, { ...read, shown: { ...read.raw } }]
+    const [, , , , , offset, limit = pageSize] = key
+    const ids = seen.get(limit) ?? new Set<string>()
+    seen.set(limit, ids)
+    const additions = offset === 0 ? [...membership.values()].filter((row): row is Artifact => !!row) : []
+    const rows = value.items.filter(({ id }) => {
+      if (membership.has(id)) return false
+      const move = moves.get(id)
+      // Once the family has an authoritative response, let its refetch place
+      // moved ids instead of showing them from an older page snapshot.
+      return everywhere || !move?.folders.has(folder) || read.fence >= move.started || anchor.fence < move.started
+    })
+    const items = [...additions, ...rows.map((row) => file(row, read.fence))].filter(({ id }) => {
+      if (ids.has(id)) return false
+      ids.add(id)
+      return true
+    })
+    return [key, { ...read, shown: { kind: 'listing', value: { ...value, total, items,
+      path: value.path.map((part) => crumb(part, read.fence)), folders: value.folders.map((part) => crumb(part, read.fence)) } } }]
+  })
+}
+
+function reprojectFamily(client: QueryClient, key: ListingKey, incoming?: Read<ListingPayload>) {
+  const pages = client.getQueriesData<Read<ListingPayload>>({ queryKey: key.slice(0, 5) })
+    .flatMap(([sibling, read]): Page[] => read && (!incoming || sibling[5] !== key[5] || sibling[6] !== key[6])
+      ? [[sibling as ListingKey, read]] : [])
+  if (incoming) pages.push([key, incoming])
+  if (!pages.length) return incoming
+  let result = incoming
+  notifyManager.batch(() => {
+    for (const [page, read] of projectFamily(client, pages)) {
+      if (incoming && page === key) { result = read; continue }
+      const query = client.getQueryCache().find({ queryKey: page })!
+      if (replaceEqualDeep(query.state.data, read) === query.state.data) continue
+      const { dataUpdatedAt, isInvalidated } = query.state
+      client.setQueryData(page, read, { updatedAt: dataUpdatedAt })
+      if (isInvalidated) query.invalidate()
+    }
+  })
+  return result
+}
+
+function pendingMoves(client: QueryClient, folder: string) {
+  return [...domain(client).moves.values()].filter((move) => move.folders.has(folder)).flatMap((move) => [...move.pending])
+}
+
+async function waitForMoves(client: QueryClient, folder: string, signal: AbortSignal) {
+  let pending = pendingMoves(client, folder)
+  if (!pending.length) return
+  // A pre-response GET could already include the write. Never use its count
+  // as the basis for an optimistic membership delta.
+  let abort!: () => void
+  const canceled = new Promise<never>((_, reject) => { abort = () => reject(signal.reason) })
+  signal.addEventListener('abort', abort, { once: true })
+  try {
+    while (pending.length) {
+      signal.throwIfAborted()
+      await Promise.race([Promise.all(pending), canceled])
+      pending = pendingMoves(client, folder)
+    }
+  } finally { signal.removeEventListener('abort', abort) }
 }
 
 export function listingQuery(client: QueryClient, folder: string, q = '', everywhere = false, offset = 0, limit?: number) {
+  const queryKey: ListingKey = [...listings, folder, q, everywhere, offset, limit]
   return queryOptions({
-    queryKey: [...root, 'listing', folder, q, everywhere, offset, limit] as const,
-    queryFn: async ({ signal }): Promise<Read<Extract<Payload, { kind: 'listing' }>>> => {
+    queryKey,
+    queryFn: async ({ signal }): Promise<Read<ListingPayload>> => {
+      if (!everywhere && pendingMoves(client, folder).length) await waitForMoves(client, folder, signal)
+      signal.throwIfAborted()
       const fence = performance.now()
-      const raw = { kind: 'listing', scope: { folder, q, everywhere, offset },
-        value: await list(folder, q, everywhere, offset, limit, signal) } as const
-      return { fence, raw, shown: project(client, raw, fence) }
+      const raw = { kind: 'listing', value: await list(folder, q, everywhere, offset, limit, signal) } as const
+      signal.throwIfAborted()
+      return { fence, raw, shown: raw }
+    },
+    structuralSharing: (previous, next) => {
+      const read = next as Read<ListingPayload> | null
+      // Commit with siblings: concurrent fetches can finish before either
+      // result is visible in the cache. Already projected data passes through.
+      return replaceEqualDeep(previous, read?.raw && read.shown === read.raw ? reprojectFamily(client, queryKey, read) : next)
     },
     select: (read) => read.shown.value,
     retry: false,
@@ -83,7 +167,7 @@ export function artifactQuery(client: QueryClient, id: string) {
       const response = await fetch(`${api}/files/${encodeURIComponent(id)}`, { signal, cache: 'no-store' })
       const value = response.status === 404 ? null : await readJson<Artifact>(response, (body) => isArtifact(body) && body.id === id)
       const raw = { kind: 'file', value } as const
-      return { fence, raw, shown: project(client, raw, fence) }
+      return { fence, raw, shown: { ...raw, value: value && projection(client).file(value, fence) } }
     },
     select: (read) => read.shown.value,
     retry: false,
@@ -107,16 +191,34 @@ function affects(change: Change, move: Move | undefined, key: readonly unknown[]
 
 export function artifactChange(client: QueryClient) {
   const { ledger, moves } = domain(client)
-  const reproject = (change: Change) => client.setQueriesData<Read>(match(change), (read) => read && ({ ...read, shown: project(client, read.raw, read.fence) }))
   const match = (change: Change) => ({ queryKey: root, predicate: (query: { queryKey: readonly unknown[]; state: { data: unknown } }) =>
     affects(change, moves.get(entityId(change.entity)), query.queryKey, (query.state.data as Read | undefined)?.raw) })
+
+  const reproject = (change: Change) => {
+    const families = new Set<string>()
+    for (const [key, read] of client.getQueriesData<Read>(match(change))) {
+      if (key[1] === 'listing') {
+        const family = JSON.stringify(key.slice(0, 5))
+        if (families.has(family)) continue
+        families.add(family)
+        reprojectFamily(client, key as ListingKey)
+      } else if (read?.raw.kind === 'file' && read.raw.value) {
+        client.setQueryData(key, { ...read, shown: { ...read.raw, value: projection(client).file(read.raw.value, read.fence) } })
+      }
+    }
+  }
 
   return mutationOptions({
     networkMode: 'always',
     onMutate: async (change: Change) => {
+      let release: (() => void) | undefined
       if ('folder' in change) {
         const { file } = change.entity
-        const move = moves.get(file.id) ?? { file, folders: new Set<string>() }
+        const move = moves.get(file.id) ?? { file, folders: new Set<string>(), started: performance.now(), pending: new Set<Promise<void>>() }
+        let resolve!: () => void
+        const promise = new Promise<void>((done) => { resolve = done })
+        move.pending.add(promise)
+        release = () => { move.pending.delete(promise); resolve() }
         move.folders.add(file.folder_id ?? '')
         move.folders.add(change.folder ?? '')
         moves.set(file.id, move)
@@ -127,8 +229,9 @@ export function artifactChange(client: QueryClient) {
         folder_path: { before: change.entity.file.folder_path, optimistic: change.path },
       }) : ledger.begin(keyOf('folder', change.entity.id), { name: { before: change.entity.name, optimistic: change.name } })
       reproject(change)
+      if ('folder' in change) void client.invalidateQueries({ ...match(change), refetchType: 'none' })
       await canceled
-      return { patch }
+      return { patch, release }
     },
     mutationFn: async (change) => {
       const { entity } = change
@@ -153,8 +256,13 @@ export function artifactChange(client: QueryClient) {
       const { patch } = context
       if (!error || error instanceof UnknownWrite) ledger.confirm(patch)
       else ledger.reject(patch)
+      context.release?.()
       reproject(change)
-      const filter = match(change)
+      const affected = match(change)
+      const filter = { ...affected, predicate: (query: Parameters<typeof affected.predicate>[0]) =>
+        affected.predicate(query) && (query.queryKey[1] !== 'listing' || query.queryKey[4] === true ||
+          !pendingMoves(client, String(query.queryKey[2])).length) }
+      void client.invalidateQueries({ ...affected, refetchType: 'none' })
       // A drag can move a row without ever opening its detail.
       const detail = 'folder' in change ? artifactQuery(client, change.entity.file.id) : undefined
       const queries = client.getQueryCache().findAll(filter)
@@ -167,11 +275,21 @@ export function artifactChange(client: QueryClient) {
       await client.refetchQueries({ ...filter, predicate: (query) => filter.predicate(query) &&
         query.state.fetchStatus === 'idle' && query.state.status !== 'error' &&
         ((query.state.data as Read | undefined)?.fence ?? -Infinity) < started }, { cancelRefetch: false })
-      const fence = Math.min(...client.getQueryCache().findAll(filter).map((query) => (query.state.data as Read | undefined)?.fence ?? -Infinity))
+      const fence = Math.min(...client.getQueryCache().findAll(affected).map((query) => (query.state.data as Read | undefined)?.fence ?? -Infinity))
       const authoritative = detail ? client.getQueryData(detail.queryKey)?.fence ?? -Infinity : fence
       if (error instanceof UnknownWrite && authoritative >= started) error.refreshed()
-      ledger.overlay(patch.entityKey, {}, Infinity, fence)
-      if ('folder' in change && !('folder_id' in ledger.overlay(patch.entityKey, {}, -Infinity))) moves.delete(change.entity.file.id)
+      if ('folder' in change) {
+        // The last write to a shared folder also refreshes any pages an older
+        // reconciliation had to skip while this write was pending.
+        for (const [id, move] of moves) {
+          if (move.pending.size) continue
+          const keys = match({ entity: { kind: 'file', file: move.file }, folder: null })
+          const through = Math.min(...client.getQueriesData<Read>(keys).map(([, read]) => read?.fence ?? -Infinity))
+          const entityKey = keyOf('file', id)
+          ledger.overlay(entityKey, {}, Infinity, through)
+          if (!('folder_id' in ledger.overlay(entityKey, {}, -Infinity))) moves.delete(id)
+        }
+      } else ledger.overlay(patch.entityKey, {}, Infinity, fence)
     },
   })
 }

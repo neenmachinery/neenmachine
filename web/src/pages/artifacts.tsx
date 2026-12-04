@@ -157,7 +157,7 @@ export function Component() {
   const first = pages[0]
   const data = { ...route, listing: first.data }
   const last = pages.at(-1)!
-  const items = [...new Map(pages.flatMap(({ data }) => data?.items ?? []).map((file) => [file.id, file])).values()]
+  const items = pages.flatMap(({ data }) => data?.items ?? [])
   const total = first.data?.total ?? 0
   const more = last.isPending || last.isFetching ? 'loading' : last.isError ? failure(last.error) : 'idle'
   const [params, setParams] = useSearchParams()
