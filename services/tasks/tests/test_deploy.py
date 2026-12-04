@@ -15,6 +15,7 @@ import pytest
 from nm_core.manifest import Manifest
 from nm_core.runs import Runs
 from nm_svc_tasks import storage
+from nm_svc_tasks.model import ArcCreate, Author, DocCreate, ProjectCreate, TicketCreate
 
 ROOT = Path(__file__).resolve().parents[3]
 _spec = importlib.util.spec_from_file_location(
@@ -118,21 +119,31 @@ def test_tk_lists_a_saved_view_on_the_real_tasks_app(origin):
 
 OLD = "2026-01-01T00:00:00.000000Z"
 FLOOR = f"""
-    CREATE TABLE projects (id TEXT PRIMARY KEY, key TEXT, updated_at TEXT, deleted_at TEXT);
-    INSERT INTO projects VALUES ('p', 'NM', '{OLD}', NULL);
+    CREATE TABLE projects (
+        id TEXT PRIMARY KEY, key TEXT, updated_at TEXT, deleted_at TEXT, trash_batch_id TEXT
+    );
+    INSERT INTO projects VALUES ('p', 'NM', '{OLD}', NULL, NULL);
     -- A table constraint: ADD COLUMN puts the new column text before it, not at the end.
     CREATE TABLE tickets (
-        id TEXT PRIMARY KEY, title TEXT, updated_at TEXT, arc_id TEXT, UNIQUE (id, title)
+        id TEXT PRIMARY KEY, title TEXT, updated_at TEXT, arc_id TEXT,
+        deleted_at TEXT, trash_batch_id TEXT, UNIQUE (id, title)
     );
-    INSERT INTO tickets VALUES ('a', 'one', '{OLD}', 'r');
+    INSERT INTO tickets VALUES ('a', 'one', '{OLD}', 'r', NULL, NULL);
+    CREATE TABLE comments (id TEXT PRIMARY KEY, ticket_id TEXT, created_at TEXT);
+    INSERT INTO comments VALUES ('c', 'a', '{OLD}');
     CREATE TABLE ticket_labels (ticket_id TEXT, label TEXT);
     INSERT INTO ticket_labels VALUES ('a', 'ux');
-    CREATE TABLE events (id INTEGER PRIMARY KEY, project_key TEXT, occurred_at TEXT);
-    INSERT INTO events VALUES (1, 'NM', '{OLD}');
+    CREATE TABLE events (
+        id INTEGER PRIMARY KEY, ticket_id TEXT, project_key TEXT, occurred_at TEXT
+    );
+    INSERT INTO events VALUES (1, 'a', 'NM', '{OLD}');
     CREATE TABLE task_changes (
         id INTEGER PRIMARY KEY, entity_type TEXT, entity_id TEXT, op TEXT, occurred_at TEXT
     );
     INSERT INTO task_changes VALUES (1, 'ticket', 'a', 'create', '{OLD}');
+    CREATE TABLE task_trash_batches (
+        id TEXT PRIMARY KEY, root_type TEXT, root_id TEXT, deleted_at TEXT
+    );
 """
 MIGRATION = """
     CREATE TABLE saved_views (id TEXT PRIMARY KEY, name_key TEXT UNIQUE, updated_at TEXT);
@@ -285,6 +296,84 @@ def test_verify_rejects_writes_without_their_proof(tmp_path, capsys, case):
     line = next(x for x in capsys.readouterr().out.splitlines() if "row diffs" in x)
     diffs = json.loads(line.split(": ", 1)[1])
     assert [t for t, d in diffs.items() if d["unexplained"]] == [table], diffs
+
+
+# Ticket a in a trash batch written before stop, as storage writes it.
+TRASHED = f"""
+    INSERT INTO task_trash_batches VALUES ('b', 'ticket', 'a', '{OLD}');
+    UPDATE tickets SET deleted_at = '{OLD}', trash_batch_id = 'b';
+    INSERT INTO task_changes VALUES (2, 'ticket', 'a', 'trash', '{OLD}');
+"""
+
+
+def test_storage_trash_restore_and_purge_in_the_window_pass_verify(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path / "data"))
+    db = tmp_path / "data/tasks/tasks.db"
+    local = Author("local")
+    storage.initialize()
+    storage.create_project(ProjectCreate(key="NM", name="Machine"), local)
+    arc = storage.create_arc("NM", ArcCreate(title="arc"), local)
+    storage.create_ticket("NM", TicketCreate(title="one", arc_id=arc["id"]), local)
+    storage.add_comment("NM-1", "hi", local)
+    storage.create_doc("NM", DocCreate(title="doc"), local)
+    trashed = []
+
+    def version(key):
+        return storage.get_ticket(key)["version"]
+
+    def window(write):
+        pre = deploy.capture(db)
+        stopped = datetime.now(UTC)
+        write()
+        diffs = deploy.verify(pre, deploy.capture(db), stopped, db, frozenset())
+        assert diffs and not any(d["unexplained"] for d in diffs.values()), diffs
+
+    window(lambda: trashed.append(storage.trash_ticket("NM-1", version("NM-1"))["id"]))
+    window(lambda: storage.restore_trash(trashed.pop()))
+    trashed.append(storage.trash_ticket("NM-1", version("NM-1"))["id"])
+    window(lambda: storage.purge_trash_batch(trashed.pop()))
+    window(
+        lambda: trashed.append(
+            storage.trash_arc(arc["id"], storage.get_arc(arc["id"])["version"])["id"]
+        )
+    )
+    window(lambda: storage.restore_trash(trashed.pop()))
+    trashed.append(
+        storage.trash_project("NM", storage.get_project("NM")["version"])["id"]
+    )
+    window(lambda: storage.purge_trash_batch(trashed.pop()))
+
+
+# Trash writes with their change row missing: (floor, window script, unexplained tables).
+TRASH_UNEXPLAINED = {
+    "deleted_at set without a change row": (
+        "",
+        "UPDATE tickets SET deleted_at = :stamp, trash_batch_id = 'b';",
+        ["tickets"],
+    ),
+    "restored with a change row from before stop": (
+        TRASHED.replace("'trash'", "'restore'"),
+        "UPDATE tickets SET deleted_at = NULL, trash_batch_id = NULL;",
+        ["tickets"],
+    ),
+    "purged without a change row": (
+        TRASHED,
+        "DELETE FROM comments; DELETE FROM tickets; DELETE FROM task_trash_batches;",
+        ["comments", "task_trash_batches", "tickets"],
+    ),
+}
+
+
+@pytest.mark.parametrize("case", TRASH_UNEXPLAINED.values(), ids=TRASH_UNEXPLAINED)
+def test_verify_rejects_trash_writes_without_their_change_row(tmp_path, capsys, case):
+    floor, script, tables = case
+    with pytest.raises(AssertionError, match="unexplained row diff"):
+        written_during_window(tmp_path, script, floor)
+    line = next(x for x in capsys.readouterr().out.splitlines() if "row diffs" in x)
+    diffs = json.loads(line.split(": ", 1)[1])
+    assert [t for t, d in diffs.items() if d["unexplained"]] == tables, diffs
 
 
 def finish_scheduled_run(runs):
@@ -496,10 +585,10 @@ def test_stop_requires_scheduler_lock_released(tmp_path, monkeypatch):
 
 
 GROW = """
-    ALTER TABLE tickets ADD COLUMN deleted_at TEXT;
-    ALTER TABLE tickets ADD COLUMN trash_batch_id TEXT;
+    ALTER TABLE tickets ADD COLUMN closed_at TEXT;
+    ALTER TABLE tickets ADD COLUMN closed_by TEXT;
 """
-GROWN = {("tickets", "deleted_at"), ("tickets", "trash_batch_id")}
+GROWN = {("tickets", "closed_at"), ("tickets", "closed_by")}
 
 
 def test_verify_accepts_exactly_the_added_columns(tmp_path):
@@ -513,8 +602,8 @@ def rebuilt_tickets(constraint):
     """tickets with the grown columns, rebuilt so only its sql text differs."""
     return f"""
         CREATE TABLE rebuilt (
-            id TEXT PRIMARY KEY, title TEXT, updated_at TEXT,
-            arc_id TEXT, deleted_at TEXT, trash_batch_id TEXT, {constraint}
+            id TEXT PRIMARY KEY, title TEXT, updated_at TEXT, arc_id TEXT, deleted_at TEXT,
+            trash_batch_id TEXT, closed_at TEXT, closed_by TEXT, {constraint}
         );
         INSERT INTO rebuilt(rowid, id, title, updated_at, arc_id)
             SELECT rowid, id, title, updated_at, arc_id FROM tickets;
@@ -526,7 +615,7 @@ def rebuilt_tickets(constraint):
 # Each expansion the driver must refuse: (migration script, expected columns, message).
 REFUSED = {
     "a declared column missing": (
-        "ALTER TABLE tickets ADD COLUMN deleted_at TEXT;",
+        "ALTER TABLE tickets ADD COLUMN closed_at TEXT;",
         GROWN,
         "tickets: added",
     ),
@@ -541,12 +630,12 @@ REFUSED = {
         "pre-existing schema sql changed",
     ),
     "a column with a default": (
-        GROW.replace("deleted_at TEXT", "deleted_at TEXT DEFAULT 'x'"),
+        GROW.replace("closed_at TEXT", "closed_at TEXT DEFAULT 'x'"),
         GROWN,
         "not plain",
     ),
     "an added column set": (
-        GROW + "UPDATE tickets SET trash_batch_id = 'b';",
+        GROW + "UPDATE tickets SET closed_by = 'b';",
         GROWN,
         "added column set",
     ),

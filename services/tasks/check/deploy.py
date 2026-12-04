@@ -61,40 +61,71 @@ from nm_core.manifest import discover
 # receipts, so verify checks their schema only, never their rows.
 VOLATILE = frozenset({"run_receipts", "schedule_runs"})
 
+
+def _trash_stamp(kind, table):
+    """Trash, restore and purge change only deleted_at and trash_batch_id, with no updated_at
+    bump; their change row is stamped after stop and matches the row's trash state."""
+    return (
+        "coalesce((SELECT max(occurred_at) FROM task_changes"
+        f" WHERE entity_type='{kind}' AND entity_id={table}.id AND ("
+        f"op='trash' AND occurred_at={table}.deleted_at"
+        f" OR op='restore' AND {table}.deleted_at IS NULL"
+        f" AND {table}.trash_batch_id IS NULL"
+        f" OR op='purge' AND {table}.trash_batch_id IS NULL)), '')"
+    )
+
+
 # A pre-existing row may differ only when this column shows a write after stop.
 STAMPED = {
-    "projects": "coalesce(deleted_at, updated_at)",  # a project delete sets only deleted_at
+    # a project delete sets only deleted_at
+    "projects": "max(coalesce(deleted_at, updated_at), "
+    + _trash_stamp("project", "projects")
+    + ")",
     # An arc delete nulls arc_id (ON DELETE SET NULL) with no updated_at bump; it
     # writes a ticket update change row instead.
     "tickets": "max(updated_at, coalesce((SELECT max(occurred_at) FROM task_changes"
     " WHERE entity_type='ticket' AND entity_id=tickets.id AND op='update'"
-    " AND tickets.arc_id IS NULL), ''))",
-    "docs": "updated_at",
-    "arcs": "updated_at",
+    " AND tickets.arc_id IS NULL), ''), " + _trash_stamp("ticket", "tickets") + ")",
+    "docs": f"max(updated_at, {_trash_stamp('doc', 'docs')})",
+    "arcs": f"max(updated_at, {_trash_stamp('arc', 'arcs')})",
     "comments": "created_at",
     "events": "occurred_at",
     "task_changes": "occurred_at",
     "saved_views": "updated_at",
+    "task_trash_batches": "deleted_at",
 }
 
 # = nm_svc_tasks.storage.CHANGE_RETENTION; the scheduled prune deletes task_changes older than it.
 CHANGE_RETENTION = datetime.timedelta(days=7)
 
 
-def _deleted(kind):
+def _gone(kind, key=":k", ops="'delete', 'purge'"):
     return (
-        f"SELECT 1 FROM task_changes WHERE entity_type='{kind}' AND entity_id=:k"
-        " AND op='delete' AND occurred_at>=:after"
+        f"SELECT 1 FROM task_changes WHERE entity_type={kind} AND entity_id={key}"
+        f" AND op IN ({ops}) AND occurred_at>=:after"
     )
 
 
+def _deleted(kind):
+    return _gone(f"'{kind}'")
+
+
+# json_extract of a json_array key the capture keeps
+def _part(i):
+    return f"json_extract(:k, '$[{i}]')"
+
+
 # A pre-existing row may be missing only when the live db shows the service deleted it after
-# stop: table -> (column the capture keeps, query on that value). Other missing rows fail.
+# stop: table -> (sql value the capture keeps, query on that value). Other missing rows fail.
 GONE = {
     "tickets": ("id", _deleted("ticket")),
     "docs": ("id", _deleted("doc")),
     "arcs": ("id", _deleted("arc")),
-    "comments": ("id", _deleted("comment")),
+    # A ticket purge cascades to its comments without comment change rows.
+    "comments": (
+        "json_array(id, ticket_id)",
+        _gone("'comment'", _part(0)) + " UNION ALL " + _gone("'ticket'", _part(1)),
+    ),
     "saved_views": ("id", _deleted("view")),
     # A ticket edit deletes and reinserts these; a ticket delete cascades to them.
     **dict.fromkeys(
@@ -105,11 +136,21 @@ GONE = {
             + _deleted("ticket"),
         ),
     ),
+    # A project delete or purge drops its events; a ticket purge drops the ticket's.
     "events": (
-        "project_key",
-        "SELECT 1 FROM projects WHERE key=:k AND deleted_at>=:after",
+        "json_array(project_key, ticket_id)",
+        f"SELECT 1 FROM projects WHERE key={_part(0)} AND deleted_at>=:after"
+        " UNION ALL SELECT 1 FROM task_changes c JOIN projects p ON p.id=c.entity_id"
+        f" WHERE c.entity_type='project' AND c.op='purge' AND p.key={_part(0)}"
+        " AND c.occurred_at>=:after UNION ALL "
+        + _gone("'ticket'", _part(1), "'purge'"),
     ),
     "task_changes": ("occurred_at", "SELECT 1 WHERE :k < :pruned"),
+    # Restore and purge drop their batch; a project delete drops its children's batches.
+    "task_trash_batches": (
+        "json_array(root_type, root_id)",
+        _gone(_part(0), _part(1), "'restore', 'purge', 'delete'"),
+    ),
 }
 
 
@@ -265,7 +306,7 @@ def capture(db, live=False, base=None):
                 "extra_not_null": extra_not_null,
             }
             if t in GONE:
-                keyed = f'SELECT rowid, "{GONE[t][0]}" FROM "{t}"'
+                keyed = f'SELECT rowid, {GONE[t][0]} FROM "{t}"'
                 tables[t]["keys"] = {str(r): k for r, k in c.execute(keyed)}
     return {"integrity": integrity, "fk": fk, "schema": schema, "tables": tables}
 
