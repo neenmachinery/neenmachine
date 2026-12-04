@@ -70,9 +70,34 @@ async function check(browser, width, colorScheme) {
       const key = /^\/assets\/(dashboard|relay|pages|tasks)-.*\.js$/.exec(pathname)?.[1] ?? pathname
       hits.set(key, count(key) + 1)
       await holds.get(key)?.promise
-      if (api.has(pathname)) return route.fulfill({ json: api.get(pathname) })
-      if (/(^|\/)api(\/|$)/.test(pathname)) return route.fulfill({ status: 404, json: {} })
+      if (/(^|\/)api(\/|$)/.test(pathname)) {
+        violations.push('API request escaped the fixture')
+        return route.abort()
+      }
       return route.continue()
+    })
+    // WebKit can fail an intercepted fetch before dispatch with an active worker.
+    // As in the slice-5 gate, bridge API fixtures only; hashed chunks and SW are real.
+    await context.exposeBinding('slice6Read', async (_source, path) => {
+      hits.set(path, count(path) + 1)
+      await holds.get(path)?.promise
+      return api.get(path)
+    })
+    await context.addInitScript(() => {
+      const fetchStatic = window.fetch.bind(window)
+      window.fetch = async (input, init) => {
+        const request = new Request(input, init)
+        const url = new URL(request.url)
+        if (request.method !== 'GET' || url.origin !== location.origin) throw new Error('slice-6 gate permits only same-origin GET')
+        if (!/(^|\/)api(\/|$)/.test(url.pathname)) return fetchStatic(request, { redirect: 'error' })
+        if (!navigator.onLine) throw new TypeError('fixture offline')
+        request.signal.throwIfAborted()
+        const read = window.slice6Read(url.pathname)
+        if (url.pathname === '/artifacts/api/files/slice6fixture') window.slice6MetadataObserved = true
+        const payload = await read
+        request.signal.throwIfAborted()
+        return payload === undefined ? Response.json({}, { status: 404 }) : Response.json(payload)
+      }
     })
     const page = await context.newPage()
     page.setDefaultTimeout(4000)
@@ -211,7 +236,8 @@ async function check(browser, width, colorScheme) {
       const detail = page.getByRole('link', { name: file.name, exact: true })
       const detailRead = hold(metadata)
       await detail.focus()
-      await page.waitForRequest((req) => new URL(req.url()).pathname === metadata)
+      await detail.evaluate((el) => el.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' })))
+      await page.waitForFunction(() => window.slice6MetadataObserved === true)
       assert.equal(count('/artifacts/api/fixtures/raw'), 0, 'row intent fetches metadata, not a preview')
       await detail.press('Enter')
       detailRead()
