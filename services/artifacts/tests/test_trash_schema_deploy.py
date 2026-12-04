@@ -69,9 +69,13 @@ def test_verify_expanded_on_production_shape(tmp_path, drift, failure):
     with closing(sqlite3.connect(data / "artifacts.db")) as db:
         db.executescript(PRE_EXPANSION)
         with db:
-            db.execute("INSERT INTO folders VALUES ('d', NULL, 'docs', 'stamp')")
             db.execute(
-                "INSERT INTO files VALUES ('f', 'a.txt', 'text/plain', 5, ?, 'stamp', 'd')",
+                "INSERT INTO folders (id, parent_id, name, created_at)"
+                " VALUES ('d', NULL, 'docs', 'stamp')"
+            )
+            db.execute(
+                "INSERT INTO files (id, name, mime, size, sha256, created_at, folder_id)"
+                " VALUES ('f', 'a.txt', 'text/plain', 5, ?, 'stamp', 'd')",
                 (digest,),
             )
     pre = tmp_path / "pre.json"
