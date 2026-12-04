@@ -5,7 +5,7 @@ import { InteractivePagePreview } from '../ArtifactPreview'
 import { ListDetail } from '../ListDetail'
 import { size } from '../size'
 import { Time } from '../Time'
-import { toast } from '../Toast'
+import { notice } from '../notice'
 import { Glyph, PageHeader } from '../ui'
 import { CopyPageUrl, DeletePublication, PageUrl, Publication } from './pagePublication'
 import { listPages, pageLink, type PublishedPage } from './pagesApi'
@@ -70,7 +70,7 @@ export function Component() {
       // Load the new record before selecting it, so the panel never shows a false "not found".
       await revalidate()
       await navigate(pageLink(page.id), { replace: !!selected })
-      toast('page published.')
+      notice.success('page published.')
     }} />}
   </main>
 }
@@ -94,9 +94,9 @@ function PageDetail({ page, onDeleted }: { page: PublishedPage; onDeleted: () =>
     {action === 'replace' && <Publication command={{ action, page }} onClose={() => setAction(undefined)} onSaved={async () => {
       await revalidate()
       heading.current?.focus({ preventScroll: true })
-      toast('page replaced. the published link is unchanged.')
+      notice.success('page replaced. the published link is unchanged.')
     }} />}
     {action === 'delete' && <DeletePublication page={page} onClose={() => setAction(undefined)}
-      onDeleted={() => { toast('page deleted. the published link is revoked.'); onDeleted() }} />}
+      onDeleted={() => { notice.success('page deleted. the published link is revoked.'); onDeleted() }} />}
   </>
 }

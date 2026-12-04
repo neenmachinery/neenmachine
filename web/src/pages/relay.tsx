@@ -1,7 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { ListDetail, selectId } from '../ListDetail'
-import { toast } from '../Toast'
+import { notice } from '../notice'
 import { Ago, Time } from '../Time'
 import { readJson } from '../api'
 import { LegacyMenu as Menu, PageHeader, StateMessage } from '../ui'
@@ -400,7 +400,7 @@ export function Component() {
     const revokedAt = new Date().toISOString()
     if (row.token) tokens.patch(items => items.filter(token => token.id !== row.token!.id))
     else machines.patch(items => items.map(machine => machine.id === row.machine!.id ? { ...machine, revoked_at: revokedAt } : machine))
-    toast(row.token ? 'enrollment token revoked.' : `revoked ${row.machine!.slug}.`)
+    notice.success(row.token ? 'enrollment token revoked.' : `revoked ${row.machine!.slug}.`)
     if (row.token && shown?.token.id === row.token.id) setShown(null)
     poller.current?.now()
   }

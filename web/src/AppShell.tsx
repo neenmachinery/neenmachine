@@ -3,7 +3,7 @@ import { Popover } from '@base-ui/react/popover'
 import { Fragment, type MouseEvent, type PointerEvent, type ReactElement, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Outlet, useLocation, useMatch, useNavigate, useSearchParams } from 'react-router'
 import { ariaKeys, caps, mac, type Shortcut, shortcuts } from './shortcuts'
-import { Toaster } from './Toast'
+import { Toaster } from 'sonner'
 import { Combobox, composing, type ChoiceOption, Glyph, Icon, IconButton, ignoreHotkey, LinkButton, ListRow, Tooltip, underModal, useFinderColumns } from './ui'
 
 // localStorage that may throw (blocked site data): reads give null, writes are skipped.
@@ -205,7 +205,10 @@ export function AppShell({ pages, revision }: { pages: { path: string; name: str
       <div className="content">
         <Outlet />
       </div>
-      <Toaster />
+      <Toaster position="bottom-left" visibleToasts={2} gap={8} offset={16}
+        mobileOffset={{ left: 8, right: 8, bottom: 'calc(8px + env(safe-area-inset-bottom))' }}
+        className="notices" containerAriaLabel="notifications" hotkey={['altKey', 'KeyN']}
+        toastOptions={{ unstyled: true, classNames: { toast: 'notice', actionButton: 'button ghost' } }} />
       <Palette open={palette} pages={[{ path: '/', name: 'home' }, ...pages]} onOpenChange={setPalette} />
     </div>
   )

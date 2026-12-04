@@ -1,29 +1,24 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { artifactQuery, listingQuery, refreshArtifacts, useArtifactChange } from './artifactsQuery'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { Link, type LoaderFunctionArgs, useLoaderData, useNavigate, useRevalidator } from 'react-router'
-import { readJson } from '../api'
+import { Link, useNavigate, useParams } from 'react-router'
 import { ArtifactMeta, Preview } from '../ArtifactPreview'
-import { toast } from '../Toast'
+import { notice } from '../notice'
 import { Glyph, ignoreHotkey, LegacyMenu as Menu, PageHeader, PageState, underModal } from '../ui'
 import { Crumbs, Curl } from './artifacts'
-import { errorText, failure, mutate, shellQuote } from './artifactCommands'
+import { errorText, failure, shellQuote } from './artifactCommands'
 import { PublishSource, canPublish } from './pagePublication'
-import { type Artifact, type Crumb, type Listing, folderUrl, isArtifact, kindLabel, list, selectIn } from './artifactsApi'
-
-export async function loader({ params, request }: LoaderFunctionArgs): Promise<{ artifact: Artifact; path: Crumb[] } | null> {
-  const response = await fetch(`/artifacts/api/files/${encodeURIComponent(params.id!)}`, { signal: request.signal, cache: 'no-store' })
-  if (response.status === 404) return null
-  const artifact = await readJson<Artifact>(response, isArtifact)
-  // The folder's listing names the folders above the file, for the breadcrumb.
-  const folder = artifact.folder_id ? await list(artifact.folder_id, '', false, 0, 1, request.signal) : null
-  return { artifact, path: folder?.path ?? [] }
-}
+import { type Artifact, type Crumb, folderUrl, kindLabel, list, selectIn } from './artifactsApi'
 
 export function Component() {
-  const data = useLoaderData<typeof loader>()
+  const client = useQueryClient()
+  const { id = '' } = useParams()
+  const query = useQuery(artifactQuery(client, id))
+  const folder = useQuery({ ...listingQuery(client, query.data?.folder_id ?? '', '', false, 0, 1), enabled: !!query.data?.folder_id })
+  const artifact = query.data
+  const path = artifact?.folder_path ?? (artifact?.folder_id ? folder.data?.path ?? [] : [])
   const navigate = useNavigate()
-  const { revalidate } = useRevalidator()
   const heading = useRef<HTMLHeadingElement>(null)
-  const id = data?.artifact.id
   // The files in this file's folder, fetched once per file on the first j/k or delete.
   // shortcut: only the folder's first 200 files (the API page limit); page through them if folders grow past that.
   const siblings = useRef<Promise<Artifact[]>>(undefined)
@@ -31,12 +26,12 @@ export function Component() {
     (siblings.current ??= list(folder ?? '', '', false, 0, 200).then((listing) => listing?.items ?? []))
 
   // A new file's page starts with focus on its name, not on the body.
-  useEffect(() => heading.current?.focus({ preventScroll: true }), [id])
+  const readyId = artifact?.id
+  useEffect(() => heading.current?.focus({ preventScroll: true }), [readyId])
 
   // Escape goes back to the file's folder with the file selected; j/k open the next or previous file there.
   useEffect(() => {
-    if (!data) return
-    const { artifact } = data
+    if (!artifact) return
     siblings.current = undefined
     const onKeyDown = (event: KeyboardEvent) => {
       if (ignoreHotkey(event)) return
@@ -51,11 +46,11 @@ export function Component() {
       void loadSiblings(artifact.folder_id).then((items) => {
         const next = items[items.findIndex((item) => item.id === artifact.id) + step]
         if (next) navigate(`/artifacts/${next.id}`, { replace: true })
-      }, () => toast('cannot reach the artifacts service.'))
+      }, () => notice.error('cannot reach the artifacts service.'))
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [data, navigate])
+  }, [artifact, navigate])
 
   // Uploads happen on the list page; here a dropped file must not make the browser leave the app.
   useEffect(() => {
@@ -70,12 +65,13 @@ export function Component() {
     }
   }, [])
 
-  if (!data) {
+  if (query.isError && artifact === undefined) throw query.error
+  if (query.isPending) return <PageState title="artifacts" role="status" message="loading…" />
+  if (!artifact) {
     return <PageState title="not found" page="artifacts" header={<Crumbs path={[]} current="not found" />}
       message="this file does not exist. it was deleted, or the link is wrong." action={<Link className="button" to="/artifacts">back to artifacts</Link>} />
   }
 
-  const { artifact, path } = data
   return (
     <main className="artifacts">
       <title>{`${artifact.name} · neenmachine`}</title>
@@ -83,9 +79,10 @@ export function Component() {
       <article className="artifact-page">
         <p className="event-kind"><Glyph name={artifact.kind} />{kindLabel(artifact)}</p>
         <h2 ref={heading} tabIndex={-1} className="artifact-name">{artifact.name}</h2>
-        <ArtifactView key={artifact.id} artifact={artifact} onMoved={() => void revalidate()}
+        <ArtifactView key={artifact.id} artifact={artifact}
           onDeleted={() => {
-            toast(`deleted ${artifact.name}.`)
+            void refreshArtifacts(client)
+            notice.success(`deleted ${artifact.name}.`)
             // Back to the folder with the next file selected and focused (the previous at the end, the first
             // when the list was fetched after the delete).
             const back = (next?: Artifact) => navigate(next ? selectIn(artifact.folder_id, next.id) : folderUrl(artifact.folder_id), { replace: true, viewTransition: true })
@@ -99,63 +96,61 @@ export function Component() {
   )
 }
 
-export const moveFile = (artifact: Artifact, folder: string | null): Promise<Artifact> =>
-  mutate('PATCH', `/files/${encodeURIComponent(artifact.id)}`, { folder_id: folder || null })
-
-export function movedNotice(artifact: Artifact, to: string, onUndo: () => void) {
-  toast(`moved ${artifact.name} to ${to}.`, { label: 'undo', run: () => {
-    moveFile(artifact, artifact.folder_id)
-      .then(() => { toast(`moved ${artifact.name} back.`); onUndo() }, (error) => toast(failure(error)))
-  } })
+// The undo action can outlive the menu and route that created it.
+export function useMoveFile() {
+  const client = useQueryClient()
+  const { mutateAsync } = useArtifactChange()
+  return (artifact: Artifact, folder: string | null, to: string, path: Crumb[]) => {
+    const id = `artifact:${artifact.id}:move`
+    const write = (from: Artifact, target: string | null, crumbs?: Crumb[]) => mutateAsync({ entity: { ...from, kind: 'file' }, folder: target, path: crumbs })
+    const run = () => write(artifact, folder, path).then((result) => {
+      if (!('folder_id' in result) || result.folder_id !== folder ||
+          client.getQueryData(artifactQuery(client, artifact.id).queryKey)?.shown.value?.folder_id !== folder) return
+      notice.undo(`moved ${artifact.name} to ${to}.`, { id, duration: 6000, undo: () => {
+        const undo = () => void client.fetchQuery(artifactQuery(client, artifact.id)).then(({ shown }) => {
+          if (shown.value?.folder_id !== folder) throw new Error('this file moved again. check its current folder before moving it.')
+          return write(shown.value, artifact.folder_id, artifact.folder_path)
+        }).catch((error) => {
+          notice.error(failure(error), { id, action: { label: 'retry', run: undo } })
+        })
+        undo()
+      } })
+    })
+    return run()
+  }
 }
 
-// Move a file: browse the folders from the file's own, then move it into the folder shown.
-// The note offers undo: the file moves back to where it was.
-function MoveTo({ artifact, onMoved }: { artifact: Artifact; onMoved: (artifact: Artifact) => void }) {
-  // The router's revalidate: it still works after this panel is gone.
-  const { revalidate } = useRevalidator()
-  return (
-    <Menu label="move to folder" icon="move" text="move to">
-      {(close) => <FolderPicker artifact={artifact} onMoved={(moved, to) => {
-        close()
-        onMoved(moved)
-        movedNotice(artifact, to, () => void revalidate())
-      }} />}
-    </Menu>
-  )
+function MoveTo({ artifact }: { artifact: Artifact }) {
+  return <Menu label="move to folder" icon="move" text="move to">
+    {(close) => <FolderPicker artifact={artifact} close={close} />}
+  </Menu>
 }
 
-function FolderPicker({ artifact, onMoved }: { artifact: Artifact; onMoved: (artifact: Artifact, to: string) => void }) {
+function FolderPicker({ artifact, close }: { artifact: Artifact; close: () => void }) {
   const [at, setAt] = useState(artifact.folder_id ?? '')
   const picker = useRef<HTMLDivElement>(null)
-  const [listing, setListing] = useState<Listing | { error: string } | null>(null)
+  const query = useQuery(listingQuery(useQueryClient(), at, '', false, 0, 1))
+  const listing = query.data ?? (query.isError ? { error: failure(query.error) } : query.data === null ? { error: 'this folder was deleted.' } : undefined)
+  const moveFile = useMoveFile()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  useEffect(() => {
-    const controller = new AbortController()
-    setListing(null)
-    list(at, '', false, 0, 1, controller.signal)
-      .then((found) => setListing(found ?? { error: 'this folder was deleted.' }))
-      .catch((error) => controller.signal.aborted || setListing({ error: failure(error) }))
-    return () => controller.abort()
-  }, [at])
-
   const loaded = listing && !('error' in listing)
   const path = loaded ? listing.path : []
   const name = path.at(-1)?.name ?? 'artifacts'
 
   // Each folder shown takes focus at its first entry, so the keys keep their place while browsing.
   useEffect(() => {
-    if (!listing) return
+    if (!query.data) return
     const first = ['.picker-list button', '.picker-head button', '.button.primary:not(:disabled)'].map((selector) => picker.current?.querySelector<HTMLElement>(selector))
     first.find(Boolean)?.focus()
-  }, [listing])
+  }, [at, query.isSuccess])
   const here = (artifact.folder_id ?? '') === at
   async function move() {
     setBusy(true)
     setError('')
     try {
-      onMoved(await moveFile(artifact, at), name)
+      await moveFile(artifact, at || null, name, path)
+      close()
     } catch (error) {
       setError(failure(error))
       setBusy(false)
@@ -176,7 +171,7 @@ function FolderPicker({ artifact, onMoved }: { artifact: Artifact; onMoved: (art
           <button type="button" className="menu-row" onClick={() => setAt(folder.id)}><Glyph name="folder" /><span className="menu-label">{folder.name}</span><Glyph name="chevron" /></button>
         </li>)}</ul>}
       <p className="form-error" role="alert">{error}</p>
-      {here && loaded ? <p className="muted picker-note">already in {name}</p> : (
+      {here && loaded && !busy && !error ? <p className="muted picker-note">already in {name}</p> : (
         <button type="button" className="button primary" disabled={busy || !loaded} onClick={() => void move()}>
           {busy ? 'moving…' : `move to ${name}`}
         </button>
@@ -187,7 +182,7 @@ function FolderPicker({ artifact, onMoved }: { artifact: Artifact; onMoved: (art
 
 // Facts, download and delete, curl help and the preview of one file: the full page and the list's panel.
 // `children` are extra actions placed after download.
-export function ArtifactView({ artifact, onDeleted, onMoved, children, deleteTrigger }: { artifact: Artifact; onDeleted: () => void; onMoved: (artifact: Artifact) => void; children?: ReactNode; deleteTrigger?: { current: HTMLButtonElement | null } }) {
+export function ArtifactView({ artifact, onDeleted, children, deleteTrigger }: { artifact: Artifact; onDeleted: () => void; children?: ReactNode; deleteTrigger?: { current: HTMLButtonElement | null } }) {
   const [confirming, setConfirming] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState('')
@@ -238,7 +233,7 @@ export function ArtifactView({ artifact, onDeleted, onMoved, children, deleteTri
 
       <div className="artifact-actions">
         <a className="button primary" href={artifact.download_url} download={artifact.name}>download</a>
-        <MoveTo artifact={artifact} onMoved={onMoved} />
+        <MoveTo artifact={artifact} />
         {children}
         {canPublish(artifact) && <PublishSource kind="artifact" source={artifact} />}
         {confirming ? (

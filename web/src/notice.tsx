@@ -1,0 +1,65 @@
+import { useEffect, useRef } from 'react'
+import { toast } from 'sonner'
+
+type Id = { id?: string }
+
+export const notice = {
+  success(message: string, { id, duration = 2500 }: Id & { duration?: number } = {}) {
+    toast.success(message, { id, duration, action: undefined })
+  },
+  error(message: string, { id, action }: Id & { action?: { label: 'retry'; run: () => void } } = {}) {
+    toast.error(message, { id, duration: 6000, action: action && { label: action.label, onClick: action.run } })
+  },
+  pending<T>(promise: Promise<T>, options: { id: string; loading: string; success: string; error: string }) {
+    const { id, loading, success, error } = options
+    toast.loading(loading, { id, action: undefined })
+    void promise.then(() => notice.success(success, { id }), () => notice.error(error, { id }))
+  },
+  undo(message: string, { id, undo, duration }: { id: string; undo: () => void; duration: 6000 }) {
+    const instance = crypto.randomUUID()
+    toast.custom(() => <Undo key={instance} id={id} message={message} undo={undo} duration={duration} />,
+      { id, duration: Infinity, action: undefined })
+  },
+  dismiss(id: string) { toast.dismiss(id) },
+}
+
+// Sonner pauses on pointer hover, but its keyboard timer can resume while the
+// action still has focus. The undo deadline belongs to the mounted action.
+function Undo({ id, message, undo, duration }: { id: string; message: string; undo: () => void; duration: number }) {
+  const button = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    const row = button.current!.closest<HTMLElement>('[data-sonner-toast]')!
+    let active = true
+    let left = duration
+    let started = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const sync = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        timer = undefined
+        left -= performance.now() - started
+      }
+      if (document.hidden || row.matches(':hover') || row.contains(document.activeElement)) return
+      started = performance.now()
+      timer = setTimeout(() => notice.dismiss(id), Math.max(0, left))
+    }
+    const focusChanged = () => queueMicrotask(() => { if (active) sync() })
+    for (const event of ['pointerenter', 'pointerleave']) row.addEventListener(event, sync)
+    for (const event of ['focusin', 'focusout']) row.addEventListener(event, focusChanged)
+    document.addEventListener('visibilitychange', sync)
+    sync()
+    return () => {
+      active = false
+      row.removeEventListener('pointerenter', sync)
+      row.removeEventListener('pointerleave', sync)
+      row.removeEventListener('focusin', focusChanged)
+      row.removeEventListener('focusout', focusChanged)
+      document.removeEventListener('visibilitychange', sync)
+      clearTimeout(timer)
+    }
+  }, [id, duration])
+  return <><span data-content>{message}</span><button ref={button} type="button" className="button ghost" onClick={() => {
+    notice.dismiss(id)
+    undo()
+  }}>undo</button></>
+}

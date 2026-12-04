@@ -1,11 +1,13 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { artifactQuery, listingQuery } from './pages/artifactsQuery'
+import { failure } from './pages/artifactCommands'
 import { Fragment, type ReactNode, useEffect, useState } from 'react'
 import { Link } from 'react-router'
-import { readJson } from './api'
 import { Code, languageOf } from './Code'
 import type { Table } from './csv'
 import { ImagePreview, VideoPreview } from './ImageViewer'
 import { Markdown } from './Markdown'
-import { type Artifact, type Crumb, api, folderUrl, isArtifact, isTsv, kindLabel, list, selectIn } from './pages/artifactsApi'
+import { type Artifact, folderUrl, isTsv, kindLabel, selectIn } from './pages/artifactsApi'
 import { size } from './size'
 import { textWorker, useTextWorker } from './textWorker'
 import { Time } from './Time'
@@ -15,49 +17,6 @@ import { Glyph } from './ui'
 // add their actions around these; the activity panel shows an uploaded file with ArtifactSummary.
 
 const textCap = 1_000_000
-
-// A file by id: undefined while loading, 'missing' once deleted. Pass `item` when it is already loaded: it is
-// shown without a fetch. Either way the file is checked again when the page comes back into view, so a file
-// deleted meanwhile (in another tab, with curl) shows as deleted.
-export function useArtifact(id: string, item?: Artifact) {
-  const [fetched, setFetched] = useState<{ id: string; file: Artifact | 'missing' | { error: string } }>()
-  // Checks of this file since it was shown: a given item is fetched only from the first one.
-  const [check, setCheck] = useState({ id, count: 0 })
-  const checks = check.id === id ? check.count : 0
-  useEffect(() => {
-    // A tab return fires both events: check once.
-    let last = 0
-    const recheck = () => {
-      if (document.visibilityState !== 'visible' || Date.now() - last < 1000) return
-      last = Date.now()
-      setCheck((from) => ({ id, count: (from.id === id ? from.count : 0) + 1 }))
-    }
-    window.addEventListener('focus', recheck)
-    document.addEventListener('visibilitychange', recheck)
-    return () => {
-      window.removeEventListener('focus', recheck)
-      document.removeEventListener('visibilitychange', recheck)
-    }
-  }, [id])
-  useEffect(() => {
-    if (item && !checks) return
-    const controller = new AbortController()
-    void (async () => {
-      try {
-        const response = await fetch(`${api}/files/${encodeURIComponent(id)}`, { signal: controller.signal, cache: 'no-store' })
-        const file = response.status === 404 ? 'missing' : await readJson<Artifact>(response, isArtifact)
-        setFetched({ id, file })
-      } catch (error) {
-        const failed = { error: error instanceof TypeError ? 'cannot reach the artifacts service.' : (error as Error).message }
-        // A failed check keeps the file shown; only a 404 says it is gone.
-        if (!controller.signal.aborted) setFetched((from) => (from?.id === id ? from : { id, file: failed }))
-      }
-    })()
-    return () => controller.abort()
-  }, [id, item, checks])
-  const file = fetched?.id === id ? fetched.file : undefined
-  return item && file !== 'missing' ? item : file
-}
 
 // A file's panel header: the same on the artifacts list and in the activity panel.
 export function ArtifactHead({ artifact }: { artifact: Artifact }) {
@@ -82,16 +41,9 @@ export function ArtifactMeta({ artifact }: { artifact: Artifact }) {
 
 // The folders above a file, with links: from the file itself after a search everywhere, else from its folder's listing.
 export function Where({ artifact }: { artifact: Artifact }) {
-  const [fetched, setFetched] = useState<{ folder: string; path: Crumb[] }>()
   const { folder_id: folder, folder_path: given } = artifact
-  // Derived on each render, so a move (which updates the row) shows the new folder at once.
-  const path = given ?? (folder ? (fetched?.folder === folder ? fetched.path : undefined) : [])
-  useEffect(() => {
-    if (given || !folder) return
-    const controller = new AbortController()
-    list(folder, '', false, 0, 1, controller.signal).then((listing) => setFetched({ folder, path: listing?.path ?? [] }), () => {})
-    return () => controller.abort()
-  }, [folder, given])
+  const query = useQuery({ ...listingQuery(useQueryClient(), folder ?? '', '', false, 0, 1), enabled: !!folder && !given })
+  const path = given ?? (folder ? query.data?.path : [])
   return (
     <p className="meta where-links">
       <span title={path && ['artifacts', ...path.map(({ name }) => name)].join(' / ')}>in <Link to="/artifacts">artifacts</Link>{path?.map(({ id, name }) => <Fragment key={id}> / <Link to={folderUrl(id)}><bdi>{name}</bdi></Link></Fragment>)}</span>
@@ -103,7 +55,8 @@ export function Where({ artifact }: { artifact: Artifact }) {
 // Moving and deleting stay on the artifacts page.
 // `head` names the file until it loads, and when it cannot.
 export function ArtifactSummary({ id, head }: { id: string; head: ReactNode }) {
-  const artifact = useArtifact(id)
+  const query = useQuery(artifactQuery(useQueryClient(), id))
+  const artifact = query.data === null ? 'missing' : query.data ?? (query.isError ? { error: failure(query.error) } : undefined)
   if (!artifact) return <>{head}<p className="muted" role="status">loading preview…</p></>
   if (artifact === 'missing') return <>{head}<p className="muted">this file was deleted.</p></>
   if ('error' in artifact) return <>{head}<p className="alert" role="alert">{artifact.error}</p></>

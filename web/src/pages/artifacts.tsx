@@ -1,21 +1,23 @@
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { artifactQuery, listingQuery, refreshArtifacts, useArtifactChange } from './artifactsQuery'
 import { Dialog, openDialog } from '../Dialog'
 import { Publication, PublishSource } from './pagePublication'
 import { CopyButton, errorText, failure, mutate, shellQuote, unreachable } from './artifactCommands'
 import { type ReactNode, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from 'react'
-import { Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, matchPath, useLoaderData, useNavigate, useNavigation, useRevalidator, useSearchParams } from 'react-router'
+import { Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, matchPath, useLoaderData, useNavigate, useNavigation, useSearchParams } from 'react-router'
 import { readJson } from '../api'
 import { ListDetail } from '../ListDetail'
 import { usePrefetchTextWorker } from '../textWorker'
 import { size } from '../size'
 import { Time } from '../Time'
-import { toast } from '../Toast'
+import { notice } from '../notice'
 import { shortcuts } from '../shortcuts'
 import { CutStart, Glyph, Icon, ignoreHotkey, LegacyMenu as Menu, PageHeader, PageState, SearchField, useFinderColumns } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
-import { ArtifactHead, useArtifact, Where } from '../ArtifactPreview'
-import { ArtifactView, moveFile, movedNotice } from './artifact'
+import { ArtifactHead, Where } from '../ArtifactPreview'
+import { ArtifactView, useMoveFile } from './artifact'
 import { Columns, type FolderCommand, fileRow, folderRow } from './artifactsColumns'
-import { type Artifact, type Crumb, type Folder, api, folderUrl, isArtifact, kindLabel, list, pageSize, selectIn } from './artifactsApi'
+import { type Artifact, type Crumb, type Folder, api, folderUrl, isArtifact, kindLabel, pageSize, selectIn } from './artifactsApi'
 
 type Upload = { key: number; file: File; folder: string; progress?: number; state: 'waiting' | 'uploading' | 'error'; error?: string }
 export async function loader({ request }: LoaderFunctionArgs) {
@@ -23,11 +25,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const q = params.get('q') ?? ''
   const folder = params.get('folder') ?? ''
   const everywhere = q !== '' && params.get('everywhere') === '1'
-  const [listing, limits] = await Promise.all([
-    list(folder, q, everywhere, 0, pageSize, request.signal),
-    fetch(`${api}/limits`, { signal: request.signal, cache: 'no-store' }).then((r) => readJson<{ max_bytes: number }>(r, (b) => typeof b?.max_bytes === 'number')),
-  ])
-  return { q, folder, everywhere, listing, maxBytes: limits.max_bytes }
+  const limits = await fetch(`${api}/limits`, { signal: request.signal, cache: 'no-store' })
+    .then((r) => readJson<{ max_bytes: number }>(r, (b) => typeof b?.max_bytes === 'number'))
+  return { q, folder, everywhere, maxBytes: limits.max_bytes }
 }
 
 // Moving the selection (`?id=`) keeps the loaded rows and their "more" pages; other changes reload.
@@ -147,11 +147,23 @@ export function Crumbs({ path, current }: { path: Crumb[]; current?: ReactNode }
 }
 
 export function Component() {
-  const data = useLoaderData<typeof loader>()
+  const route = useLoaderData<typeof loader>()
+  const client = useQueryClient()
+  const moveFile = useMoveFile()
+  const [paging, setPaging] = useState({ route, count: 1 })
+  if (paging.route !== route) setPaging({ route, count: 1 })
+  const pages = useQueries({ queries: Array.from({ length: paging.route === route ? paging.count : 1 }, (_, index) =>
+    listingQuery(client, route.folder, route.q, route.everywhere, index * pageSize)) })
+  const first = pages[0]
+  const data = { ...route, listing: first.data }
+  const last = pages.at(-1)!
+  const items = [...new Map(pages.flatMap(({ data }) => data?.items ?? []).map((file) => [file.id, file])).values()]
+  const total = first.data?.total ?? 0
+  const more = last.isPending || last.isFetching ? 'loading' : last.isError ? failure(last.error) : 'idle'
   const [params, setParams] = useSearchParams()
   const navigation = useNavigation()
   const navigate = useNavigate()
-  const { revalidate } = useRevalidator()
+  const revalidate = () => refreshArtifacts(client)
   // The selected row may not be in the new results (folders are left out of a search).
   const [query, setQuery] = useUrlSearch({ drop: ['id'] })
   // The search scope, also without a search: clearing the box keeps it for the next one.
@@ -163,26 +175,13 @@ export function Component() {
   const fileDelete = useRef<HTMLButtonElement>(null)
   const [publishFolder, setPublishFolder] = useState<Crumb>()
   const [folderCommand, setFolderCommand] = useState<FolderCommand | null>(null)
-  const listUrl = useRef('')
-  listUrl.current = `${data.folder}:${params}`
-  const shown = useRef(data)
-  shown.current = data
-  // The loader gives the first page; "more" pages are added here until the next load.
-  const [loaded, setLoaded] = useState(data)
-  const [items, setItems] = useState(data.listing?.items ?? [])
-  const [total, setTotal] = useState(data.listing?.total ?? 0)
-  const [more, setMore] = useState<'idle' | 'loading' | string>('idle')
-  // A row to focus once it renders, when the dialog that held focus closed with it (a new folder, a moved or deleted file).
-  // On arrival, the row the link selects (back from a file's page), else '' for the list itself (a folder opened by Enter).
   const focusRow = useRef<string | null>(params.get('id') ?? '')
-  if (loaded !== data) {
-    setLoaded(data)
-    setItems(data.listing?.items ?? [])
-    setTotal(data.listing?.total ?? 0)
-    setMore('idle')
-    // Another folder or search: a row still waiting for focus from the last one is not coming; the row the
-    // link selects (the folder or file the user came back from) takes focus instead.
-    if (data.folder !== loaded.folder || data.q !== loaded.q) focusRow.current = params.get('id') ?? ''
+  const latestFolder = useRef(route.folder)
+  latestFolder.current = route.folder
+  const previousFolder = useRef(route.folder)
+  if (previousFolder.current !== route.folder) {
+    previousFolder.current = route.folder
+    focusRow.current = params.get('id') ?? ''
   }
   const [uploads, setUploads] = useState<Upload[]>([])
   const [dragging, setDragging] = useState(false)
@@ -233,18 +232,9 @@ export function Component() {
     return () => window.removeEventListener('keydown', onKeyDown)
   })
 
-  async function loadMore() {
-    setMore('loading')
-    try {
-      const page = await list(data.folder, data.q, data.everywhere, items.length)
-      if (shown.current !== data) return setMore('idle')
-      if (!page) return setMore('this folder was deleted.')
-      setItems((current) => [...current, ...page.items.filter((item) => !current.some(({ id }) => id === item.id))])
-      setTotal(page.total)
-      setMore('idle')
-    } catch (error) {
-      setMore(failure(error))
-    }
+  function loadMore() {
+    if (last.isError) void last.refetch()
+    else setPaging({ route, count: pages.length + 1 })
   }
 
   function update(key: number, change: Partial<Upload>) {
@@ -254,7 +244,7 @@ export function Component() {
   async function upload(files: File[]) {
     if (!files.length) return
     // Files go to the folder shown when they were chosen, even if the page moves on before they are sent.
-    const folder = shown.current.folder
+    const folder = latestFolder.current
     const batch: Upload[] = files.map((file) => ({
       key: nextKey.current++, file, folder,
       ...(file.size > data.maxBytes ? { state: 'error', error: `larger than the ${size(data.maxBytes)} limit` } : { state: 'waiting' }),
@@ -280,7 +270,7 @@ export function Component() {
       queue.current.shift()
     }
     if (signal.aborted || !done) return
-    toast(`uploaded ${done} file${done === 1 ? '' : 's'}.`)
+    notice.success(`uploaded ${done} file${done === 1 ? '' : 's'}.`)
     void revalidate()
   }
 
@@ -317,14 +307,10 @@ export function Component() {
     ...items.map(fileRow),
   ]
 
-  // A deleted or moved-away row leaves the list; the selection moves to the next row, or the previous at the end.
+  // A deleted row leaves the list; the selection moves to the next row, or the previous at the end.
   function removed(id: string) {
     const index = rows.findIndex((row) => row.id === id)
     const next = rows[index + 1] ?? rows[index - 1]
-    if (index >= 0 && rows[index].file) {
-      setItems(items.filter((item) => item.id !== id))
-      setTotal(total - 1)
-    }
     focusRow.current = index >= 0 && next ? next.id : null
     setParams((current) => {
       const params = new URLSearchParams(current)
@@ -332,23 +318,14 @@ export function Component() {
       else params.delete('id')
       return params
     }, { replace: true, preventScrollReset: true })
-    if (index >= 0 && rows[index].folder) void revalidate()
-  }
-
-  function moved(artifact: Artifact) {
-    if (data.everywhere) void revalidate()
-    else if ((artifact.folder_id ?? '') !== data.folder) removed(artifact.id)
+    void revalidate()
   }
 
   async function dragMove(file: Artifact, target: Folder) {
-    const startedAt = listUrl.current
-    try {
-      await moveFile(file, target.id)
-      if (startedAt === listUrl.current && selected === file.id) removed(file.id)
-      void revalidate()
-      movedNotice(file, target.name, () => void revalidate())
-    } catch (error) {
-      toast(failure(error))
+    const run = () => moveFile(file, target.id, target.name, [...(data.listing?.path.slice(0, data.listing.path.findIndex(({ id }) => id === target.parent_id) + 1) ?? []), target])
+    try { await run() } catch (error) {
+      const retry = () => void dragMove(file, target)
+      notice.error(failure(error), { id: `artifact:${file.id}:move`, action: { label: 'retry', run: retry } })
     }
   }
 
@@ -382,6 +359,8 @@ export function Component() {
     </p>
   )
 
+  if (first.isError && first.data === undefined) throw first.error
+  if (first.isPending) return <PageState title="artifacts" role="status" message="loading…" />
   if (!data.listing) {
     return <PageState title="folder not found" page="artifacts" header={<Crumbs path={[]} current="not found" />}
       message="this folder does not exist. it was deleted, or the link is wrong." action={<Link className="button" to="/artifacts">back to artifacts</Link>} />
@@ -427,7 +406,6 @@ export function Component() {
             close(false)
             if (showColumns) void navigate(selectIn(data.folder, `folder-${folder.id}`), { preventScrollReset: true })
             else focusRow.current = `folder-${folder.id}`
-            toast(`created folder ${folder.name}.`)
             void revalidate()
           }} />}
         </Menu>
@@ -472,10 +450,10 @@ export function Component() {
           onFileDelete={() => fileDelete.current?.click()} onMove={dragMove}
           preview={selected && !selected.startsWith('folder-') && (
             <Panel key={selected} id={selected} item={items.find(({ id }) => id === selected)} deleteTrigger={fileDelete}
-              onDeleted={(name) => { toast(`deleted ${name}.`); removed(selected); void revalidate() }}
-              onMoved={(artifact) => { moved(artifact); void revalidate() }} onGone={() => void revalidate()} />
+              onDeleted={(name) => { notice.success(`deleted ${name}.`); removed(selected); void revalidate() }}
+              onGone={() => void revalidate()} />
           )} />
-      ) : rows.length === 0 ? (
+      ) : rows.length === 0 && !selected ? (
         data.q ? (
           <div className="empty-state">
             <p>no file names match “{data.q}”{data.everywhere ? ' in any folder' : current ? ` in ${current.name}` : ' at the top level'}.</p>
@@ -500,7 +478,8 @@ export function Component() {
             ? <><Glyph name="folder" /><span className="row-title">{row.folder.name}</span></>
             : <><Glyph name={row.file.kind} /><span className="row-text"><span className="row-title">{row.file.name}</span>
               {/* Where a narrow list has no room for the "where" column, the folder goes under the name. */}
-              {data.everywhere && <CutStart className="row-where">{where(row.file)}</CutStart>}</span></>}
+              {data.everywhere && <CutStart className="row-where">{where(row.file)}</CutStart>}
+              {!data.everywhere && (row.file.folder_id ?? '') !== data.folder && <CutStart className="row-location">{`moving to ${where(row.file)}`}</CutStart>}</span></>}
           meta={(row) => row.folder ? <>
             <span className="cell kind">folder</span><span className="cell size" /><When iso={row.folder.created_at} />
           </> : <>
@@ -514,19 +493,19 @@ export function Component() {
           link={(row) => (row.folder ? folderUrl(row.folder.id) : null)}
           panel={(id, row) => id.startsWith('folder-')
             ? row?.folder
-              ? <FolderPanel key={id} folder={row.folder} onRenamed={() => void revalidate()} onDeleted={() => removed(id)} />
+              ? <FolderPanel key={id} folder={row.folder} onDeleted={() => removed(id)} />
               : <p className="muted">folder not found. it was deleted, or the link is wrong.</p>
-            : <Panel key={id} id={id} item={row?.file} onDeleted={(name) => { toast(`deleted ${name}.`); removed(id) }} onMoved={moved} onGone={() => void revalidate()} />}
+            : <Panel key={id} id={id} item={row?.file} onDeleted={(name) => { notice.success(`deleted ${name}.`); removed(id) }} onGone={() => void revalidate()} />}
         >
           {moreRows}
         </ListDetail>
       )}
 
       {folderCommand && <FolderCommandDialog key={folderCommand.folder.id} command={folderCommand}
-        onClose={() => setFolderCommand(null)} onRenamed={() => void revalidate()}
+        onClose={() => setFolderCommand(null)}
         onDeleted={() => {
           const { folder } = folderCommand
-          toast(`deleted folder ${folder.name}.`)
+          notice.success(`deleted folder ${folder.name}.`)
           const index = path.findIndex(({ id }) => id === folder.id)
           if (index >= 0 || selected === `folder-${folder.id}`) {
             void navigate(folderUrl(index >= 0 ? path[index - 1]?.id : data.folder), { replace: true })
@@ -578,17 +557,22 @@ function NameInput({ id, defaultValue, invalid, describedBy, label }: { id?: str
   )
 }
 
-function FolderCommandDialog({ command: { folder, mode }, onClose, onRenamed, onDeleted }: {
-  command: FolderCommand; onClose: () => void; onRenamed: () => void; onDeleted: () => void
+const renameDrafts = new Map<string, string>()
+
+function FolderCommandDialog({ command: { folder, mode }, onClose, onDeleted }: {
+  command: FolderCommand; onClose: () => void; onDeleted: () => void
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const rename = mode === 'rename'
+  const change = useArtifactChange()
   const path = `/folders/${encodeURIComponent(folder.id)}`
   return <Dialog open title={`${rename ? 'rename' : 'delete'} ${folder.name}${rename ? '' : '?'}`}
     description={rename ? undefined : 'only an empty folder can be deleted. this cannot be undone.'}
-    intent={rename ? 'default' : 'danger'} busy={busy} onOpenChange={onClose}>
-    {(cancel, complete) => <form onSubmit={async (event) => {
+    intent={rename ? 'default' : 'danger'} busy={busy} onOpenChange={() => { if (rename) renameDrafts.delete(folder.id); onClose() }}>
+    {(cancel, complete) => <form onInput={(event) => {
+      if (rename) renameDrafts.set(folder.id, String(new FormData(event.currentTarget).get('name') ?? ''))
+    }} onSubmit={async (event) => {
       event.preventDefault()
       if (busy) return
       const name = String(new FormData(event.currentTarget).get('name') ?? '')
@@ -597,17 +581,17 @@ function FolderCommandDialog({ command: { folder, mode }, onClose, onRenamed, on
       try {
         if (!rename) await mutate('DELETE', path)
         else if (name !== folder.name) {
-          await mutate('PATCH', path, { name })
-          toast(`renamed to ${name}.`)
+          await change.mutateAsync({ entity: { kind: 'folder', ...folder }, name })
         }
-        complete(rename ? onRenamed : onDeleted)
+        if (rename) renameDrafts.delete(folder.id)
+        complete(rename ? () => {} : onDeleted)
       } catch (error) {
         setError(failure(error))
       } finally {
         setBusy(false)
       }
     }}>
-      {rename && <fieldset disabled={busy}><NameInput label="folder name" defaultValue={folder.name} invalid={!!error} /></fieldset>}
+      {rename && <fieldset disabled={busy}><NameInput label="folder name" defaultValue={renameDrafts.get(folder.id) ?? folder.name} invalid={!!error} /></fieldset>}
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="actions dialog-actions">
         {cancel}
@@ -633,7 +617,7 @@ function FolderCommands({ empty, onCommand }: {
   </div>
 }
 
-function FolderPanel({ folder, onRenamed, onDeleted }: { folder: Folder; onRenamed: () => void; onDeleted: () => void }) {
+function FolderPanel({ folder, onDeleted }: { folder: Folder; onDeleted: () => void }) {
   const [command, setCommand] = useState<FolderCommand>()
   return (
     <>
@@ -643,8 +627,8 @@ function FolderPanel({ folder, onRenamed, onDeleted }: { folder: Folder; onRenam
       <div className="artifact-actions"><Link className="button primary" to={folderUrl(folder.id)}>open folder</Link>
         <PublishSource kind="folder" source={folder} /></div>
       <FolderCommands onCommand={(event, mode) => openDialog(event, () => setCommand({ folder, mode }))} />
-      {command && <FolderCommandDialog command={command} onClose={() => setCommand(undefined)} onRenamed={onRenamed}
-        onDeleted={() => { toast(`deleted folder ${folder.name}.`); onDeleted() }} />}
+      {command && <FolderCommandDialog command={command} onClose={() => setCommand(undefined)}
+        onDeleted={() => { notice.success(`deleted folder ${folder.name}.`); onDeleted() }} />}
       <p className="muted hint">only an empty folder can be deleted.</p>
     </>
   )
@@ -652,10 +636,11 @@ function FolderPanel({ folder, onRenamed, onDeleted }: { folder: Folder; onRenam
 
 // The selected file: from the loaded rows, else fetched by id (a reload on a later page, or a shared link).
 // A listed file found deleted (in another tab, with curl) refreshes the list and keeps its name and kind on show.
-function Panel({ id, item, onDeleted, onMoved, onGone, deleteTrigger }: {
-  id: string; item?: Artifact; onDeleted: (name: string) => void; onMoved: (artifact: Artifact) => void; onGone: () => void; deleteTrigger?: { current: HTMLButtonElement | null }
+function Panel({ id, item, onDeleted, onGone, deleteTrigger }: {
+  id: string; item?: Artifact; onDeleted: (name: string) => void; onGone: () => void; deleteTrigger?: { current: HTMLButtonElement | null }
 }) {
-  const artifact = useArtifact(id, item)
+  const query = useQuery(artifactQuery(useQueryClient(), id))
+  const artifact = query.data === null ? 'missing' : query.data ?? item ?? (query.isError ? { error: failure(query.error) } : undefined)
   const [seen, setSeen] = useState(item)
   if (item && item !== seen) setSeen(item)
   const gone = artifact === 'missing' && item !== undefined
@@ -669,8 +654,8 @@ function Panel({ id, item, onDeleted, onMoved, onGone, deleteTrigger }: {
   return (
     <>
       <ArtifactHead artifact={artifact} />
-      {artifact.folder_path && <Where artifact={artifact} />}
-      <ArtifactView artifact={artifact} onDeleted={() => onDeleted(artifact.name)} onMoved={onMoved} deleteTrigger={deleteTrigger}>
+      {(artifact.folder_path || artifact.folder_id !== item?.folder_id) && <Where artifact={artifact} />}
+      <ArtifactView artifact={artifact} onDeleted={() => onDeleted(artifact.name)} deleteTrigger={deleteTrigger}>
         <Link className="button" to={`/artifacts/${artifact.id}`} viewTransition aria-label="full page" title="full page"><Icon name="page" />full page</Link>
       </ArtifactView>
     </>
