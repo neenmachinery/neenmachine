@@ -255,7 +255,20 @@ async function changeArc({ client, signal, changed }: Batch, change: TaskChange)
   }
   if (gone(change)) {
     check(rows.filter(({ arc }) => arc?.id === change.entity_id))
-    return mapRows(client, (row) => row.arc?.id === change.entity_id ? { ...row, arc: null } : row)
+    mapRows(client, (row) => row.arc?.id === change.entity_id ? { ...row, arc: null } : row)
+    // The server cannot name a trashed arc's tickets, so each unassigned list of its project reads its window once:
+    // the rows it now holds but has not loaded joined it.
+    for (const query of ticketQueries(client).filter((query) => isList(query) && query.isActive())) {
+      const [route, search] = String(query.queryKey[2]).split('?')
+      const params = new URLSearchParams(search)
+      const loaded = rowsIn(query)
+      if (params.get('arc') !== 'none' || (loaded.length && loaded[0].project.id !== change.project_id)) continue
+      params.set('limit', '200')
+      const page = await orGone(get<TicketPage>(`${route}?${params}`, isTicketPage, signal), 'project_not_found')
+      const ids = new Set(loaded.map(({ id }) => id))
+      check(page?.items.filter(({ id, project }) => project.id === change.project_id && !ids.has(id)) ?? [])
+    }
+    return
   }
   if (change.op === 'restore') {
     const unassigned = rows.filter(({ arc, project }) => !arc && project.id === change.project_id)

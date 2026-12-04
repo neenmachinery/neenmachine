@@ -245,34 +245,36 @@ test('arc trash and restore move its tickets through arc filters and count ticke
   const api = server()
   const arcA = { id: 'a'.repeat(32), title: 'arc a', status: 'active' as const }, arcB = { id: 'b'.repeat(32), title: 'arc b', status: 'active' as const }
   for (const arc of [arcA, arcB]) api.arcs.set(arc.id, { ...arc, trashed: false })
-  for (let n = 1; n <= 3; n++) api.write(make(n, { arc: arcA }), 'create')
-  api.write(make(4), 'create')
-  // Scrolled down an unassigned list; the open detail NM-1 is the tab's only row of arc a.
-  const a = await tab(4, { atTop: () => false, list: '/tickets?limit=50&project=NM&arc=none' })
+  api.write(make(1), 'create')
+  for (let n = 2; n <= 4; n++) api.write(make(n, { arc: arcA }), 'create')
+  // Scrolled down an unassigned list; this tab has loaded none of arc a's tickets.
+  const list = '/tickets?limit=50&project=NM&arc=none'
+  const a = await tab(4, { atTop: () => false, list })
   try {
     await until(() => a.timers.length === 1)
-    expect(a.labels()).toEqual(['NM-4 -'])
+    expect(a.labels()).toEqual(['NM-1 -'])
 
+    api.requests.length = 0
     api.arcWrite(arcA.id, 'trash')
     await a.tick()
-    expect(a.detail()?.arc).toBeNull()
-    expect(a.states.at(-1)?.updates).toBe(1)
+    expect(a.states.at(-1)?.updates).toBe(3)
+    // Buffered by the feed: the list itself has not read again.
+    expect(api.requests).not.toContain(`GET ${list}`)
     await a.feed.showUpdates()
     expect(a.labels()).toEqual(['NM-4 -', 'NM-3 -', 'NM-2 -', 'NM-1 -'])
 
     api.arcWrite(arcA.id, 'restore')
     await a.tick()
-    expect(a.labels()).toEqual(['NM-4 -', 'NM-3 arc a', 'NM-2 arc a', 'NM-1 arc a'])
-    expect(a.detail()?.arc?.title).toBe('arc a')
+    expect(a.labels()).toEqual(['NM-4 arc a', 'NM-3 arc a', 'NM-2 arc a', 'NM-1 -'])
     expect(a.states.at(-1)?.updates).toBe(3)
     await a.feed.showUpdates()
-    expect(a.labels()).toEqual(['NM-4 -'])
+    expect(a.labels()).toEqual(['NM-1 -'])
 
     // A restored arc that holds none of the loaded rows changes nothing.
     api.arcWrite(arcB.id, 'trash')
     api.arcWrite(arcB.id, 'restore')
     await a.tick()
-    expect(a.labels()).toEqual(['NM-4 -'])
+    expect(a.labels()).toEqual(['NM-1 -'])
     expect(a.states.at(-1)?.updates).toBe(0)
   } finally { a.close() }
 })
