@@ -213,6 +213,9 @@ function mapRows(client: QueryClient, change: <T extends TicketSummary>(row: T) 
 }
 const remove = (client: QueryClient, id: string) => mapRows(client, (row) => row.id === id ? null : row)
 
+// Delete, trash and purge all take the entity out of every list.
+const gone = ({ op }: TaskChange) => op === 'delete' || op === 'trash' || op === 'purge'
+
 type Batch = {
   client: QueryClient; dirty: (key: string) => boolean; signal?: AbortSignal
   // Tickets changed by this batch with their newest version; moved is the subset that changes an active list.
@@ -228,8 +231,10 @@ async function changeProject({ client, signal }: Batch, change: TaskChange) {
 }
 
 // An arc rename shows on its cached rows at once; a deleted arc leaves its tickets unassigned (with no new ticket versions).
-async function changeArc({ client, signal }: Batch, change: TaskChange) {
-  if (change.op === 'delete') return mapRows(client, (row) => row.arc?.id === change.entity_id ? { ...row, arc: null } : row)
+// A restored arc labels tickets this tab cannot name, so it changes the active list like a move.
+async function changeArc({ client, signal, moved }: Batch, change: TaskChange) {
+  if (change.op === 'restore') return void moved.set(change.entity_id, 0)
+  if (gone(change)) return mapRows(client, (row) => row.arc?.id === change.entity_id ? { ...row, arc: null } : row)
   if (change.op !== 'update' || !ticketQueries(client).flatMap(rowsIn).some(({ arc }) => arc?.id === change.entity_id)) return
   const fresh = await orGone(get<Arc>(arcPath(change.entity_id), isArc, signal), 'arc_not_found')
   if (fresh) mapRows(client, (row) => row.arc?.id === fresh.id && (row.arc.title !== fresh.title || row.arc.status !== fresh.status)
@@ -241,11 +246,13 @@ async function changeArc({ client, signal }: Batch, change: TaskChange) {
 // against the active lists after the batch.
 async function changeTicket(batch: Batch, change: TaskChange) {
   const { client, dirty, signal } = batch
-  if (change.op === 'delete') return remove(client, change.entity_id)
+  if (gone(change)) return remove(client, change.entity_id)
+  // A restore carries no version: any loaded row of the ticket shows it.
+  const version = change.version ?? 0
   const known = ticketQueries(client).flatMap(rowsIn).filter((row) => row.id === change.entity_id)
   // This tab already holds this version, for example its own write.
-  if (known.some((row) => row.version >= change.version!)) return
-  batch.changed.set(change.entity_id, change.version!)
+  if (known.some((row) => row.version >= version)) return
+  batch.changed.set(change.entity_id, version)
   if (!known.length) return
   const fresh = await orGone(get<Ticket>(ticketPath(known[0].key), isTicket, signal), 'ticket_not_found')
   if (!fresh) return remove(client, change.entity_id)
@@ -341,7 +348,7 @@ export function taskChangeFeed(client: QueryClient, start: number | null, { dirt
         await client.invalidateQueries({ queryKey: root })
       } else if (cursor !== null) {
         const moved = await applyTaskChanges(client, page.items, dirty, abort.signal)
-        for (const { entity_type, op, entity_id } of page.items) if (entity_type === 'ticket' && op === 'delete') pending.delete(entity_id)
+        for (const change of page.items) if (change.entity_type === 'ticket' && gone(change)) pending.delete(change.entity_id)
         if (moved.size && atTop()) {
           pending.clear()
           await reconcile()

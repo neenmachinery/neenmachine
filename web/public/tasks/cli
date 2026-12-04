@@ -19,15 +19,18 @@ ARC_STATUSES = ("planned", "active", "done", "canceled")
 COMMANDS = """commands (use tk RESOURCE COMMAND --help for all options):
   configure SERVER_URL
   project list [--all] | show KEY | create KEY NAME | edit KEY
-  project archive KEY | unarchive KEY | rm KEY --yes
+  project archive KEY | unarchive KEY | rm KEY --yes | trash KEY
   arc list PROJECT | show ID | create PROJECT TITLE | edit ID | delete ID --yes
+  arc trash ID
   ticket list [--project KEY] [--arc ID] [--view active|history] [--cursor C]
   ticket list --view-name NAME [--cursor C]
   ticket show KEY | create PROJECT TITLE | edit KEY
   ticket comment KEY (--body TEXT | --body-file PATH) | comments KEY | delete KEY
+  ticket trash KEY
   ticket bulk-edit KEY... [--status S] [--priority P] [--arc ID | --no-arc]
-  doc list PROJECT | show ID | create PROJECT TITLE | edit ID | delete ID
+  doc list PROJECT | show ID | create PROJECT TITLE | edit ID | delete ID | trash ID
   view list | show NAME | create NAME | edit NAME [--name NEW] | delete NAME
+  trash list [--search TEXT] | restore ID | purge ID --yes
 
   arc create/edit accepts --body TEXT or --body-file PATH for its description.
   ticket create accepts repeatable --label LABEL and --link URL.
@@ -38,7 +41,10 @@ COMMANDS = """commands (use tk RESOURCE COMMAND --help for all options):
   is written and each ticket's outcome is reported.
   a view is a saved ticket filter, named by its name (any case) or ID. view
   create/edit accept the ticket list filters; edit with any filter replaces
-  the whole filter. ticket list --view-name lists that view's tickets."""
+  the whole filter. ticket list --view-name lists that view's tickets.
+  trash moves an item to trash as one batch (a project takes its active arcs,
+  tickets, and docs with it); trash restore ID brings back that batch only.
+  trash purge deletes a batch permanently. delete and rm stay permanent."""
 
 
 class Failure(Exception):
@@ -70,11 +76,12 @@ def parser():
     groups = root.add_subparsers(dest="resource", required=True)
     groups.add_parser("configure").add_argument("origin", metavar="SERVER_URL")
     for resource, commands in {
-        "project": "list show create edit archive unarchive rm",
-        "arc": "list show create edit delete",
-        "ticket": "list show create edit bulk-edit comment comments delete",
-        "doc": "list show create edit delete",
+        "project": "list show create edit archive unarchive rm trash",
+        "arc": "list show create edit delete trash",
+        "ticket": "list show create edit bulk-edit comment comments delete trash",
+        "doc": "list show create edit delete trash",
         "view": "list show create edit delete",
+        "trash": "list restore purge",
     }.items():
         sub = groups.add_parser(resource).add_subparsers(dest="action", required=True)
         for action in commands.split():
@@ -107,7 +114,8 @@ def parser():
                 p.add_argument("keys", metavar="KEY", nargs="+")
             else:
                 p.add_argument(
-                    "identifier", metavar="ID" if resource in {"arc", "doc"} else "KEY"
+                    "identifier",
+                    metavar="ID" if resource in {"arc", "doc", "trash"} else "KEY",
                 )
             if action in {"list", "comments"}:
                 p.add_argument("--limit", type=int)
@@ -146,7 +154,7 @@ def parser():
                 body.add_argument(
                     "--body-file", metavar="PATH", help="read UTF-8; - reads stdin"
                 )
-            if action == "rm" or (resource == "arc" and action == "delete"):
+            if action in {"rm", "purge"} or (resource == "arc" and action == "delete"):
                 p.add_argument("--yes", action="store_true", required=True)
     return root
 
@@ -282,6 +290,8 @@ def api_error(response, show):
         fix = "choose another view name."
     if code == "bad_cursor":
         fix = "pass next_cursor from the previous page of the same command."
+    if code in {"project_in_trash", "trash_conflict"}:
+        fix = "run 'tk trash list' and handle the batch the error names first."
     if code == "stale_update" and show:
         fix = f"run '{show}', merge your change, and retry."
     if "items" in body:
@@ -442,7 +452,7 @@ def execute(args, config):
         query = {key: values[key] for key in ("limit", "offset") if key in values}
         if "search" in values:
             query["q"] = args.search
-        path = f"/{resource}s"
+        path = "/trash" if resource == "trash" else f"/{resource}s"
         if action == "comments":
             path = f"{item}/comments"
         elif resource in {"arc", "doc"}:
@@ -494,6 +504,11 @@ def execute(args, config):
         return client.request("POST", path, payload=options)
     if action == "comment":
         return client.request("POST", f"{item}/comments", payload=options)
+    if action == "restore":
+        return client.request("POST", f"/trash/{quote(identifier, safe='')}/restore")
+    if action == "purge":
+        client.request("DELETE", f"/trash/{quote(identifier, safe='')}")
+        return {"purged": identifier}
 
     if action == "bulk-edit":
         for key, field in (("add_label", "add_labels"), ("remove_label", "remove_labels")):
@@ -514,7 +529,7 @@ def execute(args, config):
             "PATCH", "/tickets", payload={"tickets": tickets, "changes": options}
         )
 
-    deleting = action in {"rm", "delete"}
+    deleting = action in {"rm", "delete", "trash"}
     if action in {"archive", "unarchive"}:
         options["archived"] = action == "archive"
     edits = {
@@ -554,6 +569,8 @@ def execute(args, config):
             )
     except (KeyError, TypeError, ValueError):
         raise bad_response(200) from None
+    if action == "trash":
+        return client.request("POST", f"{item}/trash", query={token: precondition})
     if deleting:
         client.request("DELETE", item, query={token: precondition})
         name = current.get("key", current.get("name", current.get("id", identifier)))
@@ -578,6 +595,8 @@ def human(args, result):
         return f"configured {result['configured']}"
     if args.action in {"delete", "rm"}:
         return f"deleted {result['deleted']}"
+    if args.action == "purge":
+        return f"purged {result['purged']}"
     if args.action == "comment":
         return comment_line(result["comment"])
     if args.action == "bulk-edit":
@@ -585,7 +604,19 @@ def human(args, result):
     if args.action == "comments":
         return "\n".join(map(comment_line, result["items"])) or "no comments"
     if args.action == "list":
-        if args.resource == "arc":
+        if args.resource == "trash":
+            rows = [("ID", "PROJECT", "TYPE", "DELETED", "TITLE")]
+            rows.extend(
+                (
+                    item["id"],
+                    item["project"]["key"],
+                    item["root_type"],
+                    item["deleted_at"],
+                    item["title"],
+                )
+                for item in result["items"]
+            )
+        elif args.resource == "arc":
             rows = [("ID", "STATUS", "DONE/TOTAL", "TITLE")]
             rows.extend(
                 (

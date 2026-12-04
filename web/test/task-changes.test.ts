@@ -27,9 +27,9 @@ function server() {
   // A cursor keeps the queue position of the row it was made from, as the server's keyset cursor does.
   const cursors = new Map<string, Ticket>()
   const log = (ticket: Ticket, op: TaskChange['op']) => changes.push({ id: changes.length + 1, entity_type: 'ticket', entity_id: ticket.id,
-    project_id: projectId, op, version: op === 'delete' ? null : ticket.version, occurred_at: time })
+    project_id: projectId, op, version: op === 'create' || op === 'update' ? ticket.version : null, occurred_at: time })
   const write = (ticket: Ticket, op: TaskChange['op'] = 'update') => {
-    if (op === 'delete') tickets.delete(ticket.key)
+    if (op === 'delete' || op === 'trash' || op === 'purge') tickets.delete(ticket.key)
     else tickets.set(ticket.key, ticket)
     log(ticket, op)
   }
@@ -162,6 +162,43 @@ test('a saved view change passes the feed without pausing it or touching tickets
     await a.tick()
     expect(api.requests.filter((request) => request.startsWith('GET /changes')).at(-1)).toBe('GET /changes?after=2')
     expect(a.rows()).toEqual(['NM-1 after the view todo v2'])
+  } finally { a.close() }
+})
+
+test('trash, purge and restore rows keep the feed polling: a trashed ticket leaves, a restored one returns or counts', async () => {
+  const api = server()
+  api.write(make(1), 'create')
+  api.write(make(2), 'create')
+  let top = true
+  const a = await tab(2, { atTop: () => top })
+  const lastRead = () => api.requests.filter((request) => request.startsWith('GET /changes')).at(-1)
+  try {
+    await until(() => a.timers.length === 1)
+    api.write(make(2), 'trash')
+    await a.tick()
+    expect(a.states.at(-1)?.paused ?? null).toBeNull()
+    expect(a.timers.at(-1)!.ms).toBe(2000)
+    expect(a.rows()).toEqual(['NM-1 ticket 1 todo v1'])
+
+    api.write(make(2), 'restore')
+    await a.tick()
+    expect(a.states.at(-1)?.paused ?? null).toBeNull()
+    expect(lastRead()).toBe('GET /changes?after=3')
+    expect(a.rows()).toEqual(['NM-2 ticket 2 todo v1', 'NM-1 ticket 1 todo v1'])
+
+    top = false
+    api.write(make(1), 'trash')
+    await a.tick()
+    api.write(make(1), 'restore')
+    await a.tick()
+    expect(a.states.at(-1)).toEqual({ paused: null, updates: 1 })
+    expect(a.rows()).toEqual(['NM-2 ticket 2 todo v1'])
+
+    api.write(make(2), 'trash')
+    api.write(make(2), 'purge')
+    await a.tick()
+    expect(lastRead()).toBe('GET /changes?after=6')
+    expect(a.rows()).toEqual([])
   } finally { a.close() }
 })
 

@@ -414,6 +414,48 @@ class TestCLI(unittest.TestCase):
             author="zeta",
         )
 
+    def test_trash_commands_send_the_read_precondition_and_batch_ids(self):
+        entry = {
+            "id": "e" * 32,
+            "root_type": "ticket",
+            "root_id": "f" * 32,
+            "deleted_at": STAMP,
+            "title": "Ship tracker",
+            "key": "NM-12",
+            "project": {"id": "1" * 32, "key": "NM", "name": "Machine"},
+            "counts": {"arcs": 0, "tickets": 1, "docs": 0},
+        }
+        self.replies.extend([(200, TICKET), (200, entry), (200, DOC), (200, entry)])
+        self.assertEqual(self.json_result(self.tk("ticket", "trash", "NM-12")), entry)
+        self.expect("GET", "/tickets/NM-12")
+        self.expect("POST", "/tickets/NM-12/trash?version=3", author="zeta")
+        self.json_result(self.tk("doc", "trash", DOC["id"]))
+        self.expect("GET", f"/docs/{DOC['id']}")
+        self.expect(
+            "POST",
+            f"/docs/{DOC['id']}/trash?updated_at=2026-12-01T12%3A00%3A00.123456Z",
+            author="zeta",
+        )
+        self.replies.extend([(200, page(entry)), (200, entry), (204, None)])
+        output = self.tk(
+            "trash", "list", "--search", "ship", flags=["--server", self.url]
+        )
+        self.assertEqual(output.returncode, 0, output.stderr)
+        self.assertEqual(
+            output.stdout.splitlines()[1].split(),
+            [entry["id"], "NM", "ticket", STAMP, "Ship", "tracker"],
+        )
+        self.expect("GET", "/trash?q=ship")
+        self.json_result(self.tk("trash", "restore", entry["id"]))
+        self.expect("POST", f"/trash/{entry['id']}/restore", author="zeta")
+        self.assertEqual(
+            self.json_result(self.tk("trash", "purge", entry["id"], "--yes")),
+            {"purged": entry["id"]},
+        )
+        self.expect("DELETE", f"/trash/{entry['id']}", author="zeta")
+        refused = self.tk("trash", "purge", entry["id"])
+        self.assertEqual(refused.returncode, 2)
+
     def test_comment_version_conflict_and_no_automatic_retry(self):
         comment_result = {"comment": COMMENT, "ticket_version": 4}
         changed = {**TICKET, "version": 4, "comment_count": 1}

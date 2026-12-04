@@ -240,13 +240,6 @@ PATHS = {
     ),
     "trashed doc": ("GET", "/docs/{trashed_doc}", None, 404, None),
     "doc of trashed project": ("GET", "/docs/{gone_doc}", None, 404, None),
-    "events": (
-        "GET",
-        "/events",
-        None,
-        200,
-        lambda r, w: sorted(e["ticket_key"] for e in r["events"]) == ["NM-1", "NM-3"],
-    ),
     "trashed ticket update": (
         "PATCH",
         "/tickets/NM-2",
