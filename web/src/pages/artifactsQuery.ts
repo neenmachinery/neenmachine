@@ -1,4 +1,5 @@
-import { notifyManager, replaceEqualDeep, mutationOptions, queryOptions, type QueryClient, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useState, useSyncExternalStore } from 'react'
+import { onlineManager, useQueries, notifyManager, replaceEqualDeep, mutationOptions, queryOptions, type QueryClient, useMutation, useQueryClient } from '@tanstack/react-query'
 import { isWriteRefusal, readJson, UnknownWrite } from '../api'
 import { FieldPatches } from '../fieldPatches'
 import { api, type Artifact, type Crumb, type Folder, type Listing, isArtifact, list, pageSize } from './artifactsApi'
@@ -170,6 +171,7 @@ export function artifactQuery(client: QueryClient, id: string) {
       return { fence, raw, shown: { ...raw, value: value && projection(client).file(value, fence) } }
     },
     select: (read) => read.shown.value,
+    staleTime: 15_000,
     retry: false,
   })
 }
@@ -236,6 +238,7 @@ export function artifactChange(client: QueryClient) {
     mutationFn: async (change) => {
       const { entity } = change
       change.signal?.throwIfAborted()
+      if (globalThis.navigator?.onLine === false) throw new Error('offline. changes are unavailable.')
       const timeout = AbortSignal.timeout(15_000)
       const signal = change.signal ? AbortSignal.any([change.signal, timeout]) : timeout
       const id = entityId(entity)
@@ -296,4 +299,64 @@ export function artifactChange(client: QueryClient) {
 
 export function useArtifactChange() {
   return useMutation(artifactChange(useQueryClient()))
+}
+
+// Offset streams use the existing family of page keys so projections cover
+// browsing, detail lookups, and search without an independent list cache.
+export function useArtifactBrowser(folder: string, search: string, all: boolean, enabled = true) {
+  const client = useQueryClient()
+  const q = search.slice(0, 4096)
+  const everywhere = !!q && all
+  const family = JSON.stringify([folder, q, everywhere])
+  const [paging, setPaging] = useState({ family, count: 1 })
+  const count = paging.family === family ? paging.count : 1
+  if (paging.family !== family) setPaging({ family, count })
+  const pages = useQueries({ queries: Array.from({ length: count }, (_, i) => ({
+    ...listingQuery(client, folder, q, everywhere, i * pageSize), staleTime: 15_000, enabled,
+  })) })
+  const first = pages[0]
+  const failed = pages.find((page) => page.isError)
+  const fetching = pages.some((page) => page.isFetching || page.isPaused)
+  const hasNext = !!first.data && count * pageSize < first.data.total
+  const online = useArtifactsOnline()
+  const [edge, setEdge] = useState<HTMLElement | null>(null)
+  useEffect(() => {
+    if (!enabled || !edge || !online || fetching || failed || !hasNext) return
+    const scroller = edge.closest('.list-column, .finder-rows')
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return
+      observer.disconnect()
+      setPaging((previous) => previous.family === family && previous.count === count ? { family, count: count + 1 } : previous)
+    }, { root: scroller, rootMargin: `0px 0px ${scroller?.clientHeight ?? 0}px 0px` })
+    observer.observe(edge)
+    return () => observer.disconnect()
+  }, [enabled, edge, online, fetching, failed?.isError, hasNext, family, count])
+  return { listing: first.data, items: pages.flatMap(({ data }) => data?.items ?? []), pending: first.isPending,
+    error: failed?.error, retry: () => { for (const page of pages) if (page.isError) void page.refetch() }, edge: setEdge,
+    loadingMore: count > 1 && pages.at(-1)!.isPending, online }
+}
+
+export function useArtifactsOnline() {
+  return useSyncExternalStore(onlineManager.subscribe, () => onlineManager.isOnline() && navigator.onLine)
+}
+
+export function uploadLimits() {
+  return queryOptions({ queryKey: [...root, 'limits'] as const, staleTime: 15_000, retry: false,
+    queryFn: async ({ signal }) => readJson<{ max_bytes: number }>(await fetch(`${api}/limits`, { signal, cache: 'no-store' }),
+      (body) => Number.isSafeInteger(body?.max_bytes) && body.max_bytes > 0) })
+}
+
+// Non-field writes use explicit refusal vs. unknown outcome too. Refresh the
+// same family even when the response was lost; never imply the write reverted.
+export async function artifactWrite(client: QueryClient, method: string, path: string, body?: object, refreshOnSuccess = true) {
+  if (globalThis.navigator?.onLine === false) throw new Error('offline. changes are unavailable.')
+  try {
+    const value = await mutate(method, path, body, AbortSignal.timeout(15_000))
+    if (refreshOnSuccess) void refreshArtifacts(client)
+    return value
+  } catch (error) {
+    if (error instanceof ArtifactRefusal && isWriteRefusal(error.status)) throw error
+    void refreshArtifacts(client)
+    throw new UnknownWrite(error)
+  }
 }
