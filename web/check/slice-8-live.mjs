@@ -64,7 +64,7 @@ try {
       return
     }
     res.writeHead(200, { 'Content-Type': types[extname(path)] ?? 'application/octet-stream',
-      'Content-Security-Policy': "default-src 'self'; connect-src 'none'; style-src 'self' 'unsafe-inline'; form-action 'none'" })
+      'Content-Security-Policy': `default-src 'self'; connect-src ${path === '/sw.js' ? "'self'" : "'none'"}; style-src 'self' 'unsafe-inline'; form-action 'none'` })
     res.end(paths.get(path))
   })
   await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))
@@ -103,11 +103,15 @@ async function cell(browser, origin, paths, escaped, options) {
     page.setDefaultTimeout(4000)
     const at = origin + harness
     await page.goto(at)
-    await page.waitForFunction(() => navigator.serviceWorker.controller?.state === 'activated')
+    try {
+      await page.waitForFunction(() => navigator.serviceWorker.controller?.state === 'activated')
+    } catch (error) {
+      throw new Error(`service worker not active: ${JSON.stringify({ errors, escaped })}`, { cause: error })
+    }
     const button = (name) => page.getByRole('button', { name, exact: true })
     const row = (id) => button(`row ${id}`)
     const status = page.getByRole('status')
-    const count = (n) => status.getByText(`${n} selected`, { exact: true }).waitFor()
+    const count = (n) => status.filter({ hasText: new RegExp(`^${n} selected$`) }).waitFor()
     const focus = (id) => page.waitForFunction((expected) => document.activeElement?.dataset.id === expected, String(id))
     const selected = async (...ids) => assert.deepEqual(await page.locator('.list-select-row[aria-pressed=true]').evaluateAll((nodes) => nodes.map((node) => node.dataset.id)), ids.map(String))
     await count(0)
