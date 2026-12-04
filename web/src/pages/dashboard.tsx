@@ -1,3 +1,4 @@
+import { SkeletonPage } from '../Skeleton'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { ListDetail } from '../ListDetail'
@@ -87,9 +88,10 @@ export function Component() {
   const refresh = <Button className="ghost" onClick={() => void refetch({ cancelRefetch: false })} disabled={isFetching || isPaused}>
     {isPaused ? 'offline' : isFetching ? 'checking…' : error ? 'retry' : 'refresh'}
   </Button>
-  if (!data) return <PageState title="home" role={error && !isPaused ? 'alert' : 'status'}
-    message={isPaused ? 'offline. waiting for the connection.' : error ? error.message : 'loading…'}
-    action={error ? refresh : undefined} />
+  if (!data && (isPaused || !error)) return <SkeletonPage name="home" shape="home" actions={refresh}
+    status={isPaused ? 'offline. waiting for the connection.' : 'loading home…'}
+    error={isPaused && <p className="list-note" aria-hidden="true">offline. waiting for the connection.</p>} />
+  if (!data) return <PageState title="home" role="alert" message={error?.message} action={refresh} />
 
   const { checked_at, services, storage, revision } = data
   const down = services.filter(({ health }) => health.state === 'down').length

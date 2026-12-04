@@ -1,7 +1,8 @@
 import { Dialog, openDialog } from './Dialog'
 import { Popover } from '@base-ui/react/popover'
-import { Fragment, type MouseEvent, type PointerEvent, type ReactElement, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Outlet, useLocation, useMatch, useNavigate, useSearchParams } from 'react-router'
+import { Fragment, type MouseEvent, type PointerEvent, type ReactElement, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useLocation, useMatch, useNavigate, useNavigation, useNavigationType, useSearchParams } from 'react-router'
+import { type intentPrefetch, useIntent } from './intentPrefetch'
 import { ariaKeys, caps, mac, type Shortcut, shortcuts } from './shortcuts'
 import { Toaster } from 'sonner'
 import { Combobox, composing, type ChoiceOption, Glyph, Icon, IconButton, ignoreHotkey, LinkButton, ListRow, Tooltip, underModal, useFinderColumns } from './ui'
@@ -104,14 +105,46 @@ const collapsedKey = 'nm.sidebar-collapsed'
 // The frame around every page: a sidebar with the nav, and the page beside it. On a desktop the sidebar
 // can be resized from its right edge and collapsed to an icon rail (button or `[`).
 // At phone width the sidebar is a top bar whose menu button opens the nav.
-export function AppShell({ pages, revision }: { pages: { path: string; name: string }[]; revision?: string }) {
+type NavPage = { path: string; name: string; observe: ReturnType<typeof intentPrefetch> }
+
+function NavItem({ path, name, observe }: NavPage) {
+  return <ListRow {...useIntent(observe)} to={path} end={path === '/'} viewTransition>
+    <Icon name={name} /><span className="nav-label">{name}</span>
+  </ListRow>
+}
+
+export function AppShell({ pages, revision, children }: { pages: NavPage[]; revision?: string; children: ReactNode }) {
   const [open, setOpen] = useState(false)
   const [palette, setPalette] = useState(false)
   const [collapsed, setCollapsed] = useState(() => stored(collapsedKey) === '1')
   const sidebar = useRef<HTMLElement>(null)
   const shortcutMenu = useRef<HTMLButtonElement>(null)
-  const { pathname } = useLocation()
-  useEffect(() => setOpen(false), [pathname])
+  const { pathname, key } = useLocation()
+  const navigation = useNavigationType()
+  const nextPath = useNavigation().location?.pathname
+  const content = useRef<HTMLDivElement>(null)
+  const previousPath = useRef(pathname)
+  const brandIntent = useIntent(pages[0].observe)
+  useLayoutEffect(() => {
+    const changed = previousPath.current !== pathname
+    previousPath.current = pathname
+    // Leave search-only navigation and POP restoration to the list/dialog owners.
+    if (!changed || navigation === 'POP') return
+    const region = content.current!
+    const focusHeading = () => {
+      const heading = region.querySelector<HTMLElement>('main h1')
+      if (!heading) return false
+      if (!heading.hasAttribute('tabindex')) heading.tabIndex = -1
+      heading.focus({ preventScroll: true })
+      return true
+    }
+    if (focusHeading()) return
+    // The board canvas can mount its heading after the route commits.
+    const observer = new MutationObserver(() => { if (focusHeading()) observer.disconnect() })
+    observer.observe(region, { childList: true, subtree: true })
+    return () => observer.disconnect()
+  }, [key, navigation, pathname])
+  useEffect(() => setOpen(false), [pathname, nextPath])
   // The open menu is the topmost layer: escape closes it first (capture runs before the list's
   // escape handler, which skips handled keys). A tap outside lands on a backdrop that only closes it.
   useEffect(() => {
@@ -169,7 +202,7 @@ export function AppShell({ pages, revision }: { pages: { path: string; name: str
       <aside ref={sidebar} className="sidebar">
         {open && <div className="menu-backdrop" aria-hidden="true" onClick={() => setOpen(false)} />}
         <div className="sidebar-top">
-          <LinkButton to="/" className="brand" viewTransition>
+          <LinkButton {...brandIntent} to="/" className="brand" viewTransition>
             <span className="brand-mark" aria-hidden="true">n</span><span className="nav-label">neenmachine</span>
           </LinkButton>
           <Tooltip content="search" shortcut={<Caps shortcut={shortcuts.everywhere.palette} />}>
@@ -191,10 +224,7 @@ export function AppShell({ pages, revision }: { pages: { path: string; name: str
           </Tooltip>
         </div>
         <nav id="site-nav" aria-label="pages" className={open ? 'open' : undefined}>
-          <ListRow to="/" end viewTransition><Icon name="home" /><span className="nav-label">home</span></ListRow>
-          {pages.map(({ path, name }) => (
-            <ListRow key={path} to={path} viewTransition><Icon name={name} /><span className="nav-label">{name}</span></ListRow>
-          ))}
+          {pages.map((page) => <NavItem key={page.path} {...page} />)}
         </nav>
         <div className="sidebar-foot">
           {revision && !collapsed && <small className="revision" title="deployed git revision">deployed <code>{revision}</code></small>}
@@ -202,14 +232,12 @@ export function AppShell({ pages, revision }: { pages: { path: string; name: str
         </div>
         {!collapsed && <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={180} max={() => 360} column={() => sidebar.current} />}
       </aside>
-      <div className="content">
-        <Outlet />
-      </div>
+      <div className="content" ref={content}>{children}</div>
       <Toaster position="bottom-left" visibleToasts={2} gap={8} offset={16}
         mobileOffset={{ left: 8, right: 8, bottom: 'calc(8px + env(safe-area-inset-bottom))' }}
         className="notices" containerAriaLabel="notifications" hotkey={['altKey', 'KeyN']}
         toastOptions={{ unstyled: true, classNames: { toast: 'notice', actionButton: 'button ghost' } }} />
-      <Palette open={palette} pages={[{ path: '/', name: 'home' }, ...pages]} onOpenChange={setPalette} />
+      <Palette open={palette} pages={pages} onOpenChange={setPalette} />
     </div>
   )
 }

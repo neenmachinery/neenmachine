@@ -1,0 +1,53 @@
+import type { ReactNode } from 'react'
+import { PageHeader, useFinderColumns } from './ui'
+import './skeleton.css'
+
+export type Shape = 'home' | 'list-detail' | 'finder' | 'chat' | 'tasks'
+
+const eight = Array.from({ length: 8 }, (_, index) => index)
+
+export function SkeletonDetail({ className = '' }: { className?: string }) {
+  return <div className={`skeleton-detail ${className}`} aria-hidden="true">
+    {eight.map((i) => <i key={i} />)}
+  </div>
+}
+
+export function SkeletonBody({ shape, search = '', status = 'loading…' }: { shape: Shape; search?: string; status?: string }) {
+  const params = new URLSearchParams(search)
+  const wide = useFinderColumns(shape === 'finder' ? params.get('q') ?? '' : 'list')
+  const finder = shape === 'finder' && wide
+  const chat = shape === 'chat' && (!params.has('view') || params.get('view') === 'messages')
+  const detail = params.has('id')
+  return <>
+    {status && <span className="sr-only" role="status">{status}</span>}
+    <div className="skeleton-body" data-shape={chat || shape !== 'chat' ? shape : 'list-detail'} data-layout={finder ? 'columns' : 'list'} aria-hidden="true">
+      {shape === 'tasks' && <div className="filter-bar skeleton-filters"><i /><i /><i /><i /></div>}
+      {shape === 'home' && <div className="list-note skeleton-summary"><i /></div>}
+      <div className={`skeleton-layout${detail ? ' with-detail' : ''}`}>
+        <div className="skeleton-list">
+          {(shape === 'tasks' || shape === 'finder' && !finder) && <div className="group-label"><i /></div>}
+          {eight.map((i) => <div className="skeleton-row" key={i}><i /><i /><i /><i /></div>)}
+        </div>
+        {(detail || finder) && <SkeletonDetail />}
+      </div>
+    </div>
+  </>
+}
+
+export function SkeletonPage({ name, shape, search, actions, pending, status = `loading ${name}…`, error }: {
+  name: string; shape: Shape; search?: string; actions?: ReactNode; pending?: boolean; status?: string; error?: ReactNode
+}) {
+  return <main className={`skeleton-page${pending ? ' route-pending' : ''}${shape === 'tasks' ? ' tasks' : shape === 'finder' ? ' artifacts' : ''}`}>
+    <title>{`${name} · neenmachine`}</title>
+    <PageHeader title={name}>
+      {actions ?? <>
+        {shape === 'tasks' && <div className="tasks-views skeleton-actions" aria-hidden="true"><i /><i /><i /></div>}
+        {shape === 'finder' && <div className="artifact-search skeleton-actions" aria-hidden="true"><i /></div>}
+        <div className="skeleton-actions" aria-hidden="true"><i /></div>
+      </>}
+    </PageHeader>
+    {shape === 'chat' && <div className="filter-bar skeleton-filters" aria-hidden="true"><i /><i /><i /></div>}
+    {error}
+    <SkeletonBody shape={shape} search={search} status={status} />
+  </main>
+}

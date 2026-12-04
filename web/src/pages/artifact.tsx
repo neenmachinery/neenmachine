@@ -1,3 +1,4 @@
+import { SkeletonPage } from '../Skeleton'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { artifactQuery, listingQuery, refreshArtifacts, useArtifactChange } from './artifactsQuery'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
@@ -66,7 +67,7 @@ export function Component() {
   }, [])
 
   if (query.isError && artifact === undefined) throw query.error
-  if (query.isPending) return <PageState title="artifacts" role="status" message="loading…" />
+  if (query.isPending) return <SkeletonPage name="artifacts" shape="list-detail" />
   if (!artifact) {
     return <PageState title="not found" page="artifacts" header={<Crumbs path={[]} current="not found" />}
       message="this file does not exist. it was deleted, or the link is wrong." action={<Link className="button" to="/artifacts">back to artifacts</Link>} />

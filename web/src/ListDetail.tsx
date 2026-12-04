@@ -1,5 +1,6 @@
 import { type FocusEvent, memo, type MouseEvent, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef } from 'react'
 import { useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router'
+import { intentPrefetch, useIntent } from './intentPrefetch'
 import { ResizeHandle } from './AppShell'
 import { Icon, ignoreHotkey } from './ui'
 
@@ -10,7 +11,9 @@ const overlay = '(max-width: 1100px)'
 // The list's scroll position per history entry, so browser back returns to the same place.
 const scrolled = new Map<string, number>()
 
-type RowProps<T> = { item: T; href: string; selected: boolean; tabbable: boolean; title: (item: T) => ReactNode; meta: (item: T) => ReactNode }
+type PrefetchItem = (id: string) => Promise<unknown> | void
+
+type RowProps<T> = { item: T; href: string; selected: boolean; tabbable: boolean; title: (item: T) => ReactNode; meta: (item: T) => ReactNode; prefetchItem?: PrefetchItem }
 
 // `?tab=` is the open panel's view. It belongs to the selected row, so choosing another row (or none) drops it.
 export function selectId(params: URLSearchParams, id: string | null) {
@@ -55,14 +58,16 @@ const sameFields = (a: object, b: object) => {
 // redraws two rows, not the list. `title` and `meta` must therefore render from the item alone: they
 // are new functions on every page render and are not compared. Rows are plain links (the list follows clicks),
 // because a router link redraws on every URL change.
-const Row = memo(function Row({ item, href, selected, tabbable, title, meta }: RowProps<{ id: string }>) {
+const Row = memo(function Row({ item, href, selected, tabbable, title, meta, prefetchItem }: RowProps<{ id: string }>) {
+  const observe = useMemo(() => prefetchItem && intentPrefetch(() => prefetchItem(item.id)), [prefetchItem, item.id])
+  const intent = useIntent(observe)
   return (
     <li className={selected ? 'row selected' : 'row'}>
-      <a href={href} data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-current={selected || undefined}>{title(item)}</a>
+      <a {...intent} href={href} data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-current={selected || undefined}>{title(item)}</a>
       {meta(item)}
     </li>
   )
-}, (a, b) => a.href === b.href && a.selected === b.selected && a.tabbable === b.tabbable && sameFields(a.item, b.item)) as
+}, (a, b) => a.href === b.href && a.selected === b.selected && a.tabbable === b.tabbable && a.prefetchItem === b.prefetchItem && sameFields(a.item, b.item)) as
   <T extends { id: string }>(props: RowProps<T>) => ReactNode
 
 // A list of single-line rows. Selecting a row opens a peek panel beside it (the list takes the full
@@ -74,7 +79,7 @@ const Row = memo(function Row({ item, href, selected, tabbable, title, meta }: R
 // The list is one tab stop (the selected row, else the first), so tab goes from the list to the panel.
 // With `group`, consecutive rows with the same group name sit under one sticky heading.
 // `children` follow the rows in the list column (load more, errors).
-export function ListDetail<T extends { id: string }>({ items, title, meta, panel, href, link, group, backLabel, children }: {
+export function ListDetail<T extends { id: string }>({ items, title, meta, panel, href, link, group, backLabel, children, prefetchItem }: {
   items: T[]
   title: (item: T) => ReactNode
   meta: (item: T) => ReactNode
@@ -85,6 +90,8 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
   // Where a click on the row goes instead of selecting it (a folder opens). Keys still select it.
   link?: (item: T) => string | null
   group?: (item: T) => string
+  // Warm metadata through the page’s existing detail owner; never load a renderer here.
+  prefetchItem?: PrefetchItem
   backLabel?: string
   children?: ReactNode
 }) {
@@ -235,7 +242,7 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
             <ul className="rows">
               {rows.map((item) => (
                 <Row key={item.id} item={item} href={link?.(item) ?? select(item.id)} selected={item.id === selected}
-                  tabbable={item.id === tabbable} title={title} meta={meta} />
+                  tabbable={item.id === tabbable} title={title} meta={meta} prefetchItem={prefetchItem} />
               ))}
             </ul>
           </section>

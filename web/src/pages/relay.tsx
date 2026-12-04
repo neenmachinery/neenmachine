@@ -1,3 +1,4 @@
+import { SkeletonBody } from '../Skeleton'
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { ListDetail, selectId } from '../ListDetail'
@@ -430,7 +431,7 @@ export function Component() {
   else if (!loaded) body = status === 'failed'
     ? <StateMessage role="alert" message="cannot reach the relay. check the connection, then retry."
       action={<button type="button" className="button" onClick={() => poller.current?.now()}>retry</button>} />
-    : <p className="list-note muted" role="status">loading {view}…</p>
+    : <SkeletonBody shape={view === 'messages' ? 'chat' : 'list-detail'} search={params.toString()} status={`loading ${view}…`} />
   else if (view === 'messages') body = <Chats list={messages} />
   else if (view === 'joins') body = joinRows!.length === 0
     ? <p className="list-note muted">no joins. an agent appears here after it runs <code>zeta relay join</code>.</p>
