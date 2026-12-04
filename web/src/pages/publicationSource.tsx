@@ -1,0 +1,70 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useRef, useState } from 'react'
+import { Combobox, Glyph } from '../ui'
+import { type Crumb, pageSize } from './artifactsApi'
+import { failure } from './artifactCommands'
+import { listingQuery } from './artifactsQuery'
+import { type SourceKind } from './pagesApi'
+
+const publishable = (name: string) => /\.(html?|zip)$/i.test(name)
+export const canPublish = ({ name }: { name: string }) => publishable(name)
+
+export function PublicationFile({ file, previous, onFile, disabled }: {
+  file?: File; previous: string; onFile: (file: File) => void; disabled: boolean
+}) {
+  const input = useRef<HTMLInputElement>(null)
+  const [error, setError] = useState('')
+  function choose(files: FileList | null) {
+    if (!files?.length) return
+    if (files.length !== 1 || !publishable(files[0].name)) return setError('choose one HTML or ZIP file.')
+    setError('')
+    onFile(files[0])
+  }
+  return <>
+    <input hidden ref={input} type="file" accept=".html,.htm,.zip" disabled={disabled} onChange={event => {
+      choose(event.currentTarget.files)
+      event.currentTarget.value = ''
+    }} />
+    <button type="button" className="button publication-drop" disabled={disabled} onClick={() => input.current?.click()}
+      onDragOver={event => event.preventDefault()} onDrop={event => {
+        event.preventDefault()
+        if (!disabled) choose(event.dataTransfer.files)
+      }}><Glyph name="upload" />{file ? 'choose a different file' : 'choose an HTML or ZIP file'}</button>
+    {error && <p className="form-error" role="alert">{error}</p>}
+    {file ? <p className="publication-file" role="status"><Glyph name="html" /><strong>{file.name}</strong><span className="muted">selected</span></p>
+      : previous ? <p role="status">reselect {previous}. the draft saved its name, not the file.</p> : <p className="muted">or drop one file on the choose button.</p>}
+  </>
+}
+
+export function PublicationSource({ kind, source, onSource }: {
+  kind: SourceKind; source?: Crumb; onSource: (source: Crumb) => void
+}) {
+  const [folder, setFolder] = useState(kind === 'folder' ? source?.id ?? '' : '')
+  const [offset, setOffset] = useState(0)
+  const query = useQuery(listingQuery(useQueryClient(), folder, '', false, offset, kind === 'folder' ? 1 : undefined))
+  const data = query.data
+  function browse(id: string, at = 0) { setFolder(id); setOffset(at) }
+  const options = (data?.items ?? []).filter(canPublish).map(({ id, name }) => ({ value: id, label: name }))
+  const folders = (data?.folders ?? []).map(({ id, name }) => ({ value: id, label: name }))
+  return <div className="publication-picker">
+    {source && <p className="publication-file" role="status"><strong>{source.name}</strong><span className="muted">selected</span></p>}
+    <p className="muted">{['artifacts', ...(data?.path ?? []).map(crumb => crumb.name)].join(' / ')}</p>
+    {query.isError ? <><p role="alert" className="form-error">{failure(query.error)}</p><button type="button" className="button" onClick={() => void query.refetch()}>retry sources</button></>
+      : query.isPending ? <p role="status">{query.isPaused ? 'offline. reconnect to browse sources.' : 'loading sources…'}</p>
+      : data === null && <p role="status">this folder no longer exists.</p>}
+    <div className="actions">
+      {folder && <button type="button" className="button" onClick={() => browse(data?.path.at(-2)?.id ?? '')}>up one folder</button>}
+      {kind === 'folder' && folder && data && <button type="button" className="button" onClick={() => onSource(data.path.at(-1)!)}>use this folder</button>}
+    </div>
+    {!!folders.length && <Combobox label="browse folders" value="" options={folders} onValueChange={id => browse(id)} />}
+    {kind === 'artifact' && data && <>
+      {options.length ? <Combobox label="artifact file" options={options} value={source?.id ?? ''} onValueChange={id => onSource({ id, name: options.find(option => option.value === id)!.label })} />
+        : <p className="muted">no HTML or ZIP files in this batch.</p>}
+      <div className="actions">
+        {offset > 0 && <button type="button" className="button" onClick={() => browse(folder, offset - pageSize)}>previous files</button>}
+        {offset + data.items.length < data.total && <button type="button" className="button" onClick={() => browse(folder, offset + pageSize)}>next files</button>}
+      </div>
+    </>}
+    {kind === 'folder' && data && !folder && !folders.length && <p className="muted">no folders yet.</p>}
+  </div>
+}

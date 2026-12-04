@@ -5,8 +5,14 @@ import { api } from './artifactsApi'
 export type PublishedPage = { id: string; title: string; url: string; updated_at: string; size: number; file_count: number }
 export type SourceKind = 'artifact' | 'folder'
 
+function isPageUrl(value: unknown) {
+  if (typeof value !== 'string') return false
+  const url = URL.parse(value)
+  return !!url && (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password
+}
+
 const isPage = (page: any): page is PublishedPage => typeof page?.id === 'string' && typeof page.title === 'string' &&
-  typeof page.url === 'string' && typeof page.updated_at === 'string' && typeof page.size === 'number' && typeof page.file_count === 'number'
+  isPageUrl(page.url) && typeof page.updated_at === 'string' && typeof page.size === 'number' && typeof page.file_count === 'number'
 
 export async function listPages(signal: AbortSignal) {
   return readJson<PublishedPage[]>(await fetch(`${api}/pages`, { signal, cache: 'no-store' }),
@@ -28,4 +34,6 @@ export async function publishPage(source: PageSource, page?: PublishedPage): Pro
   return result
 }
 
-export const deletePage = (page: PublishedPage) => mutate('DELETE', `/pages/${encodeURIComponent(page.id)}`)
+export async function revokePage(page: PublishedPage) {
+  if (await mutate('DELETE', `/pages/${encodeURIComponent(page.id)}`) !== null) throw new Error('revocation not confirmed.')
+}

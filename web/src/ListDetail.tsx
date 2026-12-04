@@ -1,4 +1,4 @@
-import { type FocusEvent, memo, type MouseEvent, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef } from 'react'
+import { type FocusEvent, memo, type MouseEvent, type ReactNode, type RefObject, useEffect, useId, useLayoutEffect, useMemo, useRef } from 'react'
 import { useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router'
 import { intentPrefetch, useIntent } from './intentPrefetch'
 import { ResizeHandle } from './AppShell'
@@ -82,7 +82,7 @@ const Row = memo(function Row({ item, href, selected, tabbable, title, meta, pre
 // The list is one tab stop (the selected row, else the first), so tab goes from the list to the panel.
 // With `group`, consecutive rows with the same group name sit under one sticky heading.
 // `children` follow the rows in the list column (load more, errors).
-export function ListDetail<T extends { id: string }>({ items: input, title, meta, panel, href, link, group, backLabel, children, prefetchItem, ...selection }: {
+export function ListDetail<T extends { id: string }>({ items: input, title, meta, panel, href, link, group, backLabel, backFocus, toolbar, children, prefetchItem, ...selection }: {
   items: T[]
   title: (item: T) => ReactNode
   meta: (item: T) => ReactNode
@@ -96,6 +96,8 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   // Warm metadata through the page’s existing detail owner; never load a renderer here.
   prefetchItem?: PrefetchItem
   backLabel?: string
+  backFocus?: RefObject<HTMLElement | null>
+  toolbar?: ReactNode
   children?: ReactNode
 } & ListSelection) {
   const multiple = selection.selectionMode === 'multiple' ? selection : null
@@ -148,7 +150,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
       if (onPhone) side.current?.focus({ preventScroll: true })
     } else if (previous && (onPhone || document.activeElement === document.body || document.activeElement === list.current)) {
       const fallback = backLabel ? list.current?.querySelector<HTMLElement>('[data-id][tabindex="0"]') ?? list.current : null
-      const target = row(previous) ?? fallback
+      const target = row(previous) ?? backFocus?.current ?? fallback
       target?.focus()
     }
   }, [selected])
@@ -256,6 +258,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
       <div ref={list} className="list-column" tabIndex={-1} onClick={follow}
         onFocus={multiple ? bulk.onFocus : undefined} onBlur={multiple ? bulk.onBlur : undefined}
         onKeyDown={multiple ? (event) => bulk.keyDown(event, (id) => setParams(selectId(params, id), { preventScrollReset: true })) : undefined} onScroll={(event) => { top.current = event.currentTarget.scrollTop }}>
+        {toolbar}
         {bulk.bar}
         {groups.map(([name, rows], index) => (
           <section key={index}>
