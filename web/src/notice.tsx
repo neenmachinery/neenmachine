@@ -9,6 +9,9 @@ if (typeof document !== 'undefined') document.addEventListener('focusin', ({ tar
   if (target instanceof HTMLElement && !target.closest('[data-sonner-toaster]')) beforeNotices = target
 }, true)
 const focusBack = () => (beforeNotices?.isConnected ? beforeNotices : document.querySelector<HTMLElement>('main .list-column, main .finder-rows'))?.focus()
+// Focus that an undo left with nothing: the page itself, or the leaving notice (WebKit does not focus a clicked button,
+// and a second click lands on the notice as it animates out).
+const focusLost = () => !document.activeElement || document.activeElement === document.body || !!document.activeElement.closest('[data-sonner-toaster]')
 
 export const notice = {
   success(message: string, { id, duration = 2500, action }: Id & { duration?: number; action?: { label: string; run: () => void } } = {}) {
@@ -63,6 +66,7 @@ function Undo({ id, message, undo, duration }: { id: string; message: string; un
     sync()
     return () => {
       active = false
+      if (used.current) requestAnimationFrame(() => { if (focusLost()) focusBack() })
       row.removeEventListener('pointerenter', sync)
       row.removeEventListener('pointerleave', sync)
       row.removeEventListener('focusin', focusChanged)
@@ -74,7 +78,7 @@ function Undo({ id, message, undo, duration }: { id: string; message: string; un
   return <><span data-content>{message}</span><button ref={button} type="button" className="button ghost" onClick={() => {
     if (used.current) return
     used.current = true
-    if (document.activeElement === button.current) focusBack()
+    if (focusLost()) focusBack()
     notice.dismiss(id)
     undo()
   }}>undo</button></>

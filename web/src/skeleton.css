@@ -28,6 +28,7 @@
 /* Trash rows carry the original folder on a second line. */
 .skeleton-body[data-shape=trash] .skeleton-row { height: calc(var(--row-height) + 10.5px); }
 @media (max-width: 700px) { .skeleton-body[data-shape=trash] .skeleton-row { height: calc(var(--row-height) + 9px); } }
+.skeleton-body[data-shape=trash] .skeleton-row i:nth-child(4) { grid-column: 2; width: 30%; }
 .skeleton-body[data-shape=chat] .with-detail { grid-template-columns: min(36%, 24rem) minmax(0, 1fr); }
 .skeleton-detail { display: grid; align-content: start; gap: 16px; min-width: 0; padding: 16px var(--gutter); }
 .skeleton-layout > .skeleton-detail { border-inline-start: 1px solid var(--line-soft); }

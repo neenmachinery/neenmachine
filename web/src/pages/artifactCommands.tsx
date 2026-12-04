@@ -28,12 +28,17 @@ export class ArtifactRefusal extends Error {
   constructor(readonly status: number, message: string) { super(message) }
 }
 
+// A failed response as the API's detail text, with its status.
+export async function refusal(response: Response) {
+  return new ArtifactRefusal(response.status, errorText(response.status, await response.text().catch(() => '')))
+}
+
 // Send a JSON mutation; throw the API's detail text when it fails.
 export async function mutate(method: string, path: string, body?: object | FormData, signal?: AbortSignal) {
   const response = await fetch(`${api}${path}`, {
     method, signal, ...(body instanceof FormData ? { body } : body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   })
-  if (!response.ok) throw new ArtifactRefusal(response.status, errorText(response.status, await response.text().catch(() => '')))
+  if (!response.ok) throw await refusal(response)
   return response.status === 204 ? null : response.json()
 }
 

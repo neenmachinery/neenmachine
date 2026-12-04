@@ -12,7 +12,7 @@ import { CutStart, Glyph, PageHeader, SearchField } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 import { Crumbs, When } from './artifacts'
 import { ArtifactRefusal, failure } from './artifactCommands'
-import { type Restored, type TrashEntry, kindLabel, restoredUrl } from './artifactsApi'
+import { type Crumb, type Restored, type TrashEntry, kindLabel, restoredUrl } from './artifactsApi'
 import { artifactWrite, goneFromTrash, refreshArtifacts, restoreFromTrash, restoredText, trashLimit, trashQuery, useArtifactsOnline } from './artifactsQuery'
 
 type Row = { id: string; entry: TrashEntry; restored?: Restored }
@@ -25,6 +25,10 @@ const purges = (entry: TrashEntry) => `purges in ${days(entry.purge_at)} d`
 // shortcut: only entries in the loaded newest 200 are seen; the server still refuses the rest.
 const heldBy = (entry: TrashEntry, listed: TrashEntry[]) =>
   entry.root_type === 'folder' ? listed.filter((other) => other.path.some(({ id }) => id === entry.root_id)) : []
+// The nearest original folder that is itself in Trash: a restore before it goes to the top level. Same shortcut as heldBy.
+const parentInTrash = (entry: TrashEntry, listed: TrashEntry[]) =>
+  entry.path.filter(({ id }) => listed.some((other) => other.root_type === 'folder' && other.root_id === id)).at(-1)
+const placeOf = ({ path }: Restored) => path.at(-1)?.name ?? 'artifacts'
 const contents = ({ folders, files, size: bytes }: TrashEntry) =>
   `${folders.toLocaleString('en-US')} ${folders === 1 ? 'folder' : 'folders'} · ${files.toLocaleString('en-US')} ${files === 1 ? 'file' : 'files'} · ${size(bytes)}`
 
@@ -43,6 +47,15 @@ export function Trash() {
   const listed = query.data?.items ?? []
   const rows: Row[] = [...restored.values(), ...listed.filter(({ id }) => !restored.has(id)).map((entry) => ({ id: entry.id, entry }))]
   const show = (url: string) => void navigate(url)
+  const searchBox = useRef<HTMLDivElement>(null)
+  // Arriving by the Trash link (it left with the folder view) or after "clear search" (it left with the empty result):
+  // focus goes to the list, not the page. Not on a fresh page load, like the folder view.
+  const loaded = !query.isPending
+  useEffect(() => {
+    if (loaded && navigator.userActivation?.hasBeenActive !== false && document.activeElement === document.body) {
+      document.querySelector<HTMLElement>('main .list-column')?.focus()
+    }
+  }, [loaded])
 
   const restore = async (entry: TrashEntry) => {
     const result = await restoreFromTrash(client, entry, show)
@@ -53,7 +66,7 @@ export function Trash() {
     <main className="artifacts artifacts-browser artifact-trash-view">
       <title>trash · artifacts · neenmachine</title>
       <PageHeader title={<Crumbs path={[]} current="trash" />}>
-        <div className="artifact-search" role="search">
+        <div ref={searchBox} className="artifact-search" role="search">
           <SearchField value={box} onChange={setBox} label="search trash by name" placeholder="search trash" />
         </div>
       </PageHeader>
@@ -69,7 +82,7 @@ export function Trash() {
             group={(row) => (row.restored ? 'restored' : 'in trash')}
             title={(row) => <><Glyph name={row.entry.root_type === 'folder' ? 'folder' : row.entry.kind ?? 'file'} />
               <span className="row-text"><span className="row-title">{row.restored?.name ?? row.entry.name}</span>
-                {row.restored ? <span className="row-note">{row.restored.renamed_from ? `restored as ${row.restored.name}` : 'restored'}</span>
+                {row.restored ? <span className="row-note">restored to {placeOf(row.restored)}{row.restored.renamed_from ? ` as ${row.restored.name}` : ''}</span>
                   : <CutStart className="row-where">{where(row.entry)}</CutStart>}</span></>}
             meta={(row) => <>
               <span className="cell kind">{type(row.entry)}</span>
@@ -78,12 +91,16 @@ export function Trash() {
             </>}
             href={() => null}
             panel={(id, row) => row
-              ? <TrashPanel row={row} online={online} held={heldBy(row.entry, listed)}
+              // Keyed by entry: its pending restore belongs to that entry, not to the next one shown.
+              ? <TrashPanel key={row.id} row={row} online={online} held={heldBy(row.entry, listed)} parent={parentInTrash(row.entry, listed)}
                 onRestore={() => restore(row.entry)} onPurge={() => setPurging(row.entry)} />
               : <Gone />}
           >
             {!rows.length && <div className="empty-state">
-              {search ? <><p>no matches</p><button type="button" className="button" onClick={() => setBox('')}>clear search</button></>
+              {search ? <><p>no matches</p><button type="button" className="button" onClick={() => {
+                setBox('')
+                searchBox.current?.querySelector('input')?.focus()
+              }}>clear search</button></>
                 : <><p>trash is empty</p><p className="muted">deleted files and folders stay here for 30 days.</p></>}
             </div>}
             {query.data && query.data.total > query.data.items.length && <p className="list-note" role="status">
@@ -106,8 +123,8 @@ function Gone() {
   return <p ref={note} className="muted" tabIndex={-1}>this item is no longer in trash.</p>
 }
 
-function TrashPanel({ row: { entry, restored }, online, held, onRestore, onPurge }: {
-  row: Row; online: boolean; held: TrashEntry[]; onRestore: () => Promise<void>; onPurge: () => void
+function TrashPanel({ row: { entry, restored }, online, held, parent, onRestore, onPurge }: {
+  row: Row; online: boolean; held: TrashEntry[]; parent?: Crumb; onRestore: () => Promise<void>; onPurge: () => void
 }) {
   const [busy, setBusy] = useState(false)
   const shown = useRef<HTMLAnchorElement>(null)
@@ -128,8 +145,9 @@ function TrashPanel({ row: { entry, restored }, online, held, onRestore, onPurge
     </dl>
     {restored ? <div className="artifact-actions" role="status">
       <p>{restoredText(restored, entry.path)}</p>
-      <Link ref={shown} className="button" to={restoredUrl(restored)}>show in {restored.path.at(-1)?.name ?? 'artifacts'}</Link>
+      <Link ref={shown} className="button" to={restoredUrl(restored)}>show in {placeOf(restored)}</Link>
     </div> : <>
+      {parent && <p className="muted">{parent.name} is also in trash. restore it first to put this back where it was.</p>}
       {!!held.length && <p className="muted">
         {held.length === 1 ? `${held[0].name} was` : `${held.length} items were`} deleted from it earlier and {held.length === 1 ? 'is' : 'are'} still in trash.
         restore or delete {held.length === 1 ? 'it' : 'them'} first to delete this permanently.</p>}
@@ -161,7 +179,9 @@ function PurgeDialog({ entry, onClose, onPurged }: { entry: TrashEntry; onClose:
     {(cancel, complete) => <>
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="actions dialog-actions">{cancel}
-        <button ref={confirm} type="button" className="button danger" disabled={busy || !online} onClick={async () => {
+        <button ref={confirm} type="button" className="button danger" disabled={busy || !online} onClick={async (event) => {
+          // The button is disabled while deleting; focus stays in the dialog, not on the page.
+          event.currentTarget.closest<HTMLElement>('[role=dialog]')?.focus()
           setBusy(true)
           setError('')
           try {

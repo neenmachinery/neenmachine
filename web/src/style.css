@@ -212,14 +212,14 @@ h2 { margin: 2rem 0 .75rem; font-size: 15px; font-weight: 600; }
 /* Press, focus and disabled states, one set for every control (buttons, icon buttons, tabs, chips, crumbs, nav and
    menu rows). Hover tints only where there is a pointer that hovers. A press shows at once in the selected tint, with
    no motion, so a tap, a click and a key press look the same. Focus is the accent ring. Disabled is faded and inert. */
-.button:active:not(:disabled), .icon-button:active:not(:disabled), :is(.crumbs a, .sidebar nav a, .file-list a, .picker-list button,
+.button:active:not(:disabled), .icon-button:active:not(:disabled), :is(.crumbs a, .sidebar nav a, .file-list a, :is(button, a).menu-row:not(:disabled),
   .tasks-choices label, .segmented label:not(:has(:checked))):active {
   background: var(--bg-selected); color: var(--fg); transition-duration: 0s;
 }
 .button:active:not(:disabled):not(.ghost, .primary) { border-color: var(--line-strong); }
 .button.primary:active:not(:disabled) { background: color-mix(in srgb, var(--accent) 78%, black); color: var(--on-accent); }
 .button.danger:active:not(:disabled) { color: var(--red); }
-:is(.icon-button, .picker-list button):disabled { opacity: .35; cursor: default; }
+:is(.icon-button, button.menu-row):disabled { opacity: .35; cursor: default; }
 .artifacts .page-actions .menu-anchor > .button:active:not(:disabled) { background: var(--bg-selected); color: var(--fg); }
 .viewer-button:active:not(:disabled), .viewer-nav:active { background: rgb(255 255 255 / .16); color: #fff; }
 
@@ -645,6 +645,9 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   padding: 4px 8px; border-radius: 4px; overflow-wrap: anywhere;
 }
 .menu-row > :is(svg, input) { flex: none; }
+/* Command rows (buttons and links in a menu or picker) are themed items, not native buttons. */
+:is(button, a).menu-row { width: 100%; border: 0; background: none; color: var(--fg); font: inherit; text-align: start; text-decoration: none; cursor: pointer; }
+@media (hover: hover) { :is(button, a).menu-row:hover:not(:disabled) { background: var(--bg-hover); } }
 .menu-label { flex: 1; min-width: 0; }
 .option { color: var(--fg); cursor: default; user-select: none; }
 .option-copy { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; flex: 1; min-width: 0; }
@@ -668,12 +671,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .picker-head > .glyph { margin-inline: 6px; }
 .picker-note { padding: 6px 2px; }
 .picker-list { max-height: 15rem; margin: 0; padding: 0; overflow: auto; list-style: none; }
-.picker-list button {
-  width: 100%; border: 0;
-  background: none; color: var(--fg); font: inherit; text-align: left; cursor: pointer;
-}
 .picker-list button .glyph:last-child { width: 12px; color: var(--faint); }
-@media (hover: hover) { .picker-list button:hover { background: var(--bg-hover); } }
 
 /* Rows: folder and file icons, then right-aligned kind, size and time columns. */
 .file-glyph { color: var(--muted); }
@@ -714,7 +712,6 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .artifact-trash-view .row > a { padding-block: 4px; }
 .artifact-trash-view .cell.size { width: 7rem; }
 @media (min-width: 701px) { .artifact-trash-view .artifact-workspace > .list-detail:not(.open) { flex: 1; } }
-.artifact-action-menu a { color: inherit; text-decoration: none; }
 .uploads { flex: none; max-height: 30%; overflow: auto; display: grid; gap: 4px; margin: 0; padding: 4px var(--gutter); border-bottom: 1px solid var(--line-soft); list-style: none; }
 .uploads li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 13px; }
 .upload-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

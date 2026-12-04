@@ -73,7 +73,7 @@ async function run() {
         }
       } finally { await browser.close() }
     }
-    console.log('PASS 8/8: name freed by trash, trash, undo, Trash restore, permanent delete; active service worker; zero residue')
+    console.log('PASS 8/8: name freed by trash, trash, undo, Trash restore of two entries in a row, permanent delete; active service worker; zero residue')
   } finally {
     try { await server?.close() } finally {
       await Promise.all(processes.map(async (child) => {
@@ -340,13 +340,24 @@ async function runCell(browser, options, origin, request, json, cell) {
     await page.getByRole('link', { name: `show in ${name}`, exact: true }).waitFor()
     assert.ok((await assets.file())?.folder_id === ledger.root, 'Trash restore did not restore the file')
 
-    step = 'trash folder, restore from Trash'
+    step = 'trash file and folder, restore both from Trash'
+    await trashFileFromPanel()
     await trashFolderFromMenu()
     await openTrash()
     await folderRow().click()
     await button('restore').click()
     await toast(`restored ${name}.`).waitFor()
-    assert.ok(await assets.rootActive() && (await assets.file())?.folder_id === ledger.root, 'folder restore incomplete')
+    assert.ok(await assets.rootActive() && (await assets.file()) === null, 'folder restore incomplete')
+    // The next entry's panel is its own: no "restoring…" left over from the restored one.
+    if (options.viewport.width < 700) await button('back to trash').click()
+    await fileRow().click()
+    const panel = page.locator('.detail-panel')
+    await panel.getByRole('heading', { name: filename, exact: true }).waitFor()
+    assert.deepEqual(await panel.locator('.artifact-actions button').evaluateAll((all) => all.map((b) => `${b.textContent}${b.disabled ? ' (disabled)' : ''}`)),
+      ['restore', 'delete permanently'], 'next entry after a restore is not ready')
+    await button('restore').click()
+    await toast(`restored ${filename}.`).waitFor()
+    assert.ok((await assets.file())?.folder_id === ledger.root, 'file restore after folder restore incomplete')
 
     step = 'trash folder, delete permanently'
     await trashFolderFromMenu()
@@ -374,7 +385,7 @@ async function runCell(browser, options, origin, request, json, cell) {
     await assets.cleanup().catch((error) => failures.push(`cleanup failed for ${name} (${error.message})`))
   }
   if (failures.length) throw new Error(`${cell}: ${failures.join('; ')}`)
-  console.log(`PASS ${cell}: name reuse, undo, Trash restore of file and folder, permanent delete; zero residue for ${name}`)
+  console.log(`PASS ${cell}: name reuse, undo, Trash restore of file, then folder and file in a row, permanent delete; zero residue for ${name}`)
 }
 
 // Lose the root create response after 0, 1 or 2 matching commits; recovery deletes only one exact match.

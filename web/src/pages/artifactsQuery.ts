@@ -4,7 +4,7 @@ import { isWriteRefusal, readJson, UnknownWrite } from '../api'
 import { FieldPatches } from '../fieldPatches'
 import { notice } from '../notice'
 import { api, type Artifact, type Crumb, type Folder, type Listing, type Restored, type TrashEntry, isArtifact, isRestored, isTrashEntry, list, pageSize, restoredUrl } from './artifactsApi'
-import { ArtifactRefusal, failure, mutate } from './artifactCommands'
+import { ArtifactRefusal, failure, mutate, refusal } from './artifactCommands'
 
 const root = ['artifacts'] as const
 const listings = [...root, 'listing'] as const
@@ -368,9 +368,12 @@ export async function artifactWrite(client: QueryClient, method: string, path: s
 export const trashLimit = 200
 export function trashQuery(q: string) {
   return queryOptions({ queryKey: [...root, 'trash', q] as const, staleTime: 15_000, retry: false,
-    queryFn: async ({ signal }) => readJson<{ items: TrashEntry[]; total: number }>(
-      await fetch(`${api}/trash?${new URLSearchParams({ q, limit: String(trashLimit) })}`, { signal, cache: 'no-store' }),
-      (body) => Array.isArray(body?.items) && body.items.every(isTrashEntry) && Number.isSafeInteger(body.total)) })
+    queryFn: async ({ signal }) => {
+      const response = await fetch(`${api}/trash?${new URLSearchParams({ q, limit: String(trashLimit) })}`, { signal, cache: 'no-store' })
+      if (!response.ok) throw await refusal(response)
+      return readJson<{ items: TrashEntry[]; total: number }>(response,
+        (body) => Array.isArray(body?.items) && body.items.every(isTrashEntry) && Number.isSafeInteger(body.total))
+    } })
 }
 
 async function confirmed<T>(write: Promise<unknown>, valid: (body: unknown) => body is T) {
@@ -388,7 +391,7 @@ export async function moveToTrash(client: QueryClient, kind: 'file' | 'folder', 
   try {
     entry = await confirmed(artifactWrite(client, 'DELETE', `/${kind}s/${encodeURIComponent(item.id)}`, undefined, false), isTrashEntry)
   } catch (error) {
-    notice.error(failure(error), { id })
+    notice.error(error instanceof UnknownWrite ? `move of ${item.name} to trash not confirmed. the artifacts service did not answer.` : failure(error), { id })
     throw error
   }
   onTrashed()
