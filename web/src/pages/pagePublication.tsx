@@ -60,6 +60,9 @@ export function Publication({ command, onClose, onSaved }: {
     replace ? `replace:${replace.id}` : seed ? `${seed.kind}:${seed.source.id}` : 'new',
     replace ? server?.updated_at ?? replace.updated_at : 'new',
     { kind: seed?.kind ?? '', source: seed?.source.id ?? '', name: seed?.source.name ?? '', title: seed?.source.name ?? '', step: 1 }, write.isPending)
+  const [closeForHistory, setCloseForHistory] = useState(false)
+  const cleanHistory = blocker.state === 'blocked' && !dirty && !write.isPending
+  useEffect(() => { if (cleanHistory) setCloseForHistory(true) }, [cleanHistory])
   const [file, setFile] = useState<File>()
   const step = draft.kind === 'upload' && !file && draft.step === 3 ? 2 : draft.step
   const stage = useRef<HTMLHeadingElement>(null)
@@ -102,7 +105,7 @@ export function Publication({ command, onClose, onSaved }: {
   }
 
   return <>
-    <Dialog open title={label} onOpenChange={() => { flush(); onClose() }} busy={write.isPending} className="publication"
+    <Dialog open={!closeForHistory} title={label} onOpenChange={() => { if (cleanHistory) blocker.reset(); flush(); onClose() }} busy={write.isPending} className="publication"
       closeLabel={dirty ? 'close and keep draft' : 'cancel'} description={replace && <>replace the files for <strong>{replace.title}</strong>. the published link stays the same.</>}>
       {(cancel, complete) => <form onSubmit={event => submit(event, page => complete(() => {
         notice.success(replace ? 'page replaced. the published link is unchanged.' : 'page published.')
@@ -151,7 +154,7 @@ export function Publication({ command, onClose, onSaved }: {
         {!write.isPending && <Link className="publication-exit" to={seed ? '/pages' : '/artifacts'}>{seed ? 'view pages' : 'view artifacts'}</Link>}
       </form>}
     </Dialog>
-    {blocker.state === 'blocked' && <Dialog open title={write.isPending ? 'publication in progress' : 'leave this draft?'} initialFocus="cancel"
+    {blocker.state === 'blocked' && !cleanHistory && <Dialog open title={write.isPending ? 'publication in progress' : 'leave this draft?'} initialFocus="cancel"
       closeLabel="keep editing" onOpenChange={() => { if (!leaving.current) blocker.reset?.() }} description={write.isPending ? 'wait for the current request to finish.' : 'keep the draft in this tab, or discard it before leaving.'}>
       {(cancel, complete) => <div className="actions">{cancel}{!write.isPending && <>
         <button type="button" className="button danger" onClick={() => { leaving.current = true; complete(() => { clear(); onClose(); blocker.proceed?.() }) }}>discard and leave</button>

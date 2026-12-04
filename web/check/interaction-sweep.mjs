@@ -304,10 +304,10 @@ async function checkDismiss(page, dialog, opener, initial, matrix, outside = fal
 
 async function exercisePublication(page, matrix) {
   const upload = modal(page, 'publish page')
-  await checkDismiss(page, upload, button(page, 'publish page'), upload.getByRole('textbox'), matrix, true)
+  await checkDismiss(page, upload, button(page, 'publish page'), upload.getByRole('combobox', { name: 'source kind choose…' }), matrix, true)
   await page.goto(new URL('/pages?id=ux-page-id', base).href)
   const replace = modal(page, 'replace page')
-  const source = replace.getByRole('combobox', { name: 'source upload file' })
+  const source = replace.getByRole('combobox', { name: 'source kind choose…' })
   const trigger = button(page, 'replace…')
   await trigger.click()
   await focused(source)
@@ -326,15 +326,15 @@ async function exercisePublication(page, matrix) {
   })
   await source.click()
   await page.getByRole('option', { name: 'artifact', exact: true }).click()
-  await replace.getByText('loading sources…').waitFor()
+  await button(replace, 'continue').click()
   await replace.getByRole('alert').waitFor()
   await button(replace, 'retry sources').click()
   await replace.getByText('no HTML or ZIP files in this batch.').waitFor()
   await closeWithEscape(page, replace)
   await focused(trigger)
 
-  const remove = modal(page, 'delete page ux route page?')
-  await checkDismiss(page, remove, button(page, 'delete…'), button(remove, 'cancel'), matrix, true)
+  const remove = modal(page, 'revoke ux route page?')
+  await checkDismiss(page, remove, button(page, 'revoke…'), button(remove, 'cancel'), matrix, true)
 }
 
 async function exerciseArtifacts(page) {
@@ -343,11 +343,11 @@ async function exerciseArtifacts(page) {
   const trigger = button(page, 'ux folder folder actions')
   const menu = modal(page, 'ux folder folder actions')
   for (const [action, name, initial, closeKey] of [['rename', 'rename ux folder', 'textbox'], ['permanently delete', 'permanently delete ux folder?', 'button'],
-    ['publish folder', 'publish folder', 'textbox'], ['permanently delete', 'permanently delete ux folder?', 'button', 'Enter']]) {
+    ['publish folder', 'publish page', 'combobox'], ['permanently delete', 'permanently delete ux folder?', 'button', 'Enter']]) {
     await trigger.click()
     await button(menu, action).click()
     const dialog = modal(page, name)
-    await focused(dialog.getByRole(initial, { name: initial === 'button' ? 'cancel' : /title|folder name/ }))
+    await focused(dialog.getByRole(initial, { name: initial === 'button' ? 'cancel' : /source kind|folder name/ }))
     if (closeKey) {
       await page.keyboard.press(closeKey)
       await dialog.waitFor({ state: 'detached' })

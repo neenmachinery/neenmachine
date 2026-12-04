@@ -63,12 +63,12 @@ const routes = [
   { path: '/artifacts/ux-image', trigger: 'view ux image.png larger', name: image.name, style: 'viewer', initial: ['button', 'close viewer'] },
   { path: '/artifacts/ux-video', trigger: 'open larger', name: video.name, style: 'viewer', initial: ['button', 'close viewer'], video: true },
   ...[['rename', 'rename ux folder', ['textbox', 'folder name']], ['delete', 'delete ux folder?', ['button', 'cancel']],
-    ['publish folder', 'publish folder', ['textbox', 'title'], 'publication']].map(([command, name, initial, style]) => ({
+    ['publish folder', 'publish page', ['combobox', 'source kind folder'], 'publication']].map(([command, name, initial, style]) => ({
     path: '/artifacts?folder=ux-folder', trigger: folderActions, command, name, initial, style,
   })),
-  { path: '/pages', trigger: 'publish page', name: 'publish page', style: 'publication', initial: ['textbox', 'title (optional)'] },
-  { path: '/pages?id=ux-page', trigger: 'replace…', name: 'replace page', style: 'publication', initial: ['combobox', 'source upload file'], choice: true },
-  { path: '/pages?id=ux-page', trigger: 'delete…', name: 'delete page ux route page?', style: 'publication', initial: ['button', 'cancel'] },
+  { path: '/pages', trigger: 'publish page', name: 'publish page', style: 'publication', initial: ['combobox', 'source kind choose…'] },
+  { path: '/pages?id=ux-page', trigger: 'replace…', name: 'replace page', style: 'publication', initial: ['combobox', 'source kind choose…'], choice: true },
+  { path: '/pages?id=ux-page', trigger: 'revoke…', name: 'revoke ux route page?', style: 'publication', initial: ['button', 'cancel'] },
   { path: '/tasks?view=projects&id=UX', trigger: 'delete', name: 'delete project UX?', initial: ['button', 'cancel'] },
   { path: `/board/${id}`, trigger: 'history', name: 'board review and history', style: boardHistoryStyle, initial: ['tab', 'Outline'] },
   { path: `/board/${id}`, trigger: 'hand to agent', name: 'hand to agent', style: 'board-dialog', initial: ['button', 'cancel'] },

@@ -16,8 +16,8 @@ export function usePublicationDraft(entity: string, version: string, initial: Dr
     pending.current = undefined
   }
 
-  const blocker = useBlocker(({ currentLocation, nextLocation }) =>
-    (busy || dirty) && currentLocation.key !== nextLocation.key)
+  const blocker = useBlocker(({ currentLocation, nextLocation, historyAction }) =>
+    (busy || dirty || historyAction === 'POP') && currentLocation.key !== nextLocation.key)
   useEffect(() => {
     if (!dirty && !busy) return
     function unload(event: BeforeUnloadEvent) {
