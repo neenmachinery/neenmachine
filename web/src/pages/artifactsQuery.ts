@@ -190,13 +190,16 @@ function affects(change: Change, move: Move | undefined, key: readonly unknown[]
   }
   const contains = (rows?: Crumb[]) => rows?.some(({ id }) => id === entity.id)
   if (key[1] === 'file') return raw?.kind === 'file' && !!contains(raw.value?.folder_path)
+  // A listing still loading can show the folder, so its read restarts after the change.
   return !raw || (raw.kind === 'listing' && (contains(raw.value?.path) || contains(raw.value?.folders) ||
     !!raw.value?.items.some((file) => contains(file.folder_path))))
 }
 
 export function artifactChange(client: QueryClient) {
   const { ledger, moves } = domain(client)
+  // Only listing and file reads hold a Read; limits and trash share the root but not the shape.
   const match = (change: Change) => ({ queryKey: root, predicate: (query: { queryKey: readonly unknown[]; state: { data: unknown } }) =>
+    (query.queryKey[1] === 'listing' || query.queryKey[1] === 'file') &&
     affects(change, moves.get(entityId(change.entity)), query.queryKey, (query.state.data as Read | undefined)?.raw) })
 
   const reproject = (change: Change) => {

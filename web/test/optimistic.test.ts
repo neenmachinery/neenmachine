@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from 'bun:test'
 import { InfiniteQueryObserver, MutationObserver, QueryClient, QueryObserver } from '@tanstack/react-query'
 import { UnknownWrite } from '../src/api'
-import { artifactChange, artifactQuery, listingQuery } from '../src/pages/artifactsQuery'
+import { artifactChange, artifactQuery, listingQuery, trashQuery, uploadLimits } from '../src/pages/artifactsQuery'
 import { ticketListQuery, ticketQuery, ticketStatusChange } from '../src/pages/tasksQuery'
 import type { Artifact, Folder } from '../src/pages/artifactsApi'
 import type { Ticket } from '../src/pages/tasksApi'
@@ -367,4 +367,32 @@ test('a list refetch walks its pages again from the first, so a ticket inserted 
     expect(data!.flatMap((page) => page!.items.map(({ key }) => key))).toEqual(['NM-5', 'NM-4', 'NM-3', 'NM-2'])
     expect(hasNextPage).toBe(true)
   } finally { stop(); cache.clear() }
+})
+
+for (const change of ['folder rename', 'file move to the root']) test(`${change} sends its write while limits and trash reads are cached`, async () => {
+  const cache = client()
+  const query = listingQuery(cache, '')
+  let listing = { folders: [folder('a')], items: [{ ...file, folder_id: 'a' }], path: [], total: 1 }
+  let patched = false
+  transport((url, init) => {
+    if (url.pathname.endsWith('/limits')) return json({ max_bytes: 1 })
+    if (url.pathname.endsWith('/trash')) return json({ items: [], total: 0 })
+    if (init.method !== 'PATCH') return json(listing)
+    patched = true
+    const body = JSON.parse(String(init.body))
+    if ('name' in body) return json((listing = { ...listing, folders: [{ ...folder('a'), name: body.name }] }).folders[0])
+    return json((listing = { ...listing, items: [{ ...file, folder_id: null }] }).items[0])
+  })
+  await Promise.all([cache.fetchQuery(query), cache.fetchQuery(uploadLimits()), cache.fetchQuery(trashQuery(''))])
+  const write = new MutationObserver(cache, artifactChange(cache))
+  const error = await observe(change === 'folder rename'
+    ? write.mutate({ entity: { ...folder('a'), kind: 'folder' }, name: 'renamed' })
+    : write.mutate({ entity: { kind: 'file', file: { ...file, folder_id: 'a' } }, folder: null }))
+  try {
+    expect(patched).toBe(true)
+    expect(error).toBeNull()
+    const shown = cache.getQueryData(query.queryKey)?.shown.value
+    if (change === 'folder rename') expect(shown?.folders[0].name).toBe('renamed')
+    else expect(shown?.items[0].folder_id).toBeNull()
+  } finally { cache.clear() }
 })
