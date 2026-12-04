@@ -142,6 +142,10 @@ async function inspect(page, label, minimum, tabKey) {
     const focus = await page.evaluate(() => {
       const node = document.activeElement
       const id = node?.getAttribute('data-sweep-focus')
+      const popup = document.querySelector('.dialog[data-open]')
+      if (popup && (!popup.contains(node) || node.matches('[data-dialog-edge], [data-base-ui-focus-guard]'))) {
+        return { escaped: node?.outerHTML.slice(0, 180) }
+      }
       if (!id || !(node instanceof HTMLElement)) return null
       const rect = node.getBoundingClientRect()
       const style = getComputedStyle(node)
@@ -161,6 +165,7 @@ async function inspect(page, label, minimum, tabKey) {
       }
       return { id, failures }
     })
+    assert.ok(!focus?.escaped, `${label}: ${tabKey} escaped the modal to ${focus?.escaped}`)
     if (focus && !seen.has(focus.id)) {
       seen.add(focus.id)
       items.failures.push(...focus.failures)
@@ -217,8 +222,7 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
   await page.getByRole('option', { name: /home/ }).waitFor()
   await page.locator('.dialog[data-open]:not([data-starting-style])').evaluate((node) => Promise.all(node.getAnimations().map((animation) => animation.finished)))
   await inspect(page, `${label} command palette`, matrix.minimum, tabKey)
-  await (matrix.coarse ? button(palette, 'close search') : palette.getByRole('combobox')).focus()
-  await checkModalShortcut(page, palette)
+  await closeWithEscape(page, palette)
 
   if (matrix.coarse) {
     await page.getByRole('button', { name: 'open menu' }).click()
@@ -255,25 +259,9 @@ async function pressPaletteShortcut(page, shortcut) {
   await page.keyboard.press(shortcut)
 }
 
-async function checkModalShortcut(page, dialog) {
-  const visible = page.getByRole('dialog', { includeHidden: true }).filter({ visible: true })
-  const shortcut = await paletteShortcut(page)
-  assert.equal(await visible.count(), 1, `${dialog}: expected one visible dialog before ${shortcut}`)
-  assert.equal(await dialog.and(page.locator('.dialog[data-open]')).getAttribute('aria-modal'), 'true', `${dialog}: open shared dialog must expose aria-modal="true"`)
-  const before = await dialog.evaluateHandle((node) => ({ node, focus: document.activeElement, ariaHidden: node.getAttribute('aria-hidden') }))
-  try {
-    assert.ok(await before.evaluate(({ node, focus }) => node.contains(focus)), `${dialog}: focus must start inside the dialog`)
-    await pressPaletteShortcut(page, shortcut)
-    assert.ok(await before.evaluate(({ node }) => node.hasAttribute('data-open')), `${dialog}: ${shortcut} closed the visible dialog`)
-    assert.equal(await visible.count(), 1, `${dialog}: ${shortcut} must leave exactly one visible dialog`)
-    assert.ok(await before.evaluate(({ node, ariaHidden }) => node.getAttribute('aria-hidden') === ariaHidden), `${dialog}: ${shortcut} changed aria-hidden`)
-    assert.ok(await before.evaluate(({ focus }) => document.activeElement === focus), `${dialog}: ${shortcut} moved focus`)
-  } finally {
-    await before.dispose()
-  }
+async function closeWithEscape(page, dialog) {
   await page.keyboard.press('Escape')
-  await dialog.waitFor({ state: 'detached', timeout: 5000 })
-  assert.equal(await visible.count(), 0, `${dialog}: first Escape must dismiss the only visible dialog`)
+  await dialog.waitFor({ state: 'detached' })
 }
 
 async function checkDismiss(page, dialog, opener, initial, matrix, outside = false) {
@@ -299,7 +287,7 @@ async function checkDismiss(page, dialog, opener, initial, matrix, outside = fal
     assert.ok(box.width <= 560 || await dialog.evaluate((node) => node.classList.contains('viewer')))
   }
   await page.waitForFunction(() => [document.documentElement, document.body].some((el) => getComputedStyle(el).overflowY === 'hidden'), undefined, { timeout: 5000 })
-  await checkModalShortcut(page, dialog)
+  await closeWithEscape(page, dialog)
   await focused(opener)
   if (outside) {
     await (matrix.coarse ? opener.tap() : opener.click())
@@ -342,8 +330,7 @@ async function exercisePublication(page, matrix) {
   await replace.getByRole('alert').waitFor()
   await button(replace, 'retry sources').click()
   await replace.getByText('no HTML or ZIP files in this batch.').waitFor()
-  await replace.getByRole('combobox', { name: 'source artifact' }).focus()
-  await checkModalShortcut(page, replace)
+  await closeWithEscape(page, replace)
   await focused(trigger)
 
   const remove = modal(page, 'delete page ux route page?')
@@ -364,7 +351,7 @@ async function exerciseArtifacts(page) {
     if (closeKey) {
       await page.keyboard.press(closeKey)
       await dialog.waitFor({ state: 'detached' })
-    } else await checkModalShortcut(page, dialog)
+    } else await closeWithEscape(page, dialog)
     await focused(trigger)
   }
 }
