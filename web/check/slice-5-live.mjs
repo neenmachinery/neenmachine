@@ -39,6 +39,8 @@ async function run() {
       execFileSync('git', ['cat-file', '-e', 'HEAD:web/check/slice-5-live.mjs'], { cwd: web, stdio: 'ignore' })
       execFileSync('git', ['diff', '--quiet', 'HEAD', '--', 'check/slice-5-live.mjs'], { cwd: web, stdio: 'ignore' })
     } catch { throw new Error('live requires the committed gate') }
+    const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: web, encoding: 'utf8' }).trim()
+    assert.ok(head === revision, 'live requires checkout HEAD to match the expected revision')
   }
   const processes = []
   const storage = local ? await mkdtemp(join(web, 'node_modules', '.nm-slice-5-')) : undefined
