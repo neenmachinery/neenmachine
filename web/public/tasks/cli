@@ -600,9 +600,7 @@ def human(args, result):
     if args.action == "comment":
         return comment_line(result["comment"])
     if args.action == "bulk-edit":
-        return "\n".join(
-            f"{item['key']}  {item['outcome']}" for item in result["items"]
-        )
+        return "\n".join(f"{item['key']}  {item['outcome']}" for item in result["items"])
     if args.action == "comments":
         return "\n".join(map(comment_line, result["items"])) or "no comments"
     if args.action == "list":
@@ -632,9 +630,7 @@ def human(args, result):
         else:
             fields = LIST_COLUMNS[args.resource]
             rows = [tuple(field.upper() for field in fields)]
-            rows.extend(
-                tuple(str(item[key]) for key in fields) for item in result["items"]
-            )
+            rows.extend(tuple(str(item[key]) for key in fields) for item in result["items"])
         widths = [max(map(len, column)) for column in zip(*rows)]
         table = "\n".join(
             "  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip()

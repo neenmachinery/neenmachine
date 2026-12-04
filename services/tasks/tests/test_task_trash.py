@@ -129,8 +129,9 @@ def test_child_batch_purges_before_its_parent_and_purge_deletes_history(
     assert refused["code"] == "trash_conflict"
 
     now = datetime.now(UTC)
-    assert storage.purge_trash(now) == {"purged": 0, "failed": 0}
-    assert storage.purge_trash(now + timedelta(days=31)) == {"purged": 2, "failed": 0}
+    assert storage.purge_trash(now) == {"purged": 0, "skipped": 0, "failed": 0}
+    later = now + timedelta(days=31)
+    assert storage.purge_trash(later) == {"purged": 2, "skipped": 0, "failed": 0}
     assert rows(database, "SELECT count(1) FROM task_trash_batches") == [(0,)]
     for table in ("tickets", "arcs", "docs", "comments", "ticket_labels", "events"):
         assert rows(database, f"SELECT count(1) FROM {table}") == [(0,)], table
@@ -254,6 +255,23 @@ def test_hard_project_delete_takes_its_child_batches(client, database, project):
     )
     assert rows(database, "SELECT count(1) FROM task_trash_batches") == [(0,)]
     assert ok(client.get(f"{API}/trash"))["items"] == []
+
+
+def test_purge_skips_a_batch_restored_after_its_read(
+    client, monkeypatch, caplog, project
+):
+    trash(client, "/tickets/NM-2", version=1)
+    purge = storage.purge_trash_batch
+
+    def restored_first(batch_id):
+        storage.restore_trash(batch_id)
+        purge(batch_id)
+
+    monkeypatch.setattr(storage, "purge_trash_batch", restored_first)
+    later = datetime.now(UTC) + timedelta(days=31)
+    assert storage.purge_trash(later) == {"purged": 0, "skipped": 1, "failed": 0}
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
+    ok(client.get(f"{API}/tickets/NM-2"))
 
 
 def test_purge_is_not_scheduled():

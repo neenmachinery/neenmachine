@@ -1478,7 +1478,7 @@ def purge_trash(now=None):
     """Purge batches older than the trash window, oldest first so an earlier child batch goes
     before the parent batch that contains it. Not scheduled until purge is activated."""
     cutoff = _stamp((now or datetime.now(UTC)) - timedelta(days=TRASH_DAYS))
-    purged = failed = 0
+    purged = skipped = failed = 0
     after = ("", "")
     while True:
         with _transaction() as db:
@@ -1495,15 +1495,18 @@ def purge_trash(now=None):
             try:
                 purge_trash_batch(batch_id)
                 purged += 1
-            except (TaskError, sqlite3.Error):
+            except (TaskError, sqlite3.Error) as error:
+                if getattr(error, "body", {}).get("code") == "trash_batch_not_found":
+                    skipped += 1  # restored or purged since the read
+                    continue
                 failed += 1
                 logging.getLogger(__name__).exception(
                     "cannot purge task trash batch %s", batch_id
                 )
     logging.getLogger(__name__).info(
-        "purged %d task trash batches; %d failed", purged, failed
+        "purged %d task trash batches; %d skipped; %d failed", purged, skipped, failed
     )
-    return {"purged": purged, "failed": failed}
+    return {"purged": purged, "skipped": skipped, "failed": failed}
 
 
 # The cache change feed, separate from the activity outbox (`events`): every mutation appends one
