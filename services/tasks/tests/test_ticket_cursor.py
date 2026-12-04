@@ -44,7 +44,7 @@ def project(client, key="NM"):
 
 def walk(client, params, between=lambda page: None):
     keys, cursor = [], {}
-    while True:
+    for _ in range(1000):
         page = ok(client.get(TICKETS, params={**params, **cursor}))
         keys += [ticket["key"] for ticket in page["items"]]
         assert page["has_more"] == (page["next_cursor"] is not None)
@@ -52,6 +52,7 @@ def walk(client, params, between=lambda page: None):
             return keys
         cursor = {"cursor": page["next_cursor"]}
         between(page)
+    pytest.fail("the cursor walk did not end")
 
 
 def set_updated(database, key, when):
@@ -90,11 +91,11 @@ def test_garbage_and_tampered_cursors_are_400(client):
     cursor = ok(client.get(TICKETS, params={"limit": 1}))["next_cursor"]
     raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
     tampered = base64.urlsafe_b64encode(raw.replace(b" ", b"' OR 1=1 --", 1)).decode()
-    for bad in ("x", "!!!!", "0", cursor[:-3], tampered, "w" * 256):
+    for bad in ("x", "!!!!", "0", cursor[:-3], tampered, "w" * 256, "w" * 4000):
         response = client.get(TICKETS, params={"cursor": bad})
         assert response.status_code == 400, bad
         assert response.json()["code"] == "bad_cursor"
-    assert client.get(TICKETS, params={"cursor": "w" * 257}).status_code == 422
+    assert client.get(TICKETS, params={"offset": 2}).json()["code"] == "offset_removed"
     assert client.get(TICKETS, params={"limit": 201}).status_code == 422
     assert client.get(TICKETS, params={"view": "all"}).status_code == 422
 
@@ -270,3 +271,21 @@ def test_list_queries_use_indexes_on_50k_rows(client, monkeypatch, tmp_path):
                 name,
                 text,
             )
+
+
+def test_active_walk_keeps_the_cutoff_of_its_first_page(client, tmp_path, monkeypatch):
+    project(client)
+    create(client, status="done")  # NM-1, the oldest, so it is on the last page
+    set_updated(tmp_path / "tasks" / "tasks.db", "NM-1", NOW - timedelta(days=3))
+    for _ in range(2):
+        create(client)
+
+    def later(page):  # the horizon passes NM-1 while the walk runs
+        monkeypatch.setattr(storage, "ACTIVE_HORIZON", timedelta(days=1))
+
+    assert walk(client, {"view": "active", "limit": 1}, later) == [
+        "NM-3",
+        "NM-2",
+        "NM-1",
+    ]
+    assert walk(client, {"view": "active"}) == ["NM-3", "NM-2"]

@@ -70,7 +70,7 @@ CREATE TABLE IF NOT EXISTS tickets (
     UNIQUE(project_id, number)
 );
 CREATE INDEX IF NOT EXISTS tickets_project_status ON tickets(project_id, status, updated_at DESC, number DESC);
-CREATE INDEX IF NOT EXISTS tickets_updated ON tickets(updated_at DESC, id);
+DROP INDEX IF EXISTS tickets_updated;
 CREATE INDEX IF NOT EXISTS tickets_created ON tickets(created_at, id);
 CREATE INDEX IF NOT EXISTS tickets_project_created ON tickets(project_id, created_at, id);
 CREATE TABLE IF NOT EXISTS ticket_labels (

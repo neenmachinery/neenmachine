@@ -9,6 +9,11 @@ export type Status = (typeof statuses)[number]
 export type Priority = (typeof priorities)[number]
 export type ArcStatus = (typeof arcStatuses)[number]
 
+// Queue order for loaded tickets: status rank, then most urgent first. Array.sort is stable, so
+// the server's newest-first order breaks ties.
+export const byQueueOrder = (a: { status: Status; priority: Priority }, b: { status: Status; priority: Priority }) =>
+  statuses.indexOf(a.status) - statuses.indexOf(b.status) || priorities.indexOf(b.priority) - priorities.indexOf(a.priority)
+
 export type Author = { name: string; login: string | null }
 export type Audit = { created_at: string; updated_at: string; created_by: Author; updated_by: Author }
 export type Ref = { id: string; key: string; name: string }

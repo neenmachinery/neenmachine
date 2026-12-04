@@ -11,7 +11,7 @@ import { FilterMenu, Glyph, LegacyMenu as Menu, type Option, PageHeader, SearchF
 import { useUrlSearch } from '../useUrlSearch'
 import {
   ApiError, type Arc, arcPath, arcStatuses, type ArcStatus, type Author, type Comment, type Doc, docPath, failure, formatLinks, get, invalidField,
-  isArc, isComment, isCommentAdded, isDoc, isPage, isProject, isTicket, type Page, parseLabels, parseLinks, priorities,
+  byQueueOrder, isArc, isComment, isCommentAdded, isDoc, isPage, isProject, isTicket, type Page, parseLabels, parseLinks, priorities,
   type Priority, type Project, projectPath, query, request, type Status, statuses, type Ticket, ticketPath,
 } from './tasksApi'
 
@@ -336,9 +336,7 @@ function Tickets({ path, filters, projects, arcs, onCreated, onDeleted, onChange
   { path: string; filters: Filters; projects: Project[]; arcs?: Arc[] } & Callbacks<Ticket>) {
   const paging = useTicketPages(path)
   // Tickets are selected by their human key, so `?id=NM-12` opens even when NM-12 is not loaded.
-  // Pages come newest first; a stable sort groups the loaded rows by status and keeps that order inside each group.
-  const rows = useMemo(() => paging.items.map((ticket) => ({ ...ticket, id: ticket.key }))
-    .sort((a, b) => statuses.indexOf(a.status) - statuses.indexOf(b.status)), [paging.items])
+  const rows = useMemo(() => paging.items.map((ticket) => ({ ...ticket, id: ticket.key })).sort(byQueueOrder), [paging.items])
   const filtered = filters.arc || filters.status.length || filters.priority.length || (validLabel(filters.label) && filters.label) || filters.q
   return (
     <ListDetail items={rows} group={(ticket) => statusName(ticket.status)}
@@ -583,7 +581,7 @@ function ProjectOverview({ project }: { project: Project }) {
     {content.arcs.total > content.arcs.items.length && <p className="muted tasks-hint">showing {content.arcs.items.length} of {content.arcs.total} arcs.</p>}
     <div className="tasks-section-heading"><h3>unassigned tickets</h3><Link className="tasks-overview-all" to={`/tasks?view=tickets&project=${encodeURIComponent(project.key)}&arc=none`}>view all</Link></div>
     {tickets.data?.items.length ? <ul className="tasks-nested-list">
-      {tickets.data.items.map((ticket) => <li key={ticket.id}><Link to={`/tasks?view=tickets&project=${encodeURIComponent(project.key)}&arc=none&id=${encodeURIComponent(ticket.key)}`}>
+      {[...tickets.data.items].sort(byQueueOrder).map((ticket) => <li key={ticket.id}><Link to={`/tasks?view=tickets&project=${encodeURIComponent(project.key)}&arc=none&id=${encodeURIComponent(ticket.key)}`}>
         <StatusGlyph status={ticket.status} /><span className="tasks-key">{ticket.key}</span><span className="row-title">{ticket.title}</span>
       </Link></li>)}
     </ul> : tickets.isError ? <p className="alert" role="alert">{failure(tickets.error)} <button className="button" onClick={() => void tickets.refetch()}>retry</button></p>
@@ -625,7 +623,7 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged }: { project: 
     if (mode === 'edit') writes.setConflict('reloaded')
     else { writes.reset(); setMode('view') }
   })
-  const grouped = statuses.map((status) => [status, !tickets || 'error' in tickets ? [] : tickets.items.filter((ticket) => ticket.status === status)] as const)
+  const grouped = statuses.map((status) => [status, !tickets || 'error' in tickets ? [] : tickets.items.filter((ticket) => ticket.status === status).sort(byQueueOrder)] as const)
   return <div className="tasks-panel">
     <button type="button" className="button ghost tasks-back" onClick={onBack}>back to project</button>
     <p className="event-kind"><ArcStatusGlyph status={arc.status} /> arc <span className="tasks-key">{project.key}</span></p>
