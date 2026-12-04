@@ -41,7 +41,8 @@ _TRASH_ENTRIES = """
         LEFT JOIN owned ON owned.batch = b.id
         LEFT JOIN owned_folders ON owned_folders.batch = b.id
     )
-    SELECT * FROM entries"""
+    SELECT id, root_type, root_id, deleted_at, name, mime, parent_id, folders, files, size
+    FROM entries"""
 
 
 class FolderNotFound(Exception):
