@@ -6,3 +6,17 @@ export async function readJson<T>(response: Response, valid: (body: any) => bool
   if (!valid(body)) throw new Error('unexpected response')
   return body
 }
+
+// A gateway or interrupted response cannot prove that a dispatched write failed.
+export const isWriteRefusal = (status: number) => status >= 400 && status < 500 && status !== 408
+
+export class UnknownWrite extends Error {
+  constructor(cause: unknown) {
+    const detail = cause instanceof Error && !(cause instanceof TypeError) && !(cause instanceof SyntaxError) ? `${cause.message} ` : ''
+    super(`${detail}status unknown. refresh before retrying.`, { cause })
+  }
+
+  refreshed() {
+    this.message = this.message.replace('status unknown. refresh before retrying.', 'write not confirmed. current state refreshed.')
+  }
+}

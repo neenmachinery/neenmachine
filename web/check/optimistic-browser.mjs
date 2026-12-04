@@ -145,6 +145,27 @@ for (const [engine, browserType] of Object.entries(engines)) {
         await page.locator('.crumbs [aria-current=page]').getByText('target folder').waitFor()
         await page.keyboard.press('Escape')
 
+        if (width === 1440) {
+          await page.goto(`${base}/artifacts?folder=target`)
+          const source = page.getByRole('listbox', { name: 'artifacts', exact: true })
+          const destination = page.getByRole('listbox', { name: 'target folder', exact: true })
+          const row = source.getByRole('option', { name: /sample.txt/ })
+          await row.waitFor()
+          assert.equal(await row.getAttribute('aria-selected'), 'false')
+          moveResponse = gate()
+          const transfer = await page.evaluateHandle(() => new DataTransfer())
+          await row.dispatchEvent('dragstart', { dataTransfer: transfer })
+          await source.getByRole('option', { name: 'target folder', exact: true }).dispatchEvent('drop', { dataTransfer: transfer })
+          await row.waitFor({ state: 'detached', timeout: 1000 })
+          await destination.getByRole('option', { name: /sample.txt/ }).waitFor({ timeout: 1000 })
+          const settled = page.waitForResponse((res) => res.request().method() === 'GET' && res.url().endsWith('/artifacts/api/files/file'))
+          moveResponse.resolve()
+          await settled
+          assert.equal(new URL(page.url()).searchParams.has('id'), false)
+          console.log(`${engine} ${colorScheme}: unselected drag changed both columns before the PATCH response`)
+          storedFile = { ...file }
+        }
+
         await page.goto(`${base}/artifacts/file`)
         const move = page.getByRole('button', { name: 'move to', exact: true })
         await move.click()

@@ -1022,8 +1022,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 /* Search everywhere: the folder path is cut at its start, so the nearest folder shows. */
 .cell.where { text-align: right; }
 .row-text { display: flex; flex: 1; flex-direction: column; min-width: 0; }
-.row-where { display: none; }
-.row-location, .row-where { color: var(--muted); font-size: 12px; font-weight: 400; }
+.row-where { display: none; color: var(--muted); font-size: 12px; font-weight: 400; }
 /* Detail paths wrap; the shared start cut is reserved for single-line list columns. */
 .where-links { display: flex; margin-top: 2px; }
 .where-links > span { min-width: 0; overflow-wrap: anywhere; }

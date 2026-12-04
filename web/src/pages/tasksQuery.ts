@@ -1,3 +1,4 @@
+import { isWriteRefusal, UnknownWrite } from '../api'
 import { mutationOptions, queryOptions, type QueryClient, useMutation, useQueries, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { FieldPatches } from '../fieldPatches'
@@ -103,8 +104,8 @@ export function ticketStatusChange(client: QueryClient) {
         if (!saved) throw new Error('the tasks service sent a response this page cannot read.')
         return saved
       } catch (error) {
-        if (signal?.aborted || timeout.aborted) throw new DOMException('write interrupted. check the refreshed status before retrying.', 'TimeoutError')
-        throw error
+        if (error instanceof ApiError && isWriteRefusal(error.status)) throw error
+        throw new UnknownWrite(error)
       }
     },
     onSettled: async (_data, error, change, context) => {
@@ -112,7 +113,7 @@ export function ticketStatusChange(client: QueryClient) {
       const { patch } = context
       const current = error instanceof ApiError && error.status === 409 && isTicket(error.current) && (error.current as Ticket).id === change.ticket.id
         ? error.current as Ticket : undefined
-      if (!error || error.name === 'TimeoutError') ledger.confirm(patch)
+      if (!error || error instanceof UnknownWrite) ledger.confirm(patch)
       else ledger.reject(patch)
       const filter = match(change)
       await client.cancelQueries(filter, { silent: true, revert: true })
@@ -140,6 +141,8 @@ export function ticketStatusChange(client: QueryClient) {
         query.state.fetchStatus === 'idle' && query.state.status !== 'error' &&
         ((query.state.data as Read | undefined)?.fence ?? -Infinity) < started }, { cancelRefetch: false })
       const fence = Math.min(...queries.map((query) => (query.state.data as Read | undefined)?.fence ?? -Infinity))
+      const authoritative = client.getQueryData(ticketQuery(client, change.ticket.key).queryKey)?.fence ?? -Infinity
+      if (error instanceof UnknownWrite && authoritative >= started) error.refreshed()
       ledger.overlay(patch.entityKey, {}, Infinity, fence)
     },
   })

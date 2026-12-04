@@ -52,7 +52,7 @@ for (const order of ['older first', 'newer first']) test(`same file, ${order}: n
   })
   await cache.fetchQuery(options)
   const where = () => cache.getQueryData(options.queryKey)?.shown.value?.folder_id
-  const write = (folder: string) => new MutationObserver(cache, artifactChange(cache)).mutate({ entity: { ...file, kind: 'file' }, folder })
+  const write = (folder: string) => new MutationObserver(cache, artifactChange(cache)).mutate({ entity: { file, kind: 'file' }, folder })
   const first = write('a')
   const second = write('b')
   try {
@@ -160,7 +160,7 @@ for (const phase of ['before dispatch', 'during request', 'after commit', 'durin
   })
   await cache.fetchQuery(query)
   if (phase === 'before dispatch') abort.abort()
-  const result = observe(new MutationObserver(cache, artifactChange(cache)).mutate({ entity: { ...file, kind: 'file' }, folder: 'target', signal: abort.signal }))
+  const result = observe(new MutationObserver(cache, artifactChange(cache)).mutate({ entity: { file, kind: 'file' }, folder: 'target', signal: abort.signal }))
   try {
     if (phase === 'during reconcile') await until(() => refreshing)
     else if (phase !== 'before dispatch') await until(() => sent)
@@ -209,7 +209,7 @@ test('unmount during an active reconciliation does not strand the cache on a can
   })
   const unsubscribe = mounted.subscribe(() => {})
   await cache.fetchQuery(query)
-  const write = new MutationObserver(cache, artifactChange(cache)).mutate({ entity: { ...file, kind: 'file' }, folder: 'target' })
+  const write = new MutationObserver(cache, artifactChange(cache)).mutate({ entity: { file, kind: 'file' }, folder: 'target' })
   try {
     await until(() => readsAfterCommit === 1)
     unsubscribe()
@@ -219,3 +219,71 @@ test('unmount during an active reconciliation does not strand the cache on a can
     expect(cache.getQueryData(query.queryKey)?.shown.value).toEqual(stored)
   } finally { unsubscribe(); hold.resolve(); await write; cache.clear() }
 })
+
+test('unselected drag moves the id from source to cached destination before PATCH returns', async () => {
+  const cache = client()
+  const source = listingQuery(cache, '')
+  const destination = listingQuery(cache, 'target')
+  const matching = listingQuery(cache, 'target', 'FILE')
+  const excluded = listingQuery(cache, 'target', 'other')
+  const everywhere = listingQuery(cache, '', 'file', true)
+  let stored = file
+  const hold = gate<void>()
+  transport(async (url, init) => {
+    if (init.method === 'PATCH') { await hold.promise; stored = { ...file, folder_id: 'target' }; return json(stored) }
+    if (url.pathname.endsWith('/file')) return json(stored)
+    const folder = url.searchParams.get('folder') || null
+    const matches = url.searchParams.get('q') !== 'other'
+    const items = matches && (url.searchParams.has('everywhere') || stored.folder_id === folder) ? [stored] : []
+    return json({ folders: [], path: [], items, total: items.length })
+  })
+  const reads = [source, destination, matching, excluded, everywhere]
+  await Promise.all(reads.map((query) => cache.fetchQuery(query)))
+  const ids = () => reads.map((query) => cache.getQueryData(query.queryKey)?.shown.value?.items.map(({ id }) => id))
+  const write = new MutationObserver(cache, artifactChange(cache)).mutate({ entity: { file, kind: 'file' }, folder: 'target' })
+  try {
+    expect(ids()).toEqual([[], [file.id], [file.id], [], [file.id]])
+    expect(cache.getQueryState(artifactQuery(cache, file.id).queryKey)).toBeUndefined()
+    hold.resolve()
+    await write
+    expect(ids()).toEqual([[], [file.id], [file.id], [], [file.id]])
+  } finally { hold.resolve(); await write; cache.clear() }
+})
+
+for (const domain of ['artifact', 'ticket'] as const) {
+  for (const fault of ['malformed 2xx', 'transport loss'] as const) {
+    test(`${domain}: ${fault} after commit plus failed reconcile keeps the overlay until a later read`, async () => {
+      const cache = client()
+      const artifact = artifactQuery(cache, file.id)
+      const task = ticketQuery(cache, ticket.key)
+      const isArtifact = domain === 'artifact'
+      const original = isArtifact ? file : ticket
+      const committed = isArtifact ? { ...file, folder_id: 'target', size: 512 } : { ...ticket, version: 2, status: 'done', title: 'from server' }
+      let stored: unknown = original
+      let unreadable = false
+      transport((_url, init) => {
+        if (init.method === 'PATCH') {
+          stored = committed
+          unreadable = true
+          if (fault === 'transport loss') throw new TypeError('connection lost')
+          return json({})
+        }
+        return unreadable ? json({}, 503) : json(stored)
+      })
+      const read = async () => isArtifact ? cache.fetchQuery(artifact) : cache.fetchQuery(task)
+      await read()
+      const result = isArtifact
+        ? observe(new MutationObserver(cache, artifactChange(cache)).mutate({ entity: { file, kind: 'file' }, folder: 'target' }))
+        : observe(new MutationObserver(cache, ticketStatusChange(cache)).mutate({ ticket, fields: { status: 'done' } }))
+      try {
+        const error = await result
+        const shown = () => isArtifact ? cache.getQueryData(artifact.queryKey)?.shown.value : cache.getQueryData(task.queryKey)?.shown.value
+        expect(shown()).toMatchObject(isArtifact ? { folder_id: 'target' } : { status: 'done' })
+        expect(error?.message).toMatch(/status unknown/)
+        unreadable = false
+        await read()
+        expect(shown()).toEqual(committed)
+      } finally { cache.clear() }
+    })
+  }
+}

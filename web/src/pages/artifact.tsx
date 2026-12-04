@@ -102,7 +102,7 @@ export function useMoveFile() {
   const { mutateAsync } = useArtifactChange()
   return (artifact: Artifact, folder: string | null, to: string, path: Crumb[]) => {
     const id = `artifact:${artifact.id}:move`
-    const write = (from: Artifact, target: string | null, crumbs?: Crumb[]) => mutateAsync({ entity: { ...from, kind: 'file' }, folder: target, path: crumbs })
+    const write = (from: Artifact, target: string | null, crumbs?: Crumb[]) => mutateAsync({ entity: { file: from, kind: 'file' }, folder: target, path: crumbs })
     const run = () => write(artifact, folder, path).then((result) => {
       if (!('folder_id' in result) || result.folder_id !== folder ||
           client.getQueryData(artifactQuery(client, artifact.id).queryKey)?.shown.value?.folder_id !== folder) return

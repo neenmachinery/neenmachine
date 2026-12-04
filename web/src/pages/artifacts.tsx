@@ -478,8 +478,7 @@ export function Component() {
             ? <><Glyph name="folder" /><span className="row-title">{row.folder.name}</span></>
             : <><Glyph name={row.file.kind} /><span className="row-text"><span className="row-title">{row.file.name}</span>
               {/* Where a narrow list has no room for the "where" column, the folder goes under the name. */}
-              {data.everywhere && <CutStart className="row-where">{where(row.file)}</CutStart>}
-              {!data.everywhere && (row.file.folder_id ?? '') !== data.folder && <CutStart className="row-location">{`moving to ${where(row.file)}`}</CutStart>}</span></>}
+              {data.everywhere && <CutStart className="row-where">{where(row.file)}</CutStart>}</span></>}
           meta={(row) => row.folder ? <>
             <span className="cell kind">folder</span><span className="cell size" /><When iso={row.folder.created_at} />
           </> : <>
