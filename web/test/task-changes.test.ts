@@ -307,10 +307,10 @@ test('an unloaded ticket another actor moves into the loaded list shows at the t
     const a = await tab(4, { atTop: () => top, list: '/tickets?limit=2' })
     try {
       await until(() => a.timers.length === 1)
-      // NM-1 lies beyond the loaded page; as backlog it belongs at the head of the queue.
-      api.edit('NM-1', { status: 'backlog', priority: 'urgent' })
+      // NM-2 lies beyond the loaded page and in no cache (the tab's detail is NM-1); as backlog it belongs at the head of the queue.
+      api.edit('NM-2', { status: 'backlog', priority: 'urgent' })
       await a.tick()
-      if (top) expect(a.rows()).toEqual(['NM-1 ticket 1 backlog v2', 'NM-4 ticket 4 todo v1'])
+      if (top) expect(a.rows()).toEqual(['NM-2 ticket 2 backlog v2', 'NM-4 ticket 4 todo v1'])
       else {
         expect(a.states.at(-1)?.updates).toBe(1)
         expect(a.rows()).toEqual(['NM-4 ticket 4 todo v1', 'NM-3 ticket 3 todo v1'])
