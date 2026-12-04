@@ -23,6 +23,7 @@ from .model import (
     TaskError,
     TicketCreate,
     TicketPatch,
+    ticket_cursor,
 )
 
 _AUDIT = """
@@ -70,6 +71,8 @@ CREATE TABLE IF NOT EXISTS tickets (
 );
 CREATE INDEX IF NOT EXISTS tickets_project_status ON tickets(project_id, status, updated_at DESC, number DESC);
 CREATE INDEX IF NOT EXISTS tickets_updated ON tickets(updated_at DESC, id);
+CREATE INDEX IF NOT EXISTS tickets_created ON tickets(created_at, id);
+CREATE INDEX IF NOT EXISTS tickets_project_created ON tickets(project_id, created_at, id);
 CREATE TABLE IF NOT EXISTS ticket_labels (
     ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
     label TEXT NOT NULL,
@@ -140,6 +143,9 @@ def initialize():
         db.execute(
             "CREATE INDEX IF NOT EXISTS tickets_arc_status ON tickets(arc_id, status, updated_at DESC, number DESC)"
         )
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS tickets_arc_created ON tickets(arc_id, created_at, id)"
+        )
 
 
 @contextmanager
@@ -159,11 +165,15 @@ def _transaction(*, write=False):
         raise
 
 
+def _stamp(value):
+    return value.isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
 def _now(previous=None):
     value = datetime.now(UTC)
     if previous is not None:
         value = max(value, datetime.fromisoformat(previous) + timedelta(microseconds=1))
-    return value.isoformat(timespec="microseconds").replace("+00:00", "Z")
+    return _stamp(value)
 
 
 def _missing(kind, identifier):
@@ -614,11 +624,15 @@ def _rank(column, choices):
     )
 
 
-_TICKET_ORDER = f"{_rank('t.status', STATUSES)}, {_rank('t.priority', reversed(PRIORITIES))}, t.updated_at DESC, t.number DESC, t.id"
+# Done and canceled tickets stay in the active view for this long after their last update.
+ACTIVE_HORIZON = timedelta(days=7)
 
 
-def list_tickets(project, statuses, priorities, labels, arc, q, limit, offset):
+def list_tickets(project, statuses, priorities, labels, arc, q, view, cursor, limit):
+    """One page in (created_at DESC, id DESC) order: both keys never change, so
+    updates between pages cannot move a ticket across the cursor."""
     where, params = ["p.deleted_at IS NULL"], []
+    cutoff = cursor[2] if cursor else _stamp(datetime.now(UTC) - ACTIVE_HORIZON)
     with _transaction() as db:
         if project is None:
             where.append("p.archived_at IS NULL")
@@ -636,25 +650,38 @@ def list_tickets(project, statuses, priorities, labels, arc, q, limit, offset):
             if choices:
                 where.append(f"t.{field} IN ({','.join('?' for _ in choices)})")
                 params.extend(choices)
+        if view == "active":
+            where.append("(t.status NOT IN ('done','canceled') OR t.updated_at >= ?)")
+            params.append(cutoff)
+        elif view == "history":
+            where.append("t.status IN ('done','canceled') AND t.updated_at < ?")
+            params.append(cutoff)
         for label in set(labels):
             where.append(
                 "EXISTS (SELECT 1 FROM ticket_labels WHERE ticket_id = t.id AND label = ?)"
             )
             params.append(label)
         _search(where, params, q, _HUMAN_KEY, "t.title", "t.body")
-        columns = f"""t.id, t.arc_id, t.number, t.title, t.status, t.priority, t.version,
-            t.created_at, t.updated_at, {_TICKET_FIELDS}"""
-        return _page(
-            db,
-            columns,
-            _TICKET_FROM,
-            where,
-            params,
-            _TICKET_ORDER,
-            limit,
-            offset,
-            lambda row: _ticket_resource(db, row, full=False),
-        )
+        if cursor:
+            where.append("(t.created_at, t.id) < (?, ?)")
+            params.extend(cursor[:2])
+        rows = db.execute(
+            f"""SELECT t.id, t.arc_id, t.number, t.title, t.status, t.priority, t.version,
+                t.created_at, t.updated_at, {_TICKET_FIELDS} {_TICKET_FROM}
+                WHERE {" AND ".join(where)}
+                ORDER BY t.created_at DESC, t.id DESC LIMIT ?""",
+            (*params, limit + 1),
+        ).fetchall()
+        items, has_more = rows[:limit], len(rows) > limit
+        return {
+            "items": [_ticket_resource(db, row, full=False) for row in items],
+            "next_cursor": (
+                ticket_cursor(items[-1]["created_at"], items[-1]["id"], cutoff)
+                if has_more
+                else None
+            ),
+            "has_more": has_more,
+        }
 
 
 def _replace_labels(db, ticket_id, labels):

@@ -57,6 +57,14 @@ def page(*items):
     return {"items": list(items), "total": len(items), "limit": 50, "offset": 0}
 
 
+def tickets(*items, next_cursor=None):
+    return {
+        "items": list(items),
+        "next_cursor": next_cursor,
+        "has_more": bool(next_cursor),
+    }
+
+
 class TestCLI(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(TemporaryDirectory()))
@@ -213,7 +221,7 @@ class TestCLI(unittest.TestCase):
     def test_ticket_commands_and_exact_array_replacement(self):
         md = self.home / "plan.md"
         md.write_bytes("# Plan\r\n\nπ\n".encode())
-        self.replies.extend([(201, TICKET), (200, page(TICKET))])
+        self.replies.extend([(201, TICKET), (200, tickets(TICKET))])
         self.assertEqual(
             self.json_result(
                 self.tk(
@@ -271,13 +279,19 @@ class TestCLI(unittest.TestCase):
                     "old",
                     "--search",
                     "cache & queue",
+                    "--view",
+                    "history",
+                    "--cursor",
+                    "Y3Vy-_",
+                    "--limit",
+                    "1",
                 )
             ),
-            page(TICKET),
+            tickets(TICKET),
         )
         self.expect(
             "GET",
-            "/tickets?q=cache+%26+queue&project=NM&status=todo%2Cin_progress&priority=high%2Curgent&label=keep&label=old",
+            "/tickets?limit=1&q=cache+%26+queue&project=NM&view=history&cursor=Y3Vy-_&status=todo%2Cin_progress&priority=high%2Curgent&label=keep&label=old",
         )
 
         edits = {
@@ -481,7 +495,7 @@ class TestCLI(unittest.TestCase):
                 (200, {**ARC, "version": 3}),
                 (200, {**ARC, "version": 3}),
                 (204, None),
-                (200, page(TICKET)),
+                (200, tickets(TICKET)),
                 (201, TICKET),
                 (200, TICKET),
                 (200, {**TICKET, "version": 4}),
@@ -666,7 +680,7 @@ class TestCLI(unittest.TestCase):
     def test_human_output_and_author_precedence(self):
         self.replies.extend(
             [
-                (200, page(TICKET)),
+                (200, tickets(TICKET, next_cursor="Y3Vy")),
                 (201, PROJECT),
                 (201, PROJECT),
                 (201, PROJECT),
@@ -678,7 +692,10 @@ class TestCLI(unittest.TestCase):
             (out.returncode, out.stdout, out.stderr),
             (
                 0,
-                "KEY    STATUS  PRIORITY  TITLE\nNM-12  todo    high      Ship tracker\n",
+                (
+                    "KEY    STATUS  PRIORITY  TITLE\nNM-12  todo    high      Ship tracker\n"
+                    "more: repeat with --cursor Y3Vy\n"
+                ),
                 "",
             ),
         )

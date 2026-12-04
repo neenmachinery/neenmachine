@@ -31,6 +31,7 @@ from .model import (
     TicketCreate,
     TicketPatch,
     event_cursor,
+    read_ticket_cursor,
 )
 
 logger = logging.getLogger("nm_core.tasks")
@@ -199,8 +200,9 @@ def tickets(
     label: Annotated[list[Label] | None, Query(max_length=20)] = None,
     arc: str | None = None,
     q: Search = "",
-    limit: Limit = 50,
-    offset: Offset = 0,
+    view: Literal["active", "history"] | None = None,
+    cursor: Annotated[str | None, Query(max_length=256)] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ):
     if arc is not None and arc != "none" and not re.fullmatch(r"[0-9a-f]{32}", arc):
         raise TaskError(
@@ -215,8 +217,9 @@ def tickets(
         label or (),
         arc,
         q,
+        view,
+        read_ticket_cursor(cursor) if cursor is not None else None,
         limit,
-        offset,
     )
 
 

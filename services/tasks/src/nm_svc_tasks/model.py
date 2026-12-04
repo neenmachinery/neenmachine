@@ -1,5 +1,7 @@
 """Tasks request validation and domain errors."""
 
+import base64
+import binascii
 import re
 from dataclasses import dataclass
 from typing import Annotated, ClassVar, Literal, get_args
@@ -198,3 +200,25 @@ def event_cursor(value: str) -> int:
     raise TaskError(
         400, "bad_cursor", f"after must be an integer from 0 to {MAX_INTEGER}."
     )
+
+
+_STAMP = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z"
+_TICKET_CURSOR = re.compile(rf"({_STAMP}) ([0-9a-f]{{32}}) ({_STAMP})")
+
+
+def ticket_cursor(created_at: str, ticket_id: str, cutoff: str) -> str:
+    """The opaque position after one ticket, with the view horizon of the first page."""
+    raw = f"{created_at} {ticket_id} {cutoff}".encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def read_ticket_cursor(value: str) -> tuple[str, str, str]:
+    try:
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", value):
+            raise ValueError
+        raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4)).decode()
+        if match := _TICKET_CURSOR.fullmatch(raw):
+            return match[1], match[2], match[3]
+    except (ValueError, binascii.Error):
+        pass
+    raise TaskError(400, "bad_cursor", "cursor is not a ticket list cursor.")
