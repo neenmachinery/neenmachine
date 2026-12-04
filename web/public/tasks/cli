@@ -88,7 +88,7 @@ def parser():
                     p.add_argument(
                         "--view",
                         choices=("active", "history"),
-                        help="active: open, or done/canceled in the last 7 days",
+                        help="default: all tickets. active: open, or done/canceled updated in the last 7 days. history: done/canceled older than that.",
                     )
                     p.add_argument("--cursor", help="next_cursor of the previous page")
             elif action == "create" and resource != "project":
@@ -252,6 +252,8 @@ def api_error(response, show):
         body = {}
     code = body.get("code")
     detail = body.get("detail")
+    if code == "bad_cursor":
+        fix = "pass next_cursor from the previous page of the same command."
     if code == "stale_update" and show:
         fix = f"run '{show}', merge your change, and retry."
     return Failure(

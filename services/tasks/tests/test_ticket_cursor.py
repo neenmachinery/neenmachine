@@ -84,6 +84,41 @@ def test_cursor_has_no_duplicates_or_skips_under_inserts_and_updates(client):
     assert keys == before[::-1]
 
 
+def test_pages_follow_the_queue_status_then_most_urgent_then_newest(client):
+    project(client)
+    for status, priority in [
+        ("done", "urgent"),  # NM-1
+        ("todo", "low"),  # NM-2
+        ("backlog", "none"),  # NM-3
+        ("todo", "urgent"),  # NM-4
+        ("todo", "low"),  # NM-5
+        ("in_progress", "high"),  # NM-6
+        ("canceled", "none"),  # NM-7
+    ]:
+        create(client, status=status, priority=priority)
+    order = ["NM-3", "NM-4", "NM-5", "NM-2", "NM-6", "NM-1", "NM-7"]
+    assert walk(client, {"limit": 2}) == order
+
+
+def test_a_status_change_mid_walk_moves_the_ticket_and_a_refetch_shows_it_once(client):
+    project(client)
+    for status in ("backlog", "todo", "todo", "done"):
+        create(client, status=status)
+    moves = iter([("NM-1", "canceled"), ("NM-4", "backlog")])
+
+    def between(page):
+        key, status = next(moves, (None, None))
+        if key:
+            current = ok(client.get(f"{TICKETS}/{key}"))
+            patch = {"version": current["version"], "status": status}
+            assert client.patch(f"{TICKETS}/{key}", json=patch).status_code == 200
+
+    # NM-1 was seen in backlog and is seen again in canceled; the client dedupes by id.
+    # NM-4 moved behind the cursor, so only the refetch shows it.
+    assert walk(client, {"limit": 1}, between) == ["NM-1", "NM-3", "NM-2", "NM-1"]
+    assert walk(client, {"limit": 1}) == ["NM-4", "NM-3", "NM-2", "NM-1"]
+
+
 def test_garbage_and_tampered_cursors_are_400(client):
     project(client)
     for _ in range(3):
@@ -240,7 +275,7 @@ class Planned:
         return self._db.__exit__(*exc)
 
     def execute(self, sql, params=()):
-        if "ORDER BY t.created_at DESC" in sql:
+        if "AS status_key" in sql:
             plan = self._db.execute(f"EXPLAIN QUERY PLAN {sql}", params).fetchall()
             self._plans.append([row["detail"] for row in plan])
         return self._db.execute(sql, params)

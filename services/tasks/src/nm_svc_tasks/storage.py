@@ -26,6 +26,29 @@ from .model import (
     ticket_cursor,
 )
 
+
+def _rank(column, choices):
+    return (
+        f"CASE {column} "
+        + " ".join(
+            f"WHEN '{choice}' THEN {rank}" for rank, choice in enumerate(choices)
+        )
+        + " END"
+    )
+
+
+# Queue order: status groups in STATUSES order, most urgent first, then newest. Both ranks
+# count down so every key sorts descending and one row-value comparison is the cursor.
+def _queue_keys(table=""):
+    return (
+        _rank(f"{table}status", reversed(STATUSES)),
+        _rank(f"{table}priority", PRIORITIES),
+    )
+
+
+_QUEUE_INDEX = ", ".join((*_queue_keys(), "created_at", "id"))
+
+
 _AUDIT = """
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -71,8 +94,8 @@ CREATE TABLE IF NOT EXISTS tickets (
 );
 CREATE INDEX IF NOT EXISTS tickets_project_status ON tickets(project_id, status, updated_at DESC, number DESC);
 DROP INDEX IF EXISTS tickets_updated;
-CREATE INDEX IF NOT EXISTS tickets_created ON tickets(created_at, id);
-CREATE INDEX IF NOT EXISTS tickets_project_created ON tickets(project_id, created_at, id);
+CREATE INDEX IF NOT EXISTS tickets_queue ON tickets({_QUEUE_INDEX});
+CREATE INDEX IF NOT EXISTS tickets_project_queue ON tickets(project_id, {_QUEUE_INDEX});
 CREATE TABLE IF NOT EXISTS ticket_labels (
     ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
     label TEXT NOT NULL,
@@ -144,7 +167,7 @@ def initialize():
             "CREATE INDEX IF NOT EXISTS tickets_arc_status ON tickets(arc_id, status, updated_at DESC, number DESC)"
         )
         db.execute(
-            "CREATE INDEX IF NOT EXISTS tickets_arc_created ON tickets(arc_id, created_at, id)"
+            f"CREATE INDEX IF NOT EXISTS tickets_arc_queue ON tickets(arc_id, {_QUEUE_INDEX})"
         )
 
 
@@ -614,25 +637,20 @@ def get_ticket(key):
         return _ticket_resource(db, _ticket(db, key))
 
 
-def _rank(column, choices):
-    return (
-        f"CASE {column} "
-        + " ".join(
-            f"WHEN '{choice}' THEN {rank}" for rank, choice in enumerate(choices)
-        )
-        + " END"
-    )
-
-
+_CURSOR_KEYS = ("status_key", "priority_key", "created_at", "id")
 # Done and canceled tickets stay in the active view for this long after their last update.
 ACTIVE_HORIZON = timedelta(days=7)
 
 
+_STATUS_KEY, _PRIORITY_KEY = _queue_keys("t.")
+_QUEUE_KEY = f"({_STATUS_KEY}, {_PRIORITY_KEY}, t.created_at, t.id)"
+
+
 def list_tickets(project, statuses, priorities, labels, arc, q, view, cursor, limit):
-    """One page in (created_at DESC, id DESC) order: both keys never change, so
-    updates between pages cannot move a ticket across the cursor."""
+    """One page in queue order. An insert never duplicates or skips a row within a walk;
+    a status or priority change during a walk can move a ticket across the cursor."""
     where, params = ["p.deleted_at IS NULL"], []
-    cutoff = cursor[2] if cursor else _stamp(datetime.now(UTC) - ACTIVE_HORIZON)
+    cutoff = cursor[4] if cursor else _stamp(datetime.now(UTC) - ACTIVE_HORIZON)
     with _transaction() as db:
         if project is None:
             where.append("p.archived_at IS NULL")
@@ -663,20 +681,22 @@ def list_tickets(project, statuses, priorities, labels, arc, q, view, cursor, li
             params.append(label)
         _search(where, params, q, _HUMAN_KEY, "t.title", "t.body")
         if cursor:
-            where.append("(t.created_at, t.id) < (?, ?)")
-            params.extend(cursor[:2])
+            where.append(f"{_QUEUE_KEY} < (?, ?, ?, ?)")
+            params.extend(cursor[:4])
         rows = db.execute(
             f"""SELECT t.id, t.arc_id, t.number, t.title, t.status, t.priority, t.version,
-                t.created_at, t.updated_at, {_TICKET_FIELDS} {_TICKET_FROM}
+                t.created_at, t.updated_at, {_STATUS_KEY} AS status_key,
+                {_PRIORITY_KEY} AS priority_key, {_TICKET_FIELDS} {_TICKET_FROM}
                 WHERE {" AND ".join(where)}
-                ORDER BY t.created_at DESC, t.id DESC LIMIT ?""",
+                ORDER BY {_STATUS_KEY} DESC, {_PRIORITY_KEY} DESC,
+                    t.created_at DESC, t.id DESC LIMIT ?""",
             (*params, limit + 1),
         ).fetchall()
         items, has_more = rows[:limit], len(rows) > limit
         return {
             "items": [_ticket_resource(db, row, full=False) for row in items],
             "next_cursor": (
-                ticket_cursor(items[-1]["created_at"], items[-1]["id"], cutoff)
+                ticket_cursor(*(items[-1][key] for key in _CURSOR_KEYS), cutoff)
                 if has_more
                 else None
             ),
