@@ -1,6 +1,6 @@
 import { SkeletonPage } from '../Skeleton'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { artifactQuery, artifactWrite, listingQuery, refreshArtifacts, useArtifactChange, useArtifactsOnline } from './artifactsQuery'
+import { artifactQuery, listingQuery, moveToTrash, useArtifactChange, useArtifactsOnline } from './artifactsQuery'
 import { type ReactNode, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { ArtifactMeta, Preview } from '../ArtifactPreview'
@@ -80,8 +80,7 @@ export function Component() {
         <p className="event-kind"><Glyph name={artifact.kind} />{kindLabel(artifact)}</p>
         <h2 ref={heading} tabIndex={-1} className="artifact-name">{artifact.name}</h2>
         <ArtifactView key={artifact.id} artifact={artifact}
-          onDeleted={() => {
-            notice.success(`permanently deleted ${artifact.name}.`)
+          onTrashed={() => {
             // Back to the folder with the next file selected and focused (the previous at the end, the first
             // when the list was fetched after the delete).
             const back = (next?: Artifact) => navigate(next ? selectIn(artifact.folder_id, next.id) : folderUrl(artifact.folder_id), { replace: true, viewTransition: true })
@@ -175,18 +174,22 @@ export function FolderPicker({ start, run, unavailable }: {
 }
 
 // Use the same commands for the preview panel and full-page detail.
-export function ArtifactView({ artifact, onDeleted, children, deleteTrigger }: {
-  artifact: Artifact; onDeleted: () => void; children?: ReactNode; deleteTrigger?: React.Ref<() => void>
+export function ArtifactView({ artifact, onTrashed, children, trashTrigger }: {
+  artifact: Artifact; onTrashed: () => void; children?: ReactNode; trashTrigger?: React.Ref<() => void>
 }) {
-  const [command, setCommand] = useState<'delete' | 'move' | 'publish'>()
-  const [deleting, setDeleting] = useState(false)
+  const [command, setCommand] = useState<'move' | 'publish'>()
+  const [trashing, setTrashing] = useState(false)
   const [moving, setMoving] = useState(false)
-  const [error, setError] = useState('')
   const client = useQueryClient()
+  const navigate = useNavigate()
   const online = useArtifactsOnline()
   const move = useMoveFile()
-  const openDelete = () => { if (online) { setError(''); setCommand('delete') } }
-  useImperativeHandle(deleteTrigger, () => openDelete)
+  const trash = () => {
+    if (!online || trashing) return
+    setTrashing(true)
+    moveToTrash(client, 'file', artifact, (url) => void navigate(url), onTrashed).catch(() => setTrashing(false))
+  }
+  useImperativeHandle(trashTrigger, () => trash)
   const close = () => setCommand(undefined)
   const download = `curl -o ${shellQuote(artifact.name)} ${shellQuote(`${window.location.origin}${artifact.download_url}`)}`
 
@@ -198,7 +201,7 @@ export function ArtifactView({ artifact, onDeleted, children, deleteTrigger }: {
         <a className="menu-row" href={artifact.download_url} download={artifact.name} onClick={() => done()}>download</a>
         {canPublish(artifact) && <button type="button" className="menu-row" disabled={!online} onClick={() => { done(); setCommand('publish') }}>publish page</button>}
         <button type="button" className="menu-row" disabled={!online} onClick={() => { done(); setCommand('move') }}>move to folder</button>
-        <button type="button" className="menu-row" disabled={!online} onClick={() => { done(); openDelete() }}>permanently delete</button>
+        <button type="button" className="menu-row" disabled={!online || trashing} onClick={() => { done(); trash() }}>move to trash</button>
       </div>}</Menu>
       {children}
     </div>
@@ -209,22 +212,6 @@ export function ArtifactView({ artifact, onDeleted, children, deleteTrigger }: {
           setMoving(true)
           try { await move(artifact, at || null, name, path); complete(close) } finally { setMoving(false) }
         }} />{cancel}</>}
-    </Dialog>}
-    {command === 'delete' && <Dialog open title={`permanently delete ${artifact.name}?`} description="this cannot be undone."
-      intent="danger" busy={deleting} onOpenChange={close}>
-      {(cancel, complete) => <>
-        {error && <p className="form-error" role="alert">{error}</p>}
-        <div className="actions dialog-actions">{cancel}
-          <button type="button" className="button danger" disabled={deleting || !online} onClick={async () => {
-            setDeleting(true)
-            setError('')
-            try {
-              await artifactWrite(client, 'DELETE', `/files/${encodeURIComponent(artifact.id)}`, undefined, false)
-              complete(() => { onDeleted(); void refreshArtifacts(client) })
-            } catch (error) { setError(failure(error)) } finally { setDeleting(false) }
-          }}>{deleting ? 'deleting…' : 'permanently delete file'}</button>
-        </div>
-      </>}
     </Dialog>}
     <Curl copy={download}>{download}</Curl>
     <div className="preview"><Preview artifact={artifact} /></div>

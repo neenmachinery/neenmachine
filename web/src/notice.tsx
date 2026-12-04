@@ -3,22 +3,36 @@ import { toast } from 'sonner'
 
 type Id = { id?: string }
 
+// The last focus outside the notices: where focus goes back when an undo removes its notice.
+let beforeNotices: HTMLElement | null = null
+if (typeof document !== 'undefined') document.addEventListener('focusin', ({ target }) => {
+  if (target instanceof HTMLElement && !target.closest('[data-sonner-toaster]')) beforeNotices = target
+}, true)
+const focusBack = () => (beforeNotices?.isConnected ? beforeNotices : document.querySelector<HTMLElement>('main .list-column, main .finder-rows'))?.focus()
+// Focus that an undo left with nothing: the page itself, or the leaving notice (WebKit does not focus a clicked button,
+// and a second click lands on the notice as it animates out).
+const focusLost = () => !document.activeElement || document.activeElement === document.body || !!document.activeElement.closest('[data-sonner-toaster]')
+
 export const notice = {
-  success(message: string, { id, duration = 2500 }: Id & { duration?: number } = {}) {
-    toast.success(message, { id, duration, action: undefined })
+  success(message: string, { id, duration = 2500, action }: Id & { duration?: number; action?: { label: string; run: () => void } } = {}) {
+    toast.success(message, { id, duration, action: action && { label: action.label, onClick: action.run } })
+  },
+  loading(message: string, { id }: { id: string }) {
+    toast.loading(message, { id, action: undefined })
   },
   error(message: string, { id, action }: Id & { action?: { label: 'retry'; run: () => void } } = {}) {
     toast.error(message, { id, duration: 6000, action: action && { label: action.label, onClick: action.run } })
   },
   pending<T>(promise: Promise<T>, options: { id: string; loading: string; success: string; error: string }) {
     const { id, loading, success, error } = options
-    toast.loading(loading, { id, action: undefined })
+    notice.loading(loading, { id })
     void promise.then(() => notice.success(success, { id }), () => notice.error(error, { id }))
   },
   undo(message: string, { id, undo, duration }: { id: string; undo: () => void; duration: 6000 }) {
     const instance = crypto.randomUUID()
     toast.custom(() => <Undo key={instance} id={id} message={message} undo={undo} duration={duration} />,
-      { id, duration: Infinity, action: undefined })
+      // icon: null drops a spinner left by a loading notice with this id.
+      { id, duration: Infinity, action: undefined, icon: null })
   },
   dismiss(id: string) { toast.dismiss(id) },
 }
@@ -27,6 +41,8 @@ export const notice = {
 // action still has focus. The undo deadline belongs to the mounted action.
 function Undo({ id, message, undo, duration }: { id: string; message: string; undo: () => void; duration: number }) {
   const button = useRef<HTMLButtonElement>(null)
+  // One undo: a second click, or a click while Sonner animates the notice out, does nothing.
+  const used = useRef(false)
   useEffect(() => {
     const row = button.current!.closest<HTMLElement>('[data-sonner-toast]')!
     let active = true
@@ -50,6 +66,7 @@ function Undo({ id, message, undo, duration }: { id: string; message: string; un
     sync()
     return () => {
       active = false
+      if (used.current) requestAnimationFrame(() => { if (focusLost()) focusBack() })
       row.removeEventListener('pointerenter', sync)
       row.removeEventListener('pointerleave', sync)
       row.removeEventListener('focusin', focusChanged)
@@ -59,6 +76,9 @@ function Undo({ id, message, undo, duration }: { id: string; message: string; un
     }
   }, [id, duration])
   return <><span data-content>{message}</span><button ref={button} type="button" className="button ghost" onClick={() => {
+    if (used.current) return
+    used.current = true
+    if (focusLost()) focusBack()
     notice.dismiss(id)
     undo()
   }}>undo</button></>

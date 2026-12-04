@@ -78,7 +78,7 @@ use absolute paths under your home directory for custom `NM_HOME`, `NM_LOG_DIR`,
 - update: `deploy=~/fun/machine/.worktrees/deploy; git -C "$deploy" fetch && git -C "$deploy" checkout --detach origin/main && (cd "$deploy" && bin/nm up)`. save the previous sha before updating.
 - check from deploy: `bin/nm status`. from a tailnet client: `curl https://<machine>.<tailnet>.ts.net/`, replacing the placeholders.
 - rollback: from deploy, `git checkout --detach <previous-sha> && bin/nm up`. if rolling back removes a service, run `bin/nm down <name>` before changing revisions.
-- rolling back artifacts to a revision before the folders release breaks uploads: the old code inserts by position, and the table now has a `folder_id` column. forward-fix instead.
+- the artifacts rollback floor is the merge commit of the artifact trash release (PR #151); until it ships, the floor is `af58a0e`. never roll back below the floor: older code does not match the artifacts schema. forward-fix instead.
 - stop: `bin/nm unexpose` resets the entire host's Serve configuration, removing the gateway, hosted Achilles, and pages mappings together. `bin/nm expose` restores all three from the same settings. use `bin/nm down` separately to stop neenmachine processes. neither exposure command starts or stops hosted Achilles.
 - after an approved exposure change, run `bin/nm doctor` from deploy. verify the gateway, hosted Achilles, and an approved published pages URL from a tailnet client; verify the pages upstream receives no Tailscale identity headers. testing reset and restoration interrupts all three endpoints and needs separate approval.
 

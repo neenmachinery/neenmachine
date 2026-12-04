@@ -116,6 +116,7 @@ const glyphs: Record<string, string> = {
   terminal: 'M2.25 2.75h11.5v10.5H2.25ZM4.75 6l2 2-2 2M8.5 10.5h3',
   more: 'M3.5 8h.01M8 8h.01M12.5 8h.01',
   move: 'M1.75 4.25v8.5h12.5v-7H8l-1.5-1.5ZM6 9.25h4M8.5 7.5l1.75 1.75L8.5 11',
+  trash: 'M2.5 4.25h11M6 4.25v-1.5h4v1.5M3.75 4.25l.75 9h7l.75-9M6.75 6.75v4M9.25 6.75v4',
 }
 const kindGlyph: Record<string, string> = { image: 'image', audio: 'audio', video: 'video', pdf: 'text', text: 'text', markdown: 'text', html: 'code', json: 'code', csv: 'table' }
 

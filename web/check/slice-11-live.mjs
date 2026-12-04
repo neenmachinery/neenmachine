@@ -267,7 +267,7 @@ async function cell(context, origin, escaped, state, phone) {
   const actions = target(shell, 'button', 'file actions')
   await actions.click()
   const menu = target(shell, 'dialog', 'file actions')
-  for (const control of [target(menu, 'link', 'download'), ...['publish page', 'move to folder', 'permanently delete'].map((label) => target(menu, 'button', label))]) {
+  for (const control of [target(menu, 'link', 'download'), ...['publish page', 'move to folder', 'move to trash'].map((label) => target(menu, 'button', label))]) {
     await control.waitFor()
     assert.ok((await control.boundingBox()).height >= 44, 'action row is at least 44px')
   }

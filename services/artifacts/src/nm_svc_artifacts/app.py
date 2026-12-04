@@ -39,12 +39,19 @@ from .pages import (
     UploadSource,
 )
 from .presentation import file_headers, kind, mime_type, sanitize_name
-from .storage import FolderConflict, FolderNotFound, Storage
+from .storage import (
+    FolderConflict,
+    FolderNotFound,
+    Storage,
+    TrashConflict,
+    TrashNotFound,
+)
 from .upload import read_upload
 
 _FILES = "/artifacts/api/files"
 _FOLDERS = "/artifacts/api/folders"
 _PAGES = "/artifacts/api/pages"
+_TRASH = "/artifacts/api/trash"
 _LOG = logging.getLogger(__name__)
 _PAGE_TITLE_SUFFIX = re.compile(r"\.(?:html?|zip)$", re.IGNORECASE)
 
@@ -69,6 +76,7 @@ async def lifespan(app: FastAPI):
         raise ValueError("NM_ARTIFACTS_MAX_BYTES must be nonnegative")
     origins = pages_origins(os.getenv("NM_PAGES_ORIGIN", ""))
     with ThreadPoolExecutor(max_workers=1) as executor:
+        app.state.storage_executor = executor
         run = app.state.run_storage = partial(
             get_running_loop().run_in_executor, executor
         )
@@ -125,6 +133,12 @@ def artifact(row, pages_origin: str):
     if preview_kind == "html":
         record["preview_url"] = f"{pages_origin}/a/{row['id']}/"
     return record
+
+
+def purge_trash():
+    """Scheduler target for the 30-day purge; runs on the storage worker."""
+    state = api.state
+    return state.storage_executor.submit(state.storage.purge_trash).result()
 
 
 @api.exception_handler(RequestValidationError)
@@ -191,10 +205,11 @@ async def update_folder(request: Request, id: str, folder: FolderPatch):
     )
 
 
-@api.delete(f"{_FOLDERS}/{{id}}", status_code=204)
-async def delete_folder(request: Request, id: str):
-    await request.app.state.run_storage(request.app.state.storage.delete_folder, id)
-    return Response(status_code=204)
+@api.delete(f"{_FOLDERS}/{{id}}")
+async def trash_folder(request: Request, id: str):
+    return trash_entry(
+        await request.app.state.run_storage(request.app.state.storage.trash_folder, id)
+    )
 
 
 @api.post(_FILES, status_code=201)
@@ -304,10 +319,59 @@ async def raw(
     )
 
 
-@api.delete(f"{_FILES}/{{id}}", status_code=204)
-async def delete(request: Request, id: str):
-    if not await request.app.state.run_storage(request.app.state.storage.delete, id):
+@api.delete(f"{_FILES}/{{id}}")
+async def trash_file(request: Request, id: str):
+    entry = await request.app.state.run_storage(
+        request.app.state.storage.trash_file, id
+    )
+    if entry is None:
         raise HTTPException(404, "Artifact not found")
+    return trash_entry(entry)
+
+
+def trash_entry(entry):
+    mime = entry.pop("mime")
+    if entry["root_type"] == "file":
+        entry["kind"] = kind(mime, entry["name"])
+    return entry
+
+
+@api.exception_handler(TrashNotFound)
+async def trash_not_found(request: Request, exc: TrashNotFound):
+    return JSONResponse({"detail": "Not in Trash"}, 404)
+
+
+@api.exception_handler(TrashConflict)
+async def trash_conflict(request: Request, exc: TrashConflict):
+    return JSONResponse({"detail": str(exc)}, 409)
+
+
+@api.get(_TRASH)
+async def list_trash(
+    request: Request,
+    q: Annotated[str, Query(max_length=4096)] = "",
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+):
+    rows, total = await request.app.state.run_storage(
+        request.app.state.storage.trash, q, limit, offset
+    )
+    return {
+        "items": [trash_entry(row) for row in rows],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+@api.post(f"{_TRASH}/{{id}}/restore")
+async def restore(request: Request, id: str):
+    return await request.app.state.run_storage(request.app.state.storage.restore, id)
+
+
+@api.delete(f"{_TRASH}/{{id}}", status_code=204)
+async def purge(request: Request, id: str):
+    await request.app.state.run_storage(request.app.state.storage.purge, id)
     return Response(status_code=204)
 
 
