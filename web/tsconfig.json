@@ -9,5 +9,5 @@
     "types": ["vite/client"],
     "skipLibCheck": true
   },
-  "include": ["src", "proof"]
+  "include": ["src", "proof", "check/slice-8-harness.tsx"]
 }
