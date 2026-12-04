@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url'
 import { chromium, webkit } from 'playwright'
 import { build } from 'vite'
 
+// On macOS Chromium, Control-click opens the context menu instead of dispatching click.
+const toggleModifier = process.platform === 'darwin' ? 'Meta' : 'Control'
 const web = fileURLToPath(new URL('../', import.meta.url))
 const git = (...args) => execFileSync('git', args, { cwd: web, encoding: 'utf8' }).trim()
 const [mode, revision, ...extra] = process.argv.slice(2)
@@ -113,14 +115,21 @@ async function cell(browser, origin, paths, escaped, options) {
     const status = page.getByRole('status')
     const count = (n) => status.filter({ hasText: new RegExp(`^${n} selected$`) }).waitFor()
     const focus = (id) => page.waitForFunction((expected) => document.activeElement?.dataset.id === expected, String(id))
-    const selected = async (...ids) => assert.deepEqual(await page.locator('.list-select-row[aria-pressed=true]').evaluateAll((nodes) => nodes.map((node) => node.dataset.id)), ids.map(String))
+    const selectedIds = () => page.locator('.list-select-row[aria-pressed=true]').evaluateAll((nodes) => nodes.map((node) => node.dataset.id))
+    const selected = async (...ids) => assert.deepEqual(await selectedIds(), ids.map(String))
     await count(0)
     assert.equal(await page.locator('.list-select-row').count(), 80)
     await row(2).click()
     await selected(2)
-    await row(4).click({ modifiers: ['Control'] })
+    await row(4).evaluate((node) => node.addEventListener('contextmenu', () => {
+      node.dataset.sawContextMenu = 'true'
+    }, { once: true }))
+    await row(4).click({ button: 'right' })
+    assert.equal(await row(4).getAttribute('data-saw-context-menu'), 'true', 'row received contextmenu')
+    assert.deepEqual(await selectedIds(), ['2'], 'row contextmenu must not change selection')
+    await row(4).click({ modifiers: [toggleModifier] })
     await selected(2, 4)
-    await row(4).click({ modifiers: ['Meta'] })
+    await row(4).click({ modifiers: [toggleModifier] })
     await selected(2)
     await row(2).click()
     await row(4).click({ modifiers: ['Shift'] })
@@ -138,7 +147,7 @@ async function cell(browser, origin, paths, escaped, options) {
     await row(4).click({ modifiers: ['Shift'] })
     await selected(4, 3, 2)
     await focus(4)
-    await page.keyboard.press('Control+a')
+    await page.keyboard.press(`${toggleModifier}+a`)
     await count(80)
     const matching = button('select all 50,000 matching')
     await matching.waitFor()
@@ -181,7 +190,7 @@ async function cell(browser, origin, paths, escaped, options) {
     }))
     assert.ok(geometry.scroll > 0 && geometry.sticky === 0 && !geometry.overflow && !geometry.native, JSON.stringify(geometry))
     await page.goto(`${at}?loaded`)
-    await row(1).press('Meta+a')
+    await row(1).press(`${toggleModifier}+a`)
     await count(80)
     assert.equal(await matching.count(), 0)
     await page.goto(`${at}?single`)
