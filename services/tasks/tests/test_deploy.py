@@ -12,6 +12,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from nm_core.manifest import Manifest
+from nm_core.runs import Runs
 from nm_svc_tasks import storage
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -118,8 +120,8 @@ OLD = "2026-01-01T00:00:00.000000Z"
 FLOOR = f"""
     CREATE TABLE projects (id TEXT PRIMARY KEY, key TEXT, updated_at TEXT, deleted_at TEXT);
     INSERT INTO projects VALUES ('p', 'NM', '{OLD}', NULL);
-    CREATE TABLE tickets (id TEXT PRIMARY KEY, title TEXT, updated_at TEXT);
-    INSERT INTO tickets VALUES ('a', 'one', '{OLD}');
+    CREATE TABLE tickets (id TEXT PRIMARY KEY, title TEXT, updated_at TEXT, arc_id TEXT);
+    INSERT INTO tickets VALUES ('a', 'one', '{OLD}', 'r');
     CREATE TABLE ticket_labels (ticket_id TEXT, label TEXT);
     INSERT INTO ticket_labels VALUES ('a', 'ux');
     CREATE TABLE events (id INTEGER PRIMARY KEY, project_key TEXT, occurred_at TEXT);
@@ -140,7 +142,8 @@ ADDED = {
 
 
 def migrated(tmp_path, extra="", floor=""):
-    db = tmp_path / "tasks.db"
+    db = tmp_path / "data/tasks/tasks.db"  # where nm_core.runs writes for "tasks"
+    db.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(db)) as c:
         c.executescript(FLOOR + floor)
     pre = deploy.capture(db)
@@ -188,8 +191,9 @@ def test_verify_allows_only_row_changes_written_after_stop(tmp_path, written):
             deploy.verify(pre, deploy.capture(db), stopped, db, ADDED)
 
 
-# The running service's deletes during the window, each written after stop.
-DELETES = {
+# The running service's writes during the window that a row stamp cannot explain,
+# each with the proof the service writes after stop.
+EXPLAINED = {
     "ticket edit clears its labels": """
         UPDATE tickets SET updated_at = :stamp;
         DELETE FROM ticket_labels;
@@ -204,29 +208,120 @@ DELETES = {
         DELETE FROM events;
     """,
     "prune drops changes past retention": "DELETE FROM task_changes;",
+    "arc delete unassigns its tickets": """
+        UPDATE tickets SET arc_id = NULL;
+        INSERT INTO task_changes VALUES (2, 'ticket', 'a', 'update', :stamp);
+    """,
+}
+
+# The same writes with the proof missing, for another row, or written before stop:
+# (floor, window script, the one table that must stay unexplained).
+UNEXPLAINED = {
+    "ticket delete without a change row": ("", "DELETE FROM tickets;", "tickets"),
+    "ticket delete with another ticket's change row": (
+        "",
+        """
+        DELETE FROM tickets;
+        INSERT INTO task_changes VALUES (2, 'ticket', 'b', 'delete', :stamp);
+        """,
+        "tickets",
+    ),
+    "ticket delete with a change row from before stop": (
+        f"INSERT INTO task_changes VALUES (2, 'ticket', 'a', 'delete', '{OLD}');",
+        "DELETE FROM tickets;",
+        "tickets",
+    ),
+    "labels cleared with the ticket untouched": (
+        "",
+        "DELETE FROM ticket_labels;",
+        "ticket_labels",
+    ),
+    "events removed with the project live": ("", "DELETE FROM events;", "events"),
+    "events removed for a project deleted before stop": (
+        f"UPDATE projects SET deleted_at = '{OLD}';",
+        "DELETE FROM events;",
+        "events",
+    ),
+    "arc cleared with another ticket's change row": (
+        "",
+        """
+        UPDATE tickets SET arc_id = NULL;
+        INSERT INTO task_changes VALUES (2, 'ticket', 'b', 'update', :stamp);
+        """,
+        "tickets",
+    ),
+    "arc cleared with a change row from before stop": (
+        f"INSERT INTO task_changes VALUES (2, 'ticket', 'a', 'update', '{OLD}');",
+        "UPDATE tickets SET arc_id = NULL;",
+        "tickets",
+    ),
 }
 
 
-def deleted_during_window(tmp_path, script, written):
-    db, pre = migrated(tmp_path)
+def written_during_window(tmp_path, script, floor=""):
+    db, pre = migrated(tmp_path, floor=floor)
     stopped = datetime.now(UTC)
     with closing(sqlite3.connect(db)) as c, c:
-        stamp = deploy.iso(stopped + written)
+        stamp = deploy.iso(stopped + timedelta(seconds=1))
         for statement in filter(str.strip, script.split(";")):
             c.execute(statement, {"stamp": stamp})
     return deploy.verify(pre, deploy.capture(db), stopped, db, ADDED)
 
 
-@pytest.mark.parametrize("script", DELETES.values(), ids=DELETES)
-def test_verify_allows_deletes_the_service_made_after_stop(tmp_path, script):
-    diffs = deleted_during_window(tmp_path, script, timedelta(seconds=1))
+@pytest.mark.parametrize("script", EXPLAINED.values(), ids=EXPLAINED)
+def test_verify_allows_writes_the_service_proves_after_stop(tmp_path, script):
+    diffs = written_during_window(tmp_path, script)
     assert diffs and not any(d["unexplained"] for d in diffs.values()), diffs
 
 
-@pytest.mark.parametrize("script", list(DELETES.values())[:3], ids=list(DELETES)[:3])
-def test_verify_rejects_deletes_written_before_stop(tmp_path, script):
+@pytest.mark.parametrize("case", UNEXPLAINED.values(), ids=UNEXPLAINED)
+def test_verify_rejects_writes_without_their_proof(tmp_path, capsys, case):
+    floor, script, table = case
     with pytest.raises(AssertionError, match="unexplained row diff"):
-        deleted_during_window(tmp_path, script, -timedelta(seconds=1))
+        written_during_window(tmp_path, script, floor)
+    line = next(x for x in capsys.readouterr().out.splitlines() if "row diffs" in x)
+    diffs = json.loads(line.split(": ", 1)[1])
+    assert [t for t, d in diffs.items() if d["unexplained"]] == [table], diffs
+
+
+def finish_scheduled_run(runs):
+    run = runs.queue("schedule", schedule="prune-changes")
+    runs.transition(run, "running")
+    runs.transition(run, "succeeded")
+
+
+@pytest.mark.parametrize("domain_write", [False, True])
+def test_a_scheduled_run_during_the_window_changes_only_volatile_tables(
+    tmp_path, monkeypatch, domain_write
+):
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path / "data"))
+    manifest = Manifest("tasks", "/tasks", 8105, tmp_path, run_retention=2)
+    runs = Runs(manifest)
+    for _ in range(2):  # at the keep limit: the next finish prunes a receipt
+        finish_scheduled_run(runs)
+    db, pre = migrated(tmp_path)
+    stopped = datetime.now(UTC)
+    finish_scheduled_run(runs)
+    with closing(sqlite3.connect(db)) as c, c:
+        assert c.execute("SELECT min(id) FROM run_receipts").fetchone() == (2,)
+        if domain_write:
+            c.execute("UPDATE tickets SET title = 'two'")
+    post = deploy.capture(db)
+    if domain_write:
+        with pytest.raises(AssertionError, match="unexplained row diff"):
+            deploy.verify(pre, post, stopped, db, ADDED)
+    else:
+        diffs = deploy.verify(pre, post, stopped, db, ADDED)
+        assert not any(d["unexplained"] for d in diffs.values()), diffs
+
+
+def test_volatile_tables_are_the_tables_runs_creates(tmp_path, monkeypatch):
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path / "data"))
+    Runs(Manifest("tasks", "/tasks", 8105, tmp_path)).queue("manual")
+    db = tmp_path / "data/tasks/tasks.db"
+    with closing(sqlite3.connect(db)) as c:
+        sql = "SELECT name FROM sqlite_schema WHERE type='table' AND name!='sqlite_sequence'"
+        assert {n for (n,) in c.execute(sql)} == deploy.VOLATILE
 
 
 def test_verify_rejects_a_pruned_change_inside_retention(tmp_path):
@@ -288,3 +383,70 @@ def test_restore_always_runs_down_even_with_no_listener(tmp_path, monkeypatch):
 
     assert downed.exists(), "restore skipped bin/nm down"
     assert deploy.capture(db) == cap
+
+
+def lsof_reports(monkeypatch, listener, lock_holders):
+    """lsof is macOS-only: answer the port, scheduler.lock and db queries."""
+    real_run = deploy.run
+
+    def run(*args, **kwargs):
+        if args[0] != "/usr/sbin/lsof":
+            return real_run(*args, **kwargs)
+        if any(a.startswith("-iTCP:") for a in args):
+            out = listener
+        elif args[-1].endswith("scheduler.lock"):
+            out = "\n".join(lock_holders)
+        else:
+            out = ""
+        return subprocess.CompletedProcess(args, 0 if out else 1, out, "")
+
+    monkeypatch.setattr(deploy, "run", run)
+
+
+def driver(tmp_path, port):
+    repo = tmp_path / "repo"
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+    subprocess.run([*git, "checkout", "-q", "--detach"], check=True)
+    sha = subprocess.run(
+        [*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+    (tmp_path / "snaps").mkdir()
+    return deploy.Deploy(
+        **dict.fromkeys(["tasks_origin", "project", "ticket"]),
+        target=sha,
+        rollback=sha,
+        repo=repo,
+        snapshots=tmp_path / "snaps",
+        db=tmp_path / "data/tasks/tasks.db",
+        port=port,
+        gateways=[],
+        up=[],
+        down=[sys.executable, "-c", ""],
+        log_dir=tmp_path,
+        local=True,
+        added={("table", "next_release")},  # the real app already has saved_views
+    )
+
+
+@pytest.mark.parametrize("holders", [["4242"], ["4243"], ["4242", "4243"]])
+def test_preflight_lets_only_the_running_tasks_hold_its_lock(
+    tmp_path, origin, monkeypatch, holders
+):
+    lsof_reports(monkeypatch, "4242", holders)  # 4242 is the tasks listener
+    d = driver(tmp_path, int(origin.rsplit(":", 1)[1]))
+    if holders == ["4242"]:
+        d.preflight()
+    else:
+        with pytest.raises(AssertionError, match="scheduler.lock held by"):
+            d.preflight()
+
+
+def test_stop_requires_scheduler_lock_released(tmp_path, monkeypatch):
+    with closing(socket.socket()) as s:  # a free port: nothing listens there
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    lsof_reports(monkeypatch, "", ["4243"])
+    with pytest.raises(AssertionError, match="scheduler.lock held by"):
+        driver(tmp_path, port).stop()

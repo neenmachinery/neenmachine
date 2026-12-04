@@ -51,18 +51,24 @@ from urllib.error import HTTPError
 from nm_core.config import data_dir, load_env
 from nm_core.manifest import discover
 
+# The scheduler (nm_core.runs) rewrites these on every finished run and prunes old
+# receipts, so verify checks their schema only, never their rows.
+VOLATILE = frozenset({"run_receipts", "schedule_runs"})
+
 # A pre-existing row may differ only when this column shows a write after stop.
 STAMPED = {
     "projects": "coalesce(deleted_at, updated_at)",  # a project delete sets only deleted_at
-    "tickets": "updated_at",
+    # An arc delete nulls arc_id (ON DELETE SET NULL) with no updated_at bump; it
+    # writes a ticket update change row instead.
+    "tickets": "max(updated_at, coalesce((SELECT max(occurred_at) FROM task_changes"
+    " WHERE entity_type='ticket' AND entity_id=tickets.id AND op='update'"
+    " AND tickets.arc_id IS NULL), ''))",
     "docs": "updated_at",
     "arcs": "updated_at",
     "comments": "created_at",
     "events": "occurred_at",
     "task_changes": "occurred_at",
     "saved_views": "updated_at",
-    "schedule_runs": "last_run_at",
-    "run_receipts": "coalesce(finished_at, started_at, queued_at)",
 }
 
 # = nm_svc_tasks.storage.CHANGE_RETENTION; the scheduled prune deletes task_changes older than it.
@@ -253,7 +259,7 @@ def _unexplained(c, table, rowid, after):
     if table == "sqlite_sequence":
         sql = "SELECT name FROM sqlite_sequence WHERE rowid=?"
         (name,) = c.execute(sql, (rowid,)).fetchone()
-        if name in ("task_changes", "run_receipts"):
+        if name == "task_changes" or name in VOLATILE:
             return False
         recent = "SELECT 1 FROM events WHERE occurred_at >= ? LIMIT 1"
         return name != "events" or not c.execute(recent, (after,)).fetchone()
@@ -282,7 +288,7 @@ def verify(pre, post, since, db, added):
     with reader(db, live=True) as c:
         for t, a in pre["tables"].items():
             b = post["tables"][t]
-            if a["hash"] == b["hash"]:
+            if t in VOLATILE or a["hash"] == b["hash"]:
                 continue
             ra, rb = a["rows"], b["rows"]
             same = ra.keys() & rb.keys()
@@ -425,6 +431,7 @@ class Deploy:
             if gone and self.refused():
                 held = run("/usr/sbin/lsof", "-t", str(self.db), check=False)
                 assert held.returncode == 1, f"db still held by {held.stdout.split()}"
+                self.lock_held_only_by(None)
                 note(
                     f"tasks stopped: pid {pid} gone, port {self.port} refused, db free"
                 )
@@ -465,6 +472,13 @@ class Deploy:
             f"ops PASS {sha}: clean detached; status; doctor; {len(manifests)} routes"
             f" and revision on {len(self.gateways)} origins"
         )
+
+    def lock_held_only_by(self, pid):
+        """Only the running tasks listener (or nobody) may hold scheduler.lock."""
+        lock = self.db.parent / "scheduler.lock"
+        held = run("/usr/sbin/lsof", "-t", str(lock), check=False).stdout.split()
+        allowed = {str(pid)} if pid else set()
+        assert set(held) <= allowed, f"scheduler.lock held by {held}, allowed {allowed}"
 
     def scheduler(self):
         pid = self.pid()
@@ -517,10 +531,7 @@ class Deploy:
         assert cap["integrity"] == ["ok"] and cap["fk"] == [], summary(cap)
         names = {(r[0], r[1]) for r in cap["schema"]}
         assert not names & self.added, "new objects already present"
-        # A restore leaves the target's unheld lock file; only a holder is wrong.
-        lock = self.db.parent / "scheduler.lock"
-        held = run("/usr/sbin/lsof", "-t", str(lock), check=False).stdout.split()
-        assert not held, f"scheduler.lock held by {held}"
+        self.lock_held_only_by(self.pid())
         note(f"preflight PASS: free {free >> 30} GiB; live capture {summary(cap)}")
 
     def restore(self, snap, parts, cap):
