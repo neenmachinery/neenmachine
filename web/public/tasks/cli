@@ -91,9 +91,7 @@ def parser():
                 if resource in {"arc", "doc"}:
                     p.add_argument("project", metavar="PROJECT")
                     if resource == "arc":
-                        p.add_argument(
-                            "--status", choices=ARC_STATUSES, action="append"
-                        )
+                        p.add_argument("--status", choices=ARC_STATUSES, action="append")
                 elif resource == "project":
                     p.add_argument(
                         "--all", action="store_true", help="include archived"
@@ -139,12 +137,7 @@ def parser():
                     p.add_argument("--priority", choices=PRIORITIES)
                     flags = {
                         "create": ("label", "link"),
-                        "edit": (
-                            "add-label",
-                            "remove-label",
-                            "add-link",
-                            "remove-link",
-                        ),
+                        "edit": ("add-label", "remove-label", "add-link", "remove-link"),
                         "bulk-edit": ("add-label", "remove-label"),
                     }[action]
                     for flag in flags:
@@ -518,10 +511,7 @@ def execute(args, config):
         return {"purged": identifier}
 
     if action == "bulk-edit":
-        for key, field in (
-            ("add_label", "add_labels"),
-            ("remove_label", "remove_labels"),
-        ):
+        for key, field in (("add_label", "add_labels"), ("remove_label", "remove_labels")):
             if key in values:
                 options[field] = [label.strip() for label in values[key]]
         if not options:
