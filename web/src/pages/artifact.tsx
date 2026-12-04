@@ -187,7 +187,7 @@ export function ArtifactView({ artifact, onTrashed, children, trashTrigger }: {
   const trash = () => {
     if (!online || trashing) return
     setTrashing(true)
-    moveToTrash(client, 'file', artifact, (url) => void navigate(url)).then(onTrashed, () => setTrashing(false))
+    moveToTrash(client, 'file', artifact, (url) => void navigate(url), onTrashed).catch(() => setTrashing(false))
   }
   useImperativeHandle(trashTrigger, () => trash)
   const close = () => setCommand(undefined)

@@ -178,6 +178,8 @@ export function artifactQuery(client: QueryClient, id: string) {
 }
 
 export const refreshArtifacts = (client: QueryClient) => client.invalidateQueries({ queryKey: root })
+// A file found missing refreshes the lists that still show it, not its own known-missing detail.
+export const refreshListings = (client: QueryClient) => client.invalidateQueries({ queryKey: listings })
 
 function affects(change: Change, move: Move | undefined, key: readonly unknown[], raw?: Payload): boolean {
   const { entity } = change
@@ -378,17 +380,22 @@ async function confirmed<T>(write: Promise<unknown>, valid: (body: unknown) => b
 }
 
 // Server-first: the notice acknowledges at once, then offers undo through the same restore as the Trash view.
-export async function moveToTrash(client: QueryClient, kind: 'file' | 'folder', item: { id: string; name: string }, show: (url: string) => void) {
+export async function moveToTrash(client: QueryClient, kind: 'file' | 'folder', item: { id: string; name: string },
+  show: (url: string) => void, onTrashed: () => void) {
   const id = `artifact-trash:${item.id}`
   notice.loading(`moving ${item.name} to trash…`, { id })
+  let entry: TrashEntry
   try {
-    const entry = await confirmed(artifactWrite(client, 'DELETE', `/${kind}s/${encodeURIComponent(item.id)}`), isTrashEntry)
-    notice.undo(`moved ${item.name} to trash.`, { id, duration: 6000, undo: () => void restoreFromTrash(client, entry, show).catch(() => {}) })
-    return entry
+    entry = await confirmed(artifactWrite(client, 'DELETE', `/${kind}s/${encodeURIComponent(item.id)}`, undefined, false), isTrashEntry)
   } catch (error) {
     notice.error(failure(error), { id })
     throw error
   }
+  onTrashed()
+  // The file is known gone: a hover prefetch from a stale row must not ask again. Restore refreshes it.
+  if (kind === 'file') client.setQueryData(artifactQuery(client, item.id).queryKey, { fence: performance.now(), raw: { kind: 'file', value: null }, shown: { kind: 'file', value: null } })
+  void client.invalidateQueries({ queryKey: root, predicate: ({ queryKey }) => queryKey[1] !== (kind === 'file' ? 'file' : 'listing') || queryKey[2] !== item.id })
+  notice.undo(`moved ${item.name} to trash.`, { id, duration: 6000, undo: () => void restoreFromTrash(client, entry, show).catch(() => {}) })
 }
 
 export async function restoreFromTrash(client: QueryClient, entry: Pick<TrashEntry, 'id' | 'name'>, show: (url: string) => void): Promise<Restored> {

@@ -1,6 +1,6 @@
 import { SkeletonDetail } from '../Skeleton'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { artifactQuery, artifactWrite, moveToTrash, refreshArtifacts, uploadLimits, useArtifactBrowser, useArtifactChange, useArtifactsOnline } from './artifactsQuery'
+import { artifactQuery, artifactWrite, moveToTrash, refreshListings, uploadLimits, useArtifactBrowser, useArtifactChange, useArtifactsOnline } from './artifactsQuery'
 import { Dialog } from '../Dialog'
 import { Publication } from './pagePublication'
 import { CopyButton, failure, shellQuote } from './artifactCommands'
@@ -118,7 +118,6 @@ function Browser() {
   const { listing, items, online } = browser
   const data = { folder, q, everywhere: !!q && everywhere, listing }
   const total = listing?.total ?? 0
-  const revalidate = () => refreshArtifacts(client)
   // The selected row may not be in the new results (folders are left out of a search).
   const [query, setQuery] = useUrlSearch({ drop: ['id'] })
   // The search scope, also without a search: clearing the box keeps it for the next one.
@@ -149,11 +148,11 @@ function Browser() {
   const current = path.at(-1)
   const upload = (files: File[]) => { if (canUpload) owner.add(files, folder, limits.data!.max_bytes) }
   // Leaving a trashed folder goes to its parent; a trashed row hands its selection to the next row.
-  const trashFolder = (target: Crumb) => void moveToTrash(client, 'folder', target, (url) => void navigate(url)).then(() => {
+  const trashFolder = (target: Crumb) => void moveToTrash(client, 'folder', target, (url) => void navigate(url), () => {
     const index = path.findIndex(({ id }) => id === target.id)
     if (index >= 0) void navigate(folderUrl(path[index - 1]?.id), { replace: true })
     else if (selected === `folder-${target.id}`) removed(selected)
-  }, () => {})
+  }).catch(() => {})
   const onFolderCommand = (command: FolderCommand) => command.mode === 'trash' ? trashFolder(command.folder) : setFolderCommand(command)
 
   useEffect(() => {
@@ -219,7 +218,7 @@ function Browser() {
     ...items.map(fileRow),
   ]
 
-  // A deleted row leaves the list; the selection moves to the next row, or the previous at the end.
+  // A trashed row leaves the list; the selection moves to the next row, or the previous at the end.
   function removed(id: string) {
     const index = rows.findIndex((row) => row.id === id)
     const next = rows[index + 1] ?? rows[index - 1]
@@ -230,7 +229,6 @@ function Browser() {
       else params.delete('id')
       return params
     }, { replace: true, preventScrollReset: true })
-    void revalidate()
   }
 
   async function dragMove(file: Artifact, target: Folder) {
@@ -349,7 +347,7 @@ function Browser() {
           onFolderCommand={onFolderCommand} onFileTrash={() => fileTrash.current?.()} onMove={dragMove}
           preview={selected && !selected.startsWith('folder-') && (
             <Panel key={selected} id={selected} item={items.find(({ id }) => id === selected)} trashTrigger={fileTrash}
-              onTrashed={() => removed(selected)} onGone={() => void revalidate()} />
+              onTrashed={() => removed(selected)} onGone={() => void refreshListings(client)} />
           )} />
       ) : <div className="artifact-workspace">
         <ListDetail
@@ -381,7 +379,7 @@ function Browser() {
               ? <><Link className="button" to={folderUrl(row.folder.id)}>open {row.folder.name}</Link>
                 <FolderCommands disabled={!online} onCommand={(mode) => onFolderCommand({ folder: row.folder!, mode })} /></>
               : <p className="muted">folder not found. it was deleted, or the link is wrong.</p>
-            : <Panel key={id} id={id} item={row?.file} onTrashed={() => removed(id)} onGone={() => void revalidate()} />}
+            : <Panel key={id} id={id} item={row?.file} onTrashed={() => removed(id)} onGone={() => void refreshListings(client)} />}
         >
           {!rows.length && !!listing && !hasUploads && <div className="empty-state">
             <p>{q ? 'no matches' : current ? 'this folder is empty' : 'no artifacts yet'}</p>
@@ -389,6 +387,7 @@ function Browser() {
               : <button type="button" className="button" disabled={!canUpload} onClick={() => picker.current?.click()}>upload files</button>}
           </div>}
           {moreRows}
+          {!data.folder && !q && <Link className="artifact-trash-row" to={trashUrl}><Glyph name="trash" />trash</Link>}
         </ListDetail>
         {!selected && overview}
       </div>}

@@ -696,6 +696,12 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .artifact-overview li { padding-block: 4px; overflow-wrap: anywhere; }
 .artifact-action-menu .menu-row { min-height: 44px; }
 /* Trash: one full-width list; the original folder always shows under the name. */
+/* A phone has no room in the header: Trash is the last top-level entry, like a location. */
+.artifact-trash-row { display: none; }
+@media (max-width: 700px) {
+  .artifacts .artifact-trash { display: none; }
+  .artifact-trash-row { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 var(--gutter); color: var(--muted); text-decoration: none; }
+}
 .artifact-trash-view .row-where { display: block; }
 .artifact-trash-view .row > a { padding-block: 4px; }
 .artifact-trash-view .cell.size { width: 7rem; }
