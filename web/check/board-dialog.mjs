@@ -80,7 +80,6 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         await page.keyboard.press('Enter')
         await modal.waitFor()
         if (trigger === 'history') {
-          assert.equal(new URL(page.url()).searchParams.get('panel'), 'history', `${label}: open state must be URL-backed`)
           const groups = await modal.locator('.board-event-groups > section h4').allTextContents()
           const time = modal.locator('time').first()
           const absolute = await page.evaluate(value => new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)), '2026-12-03T12:01:00Z')
@@ -106,18 +105,6 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         await opener.and(page.locator(':focus')).waitFor()
         assert.equal(await dialogs.count(), 0, `${label}: first Escape must close the visible board dialog`)
         assert.equal(await opener.evaluate(node => node.closest('[aria-hidden="true"]')), null, `${label}: restored focus must not be aria-hidden`)
-        if (trigger === 'history') {
-          assert.equal(new URL(page.url()).searchParams.has('panel'), false, `${label}: Escape must clear URL state`)
-          await page.goto(new URL(`/board/${id}?panel=history`, base).href)
-          await modal.waitFor()
-          await page.reload()
-          await modal.waitFor()
-          await page.getByRole('tab', { name: 'Change' }).click()
-          await modal.getByText('newer work exists; this turn can no longer be undone.').waitFor()
-          await page.goBack()
-          await modal.waitFor({ state: 'hidden' })
-          assert.equal(new URL(page.url()).searchParams.has('panel'), false, `${label}: browser Back must close URL-opened history`)
-        }
         console.log(`pass: ${label}`)
       } catch (error) {
         failures.push(error)
@@ -128,13 +115,53 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     }
 
     for (const [size, viewport] of Object.entries({ phone: { width: 390, height: 844 }, desktop: { width: 1440, height: 900 } })) {
+      const phone = size === 'phone'
+      const options = { viewport, hasTouch: phone, isMobile: phone, reducedMotion: 'reduce', serviceWorkers: 'block' }
+      for (const [row, search] of [['old link: History closed, canvas works', '?panel=history'], ['first Escape restores the History opener', '']]) {
+        const label = `${engine} ${size} ${row}`
+        const page = await browser.newPage(options)
+        page.setDefaultTimeout(5000)
+        try {
+          await page.route('**/board/api/**', serveBoard)
+          const url = new URL(`/board/${id}${search}`, base).href
+          const sheet = page.locator('.board-history-sheet[role="dialog"]')
+          await page.goto(url, { waitUntil: 'commit' })
+          if (search) {
+            const canvas = page.locator('canvas.interactive')
+            await canvas.waitFor()
+            assert.equal(await sheet.count(), 0, `${label}: loading the old link must not mount History`)
+            const position = { x: 100, y: 100 }
+            await (phone ? canvas.tap({ position }) : canvas.click({ position }))
+            await page.keyboard.press('r')
+            assert.equal(await page.getByTestId('toolbar-rectangle').isChecked(), true, `${label}: the canvas must accept a drawing shortcut`)
+          } else {
+            // Make this the first interaction after navigation, while the editor is still starting up.
+            const opener = page.getByRole('button', { name: 'history', exact: true })
+            await (phone ? opener.tap() : opener.click())
+            assert.ok(await sheet.isVisible(), `${label}: the opener must show History`)
+            assert.equal(page.url(), url, `${label}: opening History must not rewrite the URL`)
+            await page.keyboard.press('Escape')
+            await sheet.waitFor({ state: 'detached' })
+            await opener.and(page.locator(':focus')).waitFor()
+            assert.equal(await opener.evaluate(node => node.closest('[aria-hidden="true"], [inert]')), null, `${label}: focus must be accessible`)
+          }
+          assert.equal(page.url(), url, `${label}: History must not rewrite the URL`)
+          console.log(`pass: ${label}`)
+        } catch (error) {
+          failures.push(error)
+          console.error(`fail: ${label}`, error)
+        } finally {
+          await page.close()
+        }
+      }
       for (const colorScheme of ['light', 'dark']) {
         const label = `${engine} ${size} ${colorScheme} history`
         const page = await browser.newPage({ viewport, colorScheme, reducedMotion: 'reduce', serviceWorkers: 'block' })
         page.setDefaultTimeout(5000)
         try {
           await page.route('**/board/api/**', serveBoard)
-          await page.goto(new URL(`/board/${id}?panel=history`, base).href)
+          await page.goto(new URL(`/board/${id}`, base).href)
+          await page.getByRole('button', { name: 'history', exact: true }).click()
           const modal = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'board review and history', exact: true }) })
           await modal.waitFor()
           const box = await modal.boundingBox()
