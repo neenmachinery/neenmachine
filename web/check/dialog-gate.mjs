@@ -44,6 +44,10 @@ const fixtures = {
   '/tasks/api/tickets': emptyPage,
   [`/board/api/boards/${id}/document`]: { id, title: 'dialog gate board', version: 1, change_cursor: 1,
     turn: { state: 'human', turn_id: null, agent: null }, elements: [], structure: { items: [] }, layout: { items: [], bounds: null } },
+  [`/board/api/boards/${id}/history`]: {
+    items: [{ id: 1, version: 1, kind: 'board_created', turn_id: null, actor_kind: 'human', actor_name: 'gate', summary: '', occurred_at: now }],
+    turns: [], next_before: null,
+  },
   ...(config ? JSON.parse(readFileSync(config, 'utf8')) : {}),
 }
 
@@ -53,6 +57,7 @@ const openLayers = '.dialog[data-open]'
 const locked = () => [document.documentElement, document.body].some((node) => getComputedStyle(node).overflowY === 'hidden')
 const palette = 'go to a page or search'
 const folderActions = 'ux folder folder actions'
+const boardHistoryStyle = 'board-dialog board-history-sheet'
 const routes = [
   { path: '/', trigger: palette, name: palette, style: 'palette', initial: ['combobox'] },
   { path: '/artifacts/ux-image', trigger: 'view ux image.png larger', name: image.name, style: 'viewer', initial: ['button', 'close viewer'] },
@@ -65,7 +70,7 @@ const routes = [
   { path: '/pages?id=ux-page', trigger: 'replace…', name: 'replace page', style: 'publication', initial: ['combobox', 'source upload file'], choice: true },
   { path: '/pages?id=ux-page', trigger: 'delete…', name: 'delete page ux route page?', style: 'publication', initial: ['button', 'cancel'] },
   { path: '/tasks?view=projects&id=UX', trigger: 'delete', name: 'delete project UX?', initial: ['button', 'cancel'] },
-  { path: `/board/${id}`, trigger: 'details', name: 'board details', style: 'board-dialog', initial: ['button', 'close details'], one: true },
+  { path: `/board/${id}`, trigger: 'history', name: 'board review and history', style: boardHistoryStyle, initial: ['tab', 'Outline'] },
   { path: `/board/${id}`, trigger: 'hand to agent', name: 'hand to agent', style: 'board-dialog', initial: ['button', 'cancel'] },
 ]
 
@@ -146,6 +151,8 @@ async function exercise(page, spec, touch, label, keys) {
   const opener = button(page, spec.trigger)
   const dialog = page.getByRole('dialog', { name: spec.name, exact: true }).and(page.locator(openLayers))
   const initial = dialog.getByRole(spec.initial[0], { name: spec.initial[1], exact: true })
+  const historySheet = spec.style === boardHistoryStyle
+  const closeHistory = button(dialog, 'close history')
   await page.goto(new URL(spec.path, base).href)
   await opener.waitFor()
   const wasLocked = await page.evaluate(locked)
@@ -154,12 +161,14 @@ async function exercise(page, spec, touch, label, keys) {
     if (spec.command) await activate(button(page.getByRole('dialog', { name: folderActions, exact: true }), spec.command))
     await focused(initial)
     assert.equal(await dialog.getAttribute('aria-modal'), 'true')
-    assert.equal(await dialog.evaluate((node) => [...node.classList].sort().join(' ')), ['dialog', spec.style].filter(Boolean).sort().join(' '))
+    assert.equal(await dialog.evaluate((node) => [...node.classList].sort().join(' ')), ['dialog', ...(spec.style?.split(' ') ?? [])].sort().join(' '))
     assert.equal(await page.locator(openLayers).count(), 1)
     return dialog.elementHandle()
   }
   const closed = async (popup) => {
     await page.waitForFunction(node => !node.isConnected, popup)
+    // The history sheet also closes through the router's search-param update.
+    if (historySheet) await dialog.waitFor({ state: 'detached' })
     assert.equal(await page.locator(openLayers).count(), 0)
     await focused(opener)
     assert.equal(await opener.evaluate(node => !!node.closest('[aria-hidden="true"]')), false)
@@ -169,12 +178,7 @@ async function exercise(page, spec, touch, label, keys) {
 
   const popup = await open()
   if (spec.video) await page.waitForFunction(node => node.querySelector('video[controls]')?.readyState >= 1, popup)
-  if (spec.one) await popup.evaluate(node => {
-    node.insertAdjacentHTML('afterbegin', '<button hidden>hidden</button><div inert><button>inert</button></div>')
-    node.insertAdjacentHTML('beforeend', '<button disabled>disabled</button><button style="display:none">unrendered</button>')
-  })
   const count = await cycle(page, popup, label, keys, spec.video)
-  if (spec.one) assert.equal(count, 1, `${label}: one enabled control`)
   await page.waitForFunction(locked)
   if (spec.choice) {
     await activate(initial)
@@ -205,8 +209,16 @@ async function exercise(page, spec, touch, label, keys) {
       layers.length === after.length && layers.every((layer, i) => layer === after[i])
   }), `${shortcut} changed the open modal, accessibility, layer order or focus`)
   await before.dispose()
-  if (spec.one) {
-    await initial.evaluate(node => { node.disabled = true })
+  if (historySheet) {
+    // Keep the one/zero-stop probes without replacing traversal of the real sheet.
+    await dialog.getByRole('tablist').evaluate(node => { node.inert = true })
+    await popup.evaluate(node => {
+      node.insertAdjacentHTML('afterbegin', '<button hidden>hidden</button><div inert><button>inert</button></div>')
+      node.insertAdjacentHTML('beforeend', '<button disabled>disabled</button><button style="display:none">unrendered</button>')
+    })
+    await closeHistory.focus()
+    assert.equal(await cycle(page, popup, `${label} one control`, keys), 1)
+    await closeHistory.evaluate(node => { node.disabled = true })
     await activate(dialog.getByRole('heading', { name: spec.name, exact: true }))
     assert.ok(await popup.evaluate(node => document.activeElement === node), `${label}: real pointer focuses empty popup`)
     assert.equal(await cycle(page, popup, `${label} zero controls`, keys), 0)
@@ -218,11 +230,12 @@ async function exercise(page, spec, touch, label, keys) {
   await dialog.and(page.locator(':not([data-starting-style])')).waitFor()
   await outside.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)))
   const pointOutside = await outside.evaluate(node => !node.contains(document.elementFromPoint(4, 4)))
-  assert.equal(pointOutside, !(touch && spec.style === 'viewer'), `${label}: pointer hit contract`)
+  assert.equal(pointOutside, !(touch && (spec.style === 'viewer' || historySheet)), `${label}: pointer hit contract`)
   await (touch ? page.touchscreen.tap(4, 4) : page.mouse.click(4, 4))
   if (!pointOutside) {
     assert.ok(await outside.evaluate(node => node.hasAttribute('data-open') && node.contains(document.activeElement)), 'full-screen viewer blocks a corner press')
-    await page.keyboard.press('Escape')
+    if (historySheet) await activate(closeHistory)
+    else await page.keyboard.press('Escape')
   }
   await closed(outside)
   return count
@@ -253,7 +266,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       const known = new Set()
       page.on('console', msg => {
         if (msg.type() !== 'error') return
-        if (spec.style === 'board-dialog' && msg.text() === 'Permissions policy violation: unload is not allowed in this document.') known.add(msg.text())
+        if (spec.style?.startsWith('board-dialog') && msg.text() === 'Permissions policy violation: unload is not allowed in this document.') known.add(msg.text())
         else errors.push(`console: ${msg.text()}`)
       })
       page.on('requestfailed', request => errors.push(`request: ${request.url()} ${request.failure().errorText}`))
@@ -282,7 +295,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         const keys = engine === 'webkit' ? ['Tab', 'Shift+Tab', 'Alt+Tab', 'Alt+Shift+Tab'] : ['Tab', 'Shift+Tab']
         const count = await exercise(page, spec, touch, label, keys)
         assert.deepEqual(errors, [], `${label}: console/network errors`)
-        console.log(`PASS ${label} (${count} tabbable${spec.one ? ' + zero' : ''}; ${known.size} known console errors; no unexpected console/network errors)`)
+        console.log(`PASS ${label} (${count} tabbable${spec.style === boardHistoryStyle ? ' + one/zero' : ''}; ${known.size} known console errors; no unexpected console/network errors)`)
       } catch (error) {
         failures++
         console.error(`FAIL ${label}: ${error.stack}\n${JSON.stringify(errors)}`)
