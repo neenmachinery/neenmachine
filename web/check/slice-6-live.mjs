@@ -263,9 +263,11 @@ async function check(browser, width, colorScheme) {
       const before = count(metadata)
       await page.evaluate((id) => {
         document.querySelector(`[data-id="${id}"]`).dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
+        // Strip view-transition scheduling from the unmount check, not the real navigation tests.
+        document.startViewTransition = undefined
         document.querySelector('.brand').click()
       }, file.id)
-      await page.waitForURL(`${origin.origin}/`)
+      await page.locator(`[data-id="${file.id}"]`).waitFor({ state: 'detached' })
       await page.clock.runFor(80)
       await page.clock.resume()
       assert.equal(count(metadata), before, 'row unmount clears pending intent without leave or blur')
