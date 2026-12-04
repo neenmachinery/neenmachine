@@ -19,6 +19,10 @@ const folder = { id: 'ux-folder', name: 'ux folder', parent_id: null, created_at
 const raw = '/artifacts/api/files/ux-image/raw'
 const image = { id: 'ux-image', name: 'ux image.png', mime: 'image/png', kind: 'image', size: 12,
   sha256: 'a'.repeat(64), created_at: now, folder_id: null, raw_url: raw, download_url: `${raw}?download=1` }
+const videoBytes = readFileSync(new URL('./dialog-video.mp4', import.meta.url))
+const videoRaw = '/artifacts/api/files/ux-video/raw'
+const video = { ...image, id: 'ux-video', name: 'ux video.mp4', mime: 'video/mp4', kind: 'video', size: videoBytes.length,
+  raw_url: videoRaw, download_url: `${videoRaw}?download=1` }
 const listing = { folders: [], items: [], path: [], total: 0 }
 const emptyPage = { items: [], total: 0, limit: 50, offset: 0 }
 const project = { id, key: 'UX', name: 'dialog gate', description: '', archived: false, version: 1,
@@ -31,6 +35,7 @@ const fixtures = {
   '/artifacts/api/files': listing,
   '/artifacts/api/files?folder=ux-folder': { ...listing, path: [folder] },
   '/artifacts/api/files/ux-image': image,
+  '/artifacts/api/files/ux-video': video,
   '/artifacts/api/limits': { max_bytes: 2_000_000 },
   '/artifacts/api/pages': [{ id: 'ux-page', title: 'ux route page', url: new URL('/ux-fixture-page.html', base).href, updated_at: now, size: 128, file_count: 1 }],
   '/tasks/api/projects': { ...emptyPage, items: [project], total: 1 },
@@ -51,6 +56,7 @@ const folderActions = 'ux folder folder actions'
 const routes = [
   { path: '/', trigger: palette, name: palette, style: 'palette', initial: ['combobox'] },
   { path: '/artifacts/ux-image', trigger: 'view ux image.png larger', name: image.name, style: 'viewer', initial: ['button', 'close viewer'] },
+  { path: '/artifacts/ux-video', trigger: 'open larger', name: video.name, style: 'viewer', initial: ['button', 'close viewer'], video: true },
   ...[['rename', 'rename ux folder', ['textbox', 'folder name']], ['delete', 'delete ux folder?', ['button', 'cancel']],
     ['publish folder', 'publish folder', ['textbox', 'title'], 'publication']].map(([command, name, initial, style]) => ({
     path: '/artifacts?folder=ux-folder', trigger: folderActions, command, name, initial, style,
@@ -63,47 +69,76 @@ const routes = [
   { path: `/board/${id}`, trigger: 'hand to agent', name: 'hand to agent', style: 'board-dialog', initial: ['button', 'cancel'] },
 ]
 
-async function cycle(page, popup, label, keys) {
+const readKeyups = (page) => page.evaluate(() => window.tabSamples.splice(0))
+
+async function pressAndSample(page, key, nativeMedia) {
+  await page.keyboard.press(key)
+  return page.evaluate((media) => {
+    // Native media controls can consume keyup before it reaches the document.
+    return window.tabSamples.shift() ?? (media ? window.readTabFocus() : null)
+  }, nativeMedia)
+}
+
+async function rapidSamples(page, key, steps, nativeMedia) {
+  const samples = []
+  for (let step = 0; step < steps; step++) {
+    if (nativeMedia) samples.push(await pressAndSample(page, key, true))
+    else await page.keyboard.press(key)
+  }
+  return nativeMedia ? samples : readKeyups(page)
+}
+
+async function runDirection(page, key, count, fullTraversal, nativeMedia) {
+  // A media host counts once in the DOM, but its native controls take several keys to traverse.
+  const steps = count + 2 + (nativeMedia ? 10 : 0)
+  const failures = []
+  const visited = new Set()
+  const record = (sample, phase, step) => {
+    if (!sample?.inside) failures.push(`${key} ${phase} ${step}: ${sample?.focus ?? 'no keyup in document'}`)
+  }
+  for (let step = 1; step <= steps; step++) {
+    const sample = await pressAndSample(page, key, nativeMedia)
+    record(sample, 'immediate', step)
+    if (sample?.stop >= 0) visited.add(sample.stop)
+  }
+  const burst = await rapidSamples(page, key, steps, nativeMedia)
+  for (let i = 0; i < steps; i++) record(burst[i], 'rapid', i + 1)
+  if (fullTraversal && visited.size !== count) failures.push(`${key} immediate: reached ${visited.size}/${count} tabbable descendants`)
+  return failures
+}
+
+async function cycle(page, popup, label, keys, nativeMedia = false) {
   // Sample at keyup, before any subsequent Playwright query can give the focus guard time to recover.
   const count = await popup.evaluate((node) => {
-    window.tabProbe?.abort()
     window.tabProbe = new AbortController()
     window.tabSamples = []
     const stops = [...node.querySelectorAll('input, button, select, textarea, a[href], [tabindex]')].filter((target) =>
       target.tabIndex >= 0 && !target.matches(':disabled, input[type="hidden"]') && !target.closest('[hidden], [inert]') &&
       target.getClientRects().length && getComputedStyle(target).visibility === 'visible')
-    document.addEventListener('keyup', (event) => {
-      if (event.key !== 'Tab') return
+    // WebKit exposes native video controls in full traversal even when video.tabIndex is -1.
+    stops.push(...node.querySelectorAll('video[controls]'))
+    window.readTabFocus = () => {
       const active = document.activeElement
-      window.tabSamples.push({ inside: node.hasAttribute('data-open') && node.contains(active) && !active.matches('[data-base-ui-focus-guard], [data-dialog-edge]'),
-        popup: active === node, stop: stops.indexOf(active),
-        focus: active?.getAttribute('aria-label') || active?.outerHTML.slice(0, 180) })
+      const inside = stops.length === 0 ? active === node : node.contains(active)
+      return { inside: inside && node.hasAttribute('data-open') && !active.matches('[data-base-ui-focus-guard], [data-dialog-edge]'),
+        stop: stops.indexOf(active), focus: active?.getAttribute('aria-label') || active?.outerHTML.slice(0, 180) }
+    }
+    document.addEventListener('keyup', (event) => {
+      if (event.key === 'Tab') window.tabSamples.push(window.readTabFocus())
     }, { capture: true, signal: window.tabProbe.signal })
     return stops.length
   })
-  const samples = () => page.evaluate(() => window.tabSamples.splice(0))
   const failures = []
-  for (const key of keys) {
-    const visited = new Set()
-    for (let step = 1; step <= count + 2; step++) {
-      await page.keyboard.press(key)
-      const [sample] = await samples()
-      if (sample?.stop >= 0) visited.add(sample.stop)
-      if (!sample?.inside || count === 0 && !sample.popup) failures.push(`${key} immediate ${step}: ${sample?.focus}`)
+  try {
+    for (const key of keys) {
+      const fullTraversal = !label.startsWith('webkit') || key.startsWith('Alt+')
+      failures.push(...await runDirection(page, key, count, fullTraversal, nativeMedia))
     }
-    for (let step = 0; step < count + 2; step++) await page.keyboard.press(key)
-    const burst = await samples()
-    assert.equal(burst.length, count + 2, `${label}: captured every rapid ${key}`)
-    for (const [step, sample] of burst.entries()) {
-      if (!sample.inside || count === 0 && !sample.popup) failures.push(`${key} rapid ${step + 1}: ${sample.focus}`)
-    }
-    if ((!label.startsWith('webkit') || key.startsWith('Alt+')) && visited.size !== count) {
-      failures.push(`${key} immediate: reached ${visited.size}/${count} tabbable descendants`)
-    }
+    assert.deepEqual(failures, [], `${label}: real Tab must stay inside the open dialog and reach every stop in full traversal`)
+    return count
+  } finally {
+    await page.evaluate(() => window.tabProbe.abort())
   }
-  await page.evaluate(() => window.tabProbe.abort())
-  assert.deepEqual(failures, [], `${label}: real Tab must keep focus inside the open dialog after every key`)
-  return count
 }
 
 async function exercise(page, spec, touch, label, keys) {
@@ -133,11 +168,12 @@ async function exercise(page, spec, touch, label, keys) {
   }
 
   const popup = await open()
+  if (spec.video) await page.waitForFunction(node => node.querySelector('video[controls]')?.readyState >= 1, popup)
   if (spec.one) await popup.evaluate(node => {
     node.insertAdjacentHTML('afterbegin', '<button hidden>hidden</button><div inert><button>inert</button></div>')
     node.insertAdjacentHTML('beforeend', '<button disabled>disabled</button><button style="display:none">unrendered</button>')
   })
-  const count = await cycle(page, popup, label, keys)
+  const count = await cycle(page, popup, label, keys, spec.video)
   if (spec.one) assert.equal(count, 1, `${label}: one enabled control`)
   await page.waitForFunction(locked)
   if (spec.choice) {
@@ -192,6 +228,16 @@ async function exercise(page, spec, touch, label, keys) {
   return count
 }
 
+function serveVideo(route) {
+  const contentType = 'video/mp4'
+  const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range ?? '')
+  if (!range) return route.fulfill({ contentType, body: videoBytes })
+  const start = Number(range[1])
+  const end = range[2] ? Number(range[2]) : videoBytes.length - 1
+  return route.fulfill({ status: 206, contentType, body: videoBytes.subarray(start, end + 1),
+    headers: { 'content-range': `bytes ${start}-${end}/${videoBytes.length}` } })
+}
+
 let failures = 0
 for (const [engine, type] of Object.entries({ chromium, webkit })) {
   const browser = await type.launch()
@@ -221,6 +267,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         }
         if (url.origin !== base.origin) return route.continue()
         if (url.pathname === '/ux-fixture-page.html') return route.fulfill({ contentType: 'text/html', body: '<p>fixture</p>' })
+        if (url.pathname === videoRaw) return serveVideo(route)
         if (url.pathname === raw) return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"/>' })
         if (url.pathname === '/board/api/stream') return route.fulfill({ contentType: 'text/event-stream', body: ': heartbeat\n\n' })
         const fixture = fixtures[url.pathname + url.search] ?? fixtures[url.pathname + '?folder=' + url.searchParams.get('folder')] ?? fixtures[url.pathname]

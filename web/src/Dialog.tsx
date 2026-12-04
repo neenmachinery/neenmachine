@@ -9,11 +9,23 @@ export function openDialog(event: MouseEvent<HTMLButtonElement>, open: () => voi
 
 export const modalSelector = '.dialog[data-open]'
 
+const mediaControls = 'audio[controls], video[controls]'
+const nativeStops = `${mediaControls}, details > summary:first-of-type, [contenteditable]:not([contenteditable="false"])`
+
+function tabOrder(node: HTMLElement) {
+  return node.tabIndex > 0 ? node.tabIndex : Infinity
+}
+
+function isSequentialStop(node: HTMLElement) {
+  // WebKit can Tab to native controls whose implicit tabIndex is -1.
+  return node.tabIndex >= 0 || !node.hasAttribute('tabindex') && node.matches(nativeStops)
+}
+
 function tabStops(popup: HTMLElement) {
-  return [...popup.querySelectorAll<HTMLElement>('input, button, select, textarea, a[href], [tabindex]')]
-    .filter(node => node.tabIndex >= 0 && !node.matches(':disabled, input[type="hidden"], [data-dialog-edge]') &&
+  return [...popup.querySelectorAll<HTMLElement>(`input, button, select, textarea, a[href], [tabindex], ${nativeStops}`)]
+    .filter(node => isSequentialStop(node) && !node.matches(':disabled, input[type="hidden"], [data-dialog-edge]') &&
       !node.closest('[hidden], [inert]') && node.getClientRects().length && getComputedStyle(node).visibility === 'visible')
-    .sort((a, b) => (a.tabIndex || Infinity) - (b.tabIndex || Infinity))
+    .sort((a, b) => tabOrder(a) - tabOrder(b))
 }
 
 function setEdges(popup: HTMLElement, tabIndex: number) {
@@ -29,7 +41,9 @@ function containTab(event: KeyboardEvent<HTMLElement>) {
   const stops = tabStops(popup)
   const first = stops[0]
   const last = stops.at(-1)
-  const wrap = !first ? popup : target === (event.shiftKey ? first : last) ? (event.shiftKey ? last : first) : null
+  const atEdge = target === (event.shiftKey ? first : last)
+  // The host remains the active element while Tab moves through its native media controls.
+  const wrap = !first ? popup : atEdge && !target.matches(mediaControls) ? (event.shiftKey ? last : first) : null
   if (wrap) {
     event.preventDefault()
     wrap.focus()
@@ -86,7 +100,14 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
     <Base.Portal>
       <Base.Backdrop className="dialog-backdrop" />
       <Base.Popup className={`dialog ${className}`} aria-modal="true" aria-busy={busy || undefined} onKeyDown={containTab}
-        onKeyUp={(event) => { if (event.key === 'Tab') setEdges(event.currentTarget, -1) }}
+        onFocus={(event) => {
+          // Native media controls can consume keyboard events before they reach the popup.
+          const popup = event.currentTarget
+          if (popup.contains(event.target)) setEdges(popup, popup.ownerDocument.activeElement?.matches(mediaControls) ? 0 : -1)
+        }}
+        onKeyUp={(event) => {
+          if (event.key === 'Tab' && !event.currentTarget.ownerDocument.activeElement?.matches(mediaControls)) setEdges(event.currentTarget, -1)
+        }}
         initialFocus={intent === 'danger' || initialFocus === 'cancel' ? cancel : initialFocus === 'first' ? true : initialFocus}>
         {edge(true)}
         <Base.Title className="dialog-title">{title}</Base.Title>
