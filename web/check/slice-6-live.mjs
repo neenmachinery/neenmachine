@@ -100,7 +100,7 @@ async function check(browser, width, colorScheme) {
         return { hidden: el.getAttribute('aria-hidden'), rows: rows.length, count,
           height: rows[0].getBoundingClientRect().height,
           expectedHeight: parseFloat(css.getPropertyValue(el.dataset.layout === 'columns' ? '--control' : '--row-height')) + (el.dataset.shape === 'chat' ? 12 : 0),
-          themed: getComputedStyle(rows[0].querySelector('i')).backgroundColor === css.getPropertyValue('--line-soft').trim(),
+          themed: getComputedStyle(rows[0].querySelector('i')).backgroundColor === getComputedStyle(el.closest('main').querySelector('header')).borderBottomColor,
           motion: [el, ...el.querySelectorAll('*')].some((node) => getComputedStyle(node).animationName !== 'none'),
           controls: el.querySelectorAll('a,button,input,select,textarea,[tabindex]').length,
           fits: box.width > 0 && box.right <= innerWidth && document.documentElement.scrollWidth === innerWidth,
