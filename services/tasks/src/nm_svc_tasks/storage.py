@@ -155,6 +155,12 @@ CREATE TABLE IF NOT EXISTS task_changes (
     occurred_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS task_changes_occurred ON task_changes(occurred_at);
+CREATE TABLE IF NOT EXISTS task_trash_batches (
+    id TEXT PRIMARY KEY,
+    root_type TEXT,
+    root_id TEXT,
+    deleted_at TEXT
+);
 CREATE TABLE IF NOT EXISTS saved_views (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -164,6 +170,16 @@ CREATE TABLE IF NOT EXISTS saved_views (
     {_AUDIT}
 );
 """
+# Trash columns are added by ALTER on every database, new or old, so all share one shape.
+# A row with deleted_at set is trashed: every active read hides it and its descendants.
+# Active reads test `+x.deleted_at IS NULL`: the unary + keeps the planner on the list indexes
+# instead of the trash index, which every active row matches.
+_TRASH_COLUMNS = {
+    "projects": ("trash_batch_id",),  # projects.deleted_at predates trash
+    "arcs": ("deleted_at", "trash_batch_id"),
+    "tickets": ("deleted_at", "trash_batch_id"),
+    "docs": ("deleted_at", "trash_batch_id"),
+}
 BUSY_TIMEOUT_MS = 5000
 
 
@@ -197,6 +213,16 @@ def initialize():
         db.execute(
             f"CREATE INDEX IF NOT EXISTS tickets_arc_queue ON tickets(arc_id, {_QUEUE_INDEX})"
         )
+        for table, added in _TRASH_COLUMNS.items():
+            present = {
+                row["name"] for row in db.execute(f"PRAGMA table_xinfo({table})")
+            }
+            for column in added:
+                if column not in present:
+                    db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+            db.execute(
+                f"CREATE INDEX IF NOT EXISTS {table}_trash ON {table}(deleted_at, trash_batch_id)"
+            )
 
 
 @contextmanager
@@ -340,16 +366,17 @@ _PROJECT_ROW_COLUMNS = """p.id, p.key, p.name, p.description, p.next_ticket_numb
     p.version, p.archived_at, p.deleted_at, p.created_at, p.updated_at,
     p.created_by, p.created_login, p.updated_by, p.updated_login"""
 _PROJECT_COLUMNS = f"""{_PROJECT_ROW_COLUMNS},
-    (SELECT count(1) FROM tickets WHERE project_id = p.id) AS ticket_count,
-    (SELECT count(1) FROM tickets WHERE project_id = p.id AND status NOT IN ('done','canceled')) AS open_ticket_count,
-    (SELECT count(1) FROM docs WHERE project_id = p.id) AS doc_count,
-    (SELECT count(1) FROM arcs WHERE project_id = p.id) AS arc_count"""
+    (SELECT count(1) FROM tickets WHERE project_id = p.id AND +deleted_at IS NULL) AS ticket_count,
+    (SELECT count(1) FROM tickets WHERE project_id = p.id AND +deleted_at IS NULL
+        AND status NOT IN ('done','canceled')) AS open_ticket_count,
+    (SELECT count(1) FROM docs WHERE project_id = p.id AND +deleted_at IS NULL) AS doc_count,
+    (SELECT count(1) FROM arcs WHERE project_id = p.id AND +deleted_at IS NULL) AS arc_count"""
 
 
 def _project(db, key):
     return _required(
         db.execute(
-            f"SELECT {_PROJECT_ROW_COLUMNS} FROM projects p WHERE key = ? AND deleted_at IS NULL",
+            f"SELECT {_PROJECT_ROW_COLUMNS} FROM projects p WHERE key = ? AND +deleted_at IS NULL",
             (key,),
         ).fetchone(),
         "project",
@@ -380,7 +407,7 @@ def _project_resource(row):
 
 def _project_detail(db, key):
     row = db.execute(
-        f"SELECT {_PROJECT_COLUMNS} FROM projects p WHERE p.key = ? AND p.deleted_at IS NULL",
+        f"SELECT {_PROJECT_COLUMNS} FROM projects p WHERE p.key = ? AND +p.deleted_at IS NULL",
         (key,),
     ).fetchone()
     return _project_resource(_required(row, "project", key))
@@ -392,7 +419,7 @@ def get_project(key):
 
 
 def list_projects(q, archived, limit, offset):
-    where, params = ["p.deleted_at IS NULL"], []
+    where, params = ["+p.deleted_at IS NULL"], []
     if archived != "all":
         where.append(
             "p.archived_at IS NOT NULL"
@@ -489,9 +516,12 @@ _PROJECT_REF = "p.id AS ref_id, p.key AS ref_key, p.name AS ref_name"
 _ARC_ROW_COLUMNS = """a.id, a.project_id, a.title, a.description, a.status, a.version,
     a.created_at, a.updated_at, a.created_by, a.created_login, a.updated_by, a.updated_login"""
 _ARC_COLUMNS = f"""{_ARC_ROW_COLUMNS}, {_PROJECT_REF},
-    (SELECT count(1) FROM tickets WHERE arc_id = a.id AND status = 'done') AS progress_done,
-    (SELECT count(1) FROM tickets WHERE arc_id = a.id AND status != 'canceled') AS progress_total"""
+    (SELECT count(1) FROM tickets WHERE arc_id = a.id AND +deleted_at IS NULL
+        AND status = 'done') AS progress_done,
+    (SELECT count(1) FROM tickets WHERE arc_id = a.id AND +deleted_at IS NULL
+        AND status != 'canceled') AS progress_total"""
 _ARC_FROM = "FROM arcs a JOIN projects p ON p.id = a.project_id"
+_ARC_ACTIVE = "+a.deleted_at IS NULL AND +p.deleted_at IS NULL"
 
 
 def _arc_resource(row):
@@ -510,7 +540,7 @@ def _arc(db, arc_id, expected_project=None):
     if not re.fullmatch(r"[0-9a-f]{32}", arc_id):
         raise _missing("arc", arc_id)
     row = db.execute(
-        f"SELECT {_ARC_COLUMNS} {_ARC_FROM} WHERE p.deleted_at IS NULL AND a.id = ?",
+        f"SELECT {_ARC_COLUMNS} {_ARC_FROM} WHERE {_ARC_ACTIVE} AND a.id = ?",
         (arc_id,),
     ).fetchone()
     row = _required(row, "arc", arc_id)
@@ -531,7 +561,7 @@ def get_arc(arc_id):
 def list_arcs(project_key, statuses, q, limit, offset):
     with _transaction() as db:
         project = _project(db, project_key)
-        where, params = ["a.project_id = ?"], [project["id"]]
+        where, params = [_ARC_ACTIVE, "a.project_id = ?"], [project["id"]]
         if statuses:
             where.append(f"a.status IN ({','.join('?' for _ in statuses)})")
             params.extend(statuses)
@@ -610,7 +640,10 @@ _TICKET_ROW_COLUMNS = """t.id, t.project_id, t.arc_id, t.number, t.title, t.body
 _TICKET_FIELDS = f"""{_PROJECT_REF}, {_HUMAN_KEY} AS key,
     (SELECT count(1) FROM comments WHERE ticket_id = t.id) AS comment_count,
     a.id AS arc_ref_id, a.title AS arc_ref_title, a.status AS arc_ref_status"""
-_TICKET_FROM = "FROM tickets t JOIN projects p ON p.id = t.project_id LEFT JOIN arcs a ON a.id = t.arc_id"
+# A ticket whose arc is trashed keeps arc_id but reads as unassigned until the arc is restored.
+_TICKET_FROM = """FROM tickets t JOIN projects p ON p.id = t.project_id
+    LEFT JOIN arcs a ON a.id = t.arc_id AND +a.deleted_at IS NULL"""
+_TICKET_ACTIVE = "+t.deleted_at IS NULL AND +p.deleted_at IS NULL"
 
 
 def _project_ref(row):
@@ -623,7 +656,7 @@ def _ticket(db, key):
         raise _missing("ticket", key)
     return _required(
         db.execute(
-            f"SELECT {_TICKET_ROW_COLUMNS}, {_TICKET_FIELDS} {_TICKET_FROM} WHERE p.deleted_at IS NULL AND p.key = ? AND t.number = ?",
+            f"SELECT {_TICKET_ROW_COLUMNS}, {_TICKET_FIELDS} {_TICKET_FROM} WHERE {_TICKET_ACTIVE} AND p.key = ? AND t.number = ?",
             (match[1], int(match[2])),
         ).fetchone(),
         "ticket",
@@ -700,7 +733,7 @@ def list_tickets(
 ):
     """One page in queue order. An insert never duplicates or skips a row within a walk;
     a status or priority change during a walk can move a ticket across the cursor."""
-    where, params = ["p.deleted_at IS NULL"], []
+    where, params = [_TICKET_ACTIVE], []
     cutoff = cursor[4] if cursor else _stamp(datetime.now(UTC) - ACTIVE_HORIZON)
     with _transaction() as db:
         if project is None:
@@ -710,7 +743,7 @@ def list_tickets(
             where.append("t.project_id = ?")
             params.append(project_row["id"])
         if arc == "none":
-            where.append("t.arc_id IS NULL")
+            where.append("a.id IS NULL")
         elif arc is not None:
             arc_row = _arc(db, arc, project_row if project is not None else None)
             where.append("t.arc_id = ?")
@@ -945,12 +978,13 @@ _DOC_ROW_COLUMNS = """d.id, d.project_id, d.title, d.body, d.created_at, d.updat
     d.created_by, d.created_login, d.updated_by, d.updated_login"""
 _DOC_COLUMNS = f"{_DOC_ROW_COLUMNS}, {_PROJECT_REF}"
 _DOC_FROM = "FROM docs d JOIN projects p ON p.id = d.project_id"
+_DOC_ACTIVE = "+d.deleted_at IS NULL AND +p.deleted_at IS NULL"
 
 
 def _doc(db, doc_id):
     return _required(
         db.execute(
-            f"SELECT {_DOC_COLUMNS} {_DOC_FROM} WHERE p.deleted_at IS NULL AND d.id = ?",
+            f"SELECT {_DOC_COLUMNS} {_DOC_FROM} WHERE {_DOC_ACTIVE} AND d.id = ?",
             (doc_id,),
         ).fetchone(),
         "doc",
@@ -971,7 +1005,7 @@ def _doc_resource(row):
 def list_docs(project_key, q, limit, offset):
     with _transaction() as db:
         project = _project(db, project_key)
-        where, params = ["d.project_id = ?"], [project["id"]]
+        where, params = [_DOC_ACTIVE, "d.project_id = ?"], [project["id"]]
         _search(where, params, q, "d.title", "d.body")
         return _page(
             db,
@@ -1321,7 +1355,10 @@ _EVENT_COLUMNS = """id, kind, ticket_id, ticket_key, title, project_key, author,
 def list_events(after, limit):
     with _transaction() as db:
         rows = db.execute(
-            f"SELECT {_EVENT_COLUMNS} FROM events WHERE id > ? ORDER BY id LIMIT ?",
+            f"""SELECT {_EVENT_COLUMNS} FROM events e WHERE id > ? AND NOT EXISTS (
+                    SELECT 1 FROM tickets t JOIN projects p ON p.id = t.project_id
+                    WHERE t.id = e.ticket_id AND NOT ({_TICKET_ACTIVE}))
+                ORDER BY id LIMIT ?""",
             (after, limit + 1),
         ).fetchall()
     items = []

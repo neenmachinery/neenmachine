@@ -120,7 +120,10 @@ OLD = "2026-01-01T00:00:00.000000Z"
 FLOOR = f"""
     CREATE TABLE projects (id TEXT PRIMARY KEY, key TEXT, updated_at TEXT, deleted_at TEXT);
     INSERT INTO projects VALUES ('p', 'NM', '{OLD}', NULL);
-    CREATE TABLE tickets (id TEXT PRIMARY KEY, title TEXT, updated_at TEXT, arc_id TEXT);
+    -- A table constraint: ADD COLUMN puts the new column text before it, not at the end.
+    CREATE TABLE tickets (
+        id TEXT PRIMARY KEY, title TEXT, updated_at TEXT, arc_id TEXT, UNIQUE (id, title)
+    );
     INSERT INTO tickets VALUES ('a', 'one', '{OLD}', 'r');
     CREATE TABLE ticket_labels (ticket_id TEXT, label TEXT);
     INSERT INTO ticket_labels VALUES ('a', 'ux');
@@ -459,3 +462,134 @@ def test_stop_requires_scheduler_lock_released(tmp_path, monkeypatch):
     lsof_reports(monkeypatch, "", ["4243"])
     with pytest.raises(AssertionError, match="scheduler.lock held by"):
         driver(tmp_path, port).stop()
+
+
+GROW = """
+    ALTER TABLE tickets ADD COLUMN deleted_at TEXT;
+    ALTER TABLE tickets ADD COLUMN trash_batch_id TEXT;
+"""
+GROWN = {("tickets", "deleted_at"), ("tickets", "trash_batch_id")}
+
+
+def test_verify_accepts_exactly_the_added_columns(tmp_path):
+    db, pre = migrated(tmp_path, GROW)
+    post = deploy.capture(db, base=pre)
+    assert post["tables"]["tickets"]["hash"] == pre["tables"]["tickets"]["hash"]
+    assert deploy.verify(pre, post, datetime.now(UTC), db, ADDED, GROWN) == {}
+
+
+def rebuilt_tickets(constraint):
+    """tickets with the grown columns, rebuilt so only its sql text differs."""
+    return f"""
+        CREATE TABLE rebuilt (
+            id TEXT PRIMARY KEY, title TEXT, updated_at TEXT,
+            arc_id TEXT, deleted_at TEXT, trash_batch_id TEXT, {constraint}
+        );
+        INSERT INTO rebuilt(rowid, id, title, updated_at, arc_id)
+            SELECT rowid, id, title, updated_at, arc_id FROM tickets;
+        DROP TABLE tickets;
+        ALTER TABLE rebuilt RENAME TO tickets;
+    """
+
+
+# Each expansion the driver must refuse: (migration script, expected columns, message).
+REFUSED = {
+    "a declared column missing": (
+        "ALTER TABLE tickets ADD COLUMN deleted_at TEXT;",
+        GROWN,
+        "tickets: added",
+    ),
+    "an undeclared column": (
+        GROW + "ALTER TABLE tickets ADD COLUMN x TEXT;",
+        GROWN,
+        "tickets: added",
+    ),
+    "a column on an undeclared table": (
+        GROW + "ALTER TABLE events ADD COLUMN x TEXT;",
+        GROWN,
+        "pre-existing schema sql changed",
+    ),
+    "a column with a default": (
+        GROW.replace("deleted_at TEXT", "deleted_at TEXT DEFAULT 'x'"),
+        GROWN,
+        "not plain",
+    ),
+    "an added column set": (
+        GROW + "UPDATE tickets SET trash_batch_id = 'b';",
+        GROWN,
+        "added column set",
+    ),
+    "an old column changed over the pre columns": (
+        GROW + "UPDATE tickets SET title = 'two';",
+        GROWN,
+        "unexplained row diff",
+    ),
+    "sql changed beyond the added columns": (
+        rebuilt_tickets("UNIQUE(id,title)"),
+        GROWN,
+        "sql changed beyond the added columns",
+    ),
+    "a row in an added table": (
+        "INSERT INTO saved_views(id) VALUES ('v');",
+        frozenset(),
+        "added table saved_views has rows",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", REFUSED.values(), ids=REFUSED)
+def test_verify_refuses_anything_but_plain_added_columns(tmp_path, case):
+    script, columns, message = case
+    db, pre = migrated(tmp_path, script)
+    post = deploy.capture(db, base=pre)
+    with pytest.raises(AssertionError, match=message):
+        deploy.verify(pre, post, datetime.now(UTC), db, ADDED, columns)
+
+
+def test_verify_refuses_rows_not_hashed_over_the_pre_columns(tmp_path):
+    db, pre = migrated(tmp_path, GROW)
+    with pytest.raises(AssertionError, match="not hashed over the pre columns"):
+        deploy.verify(pre, deploy.capture(db), datetime.now(UTC), db, ADDED, GROWN)
+
+
+# What the trash schema release adds to a tasks.db: the deploy's --added and --added-columns.
+TRASH_ADDED = {
+    ("table", "task_trash_batches"),
+    ("index", "sqlite_autoindex_task_trash_batches_1"),
+    *(("index", f"{t}_trash") for t in ("projects", "arcs", "tickets", "docs")),
+}
+TRASH_COLUMNS = {("projects", "trash_batch_id")} | {
+    (t, c)
+    for t in ("arcs", "tickets", "docs")
+    for c in ("deleted_at", "trash_batch_id")
+}
+
+
+def test_the_trash_migration_passes_verify_with_its_deploy_arguments(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path / "data"))
+    storage.initialize()
+    db = tmp_path / "data/tasks/tasks.db"
+    with closing(sqlite3.connect(db)) as c, c:  # back to the shape before trash
+        for kind, name in TRASH_ADDED - {
+            ("index", "sqlite_autoindex_task_trash_batches_1")
+        }:
+            c.execute(f"DROP {kind.upper()} {name}")
+        for table, column in sorted(TRASH_COLUMNS):
+            c.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+    pre = deploy.capture(db)
+    storage.initialize()
+    post = deploy.capture(db, base=pre)
+    assert (
+        deploy.verify(pre, post, datetime.now(UTC), db, TRASH_ADDED, TRASH_COLUMNS)
+        == {}
+    )
+
+
+@pytest.mark.parametrize("value", ["tickets", "tickets:", ":a", "tickets:a,"])
+def test_added_columns_must_be_table_colon_columns(value, capsys):
+    argv = ["--target", "0" * 40, "--rollback", "1" * 40, "--snapshots", "/nonexistent"]
+    with pytest.raises(SystemExit) as exit:
+        deploy.main([*argv, "--added", "table:x", "--added-columns", value])
+    assert exit.value.code == 2 and "expected TABLE:COL" in capsys.readouterr().err

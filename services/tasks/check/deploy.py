@@ -2,13 +2,18 @@
 
 Run with the deploy checkout's Python from a clean checkout of the target, so
 the driver file survives the checkout it makes in --repo. --added names every
-object the target's startup adds (repeat it; TYPE:NAME as in sqlite_schema);
-nothing else may appear or change:
+object the target's startup adds (repeat it; TYPE:NAME as in sqlite_schema).
+--added-columns names the plain nullable columns it appends to one existing
+table (repeat per table; TABLE:COL[,COL...]): that table's sql must equal the
+old sql once each `, COL TYPE` definition is removed, old rows must be equal
+over the old columns, and every added column must be NULL. Added tables must
+be empty. Nothing else may appear or change:
 
   python deploy.py --repo <deploy> --target SHA --rollback SHA \
       --snapshots /Volumes/nm-data/backups \
       --added table:saved_views --added index:sqlite_autoindex_saved_views_1 \
-      --added index:sqlite_autoindex_saved_views_2  preflight only
+      --added index:sqlite_autoindex_saved_views_2 \
+      --added-columns docs:deleted_at,trash_batch_id  preflight only
   ... --apply                                         preflight, stop tasks,
       capture, snapshot + verify, checkout target, up, verify schema / rows /
       scheduler lock / schedule, read-only probes; on failure restore the
@@ -209,7 +214,10 @@ def reader(db, live=False):
         yield c
 
 
-def capture(db, live=False):
+def capture(db, live=False, base=None):
+    """Integrity, schema and per-row hashes. With `base` (an earlier capture), a table the base
+    has hashes over the base's columns, so appending columns keeps every old row hash, and
+    `extra_not_null` counts rows where an appended column is not NULL."""
     with reader(db, live) as c:
         integrity = [r[0] for r in c.execute("PRAGMA integrity_check")]
         fk = [list(r) for r in c.execute("PRAGMA foreign_key_check")]
@@ -221,14 +229,40 @@ def capture(db, live=False):
         names = "SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name"
         for (t,) in c.execute(names).fetchall():
             assert re.fullmatch("[a-z_]+", t), t
+            columns = [list(r) for r in c.execute(f'PRAGMA table_xinfo("{t}")')]
+            names = [col[1] for col in columns]
+            hashed = (
+                base["tables"][t]["hashed"]
+                if t in (base or {}).get("tables", {})
+                else names
+            )
+            assert set(hashed) <= set(names), f"{t} lost columns"
+            projection = ",".join(f'"{n}"' for n in hashed)
             rows = {
                 str(r[0]): hashlib.sha256(
                     json.dumps(r[1:], default=repr).encode()
                 ).hexdigest()
-                for r in c.execute(f'SELECT rowid,* FROM "{t}" ORDER BY rowid')
+                for r in c.execute(
+                    f'SELECT rowid,{projection} FROM "{t}" ORDER BY rowid'
+                )
             }
             whole = hashlib.sha256(json.dumps(list(rows.items())).encode())
-            tables[t] = {"count": len(rows), "hash": whole.hexdigest(), "rows": rows}
+            extra = [f'"{n}" IS NOT NULL' for n in names if n not in hashed]
+            extra_not_null = (
+                c.execute(
+                    f'SELECT count(1) FROM "{t}" WHERE {" OR ".join(extra)}'
+                ).fetchone()[0]
+                if extra
+                else 0
+            )
+            tables[t] = {
+                "count": len(rows),
+                "hash": whole.hexdigest(),
+                "rows": rows,
+                "columns": columns,
+                "hashed": hashed,
+                "extra_not_null": extra_not_null,
+            }
             if t in GONE:
                 keyed = f'SELECT rowid, "{GONE[t][0]}" FROM "{t}"'
                 tables[t]["keys"] = {str(r): k for r, k in c.execute(keyed)}
@@ -274,14 +308,46 @@ def _unexplained_delete(c, table, keys, rowid, after, pruned):
     return not c.execute(GONE[table][1], params).fetchone()
 
 
-def verify(pre, post, since, db, added):
-    """The target only added `added`; old rows changed only by writes after since."""
+def _grown(pre, post, table, columns, old_sql, new_sql):
+    """`table` only gained `columns`, appended as plain nullable columns that are all NULL."""
+    a, b = pre["tables"][table]["columns"], post["tables"][table]["columns"]
+    assert b[: len(a)] == a, f"{table}: existing columns changed"
+    appended = b[len(a) :]
+    got = [col[1] for col in appended]
+    assert len(got) == len(columns) and set(got) == columns, f"{table}: added {got}"
+    # table_xinfo row: cid, name, type, notnull, dflt_value, pk, hidden
+    assert all(col[3:] == [0, None, 0, 0] for col in appended), f"{table}: not plain"
+    # ADD COLUMN inserts `, name TYPE` after the last column, before table constraints.
+    for col in appended:
+        definition = f", {col[1]} {col[2]}"
+        assert new_sql.count(definition) == 1, f"{table}: {definition!r} not found once"
+        new_sql = new_sql.replace(definition, "")
+    assert new_sql == old_sql, f"{table}: sql changed beyond the added columns"
+    assert post["tables"][table]["extra_not_null"] == 0, f"{table}: added column set"
+
+
+def verify(pre, post, since, db, added, added_columns=frozenset()):
+    """The target only added `added` and the (table, column) pairs `added_columns`; old rows
+    changed only by writes after since. `post` must be captured with base=pre."""
     assert post["integrity"] == ["ok"] and post["fk"] == [], "integrity or fk"
     old = {(r[0], r[1]): r for r in pre["schema"]}
     new = {(r[0], r[1]): r for r in post["schema"]}
     assert new.keys() - old.keys() == added, f"added {sorted(new.keys() - old.keys())}"
     assert old.keys() <= new.keys(), f"removed {sorted(old.keys() - new.keys())}"
-    assert all(old[k] == new[k] for k in old), "pre-existing schema sql changed"
+    grown = {}
+    for table, column in added_columns:
+        grown.setdefault(table, set()).add(column)
+    for table, columns in grown.items():
+        key = ("table", table)
+        _grown(pre, post, table, columns, old[key][3], new[key][3])
+    same = [k for k in old if not (k[0] == "table" and k[1] in grown)]
+    assert all(old[k] == new[k] for k in same), "pre-existing schema sql changed"
+    assert all(
+        post["tables"][t]["hashed"] == v["hashed"] for t, v in pre["tables"].items()
+    ), "post rows not hashed over the pre columns"
+    for kind, name in added:
+        if kind == "table" and name not in VOLATILE:
+            assert post["tables"][name]["count"] == 0, f"added table {name} has rows"
     after = iso(since)
     pruned = iso(now() - CHANGE_RETENTION)
     diffs = {}
@@ -395,6 +461,7 @@ class Deploy:
     ticket: str
     local: bool
     added: frozenset
+    added_columns: frozenset = frozenset()
 
     def git(self, *args, check=True):
         return run("git", "-C", str(self.repo), *args, check=check)
@@ -531,6 +598,9 @@ class Deploy:
         assert cap["integrity"] == ["ok"] and cap["fk"] == [], summary(cap)
         names = {(r[0], r[1]) for r in cap["schema"]}
         assert not names & self.added, "new objects already present"
+        for table, column in self.added_columns:
+            present = {col[1] for col in cap["tables"][table]["columns"]}
+            assert column not in present, f"{table}.{column} already present"
         self.lock_held_only_by(self.pid())
         note(f"preflight PASS: free {free >> 30} GiB; live capture {summary(cap)}")
 
@@ -564,7 +634,8 @@ class Deploy:
             downtime = (healthy - stopped).total_seconds()
             note(f"DOWNTIME END {iso(healthy)}; {downtime:.1f}s")
             self.ops(self.target)
-            verify(cap, capture(self.db, live=True), stopped, self.db, self.added)
+            post = capture(self.db, live=True, base=cap)
+            verify(cap, post, stopped, self.db, self.added, self.added_columns)
             self.scheduler()
             cli = self.repo / "web/public/tasks/cli"
             note(probe_tasks(self.tasks_origin, cli, self.project, self.ticket))
@@ -615,6 +686,11 @@ def build(args):
         ticket=args.ticket,
         local=args.local,
         added=frozenset(args.added),
+        added_columns=frozenset(
+            (table, column)
+            for table, columns in args.added_columns
+            for column in columns
+        ),
     )
 
 
@@ -625,10 +701,18 @@ def schema_object(value):
     return kind, name
 
 
+def table_columns(value):
+    table, _, columns = value.partition(":")
+    names = columns.split(",")
+    if not table or not all(names):
+        raise argparse.ArgumentTypeError(f"expected TABLE:COL[,COL...], got {value!r}")
+    return table, names
+
+
 def main(argv):
     if argv[:1] == ["verify-snapshot"]:
         db, cap = verify_snapshot(Path(argv[1]).resolve())
-        live = capture(db, live=True)
+        live = capture(db, live=True, base=cap)
         assert live["integrity"] == ["ok"] and live["fk"] == []
         differ = sorted(
             t
@@ -661,6 +745,14 @@ def main(argv):
         required=True,
         metavar="TYPE:NAME",
         help="a schema object the target adds (repeat for each)",
+    )
+    p.add_argument(
+        "--added-columns",
+        type=table_columns,
+        action="append",
+        default=[],
+        metavar="TABLE:COL[,COL...]",
+        help="nullable columns the target appends to one table (repeat per table)",
     )
     args = p.parse_args(argv)
     for sha in (args.target, args.rollback):
