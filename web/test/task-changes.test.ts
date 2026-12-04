@@ -23,6 +23,8 @@ function server() {
   const tickets = new Map<string, Ticket>()
   const changes: TaskChange[] = []
   let pruned = 0, failing = false
+  // The next request whose path and query contain this text fails once.
+  let failOnce: string | null = null
   const requests: string[] = []
   // A cursor keeps the queue position of the row it was made from, as the server's keyset cursor does.
   const cursors = new Map<string, Ticket>()
@@ -47,6 +49,10 @@ function server() {
     const route = url.pathname.replace('/tasks/api', '')
     requests.push(`${init.method ?? 'GET'} ${route}${url.search}`)
     if (failing) return Response.json({ detail: 'down' }, { status: 503 })
+    if (failOnce && `${route}${url.search}`.includes(failOnce)) {
+      failOnce = null
+      return Response.json({ detail: 'down' }, { status: 503 })
+    }
     if (route === '/changes') {
       const high = changes.length
       const after = url.searchParams.get('after')
@@ -95,6 +101,7 @@ function server() {
     tickets, changes, requests, write, edit, rename, arcs, arcWrite,
     prune: () => { pruned = changes.length },
     fail: (value: boolean) => { failing = value },
+    failOnce: (match: string) => { failOnce = match },
   }
 }
 
@@ -276,6 +283,29 @@ test('arc trash and restore move its tickets through arc filters and count ticke
     await a.tick()
     expect(a.labels()).toEqual(['NM-1 -'])
     expect(a.states.at(-1)?.updates).toBe(0)
+  } finally { a.close() }
+})
+
+test('arc trash whose list read fails once still moves its tickets out of the arc list on the retry', async () => {
+  const api = server()
+  const arcA = { id: 'a'.repeat(32), title: 'arc a', status: 'active' as const }
+  api.arcs.set(arcA.id, { ...arcA, trashed: false })
+  api.write(make(1), 'create')
+  for (let n = 2; n <= 4; n++) api.write(make(n, { arc: arcA }), 'create')
+  // Scrolled down arc a's list: its tickets leave it when the arc is trashed.
+  const a = await tab(4, { atTop: () => false, list: `/tickets?limit=50&project=NM&arc=${arcA.id}` })
+  try {
+    await until(() => a.timers.length === 1)
+    expect(a.labels()).toEqual(['NM-4 arc a', 'NM-3 arc a', 'NM-2 arc a'])
+
+    api.arcWrite(arcA.id, 'trash')
+    // The list's check of which changed tickets it still holds fails once.
+    api.failOnce('id=')
+    await a.tick()
+    expect(a.states.at(-1)?.paused).toBe('failed')
+    await a.tick()
+    expect(a.states.at(-1)?.paused).toBe(null)
+    expect(a.states.at(-1)?.updates).toBe(3)
   } finally { a.close() }
 })
 
