@@ -45,6 +45,66 @@ _TRASH_ENTRIES = """
     FROM entries"""
 
 
+# Trashed folders do not reserve their name: uniqueness covers active siblings only.
+_FOLDERS = """(
+    id TEXT PRIMARY KEY,
+    parent_id TEXT REFERENCES folders(id),
+    name TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    deleted_at TEXT,
+    trash_batch_id TEXT
+)"""
+_FOLDER_FIELDS = [
+    "id",
+    "parent_id",
+    "name",
+    "created_at",
+    "deleted_at",
+    "trash_batch_id",
+]
+_FOLDER_INDEXES = (
+    """CREATE UNIQUE INDEX IF NOT EXISTS folders_root_name
+       ON folders (coalesce(parent_id, ''), name) WHERE deleted_at IS NULL""",
+    "CREATE INDEX IF NOT EXISTS folders_trash ON folders (deleted_at, trash_batch_id)",
+)
+
+
+def folders_rebuilt(db: sqlite3.Connection):
+    """True when folders has no table UNIQUE and folders_root_name is the active-sibling index."""
+    indexes = {row[1]: row for row in db.execute("PRAGMA index_list(folders)")}
+    if any(row[3] == "u" for row in indexes.values()):
+        return False
+    if "folders_root_name" not in indexes:
+        return True  # The table is new; its indexes come next.
+    keys = [
+        row[1] for row in db.execute("PRAGMA index_xinfo(folders_root_name)") if row[5]
+    ]
+    # cid -2 is the coalesce(parent_id, '') expression; the old index keyed name alone.
+    return keys == [-2, 2] and indexes["folders_root_name"][4] == 1
+
+
+def _rebuild_folders(db: sqlite3.Connection):
+    """SQLite's 12-step rebuild, inside the caller's transaction with foreign keys off."""
+    if db.execute("PRAGMA foreign_keys").fetchone()[0]:
+        raise sqlite3.OperationalError("foreign keys must be off to rebuild folders")
+    found = [row[1] for row in db.execute("PRAGMA table_xinfo(folders)")]
+    if found != _FOLDER_FIELDS:
+        raise sqlite3.OperationalError(f"unexpected folders columns {found}")
+    columns = ", ".join(["rowid", *_FOLDER_FIELDS])
+    db.execute(f"CREATE TABLE folders_new {_FOLDERS}")
+    db.execute(f"INSERT INTO folders_new ({columns}) SELECT {columns} FROM folders")
+    db.execute("DROP TABLE folders")
+    db.execute("ALTER TABLE folders_new RENAME TO folders")
+    for index in _FOLDER_INDEXES:
+        db.execute(index)
+    problems = db.execute("PRAGMA foreign_key_check").fetchall()
+    integrity = [row[0] for row in db.execute("PRAGMA integrity_check")]
+    if problems or integrity != ["ok"]:
+        raise sqlite3.IntegrityError(
+            f"folders rebuild left {len(problems)} foreign key problems; integrity {integrity[:3]}"
+        )
+
+
 class FolderNotFound(Exception):
     pass
 
@@ -132,9 +192,10 @@ class Storage:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA synchronous=FULL")
         db.create_function("casefold", 1, str.casefold, deterministic=True)
-        db.execute("PRAGMA foreign_keys=ON")
+        # The folders rebuild drops a parent table; foreign keys can only change outside a transaction.
+        db.execute("PRAGMA foreign_keys=OFF")
         with db:
-            db.executescript("""
+            db.executescript(f"""
                 BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS files (
                     id TEXT PRIMARY KEY,
@@ -145,15 +206,7 @@ class Storage:
                     created_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS files_sha256 ON files (sha256);
-                CREATE TABLE IF NOT EXISTS folders (
-                    id TEXT PRIMARY KEY,
-                    parent_id TEXT REFERENCES folders(id),
-                    name TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    UNIQUE (parent_id, name)
-                );
-                CREATE UNIQUE INDEX IF NOT EXISTS folders_root_name
-                    ON folders (name) WHERE parent_id IS NULL;
+                CREATE TABLE IF NOT EXISTS folders {_FOLDERS};
                 CREATE TABLE IF NOT EXISTS artifact_trash_batches (
                     id TEXT PRIMARY KEY,
                     root_type TEXT,
@@ -206,9 +259,14 @@ class Storage:
                 for column in ("deleted_at", "trash_batch_id"):
                     if column not in columns:
                         db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
-                db.execute(
-                    f"CREATE INDEX IF NOT EXISTS {table}_trash ON {table} (deleted_at, trash_batch_id)"
-                )
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS files_trash ON files (deleted_at, trash_batch_id)"
+            )
+            if not folders_rebuilt(db):
+                _rebuild_folders(db)
+            for index in _FOLDER_INDEXES:
+                db.execute(index)
+        db.execute("PRAGMA foreign_keys=ON")
 
     def blob_path(self, sha: str) -> Path:
         return self.root / sha[:2] / sha
@@ -337,23 +395,14 @@ class Storage:
         return path
 
     @contextmanager
-    def _unique_folder_write(self, name: str, parent_id: str | None):
+    def _unique_folder_write(self):
         try:
             with self.db:
                 yield
         except sqlite3.IntegrityError as exc:
             if exc.sqlite_errorcode != sqlite3.SQLITE_CONSTRAINT_UNIQUE:
                 raise
-            # A trashed folder keeps its name until it is restored or deleted permanently.
-            trashed = self.db.execute(
-                "SELECT 1 FROM folders WHERE parent_id IS ? AND name = ? AND deleted_at IS NOT NULL",
-                (parent_id, name),
-            ).fetchone()
-            raise FolderConflict(
-                "A folder with that name is in Trash"
-                if trashed
-                else "A folder with that name already exists here"
-            ) from exc
+            raise FolderConflict("A folder with that name already exists here") from exc
 
     def create_folder(self, name: str, parent_id: str | None):
         self.get_folder(parent_id)
@@ -363,7 +412,7 @@ class Storage:
             "name": name,
             "created_at": _created_at(),
         }
-        with self._unique_folder_write(name, parent_id):
+        with self._unique_folder_write():
             self.db.execute(
                 """INSERT INTO folders (id, parent_id, name, created_at)
                    VALUES (:id, :parent_id, :name, :created_at)""",
@@ -378,7 +427,7 @@ class Storage:
         ):
             raise FolderConflict("Cannot move a folder into itself or a descendant")
         folder.update(changes)
-        with self._unique_folder_write(folder["name"], folder["parent_id"]):
+        with self._unique_folder_write():
             self.db.execute(
                 "UPDATE folders SET name = :name, parent_id = :parent_id WHERE id = :id",
                 folder,
@@ -560,7 +609,7 @@ class Storage:
                 taken = {
                     other[0]
                     for other in self.db.execute(
-                        "SELECT name FROM folders WHERE parent_id IS ? AND id != ?",
+                        "SELECT name FROM folders WHERE parent_id IS ? AND id != ? AND deleted_at IS NULL",
                         (parent, root),
                     )
                 }

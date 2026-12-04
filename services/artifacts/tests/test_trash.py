@@ -100,9 +100,13 @@ def test_trash_entry_restore_and_purge_through_api(client):
     assert client.get(f"{_API}/files").json()["folders"] == []
     assert trash_ids(client, q="BO") == [entry["id"]]
     assert trash_ids(client, q="inner") == []
-    conflict = client.post(f"{_API}/folders", json={"name": "box"})
-    assert conflict.status_code == 409
-    assert conflict.json()["detail"] == "A folder with that name is in Trash"
+    # A trashed folder does not reserve its name; active names stay unique.
+    again = folder(client, "box")
+    duplicate = client.post(f"{_API}/folders", json={"name": "box"})
+    assert duplicate.status_code == 409
+    assert duplicate.json()["detail"] == "A folder with that name already exists here"
+    again_entry = trash(client, "folders", again["id"])
+    assert client.delete(f"{_API}/trash/{again_entry['id']}").status_code == 204
 
     restored = restore(client, entry["id"])
     assert restored == {
@@ -242,6 +246,17 @@ def test_only_folder_sibling_collisions_rename(client):
         ("x" * 87 + " (restored 2)", long, None, []),
     ]
     assert all(len(r["name"]) <= 100 for r in restored)
+
+    holder = folder(client, "holder")
+    drafts = folder(client, "drafts", holder["id"])
+    batch = trash(client, "folders", drafts["id"])["id"]
+    folder(client, "drafts", holder["id"])
+    back = restore(client, batch)
+    assert (back["name"], back["renamed_from"], back["parent_id"]) == (
+        "drafts (restored)",
+        "drafts",
+        holder["id"],
+    ), "restore into an occupied slot in the original folder renames"
 
     box = folder(client, "box")
     first = upload(client, "same.txt", b"1", box["id"])
