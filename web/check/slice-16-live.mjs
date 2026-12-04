@@ -271,7 +271,9 @@ async function runCell(browser, options, origin, request, json, cell) {
     const button = (value) => page.getByRole('button', { name: value, exact: true })
     const fileRow = () => page.getByRole('link', { name: new RegExp(`^${filename.replace('.', '\\.')}`) })
     const folderRow = () => page.getByRole('link', { name: new RegExp(`^${name}`) })
+    // Trash sits beside the top-level breadcrumb.
     const openTrash = async () => {
+      await go('/artifacts')
       await page.getByRole('link', { name: 'trash', exact: true }).click()
       await page.getByRole('searchbox', { name: 'search trash by name' }).waitFor()
     }
@@ -333,7 +335,7 @@ async function runCell(browser, options, origin, request, json, cell) {
       const evidence = join(homedir(), '.zeta/scratch/neenmachine/ux-system/slice-16/failures')
       await mkdir(evidence, { recursive: true })
       await context.pages()[0]?.screenshot({ path: join(evidence, `${cell.replaceAll(' ', '-')}.png`) }).catch(() => {})
-      console.error(error.message.split('\n')[0])
+      console.error(error.message.split('\n').slice(0, 3).join(' | '))
     }
   } finally {
     await context.close().catch(() => failures.push('browser context close failed'))

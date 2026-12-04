@@ -289,7 +289,7 @@ function Browser() {
           </Menu>
         )}
       </>}>
-        <Link className="button artifact-trash" to={trashUrl} aria-label="trash" title="trash"><Glyph name="trash" /><span className="label">trash</span></Link>
+        {!data.folder && <Link className="button artifact-trash" to={trashUrl} aria-label="trash" title="trash"><Glyph name="trash" /><span className="label">trash</span></Link>}
         <div ref={searchBox} className="artifact-search" role="search">
           {/* The scope control says where; the folder name would not fit the box on a phone. */}
           <SearchField value={query} onChange={setQuery} label={everywhere ? 'search all file names' : current ? 'search file names in this folder' : 'search top-level file names'}
