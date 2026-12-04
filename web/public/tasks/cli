@@ -22,10 +22,12 @@ COMMANDS = """commands (use tk RESOURCE COMMAND --help for all options):
   project archive KEY | unarchive KEY | rm KEY --yes
   arc list PROJECT | show ID | create PROJECT TITLE | edit ID | delete ID --yes
   ticket list [--project KEY] [--arc ID] [--view active|history] [--cursor C]
+  ticket list --view-name NAME [--cursor C]
   ticket show KEY | create PROJECT TITLE | edit KEY
   ticket comment KEY (--body TEXT | --body-file PATH) | comments KEY | delete KEY
   ticket bulk-edit KEY... [--status S] [--priority P] [--arc ID | --no-arc]
   doc list PROJECT | show ID | create PROJECT TITLE | edit ID | delete ID
+  view list | show NAME | create NAME | edit NAME [--name NEW] | delete NAME
 
   arc create/edit accepts --body TEXT or --body-file PATH for its description.
   ticket create accepts repeatable --label LABEL and --link URL.
@@ -33,7 +35,10 @@ COMMANDS = """commands (use tk RESOURCE COMMAND --help for all options):
   --add-link URL, and --remove-link URL. --body-file - reads stdin.
   ticket bulk-edit accepts repeatable --add-label and --remove-label. it changes
   every listed ticket or none: if any ticket changed since tk read it, nothing
-  is written and each ticket's outcome is reported."""
+  is written and each ticket's outcome is reported.
+  a view is a saved ticket filter, named by its name (any case) or ID. view
+  create/edit accept the ticket list filters; edit with any filter replaces
+  the whole filter. ticket list --view-name lists that view's tickets."""
 
 
 class Failure(Exception):
@@ -69,6 +74,7 @@ def parser():
         "arc": "list show create edit delete",
         "ticket": "list show create edit bulk-edit comment comments delete",
         "doc": "list show create edit delete",
+        "view": "list show create edit delete",
     }.items():
         sub = groups.add_parser(resource).add_subparsers(dest="action", required=True)
         for action in commands.split():
@@ -83,18 +89,18 @@ def parser():
                     p.add_argument(
                         "--all", action="store_true", help="include archived"
                     )
-                else:
-                    p.add_argument("--project", metavar="KEY")
-                    p.add_argument("--arc", metavar="ID")
-                    p.add_argument("--status", choices=STATUSES, action="append")
-                    p.add_argument("--priority", choices=PRIORITIES, action="append")
-                    p.add_argument("--label", action="append")
-                    p.add_argument(
-                        "--view",
-                        choices=("active", "history"),
-                        help="default: all tickets. active: open, or done/canceled updated in the last 7 days. history: done/canceled older than that.",
-                    )
+                elif resource == "ticket":
+                    ticket_filters(p)
+                    p.add_argument("--view-name", metavar="NAME", help="a saved view")
                     p.add_argument("--cursor", help="next_cursor of the previous page")
+            elif resource == "view":
+                p.add_argument("identifier", metavar="NAME")
+                if action in {"create", "edit"}:
+                    p.add_argument("--search", metavar="TEXT")
+                    ticket_filters(p)
+                if action == "edit":
+                    p.add_argument("--name")
+                continue
             elif action == "create" and resource != "project":
                 p.add_argument("project", metavar="PROJECT")
             elif action == "bulk-edit":
@@ -143,6 +149,19 @@ def parser():
             if action == "rm" or (resource == "arc" and action == "delete"):
                 p.add_argument("--yes", action="store_true", required=True)
     return root
+
+
+def ticket_filters(p):
+    p.add_argument("--project", metavar="KEY")
+    p.add_argument("--arc", metavar="ID")
+    p.add_argument("--status", choices=STATUSES, action="append")
+    p.add_argument("--priority", choices=PRIORITIES, action="append")
+    p.add_argument("--label", action="append")
+    p.add_argument(
+        "--view",
+        choices=("active", "history"),
+        help="default: all tickets. active: open, or done/canceled updated in the last 7 days. history: done/canceled older than that.",
+    )
 
 
 def origin(value):
@@ -259,6 +278,8 @@ def api_error(response, show):
         body = {}
     code = body.get("code")
     detail = body.get("detail")
+    if code == "duplicate_view_name":
+        fix = "choose another view name."
     if code == "bad_cursor":
         fix = "pass next_cursor from the previous page of the same command."
     if code == "stale_update" and show:
@@ -292,7 +313,7 @@ class Tasks:
     def request(self, method, path, *, payload=None, query=None):
         url = f"{self.server}/tasks/api{path}"
         if query:
-            url += "?" + urlencode(query, doseq=True)
+            url += ("&" if "?" in path else "?") + urlencode(query, doseq=True)
         headers = {"Accept": "application/json"}
         if method != "GET":
             if self.author:
@@ -348,6 +369,18 @@ def edit_array(changes, current, field, key, additions, removals):
         changes[field] = list(values.values())
 
 
+def ticket_filter(values):
+    """The ticket filter the flags name, keyed by the ticket list's query parameters."""
+    found = {
+        key: values[key]
+        for key in ("project", "arc", "status", "priority", "label", "view")
+        if key in values
+    }
+    if "search" in values:
+        found["q"] = values["search"]
+    return found
+
+
 def execute(args, config):
     if args.resource == "configure":
         return configure(config, args.origin)
@@ -378,6 +411,10 @@ def execute(args, config):
     }
     if resource == "arc" and "body" in options:
         options["description"] = options.pop("body")
+    if resource == "view":
+        options = {"name": values["name"]} if "name" in values else {}
+        if ticket_filter(values):
+            options["filter"] = ticket_filter(values)
     if resource == "ticket":
         if "arc" in values:
             options["arc_id"] = values["arc"]
@@ -412,6 +449,20 @@ def execute(args, config):
             path = f"{parent}/{resource}s"
         elif resource == "project" and args.all:
             query["archived"] = "all"
+        elif resource == "ticket" and "view_name" in values:
+            if ticket_filter(values):
+                raise Failure(
+                    2,
+                    "usage",
+                    "--view-name cannot be combined with filter options.",
+                    "drop the filter options or --view-name.",
+                )
+            saved = client.request("GET", f"/views/{quote(args.view_name, safe='')}")
+            if not isinstance(saved.get("query"), str):
+                raise bad_response(200)
+            path += f"?{saved['query']}" if saved["query"] else ""
+            if "cursor" in values:
+                query["cursor"] = args.cursor
         elif resource == "ticket":
             if project is not None:
                 query["project"] = project
@@ -428,6 +479,9 @@ def execute(args, config):
         return client.request("GET", path, query=query)
     if action == "show":
         return client.request("GET", item)
+    if action == "create" and resource == "view":
+        options = {"name": identifier, "filter": ticket_filter(values)}
+        return client.request("POST", "/views", payload=options)
     if action == "create":
         path = "/projects" if resource == "project" else f"{parent}/{resource}s"
         if resource == "project":
@@ -502,7 +556,8 @@ def execute(args, config):
         raise bad_response(200) from None
     if deleting:
         client.request("DELETE", item, query={token: precondition})
-        return {"deleted": current.get("key", current.get("id", identifier))}
+        name = current.get("key", current.get("name", current.get("id", identifier)))
+        return {"deleted": name}
     return client.request("PATCH", item, payload={token: precondition, **options})
 
 
@@ -510,6 +565,7 @@ LIST_COLUMNS = {
     "project": ("key", "archived", "name"),
     "ticket": ("key", "status", "priority", "title"),
     "doc": ("id", "title"),
+    "view": ("id", "name", "url"),
 }
 
 

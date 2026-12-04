@@ -1,15 +1,19 @@
-"""Deploy driver for tasks slice 18 (the task_changes schema, PR #154).
+"""Deploy driver for a tasks release that adds schema objects to tasks.db.
 
 Run with the deploy checkout's Python from a clean checkout of the target, so
-the driver file survives the checkout it makes in --repo:
+the driver file survives the checkout it makes in --repo. --added names every
+object the target's startup adds (repeat it; TYPE:NAME as in sqlite_schema);
+nothing else may appear or change:
 
-  python slice18_deploy.py --repo <deploy> --target SHA --rollback SHA \
-      --snapshots /Volumes/nm-data/backups            preflight only
+  python deploy.py --repo <deploy> --target SHA --rollback SHA \
+      --snapshots /Volumes/nm-data/backups \
+      --added table:saved_views --added index:sqlite_autoindex_saved_views_1 \
+      --added index:sqlite_autoindex_saved_views_2  preflight only
   ... --apply                                         preflight, stop tasks,
       capture, snapshot + verify, checkout target, up, verify schema / rows /
       scheduler lock / schedule, read-only probes; on failure restore the
       snapshot, check out the rollback and bring it up again
-  python slice18_deploy.py verify-snapshot <snapshot dir>
+  python deploy.py verify-snapshot <snapshot dir>
       read-only: snapshot files still match their manifest; live db vs capture
 
 Origins come from the repo .env at run time (NM_GATEWAY_PORT, NM_PAGES_ORIGIN);
@@ -47,25 +51,54 @@ from urllib.error import HTTPError
 from nm_core.config import data_dir, load_env
 from nm_core.manifest import discover
 
-# Objects the target's startup adds; nothing else may appear or change.
-ADDED = {
-    ("table", "task_changes"),
-    ("index", "task_changes_occurred"),
-    ("table", "run_receipts"),
-    ("index", "run_receipts_finished"),
-    ("table", "schedule_runs"),
-    ("index", "sqlite_autoindex_schedule_runs_1"),
-}
 # A pre-existing row may differ only when this column shows a write after stop.
 STAMPED = {
-    "projects": "updated_at",
+    "projects": "coalesce(deleted_at, updated_at)",  # a project delete sets only deleted_at
     "tickets": "updated_at",
     "docs": "updated_at",
     "arcs": "updated_at",
     "comments": "created_at",
     "events": "occurred_at",
+    "task_changes": "occurred_at",
+    "saved_views": "updated_at",
+    "schedule_runs": "last_run_at",
+    "run_receipts": "coalesce(finished_at, started_at, queued_at)",
 }
-SCHEDULE = [("prune-changes", "23 * * * *")]
+
+# = nm_svc_tasks.storage.CHANGE_RETENTION; the scheduled prune deletes task_changes older than it.
+CHANGE_RETENTION = datetime.timedelta(days=7)
+
+
+def _deleted(kind):
+    return (
+        f"SELECT 1 FROM task_changes WHERE entity_type='{kind}' AND entity_id=:k"
+        " AND op='delete' AND occurred_at>=:after"
+    )
+
+
+# A pre-existing row may be missing only when the live db shows the service deleted it after
+# stop: table -> (column the capture keeps, query on that value). Other missing rows fail.
+GONE = {
+    "tickets": ("id", _deleted("ticket")),
+    "docs": ("id", _deleted("doc")),
+    "arcs": ("id", _deleted("arc")),
+    "comments": ("id", _deleted("comment")),
+    "saved_views": ("id", _deleted("view")),
+    # A ticket edit deletes and reinserts these; a ticket delete cascades to them.
+    **dict.fromkeys(
+        ["ticket_labels", "ticket_links"],
+        (
+            "ticket_id",
+            "SELECT 1 FROM tickets WHERE id=:k AND updated_at>=:after UNION ALL "
+            + _deleted("ticket"),
+        ),
+    ),
+    "events": (
+        "project_key",
+        "SELECT 1 FROM projects WHERE key=:k AND deleted_at>=:after",
+    ),
+    "task_changes": ("occurred_at", "SELECT 1 WHERE :k < :pruned"),
+}
 
 
 def now():
@@ -130,23 +163,28 @@ def probe_tasks(origin, cli, project, ticket):
     assert isinstance(tickets["has_more"], bool), tickets
     events = get(origin, "/tasks/api/events")["events"]
     assert isinstance(events, list), events
+    views = get(origin, "/tasks/api/views")
+    assert isinstance(views["items"], list), views
 
     def tk(*args):
-        cmd = [sys.executable, str(cli), "--server", origin, "--json", "ticket"]
+        cmd = [sys.executable, str(cli), "--server", origin, "--json"]
         try:
             return json.loads(run(*cmd, *args).stdout)
         except RuntimeError as e:  # the origin is the tailnet host; never print it
             raise RuntimeError(str(e).replace(origin, "<tailnet origin>")) from None
 
-    todo = tk("list", "--project", project, "--status", "todo")
+    todo = tk("ticket", "list", "--project", project, "--status", "todo")
     assert all(i["status"] == "todo" for i in todo["items"]), todo
-    shown = tk("show", ticket)
+    shown = tk("ticket", "show", ticket)
     assert shown["key"] == ticket, shown
+    tk_views = tk("view", "list")
+    assert tk_views["total"] == views["total"], tk_views
     return (
         f"probes PASS on tailnet origin: changes cursor {ch['next_cursor']} "
         f"({len(ch['items'])} items); tickets {len(tickets['items'])} "
         f"(has_more {tickets['has_more']}); events {len(events)}; "
-        f"tk todo {len(todo['items'])}; tk show {ticket} status {shown['status']}"
+        f"views {views['total']}; tk todo {len(todo['items'])}; "
+        f"tk show {ticket} status {shown['status']}"
     )
 
 
@@ -185,6 +223,9 @@ def capture(db, live=False):
             }
             whole = hashlib.sha256(json.dumps(list(rows.items())).encode())
             tables[t] = {"count": len(rows), "hash": whole.hexdigest(), "rows": rows}
+            if t in GONE:
+                keyed = f'SELECT rowid, "{GONE[t][0]}" FROM "{t}"'
+                tables[t]["keys"] = {str(r): k for r, k in c.execute(keyed)}
     return {"integrity": integrity, "fk": fk, "schema": schema, "tables": tables}
 
 
@@ -219,15 +260,24 @@ def _unexplained(c, table, rowid, after):
     return True
 
 
-def verify(pre, post, since, db):
-    """The target only added ADDED; old rows changed only by writes after since."""
+def _unexplained_delete(c, table, keys, rowid, after, pruned):
+    """Why a missing pre-existing row is not a delete the service made after `after`."""
+    if table not in GONE:
+        return True
+    params = {"k": keys[rowid], "after": after, "pruned": pruned}
+    return not c.execute(GONE[table][1], params).fetchone()
+
+
+def verify(pre, post, since, db, added):
+    """The target only added `added`; old rows changed only by writes after since."""
     assert post["integrity"] == ["ok"] and post["fk"] == [], "integrity or fk"
     old = {(r[0], r[1]): r for r in pre["schema"]}
     new = {(r[0], r[1]): r for r in post["schema"]}
-    assert new.keys() - old.keys() == ADDED, f"added {sorted(new.keys() - old.keys())}"
+    assert new.keys() - old.keys() == added, f"added {sorted(new.keys() - old.keys())}"
     assert old.keys() <= new.keys(), f"removed {sorted(old.keys() - new.keys())}"
     assert all(old[k] == new[k] for k in old), "pre-existing schema sql changed"
     after = iso(since)
+    pruned = iso(now() - CHANGE_RETENTION)
     diffs = {}
     with reader(db, live=True) as c:
         for t, a in pre["tables"].items():
@@ -240,13 +290,19 @@ def verify(pre, post, since, db):
             bad = [
                 k
                 for k in sorted(changed, key=int)
-                if k not in rb or _unexplained(c, t, int(k), after)
+                if (
+                    _unexplained_delete(c, t, a.get("keys"), k, after, pruned)
+                    if k not in rb
+                    else _unexplained(c, t, int(k), after)
+                )
             ]
             diffs[t] = {"changed": sorted(changed, key=int), "unexplained": bad}
     note(f"row diffs after {after}: {json.dumps(diffs) if diffs else 'none'}")
     assert not any(d["unexplained"] for d in diffs.values()), "unexplained row diff"
-    counts = {t: post["tables"][t]["count"] for t in ("task_changes", "schedule_runs")}
-    note(f"verify PASS: +{sorted(ADDED)}; {len(old)} old objects same; rows {counts}")
+    counts = {
+        name: post["tables"][name]["count"] for kind, name in added if kind == "table"
+    }
+    note(f"verify PASS: +{sorted(added)}; {len(old)} old objects same; rows {counts}")
     return diffs
 
 
@@ -332,6 +388,7 @@ class Deploy:
     project: str
     ticket: str
     local: bool
+    added: frozenset
 
     def git(self, *args, check=True):
         return run("git", "-C", str(self.repo), *args, check=check)
@@ -429,7 +486,8 @@ class Deploy:
             services = get(self.gateways[0], "/api/services")["services"]
             tasks = next(s for s in services if s["name"] == "tasks")
             jobs = [(j["name"], j["cron"]) for j in tasks["schedule"]]
-            assert jobs == SCHEDULE, jobs
+            tasks_manifest = {m.name: m for m in discover(self.repo)}["tasks"]
+            assert jobs == [(j.name, j.cron) for j in tasks_manifest.schedule], jobs
         err = self.log_dir / "tasks.err.log"
         tail = (
             err.read_text(errors="replace").splitlines()[-200:] if err.exists() else []
@@ -458,7 +516,7 @@ class Deploy:
         cap = capture(self.db, live=True)
         assert cap["integrity"] == ["ok"] and cap["fk"] == [], summary(cap)
         names = {(r[0], r[1]) for r in cap["schema"]}
-        assert not names & ADDED, "new objects already present"
+        assert not names & self.added, "new objects already present"
         # A restore leaves the target's unheld lock file; only a holder is wrong.
         lock = self.db.parent / "scheduler.lock"
         held = run("/usr/sbin/lsof", "-t", str(lock), check=False).stdout.split()
@@ -487,7 +545,7 @@ class Deploy:
             self.stop()
             cap = capture(self.db)
             assert cap["integrity"] == ["ok"] and cap["fk"] == [], summary(cap)
-            name = "nm-ux-slice18-" + now().strftime("%Y%m%dT%H%M%SZ")
+            name = f"nm-tasks-{self.target[:12]}-{now():%Y%m%dT%H%M%SZ}"
             meta = {"source_revision": self.rollback, "target_revision": self.target}
             snap, parts = make_snapshot(self.db, cap, self.snapshots, name, meta)
             self.git("checkout", "-q", "--detach", self.target)
@@ -495,7 +553,7 @@ class Deploy:
             downtime = (healthy - stopped).total_seconds()
             note(f"DOWNTIME END {iso(healthy)}; {downtime:.1f}s")
             self.ops(self.target)
-            verify(cap, capture(self.db, live=True), stopped, self.db)
+            verify(cap, capture(self.db, live=True), stopped, self.db, self.added)
             self.scheduler()
             cli = self.repo / "web/public/tasks/cli"
             note(probe_tasks(self.tasks_origin, cli, self.project, self.ticket))
@@ -545,7 +603,15 @@ def build(args):
         project=args.project,
         ticket=args.ticket,
         local=args.local,
+        added=frozenset(args.added),
     )
+
+
+def schema_object(value):
+    kind, _, name = value.partition(":")
+    if kind not in ("table", "index", "view", "trigger") or not name:
+        raise argparse.ArgumentTypeError(f"expected TYPE:NAME, got {value!r}")
+    return kind, name
 
 
 def main(argv):
@@ -577,6 +643,14 @@ def main(argv):
     p.add_argument("--project", default="NM")
     p.add_argument("--ticket", default="NM-15")
     p.add_argument("--local", action="store_true")
+    p.add_argument(
+        "--added",
+        type=schema_object,
+        action="append",
+        required=True,
+        metavar="TYPE:NAME",
+        help="a schema object the target adds (repeat for each)",
+    )
     args = p.parse_args(argv)
     for sha in (args.target, args.rollback):
         assert re.fullmatch("[0-9a-f]{40}", sha), f"full sha required: {sha}"
