@@ -294,6 +294,8 @@ async function runCell(browser, options, origin, request, json, cell) {
       await page.waitForFunction(() => navigator.serviceWorker.controller?.scriptURL === `${location.origin}/sw.js`)
     }
     const text = (value) => page.getByText(value, { exact: true })
+    // The Trash panel repeats the restore result; the notice is the one to wait for.
+    const toast = (value) => page.locator("[data-sonner-toast]").getByText(value, { exact: true })
     const button = (value) => page.getByRole('button', { name: value, exact: true })
     const fileRow = () => page.getByRole('link', { name: new RegExp(`^${filename.replace('.', '\\.')}`) })
     const folderRow = () => page.getByRole('link', { name: new RegExp(`^${name}`) })
@@ -326,7 +328,7 @@ async function runCell(browser, options, origin, request, json, cell) {
     await trashFileFromPanel()
     assert.ok((await assets.ownedEntries()).some((entry) => entry.root_id === ledger.file), 'file missing from trash')
     await button('undo').click()
-    await text(`restored ${filename}.`).waitFor()
+    await toast(`restored ${filename}.`).waitFor()
     assert.ok((await assets.file())?.folder_id === ledger.root, 'undo did not restore the file')
 
     step = 'trash file, restore from Trash'
@@ -334,7 +336,7 @@ async function runCell(browser, options, origin, request, json, cell) {
     await openTrash()
     await fileRow().click()
     await button('restore').click()
-    await text(`restored ${filename}.`).waitFor()
+    await toast(`restored ${filename}.`).waitFor()
     await page.getByRole('link', { name: `show in ${name}`, exact: true }).waitFor()
     assert.ok((await assets.file())?.folder_id === ledger.root, 'Trash restore did not restore the file')
 
@@ -343,7 +345,7 @@ async function runCell(browser, options, origin, request, json, cell) {
     await openTrash()
     await folderRow().click()
     await button('restore').click()
-    await text(`restored ${name}.`).waitFor()
+    await toast(`restored ${name}.`).waitFor()
     assert.ok(await assets.rootActive() && (await assets.file())?.folder_id === ledger.root, 'folder restore incomplete')
 
     step = 'trash folder, delete permanently'
