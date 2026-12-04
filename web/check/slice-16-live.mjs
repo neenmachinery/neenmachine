@@ -5,7 +5,8 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
@@ -328,6 +329,12 @@ async function runCell(browser, options, origin, request, json, cell) {
   } catch (error) {
     // Never print call logs or response bodies: they can name unrelated artifacts.
     failures.push(`${step} failed (${error.name === 'AssertionError' ? error.message : error.name})`)
+    if (local) {
+      const evidence = join(homedir(), '.zeta/scratch/neenmachine/ux-system/slice-16/failures')
+      await mkdir(evidence, { recursive: true })
+      await context.pages()[0]?.screenshot({ path: join(evidence, `${cell.replaceAll(' ', '-')}.png`) }).catch(() => {})
+      console.error(error.message.split('\n')[0])
+    }
   } finally {
     await context.close().catch(() => failures.push('browser context close failed'))
     await assets.cleanup().catch((error) => failures.push(`cleanup failed for ${name} (${error.message})`))
