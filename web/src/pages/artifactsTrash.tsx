@@ -48,8 +48,8 @@ export function Trash() {
   const rows: Row[] = [...restored.values(), ...listed.filter(({ id }) => !restored.has(id)).map((entry) => ({ id: entry.id, entry }))]
   const show = (url: string) => void navigate(url)
   const searchBox = useRef<HTMLDivElement>(null)
-  // Arriving by the Trash link (it left with the folder view) or after "clear search" (it left with the empty result):
-  // focus goes to the list, not the page. Not on a fresh page load, like the folder view.
+  // Arriving by the Trash link, which left with the folder view: focus goes to the list, not the page.
+  // Not on a fresh page load, like the folder view.
   const loaded = !query.isPending
   useEffect(() => {
     if (loaded && navigator.userActivation?.hasBeenActive !== false && document.activeElement === document.body) {
