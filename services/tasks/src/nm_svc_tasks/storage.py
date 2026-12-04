@@ -1,9 +1,11 @@
-"""SQLite ownership of tasks, including all write preconditions and outbox events."""
+"""SQLite ownership of tasks, including all write preconditions, outbox events, and cache changes."""
 
+import logging
 import re
 import sqlite3
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
+from time import sleep
 from uuid import uuid4
 
 from nm_core.db import connect
@@ -135,6 +137,16 @@ CREATE TABLE IF NOT EXISTS events (
     author_login TEXT,
     occurred_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS task_changes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity_type TEXT NOT NULL CHECK (entity_type IN ('project','arc','ticket','doc','comment')),
+    entity_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    op TEXT NOT NULL CHECK (op IN ('create','update','delete')),
+    version INTEGER,
+    occurred_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS task_changes_occurred ON task_changes(occurred_at);
 """
 BUSY_TIMEOUT_MS = 5000
 
@@ -404,7 +416,9 @@ def create_project(payload: ProjectCreate, author: Author):
                 "duplicate_project_key",
                 f"project key {key} already exists; use a different key.",
             )
-        _create(db, "projects", uuid4().hex, _now(), author, payload.model_dump())
+        project_id, now = uuid4().hex, _now()
+        _create(db, "projects", project_id, now, author, payload.model_dump())
+        _change(db, "project", project_id, project_id, "create", now, 1)
         return _project_detail(db, key)
 
 
@@ -426,6 +440,7 @@ def update_project(key, payload: ProjectPatch, author: Author):
         _conditional(
             _update(db, "projects", row, now, author, values, "version"), key, current
         )
+        _change(db, "project", row["id"], row["id"], "update", now, values["version"])
         return current()
 
 
@@ -433,16 +448,24 @@ def delete_project(key, version, author: Author):
     with _transaction(write=True) as db:
         row = _project(db, key)
         _check(row["version"], version, key, lambda: _project_detail(db, key))
+        now = _now(row["updated_at"])
+        for entity_type, source in (
+            ("comment", _COMMENTS_OF_TICKETS + " WHERE t.project_id = ?"),
+            ("ticket", "SELECT id, project_id FROM tickets WHERE project_id = ?"),
+            ("doc", "SELECT id, project_id FROM docs WHERE project_id = ?"),
+            ("arc", "SELECT id, project_id FROM arcs WHERE project_id = ?"),
+        ):
+            _changes(db, entity_type, "delete", source, (row["id"],), now)
         db.execute("DELETE FROM tickets WHERE project_id = ?", (row["id"],))
         db.execute("DELETE FROM docs WHERE project_id = ?", (row["id"],))
         db.execute("DELETE FROM arcs WHERE project_id = ?", (row["id"],))
         db.execute("DELETE FROM events WHERE project_key = ?", (key,))
-        now = _now(row["updated_at"])
         result = db.execute(
             "UPDATE projects SET deleted_at = ? WHERE id = ? AND version = ? AND deleted_at IS NULL",
             (now, row["id"], version),
         )
         _conditional(result, key, lambda: _project_detail(db, key))
+        _change(db, "project", row["id"], row["id"], "delete", now)
         _event(db, "project_deleted", f"deleted project {key}", key, author, now)
 
 
@@ -513,15 +536,16 @@ def list_arcs(project_key, statuses, q, limit, offset):
 def create_arc(project_key, payload: ArcCreate, author: Author):
     with _transaction(write=True) as db:
         project = _project(db, project_key)
-        arc_id = uuid4().hex
+        arc_id, now = uuid4().hex, _now()
         _create(
             db,
             "arcs",
             arc_id,
-            _now(),
+            now,
             author,
             {**payload.model_dump(), "project_id": project["id"]},
         )
+        _change(db, "arc", arc_id, project["id"], "create", now, 1)
         return _arc_resource(_arc(db, arc_id))
 
 
@@ -535,23 +559,32 @@ def update_arc(arc_id, payload: ArcPatch, author: Author):
         _check(row["version"], payload.version, arc_id, current)
         values = payload.model_dump(exclude_unset=True, exclude={"version"})
         values["version"] = row["version"] + 1
+        now = _now(row["updated_at"])
         _conditional(
-            _update(
-                db, "arcs", row, _now(row["updated_at"]), author, values, "version"
-            ),
-            arc_id,
-            current,
+            _update(db, "arcs", row, now, author, values, "version"), arc_id, current
         )
+        _change(db, "arc", arc_id, row["project_id"], "update", now, values["version"])
         return current()
 
 
 def delete_arc(arc_id, version):
     with _transaction(write=True) as db:
         row = _arc(db, arc_id)
+        now = _now()
+        # Deleting the arc unassigns its tickets (ON DELETE SET NULL) without a version bump.
+        _changes(
+            db,
+            "ticket",
+            "update",
+            "SELECT id, project_id, version FROM tickets WHERE arc_id = ?",
+            (row["id"],),
+            now,
+        )
         result = db.execute(
             "DELETE FROM arcs WHERE id = ? AND version = ?", (row["id"], version)
         )
         _conditional(result, arc_id, lambda: _arc_resource(_arc(db, arc_id)))
+        _change(db, "arc", row["id"], row["project_id"], "delete", now)
 
 
 _HUMAN_KEY = "p.key || '-' || t.number"
@@ -745,6 +778,7 @@ def create_ticket(project_key, payload: TicketCreate, author: Author):
         )
         _replace_labels(db, ticket_id, payload.labels)
         _replace_links(db, ticket_id, payload.links)
+        _change(db, "ticket", ticket_id, project["id"], "create", now, 1)
         _event(
             db,
             "ticket_created",
@@ -776,6 +810,9 @@ def update_ticket(key, payload: TicketPatch, author: Author):
             _replace_labels(db, row["id"], payload.labels)
         if payload.links is not None:
             _replace_links(db, row["id"], payload.links)
+        _change(
+            db, "ticket", row["id"], row["project_id"], "update", now, values["version"]
+        )
         if payload.status is not None and payload.status != row["status"]:
             _event(
                 db,
@@ -793,10 +830,20 @@ def update_ticket(key, payload: TicketPatch, author: Author):
 def delete_ticket(key, version):
     with _transaction(write=True) as db:
         row = _ticket(db, key)
+        now = _now()
+        _changes(
+            db,
+            "comment",
+            "delete",
+            _COMMENTS_OF_TICKETS + " WHERE t.id = ?",
+            (row["id"],),
+            now,
+        )
         result = db.execute(
             "DELETE FROM tickets WHERE id = ? AND version = ?", (row["id"], version)
         )
         _conditional(result, key, lambda: _ticket_resource(db, _ticket(db, key)))
+        _change(db, "ticket", row["id"], row["project_id"], "delete", now)
 
 
 _DOC_ROW_COLUMNS = """d.id, d.project_id, d.title, d.body, d.created_at, d.updated_at,
@@ -852,15 +899,16 @@ def get_doc(doc_id):
 def create_doc(project_key, payload: DocCreate, author: Author):
     with _transaction(write=True) as db:
         project = _project(db, project_key)
-        doc_id = uuid4().hex
+        doc_id, now = uuid4().hex, _now()
         _create(
             db,
             "docs",
             doc_id,
-            _now(),
+            now,
             author,
             {**payload.model_dump(), "project_id": project["id"]},
         )
+        _change(db, "doc", doc_id, project["id"], "create", now)
         return _doc_resource(_doc(db, doc_id))
 
 
@@ -871,10 +919,10 @@ def update_doc(doc_id, payload: DocPatch, author: Author):
             row["updated_at"], payload.updated_at, doc_id, lambda: _doc_resource(row)
         )
         values = payload.model_dump(exclude_unset=True, exclude={"updated_at"})
-        result = _update(
-            db, "docs", row, _now(row["updated_at"]), author, values, "updated_at"
-        )
+        now = _now(row["updated_at"])
+        result = _update(db, "docs", row, now, author, values, "updated_at")
         _conditional(result, doc_id, lambda: _doc_resource(_doc(db, doc_id)))
+        _change(db, "doc", doc_id, row["project_id"], "update", now)
         return _doc_resource(_doc(db, doc_id))
 
 
@@ -885,6 +933,7 @@ def delete_doc(doc_id, updated_at):
             "DELETE FROM docs WHERE id = ? AND updated_at = ?", (row["id"], updated_at)
         )
         _conditional(result, doc_id, lambda: _doc_resource(_doc(db, doc_id)))
+        _change(db, "doc", row["id"], row["project_id"], "delete", _now())
 
 
 def _comment_resource(row):
@@ -927,6 +976,8 @@ def add_comment(key, body, author: Author):
         _insert(db, "comments", comment)
         version = row["version"] + 1
         db.execute("UPDATE tickets SET version = ? WHERE id = ?", (version, row["id"]))
+        _change(db, "comment", comment["id"], row["project_id"], "create", now)
+        _change(db, "ticket", row["id"], row["project_id"], "update", now, version)
         _event(
             db,
             "ticket_commented",
@@ -938,6 +989,101 @@ def add_comment(key, body, author: Author):
             key,
         )
         return {"comment": _comment_resource(comment), "ticket_version": version}
+
+
+# The cache change feed, separate from the activity outbox (`events`): every mutation appends one
+# row per entity it creates, updates or deletes, in the mutation's own transaction.
+_CHANGE_COLUMNS = "entity_type, entity_id, project_id, op, version, occurred_at"
+_COMMENTS_OF_TICKETS = (
+    "SELECT c.id, t.project_id FROM comments c JOIN tickets t ON t.id = c.ticket_id"
+)
+
+
+def _change(db, entity_type, entity_id, project_id, op, now, version=None):
+    db.execute(
+        f"INSERT INTO task_changes({_CHANGE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?)",
+        (entity_type, entity_id, project_id, op, version, now),
+    )
+
+
+def _changes(db, entity_type, op, source, params, now):
+    """One row per entity `source` selects (id, project_id[, version]): cascades and bulk work."""
+    version = "version" if op == "update" else "NULL"
+    db.execute(
+        f"""INSERT INTO task_changes({_CHANGE_COLUMNS})
+            SELECT ?, id, project_id, ?, {version}, ? FROM ({source}) ORDER BY id""",
+        (entity_type, op, now, *params),
+    )
+
+
+def _high_water(db):
+    row = db.execute(
+        "SELECT seq FROM sqlite_sequence WHERE name = 'task_changes'"
+    ).fetchone()
+    return row[0] if row else 0
+
+
+def list_changes(after, limit):
+    """Changes after a cursor, oldest first. Without a cursor, or when rows after it were pruned
+    (or it is ahead of every issued id), return the high-water cursor to start from."""
+    with _transaction() as db:
+        high = _high_water(db)
+        oldest = db.execute("SELECT min(id) FROM task_changes").fetchone()[0]
+        reset = after is not None and not (oldest or high + 1) - 1 <= after <= high
+        if after is None or reset:
+            return {
+                "items": [],
+                "next_cursor": high,
+                "has_more": False,
+                "reset_required": reset,
+            }
+        rows = db.execute(
+            f"SELECT id, {_CHANGE_COLUMNS} FROM task_changes WHERE id > ? ORDER BY id LIMIT ?",
+            (after, limit + 1),
+        ).fetchall()
+    items = [dict(row) for row in rows[:limit]]
+    return {
+        "items": items,
+        "next_cursor": items[-1]["id"] if items else after,
+        "has_more": len(rows) > limit,
+        "reset_required": False,
+    }
+
+
+CHANGE_RETENTION = timedelta(days=7)
+PRUNE_BATCH = 500
+
+
+def prune_changes():
+    """Delete changes older than the retention, oldest first so the retained ids stay contiguous.
+    Each short batch takes the write lock without waiting; a busy database ends the run."""
+    cutoff = _stamp(datetime.now(UTC) - CHANGE_RETENTION)
+    deleted = 0
+    try:
+        while True:
+            with closing(_connection()) as db, db:
+                db.execute("PRAGMA busy_timeout = 0")
+                db.execute("BEGIN IMMEDIATE")
+                through = db.execute(
+                    "SELECT max(id) FROM task_changes WHERE occurred_at < ?", (cutoff,)
+                ).fetchone()[0]
+                if through is None:
+                    return deleted
+                count = db.execute(
+                    """DELETE FROM task_changes WHERE id IN
+                        (SELECT id FROM task_changes WHERE id <= ? ORDER BY id LIMIT ?)""",
+                    (through, PRUNE_BATCH),
+                ).rowcount
+            deleted += count
+            if count < PRUNE_BATCH:
+                return deleted
+            # Let a waiting writer take the lock before the next batch.
+            sleep(0.01)
+    except sqlite3.OperationalError as exc:
+        if getattr(exc, "sqlite_errorcode", 0) & 0xFF != sqlite3.SQLITE_BUSY:
+            raise
+        logging.getLogger(__name__).info("task change pruning yielded to a writer")
+        return deleted
 
 
 def _event(db, kind, title, project_key, author, now, ticket_id=None, ticket_key=None):
