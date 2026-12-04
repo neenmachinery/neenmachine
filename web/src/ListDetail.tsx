@@ -216,8 +216,9 @@ export function ListDetail<T extends { id: string }>({ ref, items: input, title,
     }
     schedule()
     return () => {
-      // A focused row that leaves the window hands focus to the column, so keys still move from it.
-      if (document.activeElement === node) list.current?.focus({ preventScroll: true })
+      // A focused row that leaves the window hands focus to the column, so keys still move from it. A row whose item
+      // is gone lets focus fall to the body, where the page hands it on.
+      if (document.activeElement === node && live.current.groupOf.has(node.dataset.id!)) list.current?.focus({ preventScroll: true })
       schedule()
     }
   }, [])

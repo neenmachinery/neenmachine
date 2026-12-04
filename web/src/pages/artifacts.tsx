@@ -7,7 +7,7 @@ import { CopyButton, failure, shellQuote } from './artifactCommands'
 import { type ReactNode, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { Link, matchPath, useLocation, useNavigate, useSearchParams } from 'react-router'
 import { useArtifactUploads } from './artifactUploads'
-import { ListDetail, phone } from '../ListDetail'
+import { ListDetail, type ListDetailHandle, phone } from '../ListDetail'
 import { usePrefetchTextWorker } from '../textWorker'
 import { size } from '../size'
 import { notice } from '../notice'
@@ -134,6 +134,7 @@ function Browser() {
   const [publishFolder, setPublishFolder] = useState<Crumb>()
   const [folderCommand, setFolderCommand] = useState<FolderCommand | null>(null)
   const focusRow = useRef<string | null>(params.get('id') ?? '')
+  const list = useRef<ListDetailHandle>(null)
   const previousFolder = useRef(folder)
   if (previousFolder.current !== folder) {
     previousFolder.current = folder
@@ -156,16 +157,21 @@ function Browser() {
   const onFolderCommand = (command: FolderCommand) => command.mode === 'trash' ? trashFolder(command.folder) : setFolderCommand(command)
 
   useEffect(() => {
-    if (focusRow.current === null) return
-    const row = document.querySelector<HTMLElement>(focusRow.current ? `.list-column a[data-id="${CSS.escape(focusRow.current)}"]` : '.list-column')
-    if (!row) return
+    const id = focusRow.current
+    if (id === null) return
+    const column = document.querySelector<HTMLElement>('.list-column')
+    if (!column || (id && !rows.some((row) => row.id === id))) return
     // Not on a fresh page load (a deep link: no ring before the user did anything), nor when the user has moved on to
     // another control; the panel's controls were replaced with the row's next file. Browsers without userActivation
     // (Safari < 16.4, Firefox < 120) focus as before. A row still hidden behind a phone's open panel waits for it to
     // close; a closing panel may hand focus to its own row, which is the row that just left.
     if (navigator.userActivation?.hasBeenActive !== false && (document.activeElement === document.body || document.activeElement?.closest('.detail-panel, .list-column'))) {
-      row.focus()
-      if (document.activeElement !== row) return
+      if (id) {
+        if (!list.current?.focusRow(id)) return
+      } else {
+        column.focus()
+        if (document.activeElement !== column) return
+      }
     }
     focusRow.current = null
   })
@@ -355,7 +361,7 @@ function Browser() {
               onTrashed={() => removed(selected)} onGone={() => void refreshListings(client)} />
           )} />
       ) : <div className="artifact-workspace">
-        <ListDetail
+        <ListDetail ref={list}
           items={rows} backLabel="back to files"
           {...(selecting ? { selectionMode: 'multiple' as const, selectedIds: new Set(selection.keys()), onSelectedIdsChange: (ids: ReadonlySet<string>) => {
             const known = new Map([...selection, ...rows.map((row) => [row.id, row] as const)])
