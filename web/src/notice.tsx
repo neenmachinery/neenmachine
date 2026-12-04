@@ -3,6 +3,13 @@ import { toast } from 'sonner'
 
 type Id = { id?: string }
 
+// The last focus outside the notices: where focus goes back when an undo removes its notice.
+let beforeNotices: HTMLElement | null = null
+if (typeof document !== 'undefined') document.addEventListener('focusin', ({ target }) => {
+  if (target instanceof HTMLElement && !target.closest('[data-sonner-toaster]')) beforeNotices = target
+}, true)
+const focusBack = () => (beforeNotices?.isConnected ? beforeNotices : document.querySelector<HTMLElement>('main .list-column, main .finder-rows'))?.focus()
+
 export const notice = {
   success(message: string, { id, duration = 2500, action }: Id & { duration?: number; action?: { label: string; run: () => void } } = {}) {
     toast.success(message, { id, duration, action: action && { label: action.label, onClick: action.run } })
@@ -31,6 +38,8 @@ export const notice = {
 // action still has focus. The undo deadline belongs to the mounted action.
 function Undo({ id, message, undo, duration }: { id: string; message: string; undo: () => void; duration: number }) {
   const button = useRef<HTMLButtonElement>(null)
+  // One undo: a second click, or a click while Sonner animates the notice out, does nothing.
+  const used = useRef(false)
   useEffect(() => {
     const row = button.current!.closest<HTMLElement>('[data-sonner-toast]')!
     let active = true
@@ -63,6 +72,9 @@ function Undo({ id, message, undo, duration }: { id: string; message: string; un
     }
   }, [id, duration])
   return <><span data-content>{message}</span><button ref={button} type="button" className="button ghost" onClick={() => {
+    if (used.current) return
+    used.current = true
+    if (document.activeElement === button.current) focusBack()
     notice.dismiss(id)
     undo()
   }}>undo</button></>

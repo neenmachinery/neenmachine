@@ -7,7 +7,7 @@ import { CopyButton, failure, shellQuote } from './artifactCommands'
 import { type ReactNode, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { Link, matchPath, useLocation, useNavigate, useSearchParams } from 'react-router'
 import { useArtifactUploads } from './artifactUploads'
-import { ListDetail } from '../ListDetail'
+import { ListDetail, phone } from '../ListDetail'
 import { usePrefetchTextWorker } from '../textWorker'
 import { size } from '../size'
 import { notice } from '../notice'
@@ -159,12 +159,15 @@ function Browser() {
     if (focusRow.current === null) return
     const row = document.querySelector<HTMLElement>(focusRow.current ? `.list-column a[data-id="${CSS.escape(focusRow.current)}"]` : '.list-column')
     if (!row) return
-    focusRow.current = null
     // Not on a fresh page load (a deep link: no ring before the user did anything), nor when the user has moved on to
     // another control; the panel's controls were replaced with the row's next file. Browsers without userActivation
-    // (Safari < 16.4, Firefox < 120) focus as before.
-    if (navigator.userActivation?.hasBeenActive === false) return
-    if (document.activeElement === document.body || document.activeElement?.closest('.detail-panel')) row.focus()
+    // (Safari < 16.4, Firefox < 120) focus as before. A row still hidden behind a phone's open panel waits for it to
+    // close; a closing panel may hand focus to its own row, which is the row that just left.
+    if (navigator.userActivation?.hasBeenActive !== false && (document.activeElement === document.body || document.activeElement?.closest('.detail-panel, .list-column'))) {
+      row.focus()
+      if (document.activeElement !== row) return
+    }
+    focusRow.current = null
   })
 
   // The page owns going up a folder, including when focus is in the preview.
@@ -219,13 +222,15 @@ function Browser() {
   ]
 
   // A trashed row leaves the list; the selection moves to the next row, or the previous at the end.
+  // A phone shows one file at a time: it goes back to the list with focus on that row instead of opening it.
   function removed(id: string) {
     const index = rows.findIndex((row) => row.id === id)
     const next = rows[index + 1] ?? rows[index - 1]
-    focusRow.current = index >= 0 && next ? next.id : null
+    focusRow.current = index >= 0 && next ? next.id : ''
+    const open = window.matchMedia(phone).matches ? null : next
     setParams((current) => {
       const params = new URLSearchParams(current)
-      if (index >= 0 && next) params.set('id', next.id)
+      if (index >= 0 && open) params.set('id', open.id)
       else params.delete('id')
       return params
     }, { replace: true, preventScrollReset: true })
@@ -279,6 +284,7 @@ function Browser() {
       <PageHeader title={<>
         {current && <Link className="button artifact-parent" to={folderUrl(path.at(-2)?.id)} state={{ artifactRow: `folder-${current.id}` }} aria-label={`back to ${path.at(-2)?.name ?? 'artifacts'}`}>← back</Link>}
         <Crumbs path={path} />
+        {!current && <Link className="button ghost artifact-trash" to={trashUrl} aria-label="trash" title="trash"><Glyph name="trash" /><span className="label">trash</span></Link>}
         {current && (
           // The key resets the menu when the folder changes: it must not stay open, mid-confirm, on the parent.
           <Menu key={current.id} label={`${current.name} folder actions`} icon="more">
@@ -287,7 +293,6 @@ function Browser() {
           </Menu>
         )}
       </>}>
-        {!data.folder && <Link className="button ghost artifact-trash" to={trashUrl} aria-label="trash" title="trash"><Glyph name="trash" /><span className="label">trash</span></Link>}
         <div ref={searchBox} className="artifact-search" role="search">
           {/* The scope control says where; the folder name would not fit the box on a phone. */}
           <SearchField value={query} onChange={setQuery} label={everywhere ? 'search all file names' : current ? 'search file names in this folder' : 'search top-level file names'}
@@ -387,7 +392,6 @@ function Browser() {
               : <button type="button" className="button" disabled={!canUpload} onClick={() => picker.current?.click()}>upload files</button>}
           </div>}
           {moreRows}
-          {!data.folder && !q && <Link className="artifact-trash-row" to={trashUrl}><Glyph name="trash" />trash</Link>}
         </ListDetail>
         {!selected && overview}
       </div>}

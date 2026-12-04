@@ -33,7 +33,8 @@ export function Columns({ listing, folder, selected, items, preview, more, overv
     if (focus.current !== null) {
       columns.current[Math.min(focus.current, last)]?.focus()
       focus.current = null
-    } else if (file && document.activeElement === document.body && navigator.userActivation?.hasBeenActive) {
+    } else if (document.activeElement === document.body && navigator.userActivation?.hasBeenActive) {
+      // A file shown or a folder left (trashed from its menu): the last column holds the user's place.
       columns.current[last]?.focus()
     }
   }, [folder, selected, last, file])

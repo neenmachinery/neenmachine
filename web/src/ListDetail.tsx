@@ -5,7 +5,7 @@ import { ResizeHandle } from './AppShell'
 import { Icon, ignoreHotkey } from './ui'
 import { useListSelection, type ListSelection } from './useListSelection'
 
-const phone = '(max-width: 700px)'
+export const phone = '(max-width: 700px)'
 // The panel overlays the list here; style.css uses the same width and the same caps (85%, else 60%).
 const overlay = '(max-width: 1100px)'
 

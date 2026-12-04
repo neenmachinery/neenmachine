@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
+import { UnknownWrite } from '../api'
 import { Dialog } from '../Dialog'
 import { ListDetail } from '../ListDetail'
 import { notice } from '../notice'
@@ -10,9 +11,9 @@ import { Time } from '../Time'
 import { CutStart, Glyph, PageHeader, SearchField } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 import { Crumbs, When } from './artifacts'
-import { failure } from './artifactCommands'
+import { ArtifactRefusal, failure } from './artifactCommands'
 import { type Restored, type TrashEntry, kindLabel, restoredUrl } from './artifactsApi'
-import { artifactWrite, restoreFromTrash, trashLimit, trashQuery, useArtifactsOnline } from './artifactsQuery'
+import { artifactWrite, goneFromTrash, refreshArtifacts, restoreFromTrash, restoredText, trashLimit, trashQuery, useArtifactsOnline } from './artifactsQuery'
 
 type Row = { id: string; entry: TrashEntry; restored?: Restored }
 
@@ -20,6 +21,10 @@ const where = (entry: TrashEntry) => entry.path.map(({ name }) => name).join(' /
 const type = (entry: TrashEntry) => entry.root_type === 'folder' ? 'folder' : kindLabel({ name: entry.name, mime: '', kind: entry.kind ?? 'other' })
 const days = (iso: string) => Math.max(0, Math.ceil((new Date(iso).getTime() - Date.now()) / 86_400_000))
 const purges = (entry: TrashEntry) => `purges in ${days(entry.purge_at)} d`
+// Earlier deletes inside a folder entry: they must leave Trash before the folder can be deleted permanently.
+// shortcut: only entries in the loaded newest 200 are seen; the server still refuses the rest.
+const heldBy = (entry: TrashEntry, listed: TrashEntry[]) =>
+  entry.root_type === 'folder' ? listed.filter((other) => other.path.some(({ id }) => id === entry.root_id)) : []
 const contents = ({ folders, files, size: bytes }: TrashEntry) =>
   `${folders.toLocaleString('en-US')} ${folders === 1 ? 'folder' : 'folders'} · ${files.toLocaleString('en-US')} ${files === 1 ? 'file' : 'files'} · ${size(bytes)}`
 
@@ -53,9 +58,10 @@ export function Trash() {
         </div>
       </PageHeader>
       {!online && <p className="artifact-status" role="status">offline · changes are unavailable.</p>}
-      {query.isPending ? <SkeletonBody shape="list-detail" status="loading trash…" />
+      {query.isPending ? <SkeletonBody shape="trash" status="loading trash…" />
         : query.isError && !query.data ? <div className="empty-state" role="alert">
-          <p>{failure(query.error)}</p>
+          <p>{query.error instanceof TypeError || (query.error instanceof ArtifactRefusal && query.error.status >= 500)
+            ? 'cannot load trash. the artifacts service did not answer.' : failure(query.error)}</p>
           <button type="button" className="button" onClick={() => void query.refetch()}>retry</button>
         </div>
         : <div className="artifact-workspace">
@@ -72,8 +78,9 @@ export function Trash() {
             </>}
             href={() => null}
             panel={(id, row) => row
-              ? <TrashPanel row={row} online={online} onRestore={() => restore(row.entry)} onPurge={() => setPurging(row.entry)} />
-              : <p className="muted">this item is no longer in trash.</p>}
+              ? <TrashPanel row={row} online={online} held={heldBy(row.entry, listed)}
+                onRestore={() => restore(row.entry)} onPurge={() => setPurging(row.entry)} />
+              : <Gone />}
           >
             {!rows.length && <div className="empty-state">
               {search ? <><p>no matches</p><button type="button" className="button" onClick={() => setBox('')}>clear search</button></>
@@ -83,18 +90,32 @@ export function Trash() {
               showing the newest {trashLimit} of {query.data.total.toLocaleString('en-US')}. search to find older items.</p>}
           </ListDetail>
         </div>}
-      {purging && <PurgeDialog entry={purging} onClose={() => setPurging(undefined)} onPurged={() => {
-        notice.success(`deleted ${purging.name} permanently.`)
+      {purging && <PurgeDialog entry={purging} onClose={() => setPurging(undefined)} onPurged={(gone) => {
+        if (gone) notice.error(`${purging.name} was already restored or deleted.`)
+        else notice.success(`deleted ${purging.name} permanently.`)
         setParams((current) => { const next = new URLSearchParams(current); next.delete('id'); return next }, { replace: true })
       }} />}
     </main>
   )
 }
 
-function TrashPanel({ row: { entry, restored }, online, onRestore, onPurge }: {
-  row: Row; online: boolean; onRestore: () => Promise<void>; onPurge: () => void
+// An entry restored or deleted elsewhere leaves the panel; focus stays on the panel's note, not the page.
+function Gone() {
+  const note = useRef<HTMLParagraphElement>(null)
+  useEffect(() => { if (document.activeElement === document.body) note.current?.focus() }, [])
+  return <p ref={note} className="muted" tabIndex={-1}>this item is no longer in trash.</p>
+}
+
+function TrashPanel({ row: { entry, restored }, online, held, onRestore, onPurge }: {
+  row: Row; online: boolean; held: TrashEntry[]; onRestore: () => Promise<void>; onPurge: () => void
 }) {
   const [busy, setBusy] = useState(false)
+  const shown = useRef<HTMLAnchorElement>(null)
+  const restoreButton = useRef<HTMLButtonElement>(null)
+  // The restore button leaves with the restore; focus goes to where the item went, not to the page.
+  useEffect(() => {
+    if (restored && (!document.activeElement || document.activeElement === document.body)) shown.current?.focus()
+  }, [restored])
   return <>
     <p className="event-kind"><Glyph name={entry.root_type === 'folder' ? 'folder' : entry.kind ?? 'file'} />{type(entry)}</p>
     <h2 className="artifact-name">{restored?.name ?? entry.name}</h2>
@@ -105,36 +126,53 @@ function TrashPanel({ row: { entry, restored }, online, onRestore, onPurge }: {
       {entry.root_type === 'file' && <div><dt>size</dt><dd>{size(entry.size)}</dd></div>}
       {!restored && <div><dt>purges</dt><dd>in {days(entry.purge_at)} days, on <Time iso={entry.purge_at} /></dd></div>}
     </dl>
-    {restored ? <p role="status">
-      {restored.renamed_from ? `restored as ${restored.name}, because ${restored.renamed_from} was taken there. ` : 'restored. '}
-      <Link to={restoredUrl(restored)}>show in {restored.path.at(-1)?.name ?? 'artifacts'}</Link>
-    </p> : <div className="artifact-actions">
-      <button type="button" className="button primary" disabled={!online || busy} onClick={() => {
-        setBusy(true)
-        onRestore().catch(() => setBusy(false))
-      }}>{busy ? 'restoring…' : 'restore'}</button>
-      <button type="button" className="button danger" aria-haspopup="dialog" disabled={!online || busy} onClick={onPurge}>delete permanently</button>
-    </div>}
+    {restored ? <div className="artifact-actions" role="status">
+      <p>{restoredText(restored, entry.path)}</p>
+      <Link ref={shown} className="button" to={restoredUrl(restored)}>show in {restored.path.at(-1)?.name ?? 'artifacts'}</Link>
+    </div> : <>
+      {!!held.length && <p className="muted">
+        {held.length === 1 ? `${held[0].name} was` : `${held.length} items were`} deleted from it earlier and {held.length === 1 ? 'is' : 'are'} still in trash.
+        restore or delete {held.length === 1 ? 'it' : 'them'} first to delete this permanently.</p>}
+      <div className="artifact-actions">
+        <button ref={restoreButton} type="button" className="button primary" disabled={!online || busy} onClick={() => {
+          setBusy(true)
+          onRestore().catch(() => {
+            setBusy(false)
+            // Disabled while busy, the button lost focus; give it back (an entry that left Trash focuses its note).
+            requestAnimationFrame(() => { if (document.activeElement === document.body) restoreButton.current?.focus() })
+          })
+        }}>{busy ? 'restoring…' : 'restore'}</button>
+        <button type="button" className="button danger" aria-haspopup="dialog" disabled={!online || busy || !!held.length} onClick={onPurge}>delete permanently</button>
+      </div>
+    </>}
   </>
 }
 
-function PurgeDialog({ entry, onClose, onPurged }: { entry: TrashEntry; onClose: () => void; onPurged: () => void }) {
+function PurgeDialog({ entry, onClose, onPurged }: { entry: TrashEntry; onClose: () => void; onPurged: (gone: boolean) => void }) {
   const client = useQueryClient()
   const online = useArtifactsOnline()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const confirm = useRef<HTMLButtonElement>(null)
+  // A failed delete keeps the dialog open; focus returns to its button once it is enabled again.
+  useEffect(() => { if (error && !busy) confirm.current?.focus() }, [error, busy])
   return <Dialog open title={`delete ${entry.name} permanently?`} intent="danger" busy={busy} onOpenChange={onClose}
-    description={`${entry.root_type === 'folder' ? `${contents(entry)}. ` : ''}this cannot be undone. published pages keep their own copy.`}>
+    description={`${entry.root_type === 'folder' ? `${contents(entry)}. ` : ''}this cannot be undone.${entry.root_type === 'folder' || entry.kind === 'html' ? ' published pages keep their own copy.' : ''}`}>
     {(cancel, complete) => <>
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="actions dialog-actions">{cancel}
-        <button type="button" className="button danger" disabled={busy || !online} onClick={async () => {
+        <button ref={confirm} type="button" className="button danger" disabled={busy || !online} onClick={async () => {
           setBusy(true)
           setError('')
           try {
             await artifactWrite(client, 'DELETE', `/trash/${encodeURIComponent(entry.id)}`)
-            complete(onPurged)
-          } catch (error) { setError(failure(error)) } finally { setBusy(false) }
+            complete(() => onPurged(false))
+          } catch (error) {
+            if (goneFromTrash(error)) {
+              void refreshArtifacts(client)
+              complete(() => onPurged(true))
+            } else setError(error instanceof UnknownWrite ? 'delete not confirmed. the artifacts service did not answer, and trash was refreshed.' : failure(error))
+          } finally { setBusy(false) }
         }}>{busy ? 'deleting…' : 'delete permanently'}</button>
       </div>
     </>}

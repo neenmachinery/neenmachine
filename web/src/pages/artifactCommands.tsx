@@ -1,19 +1,21 @@
 import { notice } from '../notice'
 import { api } from './artifactsApi'
 
-// API details in the page's own words; others are shown lowercased.
-const copy: [RegExp, string][] = [
-  [/Use 1–100 characters/, 'use 1–100 characters: no slashes, no leading or trailing spaces, not . or ..'],
-  [/already exists/, 'a folder with that name is already here.'],
-  [/deleted earlier are inside/, 'it holds items deleted earlier. restore or delete those first.'],
-]
+// API details in the page's own words, keyed by the exact detail; others are shown lowercased.
+const copy = new Map([
+  ['A folder with that name already exists here', 'a folder with that name is already here.'],
+  ['Items deleted earlier are inside it', 'it holds items deleted earlier. restore or delete those first.'],
+  ['Not in Trash', 'already restored or deleted.'],
+])
+const nameRule = 'Use 1–100 characters without slashes, controls, or surrounding whitespace; not . or ..'
 
 // The API error detail when there is one, else the status.
 export function errorText(status: number, body: string) {
   try {
     const detail = JSON.parse(body).detail
     if (typeof detail === 'string' && detail) {
-      return copy.find(([pattern]) => pattern.test(detail))?.[1] ?? detail.charAt(0).toLowerCase() + detail.slice(1)
+      if (status === 422 && detail.endsWith(nameRule)) return 'use 1–100 characters: no slashes, no leading or trailing spaces, not . or ..'
+      return copy.get(detail) ?? detail.charAt(0).toLowerCase() + detail.slice(1)
     }
   } catch {}
   return `request failed (${status})`

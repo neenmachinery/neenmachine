@@ -695,13 +695,20 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .artifact-overview ul { list-style: none; margin: 0; padding: 0; }
 .artifact-overview li { padding-block: 4px; overflow-wrap: anywhere; }
 .artifact-action-menu .menu-row { min-height: 44px; }
-/* Trash: one full-width list; the original folder always shows under the name. */
-/* A phone has no room in the header: Trash is the last top-level entry, like a location. */
-.artifact-trash-row { display: none; }
+/* Trash: beside the top-level breadcrumb; one full-width list; the original folder always shows under the name. */
+.artifacts .page-header h1 .artifact-trash { flex: none; }
 @media (max-width: 700px) {
-  .artifacts .artifact-trash { display: none; }
-  .artifact-trash-row { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 var(--gutter); color: var(--muted); text-decoration: none; }
+  .artifacts .page-header h1 .artifact-trash { width: var(--control); padding: 0; }
+  .artifacts .page-header h1 .artifact-trash > .label { display: none; }
+  /* The breadcrumb, folder actions and Trash keep their own line, so no action covers them. */
+  .artifacts-browser .page-header h1 { flex: 1 1 100%; }
 }
+@media (max-width: 359px) {
+  .artifacts-browser .artifact-upload { width: var(--control); padding: 0; }
+  .artifacts-browser .artifact-upload > .label { display: none; }
+}
+.artifacts .page-header h1 .crumbs:has(+ .artifact-trash) { flex: 0 1 auto; }
+@media (max-width: 359px) { .artifact-trash-view .cell.size { display: none; } }
 .artifact-trash-view .row-where { display: block; }
 .artifact-trash-view .row-note { overflow: hidden; color: var(--muted); font-size: 12px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
 .artifact-trash-view .row > a { padding-block: 4px; }

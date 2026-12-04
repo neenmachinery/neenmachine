@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { PageHeader, useFinderColumns } from './ui'
 import './skeleton.css'
 
-export type Shape = 'home' | 'list-detail' | 'finder' | 'chat' | 'tasks'
+export type Shape = 'home' | 'list-detail' | 'finder' | 'chat' | 'tasks' | 'trash'
 
 const eight = Array.from({ length: 8 }, (_, index) => index)
 
@@ -15,15 +15,15 @@ export function SkeletonDetail({ className = '' }: { className?: string }) {
 function useSkeletonLayout(shape: Shape, search: string) {
   const params = new URLSearchParams(search)
   const view = params.get('view')
-  // Artifacts Trash is a plain list, not Finder columns.
-  if (shape === 'finder' && view === 'trash') shape = 'list-detail'
+  // Artifacts Trash is a grouped list of two-line rows, not Finder columns.
+  if (shape === 'finder' && view === 'trash') shape = 'trash'
   const columns = useFinderColumns(shape === 'finder' ? params.get('q') ?? '' : 'list')
   const detail = params.has('id')
   return {
     shape: shape === 'chat' && view !== null && view !== 'messages' ? 'list-detail' : shape,
     layout: columns ? 'columns' : 'list',
     detail,
-    grouped: shape === 'tasks' || (shape === 'finder' && !columns),
+    grouped: shape === 'tasks' || shape === 'trash' || (shape === 'finder' && !columns),
     showDetail: detail || columns,
   }
 }

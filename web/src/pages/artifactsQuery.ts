@@ -398,17 +398,45 @@ export async function moveToTrash(client: QueryClient, kind: 'file' | 'folder', 
   notice.undo(`moved ${item.name} to trash.`, { id, duration: 6000, undo: () => void restoreFromTrash(client, entry, show).catch(() => {}) })
 }
 
-export async function restoreFromTrash(client: QueryClient, entry: Pick<TrashEntry, 'id' | 'name'>, show: (url: string) => void): Promise<Restored> {
+// One restore per Trash entry at a time: a second undo click, or the Trash view during an undo, joins the first.
+const restoring = new Map<string, Promise<Restored>>()
+
+export function restoreFromTrash(client: QueryClient, entry: Pick<TrashEntry, 'id' | 'name' | 'path'>, show: (url: string) => void): Promise<Restored> {
+  let run = restoring.get(entry.id)
+  if (!run) {
+    run = restoreOnce(client, entry, show).finally(() => restoring.delete(entry.id))
+    restoring.set(entry.id, run)
+  }
+  return run
+}
+
+// A 404 means another tab or click already handled the entry: say so and refresh, with no retry that can only fail.
+export const goneFromTrash = (error: unknown) => error instanceof ArtifactRefusal && error.status === 404
+
+async function restoreOnce(client: QueryClient, entry: Pick<TrashEntry, 'id' | 'name' | 'path'>, show: (url: string) => void): Promise<Restored> {
   // A fresh id per attempt: Sonner drops a new toast that reuses a just-dismissed id (undo, retry).
   const id = `artifact-restore:${crypto.randomUUID()}`
   notice.loading(`restoring ${entry.name}…`, { id })
   try {
     const result = await confirmed(artifactWrite(client, 'POST', `/trash/${encodeURIComponent(entry.id)}/restore`), isRestored)
-    notice.success(result.renamed_from ? `restored as ${result.name}.` : `restored ${result.name}.`,
-      { id, duration: 6000, action: { label: 'show', run: () => show(restoredUrl(result)) } })
+    notice.success(restoredText(result, entry.path), { id, duration: 6000, action: { label: 'show', run: () => show(restoredUrl(result)) } })
     return result
   } catch (error) {
-    notice.error(failure(error), { id, action: { label: 'retry', run: () => void restoreFromTrash(client, entry, show).catch(() => {}) } })
+    if (goneFromTrash(error)) {
+      void refreshArtifacts(client)
+      notice.error(`${entry.name} was ${failure(error)}`, { id })
+    } else if (error instanceof UnknownWrite) {
+      // The lists were refreshed; a retry is safe because a done restore answers 404.
+      notice.error(`restore of ${entry.name} not confirmed. the artifacts service did not answer.`, { id, action: { label: 'retry', run: () => void restoreFromTrash(client, entry, show).catch(() => {}) } })
+    } else notice.error(failure(error), { id })
     throw error
   }
+}
+
+// Where the restore went, and why when it is not where the item was.
+export function restoredText({ name, renamed_from, path }: Restored, was?: Crumb[]) {
+  const place = path.at(-1)?.name ?? 'artifacts'
+  const moved = was?.length && !path.length ? ` to artifacts, because ${was.at(-1)!.name} is in trash` : ''
+  if (renamed_from) return `restored${moved} as ${name}${moved ? '' : `, because ${renamed_from} was taken in ${place}`}.`
+  return `restored ${name}${moved}.`
 }
