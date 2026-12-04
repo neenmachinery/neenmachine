@@ -908,7 +908,9 @@ def history(board_id: str, limit: int, before: int | None) -> dict:
                 )
                 value["undo_unavailable_reason"] = (
                     "newer work exists; this turn can no longer be undone."
-                    if turn["state"] == "finished" and not value["can_undo"]
+                    if turn["id"] in notable_ids
+                    and turn["state"] == "finished"
+                    and not value["can_undo"]
                     else None
                 )
                 turns.append(value)

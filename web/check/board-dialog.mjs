@@ -1,18 +1,29 @@
 import assert from 'node:assert/strict'
+import { mkdir } from 'node:fs/promises'
 import { chromium, webkit } from 'playwright'
 
 const base = process.argv[2]
 assert.ok(base, 'usage: node check/board-dialog.mjs http://127.0.0.1:<port>')
 const id = 'a'.repeat(32)
 const board = {
-  id, title: 'modal regression board', version: 1, change_cursor: 1,
+  id, title: 'modal regression board', version: 3, change_cursor: 3,
   turn: { state: 'human', turn_id: null, agent: null },
-  elements: [], structure: { items: [] }, layout: { items: [], bounds: null },
+  elements: [], structure: { items: [] }, layout: { anchor: null, items: [], bounds: null },
+}
+const occurredAt = '2026-12-03T12:00:00Z'
+const history = {
+  items: [{ id: 3, version: 3, kind: 'agent_finished', turn_id: 'turn-1', actor_kind: 'agent', actor_name: 'zeta-board', summary: 'removed a stale item', occurred_at: occurredAt }],
+  turns: [{ turn_id: 'turn-1', state: 'finished', agent: 'zeta-board', base_version: 1, last_version: 3, finished_version: 3, summary: 'removed a stale item', created_at: occurredAt, claimed_at: occurredAt, finished_at: occurredAt, undone_at: null, can_take_back: false, can_undo: false, apply_count: 2, changes: null, undo_unavailable_reason: 'newer work exists; this turn can no longer be undone.' }],
+  next_before: null,
 }
 const failures = []
+const evidenceDir = process.env.BOARD_EVIDENCE_DIR
+if (evidenceDir) await mkdir(evidenceDir, { recursive: true })
 const key = process.platform === 'darwin' ? 'Meta+k' : 'Control+k'
 const serveBoard = route => {
-  if (new URL(route.request().url()).pathname.endsWith('/document')) return route.fulfill({ json: board })
+  const path = new URL(route.request().url()).pathname
+  if (path.endsWith('/document')) return route.fulfill({ json: board })
+  if (path.endsWith('/history')) return route.fulfill({ json: history })
   return route.fulfill({ contentType: 'text/event-stream', body: ': heartbeat\n\n' })
 }
 for (const [engine, type] of Object.entries({ chromium, webkit })) {
@@ -45,7 +56,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       await canvasPage.close()
     }
 
-    for (const [trigger, title] of [['details', 'board details'], ['hand to agent', 'hand to agent']]) {
+    for (const [trigger, title] of [['history', 'board review and history'], ['hand to agent', 'hand to agent']]) {
       const label = `${engine} ${key} ${title}`
       const page = await browser.newPage({ reducedMotion: 'reduce', serviceWorkers: 'block' })
       page.setDefaultTimeout(5000)
@@ -60,6 +71,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         await opener.focus()
         await page.keyboard.press('Enter')
         await modal.waitFor()
+        if (trigger === 'history') assert.equal(new URL(page.url()).searchParams.get('panel'), 'history', `${label}: open state must be URL-backed`)
         const focused = await modal.locator(':focus').elementHandle()
         const ariaHidden = await modal.getAttribute('aria-hidden')
         const paletteButton = page.locator('button[aria-label="go to a page or search"]')
@@ -76,12 +88,56 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         await opener.and(page.locator(':focus')).waitFor()
         assert.equal(await dialogs.count(), 0, `${label}: first Escape must close the visible board dialog`)
         assert.equal(await opener.evaluate(node => node.closest('[aria-hidden="true"]')), null, `${label}: restored focus must not be aria-hidden`)
+        if (trigger === 'history') {
+          assert.equal(new URL(page.url()).searchParams.has('panel'), false, `${label}: Escape must clear URL state`)
+          await page.goto(new URL(`/board/${id}?panel=history`, base).href)
+          await modal.waitFor()
+          await page.reload()
+          await modal.waitFor()
+          await page.getByRole('tab', { name: 'Change' }).click()
+          await modal.getByText('newer work exists; this turn can no longer be undone.').waitFor()
+          await page.goBack()
+          await modal.waitFor({ state: 'hidden' })
+          assert.equal(new URL(page.url()).searchParams.has('panel'), false, `${label}: browser Back must close URL-opened history`)
+        }
         console.log(`pass: ${label}`)
       } catch (error) {
         failures.push(error)
         console.error(error)
       } finally {
         await page.close()
+      }
+    }
+
+    for (const [size, viewport] of Object.entries({ phone: { width: 390, height: 844 }, desktop: { width: 1440, height: 900 } })) {
+      for (const colorScheme of ['light', 'dark']) {
+        const label = `${engine} ${size} ${colorScheme} history`
+        const page = await browser.newPage({ viewport, colorScheme, reducedMotion: 'reduce', serviceWorkers: 'block' })
+        page.setDefaultTimeout(5000)
+        try {
+          await page.route('**/board/api/**', serveBoard)
+          await page.goto(new URL(`/board/${id}?panel=history`, base).href)
+          const modal = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'board review and history', exact: true }) })
+          await modal.waitFor()
+          const box = await modal.boundingBox()
+          assert.ok(box, `${label}: dialog must have visible geometry`)
+          if (size === 'phone') {
+            assert.equal(box.width, viewport.width, `${label}: phone sheet must span the viewport width`)
+            assert.equal(box.height, viewport.height, `${label}: phone sheet must span the viewport height`)
+          } else {
+            assert.equal(box.width, 320, `${label}: desktop dialog must preserve its compact width`)
+          }
+          assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, `${label}: page must not overflow horizontally`)
+          await page.getByRole('tab', { name: 'Change' }).click()
+          await modal.getByText('newer work exists; this turn can no longer be undone.').waitFor()
+          if (evidenceDir) await page.screenshot({ path: `${evidenceDir}/${engine}-${size}-${colorScheme}.png`, fullPage: true })
+          console.log(`pass: ${label}`)
+        } catch (error) {
+          failures.push(error)
+          console.error(error)
+        } finally {
+          await page.close()
+        }
       }
     }
   } finally {

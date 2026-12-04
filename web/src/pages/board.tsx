@@ -42,7 +42,7 @@ function BoardEditor({ id }: { id: string }) {
   const canvasSignature = useRef('')
   const appliedScene = useRef(scene)
   const minimap = [...draft, ...scene.filter(agent)]
-  const review = history?.turns.find(turn => turn.state === 'waiting' || turn.state === 'active' || turn.state === 'finished')
+  const review = history?.turns.find(turn => turn.state === 'waiting' || turn.state === 'active' || (turn.state === 'finished' && (turn.changes !== null || turn.undo_unavailable_reason !== null)))
   const reviewChanges = review?.changes ?? []
   const canonicalIds = useMemo(() => new Set(scene.filter(element => !agent(element)).map(element => element.id)), [scene])
 
@@ -101,7 +101,7 @@ function BoardEditor({ id }: { id: string }) {
     if (state.zoom.value !== zoom) setZoom(state.zoom.value)
     const selectedIds = Object.keys(state.selectedElementIds).filter(key => state.selectedElementIds[key])
     if (selectedIds.join('|') !== selected.join('|')) setSelected(selectedIds)
-    if (overlap && (viewport.x !== state.scrollX || viewport.y !== state.scrollY || viewport.zoom !== state.zoom.value)) setViewport({ x: state.scrollX, y: state.scrollY, zoom: state.zoom.value })
+    if ((overlap || focusedChanges.length) && (viewport.x !== state.scrollX || viewport.y !== state.scrollY || viewport.zoom !== state.zoom.value)) setViewport({ x: state.scrollX, y: state.scrollY, zoom: state.zoom.value })
   }
 
   function downloadDraft() {
@@ -129,8 +129,10 @@ function BoardEditor({ id }: { id: string }) {
     const elements = ids.map(semanticElement).filter((element): element is Record<string, unknown> => Boolean(element))
     const selectedElementIds = Object.fromEntries(elements.map(element => [String(element.id), true]))
     api.current?.updateScene({ appState: { selectedElementIds } as never })
+    api.current?.scrollToContent(elements as never, { fitToViewport: true, viewportZoomFactor: .7, animate: false })
     setSelected(Object.keys(selectedElementIds)); setFocusedChanges(ids)
   }
+  const focusedElements = focusedChanges.map(semanticElement).filter((element): element is Record<string, unknown> => Boolean(element))
 
   if (!document && !failure) return <main className="board-loading" aria-label="loading board"><div className="board-bar-skeleton" /><div className="board-canvas-skeleton" /></main>
   if (!document) return <main className="board-unavailable"><h1>board unavailable</h1><p role="alert">{failure}</p><button className="button" onClick={() => session.current?.reconnect()}>retry</button></main>
@@ -196,6 +198,9 @@ function BoardEditor({ id }: { id: string }) {
         <rect x={(document.layout.bounds.min_x - 64 + viewport.x) * viewport.zoom} y={(document.layout.bounds.min_y - 64 + viewport.y) * viewport.zoom}
           width={(document.layout.bounds.max_x - document.layout.bounds.min_x + 128) * viewport.zoom} height={(document.layout.bounds.max_y - document.layout.bounds.min_y + 128) * viewport.zoom} />
       </svg>}
+      {focusedElements.length > 0 && <svg className="board-change-focus" aria-hidden="true">{focusedElements.map(element => <rect key={String(element.id)}
+        x={(Number(element.x) + viewport.x) * viewport.zoom - 4} y={(Number(element.y) + viewport.y) * viewport.zoom - 4}
+        width={Math.max(8, Number(element.width) * viewport.zoom + 8)} height={Math.max(8, Number(element.height) * viewport.zoom + 8)} />)}</svg>}
       <MiniMap elements={minimap} />
       {selectedAgent && <div className="board-lock-note" role="status">agent content · locked</div>}
     </section>
