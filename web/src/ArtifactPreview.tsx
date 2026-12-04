@@ -103,7 +103,7 @@ function HtmlPreview({ artifact }: { artifact: Extract<Artifact, { kind: 'html' 
   return <InteractivePagePreview name={artifact.name} src={artifact.preview_url} source={<TextPreview artifact={artifact} />} />
 }
 
-export function InteractivePagePreview({ name, src, source, actions }: { name: string; src: string; source?: ReactNode; actions?: ReactNode }) {
+function InteractivePagePreview({ name, src, source }: { name: string; src: string; source: ReactNode }) {
   const [showSource, setShowSource] = useState(false)
   return (
     <>
@@ -113,14 +113,13 @@ export function InteractivePagePreview({ name, src, source, actions }: { name: s
           <button type="button" className="button ghost toggle" aria-pressed={showSource} onClick={() => setShowSource(true)}>source</button>
         </div>}
         <a className="button" href={src} target="_blank" rel="noopener noreferrer">open live page</a>
-        {actions}
       </div>
       {showSource ? source : <HtmlFrame key={src} name={name} src={src} canShowSource={!!source} />}
     </>
   )
 }
 
-function HtmlFrame({ name, src, canShowSource }: { name: string; src: string; canShowSource: boolean }) {
+export function HtmlFrame({ name, src, canShowSource }: { name: string; src: string; canShowSource: boolean }) {
   const [state, setState] = useState<'checking' | 'loading' | 'ready' | 'failed'>('checking')
   useEffect(() => {
     const controller = new AbortController()

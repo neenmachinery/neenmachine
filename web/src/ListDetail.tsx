@@ -82,7 +82,7 @@ const Row = memo(function Row({ item, href, selected, tabbable, title, meta, pre
 // The list is one tab stop (the selected row, else the first), so tab goes from the list to the panel.
 // With `group`, consecutive rows with the same group name sit under one sticky heading.
 // `children` follow the rows in the list column (load more, errors).
-export function ListDetail<T extends { id: string }>({ items: input, title, meta, panel, href, link, group, backLabel, children, prefetchItem, ...selection }: {
+export function ListDetail<T extends { id: string }>({ items: input, title, meta, panel, href, link, group, backLabel, toolbar, children, prefetchItem, ...selection }: {
   items: T[]
   title: (item: T) => ReactNode
   meta: (item: T) => ReactNode
@@ -96,6 +96,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   // Warm metadata through the page’s existing detail owner; never load a renderer here.
   prefetchItem?: PrefetchItem
   backLabel?: string
+  toolbar?: ReactNode
   children?: ReactNode
 } & ListSelection) {
   const multiple = selection.selectionMode === 'multiple' ? selection : null
@@ -256,6 +257,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
       <div ref={list} className="list-column" tabIndex={-1} onClick={follow}
         onFocus={multiple ? bulk.onFocus : undefined} onBlur={multiple ? bulk.onBlur : undefined}
         onKeyDown={multiple ? (event) => bulk.keyDown(event, (id) => setParams(selectId(params, id), { preventScrollReset: true })) : undefined} onScroll={(event) => { top.current = event.currentTarget.scrollTop }}>
+        {toolbar}
         {bulk.bar}
         {groups.map(([name, rows], index) => (
           <section key={index}>
