@@ -396,9 +396,10 @@ def test_every_mutation_in_the_window_passes_verify_only_with_its_change_rows(
         assert all(d["unexplained"] == d["changed"] for d in domain.values()), diffs
 
 
-# A change row for the owner with an op that never makes this change does not explain it:
+# A write the mutation never makes stays unexplained, even next to its change rows (a change
+# row for the owner with another op, or a change row stamped before stop):
 # (the mutation, sql the service never runs with it, the table that must stay unexplained).
-WRONG_OP = {
+FOREIGN = {
     "project trash keeps its events": (
         "project trash",
         "DELETE FROM events WHERE project_key = 'NM'",
@@ -416,7 +417,7 @@ WRONG_OP = {
     ),
     "ticket trash keeps its labels": (
         "ticket trash",
-        "DELETE FROM ticket_labels WHERE label = 'ux'",
+        "DELETE FROM ticket_labels WHERE ticket_id = (SELECT id FROM tickets WHERE number = 1)",
         "ticket_labels",
     ),
     "arc update keeps its tickets": (
@@ -434,11 +435,19 @@ WRONG_OP = {
         "UPDATE projects SET next_ticket_number = 9",
         "projects",
     ),
+    "ticket update keeps old change rows old": (
+        "ticket update",
+        (
+            "INSERT INTO task_changes(entity_type, entity_id, project_id, op, occurred_at)"
+            " VALUES ('ticket', 'x', 'x', 'update', :before)"
+        ),
+        "task_changes",
+    ),
 }
 
 
-@pytest.mark.parametrize("case", WRONG_OP.values(), ids=WRONG_OP)
-def test_a_change_row_with_the_wrong_op_does_not_explain(
+@pytest.mark.parametrize("case", FOREIGN.values(), ids=FOREIGN)
+def test_a_write_the_mutation_does_not_make_stays_unexplained(
     tmp_path, monkeypatch, capsys, case
 ):
     mutation, sql, table = case
