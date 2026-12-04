@@ -1,7 +1,9 @@
+import { focusManager, QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { createRoot } from 'react-dom/client'
-import { createBrowserRouter, isRouteErrorResponse, Link, useRouteError, useRouteLoaderData } from 'react-router'
+import { createBrowserRouter, isRouteErrorResponse, Link, useMatch, useRouteError } from 'react-router'
 import { RouterProvider } from 'react-router/dom'
 import { AppShell, Caps } from './AppShell'
+import { dashboardQuery } from './pages/dashboardQuery'
 import { shortcuts } from './shortcuts'
 import { PageState } from './ui'
 import './style.css'
@@ -26,6 +28,19 @@ const details = [
   { path: '/board/:id', name: 'board', lazy: () => import('./pages/board') },
 ]
 
+const queryClient = new QueryClient({ defaultOptions: { queries: { refetchOnWindowFocus: true } } })
+
+// Query's default only listens to visibility; switching windows may leave this tab visible.
+focusManager.setEventListener((notify) => {
+  const onReturn = () => { if (document.visibilityState === 'visible') notify() }
+  window.addEventListener('focus', onReturn)
+  document.addEventListener('visibilitychange', onReturn)
+  return () => {
+    window.removeEventListener('focus', onReturn)
+    document.removeEventListener('visibilitychange', onReturn)
+  }
+})
+
 const router = createBrowserRouter([
   {
     Component: Layout,
@@ -39,9 +54,10 @@ const router = createBrowserRouter([
 ])
 
 function Layout() {
-  // The dashboard reports the deployed revision; other pages show no revision.
-  const revision = (useRouteLoaderData('/') as { revision: string } | undefined)?.revision
-  return <AppShell pages={pages} revision={revision} />
+  const home = useMatch('/') !== null
+  // Share Home's snapshot without keeping its request alive on other routes.
+  const { data } = useQuery({ ...dashboardQuery, subscribed: home, select: (snapshot) => snapshot.revision })
+  return <AppShell pages={pages} revision={home ? data : undefined} />
 }
 
 function Loading({ name }: { name: string }) {
@@ -62,7 +78,9 @@ function NotFound() {
     <Caps shortcut={shortcuts.everywhere.palette} /> to find one.</span></>} action={<Link className="button" to="/">go to home</Link>} />
 }
 
-createRoot(document.getElementById('root')!).render(<RouterProvider router={router} />)
+createRoot(document.getElementById('root')!).render(
+  <QueryClientProvider client={queryClient}><RouterProvider router={router} /></QueryClientProvider>,
+)
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   void navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {})

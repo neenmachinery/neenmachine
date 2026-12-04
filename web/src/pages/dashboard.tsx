@@ -1,56 +1,10 @@
-import { useEffect } from 'react'
-import { Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useRevalidator } from 'react-router'
-import { readJson } from '../api'
+import { useQuery } from '@tanstack/react-query'
+import { Link } from 'react-router'
 import { ListDetail } from '../ListDetail'
 import { Ago, date, Time } from '../Time'
 import { size } from '../size'
-import { PageHeader } from '../ui'
-
-type Job = {
-  name: string
-  cron: string
-  last_run_at: string | null
-  status: string | null
-  next_run_at: string | null
-}
-
-type Service = {
-  name: string
-  route: string
-  health: { state: string; latency_ms: number | null; detail: string | null }
-  schedule: Job[]
-}
-
-type Disk = { total: number; free: number } | null
-type Storage = { data: Disk; artifacts: Disk; shared: boolean | null }
-
-type Snapshot = {
-  checked_at: string
-  error: string | null
-  services: Service[]
-  storage: Storage
-  revision: string
-}
-
-export async function loader({ request }: LoaderFunctionArgs): Promise<Snapshot> {
-  const response = await fetch('/api/services', { signal: request.signal, cache: 'no-store' })
-  const body = await readJson<Snapshot>(response, (body) => Array.isArray(body?.services))
-  return { ...body, storage: storageOf(body.storage) }
-}
-
-// Moving the selection (`?id=`) keeps the loaded snapshot; the refresh button and the timer reload it.
-export function shouldRevalidate({ currentUrl, nextUrl, defaultShouldRevalidate }: ShouldRevalidateFunctionArgs) {
-  return currentUrl.pathname === nextUrl.pathname && currentUrl.search !== nextUrl.search ? false : defaultShouldRevalidate
-}
-
-// An older backend (mid-deploy) sends no storage; bad values must not take the whole page down.
-const diskOf = (disk: any): Disk =>
-  Number.isFinite(disk?.total) && Number.isFinite(disk?.free) ? { total: disk.total, free: disk.free } : null
-const storageOf = (storage: any): Storage => ({
-  data: diskOf(storage?.data),
-  artifacts: diskOf(storage?.artifacts),
-  shared: typeof storage?.shared === 'boolean' ? storage.shared : null,
-})
+import { Button, PageHeader, PageState } from '../ui'
+import { dashboardQuery, type Disk, type Job, type Service, type Storage } from './dashboardQuery'
 
 const failed = (job: Job) => job.last_run_at !== null && job.status !== 'ok'
 
@@ -129,12 +83,15 @@ export function storageText({ data, artifacts, shared }: Storage) {
 }
 
 export function Component() {
-  const { checked_at, error, services, storage, revision } = useLoaderData<typeof loader>()
-  const { revalidate, state } = useRevalidator()
-  useEffect(() => {
-    const timer = window.setInterval(() => void revalidate(), 30_000)
-    return () => window.clearInterval(timer)
-  }, [revalidate])
+  const { data, error, isFetching, isPaused, refetch } = useQuery({ ...dashboardQuery, refetchInterval: 30_000 })
+  const refresh = <Button className="ghost" onClick={() => void refetch({ cancelRefetch: false })} disabled={isFetching || isPaused}>
+    {isPaused ? 'offline' : isFetching ? 'checking…' : error ? 'retry' : 'refresh'}
+  </Button>
+  if (!data) return <PageState title="home" role={error && !isPaused ? 'alert' : 'status'}
+    message={isPaused ? 'offline. waiting for the connection.' : error ? error.message : 'loading…'}
+    action={error ? refresh : undefined} />
+
+  const { checked_at, services, storage, revision } = data
   const down = services.filter(({ health }) => health.state === 'down').length
 
   return (
@@ -142,17 +99,16 @@ export function Component() {
       <title>home · neenmachine</title>
       <PageHeader title="home">
         <span className="checked">checked <Ago iso={checked_at} /></span>
-        <button type="button" className="button ghost" onClick={() => void revalidate()} disabled={state === 'loading'}>
-          {state === 'loading' ? 'checking…' : 'refresh'}
-        </button>
+        {refresh}
       </PageHeader>
       {/* The page's answer first: how many services are down, then free space. */}
       <p className="list-note muted home-summary">
-        {error ? 'services unknown' : down ? <><strong className="failed">{down} down</strong>, {services.length - down} up</> : `all ${services.length} up`}
+        {down ? <><strong className="failed">{down} down</strong>, {services.length - down} up</> : `all ${services.length} up`}
         {' · '}{storageText(storage)}
       </p>
-      {error ? <p className="list-note" role="alert">cannot read the service manifests: {error}. fix the manifest, then refresh.</p>
-        : services.length === 0 ? <p className="list-note muted">no services yet. add one under <code>services/&lt;name&gt;/service.toml</code>.</p>
+      {isPaused ? <p className="list-note" role="status">offline. showing the last check.</p>
+        : error && <p className="list-note" role="alert">{error.message} showing the last check.</p>}
+      {services.length === 0 ? <p className="list-note muted">no services yet. add one under <code>services/&lt;name&gt;/service.toml</code>.</p>
         : <ListDetail
           items={services.map((service) => ({ ...service, id: service.name }))}
           title={({ name, route, health }) => <><StatusGlyph state={health.state} /><span className="row-title">{name}</span><span className="route">{route}</span></>}
