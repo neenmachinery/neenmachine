@@ -128,9 +128,15 @@ export function ListDetail<T extends { id: string }>({ ref, items: input, title,
   const { pathname, key } = useLocation()
   const navigation = useNavigationType()
   const selected = params.get('id')
-  // Fast or repeated keys arrive before the URL change renders: move from the last chosen row.
+  // Fast or repeated keys arrive before the URL change renders: move from the last chosen row. A render, or a
+  // commit of an older URL the keys asked for, must not move it back; any other URL change (click, back) sets it.
   const chosen = useRef(selected)
-  chosen.current = selected
+  const asked = useRef<(string | null)[]>([])
+  useLayoutEffect(() => {
+    const at = asked.current.lastIndexOf(selected)
+    asked.current = at < 0 ? [] : asked.current.slice(at + 1)
+    if (!asked.current.length) chosen.current = selected
+  }, [selected])
   const root = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const top = useRef(0)
@@ -210,10 +216,18 @@ export function ListDetail<T extends { id: string }>({ ref, items: input, title,
   const mounted = useCallback((node: HTMLElement | null) => {
     // React 19 calls the returned cleanup on unmount, never this with null.
     if (!node) return
-    if (node.dataset.id === pending.current) {
-      pending.current = null
+    // Unless focus has gone to another control since. Virtuoso hides a new window until it reaches its first
+    // location, and a hidden row takes no focus: try again for up to a second of frames.
+    const id = node.dataset.id
+    const take = (frames: number) => {
+      if (pending.current !== id || !node.isConnected) return
+      const active = document.activeElement
+      if (!(active === document.body || active === list.current || side.current?.contains(active))) return void (pending.current = null)
       node.focus({ preventScroll: true })
+      if (document.activeElement === node || !frames) pending.current = null
+      else requestAnimationFrame(() => take(frames - 1))
     }
+    take(60)
     schedule()
     return () => {
       // A focused row that leaves the window hands focus to the column, so keys still move from it. A row whose item
@@ -255,6 +269,7 @@ export function ListDetail<T extends { id: string }>({ ref, items: input, title,
         if (!chosen.current) return
         event.preventDefault()
         chosen.current = null
+        asked.current.push(null)
         replace(null)
         return
       }
@@ -277,6 +292,7 @@ export function ListDetail<T extends { id: string }>({ ref, items: input, title,
       const focused = target instanceof HTMLAnchorElement && list.current?.contains(target) ? items.findIndex(({ id }) => id === target.dataset.id) : -1
       const next = items[stepTo(index, focused, step, items.length)]
       chosen.current = next.id
+      asked.current.push(next.id)
       replace(next.id)
       // Focus follows the selection when it was on a row, so enter opens what is shown. Focus on a control in the panel
       // goes to the row too: the control is replaced with the next item's view, and focus would fall to the body.
@@ -306,7 +322,15 @@ export function ListDetail<T extends { id: string }>({ ref, items: input, title,
     if (saved && list.current) {
       restored.current = true
       list.current.scrollTop = top.current = saved.top
-      if (selected && !(backLabel && window.matchMedia(phone).matches) && !row(selected)?.focus({ preventScroll: true })) pending.current = selected
+      if (selected && !(backLabel && window.matchMedia(phone).matches)) {
+        const node = row(selected)
+        if (node) node.focus({ preventScroll: true })
+        else {
+          // The row is outside the window (or the window is still opening): the column holds focus until it renders.
+          list.current.focus({ preventScroll: true })
+          pending.current = selected
+        }
+      }
     }
     return () => {
       const entry: { top: number; state?: StateSnapshot } = { top: top.current }
@@ -315,10 +339,11 @@ export function ListDetail<T extends { id: string }>({ ref, items: input, title,
     }
   }, [key])
   // Where a new window opens: the saved state on back, else centred on a deep-linked row, else the top.
-  const start = useRef<{ initial?: IndexLocationWithAlign; state?: StateSnapshot }>(null)
+  // Only one of the two props is passed: an undefined initialTopMostItemIndex overrides a restored state.
+  const start = useRef<{ initialTopMostItemIndex: IndexLocationWithAlign } | { restoreStateFrom: StateSnapshot } | object>(null)
   if (!ready) start.current = null
-  else start.current ??= saved?.state ? { state: saved.state }
-    : { initial: selected && lineOf.has(selected) ? { index: lineOf.get(selected)!, align: 'center' } : undefined }
+  else start.current ??= saved?.state ? { restoreStateFrom: saved.state }
+    : selected && lineOf.has(selected) ? { initialTopMostItemIndex: { index: lineOf.get(selected)!, align: 'center' } } : {}
 
   // Follow a plain click on a row link in place; modified clicks keep the browser's new tab or window.
   const follow = (event: MouseEvent) => {
@@ -353,7 +378,7 @@ export function ListDetail<T extends { id: string }>({ ref, items: input, title,
         {/* The heading lines scroll with the rows; this one label stays at the top, over them, for the group in view. */}
         {group && ready && <div ref={label} className="group-label" aria-hidden="true" style={{ marginBottom: 'calc(-1 * var(--group-label-height))' }}>{heading}</div>}
         {ready && <Virtuoso ref={virtuoso} customScrollParent={scroller} data={lines} firstItemIndex={front.index} components={components}
-          initialTopMostItemIndex={start.current!.initial} restoreStateFrom={start.current!.state} increaseViewportBy={240}
+          {...start.current} increaseViewportBy={240}
           computeItemKey={(_, line) => 'item' in line ? line.item.id : line.key}
           itemContent={(_, line) => 'item' in line
             ? <Row item={line.item} href={multiple ? undefined : link?.(line.item) ?? select(line.item.id)}
