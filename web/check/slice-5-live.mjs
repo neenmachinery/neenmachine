@@ -16,6 +16,7 @@ const projectPath = `${task}/projects/LIVE`
 const artifact = '/artifacts/api'
 const files = `${artifact}/files`
 const folders = `${artifact}/folders`
+const trash = `${artifact}/trash`
 const folderList = (folder) => `${files}?folder=${folder}&limit=1`
 const projectName = 'live checks (agents)'
 const timeout = 5000
@@ -330,12 +331,25 @@ function artifactFixture(api, json, name) {
       throw error
     }
   }
-  async function remove(path, verifyPath, verifyOwnership) {
-    if ((await api(verifyPath)).status === 404) return
-    await verifyOwnership()
-    // Even if DELETE loses its response, verify absence by exact ID.
-    await api(path, 'DELETE').catch(() => {})
-    assert.ok((await api(verifyPath)).status === 404, 'fixture deletion not verified')
+  // DELETE moves to Trash, so the fixture's own Trash entry, found by exact root ID, is deleted permanently too.
+  async function remove(path, verifyPath, verifyOwnership, type, item, itemName) {
+    let returned
+    if ((await api(verifyPath)).status !== 404) {
+      await verifyOwnership()
+      // Even if DELETE loses its response, verify absence by exact ID.
+      returned = await api(path, 'DELETE').then((res) => res.ok ? res.json() : undefined).catch(() => undefined)
+      assert.ok((await api(verifyPath)).status === 404, 'fixture deletion not verified')
+    }
+    const owned = async () => {
+      const data = await json(`${trash}?q=${encodeURIComponent(itemName)}&limit=200`)
+      assert.ok(data.total === data.items.length, 'too many trash matches; refusing cleanup')
+      const found = data.items.filter((entry) => entry.root_id === item)
+      assert.ok(found.length <= 1 && found.every((entry) => id(entry.id) && entry.root_type === type && entry.name === itemName) &&
+        (!returned || found.every((entry) => entry.id === returned.id)), 'trash ownership check failed')
+      return found
+    }
+    for (const entry of await owned()) await api(`${trash}/${entry.id}`, 'DELETE').catch(() => {})
+    assert.ok(!(await owned()).length, 'fixture trash residue')
   }
   return {
     get root() { return root }, get child() { return child }, get name() { return name }, childName, filename,
@@ -388,9 +402,9 @@ function artifactFixture(api, json, name) {
         root = (await rootMatch())?.id
         if (!root) return
       }
-      if (file) await remove(this.filePath, this.filePath, () => this.file())
-      if (child) await remove(`${folders}/${child}`, folderList(child), () => ownsFolder(child))
-      if (root) await remove(`${folders}/${root}`, folderList(root), () => ownsFolder(root))
+      if (file) await remove(this.filePath, this.filePath, () => this.file(), 'file', file, filename)
+      if (child) await remove(`${folders}/${child}`, folderList(child), () => ownsFolder(child), 'folder', child, childName)
+      if (root) await remove(`${folders}/${root}`, folderList(root), () => ownsFolder(root), 'folder', root, name)
       if (findRootOnCleanup) assert.ok(!(await rootMatch()), 'ambiguous root fixture still present')
     },
   }
@@ -477,17 +491,24 @@ async function checkAmbiguousRoot(api, json) {
     const name = `s5-ambiguous-${count}`
     const search = `${folderList('')}&q=${name}`
     const lost = new Error('injected lost root create response')
-    let committed, lookups = 0, deletes = 0, unexpected = false
+    const trashSearch = `${trash}?q=${name}&limit=200`
+    let committed, trashed, lookups = 0, deletes = 0, purges = 0, trashReads = 0, unexpected = false
     const reads = []
     const fixture = artifactFixture(async (path, method = 'GET') => {
       if (count !== 1 || !(method === 'GET' && path === folderList(committed) ||
-        method === 'DELETE' && path === `${folders}/${committed}`)) {
+        method === 'DELETE' && path === `${folders}/${committed}` ||
+        method === 'DELETE' && trashed && path === `${trash}/${trashed}`)) {
         unexpected = true // Cleanup may swallow a failed DELETE before verifying absence.
         throw new Error('unexpected ambiguous-root cleanup request')
       }
       const response = await api(path, method)
-      if (method === 'DELETE') deletes++
-      else reads.push(response.status)
+      if (path === `${folders}/${committed}`) {
+        deletes++
+        trashed = (await response.clone().json()).id
+      } else if (method === 'DELETE') {
+        assert.equal(response.status, 204)
+        purges++
+      } else reads.push(response.status)
       return response
     }, async (path, method = 'GET', body) => {
       if (method === 'POST') {
@@ -496,9 +517,10 @@ async function checkAmbiguousRoot(api, json) {
         if (count) committed = (await json(path, method, body)).id
         throw lost
       }
-      assert.ok(method === 'GET' && (path === search || count === 1 && path === folderList(committed)),
+      assert.ok(method === 'GET' && (path === search || count === 1 && (path === folderList(committed) || trashed && path === trashSearch)),
         'unexpected ambiguous-root fixture read')
       const data = await json(path)
+      if (path === trashSearch) trashReads++
       if (path !== search) return data
       lookups++
       assert.ok(data.folders.length === (committed && deletes === 0 ? 1 : 0), 'unexpected stored root count')
@@ -517,11 +539,13 @@ async function checkAmbiguousRoot(api, json) {
       fixture.filePath === undefined, 'unexpected entry in ambiguous-root fixture ledger')
     assert.ok(!unexpected, 'cleanup requested a path outside the owned root')
     assert.equal(deletes, count === 1 ? 1 : 0)
+    assert.equal(purges, count === 1 ? 1 : 0)
+    assert.equal(trashReads, count === 1 ? 2 : 0)
     assert.deepEqual(reads, count === 1 ? [200, 404] : [])
     assert.equal(lookups, count === 1 ? 2 : 1)
     if (count > 1) assert.ok((await api(folderList(committed))).status === 200, 'refused cleanup changed stored root')
   }
-  console.log('PASS ambiguous artifact root: 0 no delete; 1 exact delete and 404; >1 refused without delete')
+  console.log('PASS ambiguous artifact root: 0 no delete; 1 exact delete, 404, and its trash entry deleted permanently; >1 refused without delete')
 }
 
 await run().catch((error) => { console.error(error.message); process.exitCode = 1 })

@@ -91,8 +91,7 @@ def test_trash_entry_restore_and_purge_through_api(client):
         3,
         [],
     )
-    deleted = datetime.fromisoformat(entry["deleted_at"])
-    assert datetime.fromisoformat(entry["purge_at"]) - deleted == timedelta(days=30)
+    assert "purge_at" not in entry
     assert (
         client.get(f"{_API}/files", params={"folder": inner["id"]}).status_code == 404
     )
