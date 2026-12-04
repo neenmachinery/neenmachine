@@ -341,7 +341,7 @@ async function localScenario(browser, settings, tag) {
     await revoke.click()
     const cancel = button(confirm, 'cancel')
     await visible(cancel)
-    assert.equal(await cancel.evaluate(node => document.activeElement === node), true, 'cancel is initially focused')
+    await visible(cancel.and(page.locator(':focus')))
     await cancel.click()
     await hidden(confirm)
     assert.equal(state.writes.filter(write => write === 'revoke').length, 0)
