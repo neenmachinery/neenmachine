@@ -215,7 +215,8 @@ const remove = (client: QueryClient, id: string) => mapRows(client, (row) => row
 
 type Batch = {
   client: QueryClient; dirty: (key: string) => boolean; signal?: AbortSignal
-  created: Set<string>; inserted: string[]; moved: Map<string, number>
+  // Tickets changed by this batch with their newest version; moved is the subset that changes an active list.
+  changed: Map<string, number>; moved: Map<string, number>
 }
 
 // A project rename shows on its cached rows at once.
@@ -236,15 +237,16 @@ async function changeArc({ client, signal }: Batch, change: TaskChange) {
 }
 
 // A loaded ticket is read again: an edit that keeps its row in place applies at once, a status or priority change
-// waits as a move of the active list, and a dirty detail keeps its draft. Edits to unloaded tickets wait for the
-// focus refetch; new ones are checked against the active lists after the batch.
+// waits as a move of the active list, and a dirty detail keeps its draft. Every changed ticket is then checked
+// against the active lists after the batch.
 async function changeTicket(batch: Batch, change: TaskChange) {
   const { client, dirty, signal } = batch
   if (change.op === 'delete') return remove(client, change.entity_id)
   const known = ticketQueries(client).flatMap(rowsIn).filter((row) => row.id === change.entity_id)
-  if (!known.length) return void (batch.created.has(change.entity_id) && batch.inserted.push(change.entity_id))
   // This tab already holds this version, for example its own write.
   if (known.some((row) => row.version >= change.version!)) return
+  batch.changed.set(change.entity_id, change.version!)
+  if (!known.length) return
   const fresh = await orGone(get<Ticket>(ticketPath(known[0].key), isTicket, signal), 'ticket_not_found')
   if (!fresh) return remove(client, change.entity_id)
   const { body: _body, links: _links, created_by: _by, updated_by: _updatedBy, ...summary } = fresh
@@ -261,16 +263,17 @@ async function changeTicket(batch: Batch, change: TaskChange) {
   }
 }
 
-// New tickets count only where an active list's filter holds them within its loaded pages: the server answers
-// which of them the list holds, and which of those lie beyond its last loaded page.
-async function countInserts({ client, signal, inserted, moved }: Batch) {
-  if (!inserted.length) return
+// Each active list asks the server which changed tickets it holds within its loaded pages. A ticket in that range
+// that the list has not loaded, or a loaded one that left it (another filter, past the last page), changes the list.
+async function countMoves({ client, signal, changed, moved }: Batch) {
+  if (!changed.size) return
   for (const query of ticketQueries(client).filter((query) => isList(query) && query.isActive())) {
     const [route, search] = String(query.queryKey[2]).split('?')
     const ask = async (cursor?: string | null) => {
       const params = new URLSearchParams(search)
+      // One /changes page holds at most 200 changes, so at most 200 ids, all answered by one page.
       params.set('limit', '200')
-      params.set('id', inserted.join(','))
+      params.set('id', [...changed.keys()].join(','))
       if (cursor) params.set('cursor', cursor)
       const page = await orGone(get<TicketPage>(`${route}?${params}`, isTicketPage, signal), 'project_not_found', 'arc_not_found')
       return page?.items.map(({ id }) => id) ?? []
@@ -278,7 +281,8 @@ async function countInserts({ client, signal, inserted, moved }: Batch) {
     const held = await ask()
     const next = (query.state.data as InfiniteData<ListRead> | undefined)?.pages.at(-1)?.raw.value?.next_cursor
     const beyond = held.length && next ? await ask(next) : []
-    for (const id of held) if (!beyond.includes(id)) moved.set(id, 1)
+    const loaded = new Set(rowsIn(query).map(({ id }) => id))
+    for (const [id, version] of changed) if ((held.includes(id) && !beyond.includes(id)) !== loaded.has(id)) moved.set(id, version)
   }
 }
 
@@ -289,11 +293,10 @@ const handlers: Partial<Record<TaskChange['entity_type'], (batch: Batch, change:
 // Merge one batch into the ticket caches. Returns the tickets (with their versions) whose change would insert, move or
 // remove a row of the active list: the caller shows those now or buffers them. Everything else applies at once.
 export async function applyTaskChanges(client: QueryClient, changes: TaskChange[], dirty: (key: string) => boolean, signal?: AbortSignal) {
-  const created = new Set(changes.filter(({ op }) => op === 'create').map(({ entity_id }) => entity_id))
-  const batch: Batch = { client, dirty, signal, created, inserted: [], moved: new Map() }
+  const batch: Batch = { client, dirty, signal, changed: new Map(), moved: new Map() }
   const latest = new Map(changes.map((change) => [`${change.entity_type}:${change.entity_id}`, change]))
   for (const change of latest.values()) await handlers[change.entity_type]?.(batch, change)
-  await countInserts(batch)
+  await countMoves(batch)
   return batch.moved
 }
 

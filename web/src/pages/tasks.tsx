@@ -231,7 +231,11 @@ export function Component() {
       // Then on to the row the reader was looking at.
       const list = ticketList(), active = document.activeElement
       const target = anchor.current && list?.querySelector<HTMLElement>(`.rows [data-id="${CSS.escape(anchor.current.id)}"]`)
-      if (active === list || active === document.body) (target || list)?.focus({ preventScroll: true })
+      if (active === list || active === document.body) {
+        ;(target || list)?.focus({ preventScroll: true })
+        // The row's scroll margin keeps it clear of the sticky group label.
+        target?.scrollIntoView({ block: 'nearest' })
+      }
       anchor.current = null
     }))
   }
@@ -952,10 +956,10 @@ function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: string; o
             <p className="meta">{statusName(ticket.status)} · {ticket.priority} priority{ticket.arc && ` · ${ticket.arc.title}`}{ticket.labels.length > 0 && ` · ${ticket.labels.join(', ')}`}</p>
             {ticket.body && <Markdown text={ticket.body} />}</details>
         </Conflict>}
-        <TicketForm key={formVersion} ticket={ticket} arcs={Array.isArray(arcs) ? arcs : []} arcError={Array.isArray(arcs) ? '' : arcs.error} busy={statusChange.isPending} error={writes.error} formRef={writes.form} draft={draft}
+        <TicketForm key={formVersion} ticket={ticket} arcs={Array.isArray(arcs) ? arcs : []} arcError={Array.isArray(arcs) ? '' : arcs.error} busy={statusChange.isPending} gone={deleted} error={writes.error} formRef={writes.form} draft={draft}
           onSubmit={(fields) => patch(fields)} onCancel={() => { draft.clear(); writes.reset(); setMode('view') }} />
         {/* Below the form, kept in view: a notice must not move the field being typed in. */}
-        {deleted ? <div className="tasks-conflict tasks-notice" role="status"><p>{ticket.key} was deleted elsewhere. your draft stays in the form: copy it into a new ticket if you still need it.</p></div>
+        {deleted ? <div className="tasks-conflict tasks-notice" role="status"><p>{ticket.key} was deleted elsewhere, so it cannot be saved. your draft stays in the form: copy it into a new ticket if you still need it.</p></div>
           : !writes.conflict && serverVersion > ticket.version && <div className="tasks-conflict tasks-notice" role="status">
             <p>newer server version available. your draft is kept; loading the server version replaces it.</p>
             <button type="button" className="button" onClick={loadServer}>load server version</button>
@@ -1062,8 +1066,8 @@ function useTicketDraft(key: string, version: number | undefined) {
 type TicketFields = { title: string; body: string; status: Status; priority: Priority; arc_id: string | null; labels: string[]; links: { url: string; title: string }[] }
 
 // Create (with a project choice) or edit a ticket. Fields are uncontrolled, so a refused save keeps every value.
-function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, arcError, busy, error, formRef, draft, onSubmit, onCancel, onSaved }: {
-  ticket?: Ticket; projects?: Project[]; project?: string; arcs?: Arc[]; arc?: string; arcError?: string; busy?: boolean; error?: string; formRef?: RefObject<HTMLFormElement | null>
+function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, arcError, busy, gone, error, formRef, draft, onSubmit, onCancel, onSaved }: {
+  ticket?: Ticket; projects?: Project[]; project?: string; arcs?: Arc[]; arc?: string; arcError?: string; busy?: boolean; gone?: boolean; error?: string; formRef?: RefObject<HTMLFormElement | null>
   draft?: ReturnType<typeof useTicketDraft>; onSubmit?: (fields: TicketFields) => void; onCancel?: () => void; onSaved?: (ticket: Ticket) => void
 }) {
   const writes = useWrites('ticket', () => {})
@@ -1084,6 +1088,8 @@ function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, arcErro
   }
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    // ⌘/ctrl+enter submits past the disabled button.
+    if (gone) return
     const form = new FormData(event.currentTarget)
     const fields: TicketFields = {
       title: form.get('title') as string, body: form.get('body') as string, status: form.get('status') as Status, priority: form.get('priority') as Priority,
@@ -1148,7 +1154,7 @@ function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, arcErro
       </div>
       <p className="form-error" role="alert">{error ?? writes.error}</p>
       <div className="form-actions">
-        <button type="submit" className="button primary" disabled={pending}>{pending ? 'saving…' : ticket ? 'save' : 'create ticket'}</button>
+        <button type="submit" className="button primary" disabled={pending || gone}>{pending ? 'saving…' : ticket ? 'save' : 'create ticket'}</button>
         {onCancel && <button type="button" className="button ghost" disabled={pending} onClick={onCancel}>cancel</button>}
       </div>
     </form>

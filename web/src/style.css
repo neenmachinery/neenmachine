@@ -1308,6 +1308,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .tasks-feed { flex: 1 1 0; justify-content: flex-end; }
   .tasks-views { order: 1; flex: 1 1 100%; }
   .tasks-views a { flex: 1; }
+  /* A phone sheet has no room to float the notice over the form: it sits after the form actions. */
+  .tasks-notice { position: static; }
   .tasks-label-filter { flex: 1 1 6rem; width: auto; }
   .tasks-arc-filter { display: block; flex: 1 1 100%; }
   .tasks-arc-filter .filter-menu, .tasks-arc-filter .filter-menu > .button { width: 100%; }

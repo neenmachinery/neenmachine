@@ -49,11 +49,13 @@ function server() {
       return Response.json({ items, next_cursor: items.at(-1)?.id ?? cursor, has_more: cursor + 200 < high, reset_required: false })
     }
     if (route === '/tickets') {
-      // Pages by limit; the cursor is the key of the last row returned; `id` keeps only those tickets.
+      // Pages by limit; the cursor is the key of the last row returned; `id`, `status` and `q` keep only matching tickets.
       const limit = Number(url.searchParams.get('limit')), after = url.searchParams.get('cursor'), ids = url.searchParams.get('id')?.split(',')
+      const status = url.searchParams.get('status')?.split(','), q = url.searchParams.get('q')
       const all = [...tickets.values()].sort(queue)
         .filter((ticket) => !after || queue(ticket, cursors.get(after)!) > 0)
         .filter((ticket) => !ids || ids.includes(ticket.id))
+        .filter((ticket) => (!status || status.includes(ticket.status)) && (!q || ticket.title.includes(q)))
       const items = all.slice(0, limit).map(({ body: _b, links: _l, created_by: _c, updated_by: _u, ...summary }) => summary)
       const more = all.length > limit
       if (more) cursors.set(items.at(-1)!.key, tickets.get(items.at(-1)!.key)!)
@@ -142,8 +144,8 @@ test('a hidden tab stops polling and catches up at once when visible again', asy
     await until(() => a.timers.length === 2)
     expect(a.rows()).toEqual(['NM-1 renamed while hidden todo v2'])
     expect(a.detail()?.title).toBe('renamed while hidden')
-    // An in-place edit does not walk the list again.
-    expect(api.requests.filter((request) => request.startsWith('GET /tickets?')).length).toBe(1)
+    // An in-place edit does not walk the list again: the only other list read is the one membership check.
+    expect(api.requests.filter((request) => request.startsWith('GET /tickets?') && !request.includes('&id=')).length).toBe(1)
   } finally { a.close() }
 })
 
@@ -296,6 +298,49 @@ test('N updates counts each ticket once, only for changes to the loaded list; re
     expect(a.rows()).toEqual(['NM-6 ticket 6 todo v1', 'NM-3 ticket 3 todo v1'])
     expect(a.states.at(-1)?.updates).toBe(0)
   } finally { a.close() }
+})
+
+test('an unloaded ticket another actor moves into the loaded list shows at the top and counts when scrolled', async () => {
+  for (const top of [true, false]) {
+    const api = server()
+    for (let n = 1; n <= 4; n++) api.write(make(n), 'create')
+    const a = await tab(4, { atTop: () => top, list: '/tickets?limit=2' })
+    try {
+      await until(() => a.timers.length === 1)
+      // NM-1 lies beyond the loaded page; as backlog it belongs at the head of the queue.
+      api.edit('NM-1', { status: 'backlog', priority: 'urgent' })
+      await a.tick()
+      if (top) expect(a.rows()).toEqual(['NM-1 ticket 1 backlog v2', 'NM-4 ticket 4 todo v1'])
+      else {
+        expect(a.states.at(-1)?.updates).toBe(1)
+        expect(a.rows()).toEqual(['NM-4 ticket 4 todo v1', 'NM-3 ticket 3 todo v1'])
+      }
+    } finally { a.close() }
+  }
+})
+
+test('a loaded ticket another actor moves out of a filtered list leaves at the top and counts when scrolled', async () => {
+  // The status filter leaves on a status change; the search filter leaves on a title edit that keeps the row in place.
+  const cases = [
+    { list: '/tickets?limit=50&status=todo', fields: { status: 'done' as const } },
+    { list: '/tickets?limit=50&q=ticket', fields: { title: 'renamed' } },
+  ]
+  for (const { list, fields } of cases) for (const top of [true, false]) {
+    const api = server()
+    for (let n = 1; n <= 2; n++) api.write(make(n), 'create')
+    const a = await tab(2, { atTop: () => top, list })
+    try {
+      await until(() => a.timers.length === 1)
+      api.edit('NM-2', fields)
+      await a.tick()
+      if (top) expect(a.rows()).toEqual(['NM-1 ticket 1 todo v1'])
+      else {
+        expect(a.states.at(-1)?.updates).toBe(1)
+        await a.feed.showUpdates()
+        expect(a.rows()).toEqual(['NM-1 ticket 1 todo v1'])
+      }
+    } finally { a.close() }
+  }
 })
 
 test('the feed does not read a ticket again when this tab holds that version (its own write)', async () => {

@@ -243,7 +243,7 @@ def tickets(
             "invalid_request",
             "arc must be a lowercase 32-character hexadecimal ID or none.",
         )
-    # Which of these tickets the list holds: the /tasks change feed asks it of new tickets.
+    # Which of these tickets the list holds: the /tasks change feed asks it of changed tickets.
     chosen = tuple(dict.fromkeys(ids.split(","))) if ids is not None else ()
     if len(chosen) > 200 or not all(re.fullmatch(r"[0-9a-f]{32}", i) for i in chosen):
         raise TaskError(
