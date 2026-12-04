@@ -29,8 +29,9 @@ export type Doc = Audit & { id: string; title: string; body: string; project: Re
 export type Comment = { id: string; body: string; author: Author; created_at: string }
 export type Page<T> = { items: T[]; total: number; limit: number; offset: number }
 export type TicketPage = { items: TicketSummary[]; next_cursor: string | null; has_more: boolean }
-// One row of the /changes cursor feed: what changed, not its new body. Only create and update carry a version; a
-// saved view belongs to no project, so its project_id is ''. Trash and purge remove the entity, restore brings it back.
+// One row of the /changes cursor feed: what changed, not its new body. Delete, trash and purge carry no version, nor
+// does a doc or comment change; a saved view belongs to no project, so its project_id is ''. Trash and purge remove the
+// entity, restore brings it back.
 export const changeTypes = ['project', 'arc', 'ticket', 'doc', 'comment', 'view'] as const
 const changeOps = ['create', 'update', 'delete', 'trash', 'restore', 'purge'] as const
 export type TaskChange = {
