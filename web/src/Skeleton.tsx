@@ -14,8 +14,10 @@ export function SkeletonDetail({ className = '' }: { className?: string }) {
 
 function useSkeletonLayout(shape: Shape, search: string) {
   const params = new URLSearchParams(search)
-  const columns = useFinderColumns(shape === 'finder' ? params.get('q') ?? '' : 'list')
   const view = params.get('view')
+  // Artifacts Trash is a plain list, not Finder columns.
+  if (shape === 'finder' && view === 'trash') shape = 'list-detail'
+  const columns = useFinderColumns(shape === 'finder' ? params.get('q') ?? '' : 'list')
   const detail = params.has('id')
   return {
     shape: shape === 'chat' && view !== null && view !== 'messages' ? 'list-detail' : shape,

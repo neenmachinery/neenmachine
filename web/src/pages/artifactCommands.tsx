@@ -5,7 +5,8 @@ import { api } from './artifactsApi'
 const copy: [RegExp, string][] = [
   [/Use 1–100 characters/, 'use 1–100 characters: no slashes, no leading or trailing spaces, not . or ..'],
   [/already exists/, 'a folder with that name is already here.'],
-  [/not empty/, 'only an empty folder can be deleted.'],
+  [/in Trash/, 'a folder with that name is in trash. restore it or delete it permanently first.'],
+  [/deleted earlier are inside/, 'it holds items deleted earlier. restore or delete those first.'],
 ]
 
 // The API error detail when there is one, else the status.

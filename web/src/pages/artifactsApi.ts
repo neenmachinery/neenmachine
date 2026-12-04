@@ -40,9 +40,26 @@ export async function list(folder: string, q: string, everywhere: boolean, offse
   return response.status === 404 ? null : readJson(response, isListing)
 }
 
+// One delete: a file, or a folder with what was active inside it. Earlier deletes inside stay their own entries.
+export type TrashEntry = {
+  id: string; root_type: 'file' | 'folder'; root_id: string; name: string; kind?: Artifact['kind']
+  deleted_at: string; purge_at: string; path: Crumb[]; folders: number; files: number; size: number
+}
+// Where a restore put its file or folder; a folder is renamed only when its name was taken there.
+export type Restored = { root_type: 'file' | 'folder'; id: string; name: string; renamed_from: string | null; parent_id: string | null; path: Crumb[] }
+
+export const isTrashEntry = (body: any): body is TrashEntry => typeof body?.id === 'string' && ['file', 'folder'].includes(body.root_type) &&
+  typeof body.root_id === 'string' && typeof body.name === 'string' && typeof body.deleted_at === 'string' && typeof body.purge_at === 'string' &&
+  isCrumbs(body.path) && [body.folders, body.files, body.size].every(Number.isSafeInteger)
+export const isRestored = (body: any): body is Restored => typeof body?.id === 'string' && ['file', 'folder'].includes(body.root_type) &&
+  typeof body.name === 'string' && (body.renamed_from === null || typeof body.renamed_from === 'string') &&
+  (body.parent_id === null || typeof body.parent_id === 'string') && isCrumbs(body.path)
+
+export const trashUrl = '/artifacts?view=trash'
 export const folderUrl = (id: string | null | undefined) => (id ? `/artifacts?folder=${encodeURIComponent(id)}` : '/artifacts')
 // A folder's list with one row selected: the file or folder the user came from.
 export const selectIn = (folder: string | null | undefined, row: string) => `${folderUrl(folder)}${folder ? '&' : '?'}id=${encodeURIComponent(row)}`
+export const restoredUrl = ({ root_type, id, parent_id }: Restored) => selectIn(parent_id, root_type === 'folder' ? `folder-${id}` : id)
 
 type Typed = Pick<Artifact, 'name' | 'mime' | 'kind'>
 export const isTsv = ({ name, mime }: Typed) => /\.tsv$/i.test(name) || mime === 'text/tab-separated-values'

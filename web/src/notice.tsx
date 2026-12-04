@@ -4,15 +4,18 @@ import { toast } from 'sonner'
 type Id = { id?: string }
 
 export const notice = {
-  success(message: string, { id, duration = 2500 }: Id & { duration?: number } = {}) {
-    toast.success(message, { id, duration, action: undefined })
+  success(message: string, { id, duration = 2500, action }: Id & { duration?: number; action?: { label: string; run: () => void } } = {}) {
+    toast.success(message, { id, duration, action: action && { label: action.label, onClick: action.run } })
+  },
+  loading(message: string, { id }: { id: string }) {
+    toast.loading(message, { id, action: undefined })
   },
   error(message: string, { id, action }: Id & { action?: { label: 'retry'; run: () => void } } = {}) {
     toast.error(message, { id, duration: 6000, action: action && { label: action.label, onClick: action.run } })
   },
   pending<T>(promise: Promise<T>, options: { id: string; loading: string; success: string; error: string }) {
     const { id, loading, success, error } = options
-    toast.loading(loading, { id, action: undefined })
+    notice.loading(loading, { id })
     void promise.then(() => notice.success(success, { id }), () => notice.error(error, { id }))
   },
   undo(message: string, { id, undo, duration }: { id: string; undo: () => void; duration: 6000 }) {

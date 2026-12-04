@@ -2,8 +2,9 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import { onlineManager, useQueries, notifyManager, replaceEqualDeep, mutationOptions, queryOptions, type QueryClient, useMutation, useQueryClient } from '@tanstack/react-query'
 import { isWriteRefusal, readJson, UnknownWrite } from '../api'
 import { FieldPatches } from '../fieldPatches'
-import { api, type Artifact, type Crumb, type Folder, type Listing, isArtifact, list, pageSize } from './artifactsApi'
-import { ArtifactRefusal, mutate } from './artifactCommands'
+import { notice } from '../notice'
+import { api, type Artifact, type Crumb, type Folder, type Listing, type Restored, type TrashEntry, isArtifact, isRestored, isTrashEntry, list, pageSize, restoredUrl } from './artifactsApi'
+import { ArtifactRefusal, failure, mutate } from './artifactCommands'
 
 const root = ['artifacts'] as const
 const listings = [...root, 'listing'] as const
@@ -358,5 +359,47 @@ export async function artifactWrite(client: QueryClient, method: string, path: s
     if (error instanceof ArtifactRefusal && isWriteRefusal(error.status)) throw error
     void refreshArtifacts(client)
     throw new UnknownWrite(error)
+  }
+}
+
+// Trash is small and searched by name, so one page of the newest 200 entries is the view.
+export const trashLimit = 200
+export function trashQuery(q: string) {
+  return queryOptions({ queryKey: [...root, 'trash', q] as const, staleTime: 15_000, retry: false,
+    queryFn: async ({ signal }) => readJson<{ items: TrashEntry[]; total: number }>(
+      await fetch(`${api}/trash?${new URLSearchParams({ q, limit: String(trashLimit) })}`, { signal, cache: 'no-store' }),
+      (body) => Array.isArray(body?.items) && body.items.every(isTrashEntry) && Number.isSafeInteger(body.total)) })
+}
+
+async function confirmed<T>(write: Promise<unknown>, valid: (body: unknown) => body is T) {
+  const value = await write
+  if (!valid(value)) throw new UnknownWrite(new Error('the artifacts service sent a response this page cannot read.'))
+  return value
+}
+
+// Server-first: the notice acknowledges at once, then offers undo through the same restore as the Trash view.
+export async function moveToTrash(client: QueryClient, kind: 'file' | 'folder', item: { id: string; name: string }, show: (url: string) => void) {
+  const id = `artifact-trash:${item.id}`
+  notice.loading(`moving ${item.name} to trash…`, { id })
+  try {
+    const entry = await confirmed(artifactWrite(client, 'DELETE', `/${kind}s/${encodeURIComponent(item.id)}`), isTrashEntry)
+    notice.undo(`moved ${item.name} to trash.`, { id, duration: 6000, undo: () => void restoreFromTrash(client, entry, show, id).catch(() => {}) })
+    return entry
+  } catch (error) {
+    notice.error(failure(error), { id })
+    throw error
+  }
+}
+
+export async function restoreFromTrash(client: QueryClient, entry: Pick<TrashEntry, 'id' | 'name'>, show: (url: string) => void, id = `artifact-trash:${entry.id}`): Promise<Restored> {
+  notice.loading(`restoring ${entry.name}…`, { id })
+  try {
+    const result = await confirmed(artifactWrite(client, 'POST', `/trash/${encodeURIComponent(entry.id)}/restore`), isRestored)
+    notice.success(result.renamed_from ? `restored as ${result.name}.` : `restored ${result.name}.`,
+      { id, duration: 6000, action: { label: 'show', run: () => show(restoredUrl(result)) } })
+    return result
+  } catch (error) {
+    notice.error(failure(error), { id, action: { label: 'retry', run: () => void restoreFromTrash(client, entry, show, id).catch(() => {}) } })
+    throw error
   }
 }

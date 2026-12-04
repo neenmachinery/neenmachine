@@ -1,10 +1,10 @@
 import { SkeletonDetail } from '../Skeleton'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { artifactQuery, artifactWrite, refreshArtifacts, uploadLimits, useArtifactBrowser, useArtifactChange, useArtifactsOnline } from './artifactsQuery'
+import { artifactQuery, artifactWrite, moveToTrash, refreshArtifacts, uploadLimits, useArtifactBrowser, useArtifactChange, useArtifactsOnline } from './artifactsQuery'
 import { Dialog } from '../Dialog'
 import { Publication } from './pagePublication'
 import { CopyButton, failure, shellQuote } from './artifactCommands'
-import { type ReactNode, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { Link, matchPath, useLocation, useNavigate, useSearchParams } from 'react-router'
 import { useArtifactUploads } from './artifactUploads'
 import { ListDetail } from '../ListDetail'
@@ -17,7 +17,8 @@ import { useUrlSearch } from '../useUrlSearch'
 import { ArtifactHead, Where } from '../ArtifactPreview'
 import { ArtifactView, FolderPicker, useMoveFile } from './artifact'
 import { Columns, type FolderCommand, type Row, fileRow, folderRow } from './artifactsColumns'
-import { type Artifact, type Crumb, type Folder, api, folderUrl, kindLabel, selectIn } from './artifactsApi'
+import { type Artifact, type Crumb, type Folder, api, folderUrl, kindLabel, selectIn, trashUrl } from './artifactsApi'
+import { Trash } from './artifactsTrash'
 
 // Quiet, collapsed curl help for sending files from another machine. `copy` is the command as plain text.
 export function Curl({ copy, children }: { copy: string; children: ReactNode }) {
@@ -37,7 +38,7 @@ const day = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' 
 const dayYear = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
 const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
 // A short time for a list cell: the clock today, else the day; the full time is on hover.
-function When({ iso }: { iso: string }) {
+export function When({ iso }: { iso: string }) {
   const at = new Date(iso)
   const now = new Date()
   const text = at.toDateString() === now.toDateString() ? clock.format(at) : at.getFullYear() === now.getFullYear() ? day.format(at) : dayYear.format(at)
@@ -97,6 +98,11 @@ export function Crumbs({ path, current }: { path: Crumb[]; current?: ReactNode }
 }
 
 export function Component() {
+  const [params] = useSearchParams()
+  return params.get('view') === 'trash' ? <Trash /> : <Browser />
+}
+
+function Browser() {
   const client = useQueryClient()
   const prefetchItem = useCallback((id: string) => {
     if (!id.startsWith('folder-')) return client.prefetchQuery(artifactQuery(client, id))
@@ -125,7 +131,7 @@ export function Component() {
   const selected = params.get('id')
   const finder = useFinderColumns(q)
   const showColumns = finder && !selecting && !!listing
-  const fileDelete = useRef<(() => void)>(null)
+  const fileTrash = useRef<(() => void)>(null)
   const [publishFolder, setPublishFolder] = useState<Crumb>()
   const [folderCommand, setFolderCommand] = useState<FolderCommand | null>(null)
   const focusRow = useRef<string | null>(params.get('id') ?? '')
@@ -142,6 +148,13 @@ export function Component() {
   const path = listing?.path ?? []
   const current = path.at(-1)
   const upload = (files: File[]) => { if (canUpload) owner.add(files, folder, limits.data!.max_bytes) }
+  // Leaving a trashed folder goes to its parent; a trashed row hands its selection to the next row.
+  const trashFolder = (target: Crumb) => void moveToTrash(client, 'folder', target, (url) => void navigate(url)).then(() => {
+    const index = path.findIndex(({ id }) => id === target.id)
+    if (index >= 0) void navigate(folderUrl(path[index - 1]?.id), { replace: true })
+    else if (selected === `folder-${target.id}`) removed(selected)
+  }, () => {})
+  const onFolderCommand = (command: FolderCommand) => command.mode === 'trash' ? trashFolder(command.folder) : setFolderCommand(command)
 
   useEffect(() => {
     if (focusRow.current === null) return
@@ -272,10 +285,11 @@ export function Component() {
           // The key resets the menu when the folder changes: it must not stay open, mid-confirm, on the parent.
           <Menu key={current.id} label={`${current.name} folder actions`} icon="more">
             {(close) => <><button type="button" className="button publish-trigger" disabled={!online} onClick={() => { close(); setPublishFolder(current) }}>publish folder</button>
-              <FolderCommands disabled={!online} empty={data.q ? undefined : !folderCount && !total} onCommand={(_, mode) => { close(); setFolderCommand({ folder: current, mode }) }} /></>}
+              <FolderCommands disabled={!online} onCommand={(mode) => { close(); onFolderCommand({ folder: current, mode }) }} /></>}
           </Menu>
         )}
       </>}>
+        <Link className="button artifact-trash" to={trashUrl} aria-label="trash" title="trash"><Glyph name="trash" /><span className="label">trash</span></Link>
         <div ref={searchBox} className="artifact-search" role="search">
           {/* The scope control says where; the folder name would not fit the box on a phone. */}
           <SearchField value={query} onChange={setQuery} label={everywhere ? 'search all file names' : current ? 'search file names in this folder' : 'search top-level file names'}
@@ -332,10 +346,10 @@ export function Component() {
 
       {showColumns && listing ? (
         <Columns listing={listing} folder={folder} selected={selected} items={items} more={moreRows} overview={overview} online={online}
-          onFolderCommand={setFolderCommand} onFileDelete={() => fileDelete.current?.()} onMove={dragMove}
+          onFolderCommand={onFolderCommand} onFileTrash={() => fileTrash.current?.()} onMove={dragMove}
           preview={selected && !selected.startsWith('folder-') && (
-            <Panel key={selected} id={selected} item={items.find(({ id }) => id === selected)} deleteTrigger={fileDelete}
-              onDeleted={(name) => { notice.success(`permanently deleted ${name}.`); removed(selected) }} onGone={() => void revalidate()} />
+            <Panel key={selected} id={selected} item={items.find(({ id }) => id === selected)} trashTrigger={fileTrash}
+              onTrashed={() => removed(selected)} onGone={() => void revalidate()} />
           )} />
       ) : <div className="artifact-workspace">
         <ListDetail
@@ -366,7 +380,7 @@ export function Component() {
             ? row?.folder
               ? <Link className="button" to={folderUrl(row.folder.id)}>open {row.folder.name}</Link>
               : <p className="muted">folder not found. it was deleted, or the link is wrong.</p>
-            : <Panel key={id} id={id} item={row?.file} onDeleted={(name) => { notice.success(`permanently deleted ${name}.`); removed(id) }} onGone={() => void revalidate()} />}
+            : <Panel key={id} id={id} item={row?.file} onTrashed={() => removed(id)} onGone={() => void revalidate()} />}
         >
           {!rows.length && !!listing && !hasUploads && <div className="empty-state">
             <p>{q ? 'no matches' : current ? 'this folder is empty' : 'no artifacts yet'}</p>
@@ -394,17 +408,7 @@ export function Component() {
         }} />{cancel}</>}
       </Dialog>}
 
-      {folderCommand && <FolderCommandDialog key={folderCommand.folder.id} command={folderCommand}
-        onClose={() => setFolderCommand(null)}
-        onDeleted={() => {
-          void revalidate()
-          const { folder } = folderCommand
-          notice.success(`permanently deleted folder ${folder.name}.`)
-          const index = path.findIndex(({ id }) => id === folder.id)
-          if (index >= 0 || selected === `folder-${folder.id}`) {
-            void navigate(folderUrl(index >= 0 ? path[index - 1]?.id : data.folder), { replace: true })
-          }
-        }} />}
+      {folderCommand && <RenameFolderDialog key={folderCommand.folder.id} folder={folderCommand.folder} onClose={() => setFolderCommand(null)} />}
       {publishFolder && <Publication command={{ action: 'publish', kind: 'folder', source: publishFolder }} onClose={() => setPublishFolder(undefined)} />}
       {dragging && <div className="drop-target" aria-hidden="true">drop to upload{current ? ` into ${current.name}` : ''}</div>}
     </main>
@@ -455,21 +459,14 @@ function NameInput({ id, defaultValue, invalid, describedBy, label }: { id?: str
 
 const renameDrafts = new Map<string, string>()
 
-function FolderCommandDialog({ command: { folder, mode }, onClose, onDeleted }: {
-  command: FolderCommand; onClose: () => void; onDeleted: () => void
-}) {
+function RenameFolderDialog({ folder, onClose }: { folder: Crumb; onClose: () => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const online = useArtifactsOnline()
-  const client = useQueryClient()
-  const rename = mode === 'rename'
   const change = useArtifactChange()
-  const path = `/folders/${encodeURIComponent(folder.id)}`
-  return <Dialog open title={`${rename ? 'rename' : 'permanently delete'} ${folder.name}${rename ? '' : '?'}`}
-    description={rename ? undefined : 'only an empty folder can be deleted. this cannot be undone.'}
-    intent={rename ? 'default' : 'danger'} busy={busy} onOpenChange={() => { if (rename) renameDrafts.delete(folder.id); onClose() }}>
+  return <Dialog open title={`rename ${folder.name}`} busy={busy} onOpenChange={() => { renameDrafts.delete(folder.id); onClose() }}>
     {(cancel, complete) => <form onInput={(event) => {
-      if (rename) renameDrafts.set(folder.id, String(new FormData(event.currentTarget).get('name') ?? ''))
+      renameDrafts.set(folder.id, String(new FormData(event.currentTarget).get('name') ?? ''))
     }} onSubmit={async (event) => {
       event.preventDefault()
       if (busy || !online) return
@@ -477,48 +474,38 @@ function FolderCommandDialog({ command: { folder, mode }, onClose, onDeleted }: 
       setBusy(true)
       setError('')
       try {
-        if (!rename) await artifactWrite(client, 'DELETE', path, undefined, false)
-        else if (name !== folder.name) {
-          await change.mutateAsync({ entity: { kind: 'folder', ...folder }, name })
-        }
-        if (rename) renameDrafts.delete(folder.id)
-        complete(rename ? () => {} : onDeleted)
+        if (name !== folder.name) await change.mutateAsync({ entity: { kind: 'folder', ...folder }, name })
+        renameDrafts.delete(folder.id)
+        complete()
       } catch (error) {
         setError(failure(error))
       } finally {
         setBusy(false)
       }
     }}>
-      {rename && <fieldset disabled={busy}><NameInput label="folder name" defaultValue={renameDrafts.get(folder.id) ?? folder.name} invalid={!!error} /></fieldset>}
+      <fieldset disabled={busy}><NameInput label="folder name" defaultValue={renameDrafts.get(folder.id) ?? folder.name} invalid={!!error} /></fieldset>
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="actions dialog-actions">
         {cancel}
-        <button type="submit" className={`button ${rename ? 'primary' : 'danger'}`} disabled={busy || !online}>
-          {rename ? busy ? 'saving…' : 'save' : busy ? 'deleting…' : 'permanently delete folder'}
-        </button>
+        <button type="submit" className="button primary" disabled={busy || !online}>{busy ? 'saving…' : 'save'}</button>
       </div>
     </form>}
   </Dialog>
 }
 
-function FolderCommands({ empty, onCommand, disabled }: {
-  disabled: boolean; empty?: boolean; onCommand: (event: React.MouseEvent<HTMLButtonElement>, mode: FolderCommand['mode']) => void
-}) {
-  const hint = useId()
+function FolderCommands({ onCommand, disabled }: { disabled: boolean; onCommand: (mode: FolderCommand['mode']) => void }) {
   return <div className="folder-actions">
     <div className="actions">
-      <button type="button" className="button" aria-haspopup="dialog" disabled={disabled} onClick={(event) => onCommand(event, 'rename')}>rename</button>
-      <button type="button" className="button" aria-haspopup="dialog" disabled={disabled || empty === false} aria-describedby={empty === false ? hint : undefined}
-        onClick={(event) => onCommand(event, 'confirm')}>permanently delete</button>
+      <button type="button" className="button" aria-haspopup="dialog" disabled={disabled} onClick={() => onCommand('rename')}>rename</button>
+      <button type="button" className="button" disabled={disabled} onClick={() => onCommand('trash')}>move to trash</button>
     </div>
-    {empty === false && <p id={hint} className="muted hint">only an empty folder can be deleted.</p>}
   </div>
 }
 
 // The selected file: from the loaded rows, else fetched by id (a reload on a later page, or a shared link).
 // A listed file found deleted (in another tab, with curl) refreshes the list and keeps its name and kind on show.
-function Panel({ id, item, onDeleted, onGone, deleteTrigger }: {
-  id: string; item?: Artifact; onDeleted: (name: string) => void; onGone: () => void; deleteTrigger?: React.Ref<() => void>
+function Panel({ id, item, onTrashed, onGone, trashTrigger }: {
+  id: string; item?: Artifact; onTrashed: () => void; onGone: () => void; trashTrigger?: React.Ref<() => void>
 }) {
   const query = useQuery(artifactQuery(useQueryClient(), id))
   const artifact = query.data === null ? 'missing' : query.data ?? item ?? (query.isError ? { error: failure(query.error) } : undefined)
@@ -536,7 +523,7 @@ function Panel({ id, item, onDeleted, onGone, deleteTrigger }: {
     <>
       <ArtifactHead artifact={artifact} />
       {(artifact.folder_path || artifact.folder_id !== item?.folder_id) && <Where artifact={artifact} />}
-      <ArtifactView artifact={artifact} onDeleted={() => onDeleted(artifact.name)} deleteTrigger={deleteTrigger}>
+      <ArtifactView artifact={artifact} onTrashed={onTrashed} trashTrigger={trashTrigger}>
         <Link className="button" to={`/artifacts/${artifact.id}`} viewTransition aria-label="full page" title="full page"><Icon name="page" />full page</Link>
       </ArtifactView>
     </>
