@@ -7,7 +7,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from typing import Annotated, ClassVar, Literal, get_args
-from urllib.parse import parse_qsl, quote_plus, urlsplit
+from urllib.parse import quote_plus, urlsplit
 
 from pydantic import (
     AfterValidator,
@@ -320,26 +320,6 @@ class ViewFilter(Payload):
         """The /tasks page URL of this view. Its `view` names the page's ticket list:
         `tickets` lists every ticket, `active` and `history` are the built-in horizons."""
         return "/tasks?" + _form([("view", self.view or "tickets"), *self._pairs()])
-
-    @classmethod
-    def from_url(cls, url: str) -> "ViewFilter":
-        """The filter of a /tasks ticket list URL that `url()` wrote. Unknown parameters fail."""
-        parts = urlsplit(url)
-        if parts.scheme or parts.netloc or parts.path != "/tasks" or parts.fragment:
-            raise ValueError("expected a /tasks URL")
-        fields: dict = {}
-        for name, value in parse_qsl(parts.query, strict_parsing=True):
-            if name == "label":
-                fields.setdefault(name, []).append(value)
-            elif name in fields:
-                raise ValueError(f"{name} appears more than once")
-            else:
-                fields[name] = (
-                    value.split(",") if name in ("status", "priority") else value
-                )
-        if fields.get("view") == "tickets":
-            del fields["view"]
-        return cls.model_validate(fields)
 
 
 def _form(pairs: list[tuple[str, str]]) -> str:

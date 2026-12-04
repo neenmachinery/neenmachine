@@ -51,10 +51,9 @@ from urllib.error import HTTPError
 from nm_core.config import data_dir, load_env
 from nm_core.manifest import discover
 
-# A pre-existing row may differ only when this column shows a write after stop. A deleted row
-# is never explained: do not deploy during a prune (tasks prune-changes runs at minute 23).
+# A pre-existing row may differ only when this column shows a write after stop.
 STAMPED = {
-    "projects": "updated_at",
+    "projects": "coalesce(deleted_at, updated_at)",  # a project delete sets only deleted_at
     "tickets": "updated_at",
     "docs": "updated_at",
     "arcs": "updated_at",
@@ -64,6 +63,41 @@ STAMPED = {
     "saved_views": "updated_at",
     "schedule_runs": "last_run_at",
     "run_receipts": "coalesce(finished_at, started_at, queued_at)",
+}
+
+# = nm_svc_tasks.storage.CHANGE_RETENTION; the scheduled prune deletes task_changes older than it.
+CHANGE_RETENTION = datetime.timedelta(days=7)
+
+
+def _deleted(kind):
+    return (
+        f"SELECT 1 FROM task_changes WHERE entity_type='{kind}' AND entity_id=:k"
+        " AND op='delete' AND occurred_at>=:after"
+    )
+
+
+# A pre-existing row may be missing only when the live db shows the service deleted it after
+# stop: table -> (column the capture keeps, query on that value). Other missing rows fail.
+GONE = {
+    "tickets": ("id", _deleted("ticket")),
+    "docs": ("id", _deleted("doc")),
+    "arcs": ("id", _deleted("arc")),
+    "comments": ("id", _deleted("comment")),
+    "saved_views": ("id", _deleted("view")),
+    # A ticket edit deletes and reinserts these; a ticket delete cascades to them.
+    **dict.fromkeys(
+        ["ticket_labels", "ticket_links"],
+        (
+            "ticket_id",
+            "SELECT 1 FROM tickets WHERE id=:k AND updated_at>=:after UNION ALL "
+            + _deleted("ticket"),
+        ),
+    ),
+    "events": (
+        "project_key",
+        "SELECT 1 FROM projects WHERE key=:k AND deleted_at>=:after",
+    ),
+    "task_changes": ("occurred_at", "SELECT 1 WHERE :k < :pruned"),
 }
 
 
@@ -189,6 +223,9 @@ def capture(db, live=False):
             }
             whole = hashlib.sha256(json.dumps(list(rows.items())).encode())
             tables[t] = {"count": len(rows), "hash": whole.hexdigest(), "rows": rows}
+            if t in GONE:
+                keyed = f'SELECT rowid, "{GONE[t][0]}" FROM "{t}"'
+                tables[t]["keys"] = {str(r): k for r, k in c.execute(keyed)}
     return {"integrity": integrity, "fk": fk, "schema": schema, "tables": tables}
 
 
@@ -223,6 +260,14 @@ def _unexplained(c, table, rowid, after):
     return True
 
 
+def _unexplained_delete(c, table, keys, rowid, after, pruned):
+    """Why a missing pre-existing row is not a delete the service made after `after`."""
+    if table not in GONE:
+        return True
+    params = {"k": keys[rowid], "after": after, "pruned": pruned}
+    return not c.execute(GONE[table][1], params).fetchone()
+
+
 def verify(pre, post, since, db, added):
     """The target only added `added`; old rows changed only by writes after since."""
     assert post["integrity"] == ["ok"] and post["fk"] == [], "integrity or fk"
@@ -232,6 +277,7 @@ def verify(pre, post, since, db, added):
     assert old.keys() <= new.keys(), f"removed {sorted(old.keys() - new.keys())}"
     assert all(old[k] == new[k] for k in old), "pre-existing schema sql changed"
     after = iso(since)
+    pruned = iso(now() - CHANGE_RETENTION)
     diffs = {}
     with reader(db, live=True) as c:
         for t, a in pre["tables"].items():
@@ -244,7 +290,11 @@ def verify(pre, post, since, db, added):
             bad = [
                 k
                 for k in sorted(changed, key=int)
-                if k not in rb or _unexplained(c, t, int(k), after)
+                if (
+                    _unexplained_delete(c, t, a.get("keys"), k, after, pruned)
+                    if k not in rb
+                    else _unexplained(c, t, int(k), after)
+                )
             ]
             diffs[t] = {"changed": sorted(changed, key=int), "unexplained": bad}
     note(f"row diffs after {after}: {json.dumps(diffs) if diffs else 'none'}")
@@ -557,6 +607,13 @@ def build(args):
     )
 
 
+def schema_object(value):
+    kind, _, name = value.partition(":")
+    if kind not in ("table", "index", "view", "trigger") or not name:
+        raise argparse.ArgumentTypeError(f"expected TYPE:NAME, got {value!r}")
+    return kind, name
+
+
 def main(argv):
     if argv[:1] == ["verify-snapshot"]:
         db, cap = verify_snapshot(Path(argv[1]))
@@ -588,7 +645,7 @@ def main(argv):
     p.add_argument("--local", action="store_true")
     p.add_argument(
         "--added",
-        type=lambda v: tuple(v.split(":", 1)),
+        type=schema_object,
         action="append",
         required=True,
         metavar="TYPE:NAME",

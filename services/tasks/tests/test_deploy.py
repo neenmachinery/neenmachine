@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from nm_svc_tasks import storage
 
 ROOT = Path(__file__).resolve().parents[3]
 _spec = importlib.util.spec_from_file_location(
@@ -113,11 +114,20 @@ def test_tk_lists_a_saved_view_on_the_real_tasks_app(origin):
     assert "/tasks?view=tickets&project=NM&status=todo&q=op" in human, human
 
 
-FLOOR = """
+OLD = "2026-01-01T00:00:00.000000Z"
+FLOOR = f"""
+    CREATE TABLE projects (id TEXT PRIMARY KEY, key TEXT, updated_at TEXT, deleted_at TEXT);
+    INSERT INTO projects VALUES ('p', 'NM', '{OLD}', NULL);
     CREATE TABLE tickets (id TEXT PRIMARY KEY, title TEXT, updated_at TEXT);
-    INSERT INTO tickets VALUES ('a', 'one', '2026-01-01T00:00:00.000000Z');
-    CREATE TABLE task_changes (id INTEGER PRIMARY KEY, occurred_at TEXT);
-    INSERT INTO task_changes VALUES (1, '2026-01-01T00:00:00.000000Z');
+    INSERT INTO tickets VALUES ('a', 'one', '{OLD}');
+    CREATE TABLE ticket_labels (ticket_id TEXT, label TEXT);
+    INSERT INTO ticket_labels VALUES ('a', 'ux');
+    CREATE TABLE events (id INTEGER PRIMARY KEY, project_key TEXT, occurred_at TEXT);
+    INSERT INTO events VALUES (1, 'NM', '{OLD}');
+    CREATE TABLE task_changes (
+        id INTEGER PRIMARY KEY, entity_type TEXT, entity_id TEXT, op TEXT, occurred_at TEXT
+    );
+    INSERT INTO task_changes VALUES (1, 'ticket', 'a', 'create', '{OLD}');
 """
 MIGRATION = """
     CREATE TABLE saved_views (id TEXT PRIMARY KEY, name_key TEXT UNIQUE, updated_at TEXT);
@@ -129,10 +139,10 @@ ADDED = {
 }
 
 
-def migrated(tmp_path, extra=""):
+def migrated(tmp_path, extra="", floor=""):
     db = tmp_path / "tasks.db"
     with closing(sqlite3.connect(db)) as c:
-        c.executescript(FLOOR)
+        c.executescript(FLOOR + floor)
     pre = deploy.capture(db)
     with closing(sqlite3.connect(db)) as c:
         c.executescript(MIGRATION + extra)
@@ -164,7 +174,9 @@ def test_verify_allows_only_row_changes_written_after_stop(tmp_path, written):
     with closing(sqlite3.connect(db)) as c, c:
         stamp = deploy.iso(stopped + written)
         c.execute("UPDATE tickets SET title='two', updated_at=?", (stamp,))
-        c.execute("INSERT INTO task_changes VALUES (2, ?)", (stamp,))
+        c.execute(
+            "INSERT INTO task_changes VALUES (2, 'ticket', 'a', 'update', ?)", (stamp,)
+        )
     if written > timedelta(0):
         diffs = deploy.verify(pre, deploy.capture(db), stopped, db, ADDED)
         assert diffs == {
@@ -174,6 +186,69 @@ def test_verify_allows_only_row_changes_written_after_stop(tmp_path, written):
     else:
         with pytest.raises(AssertionError, match="unexplained row diff"):
             deploy.verify(pre, deploy.capture(db), stopped, db, ADDED)
+
+
+# The running service's deletes during the window, each written after stop.
+DELETES = {
+    "ticket edit clears its labels": """
+        UPDATE tickets SET updated_at = :stamp;
+        DELETE FROM ticket_labels;
+    """,
+    "ticket delete cascades to its labels": """
+        DELETE FROM ticket_labels;
+        DELETE FROM tickets;
+        INSERT INTO task_changes VALUES (2, 'ticket', 'a', 'delete', :stamp);
+    """,
+    "project delete removes its events": """
+        UPDATE projects SET deleted_at = :stamp;
+        DELETE FROM events;
+    """,
+    "prune drops changes past retention": "DELETE FROM task_changes;",
+}
+
+
+def deleted_during_window(tmp_path, script, written):
+    db, pre = migrated(tmp_path)
+    stopped = datetime.now(UTC)
+    with closing(sqlite3.connect(db)) as c, c:
+        stamp = deploy.iso(stopped + written)
+        for statement in filter(str.strip, script.split(";")):
+            c.execute(statement, {"stamp": stamp})
+    return deploy.verify(pre, deploy.capture(db), stopped, db, ADDED)
+
+
+@pytest.mark.parametrize("script", DELETES.values(), ids=DELETES)
+def test_verify_allows_deletes_the_service_made_after_stop(tmp_path, script):
+    diffs = deleted_during_window(tmp_path, script, timedelta(seconds=1))
+    assert diffs and not any(d["unexplained"] for d in diffs.values()), diffs
+
+
+@pytest.mark.parametrize("script", list(DELETES.values())[:3], ids=list(DELETES)[:3])
+def test_verify_rejects_deletes_written_before_stop(tmp_path, script):
+    with pytest.raises(AssertionError, match="unexplained row diff"):
+        deleted_during_window(tmp_path, script, -timedelta(seconds=1))
+
+
+def test_verify_rejects_a_pruned_change_inside_retention(tmp_path):
+    recent = deploy.iso(datetime.now(UTC) - timedelta(days=6))
+    script = f"UPDATE task_changes SET occurred_at = '{recent}'"
+    db, pre = migrated(tmp_path, floor=script)
+    with closing(sqlite3.connect(db)) as c, c:
+        c.execute("DELETE FROM task_changes")
+    with pytest.raises(AssertionError, match="unexplained row diff"):
+        deploy.verify(pre, deploy.capture(db), datetime.now(UTC), db, ADDED)
+
+
+def test_change_retention_matches_the_prune():
+    assert deploy.CHANGE_RETENTION == storage.CHANGE_RETENTION
+
+
+@pytest.mark.parametrize("added", ["saved_views", "table:", "colum:x"])
+def test_added_must_be_type_colon_name_before_anything_runs(added, capsys):
+    argv = ["--target", "0" * 40, "--rollback", "1" * 40, "--snapshots", "/nonexistent"]
+    with pytest.raises(SystemExit) as exit:
+        deploy.main([*argv, "--added", added])
+    assert exit.value.code == 2 and "expected TYPE:NAME" in capsys.readouterr().err
 
 
 def test_restore_always_runs_down_even_with_no_listener(tmp_path, monkeypatch):

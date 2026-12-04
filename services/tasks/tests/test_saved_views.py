@@ -6,7 +6,6 @@ from fastapi.testclient import TestClient
 from nm_svc_tasks import storage
 from nm_svc_tasks.app import app
 from nm_svc_tasks.model import Author, TaskError, ViewFilter, ViewPatch
-from pydantic import ValidationError
 from test_tasks import race_writes
 
 API = "/tasks/api"
@@ -163,20 +162,8 @@ URLS = [
 
 
 @pytest.mark.parametrize(("filter", "url"), URLS)
-def test_view_url_round_trips_through_the_tasks_page_query(filter, url):
-    view_filter = ViewFilter.model_validate(filter)
-    assert view_filter.url() == url
-    assert ViewFilter.from_url(url) == view_filter
-    assert ViewFilter.from_url(url).url() == url
-
-
-@pytest.mark.parametrize(
-    "url",
-    ["/tasks?view=tickets&id=" + "0" * 32, "/tasks?view=projects", "/tasks?q=a&q=b"],
-)
-def test_view_url_refuses_what_is_not_a_ticket_filter(url):
-    with pytest.raises((ValidationError, ValueError)):
-        ViewFilter.from_url(url)
+def test_view_url_matches_the_tasks_page_query(filter, url):
+    assert ViewFilter.model_validate(filter).url() == url
 
 
 def test_a_view_query_lists_the_same_tickets_as_the_filter(client):
