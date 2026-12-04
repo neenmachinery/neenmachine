@@ -230,13 +230,13 @@ def capture(db, live=False, base=None):
         for (t,) in c.execute(names).fetchall():
             assert re.fullmatch("[a-z_]+", t), t
             columns = [list(r) for r in c.execute(f'PRAGMA table_xinfo("{t}")')]
-            names = [col[1] for col in columns]
+            have = [col[1] for col in columns]
             hashed = (
                 base["tables"][t]["hashed"]
                 if t in (base or {}).get("tables", {})
-                else names
+                else have
             )
-            assert set(hashed) <= set(names), f"{t} lost columns"
+            assert set(hashed) <= set(have), f"{t} lost columns"
             projection = ",".join(f'"{n}"' for n in hashed)
             rows = {
                 str(r[0]): hashlib.sha256(
@@ -247,7 +247,7 @@ def capture(db, live=False, base=None):
                 )
             }
             whole = hashlib.sha256(json.dumps(list(rows.items())).encode())
-            extra = [f'"{n}" IS NOT NULL' for n in names if n not in hashed]
+            extra = [f'"{n}" IS NOT NULL' for n in have if n not in hashed]
             extra_not_null = (
                 c.execute(
                     f'SELECT count(1) FROM "{t}" WHERE {" OR ".join(extra)}'
