@@ -1,32 +1,42 @@
 import { focusManager, QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { createRoot } from 'react-dom/client'
-import { createBrowserRouter, isRouteErrorResponse, Link, useMatch, useRouteError } from 'react-router'
+import { createBrowserRouter, isRouteErrorResponse, Link, matchPath, Outlet, useLocation, useNavigation, useRouteError } from 'react-router'
 import { RouterProvider } from 'react-router/dom'
 import { AppShell, Caps } from './AppShell'
 import { dashboardQuery } from './pages/dashboardQuery'
+import { lazyRoute } from './intentPrefetch'
+import { type Shape, SkeletonPage } from './Skeleton'
 import { shortcuts } from './shortcuts'
 import { PageState } from './ui'
 import './style.css'
 import './primitives.css'
 
-type Page = { path: string; name: string; lazy: () => Promise<object> }
+type Page = { path: string; name: string; lazy: () => Promise<object>; shape?: Shape }
 
 // Each page module exports `Component` and an optional `loader`. `bin/nm new` appends here.
+const home: Page = { path: '/', name: 'home', shape: 'home', lazy: () => import('./pages/dashboard') }
 const pages: Page[] = [
   { path: '/activity', name: 'activity', lazy: () => import('./pages/activity') },
-  { path: '/artifacts', name: 'artifacts', lazy: () => import('./pages/artifacts') },
+  { path: '/artifacts', name: 'artifacts', shape: 'finder', lazy: () => import('./pages/artifacts') },
   { path: '/board', name: 'board', lazy: () => import('./pages/boards') },
   { path: '/hello', name: 'hello', lazy: () => import('./pages/hello') },
   { path: '/pages', name: 'pages', lazy: () => import('./pages/pages') },
-  { path: '/relay', name: 'relay', lazy: () => import('./pages/relay') },
-  { path: '/tasks', name: 'tasks', lazy: () => import('./pages/tasks') },
+  { path: '/relay', name: 'relay', shape: 'chat', lazy: () => import('./pages/relay') },
+  { path: '/tasks', name: 'tasks', shape: 'tasks', lazy: () => import('./pages/tasks') },
 ]
 
 // Detail routes: pages that are not in the nav.
-const details = [
+const details: Page[] = [
   { path: '/artifacts/:id', name: 'artifacts', lazy: () => import('./pages/artifact') },
   { path: '/board/:id', name: 'board', lazy: () => import('./pages/board') },
 ]
+
+const nav = [home, ...pages].map(register)
+const routes = [...nav, ...details.map(register)]
+
+function register({ path, name, shape = 'list-detail', lazy }: Page) {
+  return { path, name, shape, ...lazyRoute(lazy) }
+}
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { refetchOnWindowFocus: true } } })
 
@@ -45,32 +55,41 @@ const router = createBrowserRouter([
   {
     Component: Layout,
     children: [
-      ...[{ path: '/', name: 'home', lazy: () => import('./pages/dashboard') }, ...pages, ...details].map(({ path, name, lazy }) => (
-        { id: path, path, lazy, HydrateFallback: () => <Loading name={name} />, ErrorBoundary: () => <Unavailable name={name} /> }
-      )),
+      ...routes.map(({ path, name, shape, load }) => ({
+        id: path, path, lazy: load,
+        HydrateFallback: function RouteSkeleton() {
+          return <SkeletonPage name={name} shape={shape} search={useLocation().search} />
+        },
+        ErrorBoundary: () => <Unavailable name={name} shape={shape} />,
+      })),
       { path: '*', Component: NotFound },
     ],
   },
 ])
 
 function Layout() {
-  const home = useMatch('/') !== null
+  const { pathname } = useLocation()
+  const next = useNavigation().location
+  const home = pathname === '/'
+  const pending = next && next.pathname !== pathname && routes.find(({ path }) => matchPath(path, next.pathname))
   // Share Home's snapshot without keeping its request alive on other routes.
   const { data } = useQuery({ ...dashboardQuery, subscribed: home, select: (snapshot) => snapshot.revision })
-  return <AppShell pages={pages} revision={home ? data : undefined} />
-}
-
-function Loading({ name }: { name: string }) {
-  return <PageState title={name} role="status" message="loading…" />
+  return <AppShell pages={nav} revision={home ? data : undefined}>
+    <Outlet />
+    {pending && <SkeletonPage pending name={pending.name} shape={pending.shape} search={next.search} />}
+  </AppShell>
 }
 
 // The page keeps its title. A full reload, not a revalidation: it also recovers a page whose code changed in a deploy.
-function Unavailable({ name }: { name: string }) {
+function Unavailable({ name, shape }: { name: string; shape: Shape }) {
+  const { search } = useLocation()
   const error = useRouteError()
   const message = isRouteErrorResponse(error) && typeof error.data === 'string'
     ? error.data : 'cannot reach this service. check the connection, then retry.'
-  return <PageState title={name} role="alert" message={message}
-    action={<a className="button" href="">retry</a>} />
+  const retry = <a className="button" href="">retry</a>
+  if (!navigator.onLine) return <SkeletonPage name={name} shape={shape} search={search} status="" actions={retry}
+    error={<p className="list-note" role="alert">{message}</p>} />
+  return <PageState title={name} role="alert" message={message} action={retry} />
 }
 
 function NotFound() {

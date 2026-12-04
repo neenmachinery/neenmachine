@@ -1,9 +1,10 @@
+import { SkeletonDetail, SkeletonPage } from '../Skeleton'
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { artifactQuery, listingQuery, refreshArtifacts, useArtifactChange } from './artifactsQuery'
 import { Dialog, openDialog } from '../Dialog'
 import { Publication, PublishSource } from './pagePublication'
 import { CopyButton, errorText, failure, mutate, shellQuote, unreachable } from './artifactCommands'
-import { type ReactNode, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, matchPath, useLoaderData, useNavigate, useNavigation, useSearchParams } from 'react-router'
 import { readJson } from '../api'
 import { ListDetail } from '../ListDetail'
@@ -149,6 +150,9 @@ export function Crumbs({ path, current }: { path: Crumb[]; current?: ReactNode }
 export function Component() {
   const route = useLoaderData<typeof loader>()
   const client = useQueryClient()
+  const prefetchItem = useCallback((id: string) => {
+    if (!id.startsWith('folder-')) return client.prefetchQuery(artifactQuery(client, id))
+  }, [client])
   const moveFile = useMoveFile()
   const [paging, setPaging] = useState({ route, count: 1 })
   if (paging.route !== route) setPaging({ route, count: 1 })
@@ -360,7 +364,7 @@ export function Component() {
   )
 
   if (first.isError && first.data === undefined) throw first.error
-  if (first.isPending) return <PageState title="artifacts" role="status" message="loading…" />
+  if (first.isPending) return <SkeletonPage name="artifacts" shape="finder" search={params.toString()} />
   if (!data.listing) {
     return <PageState title="folder not found" page="artifacts" header={<Crumbs path={[]} current="not found" />}
       message="this folder does not exist. it was deleted, or the link is wrong." action={<Link className="button" to="/artifacts">back to artifacts</Link>} />
@@ -473,6 +477,7 @@ export function Component() {
       ) : (
         <ListDetail
           items={rows}
+          prefetchItem={prefetchItem}
           group={(row) => (row.folder ? 'folders' : data.q ? (data.everywhere ? 'matches everywhere' : 'matches') : 'files')}
           title={(row) => row.folder
             ? <><Glyph name="folder" /><span className="row-title">{row.folder.name}</span></>
@@ -645,7 +650,7 @@ function Panel({ id, item, onDeleted, onGone, deleteTrigger }: {
   const gone = artifact === 'missing' && item !== undefined
   const refresh = useEffectEvent(onGone)
   useEffect(() => { if (gone) refresh() }, [gone])
-  if (!artifact) return <p className="muted" role="status">loading…</p>
+  if (!artifact) return <><span className="sr-only" role="status">loading file details…</span><SkeletonDetail /></>
   if (artifact === 'missing') {
     return seen ? <><ArtifactHead artifact={seen} /><p className="muted">this file was deleted.</p></> : <p className="muted">file not found. it was deleted, or the link is wrong.</p>
   }

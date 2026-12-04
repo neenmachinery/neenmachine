@@ -436,7 +436,7 @@ export function FilterMenu({ label, value, options, onChange, active }: { label:
 // A page that is one state instead of its content (loading, not found, unavailable): the page's title bar, one
 // message and its way out, framed the same on every page. Failures are alerts; loading is a status.
 export function PageState({ title, header = title, page = '', role, message, action }: {
-  title: string; header?: ReactNode; page?: string; role?: 'status' | 'alert'; message: ReactNode; action?: ReactNode
+  title: string; header?: ReactNode; page?: string; role?: 'alert'; message: ReactNode; action?: ReactNode
 }) {
   return (
     <main className={`page ${page}`}>
@@ -448,7 +448,7 @@ export function PageState({ title, header = title, page = '', role, message, act
 }
 
 // The state's message and its way out, also under a page's own header and tabs (relay).
-export function StateMessage({ role, message, action }: { role?: 'status' | 'alert'; message: ReactNode; action?: ReactNode }) {
+export function StateMessage({ role, message, action }: { role?: 'alert'; message: ReactNode; action?: ReactNode }) {
   return (
     <div className="page-body page-state">
       <p role={role}>{message}</p>

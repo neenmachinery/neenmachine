@@ -434,8 +434,6 @@ dd { margin: 0; }
 .page-body { box-sizing: border-box; max-width: 44rem; padding: 24px var(--gutter) 64px; }
 .page-body > p { margin: 0 0 16px; }
 .page-body > .facts { margin: 0; }
-/* Loading, not found and unavailable (PageState) reuse the .page-body frame on every page; loading is muted. */
-.page-state > [role=status] { color: var(--muted); }
 @media (pointer: coarse) { .key-hint { display: none; } }
 .header-note, .checked { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .home .failed { color: var(--red); }
