@@ -1,3 +1,4 @@
+import contextlib
 import importlib.util
 import json
 import os
@@ -9,12 +10,31 @@ import time
 import urllib.request
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from nm_core.manifest import Manifest
 from nm_core.runs import Runs
 from nm_svc_tasks import storage
+from nm_svc_tasks.model import (
+    ArcCreate,
+    ArcPatch,
+    Author,
+    BulkTicket,
+    BulkTicketChanges,
+    DocCreate,
+    DocPatch,
+    Link,
+    ProjectCreate,
+    ProjectPatch,
+    TicketBulkEdit,
+    TicketCreate,
+    TicketPatch,
+    ViewCreate,
+    ViewPatch,
+)
 
 ROOT = Path(__file__).resolve().parents[3]
 _spec = importlib.util.spec_from_file_location(
@@ -118,21 +138,31 @@ def test_tk_lists_a_saved_view_on_the_real_tasks_app(origin):
 
 OLD = "2026-01-01T00:00:00.000000Z"
 FLOOR = f"""
-    CREATE TABLE projects (id TEXT PRIMARY KEY, key TEXT, updated_at TEXT, deleted_at TEXT);
-    INSERT INTO projects VALUES ('p', 'NM', '{OLD}', NULL);
+    CREATE TABLE projects (
+        id TEXT PRIMARY KEY, key TEXT, updated_at TEXT, deleted_at TEXT, trash_batch_id TEXT
+    );
+    INSERT INTO projects VALUES ('p', 'NM', '{OLD}', NULL, NULL);
     -- A table constraint: ADD COLUMN puts the new column text before it, not at the end.
     CREATE TABLE tickets (
-        id TEXT PRIMARY KEY, title TEXT, updated_at TEXT, arc_id TEXT, UNIQUE (id, title)
+        id TEXT PRIMARY KEY, title TEXT, updated_at TEXT, arc_id TEXT,
+        deleted_at TEXT, trash_batch_id TEXT, UNIQUE (id, title)
     );
-    INSERT INTO tickets VALUES ('a', 'one', '{OLD}', 'r');
+    INSERT INTO tickets VALUES ('a', 'one', '{OLD}', 'r', NULL, NULL);
+    CREATE TABLE comments (id TEXT PRIMARY KEY, ticket_id TEXT, created_at TEXT);
+    INSERT INTO comments VALUES ('c', 'a', '{OLD}');
     CREATE TABLE ticket_labels (ticket_id TEXT, label TEXT);
     INSERT INTO ticket_labels VALUES ('a', 'ux');
-    CREATE TABLE events (id INTEGER PRIMARY KEY, project_key TEXT, occurred_at TEXT);
-    INSERT INTO events VALUES (1, 'NM', '{OLD}');
+    CREATE TABLE events (
+        id INTEGER PRIMARY KEY, ticket_id TEXT, project_key TEXT, occurred_at TEXT
+    );
+    INSERT INTO events VALUES (1, 'a', 'NM', '{OLD}');
     CREATE TABLE task_changes (
         id INTEGER PRIMARY KEY, entity_type TEXT, entity_id TEXT, op TEXT, occurred_at TEXT
     );
     INSERT INTO task_changes VALUES (1, 'ticket', 'a', 'create', '{OLD}');
+    CREATE TABLE task_trash_batches (
+        id TEXT PRIMARY KEY, root_type TEXT, root_id TEXT, deleted_at TEXT
+    );
 """
 MIGRATION = """
     CREATE TABLE saved_views (id TEXT PRIMARY KEY, name_key TEXT UNIQUE, updated_at TEXT);
@@ -173,117 +203,255 @@ def test_verify_rejects_an_unexpected_object(tmp_path):
         deploy.verify(pre, deploy.capture(db), datetime.now(UTC), db, ADDED)
 
 
-@pytest.mark.parametrize("written", [timedelta(seconds=1), -timedelta(days=1)])
-def test_verify_allows_only_row_changes_written_after_stop(tmp_path, written):
-    db, pre = migrated(tmp_path)
-    stopped = datetime.now(UTC)
-    with closing(sqlite3.connect(db)) as c, c:
-        stamp = deploy.iso(stopped + written)
-        c.execute("UPDATE tickets SET title='two', updated_at=?", (stamp,))
-        c.execute(
-            "INSERT INTO task_changes VALUES (2, 'ticket', 'a', 'update', ?)", (stamp,)
+LOCAL = Author("local")
+
+
+def seeded(tmp_path, monkeypatch):
+    """Project NM: arc with NM-1 (labels, links, a comment) and NM-2, a doc, and a saved view."""
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path / "data"))
+    storage.initialize()
+    storage.create_project(ProjectCreate(key="NM", name="Machine"), LOCAL)
+    arc = storage.create_arc("NM", ArcCreate(title="arc"), LOCAL)["id"]
+    for title in ("one", "two"):
+        ticket = TicketCreate(
+            title=title, arc_id=arc, labels=["ux"], links=[Link(url="https://a.test")]
         )
-    if written > timedelta(0):
-        diffs = deploy.verify(pre, deploy.capture(db), stopped, db, ADDED)
-        assert diffs == {
-            "tickets": {"changed": ["1"], "unexplained": []},
-            "task_changes": {"changed": ["2"], "unexplained": []},
-        }
-    else:
-        with pytest.raises(AssertionError, match="unexplained row diff"):
-            deploy.verify(pre, deploy.capture(db), stopped, db, ADDED)
+        storage.create_ticket("NM", ticket, LOCAL)
+    storage.add_comment("NM-1", "hi", LOCAL)
+    doc = storage.create_doc("NM", DocCreate(title="doc"), LOCAL)["id"]
+    view = storage.create_view(ViewCreate(name="mine"), LOCAL)["id"]
+    return SimpleNamespace(arc=arc, doc=doc, view=view)
 
 
-# The running service's writes during the window that a row stamp cannot explain,
-# each with the proof the service writes after stop.
-EXPLAINED = {
-    "ticket edit clears its labels": """
-        UPDATE tickets SET updated_at = :stamp;
-        DELETE FROM ticket_labels;
-    """,
-    "ticket delete cascades to its labels": """
-        DELETE FROM ticket_labels;
-        DELETE FROM tickets;
-        INSERT INTO task_changes VALUES (2, 'ticket', 'a', 'delete', :stamp);
-    """,
-    "project delete removes its events": """
-        UPDATE projects SET deleted_at = :stamp;
-        DELETE FROM events;
-    """,
-    "prune drops changes past retention": "DELETE FROM task_changes;",
-    "arc delete unassigns its tickets": """
-        UPDATE tickets SET arc_id = NULL;
-        INSERT INTO task_changes VALUES (2, 'ticket', 'a', 'update', :stamp);
-    """,
+def version(key):
+    return storage.get_ticket(key)["version"]
+
+
+def trash(s, kind):
+    """Trash one seeded entity; returns its batch id."""
+    return {
+        "project": lambda: storage.trash_project(
+            "NM", storage.get_project("NM")["version"]
+        ),
+        "arc": lambda: storage.trash_arc(s.arc, storage.get_arc(s.arc)["version"]),
+        "ticket": lambda: storage.trash_ticket("NM-1", version("NM-1")),
+        "doc": lambda: storage.trash_doc(s.doc, storage.get_doc(s.doc)["updated_at"]),
+    }[kind]()["id"]
+
+
+def purge_arc(s):
+    trash(
+        s, "ticket"
+    )  # its arc_id is nulled by the arc purge with no ticket change row
+    return partial(storage.purge_trash_batch, trash(s, "arc"))
+
+
+def delete_project(s):
+    trash(s, "doc")  # the delete drops this child's batch
+    return lambda: storage.delete_project(
+        "NM", storage.get_project("NM")["version"], LOCAL
+    )
+
+
+# Every public storage mutation: name -> (the seeded state -> the write made after stop).
+MUTATIONS = {
+    "project create": lambda s: partial(
+        storage.create_project, ProjectCreate(key="OT", name="other"), LOCAL
+    ),
+    "project update": lambda s: (
+        lambda: storage.update_project(
+            "NM",
+            ProjectPatch(version=storage.get_project("NM")["version"], name="m"),
+            LOCAL,
+        )
+    ),
+    "project delete": delete_project,
+    "arc create": lambda s: partial(
+        storage.create_arc, "NM", ArcCreate(title="b"), LOCAL
+    ),
+    "arc update": lambda s: (
+        lambda: storage.update_arc(
+            s.arc, ArcPatch(version=storage.get_arc(s.arc)["version"], title="b"), LOCAL
+        )
+    ),
+    "arc delete": lambda s: (
+        lambda: storage.delete_arc(s.arc, storage.get_arc(s.arc)["version"])
+    ),
+    "ticket create": lambda s: partial(
+        storage.create_ticket,
+        "NM",
+        TicketCreate(title="three", arc_id=s.arc, labels=["a"], links=[]),
+        LOCAL,
+    ),
+    "ticket update": lambda s: (
+        lambda: storage.update_ticket(
+            "NM-1",
+            TicketPatch(
+                version=version("NM-1"),
+                status="todo",
+                labels=["b"],
+                links=[],
+                arc_id=None,
+            ),
+            LOCAL,
+        )
+    ),
+    "ticket delete": lambda s: lambda: storage.delete_ticket("NM-1", version("NM-1")),
+    "doc create": lambda s: partial(
+        storage.create_doc, "NM", DocCreate(title="b"), LOCAL
+    ),
+    "doc update": lambda s: (
+        lambda: storage.update_doc(
+            s.doc,
+            DocPatch(updated_at=storage.get_doc(s.doc)["updated_at"], body="b"),
+            LOCAL,
+        )
+    ),
+    "doc delete": lambda s: (
+        lambda: storage.delete_doc(s.doc, storage.get_doc(s.doc)["updated_at"])
+    ),
+    "comment": lambda s: partial(storage.add_comment, "NM-1", "again", LOCAL),
+    "bulk edit": lambda s: (
+        lambda: storage.bulk_edit_tickets(
+            TicketBulkEdit(
+                tickets=[
+                    BulkTicket(key=k, version=version(k)) for k in ("NM-1", "NM-2")
+                ],
+                changes=BulkTicketChanges(status="done", add_labels=["b"], arc_id=None),
+            ),
+            LOCAL,
+        )
+    ),
+    "view create": lambda s: partial(storage.create_view, ViewCreate(name="b"), LOCAL),
+    "view update": lambda s: (
+        lambda: storage.update_view(
+            s.view,
+            ViewPatch(version=storage.get_view(s.view)["version"], name="b"),
+            LOCAL,
+        )
+    ),
+    "view delete": lambda s: (
+        lambda: storage.delete_view(s.view, storage.get_view(s.view)["version"])
+    ),
+    **{
+        f"{kind} {op}": write
+        for kind in ("project", "arc", "ticket", "doc")
+        for op, write in {
+            "trash": lambda s, kind=kind: partial(trash, s, kind),
+            "restore": lambda s, kind=kind: partial(
+                storage.restore_trash, trash(s, kind)
+            ),
+            "purge": (
+                purge_arc
+                if kind == "arc"
+                else lambda s, kind=kind: partial(
+                    storage.purge_trash_batch, trash(s, kind)
+                )
+            ),
+        }.items()
+    },
 }
 
-# The same writes with the proof missing, for another row, or written before stop:
-# (floor, window script, the one table that must stay unexplained).
-UNEXPLAINED = {
-    "ticket delete without a change row": ("", "DELETE FROM tickets;", "tickets"),
-    "ticket delete with another ticket's change row": (
-        "",
-        """
-        DELETE FROM tickets;
-        INSERT INTO task_changes VALUES (2, 'ticket', 'b', 'delete', :stamp);
-        """,
-        "tickets",
-    ),
-    "ticket delete with a change row from before stop": (
-        f"INSERT INTO task_changes VALUES (2, 'ticket', 'a', 'delete', '{OLD}');",
-        "DELETE FROM tickets;",
-        "tickets",
-    ),
-    "labels cleared with the ticket untouched": (
-        "",
-        "DELETE FROM ticket_labels;",
-        "ticket_labels",
-    ),
-    "events removed with the project live": ("", "DELETE FROM events;", "events"),
-    "events removed for a project deleted before stop": (
-        f"UPDATE projects SET deleted_at = '{OLD}';",
-        "DELETE FROM events;",
+# What else the window may do to the change rows the mutation wrote after stop.
+PROOF = {
+    "kept": "",
+    "missing": "DELETE FROM task_changes WHERE occurred_at >= :after",
+    "stamped before stop": "UPDATE task_changes SET occurred_at = :before"
+    " WHERE occurred_at >= :after",
+    "for another entity": "UPDATE task_changes SET entity_id = 'other',"
+    " project_id = 'other' WHERE occurred_at >= :after",
+}
+# Change rows explain only the domain tables; these follow from the change rows themselves.
+DERIVED = {"task_changes", "sqlite_sequence"}
+
+
+def window(tmp_path, monkeypatch, capsys, mutation, sql=""):
+    """Run `mutation` after stop, then `sql`; verify. Returns the unexplained rows per table."""
+    db = tmp_path / "data/tasks/tasks.db"
+    write = MUTATIONS[mutation](seeded(tmp_path, monkeypatch))
+    pre = deploy.capture(db)
+    stopped = datetime.now(UTC)
+    write()
+    with closing(sqlite3.connect(db)) as c, c:
+        before = deploy.iso(stopped - timedelta(seconds=1))
+        for statement in filter(str.strip, sql.split(";")):
+            c.execute(statement, {"after": deploy.iso(stopped), "before": before})
+    with contextlib.suppress(AssertionError):
+        deploy.verify(pre, deploy.capture(db), stopped, db, frozenset())
+    line = next(x for x in capsys.readouterr().out.splitlines() if "row diffs" in x)
+    return json.loads(line.split(": ", 1)[1])
+
+
+@pytest.mark.parametrize("proof", PROOF)
+@pytest.mark.parametrize("mutation", MUTATIONS)
+def test_every_mutation_in_the_window_passes_verify_only_with_its_change_rows(
+    tmp_path, monkeypatch, capsys, mutation, proof
+):
+    diffs = window(tmp_path, monkeypatch, capsys, mutation, PROOF[proof])
+    domain = {t: d for t, d in diffs.items() if t not in DERIVED}
+    assert domain, diffs
+    if proof == "kept":
+        assert not any(d["unexplained"] for d in diffs.values()), diffs
+    else:  # every domain row the mutation changed is unexplained without its own change rows
+        assert all(d["unexplained"] == d["changed"] for d in domain.values()), diffs
+
+
+# A write the mutation never makes stays unexplained, even next to its change rows (a change
+# row for the owner with another op, or a change row stamped before stop):
+# (the mutation, sql the service never runs with it, the table that must stay unexplained).
+FOREIGN = {
+    "project trash keeps its events": (
+        "project trash",
+        "DELETE FROM events WHERE project_key = 'NM'",
         "events",
     ),
-    "arc cleared with another ticket's change row": (
-        "",
-        """
-        UPDATE tickets SET arc_id = NULL;
-        INSERT INTO task_changes VALUES (2, 'ticket', 'b', 'update', :stamp);
-        """,
+    "ticket trash keeps its events": (
+        "ticket trash",
+        "DELETE FROM events WHERE ticket_key = 'NM-1'",
+        "events",
+    ),
+    "ticket trash keeps its comments": (
+        "ticket trash",
+        "DELETE FROM comments",
+        "comments",
+    ),
+    "ticket trash keeps its labels": (
+        "ticket trash",
+        "DELETE FROM ticket_labels WHERE ticket_id = (SELECT id FROM tickets WHERE number = 1)",
+        "ticket_labels",
+    ),
+    "arc update keeps its tickets": (
+        "arc update",
+        "UPDATE tickets SET arc_id = NULL",
         "tickets",
     ),
-    "arc cleared with a change row from before stop": (
-        f"INSERT INTO task_changes VALUES (2, 'ticket', 'a', 'update', '{OLD}');",
-        "UPDATE tickets SET arc_id = NULL;",
-        "tickets",
+    "doc update keeps its batch": (
+        "doc update",
+        "INSERT INTO task_trash_batches VALUES ('b', 'doc', (SELECT id FROM docs), :after)",
+        "task_trash_batches",
+    ),
+    "ticket update leaves its project counter": (
+        "ticket update",
+        "UPDATE projects SET next_ticket_number = 9",
+        "projects",
+    ),
+    "ticket update keeps old change rows old": (
+        "ticket update",
+        (
+            "INSERT INTO task_changes(entity_type, entity_id, project_id, op, occurred_at)"
+            " VALUES ('ticket', 'x', 'x', 'update', :before)"
+        ),
+        "task_changes",
     ),
 }
 
 
-def written_during_window(tmp_path, script, floor=""):
-    db, pre = migrated(tmp_path, floor=floor)
-    stopped = datetime.now(UTC)
-    with closing(sqlite3.connect(db)) as c, c:
-        stamp = deploy.iso(stopped + timedelta(seconds=1))
-        for statement in filter(str.strip, script.split(";")):
-            c.execute(statement, {"stamp": stamp})
-    return deploy.verify(pre, deploy.capture(db), stopped, db, ADDED)
-
-
-@pytest.mark.parametrize("script", EXPLAINED.values(), ids=EXPLAINED)
-def test_verify_allows_writes_the_service_proves_after_stop(tmp_path, script):
-    diffs = written_during_window(tmp_path, script)
-    assert diffs and not any(d["unexplained"] for d in diffs.values()), diffs
-
-
-@pytest.mark.parametrize("case", UNEXPLAINED.values(), ids=UNEXPLAINED)
-def test_verify_rejects_writes_without_their_proof(tmp_path, capsys, case):
-    floor, script, table = case
-    with pytest.raises(AssertionError, match="unexplained row diff"):
-        written_during_window(tmp_path, script, floor)
-    line = next(x for x in capsys.readouterr().out.splitlines() if "row diffs" in x)
-    diffs = json.loads(line.split(": ", 1)[1])
+@pytest.mark.parametrize("case", FOREIGN.values(), ids=FOREIGN)
+def test_a_write_the_mutation_does_not_make_stays_unexplained(
+    tmp_path, monkeypatch, capsys, case
+):
+    mutation, sql, table = case
+    diffs = window(tmp_path, monkeypatch, capsys, mutation, sql)
     assert [t for t, d in diffs.items() if d["unexplained"]] == [table], diffs
 
 
@@ -455,6 +623,37 @@ def test_preflight_lets_only_the_running_tasks_hold_its_lock(
             d.preflight()
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        "",
+        "CREATE INDEX stray ON tickets (title);",
+        "ALTER TABLE tickets ADD COLUMN stray TEXT;",
+    ],
+    ids=["unchanged", "an object added", "an object changed"],
+)
+def test_a_release_without_schema_changes_needs_no_added(
+    tmp_path, origin, monkeypatch, change
+):
+    lsof_reports(monkeypatch, "4242", ["4242"])
+    port = origin.rsplit(":", 1)[1]
+    d = driver(tmp_path, int(port))
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path / "data"))
+    argv = ["--repo", str(d.repo), "--target", d.target, "--rollback", d.rollback]
+    argv += ["--snapshots", str(d.snapshots), "--local", "--port", port]
+    assert deploy.main([*argv, "--tasks-origin", origin]) == 0  # preflight only
+    pre = deploy.capture(d.db, live=True)
+    stopped = datetime.now(UTC)
+    with closing(sqlite3.connect(d.db)) as c:
+        c.executescript(change)
+    post = deploy.capture(d.db, live=True, base=pre)
+    if not change:
+        assert deploy.verify(pre, post, stopped, d.db, frozenset()) == {}
+        return
+    with pytest.raises(AssertionError, match="stray|schema sql changed"):
+        deploy.verify(pre, post, stopped, d.db, frozenset())
+
+
 def test_stop_requires_scheduler_lock_released(tmp_path, monkeypatch):
     with closing(socket.socket()) as s:  # a free port: nothing listens there
         s.bind(("127.0.0.1", 0))
@@ -465,10 +664,10 @@ def test_stop_requires_scheduler_lock_released(tmp_path, monkeypatch):
 
 
 GROW = """
-    ALTER TABLE tickets ADD COLUMN deleted_at TEXT;
-    ALTER TABLE tickets ADD COLUMN trash_batch_id TEXT;
+    ALTER TABLE tickets ADD COLUMN closed_at TEXT;
+    ALTER TABLE tickets ADD COLUMN closed_by TEXT;
 """
-GROWN = {("tickets", "deleted_at"), ("tickets", "trash_batch_id")}
+GROWN = {("tickets", "closed_at"), ("tickets", "closed_by")}
 
 
 def test_verify_accepts_exactly_the_added_columns(tmp_path):
@@ -482,8 +681,8 @@ def rebuilt_tickets(constraint):
     """tickets with the grown columns, rebuilt so only its sql text differs."""
     return f"""
         CREATE TABLE rebuilt (
-            id TEXT PRIMARY KEY, title TEXT, updated_at TEXT,
-            arc_id TEXT, deleted_at TEXT, trash_batch_id TEXT, {constraint}
+            id TEXT PRIMARY KEY, title TEXT, updated_at TEXT, arc_id TEXT, deleted_at TEXT,
+            trash_batch_id TEXT, closed_at TEXT, closed_by TEXT, {constraint}
         );
         INSERT INTO rebuilt(rowid, id, title, updated_at, arc_id)
             SELECT rowid, id, title, updated_at, arc_id FROM tickets;
@@ -495,7 +694,7 @@ def rebuilt_tickets(constraint):
 # Each expansion the driver must refuse: (migration script, expected columns, message).
 REFUSED = {
     "a declared column missing": (
-        "ALTER TABLE tickets ADD COLUMN deleted_at TEXT;",
+        "ALTER TABLE tickets ADD COLUMN closed_at TEXT;",
         GROWN,
         "tickets: added",
     ),
@@ -510,12 +709,12 @@ REFUSED = {
         "pre-existing schema sql changed",
     ),
     "a column with a default": (
-        GROW.replace("deleted_at TEXT", "deleted_at TEXT DEFAULT 'x'"),
+        GROW.replace("closed_at TEXT", "closed_at TEXT DEFAULT 'x'"),
         GROWN,
         "not plain",
     ),
     "an added column set": (
-        GROW + "UPDATE tickets SET trash_batch_id = 'b';",
+        GROW + "UPDATE tickets SET closed_by = 'b';",
         GROWN,
         "added column set",
     ),
