@@ -8,11 +8,12 @@ import sqlite3
 import subprocess
 import sys
 from contextlib import closing
-from hashlib import sha256
 from pathlib import Path
 from shutil import copytree, which
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+
+from trash_schema_deploy import connect, state
 
 _FLOOR = "8bb230e4cfea41b348e437d427ffc9c9e32fcd53"
 _SEED = """
@@ -61,26 +62,8 @@ def snapshot(source, dest):
 
 
 def inventory(data):
-    blobs = {}
-    for path in (data / "blobs").rglob("*"):
-        assert not path.is_symlink(), path
-        if path.is_dir():
-            continue
-        assert path.is_file(), path
-        content = path.read_bytes()
-        digest = sha256(content).hexdigest()
-        assert (path.parent.name, path.name) == (digest[:2], digest)
-        blobs[digest] = len(content)
-    with closing(
-        sqlite3.connect((data / "artifacts.db").as_uri() + "?mode=ro", uri=True)
-    ) as db:
-        assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
-        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
-        assert all(
-            digest in blobs
-            for (digest,) in db.execute("SELECT sha256 FROM blob_references")
-        )
-        return list(db.iterdump()), blobs
+    with closing(connect(data / "artifacts.db")) as db:
+        return state(db, data / "blobs")[0]
 
 
 def main(predecessor):
@@ -153,7 +136,7 @@ def main(predecessor):
                     )
                 assert store.get(id) is None
                 assert store.list("", 50, 0, parent, False)[:2] == ([], 0)
-            assert inventory(work)[1] == baseline[1]
+            assert inventory(work)["blobs"] == baseline["blobs"]
             predecessor_creates(work, "legacy-on-expanded")
             with app.open_publisher(work / "blobs") as publisher:
                 assert publisher.storage.list("", 50, 0, None, True)[1] == 1
@@ -162,7 +145,7 @@ def main(predecessor):
         snapshot(backup, restored)
         assert inventory(restored) == baseline, "restored schema, rows, or blobs differ"
         assert inventory(source) == baseline, "source changed"
-        blobs = baseline[1]
+        blobs = baseline["blobs"]
         print(
             f"PASS: restored exact SQLite schema/rows and {len(blobs)} blob(s), {sum(blobs.values())} bytes"
         )
