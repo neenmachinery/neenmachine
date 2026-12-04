@@ -378,7 +378,8 @@ function Browser() {
           link={(row) => (row.folder ? folderUrl(row.folder.id) : null)}
           panel={(id, row) => id.startsWith('folder-')
             ? row?.folder
-              ? <Link className="button" to={folderUrl(row.folder.id)}>open {row.folder.name}</Link>
+              ? <><Link className="button" to={folderUrl(row.folder.id)}>open {row.folder.name}</Link>
+                <FolderCommands disabled={!online} onCommand={(mode) => onFolderCommand({ folder: row.folder!, mode })} /></>
               : <p className="muted">folder not found. it was deleted, or the link is wrong.</p>
             : <Panel key={id} id={id} item={row?.file} onTrashed={() => removed(id)} onGone={() => void revalidate()} />}
         >

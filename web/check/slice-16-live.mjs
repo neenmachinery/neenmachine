@@ -284,9 +284,13 @@ async function runCell(browser, options, origin, request, json, cell) {
       await text(`moved ${filename} to trash.`).waitFor()
       assert.equal(await assets.file(), null, 'file still active after trash')
     }
+    // Desktop: the open folder's header menu. Phone: the folder's panel in the top-level list.
     const trashFolderFromMenu = async () => {
-      await go(`/artifacts?folder=${ledger.root}`)
-      await button(`${name} folder actions`).click()
+      if (options.viewport.width < 700) await go(`/artifacts?id=folder-${ledger.root}`)
+      else {
+        await go(`/artifacts?folder=${ledger.root}`)
+        await button(`${name} folder actions`).click()
+      }
       await button('move to trash').click()
       await text(`moved ${name} to trash.`).waitFor()
       assert.equal(await assets.rootActive(), false, 'folder still active after trash')

@@ -392,8 +392,8 @@ export async function moveToTrash(client: QueryClient, kind: 'file' | 'folder', 
 }
 
 export async function restoreFromTrash(client: QueryClient, entry: Pick<TrashEntry, 'id' | 'name'>, show: (url: string) => void): Promise<Restored> {
-  // Not the trash notice's id: Sonner drops a new toast that reuses a dismissed one's id.
-  const id = `artifact-restore:${entry.id}`
+  // A fresh id per attempt: Sonner drops a new toast that reuses a just-dismissed id (undo, retry).
+  const id = `artifact-restore:${crypto.randomUUID()}`
   notice.loading(`restoring ${entry.name}…`, { id })
   try {
     const result = await confirmed(artifactWrite(client, 'POST', `/trash/${encodeURIComponent(entry.id)}/restore`), isRestored)
