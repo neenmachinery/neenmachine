@@ -249,13 +249,10 @@ def test_shared_bytes_survive_recovery_source_deletion_and_active_reader(store):
     root = store.create_folder("root", None)["id"]
     child = store.create_folder("assets", root)["id"]
     index = artifact(store, "index.html", b"same", root)
-    script = artifact(store, "app.mjs", b"export {}", child)
+    artifact(store, "app.mjs", b"export {}", child)
     first = publisher.create_snapshot(FolderSource(root))
     second = publisher.create_snapshot(ArtifactSource(index["id"]))
-    assert store.delete(index["id"])
-    assert store.delete(script["id"])
-    store.delete_folder(child)
-    store.delete_folder(root)
+    store.purge(store.trash_folder(root)["id"])
     store.recover()
     assert read(publisher, first.token, "assets/app.mjs") == (
         "text/javascript",
@@ -279,6 +276,6 @@ def test_artifact_delete_revokes_only_its_owned_preview(store):
         (source["id"],),
     ).fetchone()[0]
     published = publisher.create_snapshot(ArtifactSource(source["id"]))
-    assert store.delete(source["id"])
+    assert store.trash_file(source["id"])
     assert read(publisher, preview_token) is None
     assert read(publisher, published.token) == ("text/html", b"shared")

@@ -7,7 +7,8 @@ import sqlite3
 import stat
 from collections import Counter
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from itertools import count
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
@@ -15,6 +16,32 @@ from uuid import uuid4
 _LOG = logging.getLogger(__name__)
 _FILE_COLUMNS = "id, name, mime, size, sha256, created_at, folder_id"
 _FOLDER_COLUMNS = "id, parent_id, name, created_at"
+TRASH_DAYS = 30
+# The active folder and its active descendants; already trashed subtrees keep their own batch.
+_ACTIVE_TREE = """WITH RECURSIVE tree(id) AS (
+    SELECT id FROM folders WHERE id = :root AND deleted_at IS NULL
+    UNION ALL SELECT f.id FROM folders f JOIN tree ON f.parent_id = tree.id
+    WHERE f.deleted_at IS NULL)"""
+_TRASH_ENTRIES = """
+    WITH owned AS (
+        SELECT trash_batch_id AS batch, count(*) AS files, sum(size) AS size
+        FROM files WHERE deleted_at IS NOT NULL GROUP BY trash_batch_id
+    ), owned_folders AS (
+        SELECT trash_batch_id AS batch, count(*) AS folders
+        FROM folders WHERE deleted_at IS NOT NULL GROUP BY trash_batch_id
+    ), entries AS (
+        SELECT b.id, b.root_type, b.root_id, b.deleted_at,
+               coalesce(fi.name, fo.name) AS name, fi.mime,
+               coalesce(fi.folder_id, fo.parent_id) AS parent_id,
+               coalesce(owned_folders.folders, 0) AS folders,
+               coalesce(owned.files, 0) AS files, coalesce(owned.size, 0) AS size
+        FROM artifact_trash_batches b
+        LEFT JOIN files fi ON b.root_type = 'file' AND fi.id = b.root_id
+        LEFT JOIN folders fo ON b.root_type = 'folder' AND fo.id = b.root_id
+        LEFT JOIN owned ON owned.batch = b.id
+        LEFT JOIN owned_folders ON owned_folders.batch = b.id
+    )
+    SELECT * FROM entries"""
 
 
 class FolderNotFound(Exception):
@@ -25,8 +52,37 @@ class FolderConflict(Exception):
     pass
 
 
+class TrashNotFound(Exception):
+    pass
+
+
+class TrashConflict(Exception):
+    pass
+
+
 def _created_at():
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _stamp(at: datetime):
+    # Fixed width, so stamps order as text (isoformat drops a zero microsecond).
+    return at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _like(q: str):
+    escaped = q.casefold().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def _free_name(name: str, taken: set[str]):
+    if name not in taken:
+        return name
+    for n in count(1):
+        suffix = " (restored)" if n == 1 else f" (restored {n})"
+        # Keep the API's 100-character folder name rule.
+        candidate = name[: 100 - len(suffix)] + suffix
+        if candidate not in taken:
+            return candidate
 
 
 def _sync_dir(path: Path):
@@ -212,14 +268,19 @@ class Storage:
     def write_blobs(self):
         """Track installed and released digests; dispose of only unreferenced bytes."""
         affected = set()
-        self.db.execute("BEGIN IMMEDIATE")
         try:
-            with self.db:
+            with self._immediate():
                 yield affected
         finally:
             # After commit (or rollback), the surviving rows decide liveness.
             for sha in affected:
                 self._retire(sha)
+
+    @contextmanager
+    def _immediate(self):
+        self.db.execute("BEGIN IMMEDIATE")
+        with self.db:
+            yield
 
     def install_blob(self, file, sha: str):
         path = self.blob_path(sha)
@@ -275,14 +336,23 @@ class Storage:
         return path
 
     @contextmanager
-    def _unique_folder_write(self):
+    def _unique_folder_write(self, name: str, parent_id: str | None):
         try:
             with self.db:
                 yield
         except sqlite3.IntegrityError as exc:
             if exc.sqlite_errorcode != sqlite3.SQLITE_CONSTRAINT_UNIQUE:
                 raise
-            raise FolderConflict("A folder with that name already exists here") from exc
+            # A trashed folder keeps its name until it is restored or deleted permanently.
+            trashed = self.db.execute(
+                "SELECT 1 FROM folders WHERE parent_id IS ? AND name = ? AND deleted_at IS NOT NULL",
+                (parent_id, name),
+            ).fetchone()
+            raise FolderConflict(
+                "A folder with that name is in Trash"
+                if trashed
+                else "A folder with that name already exists here"
+            ) from exc
 
     def create_folder(self, name: str, parent_id: str | None):
         self.get_folder(parent_id)
@@ -292,7 +362,7 @@ class Storage:
             "name": name,
             "created_at": _created_at(),
         }
-        with self._unique_folder_write():
+        with self._unique_folder_write(name, parent_id):
             self.db.execute(
                 """INSERT INTO folders (id, parent_id, name, created_at)
                    VALUES (:id, :parent_id, :name, :created_at)""",
@@ -307,24 +377,12 @@ class Storage:
         ):
             raise FolderConflict("Cannot move a folder into itself or a descendant")
         folder.update(changes)
-        with self._unique_folder_write():
+        with self._unique_folder_write(folder["name"], folder["parent_id"]):
             self.db.execute(
                 "UPDATE folders SET name = :name, parent_id = :parent_id WHERE id = :id",
                 folder,
             )
         return folder
-
-    def delete_folder(self, id: str):
-        try:
-            with self.db:
-                if not self.db.execute(
-                    "DELETE FROM folders WHERE id = ? AND deleted_at IS NULL", (id,)
-                ).rowcount:
-                    raise FolderNotFound
-        except sqlite3.IntegrityError as exc:
-            if exc.sqlite_errorcode != sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY:
-                raise
-            raise FolderConflict("Folder is not empty") from exc
 
     def list(
         self, q: str, limit: int, offset: int, folder: str | None, everywhere: bool
@@ -351,14 +409,8 @@ class Storage:
             clauses.append("folder_id IS ?")
             params.append(folder_id)
         if q:
-            pattern = (
-                q.casefold()
-                .replace("\\", "\\\\")
-                .replace("%", "\\%")
-                .replace("_", "\\_")
-            )
             clauses.append("casefold(name) LIKE ? ESCAPE '\\'")
-            params.append(f"%{pattern}%")
+            params.append(_like(q))
         where = "WHERE " + " AND ".join(clauses)
         total = self.db.execute(
             f"SELECT count(*) FROM files {where}", params
@@ -395,19 +447,205 @@ class Storage:
             (id,),
         ).fetchone()
 
-    def delete(self, id: str) -> bool:
-        with self.write_blobs() as affected:
-            row = self.get(id)
-            if row is None:
-                return False
-            preview = self.db.execute(
-                "SELECT snapshot_id FROM artifact_previews WHERE artifact_id = ?", (id,)
+    def trash_file(self, id: str):
+        with self._immediate():
+            if self.get(id) is None:
+                return None
+            batch = self._new_batch("file", id)
+            self.db.execute(
+                "UPDATE files SET deleted_at = :at, trash_batch_id = :id WHERE id = :root",
+                batch,
+            )
+        return self.trash_entry(batch["id"])
+
+    def trash_folder(self, id: str):
+        with self._immediate():
+            self.get_folder(id)
+            batch = self._new_batch("folder", id)
+            # Files first: the tree walks only folders that are still active.
+            self.db.execute(
+                f"""{_ACTIVE_TREE} UPDATE files SET deleted_at = :at, trash_batch_id = :id
+                    WHERE deleted_at IS NULL AND folder_id IN tree""",
+                batch,
+            )
+            self.db.execute(
+                f"""{_ACTIVE_TREE} UPDATE folders SET deleted_at = :at, trash_batch_id = :id
+                    WHERE id IN tree""",
+                batch,
+            )
+        return self.trash_entry(batch["id"])
+
+    def _new_batch(self, root_type: str, root_id: str):
+        batch = {
+            "id": uuid4().hex,
+            "type": root_type,
+            "root": root_id,
+            "at": _stamp(datetime.now(UTC)),
+        }
+        self.db.execute(
+            """INSERT INTO artifact_trash_batches (id, root_type, root_id, deleted_at)
+               VALUES (:id, :type, :root, :at)""",
+            batch,
+        )
+        return batch
+
+    def _entry(self, row):
+        entry = dict(row)
+        # The original location, including folders that are in Trash themselves.
+        path, id = [], entry.pop("parent_id")
+        while id is not None:
+            folder = self.db.execute(
+                "SELECT parent_id, name FROM folders WHERE id = ?", (id,)
             ).fetchone()
-            if preview is not None:
-                self.remove_snapshot(preview["snapshot_id"], affected)
-            self.db.execute("DELETE FROM files WHERE id = ?", (id,))
-            affected.add(row["sha256"])
-        return True
+            path.append({"id": id, "name": folder["name"]})
+            id = folder["parent_id"]
+        entry["path"] = path[::-1]
+        deleted = datetime.fromisoformat(entry["deleted_at"])
+        entry["purge_at"] = _stamp(deleted + timedelta(days=TRASH_DAYS))
+        return entry
+
+    def trash_entry(self, id: str):
+        row = self.db.execute(_TRASH_ENTRIES + " WHERE id = ?", (id,)).fetchone()
+        if row is None:
+            raise TrashNotFound
+        return self._entry(row)
+
+    def trash(self, q: str, limit: int, offset: int):
+        if "\0" in q:
+            return [], 0
+        where, params = "", []
+        if q:
+            where, params = " WHERE casefold(name) LIKE ? ESCAPE '\\'", [_like(q)]
+        total = self.db.execute(
+            f"SELECT count(*) FROM ({_TRASH_ENTRIES}{where})", params
+        ).fetchone()[0]
+        rows = self.db.execute(
+            f"{_TRASH_ENTRIES}{where} ORDER BY deleted_at DESC, id LIMIT ? OFFSET ?",
+            (*params, limit, offset),
+        ).fetchall()
+        return [self._entry(row) for row in rows], total
+
+    def _active_or_root(self, folder_id: str | None):
+        try:
+            self.get_folder(folder_id)
+            return folder_id
+        except FolderNotFound:
+            return None
+
+    def restore(self, id: str):
+        """Clear only this batch's rows; earlier batches inside it stay in Trash."""
+        with self._immediate():
+            batch = self.db.execute(
+                "SELECT root_type, root_id FROM artifact_trash_batches WHERE id = ?",
+                (id,),
+            ).fetchone()
+            if batch is None:
+                raise TrashNotFound
+            root_type, root = batch
+            renamed_from = None
+            if root_type == "file":
+                row = self.db.execute(
+                    "SELECT name, folder_id FROM files WHERE id = ?", (root,)
+                ).fetchone()
+                name, parent = row["name"], self._active_or_root(row["folder_id"])
+                self.db.execute(
+                    "UPDATE files SET folder_id = ? WHERE id = ?", (parent, root)
+                )
+            else:
+                row = self.db.execute(
+                    "SELECT name, parent_id FROM folders WHERE id = ?", (root,)
+                ).fetchone()
+                parent = self._active_or_root(row["parent_id"])
+                taken = {
+                    other[0]
+                    for other in self.db.execute(
+                        "SELECT name FROM folders WHERE parent_id IS ? AND id != ?",
+                        (parent, root),
+                    )
+                }
+                name = _free_name(row["name"], taken)
+                if name != row["name"]:
+                    renamed_from = row["name"]
+                self.db.execute(
+                    "UPDATE folders SET parent_id = ?, name = ? WHERE id = ?",
+                    (parent, name, root),
+                )
+            for table in ("files", "folders"):
+                self.db.execute(
+                    f"UPDATE {table} SET deleted_at = NULL, trash_batch_id = NULL WHERE trash_batch_id = ?",
+                    (id,),
+                )
+            self.db.execute("DELETE FROM artifact_trash_batches WHERE id = ?", (id,))
+            return {
+                "root_type": root_type,
+                "id": root,
+                "name": name,
+                "renamed_from": renamed_from,
+                "parent_id": parent,
+                "path": self._folder_path(parent),
+            }
+
+    def purge(self, id: str):
+        """Delete one batch's rows; blobs go only when nothing else references them."""
+        with self.write_blobs() as affected:
+            if not self.db.execute(
+                "SELECT 1 FROM artifact_trash_batches WHERE id = ?", (id,)
+            ).fetchone():
+                raise TrashNotFound
+            if self.db.execute(
+                """SELECT 1 FROM folders p JOIN folders f ON f.parent_id = p.id
+                   WHERE p.trash_batch_id = :id AND f.trash_batch_id IS NOT :id
+                   UNION ALL
+                   SELECT 1 FROM folders p JOIN files f ON f.folder_id = p.id
+                   WHERE p.trash_batch_id = :id AND f.trash_batch_id IS NOT :id""",
+                {"id": id},
+            ).fetchone():
+                raise TrashConflict("Items deleted earlier are inside it")
+            previews = [
+                row[0]
+                for row in self.db.execute(
+                    """SELECT p.snapshot_id FROM artifact_previews p
+                       JOIN files f ON f.id = p.artifact_id WHERE f.trash_batch_id = ?
+                         AND NOT EXISTS (
+                             SELECT 1 FROM pages WHERE current_snapshot_id = p.snapshot_id
+                         )""",
+                    (id,),
+                )
+            ]
+            affected.update(
+                row[0]
+                for row in self.db.execute(
+                    "SELECT sha256 FROM files WHERE trash_batch_id = ?", (id,)
+                )
+            )
+            self.db.execute("DELETE FROM files WHERE trash_batch_id = ?", (id,))
+            for snapshot in previews:
+                self.remove_snapshot(snapshot, affected)
+            self.db.execute("DELETE FROM folders WHERE trash_batch_id = ?", (id,))
+            self.db.execute("DELETE FROM artifact_trash_batches WHERE id = ?", (id,))
+
+    def purge_trash(self, now: datetime | None = None):
+        """Purge batches past the trash window, oldest first, 100 per read."""
+        cutoff = _stamp((now or datetime.now(UTC)) - timedelta(days=TRASH_DAYS))
+        purged = failed = 0
+        after = ("", "")
+        # A nested batch predates its ancestor, so oldest-first purges children first.
+        while due := self.db.execute(
+            """SELECT deleted_at, id FROM artifact_trash_batches
+               WHERE deleted_at <= ? AND (deleted_at, id) > (?, ?)
+               ORDER BY deleted_at, id LIMIT 100""",
+            (cutoff, *after),
+        ).fetchall():
+            after = tuple(due[-1])
+            for _, id in due:
+                try:
+                    self.purge(id)
+                    purged += 1
+                except (TrashConflict, sqlite3.Error):
+                    failed += 1
+                    _LOG.exception("Cannot purge trash batch %s", id)
+        _LOG.info("Purged %d trash batches; %d failed", purged, failed)
+        return {"purged": purged, "failed": failed}
 
     def remove_snapshot(self, id: str, affected: set[str]) -> bool:
         affected.update(

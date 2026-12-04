@@ -6,7 +6,6 @@ from pathlib import Path
 from threading import Barrier
 
 import pytest
-from nm_svc_artifacts.app import api
 from nm_svc_artifacts.storage import Storage
 
 
@@ -89,12 +88,7 @@ def test_expand_trash_schema_under_concurrent_startup(tmp_path, state):
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
-def test_no_trash_behavior_is_exposed():
-    assert all(
-        part not in route.path
-        for route in api.routes
-        for part in ("trash", "restore", "purge")
-    )
+def test_purge_is_not_scheduled():
     manifest = Path(__file__).resolve().parents[1] / "service.toml"
     assert not tomllib.loads(manifest.read_text()).get("schedule")
 

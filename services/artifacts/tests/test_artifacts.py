@@ -195,10 +195,13 @@ def test_shared_blob_is_deleted_after_last_record(artifacts):
     sha = first["sha256"]
     path = root / sha[:2] / sha
     assert set(root.rglob("*")) == {path.parent, path}
-    assert client.delete(f"{_FILES}/{first['id']}").status_code == 204
+    batches = [client.delete(f"{_FILES}/{first['id']}").json()["id"]]
     assert client.get(first["raw_url"]).status_code == 404
     assert client.get(second["raw_url"]).content == b"same bytes"
-    assert client.delete(f"{_FILES}/{second['id']}").status_code == 204
+    batches.append(client.delete(f"{_FILES}/{second['id']}").json()["id"])
+    assert path.exists(), "trashed rows keep their bytes"
+    for batch in batches:
+        assert client.delete(f"/artifacts/api/trash/{batch}").status_code == 204
     assert not path.exists()
     with closing(sqlite3.connect(root.parent / "artifacts.db")) as db:
         assert db.execute("SELECT id FROM files").fetchall() == []
@@ -281,7 +284,6 @@ def test_folder_conflicts_and_moves(artifacts):
     create_folder(client, "caf\u00e9")
     nfd = client.post(_FOLDERS, json={"name": "cafe\u0301"})
     assert nfd.status_code == 409, "NFD name duplicates its NFC sibling"
-    assert client.delete(url).status_code == 409
     for target in (parent, child):
         assert client.patch(url, json={"parent_id": target["id"]}).status_code == 409
     child_url = f"{_FOLDERS}/{child['id']}"
@@ -289,7 +291,7 @@ def test_folder_conflicts_and_moves(artifacts):
     renamed = client.patch(child_url, json={"name": "archive", "parent_id": None})
     assert renamed.status_code == 200
     assert renamed.json() == {**child, "name": "archive", "parent_id": None}
-    assert client.delete(url).status_code == 204
+    assert client.delete(url).status_code == 200
 
 
 @pytest.mark.parametrize("extra_columns", [False, True], ids=["current", "additive"])
@@ -314,7 +316,6 @@ def test_upload_and_move_between_folders(artifacts, extra_columns):
     assert nested["folder_id"] == folder_id
     assert client.get(f"{_FILES}/{nested['id']}").json() == nested
     assert client.patch(folder_url, json={"name": child["name"]}).json() == child
-    assert client.delete(folder_url).status_code == 409
     assert client.get(_FILES, params={"folder": parent["id"]}).json()["folders"] == [
         child
     ]
@@ -350,7 +351,7 @@ def test_upload_and_move_between_folders(artifacts, extra_columns):
         assert moved.status_code == 200
         assert moved.json()["folder_id"] is None
     assert set(root.rglob("*")) == blobs
-    assert client.delete(folder_url).status_code == 204
+    assert client.delete(folder_url).status_code == 200
     assert (
         client.post(
             _FILES,
@@ -361,8 +362,9 @@ def test_upload_and_move_between_folders(artifacts, extra_columns):
     )
     assert set(root.rglob("*")) == blobs
     file_url = f"{_FILES}/{nested['id']}"
-    assert client.delete(file_url).status_code == 204
+    batch = client.delete(file_url).json()["id"]
     assert client.get(file_url).status_code == 404
+    assert client.delete(f"/artifacts/api/trash/{batch}").status_code == 204
     assert not (root / nested["sha256"][:2] / nested["sha256"]).exists()
 
 
@@ -553,9 +555,9 @@ def test_publish_and_replace_from_sources_survive_source_move_and_delete(artifac
         assert snapshot_bytes(root, new) == tree
 
     assert client.patch(file_url, json={"folder_id": None}).status_code == 200
-    assert client.delete(f"{_FOLDERS}/{folder}").status_code == 204
-    assert client.delete(file_url).status_code == 204
-    assert client.delete(f"{_FILES}/{artifact_source['id']}").status_code == 204
+    assert client.delete(f"{_FOLDERS}/{folder}").status_code == 200
+    assert client.delete(file_url).status_code == 200
+    assert client.delete(f"{_FILES}/{artifact_source['id']}").status_code == 200
     for page in client.get(_PAGES).json():
         expected = b"artifact" if page["title"] == "from-artifact" else b"folder"
         assert (
