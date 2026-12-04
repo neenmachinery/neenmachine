@@ -31,7 +31,7 @@ const file = (id, filename, folder_id = null) => ({ id, name: filename, kind: 'o
   sha256: 'a'.repeat(64), created_at, folder_id, raw_url: `${api}/files/${id}/raw`, download_url: `${api}/files/${id}/raw?download=1` })
 const root = Array.from({ length: 1500 }, (_, n) => file(`f${n}`, name(n)))
 const child = { id: 'child', name: 'test folder', parent_id: null, created_at }
-const fresh = () => ({ requests: [], failures: 0, uploads: 0, saved: [], release: undefined })
+const fresh = () => ({ requests: [], failures: 0, uploads: 0, saved: [], held: Promise.withResolvers(), release: undefined })
 const button = (where, label) => where.getByRole('button', { name: label, exact: true })
 
 if (local) await localMatrix()
@@ -63,14 +63,13 @@ else {
 
 async function guard(context, origin, escaped, readOnly = false) {
   await context.routeWebSocket('**/*', (socket) => { escaped.push('websocket'); socket.close() })
-  await context.route('**/*', async (route) => {
+  await context.route((url) => readOnly || url.origin !== origin, async (route) => {
     const request = route.request()
     const url = new URL(request.url())
     if (url.origin !== origin || (request.method() !== 'GET' && (readOnly || request.method() !== 'POST' || url.pathname !== `${api}/files`))) {
       escaped.push('unexpected origin or method')
       return route.abort()
     }
-    if (!readOnly) return route.continue()
     try {
       const res = await sameOriginGet(url)
       const headers = Object.fromEntries(res.headers)
@@ -113,7 +112,7 @@ async function localMatrix() {
         const number = ++state.uploads
         const owner = state
         req.resume()
-        if (number === 1) { owner.release = () => json({ detail: 'fixture upload refused' }, 409); return }
+        if (number === 1) { owner.release = () => json({ detail: 'fixture upload refused' }, 409); owner.held.resolve(); return }
         const saved = file(`upload-${number}`, 'same.zip', 'child')
         owner.saved.unshift(saved)
         return json(saved, 201)
@@ -143,6 +142,10 @@ async function localMatrix() {
           console.log(`run ${label}`)
           const context = await browser.newContext({ viewport: { width, height: 800 }, colorScheme, reducedMotion: 'reduce', hasTouch: width < 700 })
           try { await cell(context, origin, escaped, state, width < 700) }
+          catch (error) {
+            console.error(JSON.stringify({ offsets: state.requests.map(({ offset }) => offset), posts: state.uploads, escaped }))
+            throw error
+          }
           finally { state.release?.(); await context.close() }
         }
       } finally { await browser.close() }
@@ -163,7 +166,7 @@ async function cell(context, origin, escaped, state, phone) {
   await page.goto(`${origin}/artifacts`)
   await page.waitForFunction(() => !!navigator.serviceWorker.controller)
   const shell = page.locator('main.artifacts-browser')
-  const scroll = shell.locator('.finder-rows, .list-column').first()
+  const scroll = shell.locator('.finder-rows, .list-column').last()
   const row = (n) => scroll.getByText(name(n), { exact: true })
   const folder = scroll.getByText(child.name, { exact: true })
   const tail = () => scroll.evaluate((el) => { el.scrollTop = el.scrollHeight })
@@ -182,6 +185,11 @@ async function cell(context, origin, escaped, state, phone) {
   await tail()
   await row(149).waitFor()
   assert.equal(state.requests.filter(({ offset }) => offset === 100).length, 1)
+  for (let end = 199; end < 1500; end += 50) {
+    await tail()
+    await row(end).waitFor()
+  }
+  assert.equal(new Set(state.requests.map(({ offset }) => offset)).size, 30, 'all 30 offsets loaded')
   await folder.click()
   await shell.getByRole('heading', { level: 1 }).getByText(child.name).waitFor()
   const upload = button(shell, 'upload')
@@ -193,15 +201,17 @@ async function cell(context, origin, escaped, state, phone) {
     await folder.click()
   }
   const input = shell.locator('input[type=file]')
-  await upload.waitFor({ state: 'visible' })
+  await upload.and(shell.locator('button:enabled')).waitFor()
   const payload = { name: 'same.zip', mimeType: 'application/zip', buffer: Buffer.from('fixture') }
   await input.setInputFiles([payload, payload])
   const uploads = shell.getByRole('list', { name: 'uploads to this folder' })
   await uploads.getByRole('progressbar').first().waitFor({ timeout: 100 })
   await button(uploads, 'stop transfer').waitFor()
-  await button(uploads, 'cancel').click()
+  await button(uploads, 'cancel').press('Enter')
   // Wait for the synthetic server to hold the response; no product success depends on the event.
-  await expectServerRelease(state)
+  const deadline = AbortSignal.timeout(2000)
+  await Promise.race([state.held.promise, new Promise((_, reject) => deadline.addEventListener('abort', () => reject(new Error('fixture did not receive the transfer')), { once: true }))])
+  assert.ok(state.release, 'fixture must hold the dispatched transfer')
   state.release()
   state.release = undefined
   await uploads.getByText('fixture upload refused').waitFor()
@@ -233,11 +243,4 @@ async function cell(context, origin, escaped, state, phone) {
   assert.equal(await upload.isDisabled(), true)
   assert.ok(await scroll.getByText(phone ? 'same.zip' : name(0), { exact: true }).isVisible(), 'offline keeps stale rows')
   assert.equal(await page.evaluate(() => !!navigator.serviceWorker.controller), true)
-}
-
-async function expectServerRelease(state) {
-  const { setImmediate } = await import('node:timers/promises')
-  const deadline = Date.now() + 2000
-  while (!state.release && Date.now() < deadline) await setImmediate()
-  assert.ok(state.release, 'fixture did not receive the upload')
 }
