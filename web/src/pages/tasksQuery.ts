@@ -231,11 +231,57 @@ async function changeProject({ client, signal }: Batch, change: TaskChange) {
   if (fresh) mapRows(client, (row) => row.project.id === fresh.id && row.project.name !== fresh.name ? { ...row, project: { ...row.project, name: fresh.name } } : row)
 }
 
-// An arc rename shows on its cached rows at once; a deleted arc leaves its tickets unassigned (with no new ticket versions).
-// A restored arc labels tickets this tab cannot name, so it changes the active list like a move.
-async function changeArc({ client, signal, moved }: Batch, change: TaskChange) {
-  if (change.op === 'restore') return void moved.set(change.entity_id, 0)
-  if (gone(change)) return mapRows(client, (row) => row.arc?.id === change.entity_id ? { ...row, arc: null } : row)
+// Which of `ids` the list at `route?search` holds from `cursor` on, asked 200 at a time: one page answers each ask.
+async function holding(route: string, search: string, ids: string[], signal?: AbortSignal, cursor?: string | null) {
+  const held = new Set<string>()
+  for (let n = 0; n < ids.length; n += 200) {
+    const params = new URLSearchParams(search)
+    params.set('limit', '200')
+    params.set('id', ids.slice(n, n + 200).join(','))
+    if (cursor) params.set('cursor', cursor)
+    const page = await orGone(get<TicketPage>(`${route}?${params}`, isTicketPage, signal), 'project_not_found', 'arc_not_found')
+    for (const { id } of page?.items ?? []) held.add(id)
+  }
+  return held
+}
+
+// An arc change bumps no ticket version, so its tickets' rows are changed in place here, and every ticket that
+// joins or leaves the arc is checked against the active lists (an arc=none or arc=ID filter moves it).
+// A rename shows at once; a trashed, purged or deleted arc leaves its tickets unassigned; a restored arc labels
+// the loaded unassigned tickets the server says belong to it.
+async function changeArc({ client, signal, changed }: Batch, change: TaskChange) {
+  const rows = ticketQueries(client).flatMap(rowsIn)
+  const check = (moving: TicketSummary[]) => {
+    for (const { id, version } of moving) changed.set(id, Math.max(changed.get(id) ?? 0, version))
+  }
+  if (gone(change)) {
+    check(rows.filter(({ arc }) => arc?.id === change.entity_id))
+    mapRows(client, (row) => row.arc?.id === change.entity_id ? { ...row, arc: null } : row)
+    // The server cannot name a trashed arc's tickets, so each unassigned list of its project reads its window once:
+    // the rows it now holds but has not loaded joined it.
+    for (const query of ticketQueries(client).filter((query) => isList(query) && query.isActive())) {
+      const [route, search] = String(query.queryKey[2]).split('?')
+      const params = new URLSearchParams(search)
+      const loaded = rowsIn(query)
+      if (params.get('arc') !== 'none' || (loaded.length && loaded[0].project.id !== change.project_id)) continue
+      params.set('limit', '200')
+      const page = await orGone(get<TicketPage>(`${route}?${params}`, isTicketPage, signal), 'project_not_found')
+      const ids = new Set(loaded.map(({ id }) => id))
+      check(page?.items.filter(({ id, project }) => project.id === change.project_id && !ids.has(id)) ?? [])
+    }
+    return
+  }
+  if (change.op === 'restore') {
+    const unassigned = rows.filter(({ arc, project }) => !arc && project.id === change.project_id)
+    if (!unassigned.length) return
+    const fresh = await orGone(get<Arc>(arcPath(change.entity_id), isArc, signal), 'arc_not_found')
+    if (!fresh) return
+    const joined = await holding('/tickets', `project=${encodeURIComponent(fresh.project.key)}&arc=${fresh.id}`,
+      [...new Set(unassigned.map(({ id }) => id))], signal)
+    const arc = { id: fresh.id, title: fresh.title, status: fresh.status }
+    mapRows(client, (row) => !row.arc && joined.has(row.id) ? { ...row, arc } : row)
+    return check(unassigned.filter(({ id }) => joined.has(id)))
+  }
   if (change.op !== 'update' || !ticketQueries(client).flatMap(rowsIn).some(({ arc }) => arc?.id === change.entity_id)) return
   const fresh = await orGone(get<Arc>(arcPath(change.entity_id), isArc, signal), 'arc_not_found')
   if (fresh) mapRows(client, (row) => row.arc?.id === fresh.id && (row.arc.title !== fresh.title || row.arc.status !== fresh.status)
@@ -248,9 +294,11 @@ async function changeArc({ client, signal, moved }: Batch, change: TaskChange) {
 async function changeTicket(batch: Batch, change: TaskChange) {
   const { client, dirty, signal } = batch
   if (gone(change)) return remove(client, change.entity_id)
-  // A restore carries no version: any loaded row of the ticket shows it.
   const version = change.version ?? 0
   const known = ticketQueries(client).flatMap(rowsIn).filter((row) => row.id === change.entity_id)
+  // A trash emptied the detail query (null) and left only its key, so every empty detail reads again.
+  if (change.op === 'restore') await client.invalidateQueries({ queryKey: [...root, 'ticket'],
+    predicate: (query) => reads(query.state.data as Cached | undefined).some(({ raw }) => !raw.value) })
   // This tab already holds this version, for example its own write.
   if (known.some((row) => row.version >= version)) return
   batch.changed.set(change.entity_id, version)
@@ -275,22 +323,14 @@ async function changeTicket(batch: Batch, change: TaskChange) {
 // that the list has not loaded, or a loaded one that left it (another filter, past the last page), changes the list.
 async function countMoves({ client, signal, changed, moved }: Batch) {
   if (!changed.size) return
+  const ids = [...changed.keys()]
   for (const query of ticketQueries(client).filter((query) => isList(query) && query.isActive())) {
     const [route, search] = String(query.queryKey[2]).split('?')
-    const ask = async (cursor?: string | null) => {
-      const params = new URLSearchParams(search)
-      // One /changes page holds at most 200 changes, so at most 200 ids, all answered by one page.
-      params.set('limit', '200')
-      params.set('id', [...changed.keys()].join(','))
-      if (cursor) params.set('cursor', cursor)
-      const page = await orGone(get<TicketPage>(`${route}?${params}`, isTicketPage, signal), 'project_not_found', 'arc_not_found')
-      return page?.items.map(({ id }) => id) ?? []
-    }
-    const held = await ask()
+    const held = await holding(route, search, ids, signal)
     const next = (query.state.data as InfiniteData<ListRead> | undefined)?.pages.at(-1)?.raw.value?.next_cursor
-    const beyond = held.length && next ? await ask(next) : []
+    const beyond = held.size && next ? await holding(route, search, [...held], signal, next) : new Set<string>()
     const loaded = new Set(rowsIn(query).map(({ id }) => id))
-    for (const [id, version] of changed) if ((held.includes(id) && !beyond.includes(id)) !== loaded.has(id)) moved.set(id, version)
+    for (const [id, version] of changed) if ((held.has(id) && !beyond.has(id)) !== loaded.has(id)) moved.set(id, version)
   }
 }
 

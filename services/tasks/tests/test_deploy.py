@@ -231,11 +231,15 @@ def trash(s, kind):
     """Trash one seeded entity; returns its batch id."""
     return {
         "project": lambda: storage.trash_project(
-            "NM", storage.get_project("NM")["version"]
+            "NM", storage.get_project("NM")["version"], LOCAL
         ),
-        "arc": lambda: storage.trash_arc(s.arc, storage.get_arc(s.arc)["version"]),
-        "ticket": lambda: storage.trash_ticket("NM-1", version("NM-1")),
-        "doc": lambda: storage.trash_doc(s.doc, storage.get_doc(s.doc)["updated_at"]),
+        "arc": lambda: storage.trash_arc(
+            s.arc, storage.get_arc(s.arc)["version"], LOCAL
+        ),
+        "ticket": lambda: storage.trash_ticket("NM-1", version("NM-1"), LOCAL),
+        "doc": lambda: storage.trash_doc(
+            s.doc, storage.get_doc(s.doc)["updated_at"], LOCAL
+        ),
     }[kind]()["id"]
 
 
@@ -427,7 +431,10 @@ FOREIGN = {
     ),
     "doc update keeps its batch": (
         "doc update",
-        "INSERT INTO task_trash_batches VALUES ('b', 'doc', (SELECT id FROM docs), :after)",
+        (
+            "INSERT INTO task_trash_batches(id, root_type, root_id, deleted_at)"
+            " VALUES ('b', 'doc', (SELECT id FROM docs), :after)"
+        ),
         "task_trash_batches",
     ),
     "ticket update leaves its project counter": (
@@ -784,6 +791,29 @@ def test_the_trash_migration_passes_verify_with_its_deploy_arguments(
         deploy.verify(pre, post, datetime.now(UTC), db, TRASH_ADDED, TRASH_COLUMNS)
         == {}
     )
+
+
+# The trash author release adds only these: --added-columns task_trash_batches:deleted_by,deleted_login
+AUTHOR_COLUMNS = {("task_trash_batches", c) for c in ("deleted_by", "deleted_login")}
+
+
+def test_the_trash_author_migration_passes_verify_with_its_deploy_argument(
+    tmp_path, monkeypatch
+):
+    s = seeded(tmp_path, monkeypatch)
+    trash(s, "doc")
+    db = tmp_path / "data/tasks/tasks.db"
+    with closing(sqlite3.connect(db)) as c, c:  # back to the shape before authors
+        for _, column in sorted(AUTHOR_COLUMNS):
+            c.execute(f"ALTER TABLE task_trash_batches DROP COLUMN {column}")
+    pre = deploy.capture(db)
+    storage.initialize()
+    post = deploy.capture(db, base=pre)
+    assert (
+        deploy.verify(pre, post, datetime.now(UTC), db, frozenset(), AUTHOR_COLUMNS)
+        == {}
+    )
+    assert storage.list_trash("", 10, 0)["items"][0]["deleted_by"] is None
 
 
 @pytest.mark.parametrize("value", ["tickets", "tickets:", ":a", "tickets:a,"])
