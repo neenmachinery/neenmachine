@@ -1,6 +1,8 @@
 import type { LayoutItem, SemanticDocument } from '../boardLayout'
 
 export type Turn = { state: 'human' | 'agent_waiting' | 'agent_active'; turn_id: string | null; agent: string | null }
+export type BoardSummary = { id: string; title: string; version: number; updated_at: string; turn: Turn }
+export type BoardList = { items: BoardSummary[]; total: number; limit: number; offset: number }
 export type BoardDocument = {
   id: string
   title: string
@@ -54,6 +56,9 @@ export type BoardHistory = { items: HistoryEvent[]; turns: BoardTurnHistory[]; n
 const object = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 const documentShape = (value: unknown): value is BoardDocument => object(value) && typeof value.id === 'string' && typeof value.title === 'string' && Number.isInteger(value.version) && Number.isInteger(value.change_cursor) && Array.isArray(value.elements) && object(value.turn) && object(value.structure) && Array.isArray(value.structure.items) && object(value.layout) && Array.isArray(value.layout.items)
 const nullableString = (value: unknown) => value === null || typeof value === 'string'
+const liveTurnShape = (value: unknown): value is Turn => object(value) && ['human', 'agent_waiting', 'agent_active'].includes(String(value.state)) && nullableString(value.turn_id) && nullableString(value.agent)
+const summaryShape = (value: unknown): value is BoardSummary => object(value) && typeof value.id === 'string' && typeof value.title === 'string' && Number.isInteger(value.version) && typeof value.updated_at === 'string' && liveTurnShape(value.turn)
+const listShape = (value: unknown): value is BoardList => object(value) && Array.isArray(value.items) && value.items.every(summaryShape) && Number.isInteger(value.total) && Number.isInteger(value.limit) && Number.isInteger(value.offset)
 const historyEventShape = (value: unknown): value is HistoryEvent => object(value) && Number.isInteger(value.id) && Number.isInteger(value.version) && typeof value.kind === 'string' && nullableString(value.turn_id) && (value.actor_kind === 'human' || value.actor_kind === 'agent') && typeof value.actor_name === 'string' && typeof value.summary === 'string' && typeof value.occurred_at === 'string'
 const changeShape = (value: unknown): value is ReviewChange => object(value) && typeof value.id === 'string' && (value.status === 'added' || value.status === 'changed' || value.status === 'removed')
 const turnShape = (value: unknown): value is BoardTurnHistory => object(value) && typeof value.turn_id === 'string' && ['waiting', 'active', 'finished', 'taken_back', 'undone'].includes(String(value.state)) && nullableString(value.agent) && Number.isInteger(value.base_version) && Number.isInteger(value.last_version) && (value.finished_version === null || Number.isInteger(value.finished_version)) && typeof value.summary === 'string' && typeof value.created_at === 'string' && nullableString(value.claimed_at) && nullableString(value.finished_at) && nullableString(value.undone_at) && Number.isInteger(value.apply_count) && typeof value.can_take_back === 'boolean' && typeof value.can_undo === 'boolean' && (value.changes === null || (Array.isArray(value.changes) && value.changes.every(changeShape))) && nullableString(value.undo_unavailable_reason)
@@ -74,6 +79,8 @@ async function request<T>(url: string, init: RequestInit | undefined, valid: (va
 }
 
 const boardUrl = (id: string) => `/board/api/boards/${encodeURIComponent(id)}`
+export const listBoards = (limit = 50, offset = 0, signal?: AbortSignal) => request(`/board/api/boards?${new URLSearchParams({ limit: String(limit), offset: String(offset) })}`, undefined, listShape, signal)
+export const createBoard = (title: string, signal?: AbortSignal) => request('/board/api/boards', { method: 'POST', body: JSON.stringify({ title }) }, documentShape, signal)
 export const getBoard = (id: string, signal?: AbortSignal) => request(`${boardUrl(id)}/document`, undefined, documentShape, signal)
 export const saveBoard = (id: string, version: number, elements: Record<string, unknown>[], signal?: AbortSignal) => request(`${boardUrl(id)}/human`, { method: 'PUT', body: JSON.stringify({ version, elements }) }, documentShape, signal)
 export const handoffBoard = (id: string, version: number, signal?: AbortSignal) => request(`${boardUrl(id)}/handoff`, { method: 'POST', body: JSON.stringify({ version }) }, documentShape, signal)
