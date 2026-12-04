@@ -349,3 +349,148 @@ def test_deletion_revokes_new_reads_but_keeps_stream_pinned(client, monkeypatch)
         finally:
             proceed.set()
         assert pending.result(timeout=5).content == b"abcdef"
+
+
+@pytest.fixture
+def tombstones(client, data_dir):
+    def folder(name, parent_id=None):
+        response = client.post(
+            f"{_API}/folders", json={"name": name, "parent_id": parent_id}
+        )
+        assert response.status_code == 201, response.text
+        return response.json()["id"]
+
+    def upload(name, body, parent_id=None):
+        response = client.post(
+            f"{_API}/files",
+            params={"folder": parent_id} if parent_id else {},
+            files={"file": (name, body)},
+        )
+        assert response.status_code == 201, response.text
+        return response.json()["id"]
+
+    site = folder("site")
+    hidden_root = folder("hidden-root")
+    hidden_subdir = folder("hidden-subdir", site)
+    index = upload("index.html", b"<h1>published</h1>", site)
+    hidden_file = upload("hidden.html", b"<h1>hidden</h1>", site)
+    hidden_child = upload("child.txt", b"hidden child", hidden_subdir)
+    hidden_flat = upload("hidden-root.txt", b"hidden root")
+    response = client.post(
+        f"{_API}/pages/from-artifact",
+        json={"artifact_id": hidden_file, "title": "Published"},
+    )
+    assert response.status_code == 201, response.text
+    page = response.json()["id"]
+    preview = read(client, f"/a/{hidden_file}/").headers["location"]
+    with closing(sqlite3.connect(data_dir / "artifacts.db")) as db, db:
+        # Install just the synthetic read fixture on the unchanged predecessor too.
+        for table, ids in (
+            ("files", (hidden_file, hidden_child, hidden_flat)),
+            ("folders", (hidden_root, hidden_subdir)),
+        ):
+            if "deleted_at" not in {
+                row[1] for row in db.execute(f"PRAGMA table_info({table})")
+            }:
+                db.execute(f"ALTER TABLE {table} ADD COLUMN deleted_at TEXT")
+            db.executemany(
+                f"UPDATE {table} SET deleted_at = '2026-01-01T00:00:00Z' WHERE id = ?",
+                [(id,) for id in ids],
+            )
+    return (
+        site,
+        hidden_root,
+        hidden_subdir,
+        index,
+        hidden_file,
+        hidden_flat,
+        page,
+        preview,
+    )
+
+
+def test_tombstones_are_absent_from_artifact_reads(client, tombstones):
+    site, hidden_root, hidden_subdir, index, hidden_file, hidden_flat, _, _ = tombstones
+    for params, ids, folders in (
+        ({}, [index], [site]),
+        ({"folder": ""}, [], [site]),
+        ({"folder": site}, [index], []),
+        ({"everywhere": 1}, [index], []),
+        ({"everywhere": 1, "q": "hidden"}, [], []),
+        ({"folder": site, "q": "INDEX", "limit": 1}, [index], []),
+        ({"folder": site, "limit": 1, "offset": 1}, [], []),
+    ):
+        result = client.get(f"{_API}/files", params=params).json()
+        assert [item["id"] for item in result["items"]] == ids, params
+        assert [folder["id"] for folder in result["folders"]] == folders, params
+        assert result["total"] == (1 if "offset" in params else len(ids)), params
+        if params == {"everywhere": 1}:
+            assert result["items"][0]["folder_path"] == [{"id": site, "name": "site"}]
+    for folder in (hidden_root, hidden_subdir):
+        for params in ({"folder": folder}, {"folder": folder, "everywhere": 1}):
+            assert client.get(f"{_API}/files", params=params).status_code == 404
+    for id in (hidden_file, hidden_flat):
+        path = f"{_API}/files/{id}"
+        assert client.get(path).status_code == 404
+        assert client.get(f"{path}/raw").status_code == 404
+        assert client.head(f"{path}/raw").status_code == 404
+        assert (
+            client.get(
+                f"{path}/raw?download=1", headers={"Range": "bytes=0-3"}
+            ).status_code
+            == 404
+        )
+        assert client.patch(path, json={"folder_id": None}).status_code == 404
+
+
+def test_tombstones_hide_previews_but_not_published_pages(client, tombstones):
+    site, _, hidden_subdir, _, hidden_file, _, page, preview = tombstones
+    for path in (f"/a/{hidden_file}", f"/a/{hidden_file}/", preview):
+        assert read(client, path).status_code == 404, path
+        assert read(client, path, method="HEAD", range="bytes=0-3").status_code == 404
+    page_path = read(client, f"/p/{page}/").headers["location"]
+    assert read(client, page_path).content == b"<h1>hidden</h1>"
+    assert client.get(f"{_API}/pages/{page}").status_code == 200
+    assert page in {row["id"] for row in client.get(f"{_API}/pages").json()}
+    for source, body in (
+        ("artifact", {"artifact_id": hidden_file}),
+        ("folder", {"folder_id": hidden_subdir}),
+    ):
+        assert (
+            client.post(
+                f"{_API}/pages/from-{source}", json={**body, "title": "Hidden"}
+            ).status_code
+            == 404
+        )
+        assert (
+            client.put(f"{_API}/pages/{page}/from-{source}", json=body).status_code
+            == 404
+        )
+    for method, path in (
+        (client.post, f"{_API}/pages/from-folder"),
+        (client.put, f"{_API}/pages/{page}/from-folder"),
+    ):
+        body = {"folder_id": site}
+        if method == client.post:
+            body["title"] = "Active"
+        result = method(path, json=body)
+        assert result.status_code in (200, 201), result.text
+        token = read(client, f"/p/{result.json()['id']}/").headers["location"]
+        assert read(client, token).content == b"<h1>published</h1>"
+        for hidden_path in ("hidden.html", "hidden-subdir/child.txt"):
+            assert read(client, token + hidden_path).status_code == 404
+
+
+def test_startup_does_not_backfill_tombstoned_html(legacy_db, data_dir):
+    id = "f" * 32
+    body = b"<base href='/'>"
+    blob = legacy_artifact(legacy_db, data_dir, id, "hidden.html", body)
+    with legacy_db:
+        legacy_db.execute("ALTER TABLE files ADD COLUMN deleted_at TEXT")
+        legacy_db.execute("UPDATE files SET deleted_at = '2026-01-01T00:00:00Z'")
+    with TestClient(app) as client:
+        assert client.get(f"{_API}/files/{id}").status_code == 404
+    assert (
+        legacy_db.execute("SELECT count(*) FROM artifact_previews").fetchone()[0] == 0
+    )
+    assert blob.read_bytes() == body
