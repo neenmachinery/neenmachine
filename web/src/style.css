@@ -706,11 +706,9 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .artifacts-browser .artifact-upload > .label { display: none; }
 }
 .artifacts .page-header h1 .crumbs:has(+ .artifact-trash) { flex: 0 1 auto; }
-@media (max-width: 359px) { .artifact-trash-view .cell.size { display: none; } }
 .artifact-trash-view .row-where { display: block; }
 .artifact-trash-view .row-note { overflow: hidden; color: var(--muted); font-size: 12px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
 .artifact-trash-view .row > a { padding-block: 4px; }
-.artifact-trash-view .cell.size { width: 7rem; }
 @media (min-width: 701px) { .artifact-trash-view .artifact-workspace > .list-detail:not(.open) { flex: 1; } }
 .uploads { flex: none; max-height: 30%; overflow: auto; display: grid; gap: 4px; margin: 0; padding: 4px var(--gutter); border-bottom: 1px solid var(--line-soft); list-style: none; }
 .uploads li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 13px; }

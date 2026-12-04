@@ -43,13 +43,13 @@ export async function list(folder: string, q: string, everywhere: boolean, offse
 // One delete: a file, or a folder with what was active inside it. Earlier deletes inside stay their own entries.
 export type TrashEntry = {
   id: string; root_type: 'file' | 'folder'; root_id: string; name: string; kind?: Artifact['kind']
-  deleted_at: string; purge_at: string; path: Crumb[]; folders: number; files: number; size: number
+  deleted_at: string; path: Crumb[]; folders: number; files: number; size: number
 }
 // Where a restore put its file or folder; a folder is renamed only when its name was taken there.
 export type Restored = { root_type: 'file' | 'folder'; id: string; name: string; renamed_from: string | null; parent_id: string | null; path: Crumb[] }
 
 export const isTrashEntry = (body: any): body is TrashEntry => typeof body?.id === 'string' && ['file', 'folder'].includes(body.root_type) &&
-  typeof body.root_id === 'string' && typeof body.name === 'string' && typeof body.deleted_at === 'string' && typeof body.purge_at === 'string' &&
+  typeof body.root_id === 'string' && typeof body.name === 'string' && typeof body.deleted_at === 'string' &&
   isCrumbs(body.path) && [body.folders, body.files, body.size].every(Number.isSafeInteger)
 export const isRestored = (body: any): body is Restored => typeof body?.id === 'string' && ['file', 'folder'].includes(body.root_type) &&
   typeof body.name === 'string' && (body.renamed_from === null || typeof body.renamed_from === 'string') &&
