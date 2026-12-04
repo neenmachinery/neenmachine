@@ -40,7 +40,7 @@ const api = new Map([
   ['/artifacts/api/limits', { max_bytes: 1024 }],
   ['/artifacts/api/files', { folders: [], path: [], items: [file], total: 1 }],
   [`/artifacts/api/files/${file.id}`, file],
-  ['/relay/api/admin/messages', paged],
+  ...['messages', 'joins', 'machines', 'enrollment-tokens'].map(name => [`/relay/api/admin/${name}`, paged]),
   ['/tasks/api/projects', paged],
   ['/tasks/api/tickets', paged],
 ])
@@ -209,7 +209,7 @@ async function check(browser, width, colorScheme) {
     const relayPaint = await paint
     assert.ok(relayPaint < 100, `pending route painted in ${relayPaint} ms`)
     relayModule()
-    await visible(page.getByRole('button', { name: 'messages', exact: true }))
+    await visible(page.getByRole('button', { name: 'conversations', exact: true }))
     await geometry('relay', 'chat')
     assert.equal(await heading('relay').evaluate((el) => document.activeElement === el), true, 'keyboard focuses completed destination heading')
     relayRead()
