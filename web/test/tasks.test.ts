@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test'
 import { ApiError, get, invalidField, isArc, isArcRef, isPage, isProject, isTicket, isTicketPage, isTicketSummary, parseLabels, parseLinks, query, request } from '../src/pages/tasksApi'
-import { readFilters } from '../src/pages/tasks'
+import { readFilters } from '../src/pages/tasksFilters'
 
 const author = { name: 'zeta', login: null }
 const audit = { created_at: '2026-12-01T10:00:00.000000Z', updated_at: '2026-12-01T11:00:00.000000Z', created_by: author, updated_by: { name: 'henry', login: 'henry@example' } }
