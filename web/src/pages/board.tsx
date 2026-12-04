@@ -162,6 +162,12 @@ function BoardEditor({ id }: { id: string }) {
       if (focusedChanges.length) setFocusedChanges([])
       const editor = api.current
       if (editor && !activeToolAllowed(editor.getAppState().activeTool.type)) { event.stopPropagation(); editor.setActiveTool({ type: 'selection' }) }
+    }} onPointerUp={event => {
+      // Excalidraw focuses its container on pointer-down; the clicked canvas is the dialog opener.
+      if (event.target instanceof HTMLCanvasElement && event.target.matches('canvas.interactive')) {
+        event.target.tabIndex = -1
+        event.target.focus({ preventScroll: true })
+      }
     }} onDropCapture={event => { event.preventDefault(); event.stopPropagation() }} onKeyDownCapture={event => {
       if (event.target instanceof HTMLElement && event.target.closest('textarea, input:not([type="radio"]), [contenteditable="true"]')) return
       const key = event.key.toLowerCase()
