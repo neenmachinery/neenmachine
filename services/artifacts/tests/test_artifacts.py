@@ -200,6 +200,9 @@ def test_shared_blob_is_deleted_after_last_record(artifacts):
     assert client.get(second["raw_url"]).content == b"same bytes"
     assert client.delete(f"{_FILES}/{second['id']}").status_code == 204
     assert not path.exists()
+    with closing(sqlite3.connect(root.parent / "artifacts.db")) as db:
+        assert db.execute("SELECT id FROM files").fetchall() == []
+        assert db.execute("SELECT id FROM artifact_trash_batches").fetchall() == []
 
 
 def test_startup_recovery(blob_root, caplog, monkeypatch):

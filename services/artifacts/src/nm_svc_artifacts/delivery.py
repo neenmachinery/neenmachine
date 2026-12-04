@@ -24,7 +24,7 @@ async def _response(state, scope, stack):
     raw = scope.get("raw_path", b"")
     if match := _STABLE.fullmatch(raw):
         kind, key, slash = match.groups()
-        if slash:
+        if slash or kind == b"a":
             lookup = (
                 state.publisher.page_token
                 if kind == b"p"
@@ -33,9 +33,11 @@ async def _response(state, scope, stack):
             token = await state.run_storage(lookup, key.decode("ascii"))
             if token is None:
                 raise HTTPException(404, "Not found")
-            location = f"/s/{token}/"
-        else:
-            location = f"/{kind.decode('ascii')}/{key.decode('ascii')}/"
+        location = (
+            f"/s/{token}/"
+            if slash
+            else f"/{kind.decode('ascii')}/{key.decode('ascii')}/"
+        )
         return Response(
             status_code=302, headers={"Location": location, "Cache-Control": "no-store"}
         )

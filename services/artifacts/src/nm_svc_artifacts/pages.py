@@ -172,7 +172,8 @@ class PagePublisher:
         with self.storage.write_blobs() as affected:
             rows = self.storage.db.execute("""
                 SELECT f.id, f.name FROM files f
-                WHERE NOT EXISTS (SELECT 1 FROM artifact_previews p WHERE p.artifact_id = f.id)
+                WHERE f.deleted_at IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM artifact_previews p WHERE p.artifact_id = f.id)
                 ORDER BY f.id
             """)
             for row in rows:
@@ -347,7 +348,8 @@ class PagePublisher:
     def _folder_entries(self, folder_id, prefix=""):
         db = self.storage.db
         for row in db.execute(
-            "SELECT id, name FROM folders WHERE parent_id = ?", (folder_id,)
+            "SELECT id, name FROM folders WHERE parent_id = ? AND deleted_at IS NULL",
+            (folder_id,),
         ):
             path = prefix + row["name"]
             if "/" in row["name"]:
@@ -356,7 +358,8 @@ class PagePublisher:
             if not _skip_metadata(path, directory=True):
                 yield from self._folder_entries(row["id"], path + "/")
         for row in db.execute(
-            "SELECT name, size, sha256 FROM files WHERE folder_id = ?", (folder_id,)
+            "SELECT name, size, sha256 FROM files WHERE folder_id = ? AND deleted_at IS NULL",
+            (folder_id,),
         ):
             if "/" in row["name"]:
                 raise InvalidBundle("Unsafe bundle path")
@@ -419,7 +422,9 @@ class PagePublisher:
     def preview_token(self, id: str) -> str | None:
         row = self.storage.db.execute(
             """SELECT s.token FROM artifact_previews a
-               JOIN page_snapshots s ON s.id = a.snapshot_id WHERE a.artifact_id = ?""",
+               JOIN page_snapshots s ON s.id = a.snapshot_id
+               JOIN files f ON f.id = a.artifact_id
+               WHERE f.id = ? AND f.deleted_at IS NULL""",
             (id,),
         ).fetchone()
         return row[0] if row else None
@@ -431,7 +436,11 @@ class PagePublisher:
             row = self.storage.db.execute(
                 """SELECT a.path, a.mime, a.size, a.sha256
                    FROM page_snapshots s JOIN page_assets a ON a.snapshot_id = s.id
-                   WHERE s.token = ? AND a.path = ?""",
+                   WHERE s.token = ? AND a.path = ?
+                     AND NOT EXISTS (
+                         SELECT 1 FROM artifact_previews p JOIN files f ON f.id = p.artifact_id
+                         WHERE p.snapshot_id = s.id AND f.deleted_at IS NOT NULL
+                     )""",
                 (token, path),
             ).fetchone()
         with self.storage.pin_blob(row) as pinned:

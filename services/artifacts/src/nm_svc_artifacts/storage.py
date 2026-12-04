@@ -97,6 +97,12 @@ class Storage:
                 );
                 CREATE UNIQUE INDEX IF NOT EXISTS folders_root_name
                     ON folders (name) WHERE parent_id IS NULL;
+                CREATE TABLE IF NOT EXISTS artifact_trash_batches (
+                    id TEXT PRIMARY KEY,
+                    root_type TEXT,
+                    root_id TEXT,
+                    deleted_at TEXT
+                );
                 CREATE TABLE IF NOT EXISTS page_snapshots (
                     id TEXT PRIMARY KEY,
                     token TEXT NOT NULL UNIQUE,
@@ -135,6 +141,17 @@ class Storage:
             db.execute(
                 "CREATE INDEX IF NOT EXISTS files_folder_id ON files (folder_id)"
             )
+
+            for table in ("files", "folders"):
+                columns = {
+                    row["name"] for row in db.execute(f"PRAGMA table_info({table})")
+                }
+                for column in ("deleted_at", "trash_batch_id"):
+                    if column not in columns:
+                        db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+                db.execute(
+                    f"CREATE INDEX IF NOT EXISTS {table}_trash ON {table} (deleted_at, trash_batch_id)"
+                )
 
     def blob_path(self, sha: str) -> Path:
         return self.root / sha[:2] / sha
@@ -242,7 +259,8 @@ class Storage:
         if id is None:
             return None
         row = self.db.execute(
-            f"SELECT {_FOLDER_COLUMNS} FROM folders WHERE id = ?", (id,)
+            f"SELECT {_FOLDER_COLUMNS} FROM folders WHERE id = ? AND deleted_at IS NULL",
+            (id,),
         ).fetchone()
         if row is None:
             raise FolderNotFound
@@ -300,7 +318,7 @@ class Storage:
         try:
             with self.db:
                 if not self.db.execute(
-                    "DELETE FROM folders WHERE id = ?", (id,)
+                    "DELETE FROM folders WHERE id = ? AND deleted_at IS NULL", (id,)
                 ).rowcount:
                     raise FolderNotFound
         except sqlite3.IntegrityError as exc:
@@ -319,16 +337,17 @@ class Storage:
             else [
                 dict(row)
                 for row in self.db.execute(
-                    f"SELECT {_FOLDER_COLUMNS} FROM folders WHERE parent_id IS ? ORDER BY casefold(name), name",
+                    f"SELECT {_FOLDER_COLUMNS} FROM folders WHERE parent_id IS ? AND deleted_at IS NULL ORDER BY casefold(name), name",
                     (folder_id,),
                 )
             ]
         )
         if "\0" in q:
             return [], 0, folders, path
-        clauses, params = [], []
+        clauses, params = ["deleted_at IS NULL"], []
         # An omitted folder keeps the flat feed used by activity and older clients.
-        if folder is not None and not everywhere:
+        scoped = folder is not None and not everywhere
+        if scoped:
             clauses.append("folder_id IS ?")
             params.append(folder_id)
         if q:
@@ -340,14 +359,16 @@ class Storage:
             )
             clauses.append("casefold(name) LIKE ? ESCAPE '\\'")
             params.append(f"%{pattern}%")
-        where = "WHERE " + " AND ".join(clauses) if clauses else ""
+        where = "WHERE " + " AND ".join(clauses)
         total = self.db.execute(
             f"SELECT count(*) FROM files {where}", params
         ).fetchone()[0]
+        # Keep unscoped pages in rowid order without sorting the whole active set.
+        source = "files" if scoped else "files NOT INDEXED"
         rows = [
             dict(row)
             for row in self.db.execute(
-                f"SELECT {_FILE_COLUMNS} FROM files {where} ORDER BY rowid DESC LIMIT ? OFFSET ?",
+                f"SELECT {_FILE_COLUMNS} FROM {source} {where} ORDER BY rowid DESC LIMIT ? OFFSET ?",
                 (*params, limit, min(offset, total)),
             )
         ]
@@ -364,13 +385,14 @@ class Storage:
         self.get_folder(folder_id)
         with self.db:
             return self.db.execute(
-                f"UPDATE files SET folder_id = ? WHERE id = ? RETURNING {_FILE_COLUMNS}",
+                f"UPDATE files SET folder_id = ? WHERE id = ? AND deleted_at IS NULL RETURNING {_FILE_COLUMNS}",
                 (folder_id, id),
             ).fetchone()
 
     def get(self, id: str):
         return self.db.execute(
-            f"SELECT {_FILE_COLUMNS} FROM files WHERE id = ?", (id,)
+            f"SELECT {_FILE_COLUMNS} FROM files WHERE id = ? AND deleted_at IS NULL",
+            (id,),
         ).fetchone()
 
     def delete(self, id: str) -> bool:
