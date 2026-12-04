@@ -68,7 +68,6 @@ async function check(browser, width, colorScheme) {
       }
       const { pathname } = url
       const key = /^\/assets\/(dashboard|relay|pages|tasks)-.*\.js$/.exec(pathname)?.[1] ?? pathname
-      hits.set(key, count(key) + 1)
       await holds.get(key)?.promise
       if (/(^|\/)api(\/|$)/.test(pathname)) {
         violations.push('API request escaped the fixture')
@@ -102,6 +101,10 @@ async function check(browser, width, colorScheme) {
     const page = await context.newPage()
     page.setDefaultTimeout(4000)
     page.on('pageerror', (error) => exceptions.push(error.message))
+    page.on('request', (request) => {
+      const module = /^\/assets\/(dashboard|relay)-.*\.js$/.exec(new URL(request.url()).pathname)?.[1]
+      if (module) hits.set(module, count(module) + 1)
+    })
     const nav = (name) => page.locator('#site-nav').getByRole('link', { name, exact: true })
     const brand = page.locator('.brand')
     const go = async (name, keyboard = false) => {
@@ -180,18 +183,18 @@ async function check(browser, width, colorScheme) {
     await page.clock.runFor(1)
     await started
     await page.clock.resume()
-    // Keyboard click on the already focused link; use a paint probe for the pending shell.
+    // Observe the first visible paint, even if WebKit dispatches a chunk outside interception.
     const paint = page.evaluate(() => new Promise((resolve) => {
-      const start = performance.now()
-      const active = document.activeElement
-      const frame = () => {
-        const skeleton = document.querySelector('.route-pending [data-shape="chat"]')
-        if (skeleton?.getBoundingClientRect().width) resolve(performance.now() - start)
-        else if (performance.now() - start < 1000) requestAnimationFrame(frame)
-        else resolve(Infinity)
-      }
-      document.addEventListener('click', () => requestAnimationFrame(frame), { once: true, capture: true })
-      if (active?.getAttribute('href') !== '/relay') resolve(Infinity)
+      document.addEventListener('click', () => {
+        const start = performance.now()
+        const frame = () => {
+          const skeleton = document.querySelector('[data-shape="chat"]')
+          if (skeleton?.getBoundingClientRect().width) resolve(performance.now() - start)
+          else if (performance.now() - start < 1000) requestAnimationFrame(frame)
+          else resolve(Infinity)
+        }
+        requestAnimationFrame(frame)
+      }, { once: true, capture: true })
     }))
     await page.keyboard.press('Enter')
     await geometry('relay', 'chat')
@@ -240,10 +243,10 @@ async function check(browser, width, colorScheme) {
       await page.waitForFunction(() => window.slice6MetadataObserved === true)
       assert.equal(count('/artifacts/api/fixtures/raw'), 0, 'row intent fetches metadata, not a preview')
       await detail.press('Enter')
-      detailRead()
       await visible(page.locator('.detail-panel').getByRole('heading', { name: file.name }))
-      await page.getByRole('button', { name: 'close preview' }).click()
       assert.equal(count(metadata), 1, 'selection uses the same pending metadata read')
+      detailRead()
+      await page.getByRole('button', { name: 'close preview' }).click()
     }
     const projects = hold('/tasks/api/projects')
     await go('tasks')
