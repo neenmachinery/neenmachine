@@ -31,9 +31,8 @@ const details: Page[] = [
   { path: '/board/:id', name: 'board', lazy: () => import('./pages/board') },
 ]
 
-const homeRoute = register(home)
-const pageRoutes = pages.map(register)
-const routes = [homeRoute, ...pageRoutes, ...details.map(register)]
+const nav = [home, ...pages].map(register)
+const routes = [...nav, ...details.map(register)]
 
 function register({ path, name, shape = 'list-detail', lazy }: Page) {
   return { path, name, shape, ...lazyRoute(lazy) }
@@ -71,11 +70,11 @@ const router = createBrowserRouter([
 function Layout() {
   const { pathname } = useLocation()
   const next = useNavigation().location
-  const isHome = pathname === homeRoute.path
+  const home = pathname === '/'
   const pending = next && next.pathname !== pathname && routes.find(({ path }) => matchPath(path, next.pathname))
   // Share Home's snapshot without keeping its request alive on other routes.
-  const { data } = useQuery({ ...dashboardQuery, subscribed: isHome, select: (snapshot) => snapshot.revision })
-  return <AppShell home={homeRoute} pages={pageRoutes} revision={isHome ? data : undefined}>
+  const { data } = useQuery({ ...dashboardQuery, subscribed: home, select: (snapshot) => snapshot.revision })
+  return <AppShell pages={nav} revision={home ? data : undefined}>
     <Outlet />
     {pending && <SkeletonPage pending name={pending.name} shape={pending.shape} search={next.search} />}
   </AppShell>

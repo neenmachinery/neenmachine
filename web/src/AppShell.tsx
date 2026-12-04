@@ -113,7 +113,7 @@ function NavItem({ path, name, observe }: NavPage) {
   </ListRow>
 }
 
-export function AppShell({ home, pages, revision, children }: { home: NavPage; pages: NavPage[]; revision?: string; children: ReactNode }) {
+export function AppShell({ pages, revision, children }: { pages: NavPage[]; revision?: string; children: ReactNode }) {
   const [open, setOpen] = useState(false)
   const [palette, setPalette] = useState(false)
   const [collapsed, setCollapsed] = useState(() => stored(collapsedKey) === '1')
@@ -124,7 +124,7 @@ export function AppShell({ home, pages, revision, children }: { home: NavPage; p
   const nextPath = useNavigation().location?.pathname
   const content = useRef<HTMLDivElement>(null)
   const previousPath = useRef(pathname)
-  const brandIntent = useIntent(home.observe)
+  const brandIntent = useIntent(pages[0].observe)
   useLayoutEffect(() => {
     const changed = previousPath.current !== pathname
     previousPath.current = pathname
@@ -209,7 +209,7 @@ export function AppShell({ home, pages, revision, children }: { home: NavPage; p
       <aside ref={sidebar} className="sidebar">
         {open && <div className="menu-backdrop" aria-hidden="true" onClick={() => setOpen(false)} />}
         <div className="sidebar-top">
-          <LinkButton {...brandIntent} to={home.path} className="brand" viewTransition>
+          <LinkButton {...brandIntent} to="/" className="brand" viewTransition>
             <span className="brand-mark" aria-hidden="true">n</span><span className="nav-label">neenmachine</span>
           </LinkButton>
           <Tooltip content="search" shortcut={<Caps shortcut={shortcuts.everywhere.palette} />}>
@@ -244,7 +244,7 @@ export function AppShell({ home, pages, revision, children }: { home: NavPage; p
         mobileOffset={{ left: 8, right: 8, bottom: 'calc(8px + env(safe-area-inset-bottom))' }}
         className="notices" containerAriaLabel="notifications" hotkey={['altKey', 'KeyN']}
         toastOptions={{ unstyled: true, classNames: { toast: 'notice', actionButton: 'button ghost' } }} />
-      <Palette open={palette} pages={[home, ...pages]} onOpenChange={setPalette} />
+      <Palette open={palette} pages={pages} onOpenChange={setPalette} />
     </div>
   )
 }
