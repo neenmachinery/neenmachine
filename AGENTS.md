@@ -94,13 +94,15 @@ from deploy, restore only the affected database:
 
 ## artifacts
 
-replace the host and id placeholders with your tailnet host and the artifact's `id`. the upload limit defaults to 2 GiB per file (`NM_ARTIFACTS_MAX_BYTES`).
+replace the host and id placeholders with your tailnet host and the artifact's `id`. the upload limit defaults to 2 GiB per file (`NM_ARTIFACTS_MAX_BYTES`). `DELETE` on a file or folder moves it to Trash and returns 200 with the trash entry; `DELETE /artifacts/api/trash/<entry-id>` deletes that entry permanently (204).
 
 ```sh
 curl -F file=@path 'https://<machine>.<tailnet>.ts.net/artifacts/api/files'
 curl 'https://<machine>.<tailnet>.ts.net/artifacts/api/files'
 curl -G --data-urlencode 'q=report' 'https://<machine>.<tailnet>.ts.net/artifacts/api/files'
 curl -o artifact 'https://<machine>.<tailnet>.ts.net/artifacts/api/files/<id>/raw?download=1'
+curl -X DELETE 'https://<machine>.<tailnet>.ts.net/artifacts/api/files/<id>'
+curl -X DELETE 'https://<machine>.<tailnet>.ts.net/artifacts/api/trash/<entry-id>'
 ```
 
 move blobs to an ssd from the deploy checkout:
@@ -109,7 +111,7 @@ move blobs to an ssd from the deploy checkout:
 2. run `bin/nm down artifacts`. copy the blob tree with `rsync -a "$src/" "$dst/"`, where `src` is the current blob directory (default `$NM_DATA_DIR/artifacts/blobs`) and `dst` is the new directory. leave `NM_DATA_DIR` and the artifacts sqlite database on the internal disk.
 3. from each blob directory, run `find . -type f -exec stat -f '%z' {} + | awk '{n++; b+=$1} END {print n+0, b+0}'`. stop on errors or if the file count or total bytes differ. keep the old copy intact.
 4. set `NM_ARTIFACTS_DIR` to the destination in the mode-0600 deploy `.env` without printing the value. run `bin/nm doctor`. the `NM_ARTIFACTS_DIR` check must pass; the only expected failure is the stopped artifacts launchd job. confirm the ssd is still mounted before proceeding.
-5. keep normal artifact writes paused. run `bin/nm up artifacts`, then `bin/nm status` and `bin/nm doctor`. doctor must now pass fully. upload one disposable file, download it, compare the original and downloaded checksums, and delete the test artifact. only then remove the old blob copy and resume normal writes.
+5. keep normal artifact writes paused. run `bin/nm up artifacts`, then `bin/nm status` and `bin/nm doctor`. doctor must now pass fully. upload one disposable file, download it, compare the original and downloaded checksums, then delete the test artifact and delete its trash entry permanently (the `/artifacts` Trash, or `DELETE /artifacts/api/trash/<entry-id>`). only then remove the old blob copy and resume normal writes.
 
 if verification fails, roll back while the old copy is still intact: run `bin/nm down artifacts`, unset `NM_ARTIFACTS_DIR` in `.env` and the shell if exported, then run `bin/nm up artifacts`.
 

@@ -19,8 +19,6 @@ type Row = { id: string; entry: TrashEntry; restored?: Restored }
 
 const where = (entry: TrashEntry) => entry.path.map(({ name }) => name).join(' / ') || 'artifacts'
 const type = (entry: TrashEntry) => entry.root_type === 'folder' ? 'folder' : kindLabel({ name: entry.name, mime: '', kind: entry.kind ?? 'other' })
-const days = (iso: string) => Math.max(0, Math.ceil((new Date(iso).getTime() - Date.now()) / 86_400_000))
-const purges = (entry: TrashEntry) => `purges in ${days(entry.purge_at)} d`
 // Earlier deletes inside a folder entry: they must leave Trash before the folder can be deleted permanently.
 // shortcut: only entries in the loaded newest 200 are seen; the server still refuses the rest.
 const heldBy = (entry: TrashEntry, listed: TrashEntry[]) =>
@@ -86,7 +84,6 @@ export function Trash() {
                   : <CutStart className="row-where">{where(row.entry)}</CutStart>}</span></>}
             meta={(row) => <>
               <span className="cell kind">{type(row.entry)}</span>
-              <span className="cell size">{row.restored ? '' : purges(row.entry)}</span>
               <When iso={row.entry.deleted_at} />
             </>}
             href={() => null}
@@ -101,7 +98,7 @@ export function Trash() {
                 setBox('')
                 searchBox.current?.querySelector('input')?.focus()
               }}>clear search</button></>
-                : <><p>trash is empty</p><p className="muted">deleted files and folders stay here for 30 days.</p></>}
+                : <><p>trash is empty</p><p className="muted">deleted files and folders stay here until you restore them or delete them permanently.</p></>}
             </div>}
             {query.data && query.data.total > query.data.items.length && <p className="list-note" role="status">
               showing the newest {trashLimit} of {query.data.total.toLocaleString('en-US')}. search to find older items.</p>}
@@ -141,7 +138,6 @@ function TrashPanel({ row: { entry, restored }, online, held, parent, onRestore,
       <div><dt>deleted</dt><dd><Time iso={entry.deleted_at} /></dd></div>
       {entry.root_type === 'folder' && <div><dt>contents</dt><dd>{contents(entry)}</dd></div>}
       {entry.root_type === 'file' && <div><dt>size</dt><dd>{size(entry.size)}</dd></div>}
-      {!restored && <div><dt>purges</dt><dd>in {days(entry.purge_at)} days, on <Time iso={entry.purge_at} /></dd></div>}
     </dl>
     {restored ? <div className="artifact-actions" role="status">
       <p>{restoredText(restored, entry.path)}</p>

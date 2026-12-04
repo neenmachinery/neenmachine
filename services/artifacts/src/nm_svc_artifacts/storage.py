@@ -550,8 +550,6 @@ class Storage:
             path.append({"id": id, "name": folder["name"]})
             id = folder["parent_id"]
         entry["path"] = path[::-1]
-        deleted = datetime.fromisoformat(entry["deleted_at"])
-        entry["purge_at"] = _stamp(deleted + timedelta(days=TRASH_DAYS))
         return entry
 
     def trash_entry(self, id: str):
