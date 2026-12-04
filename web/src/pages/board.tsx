@@ -153,8 +153,8 @@ function BoardEditor({ id }: { id: string }) {
     </header>
     {review && <section className="board-review" aria-label="latest agent review">
       {review.state === 'finished' ? <>
-        <p><strong>{review.agent ?? 'agent'}</strong> changed {reviewChanges.length} {reviewChanges.length === 1 ? 'item' : 'items'} in {review.apply_count} {review.apply_count === 1 ? 'update' : 'updates'}{review.summary ? <> · {review.summary}</> : null}</p>
-        <div><button className="button ghost" onClick={event => { focusSemantic(reviewChanges.filter(change => change.status !== 'removed').map(change => change.id)); openHistory(event, 'change') }}>review change</button>
+        <p><strong>{review.agent ?? 'agent'}</strong>{review.changes === null ? ' item diff unavailable' : <> changed {reviewChanges.length} {reviewChanges.length === 1 ? 'item' : 'items'} in {review.apply_count} {review.apply_count === 1 ? 'update' : 'updates'}</>}{review.summary ? <> · {review.summary}</> : null}</p>
+        <div>{review.changes !== null && <button className="button ghost" onClick={event => { focusSemantic(reviewChanges.filter(change => change.status !== 'removed').map(change => change.id)); openHistory(event, 'change') }}>review change</button>}
           {review.can_undo ? <button className="button ghost" onClick={event => openDialog(event, () => setDialog('undo'))}>undo agent turn</button> : review.undo_unavailable_reason && <span>{review.undo_unavailable_reason}</span>}
         </div>
       </> : <>
@@ -248,6 +248,17 @@ function when(value: string) {
   return relativeTime.format(Math.round(hours / 24), 'day')
 }
 
+type HistoryGroup = { key: string; turnId: string | null; turn?: BoardTurnHistory; events: HistoryEvent[] }
+function historyGroups(history: BoardView['history']): HistoryGroup[] {
+  const turns = new Map((history?.turns ?? []).map(turn => [turn.turn_id, turn]))
+  return (history?.items ?? []).reduce<HistoryGroup[]>((groups, event) => {
+    const current = groups.at(-1)
+    if (current?.turnId === event.turn_id) current.events.push(event)
+    else groups.push({ key: `${event.turn_id ?? 'board'}-${event.id}`, turnId: event.turn_id, turn: event.turn_id ? turns.get(event.turn_id) : undefined, events: [event] })
+    return groups
+  }, [])
+}
+
 function BoardHistoryPanel({ document, history, review, changes, tab, setTab, selectedAgent, selectedHuman, selectedSemanticIds,
   historyLoading, historyFailure, expandedTurns, setExpandedTurns, focusSemantic, loadMore, close,
 }: {
@@ -271,8 +282,7 @@ function BoardHistoryPanel({ document, history, review, changes, tab, setTab, se
   const changeTab = review ? 'change' : 'outline'
   const activeTab = tab === 'history' ? 'history' : changeTab
   const events = history?.items ?? []
-  const turnEvents = (turnId: string) => events.filter(event => event.turn_id === turnId)
-  const ungrouped = events.filter(event => !event.turn_id)
+  const groups = historyGroups(history)
   function outline() {
     return <>
       <h3>Selection</h3>
@@ -298,17 +308,17 @@ function BoardHistoryPanel({ document, history, review, changes, tab, setTab, se
       <h3>Activity</h3>
       {historyFailure && <p role="alert">{historyFailure}</p>}
       {!history && historyLoading ? <p>Loading history…</p> : events.length === 0 ? <p>No activity yet.</p> : <div className="board-event-groups">
-        {history?.turns.map(turn => {
-          const entries = turnEvents(turn.turn_id); if (!entries.length) return null
-          const applyEvents = entries.filter(event => event.kind === 'agent_applied')
+        {groups.map(group => {
+          const turn = group.turn
+          if (!turn) return <section key={group.key} aria-labelledby={`activity-${group.key}`}><h4 id={`activity-${group.key}`}>Board activity</h4><EventList events={group.events} /></section>
+          const applyEvents = group.events.filter(event => event.kind === 'agent_applied')
           const expanded = expandedTurns.has(turn.turn_id)
-          return <section key={turn.turn_id} aria-labelledby={`turn-${turn.turn_id}`}><h4 id={`turn-${turn.turn_id}`}>{turn.agent ?? 'Unclaimed agent'} turn</h4>
+          return <section key={group.key} aria-labelledby={`turn-${group.key}`}><h4 id={`turn-${group.key}`}>{turn.agent ?? 'Unclaimed agent'} turn</h4>
             {turn.summary && <p>{turn.summary}</p>}
             {applyEvents.length > 0 && <button className="button ghost board-expand" aria-expanded={expanded} onClick={() => { const next = new Set(expandedTurns); if (expanded) next.delete(turn.turn_id); else next.add(turn.turn_id); setExpandedTurns(next) }}>{expanded ? 'hide' : 'show'} {applyEvents.length} agent {applyEvents.length === 1 ? 'update' : 'updates'}</button>}
-            <EventList events={entries.filter(event => event.kind !== 'agent_applied' || expanded)} />
+            <EventList events={group.events.filter(event => event.kind !== 'agent_applied' || expanded)} />
           </section>
         })}
-        {ungrouped.length > 0 && <section aria-labelledby="board-other-activity"><h4 id="board-other-activity">Board activity</h4><EventList events={ungrouped} /></section>}
       </div>}
       {history?.next_before && <button className="button ghost" disabled={historyLoading} onClick={loadMore}>{historyLoading ? 'Loading…' : 'Load older activity'}</button>}
     </section>}
@@ -317,7 +327,7 @@ function BoardHistoryPanel({ document, history, review, changes, tab, setTab, se
 }
 
 function EventList({ events }: { events: HistoryEvent[] }) {
-  return <ol className="board-events">{events.map(event => <li key={event.id}><div><strong>{eventNames[event.kind] ?? event.kind}</strong><span>version {event.version}</span></div><p>{event.actor_name}{event.summary ? ` · ${event.summary}` : ''}</p><time dateTime={event.occurred_at} title={absoluteTime.format(new Date(event.occurred_at))}>{when(event.occurred_at)}</time></li>)}</ol>
+  return <ol className="board-events">{events.map(event => <li key={event.id}><div><strong>{eventNames[event.kind] ?? event.kind}</strong><span>version {event.version}</span></div><p>{event.actor_name}{event.summary ? ` · ${event.summary}` : ''}</p><time dateTime={event.occurred_at}>{when(event.occurred_at)} · {absoluteTime.format(new Date(event.occurred_at))}</time></li>)}</ol>
 }
 
 function MiniMap({ elements }: { elements: Record<string, unknown>[] }) {

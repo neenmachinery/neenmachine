@@ -1417,7 +1417,11 @@ def test_history_derives_semantic_review_from_persisted_turn_facts(client):
     stale_history = client.get(f"/board/api/boards/{board['id']}/history").json()
     stale_review = stale_history["turns"][0]
     assert stale_review["can_undo"] is False
-    assert stale_review["changes"] is None
+    assert stale_review["changes"] == [
+        {"id": "add", "status": "added"},
+        {"id": "keep", "status": "changed"},
+        {"id": "remove", "status": "removed"},
+    ]
     assert (
         stale_review["undo_unavailable_reason"]
         == "newer work exists; this turn can no longer be undone."

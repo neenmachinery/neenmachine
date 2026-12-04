@@ -881,6 +881,14 @@ def history(board_id: str, limit: int, before: int | None) -> dict:
                 tuple(turn_ids),
             ).fetchall()
             current_structure = json.loads(board["structure_json"])
+            open_turn = next(
+                (turn for turn in turn_rows if turn["state"] in {"waiting", "active"}),
+                None,
+            )
+            finished_lineage_current = (
+                open_turn is None
+                or json.loads(open_turn["base_structure_json"]) == current_structure
+            )
             for turn in turn_rows:
                 value = dict(turn)
                 value["turn_id"] = value.pop("id")
@@ -899,7 +907,8 @@ def history(board_id: str, limit: int, before: int | None) -> dict:
                     (board_id, turn["id"]),
                 ).fetchone()[0]
                 live_review = turn["id"] in notable_ids and (
-                    turn["state"] in {"waiting", "active"} or value["can_undo"]
+                    turn["state"] in {"waiting", "active"}
+                    or (turn["state"] == "finished" and finished_lineage_current)
                 )
                 value["changes"] = (
                     _semantic_changes(base_structure, current_structure)

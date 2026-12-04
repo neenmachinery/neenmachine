@@ -6,13 +6,16 @@ const base = process.argv[2]
 assert.ok(base, 'usage: node check/board-dialog.mjs http://127.0.0.1:<port>')
 const id = 'a'.repeat(32)
 const board = {
-  id, title: 'modal regression board', version: 3, change_cursor: 3,
+  id, title: 'modal regression board', version: 4, change_cursor: 4,
   turn: { state: 'human', turn_id: null, agent: null },
   elements: [], structure: { items: [] }, layout: { anchor: null, items: [], bounds: null },
 }
 const occurredAt = '2026-12-03T12:00:00Z'
 const history = {
-  items: [{ id: 3, version: 3, kind: 'agent_finished', turn_id: 'turn-1', actor_kind: 'agent', actor_name: 'zeta-board', summary: 'removed a stale item', occurred_at: occurredAt }],
+  items: [
+    { id: 4, version: 4, kind: 'human_saved', turn_id: null, actor_kind: 'human', actor_name: 'human', summary: 'newer human work', occurred_at: '2026-12-03T12:01:00Z' },
+    { id: 3, version: 3, kind: 'agent_finished', turn_id: 'turn-1', actor_kind: 'agent', actor_name: 'zeta-board', summary: 'removed a stale item', occurred_at: occurredAt },
+  ],
   turns: [{ turn_id: 'turn-1', state: 'finished', agent: 'zeta-board', base_version: 1, last_version: 3, finished_version: 3, summary: 'removed a stale item', created_at: occurredAt, claimed_at: occurredAt, finished_at: occurredAt, undone_at: null, can_take_back: false, can_undo: false, apply_count: 2, changes: null, undo_unavailable_reason: 'newer work exists; this turn can no longer be undone.' }],
   next_before: null,
 }
@@ -63,6 +66,11 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       try {
         await page.route('**/board/api/**', serveBoard)
         await page.goto(new URL(`/board/${id}`, base).href)
+        if (trigger === 'history') {
+          await page.getByText('newer work exists; this turn can no longer be undone.', { exact: true }).waitFor()
+          assert.equal(await page.getByText(/changed 0 items/).count(), 0, `${label}: unavailable semantic diff must not be presented as a zero-item change`)
+          assert.equal(await page.getByRole('button', { name: 'review change', exact: true }).count(), 0, `${label}: unavailable semantic diff must not offer a review action`)
+        }
         const opener = page.getByRole('button', { name: trigger, exact: true })
         const dialogs = page.getByRole('dialog', { includeHidden: true })
         // Look in the DOM as well as the accessible tree: the old palette was mounted but hidden.
@@ -71,7 +79,17 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         await opener.focus()
         await page.keyboard.press('Enter')
         await modal.waitFor()
-        if (trigger === 'history') assert.equal(new URL(page.url()).searchParams.get('panel'), 'history', `${label}: open state must be URL-backed`)
+        if (trigger === 'history') {
+          assert.equal(new URL(page.url()).searchParams.get('panel'), 'history', `${label}: open state must be URL-backed`)
+          const groups = await modal.locator('.board-event-groups > section h4').allTextContents()
+          const time = modal.locator('time').first()
+          const absolute = await page.evaluate(value => new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)), '2026-12-03T12:01:00Z')
+          const visibleTime = await time.innerText()
+          const historyFailures = []
+          if (groups.join('|') !== 'Board activity|zeta-board turn') historyFailures.push(`group order was ${groups.join(', ')}`)
+          if (!visibleTime.endsWith(` · ${absolute}`) || visibleTime.length <= absolute.length + 3) historyFailures.push(`visible time was ${visibleTime}`)
+          assert.deepEqual(historyFailures, [], `${label}: history must preserve newest-first order and visibly include relative plus absolute time`)
+        }
         const focused = await modal.locator(':focus').elementHandle()
         const ariaHidden = await modal.getAttribute('aria-hidden')
         const paletteButton = page.locator('button[aria-label="go to a page or search"]')
