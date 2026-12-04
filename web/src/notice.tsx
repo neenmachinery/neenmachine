@@ -21,7 +21,8 @@ export const notice = {
   undo(message: string, { id, undo, duration }: { id: string; undo: () => void; duration: 6000 }) {
     const instance = crypto.randomUUID()
     toast.custom(() => <Undo key={instance} id={id} message={message} undo={undo} duration={duration} />,
-      { id, duration: Infinity, action: undefined })
+      // icon: null drops a spinner left by a loading notice with this id.
+      { id, duration: Infinity, action: undefined, icon: null })
   },
   dismiss(id: string) { toast.dismiss(id) },
 }

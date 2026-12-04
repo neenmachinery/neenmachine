@@ -63,7 +63,8 @@ export function Trash() {
             group={(row) => (row.restored ? 'restored' : 'in trash')}
             title={(row) => <><Glyph name={row.entry.root_type === 'folder' ? 'folder' : row.entry.kind ?? 'file'} />
               <span className="row-text"><span className="row-title">{row.restored?.name ?? row.entry.name}</span>
-                <CutStart className="row-where">{row.restored ? row.restored.renamed_from ? `restored as ${row.restored.name}` : 'restored' : where(row.entry)}</CutStart></span></>}
+                {row.restored ? <span className="row-note">{row.restored.renamed_from ? `restored as ${row.restored.name}` : 'restored'}</span>
+                  : <CutStart className="row-where">{where(row.entry)}</CutStart>}</span></>}
             meta={(row) => <>
               <span className="cell kind">{type(row.entry)}</span>
               <span className="cell size">{row.restored ? '' : purges(row.entry)}</span>

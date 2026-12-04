@@ -703,6 +703,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .artifact-trash-row { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 var(--gutter); color: var(--muted); text-decoration: none; }
 }
 .artifact-trash-view .row-where { display: block; }
+.artifact-trash-view .row-note { overflow: hidden; color: var(--muted); font-size: 12px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
 .artifact-trash-view .row > a { padding-block: 4px; }
 .artifact-trash-view .cell.size { width: 7rem; }
 @media (min-width: 701px) { .artifact-trash-view .artifact-workspace > .list-detail:not(.open) { flex: 1; } }
