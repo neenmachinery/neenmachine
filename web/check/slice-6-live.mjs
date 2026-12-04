@@ -145,7 +145,7 @@ async function check(browser, width, colorScheme) {
     const homeRead = hold('/api/services')
     // Cold document hydration plus the transition from the Home module to the held Query read.
     const homeModule = hold('dashboard')
-    await page.goto(`${origin}/`, { waitUntil: 'domcontentloaded' })
+    await page.goto(`${origin.origin}/`, { waitUntil: 'domcontentloaded' })
     const homeHeader = await geometry('home', 'home')
     await page.waitForFunction(() => navigator.serviceWorker.controller?.state === 'activated')
     homeModule()
@@ -265,7 +265,7 @@ async function check(browser, width, colorScheme) {
         document.querySelector(`[data-id="${id}"]`).dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
         document.querySelector('.brand').click()
       }, file.id)
-      await page.waitForURL(`${origin}/`)
+      await page.waitForURL(`${origin.origin}/`)
       await page.clock.runFor(80)
       await page.clock.resume()
       assert.equal(count(metadata), before, 'row unmount clears pending intent without leave or blur')
