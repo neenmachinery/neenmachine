@@ -107,12 +107,13 @@ OWNERS = {
         ),
     ),
     # A ticket create, edit or comment adds its event; a ticket purge drops them. A project delete
-    # adds one and drops the project's events, and so does its purge; trash keeps them.
+    # adds one and drops the project's events, and so does its purge. A project trash adds one
+    # project event (no ticket) and keeps the rest; other trash writes no event.
     "events": (
         "json_array(ticket_id, project_key)",
         (
             f"{_own('ticket', ['create', 'update', 'purge'])} OR c.entity_type='project'"
-            " AND c.op IN ('delete', 'purge')"
+            " AND (c.op IN ('delete', 'purge') OR c.op='trash' AND :k0 IS NULL)"
             " AND c.entity_id=(SELECT id FROM projects WHERE key=:k1)"
         ),
     ),

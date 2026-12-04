@@ -362,23 +362,23 @@ def delete_view(ref: str, version: Version):
 
 # Trash without activation: DELETE routes stay hard deletes until the web restore surface ships.
 @api.post("/projects/{key}/trash")
-def trash_project(key: str, version: Version):
-    return storage.trash_project(key.strip().upper(), version)
+def trash_project(key: str, version: Version, author: Actor):
+    return storage.trash_project(key.strip().upper(), version, author)
 
 
 @api.post("/arcs/{arc_id}/trash")
-def trash_arc(arc_id: str, version: Version):
-    return storage.trash_arc(arc_id.strip(), version)
+def trash_arc(arc_id: str, version: Version, author: Actor):
+    return storage.trash_arc(arc_id.strip(), version, author)
 
 
 @api.post("/tickets/{key}/trash")
-def trash_ticket(key: str, version: Version):
-    return storage.trash_ticket(key.strip().upper(), version)
+def trash_ticket(key: str, version: Version, author: Actor):
+    return storage.trash_ticket(key.strip().upper(), version, author)
 
 
 @api.post("/docs/{doc_id}/trash")
-def trash_doc(doc_id: str, updated_at: str):
-    return storage.trash_doc(doc_id.strip(), updated_at)
+def trash_doc(doc_id: str, updated_at: str, author: Actor):
+    return storage.trash_doc(doc_id.strip(), updated_at, author)
 
 
 @api.get("/trash")
