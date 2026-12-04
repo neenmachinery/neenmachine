@@ -8,33 +8,15 @@ import { Ago, Time } from '../Time'
 import { notice } from '../notice'
 import { FilterMenu, Glyph } from '../ui'
 import { ApiError, type Arc, arcPath, type Author, type Comment, type Doc, docPath, failure, get, isArc, isComment, isCommentAdded, isDoc, isPage, isProject, isTicket, type Page, type Priority, type Project, projectPath, query, request, type Status, statuses, type Ticket, ticketPath } from './tasksApi'
+import { arcQuery, arcsQuery, docQuery, projectQuery } from './tasksEntities'
 import { pageSize, NEW, statusName, arcValue, StatusGlyph, ArcStatusGlyph, statusOptions, priorityOptions, plural } from './tasksFilters'
-import { useWrites, submitKey, ArcForm, DeleteProject, ProjectForm, useProjectArcs, ticketDrafts, useTicketDraft, type TicketFields, TicketForm, DocForm } from './tasksForms'
+import { useWrites, submitKey, ArcForm, DeleteProject, ProjectForm, ticketDrafts, useTicketDraft, type TicketFields, TicketForm, DocForm } from './tasksForms'
 
 const by = ({ name, login }: Author) => (login && login !== name ? `${name} (${login})` : name)
-// A resource the panel shows: the loaded row, else fetched (a direct link, or after a save); 'gone' when it was deleted.
+// A detail read as a panel shows it: loading (undefined), deleted ('gone'), failed, or the resource.
 type Loaded<T> = T | 'gone' | { error: string } | undefined
-
-function useResource<T>(path: string, valid: (body: any) => boolean, item?: T) {
-  const [value, setValue] = useState<Loaded<T>>(item)
-  const reload = async (signal?: AbortSignal) => {
-    try {
-      const fresh = await get<T>(path, valid, signal)
-      setValue(fresh)
-      return fresh
-    } catch (error) {
-      if (signal?.aborted) return
-      setValue(error instanceof ApiError && error.status === 404 ? 'gone' : { error: failure(error) })
-    }
-  }
-  useEffect(() => {
-    if (item || !path) return
-    const controller = new AbortController()
-    void reload(controller.signal)
-    return () => controller.abort()
-  }, [path])
-  return [value, setValue, reload] as const
-}
+const asLoaded = <T,>({ data, isError, error }: { data: T | null | undefined; isError: boolean; error: Error | null }): Loaded<T> =>
+  data === null ? 'gone' : data ?? (isError ? { error: failure(error) } : undefined)
 
 function Loading<T>({ value, gone }: { value: Loaded<T>; gone: string }) {
   if (value === undefined) return <p className="muted" role="status">loading…</p>
@@ -85,9 +67,13 @@ function Audit({ value }: { value: { created_at: string; updated_at: string; cre
 export function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { projectKey: string; item?: Project; onChanged: () => void; onDeleted: () => void }) {
   const [params, setParams] = useSearchParams()
   const nested = arcValue(params.get('arc'), 'projects')
-  const [project, setProject, reload] = useResource<Project>(projectPath(projectKey), isProject, item)
+  const client = useQueryClient()
+  const read = useQuery({ ...projectQuery(projectKey), placeholderData: item })
+  const project = asLoaded(read)
+  const setProject = (value: Project | null) => client.setQueryData(projectQuery(projectKey).queryKey, value)
+  const reload = () => read.refetch().then(({ data }) => data)
   const [mode, setMode] = useState<'view' | 'edit' | 'delete'>('view')
-  const writes = useWrites('project', () => setProject('gone'))
+  const writes = useWrites('project', () => setProject(null))
   if (!ready(project)) return <Loading value={project} gone={`project ${projectKey} was deleted. its key cannot be used again.`} />
   const showProject = (replace = false) => setParams((current) => { const next = new URLSearchParams(current); next.delete('arc'); return next }, { replace, preventScrollReset: true })
   if (nested) return <ArcPanel key={nested} project={project} arcId={nested} onBack={() => showProject()} onMismatch={() => showProject(true)} onChanged={onChanged} />
@@ -134,42 +120,35 @@ export function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { proje
 }
 
 function ProjectOverview({ project }: { project: Project }) {
-  const [content, setContent] = useState<{ arcs: Page<Arc> } | { error: string }>()
-  const tickets = useInfiniteQuery(ticketListQuery(useQueryClient(), `/tickets?${query({ project: project.key, arc: 'none', limit: String(pageSize) })}`))
+  const client = useQueryClient()
+  const arcs = useQuery(arcsQuery(project.key))
+  const tickets = useInfiniteQuery(ticketListQuery(client, `/tickets?${query({ project: project.key, arc: 'none', limit: String(pageSize) })}`))
   const unassigned = tickets.data?.[0]
-  const [attempt, setAttempt] = useState(0)
-  const [retrying, setRetrying] = useState(false)
   const focusAfterRetry = useRef(false)
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => {
-    const controller = new AbortController()
-    get<Page<Arc>>(`${projectPath(project.key)}/arcs?limit=${pageSize}`, isPage(isArc), controller.signal)
-      .then((arcs) => setContent({ arcs })).catch((error) => { if (!controller.signal.aborted) setContent({ error: failure(error) }) })
-      .finally(() => { if (!controller.signal.aborted) setRetrying(false) })
-    return () => controller.abort()
-  }, [attempt, project.key])
-  useEffect(() => {
-    if (content && !('error' in content) && focusAfterRetry.current) {
+    if (arcs.isSuccess && focusAfterRetry.current) {
       focusAfterRetry.current = false
       heading.current?.focus({ preventScroll: true })
     }
-  }, [content])
+  }, [arcs.isSuccess])
   const nested = (arc: string) => `/tasks?view=projects&id=${encodeURIComponent(project.key)}&arc=${encodeURIComponent(arc)}`
-  if (!content) return <p className="muted tasks-empty" role="status">loading arcs and unassigned tickets…</p>
-  if ('error' in content) return <div className="alert tasks-empty tasks-overview-error" role="alert" aria-busy={retrying}>
-    <p>{content.error}</p>
-    <button type="button" className="button" disabled={retrying} onClick={() => { focusAfterRetry.current = true; setRetrying(true); setAttempt((value) => value + 1) }}>
-      {retrying ? 'retrying…' : 'retry'}
+  if (arcs.data === undefined && !arcs.isError) return <p className="muted tasks-empty" role="status">loading arcs and unassigned tickets…</p>
+  if (arcs.data === undefined) return <div className="alert tasks-empty tasks-overview-error" role="alert" aria-busy={arcs.isFetching}>
+    <p>{failure(arcs.error)}</p>
+    <button type="button" className="button" disabled={arcs.isFetching} onClick={() => { focusAfterRetry.current = true; void arcs.refetch() }}>
+      {arcs.isFetching ? 'retrying…' : 'retry'}
     </button>
   </div>
+  const page = arcs.data ?? { items: [], total: 0 }
   return <>
     <div className="tasks-section-heading"><h3 ref={heading} tabIndex={-1}>arcs</h3><Link className="button" data-panel-opener="new-arc" to={nested(NEW)}>new arc</Link></div>
-    {content.arcs.items.length ? <ul className="tasks-nested-list">
-      {content.arcs.items.map((arc) => <li key={arc.id}><Link className="tasks-arc-row" data-panel-opener={`arc-${arc.id}`} to={nested(arc.id)}>
+    {page.items.length ? <ul className="tasks-nested-list">
+      {page.items.map((arc) => <li key={arc.id}><Link className="tasks-arc-row" data-panel-opener={`arc-${arc.id}`} to={nested(arc.id)}>
         <ArcStatusGlyph status={arc.status} /><span className="row-title">{arc.title}</span><span className="tasks-arc-meta">{statusName(arc.status)} · <Progress arc={arc} /></span>
       </Link></li>)}
     </ul> : <p className="muted tasks-empty">no arcs yet.</p>}
-    {content.arcs.total > content.arcs.items.length && <p className="muted tasks-hint">showing {content.arcs.items.length} of {content.arcs.total} arcs.</p>}
+    {page.total > page.items.length && <p className="muted tasks-hint">showing {page.items.length} of {page.total} arcs.</p>}
     <div className="tasks-section-heading"><h3>unassigned tickets</h3><Link className="tasks-overview-all" to={`/tasks?view=tickets&project=${encodeURIComponent(project.key)}&arc=none`}>view all</Link></div>
     {unassigned?.items.length ? <ul className="tasks-nested-list">
       {unassigned.items.map((ticket) => <li key={ticket.id}><Link to={`/tasks?view=tickets&project=${encodeURIComponent(project.key)}&arc=none&id=${encodeURIComponent(ticket.key)}`}>
@@ -187,11 +166,15 @@ function Progress({ arc }: { arc: Arc }) {
 
 function ArcPanel({ project, arcId, onBack, onMismatch, onChanged }: { project: Project; arcId: string; onBack: () => void; onMismatch: () => void; onChanged: () => void }) {
   const [, setParams] = useSearchParams()
-  const [arc, setArc, reload] = useResource<Arc>(arcId === NEW ? '' : arcPath(arcId), isArc)
-  const ticketList = useInfiniteQuery({ ...ticketListQuery(useQueryClient(), `/tickets?${query({ project: project.key, arc: arcId, limit: String(pageSize) })}`), enabled: arcId !== NEW })
+  const client = useQueryClient()
+  const read = useQuery({ ...arcQuery(arcId), enabled: arcId !== NEW })
+  const arc = asLoaded(read)
+  const setArc = (value: Arc | null) => client.setQueryData(arcQuery(arcId).queryKey, value)
+  const reload = () => read.refetch().then(({ data }) => data)
+  const ticketList = useInfiniteQuery({ ...ticketListQuery(client, `/tickets?${query({ project: project.key, arc: arcId, limit: String(pageSize) })}`), enabled: arcId !== NEW })
   const tickets = ticketList.data?.[0] ?? (ticketList.isError ? { error: failure(ticketList.error) } : undefined)
   const [mode, setMode] = useState<'view' | 'edit' | 'delete'>('view')
-  const writes = useWrites('arc', () => setArc('gone'))
+  const writes = useWrites('arc', () => setArc(null))
   const ticketUrl = (id?: string) => `/tasks?${query({ view: 'tickets', project: project.key, arc: arcId, id })}`
   useEffect(() => { if (ready(arc) && arc.project.key !== project.key) onMismatch() }, [arc, project.key])
   if (arcId === NEW) return <div className="tasks-panel"><button type="button" className="button ghost tasks-back" onClick={onBack}>back to project</button>
@@ -260,17 +243,16 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged }: { project: 
 export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: string; onChanged: () => void; onDeleted: () => void }) {
   const client = useQueryClient()
   const query = useQuery(ticketQuery(client, ticketKey))
-  const loaded: Loaded<Ticket> = query.data === null ? 'gone' : query.data ?? (query.isError ? { error: failure(query.error) } : undefined)
+  const shown = asLoaded(query)
   const reload = () => query.refetch().then(({ data }) => data)
   const statusChange = useTicketStatusChange()
   const [mode, setMode] = useState<'view' | 'edit' | 'delete'>(() => ticketDrafts.has(ticketKey) ? 'edit' : 'view')
   // A ticket deleted elsewhere while its form is open keeps the form, so the draft is never lost.
   const last = useRef<Ticket>(null)
-  if (ready(loaded)) last.current = loaded
-  const deleted = loaded === 'gone' && mode === 'edit' && !!last.current
-  const ticket = deleted ? last.current! : loaded
+  if (ready(shown)) last.current = shown
+  const deleted = shown === 'gone' && mode === 'edit' && !!last.current
+  const ticket = deleted ? last.current! : shown
   const writes = useWrites('ticket', () => { void reload() })
-  const arcs = useProjectArcs(ready(ticket) ? ticket.project.key : '')
   const draft = useTicketDraft(ticketKey, ready(ticket) ? ticket.version : undefined)
   const currentWrite = useRef(0)
   const serverVersion = useServerVersion(ready(ticket) ? ticket.id : '')
@@ -340,7 +322,7 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
             <p className="meta">{statusName(ticket.status)} · {ticket.priority} priority{ticket.arc && ` · ${ticket.arc.title}`}{ticket.labels.length > 0 && ` · ${ticket.labels.join(', ')}`}</p>
             {ticket.body && <Markdown text={ticket.body} />}</details>
         </Conflict>}
-        <TicketForm key={formVersion} ticket={ticket} arcs={Array.isArray(arcs) ? arcs : []} arcError={Array.isArray(arcs) ? '' : arcs.error} busy={statusChange.isPending} gone={deleted} error={writes.error} formRef={writes.form} draft={draft}
+        <TicketForm key={formVersion} ticket={ticket} busy={statusChange.isPending} gone={deleted} error={writes.error} formRef={writes.form} draft={draft}
           onSubmit={(fields) => patch(fields)} onCancel={() => { draft.clear(); writes.reset(); setMode('view') }} />
         {/* After the form actions: a notice must not move or cover the field being typed in. */}
         {deleted ? <div className="tasks-conflict" role="status"><p>{ticket.key} was deleted elsewhere, so it cannot be saved. your draft stays in the form: copy it into a new ticket if you still need it.</p></div>
@@ -433,9 +415,13 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
 }
 
 export function DocPanel({ docId, item, onChanged, onDeleted }: { docId: string; item?: Doc; onChanged: () => void; onDeleted: (title: string) => void }) {
-  const [doc, setDoc, reload] = useResource<Doc>(docPath(docId), isDoc, item)
+  const client = useQueryClient()
+  const read = useQuery({ ...docQuery(docId), placeholderData: item })
+  const doc = asLoaded(read)
+  const setDoc = (value: Doc | null) => client.setQueryData(docQuery(docId).queryKey, value)
+  const reload = () => read.refetch().then(({ data }) => data)
   const [mode, setMode] = useState<'view' | 'edit' | 'delete'>('view')
-  const writes = useWrites('doc', () => setDoc('gone'))
+  const writes = useWrites('doc', () => setDoc(null))
   if (!ready(doc)) return <Loading value={doc} gone="this doc was deleted." />
 
   const reloadCurrent = () => void reload().then((fresh) => {

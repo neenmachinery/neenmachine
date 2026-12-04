@@ -134,7 +134,9 @@ export function Combobox({ value, onValueChange, placeholder = 'search…', inli
 }) {
   const { root, listRef } = useCombo(props)
   return <BaseCombobox.Root {...root} value={props.options.find((option) => option.value === value) ?? null}
-    inline={inline} open={inline || undefined} filteredItems={inline ? props.options : undefined} autoHighlight
+    inline={inline} open={inline || undefined} autoHighlight
+    // A caller that owns the query (a server search, the palette) has already narrowed the options.
+    filteredItems={inline || props.onQueryChange ? props.options : undefined}
     onValueChange={(option) => { if (option) onValueChange(option.value) }}>
     <ComboField label={props.label} placeholder={placeholder} inline={inline} listRef={listRef} />
   </BaseCombobox.Root>

@@ -1,9 +1,11 @@
 import { Dialog } from '../Dialog'
-import { type FormEvent, type KeyboardEvent as KeyEvent, type RefObject, useEffect, useRef, useState } from 'react'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
+import { type FormEvent, type KeyboardEvent as KeyEvent, type RefObject, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { Markdown } from '../Markdown'
-import { ApiError, type Arc, arcStatuses, type ArcStatus, type Doc, failure, formatLinks, get, invalidField, isArc, isDoc, isPage, isProject, isTicket, type Page, parseLabels, parseLinks, priorities, type Priority, type Project, projectPath, request, type Status, statuses, type Ticket } from './tasksApi'
-import { pageSize, NEW, statusName, plural } from './tasksFilters'
+import { ApiError, type Arc, arcStatuses, type ArcStatus, type Doc, failure, formatLinks, invalidField, isArc, isDoc, isProject, isTicket, parseLabels, parseLinks, priorities, type Priority, type Project, projectPath, request, type Status, statuses, type Ticket } from './tasksApi'
+import { NEW, statusName, plural, ProjectPicker } from './tasksFilters'
+import { arcsQuery, projectsQuery } from './tasksEntities'
 
 // The state of a panel's writes: one pending request at a time, its error, and a stale-version conflict.
 export function useWrites(what: string, onGone: () => void) {
@@ -161,19 +163,6 @@ export function ProjectForm({ project, busy, error, formRef, onSubmit, onCancel,
 
 // ---- tickets
 
-export function useProjectArcs(project: string, initial?: Arc[]) {
-  const [loaded, setLoaded] = useState<{ project: string; value: Arc[] | { error: string } }>(() => ({ project, value: initial ?? [] }))
-  useEffect(() => {
-    if (!project) return
-    if (initial !== undefined) { setLoaded({ project, value: initial }); return }
-    const controller = new AbortController()
-    get<Page<Arc>>(`${projectPath(project)}/arcs?limit=${pageSize}`, isPage(isArc), controller.signal)
-      .then((page) => setLoaded({ project, value: page.items })).catch((error) => { if (!controller.signal.aborted) setLoaded({ project, value: { error: failure(error) } }) })
-    return () => controller.abort()
-  }, [project, initial])
-  return loaded.project === project ? loaded.value : []
-}
-
 // Local form data outlives the route while the ticket is being edited; it is never a query field.
 export const ticketDrafts = new Map<string, { values: Record<string, string>; version: number }>()
 export function useTicketDraft(key: string, version: number | undefined) {
@@ -192,18 +181,20 @@ export function useTicketDraft(key: string, version: number | undefined) {
 export type TicketFields = { title: string; body: string; status: Status; priority: Priority; arc_id: string | null; labels: string[]; links: { url: string; title: string }[] }
 
 // Create (with a project choice) or edit a ticket. Fields are uncontrolled, so a refused save keeps every value.
-export function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, arcError, busy, gone, error, formRef, draft, onSubmit, onCancel, onSaved }: {
-  ticket?: Ticket; projects?: Project[]; project?: string; arcs?: Arc[]; arc?: string; arcError?: string; busy?: boolean; gone?: boolean; error?: string; formRef?: RefObject<HTMLFormElement | null>
+export function TicketForm({ ticket, project, arc, busy, gone, error, formRef, draft, onSubmit, onCancel, onSaved }: {
+  ticket?: Ticket; project?: string; arc?: string; busy?: boolean; gone?: boolean; error?: string; formRef?: RefObject<HTMLFormElement | null>
   draft?: ReturnType<typeof useTicketDraft>; onSubmit?: (fields: TicketFields) => void; onCancel?: () => void; onSaved?: (ticket: Ticket) => void
 }) {
   const writes = useWrites('ticket', () => {})
-  const firstProject = projects?.some(({ key }) => key === project) ? project! : projects?.[0]?.key
-  const [chosenProject, setChosenProject] = useState(firstProject ?? ticket?.project.key ?? '')
-  const initialProject = firstProject ?? ticket?.project.key
-  const availableArcs = useProjectArcs(chosenProject, chosenProject === initialProject ? initialArcs : undefined)
-  const startingArc = arc && arc !== 'none' && initialArcs?.some(({ id }) => id === arc) ? arc : ticket?.arc?.id ?? ''
-  const [chosenArc, setChosenArc] = useState(draft?.values?.arc_id ?? startingArc)
-  if (projects && !projects.length) {
+  // A new ticket goes to the chosen project, else the filtered one, else the first active project.
+  const active = useInfiniteQuery({ ...projectsQuery('', false), enabled: !ticket }).data?.pages[0]?.items
+  const [pickedProject, setPickedProject] = useState<string>()
+  const chosenProject = ticket?.project.key ?? pickedProject ?? (project || active?.[0]?.key || '')
+  const arcs = useQuery({ ...arcsQuery(chosenProject), enabled: !!chosenProject })
+  const listedArcs = arcs.data?.items ?? []
+  const [pickedArc, setPickedArc] = useState(draft?.values?.arc_id)
+  const chosenArc = pickedArc ?? (arc && listedArcs.some(({ id }) => id === arc) ? arc : ticket?.arc?.id ?? '')
+  if (active?.length === 0 && !project) {
     return <>
       <h2>new ticket</h2>
       <p className="muted">tickets belong to a project.</p>
@@ -215,7 +206,7 @@ export function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     // ⌘/ctrl+enter submits past the disabled button.
-    if (gone) return
+    if (gone || !chosenProject) return
     const form = new FormData(event.currentTarget)
     const fields: TicketFields = {
       title: form.get('title') as string, body: form.get('body') as string, status: form.get('status') as Status, priority: form.get('priority') as Priority,
@@ -225,26 +216,21 @@ export function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, 
     void writes.run(async () => onSaved?.(await request<Ticket>('POST', `${projectPath(form.get('project') as string)}/tickets`, isTicket, fields)))
   }
   const pending = busy ?? writes.busy
-  const listedArcs = Array.isArray(availableArcs) ? availableArcs : []
   return (
     <form ref={formRef ?? writes.form} className="form tasks-form" onSubmit={submit} onKeyDown={submitKey} onChange={(event) => draft?.save(event.currentTarget)}>
       {!ticket && <h2>new ticket</h2>}
-      {projects && (
-        <div className="field">
-          <label className="field-label" htmlFor="ticket-project">project</label>
-          <select id="ticket-project" className="select" name="project" value={chosenProject} autoComplete="off" onChange={(event) => { setChosenProject(event.target.value); setChosenArc('') }}>
-            {projects.map(({ key, name }) => <option key={key} value={key}>{name} ({key})</option>)}
-          </select>
-        </div>
-      )}
+      {!ticket && <div className="field">
+        <ProjectPicker value={chosenProject} placeholder="choose a project" onValueChange={(key) => { setPickedProject(key); setPickedArc('') }} />
+        <input type="hidden" name="project" value={chosenProject} />
+      </div>}
       <div className="field">
         <label className="field-label" htmlFor="ticket-arc">arc</label>
-        <select id="ticket-arc" className="select" name="arc_id" value={chosenArc} autoComplete="off" onChange={(event) => setChosenArc(event.target.value)}>
+        <select id="ticket-arc" className="select" name="arc_id" value={chosenArc} autoComplete="off" onChange={(event) => setPickedArc(event.target.value)}>
           <option value="">unassigned</option>
           {ticket?.arc && !listedArcs.some(({ id }) => id === ticket.arc?.id) && <option value={ticket.arc.id}>{ticket.arc.title} ({statusName(ticket.arc.status)})</option>}
           {listedArcs.map((item) => <option key={item.id} value={item.id}>{item.title} ({statusName(item.status)})</option>)}
         </select>
-        {(arcError || !Array.isArray(availableArcs)) && <p className="form-error" role="alert">{arcError || (availableArcs as { error: string }).error}</p>}
+        {arcs.isError && <p className="form-error" role="alert">{failure(arcs.error)}</p>}
       </div>
       <div className="field">
         <label className="field-label" htmlFor="ticket-title">title</label>
@@ -280,7 +266,7 @@ export function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, 
       </div>
       <p className="form-error" role="alert">{error ?? writes.error}</p>
       <div className="form-actions">
-        <button type="submit" className="button primary" disabled={pending || gone}>{pending ? 'saving…' : ticket ? 'save' : 'create ticket'}</button>
+        <button type="submit" className="button primary" disabled={pending || gone || !chosenProject}>{pending ? 'saving…' : ticket ? 'save' : 'create ticket'}</button>
         {onCancel && <button type="button" className="button ghost" disabled={pending} onClick={onCancel}>cancel</button>}
       </div>
     </form>

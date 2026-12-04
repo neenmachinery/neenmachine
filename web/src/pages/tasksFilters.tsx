@@ -1,6 +1,8 @@
+import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { type ReactNode, useState } from 'react'
-import { LegacyMenu as Menu, type Option } from '../ui'
-import { type ArcStatus, priorities, type Priority, type Status, statuses } from './tasksApi'
+import { type ChoiceOption, Combobox, LegacyMenu as Menu, type Option } from '../ui'
+import { type Arc, type ArcStatus, priorities, type Priority, type Project, type Status, statuses } from './tasksApi'
+import { arcQuery, arcsQuery, projectQuery, projectsQuery } from './tasksEntities'
 
 export const views = ['projects', 'tickets', 'docs'] as const
 export type View = (typeof views)[number]
@@ -92,4 +94,36 @@ export function Choices({ label, all, value, onChange }: { label: string; all: O
       )}
     </Menu>
   )
+}
+
+// The text typed into a picker. It shows the chosen option until the reader types; `q` is what the server is asked.
+function usePickerText(value: string, chosen?: string) {
+  const [typed, setTyped] = useState<{ value: string; text: string | null }>({ value, text: null })
+  const text = typed.value === value ? typed.text : null
+  return { query: text ?? chosen ?? '', setQuery: (text: string) => setTyped({ value, text }), q: text === null || text === chosen ? '' : text.trim() }
+}
+// Options in server order after the fixed ones; the chosen option stays listed, so the picker keeps showing it.
+const pickerOptions = (fixed: ChoiceOption[], found: ChoiceOption[], chosen?: ChoiceOption) =>
+  [...fixed, ...found, ...(chosen && ![...fixed, ...found].some(({ value }) => value === chosen.value) ? [chosen] : [])]
+
+const projectOption = ({ key, name, archived }: Project): ChoiceOption => ({ value: key, label: archived ? `${name} (archived)` : name, hint: key })
+// Active projects, found by key or name as the reader types; a chosen archived project (a direct link) stays shown.
+export function ProjectPicker({ value, all, placeholder, onValueChange }: { value: string; all?: string; placeholder: string; onValueChange: (key: string) => void }) {
+  const project = useQuery({ ...projectQuery(value), enabled: !!value }).data
+  const chosen = value ? (project ? projectOption(project) : { value, label: value }) : all ? { value: '', label: all } : undefined
+  const text = usePickerText(value, chosen?.label)
+  const found = useInfiniteQuery({ ...projectsQuery(text.q, false), placeholderData: keepPreviousData }).data?.pages[0]?.items ?? []
+  return <Combobox label="project" value={value} placeholder={placeholder} onValueChange={onValueChange} query={text.query} onQueryChange={text.setQuery}
+    options={pickerOptions(all ? [{ value: '', label: all }] : [], found.map(projectOption), chosen)} />
+}
+
+const arcOption = ({ id, title, status }: Pick<Arc, 'id' | 'title' | 'status'>): ChoiceOption => ({ value: id, label: title, hint: statusName(status) })
+// A project's arcs, found by title as the reader types, after the fixed choices (all arcs, unassigned).
+export function ArcPicker({ project, value, fixed, onValueChange }: { project: string; value: string; fixed: ChoiceOption[]; onValueChange: (arc: string) => void }) {
+  const arc = useQuery({ ...arcQuery(value), enabled: /^[0-9a-f]{32}$/.test(value) }).data
+  const chosen = fixed.find((option) => option.value === value) ?? (arc ? arcOption(arc) : undefined)
+  const text = usePickerText(value, chosen?.label)
+  const found = useQuery({ ...arcsQuery(project, text.q), placeholderData: keepPreviousData }).data?.items ?? []
+  return <Combobox label="arc" value={value} placeholder="search arcs" onValueChange={onValueChange} query={text.query} onQueryChange={text.setQuery}
+    options={pickerOptions(fixed, found.map(arcOption), chosen)} />
 }

@@ -2,6 +2,7 @@ import { isWriteRefusal, UnknownWrite } from '../api'
 import { focusManager, type InfiniteData, infiniteQueryOptions, mutationOptions, onlineManager, type Query, queryOptions, type QueryClient, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { FieldPatches } from '../fieldPatches'
+import { invalidateEntities } from './tasksEntities'
 import { ApiError, type Arc, arcPath, type ChangePage, failure, get, isArc, isChangePage, isProject, isTicket, isTicketPage, type Project, projectPath, request, type Status, type TaskChange, type Ticket, type TicketPage, type TicketSummary, ticketPath } from './tasksApi'
 
 const root = ['tickets'] as const
@@ -303,6 +304,7 @@ export async function applyTaskChanges(client: QueryClient, changes: TaskChange[
   const batch: Batch = { client, dirty, signal, changed: new Map(), moved: new Map() }
   const latest = new Map(changes.map((change) => [`${change.entity_type}:${change.entity_id}`, change]))
   for (const change of latest.values()) await handlers[change.entity_type]?.(batch, change)
+  void invalidateEntities(client, changes)
   await countMoves(batch)
   return batch.moved
 }
@@ -345,7 +347,7 @@ export function taskChangeFeed(client: QueryClient, start: number | null, { dirt
       if (page.reset_required) {
         // The changes since this tab's reads are gone: reread every active task query, then go on from the high water.
         pending.clear()
-        await client.invalidateQueries({ queryKey: root })
+        await Promise.all([client.invalidateQueries({ queryKey: root }), invalidateEntities(client, null)])
       } else if (cursor !== null) {
         const moved = await applyTaskChanges(client, page.items, dirty, abort.signal)
         for (const change of page.items) if (change.entity_type === 'ticket' && gone(change)) pending.delete(change.entity_id)
