@@ -1453,9 +1453,7 @@ def purge_trash_batch(batch_id):
             )
         now = _now()
         _batch_changes(db, batch_id, "purge", now)
-        if (
-            root_type == "arc"
-        ):  # deleting the arc unassigns its tickets (ON DELETE SET NULL)
+        if root_type == "arc":  # deleting it unassigns tickets (ON DELETE SET NULL)
             _arc_tickets_changed(db, root_id, now)
         db.execute(
             f"DELETE FROM events WHERE ticket_id IN (SELECT id FROM tickets WHERE {_OWNED})",
