@@ -183,7 +183,7 @@ h2 { margin: 2rem 0 .75rem; font-size: 15px; font-weight: 600; }
   :is(.button.ghost, .artifacts .page-actions .menu-anchor > .button):hover:not(:disabled) { border-color: transparent; color: var(--fg); }
   .button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, black); }
 }
-.button:disabled { opacity: .55; cursor: default; }
+.button:is(:disabled, [aria-disabled='true']) { opacity: .55; cursor: default; }
 .input { padding: 0 8px; }
 .input::placeholder { color: var(--faint); }
 .select {

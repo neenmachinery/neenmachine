@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
-import { MutationObserver, QueryClient, QueryObserver } from '@tanstack/react-query'
+import { InfiniteQueryObserver, MutationObserver, QueryClient, QueryObserver } from '@tanstack/react-query'
 import { UnknownWrite } from '../src/api'
 import { artifactChange, artifactQuery, listingQuery } from '../src/pages/artifactsQuery'
 import { ticketListQuery, ticketQuery, ticketStatusChange } from '../src/pages/tasksQuery'
@@ -115,7 +115,7 @@ test('409 installs the current ticket version and unowned fields beneath a newer
     if (holdReads) { reads++; await reconciliation.promise }
     return url.pathname.endsWith('/tickets') ? json({ items: [stored], next_cursor: null, has_more: false }) : json(stored)
   })
-  await Promise.all([cache.fetchQuery(detail), cache.fetchQuery(list)])
+  await Promise.all([cache.fetchQuery(detail), cache.fetchInfiniteQuery(list)])
   const write = (status: Ticket['status']) => observe(new MutationObserver(cache, ticketStatusChange(cache)).mutate({ ticket, fields: { status } }))
   const first = write('in_progress')
   const second = write('done')
@@ -127,7 +127,7 @@ test('409 installs the current ticket version and unowned fields beneath a newer
     await until(() => reads === 2)
     const projected = { ...stored, status: 'done' }
     expect(cache.getQueryData(detail.queryKey)?.shown.value).toEqual(projected)
-    expect(cache.getQueryData(list.queryKey)?.shown.value?.items[0]).toEqual(projected)
+    expect(cache.getQueryData(list.queryKey)?.pages[0].shown.value?.items[0]).toEqual(projected)
     reconciliation.resolve()
     expect(await first).toHaveProperty('status', 409)
     expect(cache.getQueryData(detail.queryKey)?.shown.value?.status).toBe('done')
@@ -345,3 +345,26 @@ for (const domain of ['artifact', 'ticket'] as const) {
     })
   }
 }
+
+test('a list refetch walks its pages again from the first, so a ticket inserted above a page boundary hides no row', async () => {
+  const cache = client()
+  const row = (n: number): Ticket => ({ ...ticket, id: n.toString(16).padStart(32, '0'), key: `NM-${n}`, number: n })
+  const stored = [4, 3, 2, 1].map(row)
+  transport((url) => {
+    const after = url.searchParams.get('cursor')
+    const start = after ? stored.findIndex(({ id }) => id === after) + 1 : 0
+    const items = stored.slice(start, start + 2)
+    const more = start + 2 < stored.length
+    return json({ items, next_cursor: more ? items.at(-1)!.id : null, has_more: more })
+  })
+  const observer = new InfiniteQueryObserver(cache, ticketListQuery(cache, '/tickets?limit=2'))
+  const stop = observer.subscribe(() => {})
+  try {
+    await observer.refetch()
+    await observer.fetchNextPage()
+    stored.unshift(row(5))
+    const { data, hasNextPage } = await observer.refetch()
+    expect(data!.flatMap((page) => page!.items.map(({ key }) => key))).toEqual(['NM-5', 'NM-4', 'NM-3', 'NM-2'])
+    expect(hasNextPage).toBe(true)
+  } finally { stop(); cache.clear() }
+})

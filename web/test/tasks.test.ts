@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
-import { ApiError, byQueueOrder, get, invalidField, isArc, isArcRef, isPage, isProject, isTicket, isTicketPage, isTicketSummary, parseLabels, parseLinks, query, request } from '../src/pages/tasksApi'
+import { ApiError, get, invalidField, isArc, isArcRef, isPage, isProject, isTicket, isTicketPage, isTicketSummary, parseLabels, parseLinks, query, request } from '../src/pages/tasksApi'
 import { readFilters } from '../src/pages/tasks'
 
 const author = { name: 'zeta', login: null }
@@ -89,12 +89,4 @@ test('a 422 names the field to focus; labels and links parse as typed', () => {
   expect(parseLinks('https://example.com/pr/1 the PR\n\n  /artifacts?id=x  ')).toEqual([
     { url: 'https://example.com/pr/1', title: 'the PR' }, { url: '/artifacts?id=x', title: '' },
   ])
-})
-
-test('queue order is status, then most urgent, then the server order', () => {
-  const rows = [
-    { key: 'NM-6', status: 'todo', priority: 'low' }, { key: 'NM-5', status: 'backlog', priority: 'none' },
-    { key: 'NM-4', status: 'todo', priority: 'urgent' }, { key: 'NM-3', status: 'todo', priority: 'low' },
-  ] as const
-  expect([...rows].sort(byQueueOrder).map(({ key }) => key)).toEqual(['NM-5', 'NM-4', 'NM-6', 'NM-3'])
 })
