@@ -388,3 +388,19 @@ def test_ticket_list_answers_which_new_tickets_it_holds(client):
     ):
         response = client.get(tickets, params={"id": bad})
         assert response.status_code == 422, bad
+
+
+def test_restore_rows_carry_the_current_version(client):
+    """A tab that reads update v2, trash and restore in one page must land on v2."""
+    storage.create_project(ProjectCreate(key="NM", name="Machine"), LOCAL)
+    storage.create_ticket("NM", TicketCreate(title="one"), LOCAL)
+    after = read(client, CHANGES)["next_cursor"]
+    storage.update_ticket("NM-1", TicketPatch(version=1, title="two"), LOCAL)
+    batch = client.post(f"{API}/tickets/NM-1/trash", params={"version": 2}).json()
+    client.post(f"{API}/trash/{batch['id']}/restore")
+    page = read(client, CHANGES, after=after)
+    assert shape(page["items"]) == [
+        ("ticket", "update", 2),
+        ("ticket", "trash", None),
+        ("ticket", "restore", 2),
+    ]

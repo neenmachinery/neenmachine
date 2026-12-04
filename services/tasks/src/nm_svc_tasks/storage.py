@@ -170,7 +170,8 @@ CREATE TABLE IF NOT EXISTS saved_views (
     {_AUDIT}
 );
 """
-# Trash columns are added by ALTER on every database, new or old, so all share one shape.
+# Trash columns (and the batch author) are added by ALTER on every database, new or old, so all
+# share one shape.
 # A row with deleted_at set is trashed: every active read hides it and its descendants.
 # Active reads test `+x.deleted_at IS NULL`: the unary + keeps the planner on the list indexes
 # instead of the trash index, which every active row matches.
@@ -179,6 +180,7 @@ _TRASH_COLUMNS = {
     "arcs": ("deleted_at", "trash_batch_id"),
     "tickets": ("deleted_at", "trash_batch_id"),
     "docs": ("deleted_at", "trash_batch_id"),
+    "task_trash_batches": ("deleted_by", "deleted_login"),
 }
 BUSY_TIMEOUT_MS = 5000
 
@@ -220,9 +222,10 @@ def initialize():
             for column in added:
                 if column not in present:
                     db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
-            db.execute(
-                f"CREATE INDEX IF NOT EXISTS {table}_trash ON {table}(deleted_at, trash_batch_id)"
-            )
+            if "trash_batch_id" in added:
+                db.execute(
+                    f"CREATE INDEX IF NOT EXISTS {table}_trash ON {table}(deleted_at, trash_batch_id)"
+                )
 
 
 @contextmanager
@@ -1267,7 +1270,8 @@ def _owned(batch):
 
 
 _OWNED = _owned("?")
-_TRASH_ENTRIES = f"""SELECT b.id, b.root_type, b.root_id, b.deleted_at,
+_TRASH_ENTRIES = f"""SELECT b.id, b.root_type, b.root_id, b.deleted_at, b.deleted_by,
+    b.deleted_login,
     coalesce(a.title, t.title, d.title, p.name) AS title,
     CASE b.root_type WHEN 'project' THEN p.key WHEN 'ticket' THEN p.key || '-' || t.number
         END AS key,
@@ -1288,6 +1292,11 @@ def _trash_resource(row):
             field: row[field]
             for field in ("id", "root_type", "root_id", "deleted_at", "title", "key")
         },
+        "deleted_by": (
+            _author(row["deleted_by"], row["deleted_login"])
+            if row["deleted_by"] is not None
+            else None  # batches made before trash recorded its author
+        ),
         "project": _project_ref(row),
         "counts": {
             "arcs": row["arc_count"],
@@ -1304,34 +1313,30 @@ def _trash_entry(db, batch_id):
 
 def _batch_changes(db, batch_id, op, now):
     for entity_type, table, project in _TRASH_TABLES:
+        version = "NULL" if table == "docs" else "version"  # docs have no version
         _changes(
             db,
             entity_type,
             op,
-            f"SELECT id, {project} AS project_id FROM {table} WHERE {_OWNED}",
+            f"SELECT id, {project} AS project_id, {version} AS version FROM {table} WHERE {_OWNED}",
             (batch_id,),
             now,
         )
 
 
-def _arc_tickets_changed(db, arc_id, now):
-    """Active tickets of an arc read as unassigned (or assigned again) without a version bump."""
-    _changes(
-        db,
-        "ticket",
-        "update",
-        "SELECT id, project_id, version FROM tickets WHERE arc_id = ? AND deleted_at IS NULL",
-        (arc_id,),
-        now,
-    )
-
-
-def _trash(db, root_type, root_id):
+def _trash(db, root_type, root_id, author):
     batch_id, now = uuid4().hex, _now()
     _insert(
         db,
         "task_trash_batches",
-        {"id": batch_id, "root_type": root_type, "root_id": root_id, "deleted_at": now},
+        {
+            "id": batch_id,
+            "root_type": root_type,
+            "root_id": root_id,
+            "deleted_at": now,
+            "deleted_by": author.name,
+            "deleted_login": author.login,
+        },
     )
     mark = "SET deleted_at = ?, trash_batch_id = ? WHERE deleted_at IS NULL AND"
     if root_type == "project":
@@ -1344,37 +1349,44 @@ def _trash(db, root_type, root_id):
         (now, batch_id, root_id),
     )
     _batch_changes(db, batch_id, "trash", now)
-    if root_type == "arc":
-        _arc_tickets_changed(db, root_id, now)
     return _trash_entry(db, batch_id)
 
 
-def trash_project(key, version):
+def trash_project(key, version, author: Author):
     with _transaction(write=True) as db:
         row = _project(db, key)
         _check(row["version"], version, key, lambda: _project_detail(db, key))
-        return _trash(db, "project", row["id"])
+        entry = _trash(db, "project", row["id"], author)
+        _event(
+            db,
+            "project_deleted",
+            f"moved project {key} to trash",
+            key,
+            author,
+            entry["deleted_at"],
+        )
+        return entry
 
 
-def trash_arc(arc_id, version):
+def trash_arc(arc_id, version, author: Author):
     with _transaction(write=True) as db:
         row = _arc(db, arc_id)
         _check(row["version"], version, arc_id, lambda: _arc_resource(row))
-        return _trash(db, "arc", row["id"])
+        return _trash(db, "arc", row["id"], author)
 
 
-def trash_ticket(key, version):
+def trash_ticket(key, version, author: Author):
     with _transaction(write=True) as db:
         row = _ticket(db, key)
         _check(row["version"], version, key, lambda: _ticket_resource(db, row))
-        return _trash(db, "ticket", row["id"])
+        return _trash(db, "ticket", row["id"], author)
 
 
-def trash_doc(doc_id, updated_at):
+def trash_doc(doc_id, updated_at, author: Author):
     with _transaction(write=True) as db:
         row = _doc(db, doc_id)
         _check(row["updated_at"], updated_at, doc_id, lambda: _doc_resource(row))
-        return _trash(db, "doc", row["id"])
+        return _trash(db, "doc", row["id"], author)
 
 
 def list_trash(q, limit, offset):
@@ -1419,8 +1431,6 @@ def restore_trash(batch_id):
                 f"UPDATE {table} SET deleted_at = NULL, trash_batch_id = NULL WHERE {_OWNED}",
                 (batch_id,),
             )
-        if entry["root_type"] == "arc":
-            _arc_tickets_changed(db, entry["root_id"], now)
         db.execute("DELETE FROM task_trash_batches WHERE id = ?", (batch_id,))
         return {
             "root_type": entry["root_type"],
@@ -1453,8 +1463,6 @@ def purge_trash_batch(batch_id):
             )
         now = _now()
         _batch_changes(db, batch_id, "purge", now)
-        if root_type == "arc":  # deleting it unassigns tickets (ON DELETE SET NULL)
-            _arc_tickets_changed(db, root_id, now)
         db.execute(
             f"DELETE FROM events WHERE ticket_id IN (SELECT id FROM tickets WHERE {_OWNED})",
             (batch_id,),
@@ -1526,7 +1534,7 @@ def _change(db, entity_type, entity_id, project_id, op, now, version=None):
 
 def _changes(db, entity_type, op, source, params, now):
     """One row per entity `source` selects (id, project_id[, version]): cascades and bulk work."""
-    version = "version" if op == "update" else "NULL"
+    version = "version" if op in ("update", "restore") else "NULL"
     db.execute(
         f"""INSERT INTO task_changes({_CHANGE_COLUMNS})
             SELECT ?, id, project_id, ?, {version}, ? FROM ({source}) ORDER BY id""",

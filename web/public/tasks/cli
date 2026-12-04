@@ -605,13 +605,14 @@ def human(args, result):
         return "\n".join(map(comment_line, result["items"])) or "no comments"
     if args.action == "list":
         if args.resource == "trash":
-            rows = [("ID", "PROJECT", "TYPE", "DELETED", "TITLE")]
+            rows = [("ID", "PROJECT", "TYPE", "DELETED", "BY", "TITLE")]
             rows.extend(
                 (
                     item["id"],
                     item["project"]["key"],
                     item["root_type"],
                     item["deleted_at"],
+                    (item.get("deleted_by") or {"name": "-"})["name"],
                     item["title"],
                 )
                 for item in result["items"]
