@@ -229,7 +229,7 @@ async function addFile(page, wizard) {
   const chooser = page.waitForEvent('filechooser')
   await click(wizard, 'choose an HTML or ZIP file')
   await (await chooser).setFiles(upload)
-  await visible(wizard.getByRole('status').filter({ hasText: 'sample.html' }))
+  await visible(wizard.getByRole('status').filter({ hasText: 'sample.htmlselected' }))
 }
 
 async function start(page, action, kind) {

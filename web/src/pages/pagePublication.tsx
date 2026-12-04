@@ -123,7 +123,7 @@ export function Publication({ command, onClose, onSaved }: {
           }} />}
           {step === 2 && (draft.kind === 'upload' ? <PublicationFile file={file} previous={draft.name} disabled={write.isPending} onFile={next => {
             setFile(next)
-            edit({ name: next.name, title: draft.title || next.name.replace(/\.(html?|zip)$/i, '') })
+            edit({ step: 2, name: next.name, title: draft.title || next.name.replace(/\.(html?|zip)$/i, '') })
           }} /> : draft.kind && <PublicationSource key={draft.kind} kind={draft.kind} source={draft.source ? { id: draft.source, name: draft.name } : undefined}
             onSource={({ id, name }) => edit({ source: id, name, title: draft.title || name })} />)}
           {step === 3 && <label>title<input className="input" name="title" autoComplete="off" required value={draft.title}
