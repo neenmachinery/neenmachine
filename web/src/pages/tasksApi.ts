@@ -28,6 +28,7 @@ export type Ticket = TicketSummary & Audit & { body: string; links: Link[] }
 export type Doc = Audit & { id: string; title: string; body: string; project: Ref }
 export type Comment = { id: string; body: string; author: Author; created_at: string }
 export type Page<T> = { items: T[]; total: number; limit: number; offset: number }
+export type TicketPage = { items: TicketSummary[]; next_cursor: string | null; has_more: boolean }
 
 type Check = (body: any) => boolean
 const text = (value: unknown) => typeof value === 'string'
@@ -54,6 +55,8 @@ export const isComment: Check = (body) => text(body?.id) && text(body?.body) && 
 export const isCommentAdded: Check = (body) => isComment(body?.comment) && count(body?.ticket_version)
 export const isPage = (item: Check): Check => (body) =>
   Array.isArray(body?.items) && body.items.every(item) && count(body?.total) && count(body?.limit) && count(body?.offset)
+export const isTicketPage: Check = (body) => Array.isArray(body?.items) && body.items.every(isTicketSummary) &&
+  typeof body?.has_more === 'boolean' && (body.has_more ? text(body.next_cursor) && body.next_cursor !== '' : body.next_cursor === null)
 
 // A refused request. `code` is the API's stable code; `current` is the resource now stored (409 only).
 export class ApiError extends Error {

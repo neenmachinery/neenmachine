@@ -42,7 +42,7 @@ const api = new Map([
   [`/artifacts/api/files/${file.id}`, file],
   ...['messages', 'joins', 'machines', 'enrollment-tokens'].map(name => [`/relay/api/admin/${name}`, paged]),
   ['/tasks/api/projects', paged],
-  ['/tasks/api/tickets', paged],
+  ['/tasks/api/tickets', { items: [], next_cursor: null, has_more: false }],
 ])
 
 async function check(browser, width, colorScheme) {

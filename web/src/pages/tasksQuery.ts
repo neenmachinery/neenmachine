@@ -2,7 +2,7 @@ import { isWriteRefusal, UnknownWrite } from '../api'
 import { mutationOptions, queryOptions, type QueryClient, useMutation, useQueries, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { FieldPatches } from '../fieldPatches'
-import { ApiError, failure, get, isPage, isTicket, isTicketSummary, type Page, request, type Status, type Ticket, type TicketSummary, ticketPath } from './tasksApi'
+import { ApiError, failure, get, isTicket, isTicketPage, request, type Status, type Ticket, type TicketPage, type TicketSummary, ticketPath } from './tasksApi'
 
 const root = ['tickets'] as const
 const ledgers = new WeakMap<QueryClient, FieldPatches>()
@@ -11,7 +11,7 @@ function patches(client: QueryClient) {
   return ledgers.get(client)!
 }
 
-type Payload = { kind: 'list'; value: Page<TicketSummary> | null } | { kind: 'ticket'; value: Ticket | null }
+type Payload = { kind: 'list'; value: TicketPage | null } | { kind: 'ticket'; value: Ticket | null }
 type Read<P = Payload> = { raw: P; shown: P; fence: number }
 
 function project<P extends Payload>(client: QueryClient, raw: P, fence: number): P {
@@ -22,12 +22,13 @@ function project<P extends Payload>(client: QueryClient, raw: P, fence: number):
   return { ...raw, value: { ...raw.value, items: raw.value.items.map(apply) } }
 }
 
-export function ticketListQuery(client: QueryClient, path: string, offset = 0) {
+// `cursor` is the previous page's next_cursor; the first page has none.
+export function ticketListQuery(client: QueryClient, path: string, cursor: string | null = null) {
   return queryOptions({
-    queryKey: [...root, 'list', path, offset] as const,
+    queryKey: [...root, 'list', path, cursor] as const,
     queryFn: async ({ signal }): Promise<Read<Extract<Payload, { kind: 'list' }>>> => {
       const fence = performance.now()
-      const value = await get<Page<TicketSummary>>(`${path}&offset=${offset}`, isPage(isTicketSummary), signal).catch((error) => {
+      const value = await get<TicketPage>(cursor ? `${path}&cursor=${cursor}` : path, isTicketPage, signal).catch((error) => {
         if (error instanceof ApiError && ['project_not_found', 'arc_not_found'].includes(error.code)) return null
         throw error
       })
@@ -56,19 +57,20 @@ export function ticketQuery(client: QueryClient, key: string) {
   })
 }
 
-export function useTicketPages(path: string, pageSize: number) {
+export function useTicketPages(path: string) {
   const client = useQueryClient()
-  const [paging, setPaging] = useState({ path, count: 1 })
-  if (paging.path !== path) setPaging({ path, count: 1 })
-  const pages = useQueries({ queries: Array.from({ length: paging.path === path ? paging.count : 1 }, (_, index) => ticketListQuery(client, path, index * pageSize)) })
+  const [paging, setPaging] = useState({ path, cursors: [null] as (string | null)[] })
+  if (paging.path !== path) setPaging({ path, cursors: [null] })
+  const pages = useQueries({ queries: (paging.path === path ? paging.cursors : [null]).map((cursor) => ticketListQuery(client, path, cursor)) })
   const first = pages[0]
   const last = pages.at(-1)!
+  const next = last.data?.next_cursor ?? null
   return {
     items: [...new Map(pages.flatMap(({ data }) => data?.items ?? []).map((ticket) => [ticket.id, ticket])).values()],
-    total: first.data?.total ?? 0, missing: first.data === null, loading: first.isPending,
+    hasMore: next !== null || (pages.length > 1 && last.isError), missing: first.data === null, loading: first.isPending,
     error: first.data === undefined ? first.error : null,
     more: last.isFetching ? 'loading' : last.isError ? failure(last.error) : 'idle',
-    loadMore: () => last.isError ? void last.refetch() : setPaging({ path, count: pages.length + 1 }),
+    loadMore: () => last.isError ? void last.refetch() : next && setPaging({ path, cursors: [...paging.cursors, next] }),
   }
 }
 

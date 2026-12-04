@@ -13,7 +13,7 @@ try {
   await page.route('**/tasks/api/tickets?*', route => {
     const label = new URL(route.request().url()).searchParams.get('label')
     labels.push(label)
-    return route.fulfill(label === 'not a label' ? refusal : { json: emptyPage })
+    return route.fulfill(label === 'not a label' ? refusal : { json: { items: [], next_cursor: null, has_more: false } })
   })
   await page.goto(`${base}/tasks`)
   const filters = page.getByRole('search', { name: 'tickets' })

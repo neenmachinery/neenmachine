@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
-import { ApiError, get, invalidField, isArc, isArcRef, isPage, isProject, isTicket, isTicketSummary, parseLabels, parseLinks, query, request } from '../src/pages/tasksApi'
+import { ApiError, get, invalidField, isArc, isArcRef, isPage, isProject, isTicket, isTicketPage, isTicketSummary, parseLabels, parseLinks, query, request } from '../src/pages/tasksApi'
 import { readFilters } from '../src/pages/tasks'
 
 const author = { name: 'zeta', login: null }
@@ -29,6 +29,10 @@ test('validators accept the API shapes and reject malformed ones', () => {
   expect(isTicket(ticket)).toBe(true)
   expect(isTicket({ ...ticket, arc: null })).toBe(true)
   expect(isPage(isTicketSummary)({ items: [summary], total: 1, limit: 50, offset: 0 })).toBe(true)
+  expect(isTicketPage({ items: [summary], next_cursor: 'abc', has_more: true })).toBe(true)
+  expect(isTicketPage({ items: [], next_cursor: null, has_more: false })).toBe(true)
+  expect(isTicketPage({ items: [], next_cursor: null, has_more: true })).toBe(false)
+  expect(isTicketPage({ items: [summary], total: 1, limit: 50, offset: 0 })).toBe(false)
 
   expect(isProject({ ...project, version: '3' })).toBe(false)
   expect(isProject({ ...project, arc_count: -1 })).toBe(false)

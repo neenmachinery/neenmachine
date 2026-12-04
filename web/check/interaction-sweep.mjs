@@ -71,7 +71,7 @@ const fixtures = [
     label: 'tasks', path: '/tasks', sentinel: (page) => page.getByText('ux route ticket 1', { exact: true }),
     responses: {
       '/tasks/api/projects': { ...emptyPage, items: [taskProject], total: 1 },
-      '/tasks/api/tickets': { ...emptyPage, items: taskTickets, total: taskTickets.length },
+      '/tasks/api/tickets': { items: taskTickets, next_cursor: null, has_more: false },
     },
   },
   {

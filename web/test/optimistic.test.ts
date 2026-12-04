@@ -113,7 +113,7 @@ test('409 installs the current ticket version and unowned fields beneath a newer
       return request.promise
     }
     if (holdReads) { reads++; await reconciliation.promise }
-    return url.pathname.endsWith('/tickets') ? json({ items: [stored], total: 1, limit: 50, offset: 0 }) : json(stored)
+    return url.pathname.endsWith('/tickets') ? json({ items: [stored], next_cursor: null, has_more: false }) : json(stored)
   })
   await Promise.all([cache.fetchQuery(detail), cache.fetchQuery(list)])
   const write = (status: Ticket['status']) => observe(new MutationObserver(cache, ticketStatusChange(cache)).mutate({ ticket, fields: { status } }))

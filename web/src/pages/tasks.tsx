@@ -120,12 +120,13 @@ function usePaging<T extends { id: string }>(first: Page<T> | null, path: string
   return { ...state, more, loadMore }
 }
 
-function More({ shown, total, more, loadMore }: { shown: number; total: number; more: string; loadMore: () => void }) {
-  if (shown >= total) return null
+// `left` is the count still to load, or null when the list has more but does not count them.
+function More({ left, more, loadMore }: { left: number | null; more: string; loadMore: () => void }) {
+  if (left !== null && left <= 0) return null
   return (
     <p className="list-note">
       <button type="button" className="button ghost" onClick={loadMore} disabled={more === 'loading'}>
-        {more === 'loading' ? 'loading…' : `show more (${total - shown} left)`}
+        {more === 'loading' ? 'loading…' : left === null ? 'show more' : `show more (${left} left)`}
       </button>
       {more !== 'idle' && more !== 'loading' && <span role="alert"> {more}</span>}
     </p>
@@ -326,16 +327,18 @@ function Projects({ data, path, q, onCreated, onDeleted, onChanged }: { data: Pa
         ? <ProjectForm onSaved={onCreated} />
         : <ProjectPanel key={id} projectKey={id} item={row} onChanged={onChanged} onDeleted={() => onDeleted(id)} />}>
       {rows.length === 0 && <p className="list-note muted">{q ? 'no projects match.' : 'no projects yet. choose new project to start one.'}</p>}
-      <More shown={paging.items.length} total={paging.total} more={paging.more} loadMore={() => void paging.loadMore()} />
+      <More left={paging.total - paging.items.length} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>
   )
 }
 
 function Tickets({ path, filters, projects, arcs, onCreated, onDeleted, onChanged }:
   { path: string; filters: Filters; projects: Project[]; arcs?: Arc[] } & Callbacks<Ticket>) {
-  const paging = useTicketPages(path, pageSize)
+  const paging = useTicketPages(path)
   // Tickets are selected by their human key, so `?id=NM-12` opens even when NM-12 is not loaded.
-  const rows = useMemo(() => paging.items.map((ticket) => ({ ...ticket, id: ticket.key })), [paging.items])
+  // Pages come newest first; a stable sort groups the loaded rows by status and keeps that order inside each group.
+  const rows = useMemo(() => paging.items.map((ticket) => ({ ...ticket, id: ticket.key }))
+    .sort((a, b) => statuses.indexOf(a.status) - statuses.indexOf(b.status)), [paging.items])
   const filtered = filters.arc || filters.status.length || filters.priority.length || (validLabel(filters.label) && filters.label) || filters.q
   return (
     <ListDetail items={rows} group={(ticket) => statusName(ticket.status)}
@@ -349,7 +352,7 @@ function Tickets({ path, filters, projects, arcs, onCreated, onDeleted, onChange
       panel={(id) => id === NEW
         ? <TicketForm projects={projects} project={filters.project} arcs={arcs} arc={filters.arc} onSaved={onCreated} />
         : <TicketPanel key={id} ticketKey={id} onChanged={onChanged} onDeleted={() => onDeleted(id)} />}>
-      <p className="sr-only" aria-live="polite">{plural(paging.total, 'ticket')}</p>
+      <p className="sr-only" aria-live="polite">{plural(rows.length, 'ticket')}{paging.hasMore ? ' shown, more available' : ''}</p>
       {paging.error ? <p className="alert" role="alert">{failure(paging.error)}</p>
         : paging.loading ? <p className="list-note muted" role="status">loading…</p>
         : paging.missing ? <p className="list-note muted">{filters.arc && filters.arc !== 'none' ? <>arc unavailable. <Link to={`/tasks?view=tickets&project=${encodeURIComponent(filters.project)}`}>choose another arc</Link>.</> : <>project {filters.project} does not exist. it was deleted, or the link is wrong. <Link to="/tasks">all tickets</Link></>}</p>
@@ -359,7 +362,7 @@ function Tickets({ path, filters, projects, arcs, onCreated, onDeleted, onChange
             <p>no projects yet. create a project first, then add tickets to it.</p>
             <span className="empty-actions"><Link className="button" data-panel-opener="empty-tickets" to={`/tasks?view=projects&id=${NEW}`}>new project</Link></span>
           </div>)}
-      <More shown={paging.items.length} total={paging.total} more={paging.more} loadMore={() => void paging.loadMore()} />
+      <More left={paging.hasMore ? null : 0} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>
   )
 }
@@ -378,7 +381,7 @@ function Docs({ data, path, filters, project, missing, onCreated, onDeleted, onC
       {!filters.project ? <p className="list-note muted">docs belong to a project. choose one above or <Link to="/tasks?view=projects">browse projects</Link>.</p>
         : missing ? <p className="list-note muted">project {filters.project} does not exist. it was deleted, or the link is wrong.</p>
         : paging.items.length === 0 && <p className="list-note muted">{filters.q ? 'no docs match.' : `no docs in ${filters.project} yet. choose new doc to write one.`}</p>}
-      <More shown={paging.items.length} total={paging.total} more={paging.more} loadMore={() => void paging.loadMore()} />
+      <More left={paging.total - paging.items.length} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>
   )
 }
@@ -623,7 +626,6 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged }: { project: 
     else { writes.reset(); setMode('view') }
   })
   const grouped = statuses.map((status) => [status, !tickets || 'error' in tickets ? [] : tickets.items.filter((ticket) => ticket.status === status)] as const)
-  const ticketCount = tickets && !('error' in tickets) ? tickets.total : null
   return <div className="tasks-panel">
     <button type="button" className="button ghost tasks-back" onClick={onBack}>back to project</button>
     <p className="event-kind"><ArcStatusGlyph status={arc.status} /> arc <span className="tasks-key">{project.key}</span></p>
@@ -645,9 +647,9 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged }: { project: 
               <StatusGlyph status={ticket.status} /><span className="tasks-key">{ticket.key}</span><span className="row-title">{ticket.title}</span>
             </Link></li>)}</ul>
           </section>)}</div> : <p className="muted tasks-empty">no tickets in this arc.</p>}
-      {tickets && !('error' in tickets) && tickets.total > tickets.items.length && <Link className="tasks-view-all" to={ticketUrl()}>view all {tickets.total} tickets</Link>}
+      {tickets && !('error' in tickets) && tickets.has_more && <Link className="tasks-view-all" to={ticketUrl()}>view all tickets</Link>}
       {mode === 'delete'
-        ? <Confirm text={`delete ${arc.title}? ${plural(ticketCount!, 'ticket')} will remain and become unassigned.`} busy={writes.busy} label="delete arc"
+        ? <Confirm text={`delete ${arc.title}? its tickets will remain and become unassigned.`} busy={writes.busy} label="delete arc"
           onCancel={() => setMode('view')} onConfirm={() => void writes.run(async () => {
             await request('DELETE', `${arcPath(arc.id)}?version=${arc.version}`, null)
             notice.success(`deleted arc ${arc.title}.`)
@@ -655,7 +657,7 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged }: { project: 
             onChanged()
           })} />
         : <Actions><button type="button" className="button" onClick={() => { writes.reset(); setMode('edit') }}>edit</button>
-          <button type="button" className="button danger" disabled={ticketCount === null} onClick={() => setMode('delete')}>delete</button></Actions>}
+          <button type="button" className="button danger" onClick={() => setMode('delete')}>delete</button></Actions>}
       {writes.conflict && <Conflict what="arc" editing={false} onReload={reloadCurrent} />}
       <p className="form-error" role="alert">{writes.error}</p>
     </>}
