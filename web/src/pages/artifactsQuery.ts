@@ -383,7 +383,7 @@ export async function moveToTrash(client: QueryClient, kind: 'file' | 'folder', 
   notice.loading(`moving ${item.name} to trash…`, { id })
   try {
     const entry = await confirmed(artifactWrite(client, 'DELETE', `/${kind}s/${encodeURIComponent(item.id)}`), isTrashEntry)
-    notice.undo(`moved ${item.name} to trash.`, { id, duration: 6000, undo: () => void restoreFromTrash(client, entry, show, id).catch(() => {}) })
+    notice.undo(`moved ${item.name} to trash.`, { id, duration: 6000, undo: () => void restoreFromTrash(client, entry, show).catch(() => {}) })
     return entry
   } catch (error) {
     notice.error(failure(error), { id })
@@ -391,7 +391,9 @@ export async function moveToTrash(client: QueryClient, kind: 'file' | 'folder', 
   }
 }
 
-export async function restoreFromTrash(client: QueryClient, entry: Pick<TrashEntry, 'id' | 'name'>, show: (url: string) => void, id = `artifact-trash:${entry.id}`): Promise<Restored> {
+export async function restoreFromTrash(client: QueryClient, entry: Pick<TrashEntry, 'id' | 'name'>, show: (url: string) => void): Promise<Restored> {
+  // Not the trash notice's id: Sonner drops a new toast that reuses a dismissed one's id.
+  const id = `artifact-restore:${entry.id}`
   notice.loading(`restoring ${entry.name}…`, { id })
   try {
     const result = await confirmed(artifactWrite(client, 'POST', `/trash/${encodeURIComponent(entry.id)}/restore`), isRestored)
@@ -399,7 +401,7 @@ export async function restoreFromTrash(client: QueryClient, entry: Pick<TrashEnt
       { id, duration: 6000, action: { label: 'show', run: () => show(restoredUrl(result)) } })
     return result
   } catch (error) {
-    notice.error(failure(error), { id, action: { label: 'retry', run: () => void restoreFromTrash(client, entry, show, id).catch(() => {}) } })
+    notice.error(failure(error), { id, action: { label: 'retry', run: () => void restoreFromTrash(client, entry, show).catch(() => {}) } })
     throw error
   }
 }
