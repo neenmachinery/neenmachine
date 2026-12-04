@@ -74,8 +74,12 @@ def test_live_probes_read_the_real_tasks_app(origin):
 
     result = deploy.probe_tasks(origin, cli, "NM", ticket["key"])
 
-    assert result.startswith(f"probes PASS on {origin}"), result
+    assert result.startswith("probes PASS on tailnet origin"), result
+    assert origin not in result, result
     assert "tk todo 1" in result, result
+    with pytest.raises(RuntimeError) as failed:
+        deploy.probe_tasks(origin, cli, "NM", "NM-99999")
+    assert origin not in str(failed.value), failed.value
 
 
 FLOOR = """
@@ -125,3 +129,33 @@ def test_verify_allows_only_row_changes_written_after_stop(tmp_path, written):
     else:
         with pytest.raises(AssertionError, match="unexplained row diff"):
             deploy.verify(pre, deploy.capture(db), stopped, db)
+
+
+def test_restore_always_runs_down_even_with_no_listener(tmp_path):
+    db, _ = migrated(tmp_path)
+    cap = deploy.capture(db)
+    (tmp_path / "snaps").mkdir()
+    snap, parts = deploy.make_snapshot(db, cap, tmp_path / "snaps", "s", {})
+    with closing(sqlite3.connect(db)) as c, c:
+        c.execute("DELETE FROM tickets")
+    downed = tmp_path / "downed"
+    with closing(socket.socket()) as s:  # a free port: nothing listens there
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    d = deploy.Deploy(
+        **dict.fromkeys(["target", "rollback", "tasks_origin", "project", "ticket"]),
+        repo=tmp_path,
+        snapshots=tmp_path / "snaps",
+        db=db,
+        port=port,
+        gateways=[],
+        up=[],
+        down=[sys.executable, "-c", f"open({str(downed)!r}, 'w')"],
+        log_dir=tmp_path,
+        local=True,
+    )
+
+    d.restore(snap, parts, cap)
+
+    assert downed.exists(), "restore skipped bin/nm down"
+    assert deploy.capture(db) == cap

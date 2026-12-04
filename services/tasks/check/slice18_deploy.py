@@ -130,14 +130,20 @@ def probe_tasks(origin, cli, project, ticket):
     assert isinstance(tickets["has_more"], bool), tickets
     events = get(origin, "/tasks/api/events")["events"]
     assert isinstance(events, list), events
-    tk = [sys.executable, str(cli), "--server", origin, "--json", "ticket"]
-    todo = run(*tk, "list", "--project", project, "--status", "todo")
-    todo = json.loads(todo.stdout)
+
+    def tk(*args):
+        cmd = [sys.executable, str(cli), "--server", origin, "--json", "ticket"]
+        try:
+            return json.loads(run(*cmd, *args).stdout)
+        except RuntimeError as e:  # the origin is the tailnet host; never print it
+            raise RuntimeError(str(e).replace(origin, "<tailnet origin>")) from None
+
+    todo = tk("list", "--project", project, "--status", "todo")
     assert all(i["status"] == "todo" for i in todo["items"]), todo
-    shown = json.loads(run(*tk, "show", ticket).stdout)
+    shown = tk("show", ticket)
     assert shown["key"] == ticket, shown
     return (
-        f"probes PASS on {origin}: changes cursor {ch['next_cursor']} "
+        f"probes PASS on tailnet origin: changes cursor {ch['next_cursor']} "
         f"({len(ch['items'])} items); tickets {len(tickets['items'])} "
         f"(has_more {tickets['has_more']}); events {len(events)}; "
         f"tk todo {len(todo['items'])}; tk show {ticket} status {shown['status']}"
@@ -461,8 +467,7 @@ class Deploy:
 
     def restore(self, snap, parts, cap):
         note(f"RESTORE start -> {self.db}")
-        if self.pid() or not self.refused():
-            self.stop()
+        self.stop()  # always: a crash-looping target can sit between restarts
         aside = snap / ("failed-" + now().strftime("%Y%m%dT%H%M%S%fZ"))
         aside.mkdir(mode=0o700)
         for s in ("", "-wal", "-shm", "-journal"):
