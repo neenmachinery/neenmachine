@@ -13,6 +13,8 @@ from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
 _LOG = logging.getLogger(__name__)
+_FILE_COLUMNS = "id, name, mime, size, sha256, created_at, folder_id"
+_FOLDER_COLUMNS = "id, parent_id, name, created_at"
 
 
 class FolderNotFound(Exception):
@@ -239,7 +241,9 @@ class Storage:
     def get_folder(self, id: str | None):
         if id is None:
             return None
-        row = self.db.execute("SELECT * FROM folders WHERE id = ?", (id,)).fetchone()
+        row = self.db.execute(
+            f"SELECT {_FOLDER_COLUMNS} FROM folders WHERE id = ?", (id,)
+        ).fetchone()
         if row is None:
             raise FolderNotFound
         return dict(row)
@@ -272,7 +276,8 @@ class Storage:
         }
         with self._unique_folder_write():
             self.db.execute(
-                "INSERT INTO folders VALUES (:id, :parent_id, :name, :created_at)",
+                """INSERT INTO folders (id, parent_id, name, created_at)
+                   VALUES (:id, :parent_id, :name, :created_at)""",
                 record,
             )
         return record
@@ -314,7 +319,7 @@ class Storage:
             else [
                 dict(row)
                 for row in self.db.execute(
-                    "SELECT * FROM folders WHERE parent_id IS ? ORDER BY casefold(name), name",
+                    f"SELECT {_FOLDER_COLUMNS} FROM folders WHERE parent_id IS ? ORDER BY casefold(name), name",
                     (folder_id,),
                 )
             ]
@@ -342,7 +347,7 @@ class Storage:
         rows = [
             dict(row)
             for row in self.db.execute(
-                f"SELECT * FROM files {where} ORDER BY rowid DESC LIMIT ? OFFSET ?",
+                f"SELECT {_FILE_COLUMNS} FROM files {where} ORDER BY rowid DESC LIMIT ? OFFSET ?",
                 (*params, limit, min(offset, total)),
             )
         ]
@@ -359,12 +364,14 @@ class Storage:
         self.get_folder(folder_id)
         with self.db:
             return self.db.execute(
-                "UPDATE files SET folder_id = ? WHERE id = ? RETURNING *",
+                f"UPDATE files SET folder_id = ? WHERE id = ? RETURNING {_FILE_COLUMNS}",
                 (folder_id, id),
             ).fetchone()
 
     def get(self, id: str):
-        return self.db.execute("SELECT * FROM files WHERE id = ?", (id,)).fetchone()
+        return self.db.execute(
+            f"SELECT {_FILE_COLUMNS} FROM files WHERE id = ?", (id,)
+        ).fetchone()
 
     def delete(self, id: str) -> bool:
         with self.write_blobs() as affected:

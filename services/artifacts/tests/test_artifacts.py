@@ -289,8 +289,15 @@ def test_folder_conflicts_and_moves(artifacts):
     assert client.delete(url).status_code == 204
 
 
-def test_upload_and_move_between_folders(artifacts):
+@pytest.mark.parametrize("extra_columns", [False, True], ids=["current", "additive"])
+def test_upload_and_move_between_folders(artifacts, extra_columns):
     client, root = artifacts
+    if extra_columns:
+        with closing(sqlite3.connect(root.parent / "artifacts.db")) as db:
+            db.executescript("""
+                ALTER TABLE folders ADD COLUMN future_field TEXT DEFAULT 'internal';
+                ALTER TABLE files ADD COLUMN future_field TEXT DEFAULT 'internal';
+            """)
     parent = create_folder(client, "docs")
     child = create_folder(client, "drafts", parent["id"])
     folder_id = child["id"]
@@ -302,6 +309,8 @@ def test_upload_and_move_between_folders(artifacts):
     assert response.status_code == 201
     nested = response.json()
     assert nested["folder_id"] == folder_id
+    assert client.get(f"{_FILES}/{nested['id']}").json() == nested
+    assert client.patch(folder_url, json={"name": child["name"]}).json() == child
     assert client.delete(folder_url).status_code == 409
     assert client.get(_FILES, params={"folder": parent["id"]}).json()["folders"] == [
         child
@@ -348,6 +357,10 @@ def test_upload_and_move_between_folders(artifacts):
         == 404
     )
     assert set(root.rglob("*")) == blobs
+    file_url = f"{_FILES}/{nested['id']}"
+    assert client.delete(file_url).status_code == 204
+    assert client.get(file_url).status_code == 404
+    assert not (root / nested["sha256"][:2] / nested["sha256"]).exists()
 
 
 def test_startup_migrates_old_artifacts_in_place(blob_root):
@@ -372,7 +385,10 @@ def test_startup_migrates_old_artifacts_in_place(blob_root):
             mime TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL,
             created_at TEXT NOT NULL)""")
         db.execute("CREATE INDEX files_sha256 ON files (sha256)")
-        db.executemany("INSERT INTO files VALUES (?, ?, ?, ?, ?, ?)", records)
+        db.executemany(
+            "INSERT INTO files (id, name, mime, size, sha256, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            records,
+        )
 
     for _ in range(2):
         with TestClient(app) as client:
@@ -565,11 +581,11 @@ def test_publication_failure_preserves_pointer_token_and_bytes(artifacts):
         db.executescript("""
             CREATE TABLE reject_commit (id REFERENCES page_snapshots(id) DEFERRABLE INITIALLY DEFERRED);
             CREATE TRIGGER reject_replacement AFTER UPDATE ON pages
-            BEGIN INSERT INTO reject_commit VALUES ('missing'); END;
+            BEGIN INSERT INTO reject_commit (id) VALUES ('missing'); END;
             CREATE TRIGGER reject_page AFTER INSERT ON pages
-            BEGIN INSERT INTO reject_commit VALUES ('missing'); END;
+            BEGIN INSERT INTO reject_commit (id) VALUES ('missing'); END;
             CREATE TRIGGER reject_preview AFTER INSERT ON artifact_previews
-            BEGIN INSERT INTO reject_commit VALUES ('missing'); END;
+            BEGIN INSERT INTO reject_commit (id) VALUES ('missing'); END;
         """)
     with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
         client.put(url, files={"file": ("new.html", b"new")})
@@ -594,7 +610,7 @@ def test_concurrent_replacements_serialize_through_api(artifacts):
         db.executescript("""
             CREATE TABLE replacements (old_token TEXT, new_token TEXT);
             CREATE TRIGGER audit AFTER UPDATE ON pages BEGIN
-                INSERT INTO replacements VALUES (
+                INSERT INTO replacements (old_token, new_token) VALUES (
                     (SELECT token FROM page_snapshots WHERE id = OLD.current_snapshot_id),
                     (SELECT token FROM page_snapshots WHERE id = NEW.current_snapshot_id));
             END;
@@ -622,7 +638,7 @@ def test_concurrent_replacements_serialize_through_api(artifacts):
     assert results == [1, 2]
     with closing(sqlite3.connect(root.parent / "artifacts.db")) as db:
         (before, middle), (after, final) = db.execute(
-            "SELECT * FROM replacements ORDER BY rowid"
+            "SELECT old_token, new_token FROM replacements ORDER BY rowid"
         ).fetchall()
     assert before == old and middle == after and len({old, middle, final}) == 3
     assert page_token(root, id) == final

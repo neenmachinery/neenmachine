@@ -231,7 +231,7 @@ def test_commit_failure_preserves_existing_records_and_bytes(store):
     store.db.executescript("""
         CREATE TABLE reject_commit (id REFERENCES page_snapshots(id) DEFERRABLE INITIALLY DEFERRED);
         CREATE TRIGGER reject_snapshot AFTER INSERT ON page_snapshots
-        BEGIN INSERT INTO reject_commit VALUES ('missing'); END;
+        BEGIN INSERT INTO reject_commit (id) VALUES ('missing'); END;
     """)
     with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
         publisher.create_snapshot(
