@@ -204,7 +204,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [])
 
-  return (
+  return (<>
     <div className={collapsed ? 'app collapsed' : 'app'} onMouseOver={fullTextTip}>
       <aside ref={sidebar} className="sidebar">
         {open && <div className="menu-backdrop" aria-hidden="true" onClick={() => setOpen(false)} />}
@@ -240,13 +240,14 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
         {!collapsed && <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={180} max={() => 360} column={() => sidebar.current} />}
       </aside>
       <div className="content" ref={content}>{children}</div>
-      <Toaster position="bottom-left" visibleToasts={2} gap={8} offset={16}
-        mobileOffset={{ left: 8, right: 8, bottom: 'calc(8px + env(safe-area-inset-bottom))' }}
-        className="notices" containerAriaLabel="notifications" hotkey={['altKey', 'KeyN']}
-        toastOptions={{ unstyled: true, classNames: { toast: 'notice', actionButton: 'button ghost' } }} />
       <Palette open={palette} pages={pages} onOpenChange={setPalette} />
     </div>
-  )
+    {/* Outside the grid: Sonner's section is in flow and would add a row. */}
+    <Toaster position="bottom-left" visibleToasts={2} gap={8} offset={16}
+      mobileOffset={{ left: 8, right: 8, bottom: 'calc(8px + env(safe-area-inset-bottom))' }}
+      className="notices" containerAriaLabel="notifications" hotkey={['altKey', 'KeyN']}
+      toastOptions={{ unstyled: true, classNames: { toast: 'notice', actionButton: 'button ghost' } }} />
+  </>)
 }
 
 // Key caps for one shortcut, from the shortcut table.

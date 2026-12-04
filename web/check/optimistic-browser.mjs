@@ -71,6 +71,8 @@ for (const [engine, browserType] of Object.entries(engines)) {
         await status(stale).getByText('todo', { exact: true }).waitFor()
         await page.goto(target)
         await status(page).getByText('todo', { exact: true }).waitFor()
+        // Only the sidebar and the page area are grid rows; an in-flow child such as the notices would add a band.
+        assert.equal(await page.locator('.app').evaluate((node) => getComputedStyle(node).gridTemplateRows.split(' ').length), width > 700 ? 1 : 2)
         response = gate()
         await status(page).click()
         const choice = page.getByRole('option', { name: 'in progress', exact: true })
