@@ -175,6 +175,8 @@ async function check(browser, width, colorScheme) {
     assert.equal(count('relay'), 0, 'leave before deadline must not request the module')
     if (phone) await page.evaluate(() => document.querySelector('.menu-button').click())
     if (phone) await page.clock.runFor(16)
+    await nav('relay').waitFor()
+    assert.equal(await page.locator('#site-nav a[href="/"]:visible').count(), 0, 'Home must not appear in #site-nav; the brand is the only Home link')
     await page.evaluate(() => document.querySelector('#site-nav a[href="/relay"]').focus())
     await events('relay', true)
     await page.clock.runFor(79)
@@ -272,6 +274,19 @@ async function check(browser, width, colorScheme) {
       await page.clock.resume()
       assert.equal(count(metadata), before, 'row unmount clears pending intent without leave or blur')
     }
+    // A new document on a non-Home route has no resident Home module to mask lost brand intent.
+    await page.goto(`${origin.origin}/hello`)
+    await heading('hello').waitFor()
+    await page.waitForFunction(() => navigator.serviceWorker.controller?.state === 'activated')
+    assert.equal(await brand.getAttribute('href'), '/')
+    const homePrefetch = page.waitForRequest((req) => /\/assets\/dashboard-.*\.js$/.test(req.url()))
+    await brand.focus()
+    await homePrefetch
+    assert.equal(new URL(page.url()).pathname, '/hello', 'brand focus prefetches Home without navigating')
+    await page.getByRole('button', { name: 'go to a page or search' }).click()
+    await page.getByRole('option', { name: /^home\b/i }).click()
+    await page.waitForURL(`${origin.origin}/`)
+    await visible(row)
     assert.deepEqual(violations, [], 'browser attempted an off-origin request or a write')
     assert.deepEqual(exceptions, [], 'uncaught browser error')
     return relayPaint.toFixed(1)

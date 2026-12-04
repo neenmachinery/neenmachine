@@ -12,23 +12,33 @@ export function SkeletonDetail({ className = '' }: { className?: string }) {
   </div>
 }
 
-export function SkeletonBody({ shape, search = '', status = 'loading…' }: { shape: Shape; search?: string; status?: string }) {
+function useSkeletonLayout(shape: Shape, search: string) {
   const params = new URLSearchParams(search)
-  const wide = useFinderColumns(shape === 'finder' ? params.get('q') ?? '' : 'list')
-  const finder = shape === 'finder' && wide
-  const chat = shape === 'chat' && (!params.has('view') || params.get('view') === 'messages')
+  const columns = useFinderColumns(shape === 'finder' ? params.get('q') ?? '' : 'list')
+  const view = params.get('view')
   const detail = params.has('id')
+  return {
+    shape: shape === 'chat' && view !== null && view !== 'messages' ? 'list-detail' : shape,
+    layout: columns ? 'columns' : 'list',
+    detail,
+    grouped: shape === 'tasks' || (shape === 'finder' && !columns),
+    showDetail: detail || columns,
+  }
+}
+
+export function SkeletonBody({ shape, search = '', status = 'loading…' }: { shape: Shape; search?: string; status?: string }) {
+  const body = useSkeletonLayout(shape, search)
   return <>
     {status && <span className="sr-only" role="status">{status}</span>}
-    <div className="skeleton-body" data-shape={chat || shape !== 'chat' ? shape : 'list-detail'} data-layout={finder ? 'columns' : 'list'} aria-hidden="true">
+    <div className="skeleton-body" data-shape={body.shape} data-layout={body.layout} aria-hidden="true">
       {shape === 'tasks' && <div className="filter-bar skeleton-filters"><i /><i /><i /><i /></div>}
       {shape === 'home' && <div className="list-note skeleton-summary"><i /></div>}
-      <div className={`skeleton-layout${detail ? ' with-detail' : ''}`}>
+      <div className={`skeleton-layout${body.detail ? ' with-detail' : ''}`}>
         <div className="skeleton-list">
-          {(shape === 'tasks' || shape === 'finder' && !finder) && <div className="group-label"><i /></div>}
+          {body.grouped && <div className="group-label"><i /></div>}
           {eight.map((i) => <div className="skeleton-row" key={i}><i /><i /><i /><i /></div>)}
         </div>
-        {(detail || finder) && <SkeletonDetail />}
+        {body.showDetail && <SkeletonDetail />}
       </div>
     </div>
   </>
