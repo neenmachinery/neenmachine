@@ -628,6 +628,139 @@ class TestCLI(unittest.TestCase):
             body={"status": "done", "version": 2},
         )
 
+    def test_ticket_bulk_edit_sends_read_versions_and_reports_outcomes(self):
+        other = {**TICKET, "key": "NM-13", "version": 8}
+        applied = {
+            "items": [
+                {"key": "NM-12", "outcome": "updated", "ticket": TICKET},
+                {"key": "NM-13", "outcome": "updated", "ticket": other},
+            ]
+        }
+        self.replies.extend([(200, TICKET), (200, other), (200, applied)])
+        self.assertEqual(
+            self.json_result(
+                self.tk(
+                    "ticket",
+                    "bulk-edit",
+                    "NM-12",
+                    "NM-13",
+                    "--status",
+                    "done",
+                    "--priority",
+                    "low",
+                    "--no-arc",
+                    "--add-label",
+                    " release",
+                    "--remove-label",
+                    "old",
+                )
+            ),
+            applied,
+        )
+        self.expect("GET", "/tickets/NM-12")
+        self.expect("GET", "/tickets/NM-13")
+        self.expect(
+            "PATCH",
+            "/tickets",
+            author="zeta",
+            body={
+                "tickets": [
+                    {"key": "NM-12", "version": 3},
+                    {"key": "NM-13", "version": 8},
+                ],
+                "changes": {
+                    "status": "done",
+                    "priority": "low",
+                    "arc_id": None,
+                    "add_labels": ["release"],
+                    "remove_labels": ["old"],
+                },
+            },
+        )
+
+        refused = {
+            "code": "stale_update",
+            "detail": "NM-13 conflict; no ticket was changed.",
+            "items": [
+                {"key": "NM-12", "outcome": "not_applied"},
+                {"key": "NM-13", "outcome": "conflict", "current": other},
+            ],
+        }
+        self.replies.extend([(200, TICKET), (200, other), (409, refused)])
+        self.assertEqual(
+            self.json_result(
+                self.tk("ticket", "bulk-edit", "NM-12", "NM-13", "--arc", ARC["id"]),
+                4,
+            ),
+            {"ok": False, "status": 409, **refused},
+        )
+        self.expect("GET", "/tickets/NM-12")
+        self.expect("GET", "/tickets/NM-13")
+        self.expect(
+            "PATCH",
+            "/tickets",
+            author="zeta",
+            body={
+                "tickets": [
+                    {"key": "NM-12", "version": 3},
+                    {"key": "NM-13", "version": 8},
+                ],
+                "changes": {"arc_id": ARC["id"]},
+            },
+        )
+        self.replies.extend([(200, TICKET), (409, refused)])
+        proc = self.tk(
+            "ticket",
+            "bulk-edit",
+            "NM-12",
+            "--status",
+            "done",
+            flags=["--server", self.url, "--as", "zeta"],
+        )
+        self.assertEqual((proc.returncode, proc.stdout), (4, ""))
+        self.assertEqual(
+            proc.stderr,
+            "tk: NM-13 conflict; no ticket was changed. fix: rerun to use the "
+            "current versions, or drop the tickets the error names.\n",
+        )
+        self.expect("GET", "/tickets/NM-12")
+        self.expect(
+            "PATCH",
+            "/tickets",
+            author="zeta",
+            body={
+                "tickets": [{"key": "NM-12", "version": 3}],
+                "changes": {"status": "done"},
+            },
+        )
+        self.replies.extend([(200, TICKET), (200, applied)])
+        proc = self.tk(
+            "ticket",
+            "bulk-edit",
+            "NM-12",
+            "--status",
+            "done",
+            flags=["--server", self.url, "--as", "zeta"],
+        )
+        self.assertEqual(
+            (proc.returncode, proc.stdout, proc.stderr),
+            (0, "NM-12  updated\nNM-13  updated\n", ""),
+        )
+        self.expect("GET", "/tickets/NM-12")
+        self.expect(
+            "PATCH",
+            "/tickets",
+            author="zeta",
+            body={
+                "tickets": [{"key": "NM-12", "version": 3}],
+                "changes": {"status": "done"},
+            },
+        )
+        for args in (["NM-12"], ["--status", "done"]):
+            proc = self.tk("ticket", "bulk-edit", *args)
+            self.assertEqual(json.loads(proc.stdout)["code"], "usage")
+            self.assertEqual(proc.returncode, 2)
+
     def test_config_precedence_and_permissions(self):
         proc = self.tk("project", "list", flags=[])
         self.assertEqual(

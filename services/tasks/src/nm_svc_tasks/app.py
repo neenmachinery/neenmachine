@@ -21,6 +21,7 @@ from . import storage
 from .model import (
     ARC_STATUSES,
     MAX_INTEGER,
+    PAGE_LIMIT,
     PRIORITIES,
     STATUSES,
     ArcCreate,
@@ -33,6 +34,7 @@ from .model import (
     ProjectCreate,
     ProjectPatch,
     TaskError,
+    TicketBulkEdit,
     TicketCreate,
     TicketPatch,
     event_cursor,
@@ -245,11 +247,13 @@ def tickets(
         )
     # Which of these tickets the list holds: the /tasks change feed asks it of changed tickets.
     chosen = tuple(dict.fromkeys(ids.split(","))) if ids is not None else ()
-    if len(chosen) > 200 or not all(re.fullmatch(r"[0-9a-f]{32}", i) for i in chosen):
+    if len(chosen) > PAGE_LIMIT or not all(
+        re.fullmatch(r"[0-9a-f]{32}", i) for i in chosen
+    ):
         raise TaskError(
             422,
             "invalid_request",
-            "id must be 1 to 200 comma-separated lowercase 32-character hexadecimal IDs.",
+            f"id must be 1 to {PAGE_LIMIT} comma-separated lowercase 32-character hexadecimal IDs.",
         )
     return storage.list_tickets(
         project.strip().upper() if project is not None else None,
@@ -263,6 +267,11 @@ def tickets(
         limit,
         chosen,
     )
+
+
+@api.patch("/tickets")
+def bulk_edit_tickets(payload: TicketBulkEdit, author: Actor):
+    return storage.bulk_edit_tickets(payload, author)
 
 
 @api.post("/projects/{project_key}/tickets", status_code=201)
@@ -328,7 +337,10 @@ def events(after: str = "0", limit: Annotated[int, Query(ge=1, le=200)] = 200):
 
 
 @api.get("/changes")
-def changes(after: str | None = None, limit: Annotated[int, Query(ge=1, le=200)] = 200):
+def changes(
+    after: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=PAGE_LIMIT)] = PAGE_LIMIT,
+):
     return storage.list_changes(
         event_cursor(after) if after is not None else None, limit
     )

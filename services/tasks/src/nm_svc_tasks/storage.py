@@ -9,6 +9,7 @@ from time import sleep
 from uuid import uuid4
 
 from nm_core.db import connect
+from pydantic import ValidationError
 
 from .model import (
     ARC_STATUSES,
@@ -18,11 +19,13 @@ from .model import (
     ArcCreate,
     ArcPatch,
     Author,
+    BulkTicketChanges,
     DocCreate,
     DocPatch,
     ProjectCreate,
     ProjectPatch,
     TaskError,
+    TicketBulkEdit,
     TicketCreate,
     TicketPatch,
     ticket_cursor,
@@ -799,37 +802,111 @@ def create_ticket(project_key, payload: TicketCreate, author: Author):
 
 def update_ticket(key, payload: TicketPatch, author: Author):
     with _transaction(write=True) as db:
-        row = _ticket(db, key)
-        _check(row["version"], payload.version, key, lambda: _ticket_resource(db, row))
-        if "arc_id" in payload.model_fields_set and payload.arc_id is not None:
-            project = {"id": row["project_id"], "key": row["ref_key"]}
-            _arc(db, payload.arc_id, project)
-        now = _now(row["updated_at"])
-        values = payload.model_dump(
-            exclude_unset=True, exclude={"version", "labels", "links"}
-        )
-        values["version"] = row["version"] + 1
-        result = _update(db, "tickets", row, now, author, values, "version")
-        _conditional(result, key, lambda: _ticket_resource(db, _ticket(db, key)))
-        if payload.labels is not None:
-            _replace_labels(db, row["id"], payload.labels)
-        if payload.links is not None:
-            _replace_links(db, row["id"], payload.links)
-        _change(
-            db, "ticket", row["id"], row["project_id"], "update", now, values["version"]
-        )
-        if payload.status is not None and payload.status != row["status"]:
-            _event(
-                db,
-                "ticket_status_changed",
-                f"moved {key} to {payload.status}: {values.get('title', row['title'])}",
-                row["ref_key"],
-                author,
-                now,
-                row["id"],
-                key,
-            )
+        _patch_ticket(db, _ticket(db, key), payload, author)
         return _ticket_resource(db, _ticket(db, key))
+
+
+def _patch_ticket(db, row, payload: TicketPatch, author: Author):
+    """Every ticket update: precondition, arc rule, one version bump, change row, and event."""
+    key = row["key"]
+    _check(row["version"], payload.version, key, lambda: _ticket_resource(db, row))
+    if "arc_id" in payload.model_fields_set and payload.arc_id is not None:
+        project = {"id": row["project_id"], "key": row["ref_key"]}
+        _arc(db, payload.arc_id, project)
+    now = _now(row["updated_at"])
+    values = payload.model_dump(
+        exclude_unset=True, exclude={"version", "labels", "links"}
+    )
+    values["version"] = row["version"] + 1
+    result = _update(db, "tickets", row, now, author, values, "version")
+    _conditional(result, key, lambda: _ticket_resource(db, _ticket(db, key)))
+    if payload.labels is not None:
+        _replace_labels(db, row["id"], payload.labels)
+    if payload.links is not None:
+        _replace_links(db, row["id"], payload.links)
+    _change(
+        db, "ticket", row["id"], row["project_id"], "update", now, values["version"]
+    )
+    if payload.status is not None and payload.status != row["status"]:
+        _event(
+            db,
+            "ticket_status_changed",
+            f"moved {key} to {payload.status}: {values.get('title', row['title'])}",
+            row["ref_key"],
+            author,
+            now,
+            row["id"],
+            key,
+        )
+
+
+def bulk_edit_tickets(edit: TicketBulkEdit, author: Author):
+    """All or nothing: in one write transaction, apply the changes to each ticket exactly as
+    update_ticket would. If any ticket is missing, stale, or invalid, roll back every write and
+    raise the first refusal's status with each ticket's outcome. A retry after success is
+    refused as conflicts, because every precondition names a version the first request replaced."""
+    with _transaction(write=True) as db:
+        outcomes, refusals = [], []
+        for item in edit.tickets:
+            try:
+                row = _ticket(db, item.key)
+                patch = _bulk_patch(db, row, item.version, edit.changes)
+                _patch_ticket(db, row, patch, author)
+                outcomes.append({"key": item.key, "outcome": "updated"})
+            except TaskError as exc:
+                outcome = {409: "conflict", 404: "not_found"}.get(exc.status, "invalid")
+                body = dict(exc.body)
+                if body.get("current"):
+                    # A 200-ticket refusal must not echo every ticket body.
+                    body["current"] = {
+                        k: v for k, v in body["current"].items() if k != "body"
+                    }
+                outcomes.append({"key": item.key, "outcome": outcome, **body})
+                refusals.append(exc)
+        if refusals:
+            raise _bulk_refusal(outcomes, refusals)
+        for item in outcomes:
+            item["ticket"] = _ticket_resource(db, _ticket(db, item["key"]))
+        return {"items": outcomes}
+
+
+def _bulk_refusal(outcomes, refusals):
+    """The first refusal's status and code, naming each failed ticket; nothing was applied."""
+    failed = [i for i in outcomes if i["outcome"] != "updated"]
+    for item in outcomes:
+        if item["outcome"] == "updated":
+            item["outcome"] = "not_applied"
+    return TaskError(
+        refusals[0].status,
+        refusals[0].body["code"],
+        ", ".join(f"{i['key']} {i['outcome']}" for i in failed)
+        + "; no ticket was changed.",
+        items=outcomes,
+    )
+
+
+def _bulk_patch(db, row, version, changes: BulkTicketChanges):
+    """This ticket's TicketPatch, so bulk edits obey every single-update rule."""
+    fields = changes.model_dump(
+        exclude_unset=True, exclude={"add_labels", "remove_labels"}
+    )
+    if changes.add_labels or changes.remove_labels:
+        labels = {
+            label[0]
+            for label in db.execute(
+                "SELECT label FROM ticket_labels WHERE ticket_id = ?", (row["id"],)
+            )
+        }
+        fields["labels"] = sorted(
+            labels - set(changes.remove_labels or ()) | set(changes.add_labels or ())
+        )
+    try:
+        return TicketPatch.model_validate({"version": version, **fields})
+    except ValidationError as exc:
+        detail = "; ".join(
+            f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()
+        )
+        raise TaskError(422, "invalid_request", detail) from None
 
 
 def delete_ticket(key, version):

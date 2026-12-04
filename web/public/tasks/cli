@@ -24,12 +24,16 @@ COMMANDS = """commands (use tk RESOURCE COMMAND --help for all options):
   ticket list [--project KEY] [--arc ID] [--view active|history] [--cursor C]
   ticket show KEY | create PROJECT TITLE | edit KEY
   ticket comment KEY (--body TEXT | --body-file PATH) | comments KEY | delete KEY
+  ticket bulk-edit KEY... [--status S] [--priority P] [--arc ID | --no-arc]
   doc list PROJECT | show ID | create PROJECT TITLE | edit ID | delete ID
 
   arc create/edit accepts --body TEXT or --body-file PATH for its description.
   ticket create accepts repeatable --label LABEL and --link URL.
   ticket edit accepts repeatable --add-label LABEL, --remove-label LABEL,
-  --add-link URL, and --remove-link URL. --body-file - reads stdin."""
+  --add-link URL, and --remove-link URL. --body-file - reads stdin.
+  ticket bulk-edit accepts repeatable --add-label and --remove-label. it changes
+  every listed ticket or none: if any ticket changed since tk read it, nothing
+  is written and each ticket's outcome is reported."""
 
 
 class Failure(Exception):
@@ -63,7 +67,7 @@ def parser():
     for resource, commands in {
         "project": "list show create edit archive unarchive rm",
         "arc": "list show create edit delete",
-        "ticket": "list show create edit comment comments delete",
+        "ticket": "list show create edit bulk-edit comment comments delete",
         "doc": "list show create edit delete",
     }.items():
         sub = groups.add_parser(resource).add_subparsers(dest="action", required=True)
@@ -93,6 +97,8 @@ def parser():
                     p.add_argument("--cursor", help="next_cursor of the previous page")
             elif action == "create" and resource != "project":
                 p.add_argument("project", metavar="PROJECT")
+            elif action == "bulk-edit":
+                p.add_argument("keys", metavar="KEY", nargs="+")
             else:
                 p.add_argument(
                     "identifier", metavar="ID" if resource in {"arc", "doc"} else "KEY"
@@ -107,6 +113,7 @@ def parser():
                     p.add_argument(field, metavar=field.upper())
                 else:
                     p.add_argument(f"--{field}")
+            if action in {"create", "edit", "bulk-edit"}:
                 if resource == "project":
                     p.add_argument("--description")
                 if resource == "arc":
@@ -114,16 +121,16 @@ def parser():
                 if resource == "ticket":
                     p.add_argument("--status", choices=STATUSES)
                     p.add_argument("--priority", choices=PRIORITIES)
-                    flags = (
-                        ("label", "link")
-                        if action == "create"
-                        else ("add-label", "remove-label", "add-link", "remove-link")
-                    )
+                    flags = {
+                        "create": ("label", "link"),
+                        "edit": ("add-label", "remove-label", "add-link", "remove-link"),
+                        "bulk-edit": ("add-label", "remove-label"),
+                    }[action]
                     for flag in flags:
                         p.add_argument(f"--{flag}", action="append")
                     arc = p.add_mutually_exclusive_group()
                     arc.add_argument("--arc", metavar="ID")
-                    if action == "edit":
+                    if action != "create":
                         arc.add_argument(
                             "--no-arc", action="store_true", default=argparse.SUPPRESS
                         )
@@ -256,15 +263,15 @@ def api_error(response, show):
         fix = "pass next_cursor from the previous page of the same command."
     if code == "stale_update" and show:
         fix = f"run '{show}', merge your change, and retry."
+    if "items" in body:
+        fix = "rerun to use the current versions, or drop the tickets the error names."
     return Failure(
         exit_code,
         code if isinstance(code, str) else "http_error",
         detail if isinstance(detail, str) else f"tasks returned HTTP {status}.",
         fix,
         status=status,
-        extra={"current": body["current"]}
-        if status == 409 and "current" in body
-        else None,
+        extra={key: body[key] for key in ("current", "items") if key in body},
     )
 
 
@@ -434,6 +441,25 @@ def execute(args, config):
     if action == "comment":
         return client.request("POST", f"{item}/comments", payload=options)
 
+    if action == "bulk-edit":
+        for key, field in (("add_label", "add_labels"), ("remove_label", "remove_labels")):
+            if key in values:
+                options[field] = [label.strip() for label in values[key]]
+        if not options:
+            raise Failure(
+                2, "usage", "no changes requested.", "run 'tk ticket bulk-edit --help'."
+            )
+        tickets = []
+        for key in args.keys:
+            current = client.request("GET", f"/tickets/{quote(key, safe='')}")
+            version = current.get("version")
+            if type(version) is not int or version < 1:
+                raise bad_response(200)
+            tickets.append({"key": key, "version": version})
+        return client.request(
+            "PATCH", "/tickets", payload={"tickets": tickets, "changes": options}
+        )
+
     deleting = action in {"rm", "delete"}
     if action in {"archive", "unarchive"}:
         options["archived"] = action == "archive"
@@ -498,6 +524,8 @@ def human(args, result):
         return f"deleted {result['deleted']}"
     if args.action == "comment":
         return comment_line(result["comment"])
+    if args.action == "bulk-edit":
+        return "\n".join(f"{item['key']}  {item['outcome']}" for item in result["items"])
     if args.action == "comments":
         return "\n".join(map(comment_line, result["items"])) or "no comments"
     if args.action == "list":

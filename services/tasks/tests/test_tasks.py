@@ -8,7 +8,14 @@ import pytest
 from fastapi.testclient import TestClient
 from nm_svc_tasks import storage
 from nm_svc_tasks.app import app
-from nm_svc_tasks.model import Author, DocCreate, TaskError, TicketCreate, TicketPatch
+from nm_svc_tasks.model import (
+    Author,
+    DocCreate,
+    TaskError,
+    TicketBulkEdit,
+    TicketCreate,
+    TicketPatch,
+)
 
 API = "/tasks/api"
 PROJECT = f"{API}/projects/NM"
@@ -940,3 +947,280 @@ def test_two_connections_concurrent_ticket_creation_get_distinct_numbers(
         "NM-1",
         "NM-2",
     ]
+
+
+def bulk(client, tickets, expect=200, **changes):
+    items = [{"key": key, "version": version} for key, version in tickets]
+    response = client.patch(TICKETS, json={"tickets": items, "changes": changes})
+    return result(response, expect)
+
+
+def task_changes(database):
+    with closing(sqlite3.connect(database)) as db:
+        return db.execute(
+            "SELECT entity_id, op, version FROM task_changes ORDER BY id"
+        ).fetchall()
+
+
+def test_bulk_edit_matches_single_updates(client, database):
+    create_project(client)
+    arc = create_arc(client)
+    # NM-1..3 take the bulk edit; NM-4..6 start identical and take single updates.
+    starts = [
+        {"status": "todo", "labels": ["keep", "old"]},
+        {"status": "done", "labels": []},
+        {"status": "backlog", "labels": ["old"], "arc_id": arc["id"]},
+    ]
+    for fields in starts * 2:
+        create_ticket(client, **fields)
+    feed_start = result(client.get(EVENTS))["next_after"]
+    changes_start = len(task_changes(database))
+
+    edited = bulk(
+        client,
+        [(f"nm-{n} ", 1) for n in (1, 2, 3)],
+        status="done",
+        priority="high",
+        add_labels=["release"],
+        remove_labels=["old"],
+    )["items"]
+    for n, fields in zip((4, 5, 6), starts):
+        labels = sorted({*fields["labels"]} - {"old"} | {"release"})
+        single = {"version": 1, "status": "done", "priority": "high", "labels": labels}
+        result(client.patch(f"{TICKETS}/NM-{n}", json=single))
+
+    assert [(i["key"], i["outcome"]) for i in edited] == [
+        ("NM-1", "updated"),
+        ("NM-2", "updated"),
+        ("NM-3", "updated"),
+    ]
+    for item, n in zip(edited, (4, 5, 6)):
+        twin = result(client.get(f"{TICKETS}/NM-{n}"))
+        assert item["ticket"] == result(client.get(f"{TICKETS}/{item['key']}"))
+        for field in ("status", "priority", "labels", "arc", "version"):
+            assert item["ticket"][field] == twin[field]
+        assert item["ticket"]["version"] == 2
+    feed = result(client.get(EVENTS, params={"after": feed_start}))["events"]
+    by_key = {}
+    for event in feed:
+        by_key.setdefault(event["ticket_key"], []).append(
+            (event["kind"], event["title"].replace(event["ticket_key"], "KEY"))
+        )
+    assert (
+        by_key["NM-1"]
+        == by_key["NM-4"]
+        == [("ticket_status_changed", "moved KEY to done: Ship tracker")]
+    )
+    assert "NM-2" not in by_key and "NM-5" not in by_key
+    assert by_key["NM-3"] == by_key["NM-6"]
+    rows = task_changes(database)[changes_start:]
+    assert [(op, version) for _, op, version in rows] == [("update", 2)] * 6
+    ids = [i["ticket"]["id"] for i in edited]
+    assert [entity for entity, _, _ in rows[:3]] == ids
+
+    unassigned = bulk(client, [("NM-3", 2)], arc_id=None)["items"][0]["ticket"]
+    assert unassigned["arc"] is None and unassigned["version"] == 3
+    assigned = bulk(client, [("NM-1", 2), ("NM-3", 3)], arc_id=arc["id"])["items"]
+    assert [i["ticket"]["arc"]["id"] for i in assigned] == [arc["id"]] * 2
+
+
+def test_bulk_edit_is_all_or_nothing_with_per_item_outcomes(client, database):
+    create_project(client)
+    arc = create_arc(client)
+    create_ticket(client)
+    stale = create_ticket(client)
+    stale = result(
+        client.patch(f"{TICKETS}/NM-2", json={"version": 1, "priority": "low"})
+    )
+    full = create_ticket(client, labels=[f"l{n}" for n in range(20)])
+    create_project(client, key="XY")
+    other = result(
+        client.post(f"{API}/projects/XY/tickets", json={"title": "Other"}), 201
+    )
+    before = [result(client.get(f"{TICKETS}/{k}")) for k in ("NM-1", "NM-2", "NM-3")]
+    feed = result(client.get(EVENTS))
+    changes = task_changes(database)
+
+    error = bulk(
+        client,
+        [("NM-1", 1), ("NM-2", 1), ("NM-404", 1), ("XY-1", 1)],
+        409,
+        status="done",
+        arc_id=arc["id"],
+    )
+    assert error["code"] == "stale_update" and "current" not in error
+    assert error["detail"] == (
+        "NM-2 conflict, NM-404 not_found, XY-1 invalid; no ticket was changed."
+    )
+    outcomes = {item["key"]: item for item in error["items"]}
+    assert [i["key"] for i in error["items"]] == ["NM-1", "NM-2", "NM-404", "XY-1"]
+    assert outcomes["NM-1"] == {"key": "NM-1", "outcome": "not_applied"}
+    assert outcomes["NM-2"]["outcome"] == "conflict"
+    assert outcomes["NM-2"]["current"] == {
+        k: v for k, v in stale.items() if k != "body"
+    }
+    assert outcomes["NM-404"]["code"] == "ticket_not_found"
+    assert outcomes["XY-1"]["code"] == "arc_project_mismatch"
+    assert other["version"] == 1
+
+    # The single-update label cap applies to each ticket's resulting labels.
+    error = bulk(client, [("NM-1", 1), ("NM-3", 1)], 422, add_labels=["extra"])
+    assert error["code"] == "invalid_request"
+    assert [i["outcome"] for i in error["items"]] == ["not_applied", "invalid"]
+    assert "labels" in error["items"][1]["detail"] and full["version"] == 1
+
+    assert [
+        result(client.get(f"{TICKETS}/{k}")) for k in ("NM-1", "NM-2", "NM-3")
+    ] == before
+    assert result(client.get(EVENTS)) == feed
+    assert task_changes(database) == changes
+
+
+def test_bulk_edit_retry_after_success_conflicts_without_reapplying(client, database):
+    create_project(client)
+    create_ticket(client, labels=["a"])
+    create_ticket(client)
+    request = {
+        "tickets": [("NM-1", 1), ("NM-2", 1)],
+        "status": "todo",
+        "add_labels": ["b"],
+    }
+    applied = bulk(client, **request)["items"]
+    changes, feed = task_changes(database), result(client.get(EVENTS))
+    retried = bulk(client, expect=409, **request)
+    assert [i["outcome"] for i in retried["items"]] == ["conflict", "conflict"]
+    assert [i["current"] for i in retried["items"]] == [
+        {k: v for k, v in i["ticket"].items() if k != "body"} for i in applied
+    ]
+    assert task_changes(database) == changes
+    assert result(client.get(EVENTS)) == feed
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"tickets": [], "changes": {"status": "done"}},
+        {
+            "tickets": [{"key": f"NM-{n}", "version": 1} for n in range(1, 202)],
+            "changes": {"status": "done"},
+        },
+        {
+            "tickets": [{"key": "NM-1", "version": 1}, {"key": " nm-1", "version": 2}],
+            "changes": {"status": "done"},
+        },
+        {"tickets": [{"key": "NM-1", "version": 1}], "changes": {}},
+        {"tickets": [{"key": "NM-1", "version": 1}], "changes": {"add_labels": []}},
+        {"tickets": [{"key": "NM-1", "version": 1}], "changes": {"status": None}},
+        {"tickets": [{"key": "NM-1", "version": 1}], "changes": {"title": "x"}},
+        {"tickets": [{"key": "NM-1", "version": 1}], "changes": {"status": "open"}},
+        {"tickets": [{"key": "NM-1", "version": 0}], "changes": {"status": "done"}},
+        {"tickets": [{"key": "NM-1"}], "changes": {"status": "done"}},
+        {
+            "tickets": [{"key": "NM-1", "version": 1}],
+            "changes": {"add_labels": ["x"], "remove_labels": ["x"]},
+        },
+        {
+            "tickets": [{"key": "NM-1", "version": 1}],
+            "changes": {"add_labels": ["Bad Label"]},
+        },
+    ],
+)
+def test_bulk_edit_rejects_invalid_requests(client, database, body):
+    create_project(client)
+    create_ticket(client)
+    changes = task_changes(database)
+    error = result(client.patch(TICKETS, json=body), 422)
+    assert error["code"] == "invalid_request"
+    assert result(client.get(TICKET))["version"] == 1
+    assert task_changes(database) == changes
+
+
+def test_bulk_edit_failure_mid_batch_rolls_back_every_write(client, database):
+    create_project(client)
+    first, second = create_ticket(client), create_ticket(client)
+    changes = task_changes(database)
+    with closing(sqlite3.connect(database)) as db:
+        db.execute(
+            """CREATE TRIGGER break_outbox BEFORE INSERT ON events
+                WHEN NEW.ticket_key = 'NM-2' BEGIN SELECT RAISE(ABORT, 'outbox failed'); END"""
+        )
+        edit = TicketBulkEdit.model_validate(
+            {
+                "tickets": [
+                    {"key": "NM-1", "version": 1},
+                    {"key": "NM-2", "version": 1},
+                ],
+                "changes": {"status": "done", "add_labels": ["x"]},
+            }
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="outbox failed"):
+            storage.bulk_edit_tickets(edit, LOCAL)
+    assert result(client.get(TICKET)) == first
+    assert result(client.get(f"{TICKETS}/NM-2")) == second
+    assert task_changes(database) == changes
+
+
+def bulk_done(*versions):
+    tickets = [{"key": f"NM-{n}", "version": v} for n, v in enumerate(versions, 1)]
+    edit = {"tickets": tickets, "changes": {"status": "done"}}
+    return lambda: storage.bulk_edit_tickets(TicketBulkEdit.model_validate(edit), LOCAL)
+
+
+@pytest.mark.parametrize("single_first", [False, True])
+def test_two_connections_bulk_edit_vs_single_update(
+    client, database, monkeypatch, single_first
+):
+    create_project(client)
+    create_ticket(client)
+    create_ticket(client)
+    changes = task_changes(database)
+
+    def single():
+        return storage.update_ticket(
+            "NM-2", TicketPatch(version=1, priority="urgent"), LOCAL
+        )
+
+    if single_first:
+        updated, edited = race_writes(monkeypatch, single, bulk_done(1, 1))
+        assert updated["version"] == 2
+        assert edited.status == 409
+        assert [i["outcome"] for i in edited.body["items"]] == [
+            "not_applied",
+            "conflict",
+        ]
+        assert result(client.get(TICKET))["status"] == "backlog"
+        assert len(task_changes(database)) == len(changes) + 1
+    else:
+        edited, updated = race_writes(monkeypatch, bulk_done(1, 1), single)
+        assert [i["ticket"]["version"] for i in edited["items"]] == [2, 2]
+        assert isinstance(updated, TaskError) and updated.status == 409
+        assert updated.body["current"]["status"] == "done"
+        assert len(task_changes(database)) == len(changes) + 2
+    assert result(client.get(f"{TICKETS}/NM-2"))["version"] == 2
+
+
+@pytest.mark.parametrize("delete_first", [False, True])
+def test_two_connections_bulk_edit_vs_project_delete(
+    client, database, monkeypatch, delete_first
+):
+    project = create_project(client)
+    create_ticket(client)
+    create_ticket(client)
+
+    def delete():
+        return storage.delete_project("NM", project["version"], LOCAL)
+
+    if delete_first:
+        deleted, edited = race_writes(monkeypatch, delete, bulk_done(1, 1))
+        assert edited.status == 404
+        assert [i["outcome"] for i in edited.body["items"]] == ["not_found"] * 2
+    else:
+        edited, deleted = race_writes(monkeypatch, bulk_done(1, 1), delete)
+        assert [i["outcome"] for i in edited["items"]] == ["updated"] * 2
+    assert deleted is None
+    assert result(client.get(TICKET), 404)["code"] == "ticket_not_found"
+    assert [e["kind"] for e in result(client.get(EVENTS))["events"]] == [
+        "project_deleted"
+    ]
+    with closing(sqlite3.connect(database)) as db:
+        assert db.execute("SELECT count(*) FROM tickets").fetchone() == (0,)
