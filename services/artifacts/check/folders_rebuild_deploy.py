@@ -25,6 +25,14 @@ ROOT_NAME_SQL = (
     "CREATE UNIQUE INDEX folders_root_name ON folders"
     " (coalesce(parent_id, ''), name) WHERE deleted_at IS NULL"
 )
+FOLDER_COLUMNS = [
+    "id",
+    "parent_id",
+    "name",
+    "created_at",
+    "deleted_at",
+    "trash_batch_id",
+]
 FOLDER_INDEXES = ["folders_root_name", "folders_trash", "sqlite_autoindex_folders_1"]
 
 
@@ -147,7 +155,12 @@ def key_columns(index):
 
 def capture(c, blobs: Path):
     pre, referenced = state(c, blobs)
-    indexes = pre["tables"]["folders"]["indexes"]
+    folders = pre["tables"]["folders"]
+    check(
+        [column[1] for column in folders["columns"]] == FOLDER_COLUMNS,
+        "capture.floor_columns",
+    )
+    indexes = folders["indexes"]
     check(
         [name for name, index in indexes.items() if index[1] == "u"]
         == ["sqlite_autoindex_folders_2"],
