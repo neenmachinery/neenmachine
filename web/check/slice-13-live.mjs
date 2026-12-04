@@ -153,15 +153,19 @@ function serve(state) {
         }
         if (name === 'enrollment-tokens') return page(state.token ? [state.token] : [])
       }
+      if (req.method !== 'GET') {
+        // WebKit may omit Origin on a same-origin request. Match the actual RequestGuard contract.
+        const { origin, 'sec-fetch-site': site } = req.headers
+        assert.ok(!site || site === 'same-origin' || site === 'none', 'cross-site write')
+        assert.ok(!origin || origin === `http://${req.headers.host}`, 'cross-origin write')
+      }
       if (req.method === 'POST' && name === 'enrollment-tokens' && !credential) {
-        assert.equal(req.headers.origin, `http://${req.headers.host}`)
         assert.ok(!req.headers['content-length'] || req.headers['content-length'] === '0')
         state.writes.push('issue')
         state.token = { id: tokenId, created_at: state.created, expires_at: stamp(state.browserTime + 300_000) }
         return json({ ...state.token, token: secret }, 201)
       }
       if (req.method === 'DELETE' && name === 'machines' && credential === id(201)) {
-        assert.equal(req.headers.origin, `http://${req.headers.host}`)
         const outcome = state.outcome
         state.writes.push('revoke')
         if (state.holdWrite) await state.holdWrite.wait
@@ -233,10 +237,7 @@ async function localScenario(browser, settings, tag) {
     })
     await page.clock.install()
     await page.goto(destination('/relay', origin))
-    await page.evaluate(async () => {
-      await navigator.serviceWorker.ready
-      if (!navigator.serviceWorker.controller) await new Promise(resolve => navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true }))
-    })
+    await page.waitForFunction(() => navigator.serviceWorker.controller?.state === 'activated')
     state.step = 'true empty and view segments'
     await visible(main.getByText(/^no conversations yet/))
     await visible(add)
