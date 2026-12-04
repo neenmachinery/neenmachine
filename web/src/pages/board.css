@@ -9,7 +9,7 @@
 
 .board-editor { display: flex; flex-direction: column; background: var(--bg); }
 .board-bar { min-height: 52px; flex: none; }
-.board-readonly, .board-recovery, .board-review { flex: none; }
+.board-recovery, .board-review { flex: none; }
 .board-canvas { flex: 1; }
 .board-bar {
   z-index: 5; display: flex; align-items: center; justify-content: space-between; gap: 16px; min-width: 0;
@@ -25,11 +25,10 @@
 .board-actions { display: flex; align-items: center; gap: 4px; flex: none; }
 .board-turn { max-width: 18rem; overflow: hidden; color: var(--muted); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 
-.board-readonly, .board-recovery {
+.board-recovery {
   z-index: 4; display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 32px; padding: 4px 12px;
   border-bottom: 1px solid var(--line-soft); background: var(--bg-group); color: var(--muted); font-size: 12px;
 }
-.board-readonly strong { color: var(--fg); font-weight: 600; }
 .board-review {
   z-index: 4; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; padding: 6px 12px;
   border-bottom: 1px solid var(--line-soft); background: var(--bg-group); font-size: 12px;
@@ -154,7 +153,6 @@
   .board-actions .button { min-width: 44px; }
   .board-actions .ghost { order: -1; }
   .board-turn { max-width: 11rem; text-align: right; }
-  .board-readonly { justify-content: flex-start; min-height: 44px; }
   .board-review { align-items: flex-start; flex-direction: column; }
   .board-review > div { width: 100%; flex-wrap: wrap; }
   .board-review > div > span { max-width: 100%; overflow-wrap: anywhere; }

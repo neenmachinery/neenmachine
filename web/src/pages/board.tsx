@@ -139,7 +139,7 @@ function BoardEditor({ id }: { id: string }) {
 
   const readOnly = document.turn.state !== 'human'
   const status = handingOff ? 'handing off…' : saveState === 'saved' ? `saved · version ${document.version}` : saveState === 'saving' ? 'saving…' : saveState === 'unsaved' ? 'unsaved' : 'save conflict'
-  const connectionText = connection === 'live' ? 'live' : connection === 'offline' ? 'offline; changes stay local' : connection === 'connecting' ? 'connecting to live updates…' : connection === 'resyncing' ? 'resyncing live updates…' : 'live updates disconnected; reconnecting…'
+  const connectionText = connection === 'live' ? 'live' : connection === 'offline' ? 'offline — changes are kept here' : connection === 'connecting' ? 'connecting to live updates…' : connection === 'resyncing' ? 'resyncing live updates…' : 'live updates disconnected — changes are kept here; reconnecting…'
   const selectedAgent = selected.some(value => value.startsWith(AGENT_ID_PREFIX))
   const selectedHuman = document.elements.find(element => selected.includes(element.id as string))
 
@@ -148,16 +148,19 @@ function BoardEditor({ id }: { id: string }) {
       <div className="board-title"><h1 title={document.title}>{document.title}</h1><p aria-live="polite"><span>{status}</span><span className={`board-connection ${connection}`}>{connectionText}</span></p></div>
       <div className="board-actions">
         {document.turn.state === 'human' ? <button className="button primary" aria-disabled={handingOff || saveState === 'saving' || saveState === 'conflict'} onClick={event => { if (!handingOff && saveState !== 'saving' && saveState !== 'conflict') openDialog(event, () => setDialog('handoff')) }}>hand to agent</button> : <span className="board-turn">{document.turn.state === 'agent_waiting' ? 'waiting for agent' : `${document.turn.agent ?? 'agent'} is working`}</span>}
-        {review?.can_take_back && <button className="button ghost" onClick={event => openDialog(event, () => setDialog('take-back'))}>take back</button>}
         <button ref={historyButton} className="button ghost" onClick={event => openHistory(event, 'history')}>history</button>
       </div>
     </header>
-    {readOnly && <div className="board-readonly" role="status"><strong>{document.turn.state === 'agent_waiting' ? 'waiting for agent' : 'agent active'}</strong><span>the drawing is read-only while {document.turn.agent ?? 'an agent'} works.</span></div>}
-    {review?.state === 'finished' && <section className="board-review" aria-label="latest agent review">
-      <p><strong>{review.agent ?? 'agent'}</strong> changed {reviewChanges.length} {reviewChanges.length === 1 ? 'item' : 'items'} in {review.apply_count} {review.apply_count === 1 ? 'update' : 'updates'}{review.summary ? <> · {review.summary}</> : null}</p>
-      <div><button className="button ghost" onClick={event => { focusSemantic(reviewChanges.filter(change => change.status !== 'removed').map(change => change.id)); openHistory(event, 'change') }}>review change</button>
-        {review.can_undo ? <button className="button ghost" onClick={event => openDialog(event, () => setDialog('undo'))}>undo agent turn</button> : review.undo_unavailable_reason && <span>{review.undo_unavailable_reason}</span>}
-      </div>
+    {review && <section className="board-review" aria-label="latest agent review">
+      {review.state === 'finished' ? <>
+        <p><strong>{review.agent ?? 'agent'}</strong> changed {reviewChanges.length} {reviewChanges.length === 1 ? 'item' : 'items'} in {review.apply_count} {review.apply_count === 1 ? 'update' : 'updates'}{review.summary ? <> · {review.summary}</> : null}</p>
+        <div><button className="button ghost" onClick={event => { focusSemantic(reviewChanges.filter(change => change.status !== 'removed').map(change => change.id)); openHistory(event, 'change') }}>review change</button>
+          {review.can_undo ? <button className="button ghost" onClick={event => openDialog(event, () => setDialog('undo'))}>undo agent turn</button> : review.undo_unavailable_reason && <span>{review.undo_unavailable_reason}</span>}
+        </div>
+      </> : <>
+        <p><strong>{review.state === 'waiting' ? 'waiting for an agent' : `${review.agent ?? 'agent'} is working`}</strong> · {review.apply_count} {review.apply_count === 1 ? 'update' : 'updates'} · {review.state === 'waiting' ? 'handed off' : 'started'} {when(review.claimed_at ?? review.created_at)}</p>
+        {review.can_take_back && <div><button className="button ghost" onClick={event => openDialog(event, () => setDialog('take-back'))}>take back</button></div>}
+      </>}
     </section>}
     {(failure || saveState === 'conflict' || connection === 'offline' || connection === 'reconnecting') && <div className="board-recovery" role={failure ? 'alert' : 'status'}><span>{failure || connectionText}{overlap?.length ? <> marks: <code>{overlap.join(', ')}</code>.</> : null}</span><div>{saveState === 'conflict' && <><button onClick={downloadDraft}>download local drawing</button><button onClick={() => void session.current?.reload()}>reload server version</button></>} {saveState === 'unsaved' && <button onClick={() => void session.current?.save()}>retry saving</button>} {(connection === 'offline' || connection === 'reconnecting' || failure.includes('resync')) && saveState !== 'conflict' && <button onClick={() => session.current?.retryNow()}>retry now</button>}</div></div>}
     <section className={`board-canvas ${readOnly ? 'read-only' : ''} ${focusedChanges.length ? 'change-focus' : ''}`} aria-label="board canvas" onPointerDownCapture={event => {
