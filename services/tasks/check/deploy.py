@@ -627,7 +627,7 @@ def schema_object(value):
 
 def main(argv):
     if argv[:1] == ["verify-snapshot"]:
-        db, cap = verify_snapshot(Path(argv[1]))
+        db, cap = verify_snapshot(Path(argv[1]).resolve())
         live = capture(db, live=True)
         assert live["integrity"] == ["ok"] and live["fk"] == []
         differ = sorted(

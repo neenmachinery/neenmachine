@@ -346,6 +346,15 @@ def test_added_must_be_type_colon_name_before_anything_runs(added, capsys):
     assert exit.value.code == 2 and "expected TYPE:NAME" in capsys.readouterr().err
 
 
+def test_verify_snapshot_accepts_a_relative_path(tmp_path, monkeypatch, capsys):
+    db, _ = migrated(tmp_path)
+    (tmp_path / "snaps").mkdir()
+    deploy.make_snapshot(db, deploy.capture(db), tmp_path / "snaps", "s", {})
+    monkeypatch.chdir(tmp_path)
+    assert deploy.main(["verify-snapshot", "snaps/s"]) == 0
+    assert "snapshot matches its manifest" in capsys.readouterr().out
+
+
 def test_restore_always_runs_down_even_with_no_listener(tmp_path, monkeypatch):
     real_run = deploy.run
 
