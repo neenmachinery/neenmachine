@@ -228,6 +228,7 @@ def tickets(
     cursor: str | None = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: str | None = None,
+    ids: Annotated[str | None, Query(alias="id")] = None,
 ):
     # Refuse the removed parameter so an old tk does not loop on page 1; delete once agents reinstall tk.
     if offset is not None:
@@ -242,6 +243,14 @@ def tickets(
             "invalid_request",
             "arc must be a lowercase 32-character hexadecimal ID or none.",
         )
+    # Which of these tickets the list holds: the /tasks change feed asks it of new tickets.
+    chosen = tuple(dict.fromkeys(ids.split(","))) if ids is not None else ()
+    if len(chosen) > 200 or not all(re.fullmatch(r"[0-9a-f]{32}", i) for i in chosen):
+        raise TaskError(
+            422,
+            "invalid_request",
+            "id must be 1 to 200 comma-separated lowercase 32-character hexadecimal IDs.",
+        )
     return storage.list_tickets(
         project.strip().upper() if project is not None else None,
         _choices("status", status, STATUSES),
@@ -252,6 +261,7 @@ def tickets(
         view,
         read_ticket_cursor(cursor) if cursor is not None else None,
         limit,
+        chosen,
     )
 
 

@@ -139,10 +139,10 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE TABLE IF NOT EXISTS task_changes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    entity_type TEXT NOT NULL CHECK (entity_type IN ('project','arc','ticket','doc','comment')),
+    entity_type TEXT NOT NULL,
     entity_id TEXT NOT NULL,
     project_id TEXT NOT NULL,
-    op TEXT NOT NULL CHECK (op IN ('create','update','delete')),
+    op TEXT NOT NULL,
     version INTEGER,
     occurred_at TEXT NOT NULL
 );
@@ -679,7 +679,9 @@ _STATUS_KEY, _PRIORITY_KEY = _queue_keys("t.")
 _QUEUE_KEY = f"({_STATUS_KEY}, {_PRIORITY_KEY}, t.created_at, t.id)"
 
 
-def list_tickets(project, statuses, priorities, labels, arc, q, view, cursor, limit):
+def list_tickets(
+    project, statuses, priorities, labels, arc, q, view, cursor, limit, ids
+):
     """One page in queue order. An insert never duplicates or skips a row within a walk;
     a status or priority change during a walk can move a ticket across the cursor."""
     where, params = ["p.deleted_at IS NULL"], []
@@ -713,6 +715,9 @@ def list_tickets(project, statuses, priorities, labels, arc, q, view, cursor, li
             )
             params.append(label)
         _search(where, params, q, _HUMAN_KEY, "t.title", "t.body")
+        if ids:
+            where.append(f"t.id IN ({','.join('?' for _ in ids)})")
+            params.extend(ids)
         if cursor:
             where.append(f"{_QUEUE_KEY} < (?, ?, ?, ?)")
             params.extend(cursor[:4])

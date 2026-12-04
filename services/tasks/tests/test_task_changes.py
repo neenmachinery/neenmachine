@@ -350,3 +350,27 @@ def test_changes_leave_the_activity_outbox_and_its_poller_unchanged(
             == outbox_schema
         )
         assert db.execute("SELECT count(1) FROM events").fetchone()[0] == 4
+
+
+def test_ticket_list_answers_which_new_tickets_it_holds(client):
+    storage.create_project(ProjectCreate(key="NM", name="Machine"), LOCAL)
+    ids = [
+        storage.create_ticket("NM", TicketCreate(title=f"t{n}", status=s), LOCAL)["id"]
+        for n, s in enumerate(("todo", "done", "todo"))
+    ]
+    tickets = f"{API}/tickets"
+    held = read(client, tickets, status="todo", id=",".join(ids))
+    assert [t["id"] for t in held["items"]] == [ids[2], ids[0]]
+    first = read(client, tickets, status="todo", limit=1)
+    beyond = read(
+        client, tickets, status="todo", id=",".join(ids), cursor=first["next_cursor"]
+    )
+    assert [t["id"] for t in beyond["items"]] == [ids[0]]
+    for bad in (
+        "",
+        "x",
+        ",".join([ids[0]] * 2 + ["A" * 32]),
+        ",".join(f"{n:032x}" for n in range(201)),
+    ):
+        response = client.get(tickets, params={"id": bad})
+        assert response.status_code == 422, bad
