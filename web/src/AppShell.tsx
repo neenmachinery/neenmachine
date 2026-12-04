@@ -132,15 +132,19 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     if (!changed || navigation === 'POP') return
     const region = content.current!
     const focusHeading = () => {
-      const heading = region.querySelector<HTMLElement>('main h1')
+      const heading = region.querySelector<HTMLElement>('main:not(.skeleton-page:has([role=status])) h1')
       if (!heading) return false
       if (!heading.hasAttribute('tabindex')) heading.tabIndex = -1
       heading.focus({ preventScroll: true })
       return true
     }
     if (focusHeading()) return
-    // The board canvas can mount its heading after the route commits.
-    const observer = new MutationObserver(() => { if (focusHeading()) observer.disconnect() })
+    // Query-backed pages and the board can mount their final heading after commit.
+    const opener = document.activeElement
+    const observer = new MutationObserver(() => {
+      const active = document.activeElement
+      if (active !== opener && active !== document.body || focusHeading()) observer.disconnect()
+    })
     observer.observe(region, { childList: true, subtree: true })
     return () => observer.disconnect()
   }, [key, navigation, pathname])

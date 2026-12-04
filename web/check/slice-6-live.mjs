@@ -227,13 +227,15 @@ async function check(browser, width, colorScheme) {
     await shape('list-detail').waitFor({ state: 'hidden' })
     const limits = hold('/artifacts/api/limits')
     const files = hold('/artifacts/api/files')
-    await go('artifacts')
+    await go('artifacts', true)
     const artifactHeader = await geometry('artifacts', 'finder')
     limits()
     await page.waitForFunction(() => !document.querySelector('.route-pending'))
     assert.deepEqual(await geometry('artifacts', 'finder'), artifactHeader)
     files()
     await visible(page.getByText(file.name, { exact: true }))
+    assert.equal(await heading('artifacts').evaluate((el) => document.activeElement === el), true,
+      'data arrival focuses the final heading, not the discarded skeleton')
     if (phone) {
       const metadata = `/artifacts/api/files/${file.id}`
       const detail = page.getByRole('link', { name: file.name, exact: true })
@@ -253,6 +255,22 @@ async function check(browser, width, colorScheme) {
     await geometry('tasks', 'tasks')
     projects()
     await shape('tasks').waitFor({ state: 'hidden' })
+    if (phone) {
+      // A row that leaves the tree with its pointer observer still active loses its timer.
+      const metadata = `/artifacts/api/files/${file.id}`
+      await go('artifacts')
+      await visible(page.getByText(file.name, { exact: true }))
+      await page.clock.pauseAt(new Date(await page.evaluate(Date.now) + 1000))
+      const before = count(metadata)
+      await page.evaluate((id) => {
+        document.querySelector(`[data-id="${id}"]`).dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
+        document.querySelector('.brand').click()
+      }, file.id)
+      await page.waitForURL(`${origin}/`)
+      await page.clock.runFor(80)
+      await page.clock.resume()
+      assert.equal(count(metadata), before, 'row unmount clears pending intent without leave or blur')
+    }
     assert.deepEqual(violations, [], 'browser attempted an off-origin request or a write')
     assert.deepEqual(exceptions, [], 'uncaught browser error')
     return relayPaint.toFixed(1)
