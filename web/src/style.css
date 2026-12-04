@@ -1138,7 +1138,10 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .chat-byline { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; font-size: 12px; }
 .chat-subject { margin: 4px 0 0; font-size: 13px; font-weight: 600; white-space: pre-wrap; }
 .chat-text { margin: 4px 0 0; font-size: 13px; line-height: 1.5; white-space: pre-wrap; text-wrap: wrap; }
-.chat-bubble summary { width: fit-content; min-height: var(--control); align-content: center; color: var(--muted); font-size: 12px; cursor: pointer; }
+.chat-bubble summary { list-style: none; width: fit-content; min-height: var(--control); align-content: center; color: var(--muted); font-size: 12px; cursor: pointer; }
+.chat-bubble summary::-webkit-details-marker { display: none; }
+.chat-bubble summary::before { content: '›'; display: inline-block; margin-inline-end: 6px; }
+.chat-bubble details[open] summary::before { transform: rotate(90deg); }
 .chat-bubble .facts { gap: 4px 10px; margin: 6px 0 0; font-size: 12px; }
 .chat-bubble dd { overflow-wrap: anywhere; }
 @media (min-width: 701px) {

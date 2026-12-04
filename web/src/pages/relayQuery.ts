@@ -24,7 +24,9 @@ async function refreshList<K extends Exclude<Collection, 'messages'>>(name: K, p
     for (const row of page.items) if (!items.has(row.id)) items.set(row.id, replaceEqualDeep(before.get(row.id), row))
     cursor = page.next_cursor
   } while (cursor && previous && (previous.next_cursor === null || BigInt(cursor) > BigInt(previous.next_cursor)))
-  return { items: [...items.values()], next_cursor: cursor }
+  const rows = [...items.values()]
+  const unchanged = previous?.items.length === rows.length && rows.every((row, index) => row === previous.items[index])
+  return { items: unchanged ? previous.items : rows, next_cursor: cursor }
 }
 
 async function refreshMessages(loaded: Snapshot | undefined, signal: AbortSignal) {
@@ -43,11 +45,9 @@ async function refreshMessages(loaded: Snapshot | undefined, signal: AbortSignal
       cursor = page.next_cursor
     }
   }
-  return {
-    threads: mergeMessages(loaded?.threads, items, cursor === null, now),
-    messages: overlap && cursor !== null && loaded?.messages !== null && loaded?.messages !== undefined && BigInt(loaded.messages) < BigInt(cursor)
-      ? loaded.messages : overlap && loaded?.messages === null ? null : cursor,
-  }
+  const tail = loaded?.messages
+  const keepTail = overlap && cursor !== null && (tail === null || tail !== undefined && BigInt(tail) < BigInt(cursor))
+  return { threads: mergeMessages(loaded?.threads, items, cursor === null, now), messages: keepTail ? tail! : cursor }
 }
 
 async function prepend(snapshot: Snapshot, name: Collection, signal: AbortSignal): Promise<Snapshot> {

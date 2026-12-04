@@ -69,7 +69,7 @@ async function liveRead() {
         if (url.origin !== live.origin || request.method() !== 'GET') { denied.push('unexpected request'); return route.abort() }
         const allowed = url.pathname === '/relay' || staticPath.test(url.pathname) || /^\/relay\/api\/admin\/(messages|joins|machines|enrollment-tokens)$/.test(url.pathname)
         if (!allowed) { denied.push('unexpected path'); return route.abort() }
-        const result = await sameOriginGet(url)
+        const result = await fetch(url, { method: 'GET', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(5000) })
         const headers = Object.fromEntries(result.headers)
         delete headers['content-encoding']
         delete headers['content-length']
@@ -175,7 +175,7 @@ function serve(state) {
       }
       throw new Error('unhandled request')
     } catch (error) {
-      state.errors.push(`${state.step}: ${req.method} ${route} (${error.name})`)
+      state.errors.push(`${state.step}: ${req.method} ${route} (${error.message.split("\n")[0]})`)
       if (!res.headersSent) json({}, 403)
       else res.end()
     }
@@ -225,6 +225,7 @@ async function localScenario(browser, settings, tag) {
   page.on('request', req => { if (new URL(req.url()).origin !== origin.origin || req.url().includes(secret)) requestErrors.push('escaped request') })
   page.on('console', log => { if (log.text().includes(secret)) requestErrors.push('secret in console') })
   const flipOffline = async offline => {
+    if (browser.browserType().name() === 'chromium') return context.setOffline(offline)
     // WebKit does not implement the protocol's network emulation.
     await page.evaluate(offline => {
       Object.defineProperty(navigator, 'onLine', { configurable: true, value: !offline })

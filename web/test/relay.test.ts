@@ -54,7 +54,7 @@ test('rejects malformed/moving-forward cursor and projects only enrollment metad
 test('validates one-time tokens without leaking malformed values; writes are same-origin and non-cacheable', async () => {
   respond(token, 201, (path, init) => {
     expect(path).toBe('/relay/api/admin/enrollment-tokens')
-    expect(init).toEqual({ method: 'POST', cache: 'no-store', mode: 'same-origin', redirect: 'error' })
+    expect(init).toEqual({ method: 'POST', cache: 'no-store', mode: 'same-origin', redirect: 'error', referrerPolicy: 'origin' })
   })
   expect(await issueToken()).toEqual(token)
   respond({ ...token, token: "unsafe'" }, 201)

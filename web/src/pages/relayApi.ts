@@ -49,7 +49,8 @@ export async function readPage<K extends Collection>(name: K, cursor: string | n
 
 async function write<T>(path: string, valid: (body: any) => boolean, method: 'POST' | 'DELETE') {
   try {
-    return await call<T>(path, valid, { method })
+    // WebKit sends Origin: null with the app's no-referrer default. Send only the origin.
+    return await call<T>(path, valid, { method, referrerPolicy: 'origin' })
   } catch (error) {
     if (error instanceof Refusal && isWriteRefusal(error.status)) throw error
     // Neither a broken response nor a server error proves rejection. Never retry automatically.
