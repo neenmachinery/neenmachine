@@ -15,7 +15,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 _spec = importlib.util.spec_from_file_location(
-    "slice18_deploy", ROOT / "services/tasks/check/slice18_deploy.py"
+    "tasks_deploy", ROOT / "services/tasks/check/deploy.py"
 )
 deploy = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(deploy)
@@ -76,23 +76,57 @@ def test_live_probes_read_the_real_tasks_app(origin):
 
     assert result.startswith("probes PASS on tailnet origin"), result
     assert origin not in result, result
-    assert "tk todo 1" in result, result
+    assert "tk todo 1" in result and "views 0" in result, result
     with pytest.raises(RuntimeError) as failed:
         deploy.probe_tasks(origin, cli, "NM", "NM-99999")
     assert origin not in str(failed.value), failed.value
 
 
+def test_tk_lists_a_saved_view_on_the_real_tasks_app(origin):
+    api = f"{origin}/tasks/api"
+    post(f"{api}/projects", {"key": "NM", "name": "Machine"})
+    for title, status in [("open", "todo"), ("finished", "done"), ("other", "todo")]:
+        post(f"{api}/projects/NM/tickets", {"title": title, "status": status})
+    cli = [sys.executable, str(ROOT / "web/public/tasks/cli"), "--server", origin]
+
+    def tk(*args):
+        return json.loads(deploy.run(*cli, "--json", *args).stdout)
+
+    tk(
+        "view",
+        "create",
+        "Open NM",
+        "--project",
+        "nm",
+        "--status",
+        "todo",
+        "--search",
+        "op",
+    )
+    listed = tk("ticket", "list", "--view-name", "open nm")
+    direct = tk(
+        "ticket", "list", "--project", "NM", "--status", "todo", "--search", "op"
+    )
+    assert [t["title"] for t in listed["items"]] == ["open"]
+    assert listed == direct
+    human = deploy.run(*cli, "view", "list").stdout
+    assert "/tasks?view=tickets&project=NM&status=todo&q=op" in human, human
+
+
 FLOOR = """
     CREATE TABLE tickets (id TEXT PRIMARY KEY, title TEXT, updated_at TEXT);
     INSERT INTO tickets VALUES ('a', 'one', '2026-01-01T00:00:00.000000Z');
+    CREATE TABLE task_changes (id INTEGER PRIMARY KEY, occurred_at TEXT);
+    INSERT INTO task_changes VALUES (1, '2026-01-01T00:00:00.000000Z');
 """
 MIGRATION = """
-    CREATE TABLE task_changes (id INTEGER PRIMARY KEY, occurred_at TEXT);
-    CREATE INDEX task_changes_occurred ON task_changes (occurred_at);
-    CREATE TABLE run_receipts (id INTEGER PRIMARY KEY, finished_at TEXT);
-    CREATE INDEX run_receipts_finished ON run_receipts (finished_at);
-    CREATE TABLE schedule_runs (name TEXT PRIMARY KEY);
+    CREATE TABLE saved_views (id TEXT PRIMARY KEY, name_key TEXT UNIQUE, updated_at TEXT);
 """
+ADDED = {
+    ("table", "saved_views"),
+    ("index", "sqlite_autoindex_saved_views_1"),
+    ("index", "sqlite_autoindex_saved_views_2"),
+}
 
 
 def migrated(tmp_path, extra=""):
@@ -107,13 +141,20 @@ def migrated(tmp_path, extra=""):
 
 def test_verify_accepts_exactly_the_added_objects(tmp_path):
     db, pre = migrated(tmp_path)
-    assert deploy.verify(pre, deploy.capture(db), datetime.now(UTC), db) == {}
+    assert deploy.verify(pre, deploy.capture(db), datetime.now(UTC), db, ADDED) == {}
+
+
+def test_verify_rejects_a_missing_object(tmp_path):
+    db, pre = migrated(tmp_path)
+    expected = ADDED | {("index", "saved_views_name")}
+    with pytest.raises(AssertionError, match="added"):
+        deploy.verify(pre, deploy.capture(db), datetime.now(UTC), db, expected)
 
 
 def test_verify_rejects_an_unexpected_object(tmp_path):
     db, pre = migrated(tmp_path, "CREATE INDEX stray ON tickets (title);")
     with pytest.raises(AssertionError, match="stray"):
-        deploy.verify(pre, deploy.capture(db), datetime.now(UTC), db)
+        deploy.verify(pre, deploy.capture(db), datetime.now(UTC), db, ADDED)
 
 
 @pytest.mark.parametrize("written", [timedelta(seconds=1), -timedelta(days=1)])
@@ -123,12 +164,16 @@ def test_verify_allows_only_row_changes_written_after_stop(tmp_path, written):
     with closing(sqlite3.connect(db)) as c, c:
         stamp = deploy.iso(stopped + written)
         c.execute("UPDATE tickets SET title='two', updated_at=?", (stamp,))
+        c.execute("INSERT INTO task_changes VALUES (2, ?)", (stamp,))
     if written > timedelta(0):
-        diffs = deploy.verify(pre, deploy.capture(db), stopped, db)
-        assert diffs == {"tickets": {"changed": ["1"], "unexplained": []}}
+        diffs = deploy.verify(pre, deploy.capture(db), stopped, db, ADDED)
+        assert diffs == {
+            "tickets": {"changed": ["1"], "unexplained": []},
+            "task_changes": {"changed": ["2"], "unexplained": []},
+        }
     else:
         with pytest.raises(AssertionError, match="unexplained row diff"):
-            deploy.verify(pre, deploy.capture(db), stopped, db)
+            deploy.verify(pre, deploy.capture(db), stopped, db, ADDED)
 
 
 def test_restore_always_runs_down_even_with_no_listener(tmp_path, monkeypatch):
@@ -161,6 +206,7 @@ def test_restore_always_runs_down_even_with_no_listener(tmp_path, monkeypatch):
         down=[sys.executable, "-c", f"open({str(downed)!r}, 'w')"],
         log_dir=tmp_path,
         local=True,
+        added=ADDED,
     )
 
     d.restore(snap, parts, cap)

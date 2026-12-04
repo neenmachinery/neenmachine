@@ -1,4 +1,4 @@
-"""The guarded JSON interface for projects, tickets, docs, the tasks outbox, and the change feed."""
+"""The guarded JSON interface for projects, tickets, docs, saved views, the tasks outbox, and the change feed."""
 
 import logging
 import re
@@ -37,6 +37,8 @@ from .model import (
     TicketBulkEdit,
     TicketCreate,
     TicketPatch,
+    ViewCreate,
+    ViewPatch,
     event_cursor,
     read_ticket_cursor,
 )
@@ -328,6 +330,33 @@ def update_doc(doc_id: str, payload: DocPatch, author: Actor):
 @api.delete("/docs/{doc_id}", status_code=204)
 def delete_doc(doc_id: str, updated_at: str, author: Actor):
     storage.delete_doc(doc_id.strip(), updated_at)
+    return Response(status_code=204)
+
+
+@api.get("/views")
+def views(q: Search = "", limit: Limit = 50, offset: Offset = 0):
+    return storage.list_views(q, limit, offset)
+
+
+@api.post("/views", status_code=201)
+def create_view(payload: ViewCreate, author: Actor):
+    return storage.create_view(payload, author)
+
+
+# A view is named by its ID or its name; a name may contain '/'.
+@api.get("/views/{ref:path}")
+def view(ref: str):
+    return storage.get_view(ref)
+
+
+@api.patch("/views/{ref:path}")
+def update_view(ref: str, payload: ViewPatch, author: Actor):
+    return storage.update_view(ref, payload, author)
+
+
+@api.delete("/views/{ref:path}", status_code=204)
+def delete_view(ref: str, version: Version):
+    storage.delete_view(ref, version)
     return Response(status_code=204)
 
 

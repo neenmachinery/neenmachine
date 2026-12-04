@@ -52,6 +52,15 @@ COMMENT = {
     "created_at": STAMP,
 }
 
+VIEW = {
+    "id": "d" * 32,
+    "name": "NM / urgent",
+    "filter": {"project": "NM", "status": ["todo"], "q": "a b"},
+    "query": "project=NM&status=todo&q=a+b",
+    "url": "/tasks?view=tickets&project=NM&status=todo&q=a+b",
+    "version": 4,
+}
+
 
 def page(*items):
     return {"items": list(items), "total": len(items), "limit": 50, "offset": 0}
@@ -627,6 +636,72 @@ class TestCLI(unittest.TestCase):
             author="zeta",
             body={"status": "done", "version": 2},
         )
+
+    def test_view_commands_and_ticket_list_by_view_name(self):
+        filters = ["--project", "NM", "--status", "todo", "--status", "done"]
+        filters += ["--label", "ux", "--search", "a b", "--view", "active"]
+        sent = {
+            "project": "NM",
+            "status": ["todo", "done"],
+            "label": ["ux"],
+            "view": "active",
+            "q": "a b",
+        }
+        renamed = {**VIEW, "name": "hot", "version": 5}
+        self.replies.extend([(201, VIEW), (200, page(VIEW)), (200, VIEW)])
+        self.replies.extend([(200, VIEW), (200, renamed), (200, VIEW), (204, None)])
+        self.assertEqual(
+            self.json_result(self.tk("view", "create", "NM / urgent", *filters)), VIEW
+        )
+        self.expect(
+            "POST",
+            "/views",
+            author="zeta",
+            body={"name": "NM / urgent", "filter": sent},
+        )
+        self.assertEqual(
+            self.json_result(self.tk("view", "list", "--search", "nm")), page(VIEW)
+        )
+        self.expect("GET", "/views?q=nm")
+        self.assertEqual(self.json_result(self.tk("view", "show", "nm / URGENT")), VIEW)
+        self.expect("GET", "/views/nm%20%2F%20URGENT")
+        proc = self.tk("view", "edit", VIEW["id"], "--name", "hot", "--arc", "none")
+        self.assertEqual(self.json_result(proc), renamed)
+        self.expect("GET", f"/views/{VIEW['id']}")
+        self.expect(
+            "PATCH",
+            f"/views/{VIEW['id']}",
+            author="zeta",
+            body={"version": 4, "name": "hot", "filter": {"arc": "none"}},
+        )
+        proc = self.tk("view", "delete", "NM / urgent")
+        self.assertEqual(self.json_result(proc), {"deleted": "NM / urgent"})
+        self.expect("GET", "/views/NM%20%2F%20urgent")
+        self.expect("DELETE", "/views/NM%20%2F%20urgent?version=4", author="zeta")
+
+        self.replies.extend([(200, VIEW), (200, tickets(TICKET))])
+        listed = self.tk(
+            "ticket",
+            "list",
+            "--view-name",
+            "NM / urgent",
+            "--cursor",
+            "Y3Vy",
+            "--limit",
+            "2",
+        )
+        self.assertEqual(self.json_result(listed), tickets(TICKET))
+        self.expect("GET", "/views/NM%20%2F%20urgent")
+        self.expect("GET", "/tickets?project=NM&status=todo&q=a+b&limit=2&cursor=Y3Vy")
+        proc = self.tk("ticket", "list", "--view-name", "x", "--status", "todo")
+        self.assertEqual(self.json_result(proc, 2)["code"], "usage")
+
+        taken = {"code": "duplicate_view_name", "detail": "a view named x exists."}
+        self.replies.append((409, taken))
+        proc = self.tk("view", "create", "x", flags=["--server", self.url])
+        self.assertEqual(proc.returncode, 4)
+        self.assertIn("fix: choose another view name.", proc.stderr)
+        self.expect("POST", "/views", body={"name": "x", "filter": {}})
 
     def test_ticket_bulk_edit_sends_read_versions_and_reports_outcomes(self):
         other = {**TICKET, "key": "NM-13", "version": 8}

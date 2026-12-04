@@ -2,10 +2,12 @@
 
 import base64
 import binascii
+import json
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Annotated, ClassVar, Literal, get_args
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, quote_plus, urlsplit
 
 from pydantic import (
     AfterValidator,
@@ -240,6 +242,123 @@ class DocPatch(Patch):
 
 class CommentCreate(Payload):
     body: Annotated[str, AfterValidator(_byte_limit(64 * 1024))]
+
+
+def _distinct_in(order=None):
+    def canonical(values: list[str]) -> list[str]:
+        return sorted(set(values), key=order.index if order else None)
+
+    return canonical
+
+
+def _view_name(value: str) -> str:
+    value = unicodedata.normalize("NFC", value)
+    if not value.isprintable() or re.fullmatch(r"[0-9a-f]{32}", value):
+        raise ValueError("must be printable text that is not a 32-character view ID")
+    return value
+
+
+def view_name_key(name: str) -> str:
+    """The identity of a view name: names that differ only in case or Unicode form collide."""
+    return unicodedata.normalize("NFC", name.strip()).casefold()
+
+
+# Code-defined views of the ticket list; a saved view cannot take their names.
+BUILT_IN_VIEWS = frozenset({"active", "history"})
+ViewName = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=100),
+    AfterValidator(_view_name),
+]
+
+
+class ViewFilter(Payload):
+    """A saved view's ticket filter. Each field is the ticket list query parameter of that name;
+    cursor, limit and id are paging, not filters."""
+
+    project: (
+        Annotated[
+            str,
+            StringConstraints(
+                strip_whitespace=True,
+                to_upper=True,
+                pattern=r"^[A-Za-z][A-Za-z0-9]{1,9}$",
+            ),
+        ]
+        | None
+    ) = None
+    status: Annotated[list[Status], AfterValidator(_distinct_in(STATUSES))] = []
+    priority: Annotated[list[Priority], AfterValidator(_distinct_in(PRIORITIES))] = []
+    label: Annotated[Labels, AfterValidator(_distinct_in())] = []
+    arc: ArcId | Literal["none"] | None = None
+    q: Annotated[str, Field(max_length=256)] = ""
+    view: Literal["active", "history"] | None = None
+
+    def canonical(self) -> str:
+        """The stored form: only the set fields, sorted keys, no whitespace."""
+        return json.dumps(
+            self.model_dump(exclude_defaults=True),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
+
+    def _pairs(self) -> list[tuple[str, str]]:
+        # The order and comma lists of the /tasks page's ticket list request.
+        pairs = [("project", self.project)] if self.project else []
+        for field in ("status", "priority"):
+            if values := getattr(self, field):
+                pairs.append((field, ",".join(values)))
+        pairs.extend(("label", label) for label in self.label)
+        return pairs + [(f, getattr(self, f)) for f in ("arc", "q") if getattr(self, f)]
+
+    def list_query(self) -> str:
+        """The GET /tasks/api/tickets query string that lists this view's tickets."""
+        return _form(self._pairs() + ([("view", self.view)] if self.view else []))
+
+    def url(self) -> str:
+        """The /tasks page URL of this view. Its `view` names the page's ticket list:
+        `tickets` lists every ticket, `active` and `history` are the built-in horizons."""
+        return "/tasks?" + _form([("view", self.view or "tickets"), *self._pairs()])
+
+    @classmethod
+    def from_url(cls, url: str) -> "ViewFilter":
+        """The filter of a /tasks ticket list URL that `url()` wrote. Unknown parameters fail."""
+        parts = urlsplit(url)
+        if parts.scheme or parts.netloc or parts.path != "/tasks" or parts.fragment:
+            raise ValueError("expected a /tasks URL")
+        fields: dict = {}
+        for name, value in parse_qsl(parts.query, strict_parsing=True):
+            if name == "label":
+                fields.setdefault(name, []).append(value)
+            elif name in fields:
+                raise ValueError(f"{name} appears more than once")
+            else:
+                fields[name] = (
+                    value.split(",") if name in ("status", "priority") else value
+                )
+        if fields.get("view") == "tickets":
+            del fields["view"]
+        return cls.model_validate(fields)
+
+
+def _form(pairs: list[tuple[str, str]]) -> str:
+    # application/x-www-form-urlencoded as the browser's URLSearchParams writes it ('~' escaped, '*' kept).
+    def encode(text):
+        return quote_plus(text, safe="*").replace("~", "%7E")
+
+    return "&".join(f"{encode(name)}={encode(value)}" for name, value in pairs)
+
+
+class ViewCreate(Payload):
+    name: ViewName
+    filter: ViewFilter = Field(default_factory=ViewFilter)
+
+
+class ViewPatch(Patch):
+    version: Version
+    name: ViewName | None = None
+    filter: ViewFilter | None = None
 
 
 def event_cursor(value: str) -> int:

@@ -20,6 +20,8 @@ from nm_svc_tasks.model import (
     ProjectPatch,
     TicketCreate,
     TicketPatch,
+    ViewCreate,
+    ViewPatch,
 )
 
 API = "/tasks/api"
@@ -154,6 +156,11 @@ WRITES = {
         ids["doc"], DocPatch(updated_at=ids["doc_at"], title="e"), LOCAL
     ),
     "doc delete": lambda ids: storage.delete_doc(ids["doc"], ids["doc_at"]),
+    "view create": lambda ids: storage.create_view(ViewCreate(name="w"), LOCAL),
+    "view update": lambda ids: storage.update_view(
+        "v", ViewPatch(version=1, name="renamed"), LOCAL
+    ),
+    "view delete": lambda ids: storage.delete_view("v", 1),
 }
 
 
@@ -164,8 +171,10 @@ def test_a_failed_change_append_rolls_back_the_mutation(client, database, write)
     storage.create_ticket("NM", TicketCreate(title="t", arc_id=arc["id"]), LOCAL)
     storage.add_comment("NM-1", "first", LOCAL)
     doc = storage.create_doc("NM", DocCreate(title="d"), LOCAL)
+    storage.create_view(ViewCreate(name="v", filter={"project": "NM"}), LOCAL)
     ids = {"arc": arc["id"], "doc": doc["id"], "doc_at": doc["updated_at"]}
     tables = (
+        "saved_views",
         "projects",
         "arcs",
         "tickets",
@@ -329,6 +338,11 @@ def test_changes_leave_the_activity_outbox_and_its_poller_unchanged(
     storage.update_project("NM", ProjectPatch(version=1, name="M"), LOCAL)
     storage.update_ticket("NM-1", TicketPatch(version=3, title="renamed"), LOCAL)
     storage.delete_arc(arc["id"], 2)
+    view = storage.create_view(ViewCreate(name="mine"), LOCAL)
+    storage.update_view(
+        view["id"], ViewPatch(version=1, filter={"view": "active"}), LOCAL
+    )
+    storage.delete_view(view["id"], 2)
     age(database, "events", "occurred_at")
     aged = read(client, EVENTS)
     age(database, "task_changes", "occurred_at")

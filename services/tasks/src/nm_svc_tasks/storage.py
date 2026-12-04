@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 from .model import (
     ARC_STATUSES,
+    BUILT_IN_VIEWS,
     MAX_INTEGER,
     PRIORITIES,
     STATUSES,
@@ -28,7 +29,11 @@ from .model import (
     TicketBulkEdit,
     TicketCreate,
     TicketPatch,
+    ViewCreate,
+    ViewFilter,
+    ViewPatch,
     ticket_cursor,
+    view_name_key,
 )
 
 
@@ -150,6 +155,14 @@ CREATE TABLE IF NOT EXISTS task_changes (
     occurred_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS task_changes_occurred ON task_changes(occurred_at);
+CREATE TABLE IF NOT EXISTS saved_views (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    name_key TEXT NOT NULL UNIQUE,
+    filter TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+    {_AUDIT}
+);
 """
 BUSY_TIMEOUT_MS = 5000
 
@@ -1071,6 +1084,122 @@ def add_comment(key, body, author: Author):
             key,
         )
         return {"comment": _comment_resource(comment), "ticket_version": version}
+
+
+_VIEW_COLUMNS = """id, name, filter, version, created_at, updated_at,
+    created_by, created_login, updated_by, updated_login"""
+
+
+def _view(db, ref):
+    """A saved view by ID, or else by name in any case."""
+    row = db.execute(
+        f"""SELECT {_VIEW_COLUMNS} FROM saved_views WHERE id = ? OR name_key = ?
+            ORDER BY id = ? DESC LIMIT 1""",
+        (ref, view_name_key(ref), ref),
+    ).fetchone()
+    return _required(row, "view", ref)
+
+
+def _view_resource(row):
+    view_filter = ViewFilter.model_validate_json(row["filter"])
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "filter": view_filter.model_dump(),
+        "query": view_filter.list_query(),
+        "url": view_filter.url(),
+        "version": row["version"],
+        **_audit(row),
+    }
+
+
+def _view_name_key(db, name, view_id=""):
+    key = view_name_key(name)
+    taken = db.execute(
+        "SELECT 1 FROM saved_views WHERE name_key = ? AND id != ?", (key, view_id)
+    ).fetchone()
+    if taken or key in BUILT_IN_VIEWS:
+        raise TaskError(
+            409,
+            "duplicate_view_name",
+            f"a view named {name} already exists; choose another name.",
+        )
+    return key
+
+
+def list_views(q, limit, offset):
+    where, params = ["1"], []
+    _search(where, params, q, "name")
+    with _transaction() as db:
+        return _page(
+            db,
+            _VIEW_COLUMNS,
+            "FROM saved_views",
+            where,
+            params,
+            "name_key, id",
+            limit,
+            offset,
+            _view_resource,
+        )
+
+
+def get_view(ref):
+    with _transaction() as db:
+        return _view_resource(_view(db, ref))
+
+
+# Saved views belong to no project: their change rows carry an empty project_id. They are not
+# activity, so they write no `events` row (its kinds are a closed set the activity poller reads).
+def create_view(payload: ViewCreate, author: Author):
+    with _transaction(write=True) as db:
+        key = _view_name_key(db, payload.name)
+        view_id, now = uuid4().hex, _now()
+        values = {"name": payload.name, "name_key": key}
+        _create(
+            db,
+            "saved_views",
+            view_id,
+            now,
+            author,
+            values | {"filter": payload.filter.canonical()},
+        )
+        _change(db, "view", view_id, "", "create", now, 1)
+        return _view_resource(_view(db, view_id))
+
+
+def update_view(ref, payload: ViewPatch, author: Author):
+    with _transaction(write=True) as db:
+        row = _view(db, ref)
+
+        def current():
+            return _view_resource(_view(db, row["id"]))
+
+        _check(row["version"], payload.version, ref, current)
+        values = {"version": row["version"] + 1}
+        if payload.name is not None:
+            values |= {
+                "name": payload.name,
+                "name_key": _view_name_key(db, payload.name, row["id"]),
+            }
+        if payload.filter is not None:
+            values["filter"] = payload.filter.canonical()
+        now = _now(row["updated_at"])
+        _conditional(
+            _update(db, "saved_views", row, now, author, values, "version"),
+            ref,
+            current,
+        )
+        _change(db, "view", row["id"], "", "update", now, values["version"])
+        return current()
+
+
+def delete_view(ref, version):
+    with _transaction(write=True) as db:
+        row = _view(db, ref)
+        _check(row["version"], version, ref, lambda: _view_resource(row))
+        db.execute("DELETE FROM saved_views WHERE id = ?", (row["id"],))
+        _change(db, "view", row["id"], "", "delete", _now())
 
 
 # The cache change feed, separate from the activity outbox (`events`): every mutation appends one

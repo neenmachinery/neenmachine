@@ -149,6 +149,22 @@ test('a hidden tab stops polling and catches up at once when visible again', asy
   } finally { a.close() }
 })
 
+test('a saved view change passes the feed without pausing it or touching tickets', async () => {
+  const api = server()
+  api.write(make(1), 'create')
+  const a = await tab(1)
+  try {
+    await until(() => a.timers.length === 1)
+    api.changes.push({ id: 2, entity_type: 'view', entity_id: 'f'.repeat(32), project_id: '', op: 'create', version: 1, occurred_at: time })
+    await a.tick()
+    expect(a.states.at(-1)?.paused ?? null).toBeNull()
+    api.edit('NM-1', { title: 'after the view' })
+    await a.tick()
+    expect(api.requests.filter((request) => request.startsWith('GET /changes')).at(-1)).toBe('GET /changes?after=2')
+    expect(a.rows()).toEqual(['NM-1 after the view todo v2'])
+  } finally { a.close() }
+})
+
 test('a burst drains every has_more page in one poll; an expired cursor rereads and installs the high water', async () => {
   const api = server()
   api.write(make(1), 'create')

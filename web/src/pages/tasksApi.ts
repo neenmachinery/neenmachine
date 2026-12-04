@@ -29,9 +29,11 @@ export type Doc = Audit & { id: string; title: string; body: string; project: Re
 export type Comment = { id: string; body: string; author: Author; created_at: string }
 export type Page<T> = { items: T[]; total: number; limit: number; offset: number }
 export type TicketPage = { items: TicketSummary[]; next_cursor: string | null; has_more: boolean }
-// One row of the /changes cursor feed: what changed, not its new body. Deletes carry no version.
+// One row of the /changes cursor feed: what changed, not its new body. Deletes carry no version; a saved view
+// belongs to no project, so its project_id is ''.
+export const changeTypes = ['project', 'arc', 'ticket', 'doc', 'comment', 'view'] as const
 export type TaskChange = {
-  id: number; entity_type: 'project' | 'arc' | 'ticket' | 'doc' | 'comment'; entity_id: string; project_id: string
+  id: number; entity_type: (typeof changeTypes)[number]; entity_id: string; project_id: string
   op: 'create' | 'update' | 'delete'; version: number | null; occurred_at: string
 }
 export type ChangePage = { items: TaskChange[]; next_cursor: number; has_more: boolean; reset_required: boolean }
@@ -63,7 +65,7 @@ export const isPage = (item: Check): Check => (body) =>
   Array.isArray(body?.items) && body.items.every(item) && count(body?.total) && count(body?.limit) && count(body?.offset)
 export const isTicketPage: Check = (body) => Array.isArray(body?.items) && body.items.every(isTicketSummary) &&
   typeof body?.has_more === 'boolean' && (body.has_more ? text(body.next_cursor) && body.next_cursor !== '' : body.next_cursor === null)
-const isChange: Check = (body) => count(body?.id) && ['project', 'arc', 'ticket', 'doc', 'comment'].includes(body?.entity_type) &&
+const isChange: Check = (body) => count(body?.id) && changeTypes.includes(body?.entity_type) &&
   text(body?.entity_id) && text(body?.project_id) && ['create', 'update', 'delete'].includes(body?.op) &&
   (body?.version === null || count(body?.version)) && time(body?.occurred_at)
 export const isChangePage: Check = (body) => Array.isArray(body?.items) && body.items.every(isChange) && count(body?.next_cursor) &&
