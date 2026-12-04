@@ -64,8 +64,8 @@ const fixtures = [
     },
   },
   {
-    label: 'relay', path: '/relay', sentinel: (page) => page.getByText('no messages in the last 24 hours. messages appear here when a joined agent sends one.', { exact: true }),
-    responses: { '/relay/api/admin/messages': { items: [], next_cursor: null } },
+    label: 'relay', path: '/relay', sentinel: (page) => page.getByText(/^no conversations yet/),
+    responses: Object.fromEntries(['messages', 'joins', 'machines', 'enrollment-tokens'].map(name => [`/relay/api/admin/${name}`, { items: [], next_cursor: null }])),
   },
   {
     label: 'tasks', path: '/tasks', sentinel: (page) => page.getByText('ux route ticket 1', { exact: true }),
