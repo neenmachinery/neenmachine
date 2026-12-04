@@ -1,13 +1,13 @@
-// node web/check/slice-8-live.mjs local
-// SLICE_8_ORIGIN=<authorized origin> node web/check/slice-8-live.mjs live <full sha>
+// node web/check/slice-8-live.mjs local  # synthetic multi-select matrix, active SW
+// SLICE_8_ORIGIN=<authorized origin> node web/check/slice-8-live.mjs live <full sha>  # deployed assets and read-only single-select smoke
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { extname, join } from 'node:path'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium, webkit } from 'playwright'
-import { build } from 'vite'
+import { sameOriginGet, staticType, verifyServedAssets } from './served-assets.mjs'
 
 // On macOS Chromium, Control-click opens the context menu instead of dispatching click.
 const toggleModifier = process.platform === 'darwin' ? 'Meta' : 'Control'
@@ -26,66 +26,115 @@ git('cat-file', '-e', 'HEAD:web/check/slice-8-live.mjs')
 if (!local) assert.equal(head, revision, 'checkout revision mismatch (no live requests made)')
 console.log(`checkout ${head}`)
 
-async function get(path) {
-  const response = await fetch(new URL(path, live), { method: 'GET', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(5000) })
-  assert.ok(response.ok, `live GET ${path} returned ${response.status}`)
-  return response
+const harness = '/check/slice-8-harness.html'
+
+if (local) await localMatrix()
+else {
+  const response = await fetch(new URL('/api/services', live), { method: 'GET', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(5000) })
+  assert.equal(response.status, 200, 'cannot verify server revision')
+  const snapshot = await response.json()
+  assert.ok(!snapshot.error && [revision, revision.slice(0, 7)].includes(snapshot.revision), 'server revision mismatch')
+  console.log(`live revision and ${await verifyServedAssets(live)} deployed assets verified by GET`)
+  await liveSmoke()
 }
 
-const temp = await mkdtemp(join(web, 'node_modules', '.slice-8-'))
-const harness = '/check/slice-8-harness.html'
-let server
-try {
-  if (!local) {
-    const snapshot = await (await get('/api/services')).json()
-    assert.ok(!snapshot.error && [revision, revision.slice(0, 7)].includes(snapshot.revision), 'server revision mismatch')
-    // No production route ever serves the harness. Verify production assets, then exercise the same source in an isolated build.
-    const app = join(temp, 'app')
-    await build({ root: web, logLevel: 'error', build: { outDir: app } })
-    const assets = (await readdir(join(app, 'assets'))).filter((name) => /^(entry-|ListDetail-)|\.css$/.test(name))
-    assert.equal(assets.filter((name) => name.startsWith('ListDetail-')).length, 1)
-    for (const path of ['/sw.js', ...assets.map((name) => `/assets/${name}`)]) {
-      assert.ok(Buffer.from(await (await get(path)).arrayBuffer()).equals(await readFile(join(app, path))), `live bytes differ: ${path}`)
+async function localMatrix() {
+  const { build } = await import('vite')
+  const outDir = await mkdtemp(join(web, 'node_modules', '.slice-8-'))
+  let server
+  try {
+    await build({ root: web, logLevel: 'error', build: { outDir,
+      rolldownOptions: { input: [join(web, 'index.html'), join(web, harness)] } } })
+    const paths = new Map()
+    for (const file of await readdir(outDir, { recursive: true, withFileTypes: true })) {
+      if (file.isFile()) {
+        const path = join(file.parentPath, file.name)
+        paths.set(path.slice(outDir.length), await readFile(path))
+      }
     }
-    console.log('live revision and production assets verified by GET')
-  }
-  const outDir = join(temp, 'harness')
-  await build({ root: web, logLevel: 'error', build: { outDir, rolldownOptions: { input: join(web, harness) } } })
-  const paths = new Map()
-  for (const dir of ['assets', 'pwa']) for (const name of await readdir(join(outDir, dir))) {
-    paths.set(`/${dir}/${name}`, await readFile(join(outDir, dir, name)))
-  }
-  for (const path of [harness, '/sw.js']) paths.set(path, await readFile(join(outDir, path)))
-  const escaped = []
-  const types = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.png': 'image/png' }
-  server = createServer((req, res) => {
-    const path = req.url.split('?')[0]
-    if (req.method !== 'GET' || !paths.has(path)) {
-      escaped.push(`${req.method} ${path}`)
-      res.writeHead(403).end()
-      return
+    const escaped = []
+    server = createServer((req, res) => {
+      const path = req.url.split('?')[0]
+      if (req.method !== 'GET') {
+        escaped.push(`${req.method} ${path}`)
+        res.writeHead(403).end()
+        return
+      }
+      // Match Caddy: missing immutable assets are 404; other SPA paths fall back to index.html.
+      const file = paths.has(path) || path.startsWith('/assets/') ? path : '/index.html'
+      if (!paths.has(file)) return res.writeHead(404).end()
+      res.writeHead(200, { 'Content-Type': staticType(file),
+        'Content-Security-Policy': `default-src 'self'; connect-src ${path === '/sw.js' ? "'self'" : "'none'"}; style-src 'self' 'unsafe-inline'; form-action 'none'` })
+      res.end(paths.get(file))
+    })
+    await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))
+    const origin = `http://127.0.0.1:${server.address().port}`
+    console.log(`local: ${await verifyServedAssets(origin)} assets verified from the served build`)
+    for (const engine of [chromium, webkit]) {
+      const browser = await engine.launch()
+      try {
+        for (const width of [320, 390, 1440]) for (const colorScheme of ['light', 'dark']) {
+          const label = `${engine.name()} ${width} ${colorScheme} reduced motion`
+          console.log(`run ${label}`)
+          await cell(browser, origin, paths, escaped, { viewport: { width, height: 800 }, colorScheme, reducedMotion: 'reduce', hasTouch: width < 700 })
+        }
+      } finally { await browser.close() }
     }
-    res.writeHead(200, { 'Content-Type': types[extname(path)] ?? 'application/octet-stream',
-      'Content-Security-Policy': `default-src 'self'; connect-src ${path === '/sw.js' ? "'self'" : "'none'"}; style-src 'self' 'unsafe-inline'; form-action 'none'` })
-    res.end(paths.get(path))
-  })
-  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))
-  const origin = `http://127.0.0.1:${server.address().port}`
+    assert.deepEqual(escaped, [], 'unexpected network requests')
+    console.log('PASS 12/12, active service worker; 50,000 logical matching ids, 80 loaded rows. Deferred slice 7 is not tested.')
+  } finally {
+    if (server?.listening) await new Promise((resolve) => server.close(resolve))
+    await rm(outDir, { recursive: true, force: true })
+  }
+}
+
+async function liveSmoke() {
   for (const engine of [chromium, webkit]) {
     const browser = await engine.launch()
     try {
-      for (const width of [320, 390, 1440]) for (const colorScheme of ['light', 'dark']) {
-        const label = `${engine.name()} ${width} ${colorScheme} reduced motion`
-        console.log(`run ${label}`)
-        await cell(browser, origin, paths, escaped, { viewport: { width, height: 800 }, colorScheme, reducedMotion: 'reduce', hasTouch: width < 700 })
-      }
+      // The deployed SW is parsed, not executed. The active-SW matrix is local only.
+      const context = await browser.newContext({ serviceWorkers: 'block' })
+      const blocked = []
+      await context.routeWebSocket('**/*', (socket) => {
+        blocked.push('WebSocket')
+        return socket.close()
+      })
+      await context.route('**/*', async (route) => {
+        const request = route.request()
+        const url = new URL(request.url())
+        if (request.method() !== 'GET' || url.origin !== live.origin) {
+          blocked.push('non-GET or cross-origin request')
+          return route.abort()
+        }
+        try {
+          const res = await sameOriginGet(url)
+          const headers = Object.fromEntries(res.headers)
+          delete headers['content-encoding']
+          delete headers['content-length']
+          await route.fulfill({ status: res.status, headers, body: Buffer.from(await res.arrayBuffer()) })
+        } catch {
+          blocked.push('same-origin GET failed')
+          await route.abort()
+        }
+      })
+      const page = await context.newPage()
+      const errors = []
+      page.on('pageerror', () => errors.push('browser runtime error'))
+      page.setDefaultTimeout(4000)
+      assert.equal((await page.goto(live.href))?.status(), 200)
+      const home = page.locator('main.home')
+      await home.getByRole('heading', { name: 'home', exact: true }).waitFor()
+      await page.getByRole('navigation', { name: 'pages' }).waitFor()
+      const dashboard = home.locator('.list-column a[data-id="dashboard"]')
+      await dashboard.click()
+      const detail = home.locator('.detail-panel')
+      await detail.getByText('deployed', { exact: true }).waitFor()
+      await page.keyboard.press('Escape')
+      await detail.waitFor({ state: 'hidden' })
+      assert.deepEqual([...blocked, ...errors], [], 'live browser smoke failed request or runtime checks')
+      console.log(`PASS ${engine.name()} deployed shell and dashboard single-select (read-only)`)
     } finally { await browser.close() }
   }
-  assert.deepEqual(escaped, [], 'unexpected network requests')
-  console.log('PASS 12/12, active service worker; 50,000 logical matching ids, 80 loaded rows. Deferred slice 7 is not tested.')
-} finally {
-  if (server?.listening) await new Promise((resolve) => server.close(resolve))
-  await rm(temp, { recursive: true, force: true })
 }
 
 async function cell(browser, origin, paths, escaped, options) {
