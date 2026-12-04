@@ -167,7 +167,8 @@ async function cell(browser, origin, paths, escaped, options) {
     const selectedIds = () => page.locator('.list-select-row[aria-pressed=true]').evaluateAll((nodes) => nodes.map((node) => node.dataset.id))
     const selected = async (...ids) => assert.deepEqual(await selectedIds(), ids.map(String))
     await count(0)
-    assert.equal(await page.locator('.list-select-row').count(), 80)
+    // The harness column does not scroll, so the windowed list renders every row once it has measured them.
+    await page.waitForFunction(() => document.querySelectorAll('.list-select-row').length === 80)
     await row(2).click()
     await selected(2)
     await row(4).evaluate((node) => node.addEventListener('contextmenu', () => {
