@@ -262,18 +262,28 @@ dd { margin: 0; }
   position: relative; display: grid; grid-auto-flow: column; grid-template-columns: minmax(0, 1fr); align-items: center;
   min-height: var(--row-height); border-bottom: 1px solid var(--line-soft); font-size: 13px;
 }
-.row > a {
+.row > :is(a, .list-select-row) {
   display: flex; align-items: center; gap: 10px; min-width: 0; min-height: var(--row-height); padding: 0 12px 0 var(--gutter);
   color: var(--fg); font-weight: 500; text-decoration: none;
   /* Keys scroll the selected link into view below the sticky day label, with at least one row (two-line rows too) to spare below. */
   scroll-margin: var(--group-label-height) 0 calc(var(--row-height) * 1.5);
 }
 /* The whole row is the link's target; the meta cells sit under its hit area. */
-.row > a::after { content: ''; position: absolute; inset: 0; }
-.row > a:focus-visible { outline: none; }
-.row:has(> a:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
-.row > :not(a) { pointer-events: none; }
-.row > :last-child:not(a) { padding-right: var(--gutter); }
+.row > :is(a, .list-select-row)::after { content: ''; position: absolute; inset: 0; }
+.row > :is(a, .list-select-row):focus-visible { outline: none; }
+.row:has(> :is(a, .list-select-row):focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+.row > :not(a, .list-select-row) { pointer-events: none; }
+.row > :last-child:not(a, .list-select-row) { padding-right: var(--gutter); }
+.list-select-row { border: 0; background: none; text-align: start; font: inherit; cursor: pointer; touch-action: manipulation; }
+.list-bulk {
+  position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  padding: 6px var(--gutter); border-bottom: 1px solid var(--line-soft); background: var(--bg); font-variant-numeric: tabular-nums;
+}
+.list-bulk [aria-pressed=true] { background: var(--bg-selected); }
+@media (max-width: 700px), (pointer: coarse) {
+  .row > .list-select-row { min-height: var(--target); }
+  .list-bulk { --target-pointer: var(--target); }
+}
 .row.selected { background: var(--bg-selected); }
 @media (hover: hover) { .row:not(.selected):hover { background: var(--bg-hover); } }
 .row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

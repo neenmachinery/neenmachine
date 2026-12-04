@@ -3,6 +3,7 @@ import { useLocation, useNavigate, useNavigationType, useSearchParams } from 're
 import { intentPrefetch, useIntent } from './intentPrefetch'
 import { ResizeHandle } from './AppShell'
 import { Icon, ignoreHotkey } from './ui'
+import { useListSelection, type ListSelection } from './useListSelection'
 
 const phone = '(max-width: 700px)'
 // The panel overlays the list here; style.css uses the same width and the same caps (85%, else 60%).
@@ -13,7 +14,7 @@ const scrolled = new Map<string, number>()
 
 type PrefetchItem = (id: string) => Promise<unknown> | void
 
-type RowProps<T> = { item: T; href: string; selected: boolean; tabbable: boolean; title: (item: T) => ReactNode; meta: (item: T) => ReactNode; prefetchItem?: PrefetchItem }
+type RowProps<T> = { item: T; href?: string; selected: boolean; tabbable: boolean; title: (item: T) => ReactNode; meta: (item: T) => ReactNode; prefetchItem?: PrefetchItem }
 
 // `?tab=` is the open panel's view. It belongs to the selected row, so choosing another row (or none) drops it.
 export function selectId(params: URLSearchParams, id: string | null) {
@@ -63,7 +64,9 @@ const Row = memo(function Row({ item, href, selected, tabbable, title, meta, pre
   const intent = useIntent(observe)
   return (
     <li className={selected ? 'row selected' : 'row'}>
-      <a {...intent} href={href} data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-current={selected || undefined}>{title(item)}</a>
+      {href === undefined
+        ? <button {...intent} type="button" className="list-select-row" data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-pressed={selected}>{title(item)}</button>
+        : <a {...intent} href={href} data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-current={selected || undefined}>{title(item)}</a>}
       {meta(item)}
     </li>
   )
@@ -79,7 +82,7 @@ const Row = memo(function Row({ item, href, selected, tabbable, title, meta, pre
 // The list is one tab stop (the selected row, else the first), so tab goes from the list to the panel.
 // With `group`, consecutive rows with the same group name sit under one sticky heading.
 // `children` follow the rows in the list column (load more, errors).
-export function ListDetail<T extends { id: string }>({ items, title, meta, panel, href, link, group, backLabel, children, prefetchItem }: {
+export function ListDetail<T extends { id: string }>({ items: input, title, meta, panel, href, link, group, backLabel, children, prefetchItem, ...selection }: {
   items: T[]
   title: (item: T) => ReactNode
   meta: (item: T) => ReactNode
@@ -94,7 +97,14 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
   prefetchItem?: PrefetchItem
   backLabel?: string
   children?: ReactNode
-}) {
+} & ListSelection) {
+  const multiple = selection.selectionMode === 'multiple' ? selection : null
+  const items = useMemo(() => {
+    if (!multiple) return input
+    const seen = new Set<string>()
+    return input.filter(({ id }) => !seen.has(id) && !!seen.add(id))
+  }, [input, !!multiple])
+  const order = useMemo(() => multiple ? items.map(({ id }) => id) : [], [items, !!multiple])
   const [params, setParams] = useSearchParams()
   const navigate = useNavigate()
   const { pathname, key } = useLocation()
@@ -120,7 +130,8 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
   }
 
   const replace = (id: string | null) => setParams(selectId(params, id), { replace: true, preventScrollReset: true })
-  const row = (id: string) => list.current?.querySelector<HTMLAnchorElement>(`a[data-id="${CSS.escape(id)}"]`)
+  const row = (id: string) => list.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)
+  const bulk = useListSelection(multiple, order, row)
 
   // Keep the selected row in view; on a phone, move focus into the sheet that now covers the list (the sheet
   // itself, not its close button, so a deep link or a tap shows no focus ring).
@@ -136,7 +147,7 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
       row(selected)?.scrollIntoView({ block: 'nearest' })
       if (onPhone) side.current?.focus({ preventScroll: true })
     } else if (previous && (onPhone || document.activeElement === document.body || document.activeElement === list.current)) {
-      const fallback = backLabel ? list.current?.querySelector<HTMLAnchorElement>('a[tabindex="0"]') ?? list.current : null
+      const fallback = backLabel ? list.current?.querySelector<HTMLElement>('[data-id][tabindex="0"]') ?? list.current : null
       const target = row(previous) ?? fallback
       target?.focus()
     }
@@ -156,6 +167,7 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
         replace(null)
         return
       }
+      if (multiple) return
       const index = items.findIndex(({ id }) => id === chosen.current)
       if (event.key === 'Enter') {
         const link = target.closest('a, button')
@@ -213,7 +225,13 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
 
   // Follow a plain click on a row link in place; modified clicks keep the browser's new tab or window.
   const follow = (event: MouseEvent) => {
-    const link = (event.target as Element).closest<HTMLAnchorElement>('a[data-id]')
+    const target = event.target as Element
+    if (multiple) {
+      const id = target.closest<HTMLButtonElement>('.list-select-row')?.dataset.id
+      if (id !== undefined && !event.defaultPrevented) bulk.selectMode(event, id)
+      return
+    }
+    const link = target.closest<HTMLAnchorElement>('a[data-id]')
     if (!link || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     event.preventDefault()
     const to = link.getAttribute('href')!
@@ -221,7 +239,7 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
   }
   const select = (id: string) => `${pathname}?${selectId(params, id)}`
 
-  const tabbable = items.some(({ id }) => id === selected) ? selected : items[0]?.id
+  const tabbable = multiple ? bulk.tabbable : listed ? selected : items[0]?.id
   // Like `title` and `meta`, `group` must depend on the item alone: groups are redone only for new items.
   const groups = useMemo(() => {
     const groups: [string, T[]][] = []
@@ -235,13 +253,17 @@ export function ListDetail<T extends { id: string }>({ items, title, meta, panel
 
   return (
     <div ref={root} className={selected ? 'list-detail open' : 'list-detail'}>
-      <div ref={list} className="list-column" tabIndex={-1} onClick={follow} onScroll={(event) => { top.current = event.currentTarget.scrollTop }}>
+      <div ref={list} className="list-column" tabIndex={-1} onClick={follow}
+        onFocus={multiple ? bulk.onFocus : undefined} onBlur={multiple ? bulk.onBlur : undefined}
+        onKeyDown={multiple ? (event) => bulk.keyDown(event, (id) => setParams(selectId(params, id), { preventScrollReset: true })) : undefined} onScroll={(event) => { top.current = event.currentTarget.scrollTop }}>
+        {bulk.bar}
         {groups.map(([name, rows], index) => (
           <section key={index}>
             {group && <h2 className="group-label">{name}</h2>}
             <ul className="rows">
               {rows.map((item) => (
-                <Row key={item.id} item={item} href={link?.(item) ?? select(item.id)} selected={item.id === selected}
+                <Row key={item.id} item={item} href={multiple ? undefined : link?.(item) ?? select(item.id)}
+                  selected={bulk.ids ? bulk.ids.has(item.id) : item.id === selected}
                   tabbable={item.id === tabbable} title={title} meta={meta} prefetchItem={prefetchItem} />
               ))}
             </ul>
