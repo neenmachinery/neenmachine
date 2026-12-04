@@ -453,8 +453,10 @@ class Deploy:
         assert cap["integrity"] == ["ok"] and cap["fk"] == [], summary(cap)
         names = {(r[0], r[1]) for r in cap["schema"]}
         assert not names & ADDED, "new objects already present"
+        # A restore leaves the target's unheld lock file; only a holder is wrong.
         lock = self.db.parent / "scheduler.lock"
-        assert not lock.exists(), "scheduler.lock already exists"
+        held = run("/usr/sbin/lsof", "-t", str(lock), check=False).stdout.split()
+        assert not held, f"scheduler.lock held by {held}"
         note(f"preflight PASS: free {free >> 30} GiB; live capture {summary(cap)}")
 
     def restore(self, snap, parts, cap):
