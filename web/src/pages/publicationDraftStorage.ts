@@ -4,6 +4,7 @@ export type DraftFields = {
   name: string
   title: string
   step: 1 | 2 | 3
+  awaitingResult?: boolean
 }
 export type SavedDraft = DraftFields & { version: string; savedAt: number }
 const week = 7 * 24 * 60 * 60 * 1000
@@ -20,12 +21,12 @@ export function publicationDraftStorage(storage: Pick<Storage, 'getItem' | 'setI
         if (d && typeof d.savedAt === 'number' && d.savedAt <= now && now - d.savedAt < week &&
           typeof d.version === 'string' && ['', 'upload', 'artifact', 'folder'].includes(d.kind) &&
           typeof d.source === 'string' && typeof d.name === 'string' && typeof d.title === 'string' &&
-          [1, 2, 3].includes(d.step)) return d
+          [1, 2, 3].includes(d.step) && (d.awaitingResult === undefined || typeof d.awaitingResult === 'boolean')) return d
         storage.removeItem(key)
       } catch { /* Storage may be unavailable; the in-memory draft remains editable. */ }
     },
-    save({ version, savedAt, kind, source, name, title, step }: SavedDraft) {
-      try { storage.setItem(key, JSON.stringify({ version, savedAt, kind, source, name, title, step })) } catch {}
+    save({ version, savedAt, kind, source, name, title, step, awaitingResult }: SavedDraft) {
+      try { storage.setItem(key, JSON.stringify({ version, savedAt, kind, source, name, title, step, awaitingResult })) } catch {}
     },
     clear() { try { storage.removeItem(key) } catch {} },
   }

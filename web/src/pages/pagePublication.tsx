@@ -72,10 +72,11 @@ export function Publication({ command, onClose, onSaved }: {
 
   const label = replace ? 'replace page' : 'publish page'
   const sourceReady = draft.kind === 'upload' ? !!file : !!draft.source
-  const unknown = write.error instanceof UnknownWrite
+  const unknown = !write.isPending && !!draft.awaitingResult
   const conflict = write.error instanceof ArtifactRefusal && write.error.status === 409
   const missing = !!replace && !!query.data && !server
-  const blocked = !online || write.isPending || stale || missing || unknown
+  const uncertainServer = conflict && !!replace && query.isError
+  const blocked = !online || write.isPending || stale || missing || unknown || uncertainServer
 
   function submit(event: FormEvent, saved: (page: PublishedPage) => void) {
     event.preventDefault()
@@ -86,12 +87,18 @@ export function Publication({ command, onClose, onSaved }: {
     const title = draft.title.trim()
     if (!replace && !title) return
     const source = draft.kind === 'upload' ? uploadSource(file!, replace ? undefined : title) : { kind: draft.kind, id: draft.source, title }
+    edit({ awaitingResult: true })
     flush()
-    write.mutate({ source, replace: server ?? replace }, { onSuccess: page => {
-      if (!page) return
-      clear()
-      saved(page)
-    } })
+    write.mutate({ source, replace: server ?? replace }, {
+      onSuccess: page => {
+        if (!page) return
+        clear()
+        saved(page)
+      },
+      onError: error => {
+        if (!(error instanceof UnknownWrite)) { edit({ awaitingResult: false }); flush() }
+      },
+    })
   }
 
   return <>
@@ -104,10 +111,11 @@ export function Publication({ command, onClose, onSaved }: {
       }))}>
         {!online && <p role="status">{pagesOffline}</p>}
         {missing && <p role="alert">this page is no longer published. the replacement draft was not saved to the server.</p>}
-        {write.error && <div className="form-error" role="alert">
-          <p>{conflict ? `server conflict: ${write.error.message}` : write.error.message} your draft is kept.</p>
-          {(conflict || unknown) && <p>{server ? <>current published page: {server.title}, updated <Time iso={server.updated_at} />.</>
-            : 'check the publication list for current server content.'}</p>}
+        {(write.error || unknown) && <div className="form-error" role="alert">
+          <p>{unknown ? 'status unknown. check published pages before retrying.' : conflict ? `server conflict: ${write.error?.message}` : write.error?.message} your draft is kept.</p>
+          {uncertainServer ? <button type="button" className="button" onClick={() => void query.refetch()}>retry page refresh</button> : (conflict || unknown) && <p>{server ? <>current published page: {server.title}, updated <Time iso={server.updated_at} />.</>
+            : 'the publication list shows server content, not this draft.'}</p>}
+          {unknown && <button type="button" className="button" onClick={() => { write.reset(); edit({ awaitingResult: false }) }}>i checked published pages</button>}
         </div>}
         {stale ? <div className="publication-review">
           <p>draft saved <Time iso={new Date(draft.savedAt).toISOString()} />. its server version differs from the current page.</p>

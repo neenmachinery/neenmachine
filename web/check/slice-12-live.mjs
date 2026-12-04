@@ -366,6 +366,10 @@ async function manage(page, app, state, name) {
   state.outcome = 'unknown'
   await click(retry, 'replace page')
   await visible(retry.getByRole('alert').filter({ hasText: /status unknown.*your draft is kept/ }))
+  await click(retry, 'close and keep draft')
+  await hidden(retry)
+  await click(page, 'replace…')
+  await visible(retry.getByRole('alert').filter({ hasText: /status unknown.*your draft is kept/ }))
   assert.ok(await button(retry, 'replace page').count() === 0 || await button(retry, 'replace page').isDisabled())
   await click(retry, 'discard draft')
   await click(retry, 'cancel')

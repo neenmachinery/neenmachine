@@ -35,7 +35,7 @@ export function usePublicationDraft(entity: string, version: string, initial: Dr
   useEffect(() => flush, [])
 
   function edit(fields: Partial<DraftFields>) {
-    const next = { ...draft, ...fields, version, savedAt: Date.now() }
+    const next = { ...(pending.current ?? draft), ...fields, version, savedAt: Date.now() }
     setDraft(next)
     setDirty(true)
     pending.current = next

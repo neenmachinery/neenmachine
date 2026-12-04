@@ -28,10 +28,10 @@ export function usePages(search = '', enabled = true) {
 type Write = { source: PageSource; replace?: PublishedPage } | { revoke: PublishedPage }
 
 async function refresh(client: QueryClient) {
-  if (!onlineManager.isOnline()) return false
+  if (!onlineManager.isOnline()) return
   await client.cancelQueries(pages)
   await client.invalidateQueries({ queryKey: pages.queryKey, refetchType: 'none' })
-  return client.fetchQuery(pages).then(() => true, () => false)
+  await client.fetchQuery(pages).catch(() => {})
 }
 
 export function pageWrites(client: QueryClient) {
@@ -54,10 +54,9 @@ export function pageWrites(client: QueryClient) {
           if (error.status === 409) await refresh(client)
           throw error
         }
-        const unknown = new UnknownWrite(error)
-        await refresh(client)
         // A read can show current content, but cannot attribute a change to this request.
-        throw unknown
+        await refresh(client)
+        throw new UnknownWrite(error)
       }
       await client.cancelQueries(pages)
       const id = 'revoke' in write ? write.revoke.id : saved!.id
