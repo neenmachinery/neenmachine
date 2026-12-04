@@ -855,23 +855,34 @@ def bulk_edit_tickets(edit: TicketBulkEdit, author: Author):
                 outcomes.append({"key": item.key, "outcome": "updated"})
             except TaskError as exc:
                 outcome = {409: "conflict", 404: "not_found"}.get(exc.status, "invalid")
-                outcomes.append({"key": item.key, "outcome": outcome, **exc.body})
+                body = dict(exc.body)
+                if body.get("current"):
+                    # A 200-ticket refusal must not echo every ticket body.
+                    body["current"] = {
+                        k: v for k, v in body["current"].items() if k != "body"
+                    }
+                outcomes.append({"key": item.key, "outcome": outcome, **body})
                 refusals.append(exc)
         if refusals:
-            failed = [i for i in outcomes if i["outcome"] != "updated"]
-            for item in outcomes:
-                if item["outcome"] == "updated":
-                    item["outcome"] = "not_applied"
-            raise TaskError(
-                refusals[0].status,
-                refusals[0].body["code"],
-                ", ".join(f"{i['key']} {i['outcome']}" for i in failed)
-                + "; no ticket was changed.",
-                items=outcomes,
-            )
+            raise _bulk_refusal(outcomes, refusals)
         for item in outcomes:
             item["ticket"] = _ticket_resource(db, _ticket(db, item["key"]))
         return {"items": outcomes}
+
+
+def _bulk_refusal(outcomes, refusals):
+    """The first refusal's status and code, naming each failed ticket; nothing was applied."""
+    failed = [i for i in outcomes if i["outcome"] != "updated"]
+    for item in outcomes:
+        if item["outcome"] == "updated":
+            item["outcome"] = "not_applied"
+    return TaskError(
+        refusals[0].status,
+        refusals[0].body["code"],
+        ", ".join(f"{i['key']} {i['outcome']}" for i in failed)
+        + "; no ticket was changed.",
+        items=outcomes,
+    )
 
 
 def _bulk_patch(db, row, version, changes: BulkTicketChanges):

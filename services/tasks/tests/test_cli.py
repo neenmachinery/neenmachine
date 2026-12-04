@@ -720,8 +720,8 @@ class TestCLI(unittest.TestCase):
         self.assertEqual((proc.returncode, proc.stdout), (4, ""))
         self.assertEqual(
             proc.stderr,
-            "tk: NM-13 conflict; no ticket was changed. fix: no ticket was changed; "
-            "drop or fix the tickets the error names and retry.\n",
+            "tk: NM-13 conflict; no ticket was changed. fix: rerun to use the "
+            "current versions, or drop the tickets the error names.\n",
         )
         self.expect("GET", "/tickets/NM-12")
         self.expect(

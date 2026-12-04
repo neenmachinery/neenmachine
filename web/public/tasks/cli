@@ -264,7 +264,7 @@ def api_error(response, show):
     if code == "stale_update" and show:
         fix = f"run '{show}', merge your change, and retry."
     if "items" in body:
-        fix = "no ticket was changed; drop or fix the tickets the error names and retry."
+        fix = "rerun to use the current versions, or drop the tickets the error names."
     return Failure(
         exit_code,
         code if isinstance(code, str) else "http_error",

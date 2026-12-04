@@ -1056,7 +1056,9 @@ def test_bulk_edit_is_all_or_nothing_with_per_item_outcomes(client, database):
     assert [i["key"] for i in error["items"]] == ["NM-1", "NM-2", "NM-404", "XY-1"]
     assert outcomes["NM-1"] == {"key": "NM-1", "outcome": "not_applied"}
     assert outcomes["NM-2"]["outcome"] == "conflict"
-    assert outcomes["NM-2"]["current"] == stale
+    assert outcomes["NM-2"]["current"] == {
+        k: v for k, v in stale.items() if k != "body"
+    }
     assert outcomes["NM-404"]["code"] == "ticket_not_found"
     assert outcomes["XY-1"]["code"] == "arc_project_mismatch"
     assert other["version"] == 1
@@ -1087,7 +1089,9 @@ def test_bulk_edit_retry_after_success_conflicts_without_reapplying(client, data
     changes, feed = task_changes(database), result(client.get(EVENTS))
     retried = bulk(client, expect=409, **request)
     assert [i["outcome"] for i in retried["items"]] == ["conflict", "conflict"]
-    assert [i["current"] for i in retried["items"]] == [i["ticket"] for i in applied]
+    assert [i["current"] for i in retried["items"]] == [
+        {k: v for k, v in i["ticket"].items() if k != "body"} for i in applied
+    ]
     assert task_changes(database) == changes
     assert result(client.get(EVENTS)) == feed
 
