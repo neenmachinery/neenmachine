@@ -121,7 +121,10 @@ async function check(browser, width, colorScheme) {
     const homeHeader = await geometry('home', 'home')
     await page.waitForFunction(() => navigator.serviceWorker.controller?.state === 'activated')
     homeModule()
-    await visible(page.getByRole('button', { name: 'checking…' }))
+    try { await visible(page.getByRole('button', { name: 'checking…' })) }
+    catch (error) {
+      throw new Error(`Home did not reach its Query pending state: ${await page.locator('main').innerText()}; reads=${count('/api/services')}; module=${count('dashboard')}`, { cause: error })
+    }
     assert.deepEqual(await geometry('home', 'home'), homeHeader)
     homeRead()
     await visible(row)
@@ -212,7 +215,8 @@ async function check(browser, width, colorScheme) {
       assert.equal(count('/artifacts/api/fixtures/raw'), 0, 'row intent fetches metadata, not a preview')
       await detail.press('Enter')
       detailRead()
-      await visible(page.getByRole('region', { name: 'preview' }))
+      await visible(page.locator('.detail-panel').getByRole('heading', { name: file.name }))
+      await page.getByRole('button', { name: 'close preview' }).click()
       assert.equal(count(metadata), 1, 'selection uses the same pending metadata read')
     }
     const projects = hold('/tasks/api/projects')
