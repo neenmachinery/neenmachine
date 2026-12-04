@@ -1214,6 +1214,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .tasks .list-detail { flex: 1; min-height: 0; }
 .tasks .list-column { height: 100%; overflow: auto; }
 .tasks-views { display: flex; gap: 2px; }
+.tasks-tickets { display: contents; }
+.tasks-feed { display: inline-flex; align-items: center; font-size: 12px; }
 .tasks-views a[aria-current] { background: var(--bg-selected); color: var(--fg); }
 .tasks-label-filter { width: 8rem; }
 .tasks-label-error { order: 1; flex-basis: 100%; margin: 0; }
