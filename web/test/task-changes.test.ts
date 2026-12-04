@@ -26,8 +26,16 @@ function server() {
   const requests: string[] = []
   // A cursor keeps the queue position of the row it was made from, as the server's keyset cursor does.
   const cursors = new Map<string, Ticket>()
+  // As the server writes them: delete, trash and purge carry no version; restore carries the restored version.
   const log = (ticket: Ticket, op: TaskChange['op']) => changes.push({ id: changes.length + 1, entity_type: 'ticket', entity_id: ticket.id,
-    project_id: projectId, op, version: op === 'create' || op === 'update' ? ticket.version : null, occurred_at: time })
+    project_id: projectId, op, version: ['delete', 'trash', 'purge'].includes(op) ? null : ticket.version, occurred_at: time })
+  // Arcs by id; a ticket keeps its arc while the arc is in the trash and reads as unassigned.
+  const arcs = new Map<string, { id: string; title: string; status: 'active'; trashed: boolean }>()
+  const arcOf = (ticket: Ticket) => ticket.arc && !arcs.get(ticket.arc.id)?.trashed ? ticket.arc : null
+  const arcWrite = (id: string, op: 'trash' | 'restore') => {
+    arcs.get(id)!.trashed = op === 'trash'
+    changes.push({ id: changes.length + 1, entity_type: 'arc', entity_id: id, project_id: projectId, op, version: op === 'restore' ? 1 : null, occurred_at: time })
+  }
   const write = (ticket: Ticket, op: TaskChange['op'] = 'update') => {
     if (op === 'delete' || op === 'trash' || op === 'purge') tickets.delete(ticket.key)
     else tickets.set(ticket.key, ticket)
@@ -51,17 +59,25 @@ function server() {
     if (route === '/tickets') {
       // Pages by limit; the cursor is the key of the last row returned; `id`, `status` and `q` keep only matching tickets.
       const limit = Number(url.searchParams.get('limit')), after = url.searchParams.get('cursor'), ids = url.searchParams.get('id')?.split(',')
-      const status = url.searchParams.get('status')?.split(','), q = url.searchParams.get('q')
+      const status = url.searchParams.get('status')?.split(','), q = url.searchParams.get('q'), arc = url.searchParams.get('arc')
+      if (arc && arc !== 'none' && (!arcs.has(arc) || arcs.get(arc)!.trashed)) return Response.json({ code: 'arc_not_found', detail: 'gone' }, { status: 404 })
       const all = [...tickets.values()].sort(queue)
         .filter((ticket) => !after || queue(ticket, cursors.get(after)!) > 0)
         .filter((ticket) => !ids || ids.includes(ticket.id))
         .filter((ticket) => (!status || status.includes(ticket.status)) && (!q || ticket.title.includes(q)))
-      const items = all.slice(0, limit).map(({ body: _b, links: _l, created_by: _c, updated_by: _u, ...summary }) => summary)
+        .filter((ticket) => !arc || (arc === 'none' ? !arcOf(ticket) : arcOf(ticket)?.id === arc))
+      const items = all.slice(0, limit).map(({ body: _b, links: _l, created_by: _c, updated_by: _u, ...summary }) => ({ ...summary, arc: arcOf(summary as Ticket) }))
       const more = all.length > limit
       if (more) cursors.set(items.at(-1)!.key, tickets.get(items.at(-1)!.key)!)
       return Response.json({ items, next_cursor: more ? items.at(-1)!.key : null, has_more: more })
     }
     if (route === '/projects/NM') return Response.json(project)
+    if (route.startsWith('/arcs/')) {
+      const { trashed, ...arc } = arcs.get(route.split('/')[2])!
+      if (trashed) return Response.json({ code: 'arc_not_found', detail: 'gone' }, { status: 404 })
+      return Response.json({ ...arc, description: '', version: 1, project: { id: projectId, key: 'NM', name: project.name },
+        progress: { done: 0, total: 0 }, created_at: time, updated_at: time, created_by: author, updated_by: author })
+    }
     const key = decodeURIComponent(route.split('/')[2])
     if (!tickets.has(key)) return Response.json({ code: 'ticket_not_found', detail: 'gone' }, { status: 404 })
     if (init.method === 'PATCH') {
@@ -69,14 +85,14 @@ function server() {
       if (version !== tickets.get(key)!.version) return Response.json({ code: 'stale_update', detail: 'stale', current: tickets.get(key) }, { status: 409 })
       edit(key, fields)
     }
-    return Response.json(tickets.get(key))
+    return Response.json({ ...tickets.get(key)!, arc: arcOf(tickets.get(key)!) })
   }) as typeof fetch
   const rename = (name: string) => {
     project.name = name
     changes.push({ id: changes.length + 1, entity_type: 'project', entity_id: projectId, project_id: projectId, op: 'update', version: 2, occurred_at: time })
   }
   return {
-    tickets, changes, requests, write, edit, rename,
+    tickets, changes, requests, write, edit, rename, arcs, arcWrite,
     prune: () => { pruned = changes.length },
     fail: (value: boolean) => { failing = value },
   }
@@ -100,6 +116,7 @@ async function tab(start: number | null, { atTop = () => true, dirty = (_key: st
     },
   })
   const rows = () => list.getCurrentResult().data!.flatMap((page) => page!.items.map(({ key, title, status, version }) => `${key} ${title} ${status} v${version}`))
+  const labels = () => list.getCurrentResult().data!.flatMap((page) => page!.items.map(({ key, arc }) => `${key} ${arc?.title ?? '-'}`))
   const names = () => list.getCurrentResult().data!.flatMap((page) => page!.items.map(({ project }) => project.name))
   // Run the newest pending timer, as the clock would, and wait for its poll to schedule the next one.
   const tick = async () => {
@@ -107,7 +124,7 @@ async function tab(start: number | null, { atTop = () => true, dirty = (_key: st
     timers.at(-1)!.run()
     await until(() => timers.length > count)
   }
-  return { client, feed, timers, states, rows, names, tick, refetch: () => list.refetch(), detail: () => detail.getCurrentResult().data,
+  return { client, feed, timers, states, rows, labels, names, tick, refetch: () => list.refetch(), detail: () => detail.getCurrentResult().data,
     close: () => { feed.stop(); off.forEach((stop) => stop()); client.clear() } }
 }
 
@@ -200,6 +217,81 @@ test('trash, purge and restore rows keep the feed polling: a trashed ticket leav
     expect(lastRead()).toBe('GET /changes?after=6')
     expect(a.rows()).toEqual([])
   } finally { a.close() }
+})
+
+test('a restore newer than the loaded row shows that version; a detail a trash emptied reads again on restore', async () => {
+  const api = server()
+  api.write(make(1), 'create')
+  const a = await tab(1)
+  try {
+    await until(() => a.timers.length === 1)
+    // One page holds update v2, trash and restore: only the restore (v2) reaches the handler.
+    api.edit('NM-1', { title: 'renamed' })
+    api.write(api.tickets.get('NM-1')!, 'trash')
+    api.write({ ...make(1), title: 'renamed', version: 2 }, 'restore')
+    await a.tick()
+    expect(a.rows()).toEqual(['NM-1 renamed todo v2'])
+
+    api.write(api.tickets.get('NM-1')!, 'trash')
+    await a.tick()
+    expect(a.detail()).toBeNull()
+    api.write({ ...make(1), title: 'renamed', version: 2 }, 'restore')
+    await a.tick()
+    expect(a.detail()?.title).toBe('renamed')
+  } finally { a.close() }
+})
+
+test('arc trash and restore move its tickets through arc filters and count tickets, never the arc', async () => {
+  const api = server()
+  const arcA = { id: 'a'.repeat(32), title: 'arc a', status: 'active' as const }, arcB = { id: 'b'.repeat(32), title: 'arc b', status: 'active' as const }
+  for (const arc of [arcA, arcB]) api.arcs.set(arc.id, { ...arc, trashed: false })
+  for (let n = 1; n <= 3; n++) api.write(make(n, { arc: arcA }), 'create')
+  api.write(make(4), 'create')
+  // Scrolled down an unassigned list; the open detail NM-1 is the tab's only row of arc a.
+  const a = await tab(4, { atTop: () => false, list: '/tickets?limit=50&project=NM&arc=none' })
+  try {
+    await until(() => a.timers.length === 1)
+    expect(a.labels()).toEqual(['NM-4 -'])
+
+    api.arcWrite(arcA.id, 'trash')
+    await a.tick()
+    expect(a.detail()?.arc).toBeNull()
+    expect(a.states.at(-1)?.updates).toBe(1)
+    await a.feed.showUpdates()
+    expect(a.labels()).toEqual(['NM-4 -', 'NM-3 -', 'NM-2 -', 'NM-1 -'])
+
+    api.arcWrite(arcA.id, 'restore')
+    await a.tick()
+    expect(a.labels()).toEqual(['NM-4 -', 'NM-3 arc a', 'NM-2 arc a', 'NM-1 arc a'])
+    expect(a.detail()?.arc?.title).toBe('arc a')
+    expect(a.states.at(-1)?.updates).toBe(3)
+    await a.feed.showUpdates()
+    expect(a.labels()).toEqual(['NM-4 -'])
+
+    // A restored arc that holds none of the loaded rows changes nothing.
+    api.arcWrite(arcB.id, 'trash')
+    api.arcWrite(arcB.id, 'restore')
+    await a.tick()
+    expect(a.labels()).toEqual(['NM-4 -'])
+    expect(a.states.at(-1)?.updates).toBe(0)
+  } finally { a.close() }
+})
+
+test('trash and purge drop a buffered update of that ticket', async () => {
+  for (const op of ['trash', 'purge'] as const) {
+    const api = server()
+    for (let n = 1; n <= 2; n++) api.write(make(n), 'create')
+    const a = await tab(2, { atTop: () => false })
+    try {
+      await until(() => a.timers.length === 1)
+      api.edit('NM-2', { status: 'done' })
+      await a.tick()
+      expect(a.states.at(-1)?.updates).toBe(1)
+      api.write(api.tickets.get('NM-2')!, op)
+      await a.tick()
+      expect(a.states.at(-1)?.updates).toBe(0)
+    } finally { a.close() }
+  }
 })
 
 test('a burst drains every has_more page in one poll; an expired cursor rereads and installs the high water', async () => {
