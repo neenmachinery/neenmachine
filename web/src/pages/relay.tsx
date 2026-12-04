@@ -1,4 +1,4 @@
-import { memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Component as ReactComponent, memo, type RefObject, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useSearchParams } from 'react-router'
 import { Dialog, openDialog } from '../Dialog'
 import { ListDetail } from '../ListDetail'
@@ -67,27 +67,6 @@ function DetailStatus({ relay }: { relay: Relay }) {
 function Thread({ pair, relay }: { pair: Conversation; relay: Relay }) {
   const scroll = useRef<HTMLDivElement>(null)
   const top = useRef<HTMLDivElement>(null)
-  const anchor = useRef<{ id?: string; y?: number; bottom: boolean }>(null)
-  const capture = () => {
-    const box = scroll.current!
-    const rect = box.getBoundingClientRect()
-    const first = [...box.querySelectorAll<HTMLElement>('[data-message]')].find(row => row.getBoundingClientRect().bottom > rect.top)
-    anchor.current = { id: first?.dataset.message, y: first ? first.getBoundingClientRect().top - rect.top : undefined,
-      bottom: box.scrollHeight - box.clientHeight - box.scrollTop < 24 }
-  }
-  const latest = useRef(pair.latest.id)
-  useLayoutEffect(() => {
-    const box = scroll.current!
-    const previous = anchor.current
-    if (!previous || (previous.bottom && latest.current !== pair.latest.id)) box.scrollTop = box.scrollHeight
-    else if (previous.id) {
-      const current = box.querySelector<HTMLElement>(`[data-message="${CSS.escape(previous.id)}"]`)
-      if (current && previous.y !== undefined) box.scrollTop += current.getBoundingClientRect().top - box.getBoundingClientRect().top - previous.y
-    }
-    latest.current = pair.latest.id
-    capture()
-  })
-
   const canLoad = !!relay.data?.messages && relay.canWrite && !relay.fetching && relay.data.olderError !== 'messages'
   useEffect(() => {
     if (!canLoad) return
@@ -100,11 +79,37 @@ function Thread({ pair, relay }: { pair: Conversation; relay: Relay }) {
 
   return <>
     <h2 className="chat-heading">{pair.label}</h2><DetailStatus relay={relay} />
-    <div className="chat-scroll" ref={scroll} role="region" aria-label="message history" tabIndex={0} onScroll={capture}>
+    <ChatHistory box={scroll} latest={pair.latest.id}>
       <div ref={top} className="chat-start"><HistoryAction relay={relay} name="messages" /></div>
       <ol className="chat-bubbles">{pair.bubbles.map(bubble => <MessageBubble key={bubble.message.id} bubble={bubble} />)}</ol>
-    </div>
+    </ChatHistory>
   </>
+}
+
+// Capture against the old DOM, even if a scroll event is still queued when the read settles.
+class ChatHistory extends ReactComponent<{ box: RefObject<HTMLDivElement | null>; latest: string; children: ReactNode }> {
+  componentDidMount() {
+    const box = this.props.box.current!
+    box.scrollTop = box.scrollHeight
+  }
+
+  getSnapshotBeforeUpdate(previous: typeof this.props) {
+    const box = this.props.box.current!
+    if (previous.latest !== this.props.latest && box.scrollHeight - box.clientHeight - box.scrollTop < 24) return 'bottom' as const
+    const top = box.getBoundingClientRect().top
+    const row = [...box.querySelectorAll<HTMLElement>('[data-message]')].find(row => row.getBoundingClientRect().bottom > top)
+    return row ? { row, offset: row.getBoundingClientRect().top - top } : null
+  }
+
+  componentDidUpdate(_: typeof this.props, _state: unknown, anchor: ReturnType<ChatHistory['getSnapshotBeforeUpdate']>) {
+    const box = this.props.box.current!
+    if (anchor === 'bottom') box.scrollTop = box.scrollHeight
+    else if (anchor?.row.isConnected) box.scrollTop += anchor.row.getBoundingClientRect().top - box.getBoundingClientRect().top - anchor.offset
+  }
+
+  render() {
+    return <div className="chat-scroll" ref={this.props.box} role="region" aria-label="message history" tabIndex={0}>{this.props.children}</div>
+  }
 }
 
 const pairTitle = (pair: Conversation) => <><span className="chat-pair">{pair.label}</span><span className="chat-preview">{pair.latest.title}</span></>
