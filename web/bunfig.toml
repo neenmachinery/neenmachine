@@ -1,0 +1,3 @@
+[test]
+# boardRasterCli leaves a partial DOM on globalThis for the rest of the test process; react-virtuoso reads the DOM once at import.
+preload = ["react-virtuoso"]

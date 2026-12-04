@@ -1,4 +1,5 @@
-import { type FocusEvent, memo, type MouseEvent, type ReactNode, type RefObject, useEffect, useId, useLayoutEffect, useMemo, useRef } from 'react'
+import { type FocusEvent, memo, type MouseEvent, type ReactNode, type Ref, type RefObject, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type IndexLocationWithAlign, type ListProps, type StateSnapshot, Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
 import { useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router'
 import { intentPrefetch, useIntent } from './intentPrefetch'
 import { ResizeHandle } from './AppShell'
@@ -9,12 +10,24 @@ export const phone = '(max-width: 700px)'
 // The panel overlays the list here; style.css uses the same width and the same caps (85%, else 60%).
 const overlay = '(max-width: 1100px)'
 
-// The list's scroll position per history entry, so browser back returns to the same place.
-const scrolled = new Map<string, number>()
+// The list's scroll position per history entry, so browser back returns to the same place. A list that mounts
+// again (back from another page) restores from Virtuoso's state, which keeps the measured row heights.
+const scrolled = new Map<string, { top: number; state?: StateSnapshot }>()
 
 type PrefetchItem = (id: string) => Promise<unknown> | void
 
-type RowProps<T> = { item: T; href?: string; selected: boolean; tabbable: boolean; title: (item: T) => ReactNode; meta: (item: T) => ReactNode; prefetchItem?: PrefetchItem }
+type RowProps<T> = { item: T; href?: string; selected: boolean; tabbable: boolean; position: number; count: number
+  title: (item: T) => ReactNode; meta: (item: T) => ReactNode; prefetchItem?: PrefetchItem; mounted: (node: HTMLElement | null) => void | (() => void) }
+
+// Bring a row into view and focus it by id, also when it is outside the rendered window. Callers never look rows up in the DOM.
+// false: the row is not loaded, or it is rendered but cannot take focus now (hidden behind a phone's open panel).
+export type ListDetailHandle = { focusRow: (id: string) => boolean }
+
+// Virtuoso renders one flat line array: group headings are lines of their own, so a row's index is the same for a deep
+// link, a scroll and a key. (GroupedVirtuoso lands a deep link one row late per heading above it: NM-34.)
+type Line<T> = { heading: string; key: string } | { item: T; position: number }
+const RowList = (props: ListProps) => <div {...props} role="list" className="rows" />
+const components = { List: RowList }
 
 // `?tab=` is the open panel's view. It belongs to the selected row, so choosing another row (or none) drops it.
 export function selectId(params: URLSearchParams, id: string | null) {
@@ -59,18 +72,19 @@ const sameFields = (a: object, b: object) => {
 // redraws two rows, not the list. `title` and `meta` must therefore render from the item alone: they
 // are new functions on every page render and are not compared. Rows are plain links (the list follows clicks),
 // because a router link redraws on every URL change.
-const Row = memo(function Row({ item, href, selected, tabbable, title, meta, prefetchItem }: RowProps<{ id: string }>) {
+const Row = memo(function Row({ item, href, selected, tabbable, position, count, title, meta, prefetchItem, mounted }: RowProps<{ id: string }>) {
   const observe = useMemo(() => prefetchItem && intentPrefetch(() => prefetchItem(item.id)), [prefetchItem, item.id])
   const intent = useIntent(observe)
   return (
-    <li className={selected ? 'row selected' : 'row'}>
+    <div role="listitem" aria-posinset={position} aria-setsize={count} className={selected ? 'row selected' : 'row'}>
       {href === undefined
-        ? <button {...intent} type="button" className="list-select-row" data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-pressed={selected}>{title(item)}</button>
-        : <a {...intent} href={href} data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-current={selected || undefined}>{title(item)}</a>}
+        ? <button {...intent} ref={mounted} type="button" className="list-select-row" data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-pressed={selected}>{title(item)}</button>
+        : <a {...intent} ref={mounted} href={href} data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-current={selected || undefined}>{title(item)}</a>}
       {meta(item)}
-    </li>
+    </div>
   )
-}, (a, b) => a.href === b.href && a.selected === b.selected && a.tabbable === b.tabbable && a.prefetchItem === b.prefetchItem && sameFields(a.item, b.item)) as
+}, (a, b) => a.href === b.href && a.selected === b.selected && a.tabbable === b.tabbable && a.position === b.position && a.count === b.count
+  && a.prefetchItem === b.prefetchItem && sameFields(a.item, b.item)) as
   <T extends { id: string }>(props: RowProps<T>) => ReactNode
 
 // A list of single-line rows. Selecting a row opens a peek panel beside it (the list takes the full
@@ -82,7 +96,9 @@ const Row = memo(function Row({ item, href, selected, tabbable, title, meta, pre
 // The list is one tab stop (the selected row, else the first), so tab goes from the list to the panel.
 // With `group`, consecutive rows with the same group name sit under one sticky heading.
 // `children` follow the rows in the list column (load more, errors).
-export function ListDetail<T extends { id: string }>({ items: input, title, meta, panel, href, link, group, backLabel, backFocus, toolbar, children, prefetchItem, ...selection }: {
+// Only the rows near the view are in the DOM (Virtuoso windows them); use `ref` to focus a row by id.
+export function ListDetail<T extends { id: string }>({ ref, items: input, title, meta, panel, href, link, group, backLabel, backFocus, toolbar, children, prefetchItem, ...selection }: {
+  ref?: Ref<ListDetailHandle>
   items: T[]
   title: (item: T) => ReactNode
   meta: (item: T) => ReactNode
@@ -135,6 +151,77 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   const row = (id: string) => list.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)
   const bulk = useListSelection(multiple, order, row)
 
+  // Like `title` and `meta`, `group` must depend on the item alone: lines are redone only for new items.
+  const { lines, lineOf, groupOf } = useMemo(() => {
+    const lines: Line<T>[] = []
+    const lineOf = new Map<string, number>()
+    const groupOf = new Map<string, string>()
+    items.forEach((item, index) => {
+      const name = group?.(item) ?? ''
+      if (group && (index === 0 || groupOf.get(items[index - 1].id) !== name)) lines.push({ heading: name, key: `group:${item.id}` })
+      groupOf.set(item.id, name)
+      lineOf.set(item.id, lines.length)
+      lines.push({ item, position: index + 1 })
+    })
+    return { lines, lineOf, groupOf }
+  }, [items])
+  const virtuoso = useRef<VirtuosoHandle>(null)
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null)
+  useLayoutEffect(() => setScroller(list.current), [])
+  const ready = !!scroller && lines.length > 0
+  // A row to focus as soon as Virtuoso renders it.
+  const pending = useRef<string | null>(null)
+  const show = (id: string, focus = false) => {
+    const node = row(id)
+    if (node) {
+      node.scrollIntoView({ block: 'nearest' })
+      if (focus) node.focus({ preventScroll: true })
+      return !focus || document.activeElement === node
+    }
+    const index = lineOf.get(id)
+    if (index === undefined) return false
+    if (focus) pending.current = id
+    virtuoso.current?.scrollToIndex({ index, align: 'center' })
+    return true
+  }
+  useImperativeHandle(ref, () => ({ focusRow: (id) => show(id, true) }))
+
+  // After a scroll or a window change: the sticky label names the group of the first row below it, and the list
+  // column is the tab stop while the tabbable row is outside the window.
+  const label = useRef<HTMLDivElement>(null)
+  const [heading, setHeading] = useState<string>()
+  const [columnTab, setColumnTab] = useState(false)
+  const live = useRef({ groupOf, tabbable: undefined as string | undefined })
+  const frame = useRef(0)
+  const schedule = useCallback(() => {
+    frame.current ||= requestAnimationFrame(() => {
+      frame.current = 0
+      const column = list.current
+      if (!column) return
+      const { groupOf, tabbable } = live.current
+      setColumnTab(!!tabbable && !column.querySelector(`[data-id="${CSS.escape(tabbable)}"]`))
+      if (!label.current) return
+      const line = label.current.getBoundingClientRect().bottom
+      const first = [...column.querySelectorAll<HTMLElement>('.rows [data-id]')].find((node) => node.getBoundingClientRect().bottom > line)
+      setHeading(first && groupOf.get(first.dataset.id!))
+    })
+  }, [])
+  useEffect(() => () => cancelAnimationFrame(frame.current), [])
+  const mounted = useCallback((node: HTMLElement | null) => {
+    // React 19 calls the returned cleanup on unmount, never this with null.
+    if (!node) return
+    if (node.dataset.id === pending.current) {
+      pending.current = null
+      node.focus({ preventScroll: true })
+    }
+    schedule()
+    return () => {
+      // A focused row that leaves the window hands focus to the column, so keys still move from it.
+      if (document.activeElement === node) list.current?.focus({ preventScroll: true })
+      schedule()
+    }
+  }, [])
+
   // Keep the selected row in view; on a phone, move focus into the sheet that now covers the list (the sheet
   // itself, not its close button, so a deep link or a tap shows no focus ring).
   // When the panel closes (close, escape or browser back), focus returns to its row if focus was
@@ -146,17 +233,18 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
     shown.current = selected
     const onPhone = window.matchMedia(phone).matches
     if (selected) {
-      row(selected)?.scrollIntoView({ block: 'nearest' })
+      // Back already put the list where it was.
+      if (!restored.current) show(selected)
       if (onPhone) side.current?.focus({ preventScroll: true })
     } else if (previous && (onPhone || document.activeElement === document.body || document.activeElement === list.current)) {
       const fallback = backLabel ? list.current?.querySelector<HTMLElement>('[data-id][tabindex="0"]') ?? list.current : null
-      const target = row(previous) ?? backFocus?.current ?? fallback
-      target?.focus()
+      if (!show(previous, true)) (backFocus?.current ?? fallback)?.focus()
     }
+    restored.current = false
   }, [selected])
   // A linked row that arrives with a later page comes into view then.
-  const listed = !!selected && items.some(({ id }) => id === selected)
-  useEffect(() => { if (listed) row(chosen.current!)?.scrollIntoView({ block: 'nearest' }) }, [listed])
+  const listed = !!selected && lineOf.has(selected)
+  useEffect(() => { if (listed && !restored.current) show(chosen.current!) }, [listed])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -192,38 +280,44 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
       // Focus follows the selection when it was on a row, so enter opens what is shown. Focus on a control in the panel
       // goes to the row too: the control is replaced with the next item's view, and focus would fall to the body.
       const active = document.activeElement
-      if (list.current?.contains(active) || (active !== side.current && side.current?.contains(active))) row(next.id)?.focus({ preventScroll: true })
+      if (list.current?.contains(active) || (active !== side.current && side.current?.contains(active))) show(next.id, true)
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   })
 
-  // Rows put in front of the loaded ones (a refresh) push the old first row down: scroll by the same
-  // amount so the rows on screen stay still. At the top, the new rows simply show.
-  const first = useRef<{ id: string; at: number }>(null)
-  useLayoutEffect(() => {
-    const column = list.current
-    if (!column) return
-    const at = (id: string) => {
-      const link = row(id)
-      return link && link.getBoundingClientRect().top - column.getBoundingClientRect().top + column.scrollTop
-    }
-    const previous = first.current
-    if (previous && previous.id === items[0]?.id) return
-    const moved = previous && column.scrollTop > 0 ? (at(previous.id) ?? previous.at) - previous.at : 0
-    if (moved > 0) column.scrollTop += moved
-    first.current = items.length ? { id: items[0].id, at: at(items[0].id) ?? 0 } : null
-  }, [items])
+  // Rows put in front of the loaded ones (a refresh) push the old first row down: Virtuoso keeps the rows on
+  // screen still when its first index drops by the lines put in front. At the top, the new rows simply show.
+  // shortcut: the first index starts at 1,000,000, so a list keeps its rows still for its first million prepended lines.
+  const [front, setFront] = useState({ lines, index: 1_000_000 })
+  if (front.lines !== lines) {
+    const was = front.lines.findIndex((line) => 'item' in line)
+    const first = front.lines[was]
+    const now = first && 'item' in first ? lineOf.get(first.item.id) : undefined
+    setFront({ lines, index: front.index - (top.current > 0 && now !== undefined ? Math.max(now - was, 0) : 0) })
+  }
 
   // Back or forward to an entry this list was showing: return to its scroll and focus the selected row.
+  // A list that mounts again starts from the saved Virtuoso state instead (`start`).
+  const restored = useRef(false)
+  const saved = navigation === 'POP' ? scrolled.get(key) : undefined
   useLayoutEffect(() => {
-    const saved = scrolled.get(key)
-    if (navigation === 'POP' && saved !== undefined && list.current) {
-      list.current.scrollTop = saved
-      if (selected && !(backLabel && window.matchMedia(phone).matches)) row(selected)?.focus({ preventScroll: true })
+    if (saved && list.current) {
+      restored.current = true
+      list.current.scrollTop = top.current = saved.top
+      if (selected && !(backLabel && window.matchMedia(phone).matches) && !row(selected)?.focus({ preventScroll: true })) pending.current = selected
     }
-    return () => void scrolled.set(key, top.current)
+    return () => {
+      const entry: { top: number; state?: StateSnapshot } = { top: top.current }
+      virtuoso.current?.getState((state) => { entry.state = state })
+      scrolled.set(key, entry)
+    }
   }, [key])
+  // Where a new window opens: the saved state on back, else centred on a deep-linked row, else the top.
+  const start = useRef<{ initial?: IndexLocationWithAlign; state?: StateSnapshot }>(null)
+  if (!ready) start.current = null
+  else start.current ??= saved?.state ? { state: saved.state }
+    : { initial: selected && lineOf.has(selected) ? { index: lineOf.get(selected)!, align: 'center' } : undefined }
 
   // Follow a plain click on a row link in place; modified clicks keep the browser's new tab or window.
   const follow = (event: MouseEvent) => {
@@ -242,36 +336,29 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   const select = (id: string) => `${pathname}?${selectId(params, id)}`
 
   const tabbable = multiple ? bulk.tabbable : listed ? selected : items[0]?.id
-  // Like `title` and `meta`, `group` must depend on the item alone: groups are redone only for new items.
-  const groups = useMemo(() => {
-    const groups: [string, T[]][] = []
-    for (const item of items) {
-      const name = group?.(item) ?? ''
-      if (groups.length && groups[groups.length - 1][0] === name) groups[groups.length - 1][1].push(item)
-      else groups.push([name, [item]])
-    }
-    return groups
-  }, [items])
+  live.current = { groupOf, tabbable: tabbable ?? undefined }
+  useEffect(schedule, [lines, tabbable])
 
   return (
     <div ref={root} className={selected ? 'list-detail open' : 'list-detail'}>
-      <div ref={list} className="list-column" tabIndex={-1} onClick={follow}
+      <div ref={list} className="list-column" tabIndex={columnTab ? 0 : -1} onClick={follow}
         onFocus={multiple ? bulk.onFocus : undefined} onBlur={multiple ? bulk.onBlur : undefined}
-        onKeyDown={multiple ? (event) => bulk.keyDown(event, (id) => setParams(selectId(params, id), { preventScrollReset: true })) : undefined} onScroll={(event) => { top.current = event.currentTarget.scrollTop }}>
+        onKeyDown={multiple ? (event) => bulk.keyDown(event, (id) => setParams(selectId(params, id), { preventScrollReset: true })) : undefined} onScroll={(event) => {
+          top.current = event.currentTarget.scrollTop
+          schedule()
+        }}>
         {toolbar}
         {bulk.bar}
-        {groups.map(([name, rows], index) => (
-          <section key={index}>
-            {group && <h2 className="group-label">{name}</h2>}
-            <ul className="rows">
-              {rows.map((item) => (
-                <Row key={item.id} item={item} href={multiple ? undefined : link?.(item) ?? select(item.id)}
-                  selected={bulk.ids ? bulk.ids.has(item.id) : item.id === selected}
-                  tabbable={item.id === tabbable} title={title} meta={meta} prefetchItem={prefetchItem} />
-              ))}
-            </ul>
-          </section>
-        ))}
+        {/* The heading lines scroll with the rows; this one label stays at the top, over them, for the group in view. */}
+        {group && ready && <div ref={label} className="group-label" aria-hidden="true" style={{ marginBottom: 'calc(-1 * var(--group-label-height))' }}>{heading}</div>}
+        {ready && <Virtuoso ref={virtuoso} customScrollParent={scroller} data={lines} firstItemIndex={front.index} components={components}
+          initialTopMostItemIndex={start.current!.initial} restoreStateFrom={start.current!.state} increaseViewportBy={240}
+          computeItemKey={(_, line) => 'item' in line ? line.item.id : line.key}
+          itemContent={(_, line) => 'item' in line
+            ? <Row item={line.item} href={multiple ? undefined : link?.(line.item) ?? select(line.item.id)}
+              selected={bulk.ids ? bulk.ids.has(line.item.id) : line.item.id === selected} tabbable={!columnTab && line.item.id === tabbable}
+              position={line.position} count={items.length} title={title} meta={meta} prefetchItem={prefetchItem} mounted={mounted} />
+            : <h2 className="group-label">{line.heading}</h2>} />}
         {children}
       </div>
       {selected && (
@@ -285,7 +372,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
               : <button type="button" className="icon-button" aria-label="close preview" title="close (esc)"
                 onClick={() => replace(null)}><Icon name="close" /></button>}
           </div>
-          <div className="panel-body">{panel(selected, items.find(({ id }) => id === selected))}</div>
+          <div className="panel-body">{panel(selected, listed ? (lines[lineOf.get(selected)!] as { item: T }).item : undefined)}</div>
         </section>
       )}
     </div>
