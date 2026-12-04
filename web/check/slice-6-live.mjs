@@ -234,8 +234,7 @@ async function check(browser, width, colorScheme) {
     assert.deepEqual(await geometry('artifacts', 'finder'), artifactHeader)
     files()
     await visible(page.getByText(file.name, { exact: true }))
-    assert.equal(await heading('artifacts').evaluate((el) => document.activeElement === el), true,
-      'data arrival focuses the final heading, not the discarded skeleton')
+    await page.waitForFunction(() => document.activeElement === document.querySelector('main.artifacts:not(.skeleton-page) h1'))
     if (phone) {
       const metadata = `/artifacts/api/files/${file.id}`
       const detail = page.getByRole('link', { name: file.name, exact: true })

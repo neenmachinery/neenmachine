@@ -140,13 +140,16 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     }
     if (focusHeading()) return
     // Query-backed pages and the board can mount their final heading after commit.
-    const opener = document.activeElement
-    const observer = new MutationObserver(() => {
-      const active = document.activeElement
-      if (active !== opener && active !== document.body || focusHeading()) observer.disconnect()
-    })
+    const stop = () => {
+      observer.disconnect()
+      document.removeEventListener('pointerdown', stop, true)
+      document.removeEventListener('keydown', stop, true)
+    }
+    const observer = new MutationObserver(() => { if (focusHeading()) stop() })
     observer.observe(region, { childList: true, subtree: true })
-    return () => observer.disconnect()
+    document.addEventListener('pointerdown', stop, true)
+    document.addEventListener('keydown', stop, true)
+    return stop
   }, [key, navigation, pathname])
   useEffect(() => setOpen(false), [pathname, nextPath])
   // The open menu is the topmost layer: escape closes it first (capture runs before the list's
