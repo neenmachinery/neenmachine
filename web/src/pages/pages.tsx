@@ -28,7 +28,7 @@ export function Component() {
   return <main className={`pages${selected ? ' page-selected' : ''}`}>
     <title>pages · neenmachine</title>
     <PageHeader title="pages">{(!query.data || query.data.length > 0) && publishButton(publish)}</PageHeader>
-    <ListDetail items={items} backLabel="back to pages" href={page => page.url}
+    <ListDetail items={items} backLabel="back to pages" backFocus={publish} href={page => page.url}
       toolbar={<div className="pages-toolbar">
         {!!query.data?.length && <SearchField label="search pages" placeholder="search pages…" value={search} onChange={setSearch} />}
         {!online && <p className="muted" role="status">{pagesOffline}{query.data && ' showing saved results.'}</p>}
@@ -56,7 +56,7 @@ export function Component() {
     {typeof dialog === 'object' && ('replace' in dialog ? <Publication command={{ action: 'replace', page: dialog.replace }} onClose={close} onSaved={() => {}} />
       : <RevokePublication page={dialog.revoke} onClose={close} onRevoked={() => {
         notice.success('page revoked. its published link no longer works.')
-        void Promise.resolve(navigate('/pages', { replace: true })).then(() => publish.current?.focus({ preventScroll: true }))
+        void navigate('/pages', { replace: true })
       }} />)}
   </main>
 }

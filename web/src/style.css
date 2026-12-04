@@ -1353,7 +1353,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .publication-stage > label { display: grid; gap: 4px; }
 .publication .input { box-sizing: border-box; width: 100%; min-width: 0; }
 .publication-picker .actions:not(:empty) { margin-bottom: 8px; }
-.publication .publication-drop { width: 100%; min-height: 64px; border: 1px dashed var(--line); margin-bottom: 8px; }
+.publication .publication-drop { width: 100%; min-height: 64px; border: 1px dashed var(--line-strong); margin-bottom: 8px; }
 .publication-file { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .publication-file > strong { min-width: 0; }
 .publication-exit { display: inline-flex; align-items: center; }
