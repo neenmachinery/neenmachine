@@ -1344,6 +1344,244 @@ def test_turn_recovery_duplicate_stale_newer_work_and_no_partial_apply(
     )
 
 
+def test_history_derives_semantic_review_from_persisted_turn_facts(client):
+    board = create(client)
+    first_turn, first_claim = _handoff_claim(client, board)
+    base_text = (
+        "format board/v1\n"
+        'node keep "Old" shape box in root\n'
+        'node remove "Remove" shape box in root\n'
+    )
+    base = _apply(
+        client, board["id"], first_turn, first_claim["version"], base_text
+    ).json()
+    baseline = client.post(
+        f"/board/api/boards/{board['id']}/turns/{first_turn}/finish",
+        json={"version": base["version"], "summary": "baseline"},
+        headers=_agent_headers(),
+    ).json()
+
+    turn_id, claimed = _handoff_claim(client, baseline)
+    first = _apply(
+        client,
+        board["id"],
+        turn_id,
+        claimed["version"],
+        'format board/v1\nnode add "Added" shape box in root\nnode keep "Changed" shape box in root\n',
+    ).json()
+    second = _apply(
+        client,
+        board["id"],
+        turn_id,
+        first["version"],
+        'format board/v1\nnode keep "Changed again" shape box in root\nnode add "Added" shape box in root\n',
+    ).json()
+    finished = client.post(
+        f"/board/api/boards/{board['id']}/turns/{turn_id}/finish",
+        json={"version": second["version"], "summary": "final summary"},
+        headers=_agent_headers(),
+    )
+    assert finished.status_code == 200, finished.text
+
+    history = client.get(f"/board/api/boards/{board['id']}/history").json()
+    review = history["turns"][0]
+    assert {
+        "turn_id": review["turn_id"],
+        "state": review["state"],
+        "agent": review["agent"],
+        "summary": review["summary"],
+        "apply_count": review["apply_count"],
+        "can_undo": review["can_undo"],
+    } == {
+        "turn_id": turn_id,
+        "state": "finished",
+        "agent": "zeta-board",
+        "summary": "final summary",
+        "apply_count": 2,
+        "can_undo": True,
+    }
+    assert review["changes"] == [
+        {"id": "add", "status": "added"},
+        {"id": "keep", "status": "changed"},
+        {"id": "remove", "status": "removed"},
+    ]
+
+    newer = client.put(
+        f"/board/api/boards/{board['id']}/human",
+        json={
+            "version": finished.json()["version"],
+            "elements": [rectangle("later", x=-300)],
+        },
+    )
+    assert newer.status_code == 200, newer.text
+    stale_review = client.get(f"/board/api/boards/{board['id']}/history").json()[
+        "turns"
+    ][0]
+    assert stale_review["can_undo"] is False
+    assert stale_review["changes"] is None
+    assert (
+        stale_review["undo_unavailable_reason"]
+        == "newer work exists; this turn can no longer be undone."
+    )
+
+
+def test_take_back_and_undo_restore_exact_nonempty_structure_layout_and_human_scene(
+    client,
+):
+    board = create(client)
+    human = client.put(
+        f"/board/api/boards/{board['id']}/human",
+        json={"version": board["version"], "elements": [rectangle("human", x=-240)]},
+    ).json()
+    first_turn, first_claim = _handoff_claim(client, human)
+    base = _apply(
+        client,
+        board["id"],
+        first_turn,
+        first_claim["version"],
+        'format board/v1\nnode base "Non-empty base" shape box in root\n',
+    ).json()
+    base = client.post(
+        f"/board/api/boards/{board['id']}/turns/{first_turn}/finish",
+        json={"version": base["version"], "summary": "base"},
+        headers=_agent_headers(),
+    ).json()
+    expected = {
+        "structure": base["structure"],
+        "layout": base["layout"],
+        "elements": base["elements"],
+    }
+    assert expected["layout"]["anchor"] is not None
+    assert expected["layout"]["items"]
+
+    take_turn, take_claim = _handoff_claim(client, base)
+    changed = _apply(
+        client,
+        board["id"],
+        take_turn,
+        take_claim["version"],
+        'format board/v1\nnode changed "Changed" shape box in root\n',
+    ).json()
+    taken = client.post(
+        f"/board/api/boards/{board['id']}/turns/{take_turn}/take-back",
+        json={"version": changed["version"]},
+    )
+    assert taken.status_code == 200, taken.text
+    assert {key: taken.json()[key] for key in expected} == expected
+
+    undo_turn, undo_claim = _handoff_claim(client, taken.json())
+    changed = _apply(
+        client,
+        board["id"],
+        undo_turn,
+        undo_claim["version"],
+        'format board/v1\nnode changed "Changed again" shape box in root\n',
+    ).json()
+    finished = client.post(
+        f"/board/api/boards/{board['id']}/turns/{undo_turn}/finish",
+        json={"version": changed["version"], "summary": "changed"},
+        headers=_agent_headers(),
+    ).json()
+    undone = client.post(
+        f"/board/api/boards/{board['id']}/turns/{undo_turn}/undo",
+        json={"version": finished["version"]},
+    )
+    assert undone.status_code == 200, undone.text
+    assert {key: undone.json()[key] for key in expected} == expected
+
+
+def test_apply_take_back_and_human_save_undo_races_have_one_winner(client):
+    board = create(client)
+    turn_id, claimed = _handoff_claim(client, board)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        apply_response, take_response = list(
+            pool.map(
+                lambda action: (
+                    _apply(client, board["id"], turn_id, claimed["version"])
+                    if action == "apply"
+                    else client.post(
+                        f"/board/api/boards/{board['id']}/turns/{turn_id}/take-back",
+                        json={"version": claimed["version"]},
+                    )
+                ),
+                ("apply", "take"),
+            )
+        )
+    assert sorted([apply_response.status_code, take_response.status_code]) == [200, 409]
+    assert {
+        apply_response.json()["code"]
+        if apply_response.status_code == 409
+        else take_response.json()["code"]
+    } <= {"stale_version", "turn_conflict"}
+    with storage._connection() as db:
+        assert (
+            db.execute(
+                "SELECT count(*) FROM board_events WHERE board_id=? AND version=?",
+                (board["id"], claimed["version"] + 1),
+            ).fetchone()[0]
+            == 1
+        )
+
+    if take_response.status_code == 200:
+        current = take_response.json()
+    else:
+        applied = apply_response.json()
+        current = client.post(
+            f"/board/api/boards/{board['id']}/turns/{turn_id}/finish",
+            json={"version": applied["version"], "summary": "done"},
+            headers=_agent_headers(),
+        ).json()
+    if current["turn"]["state"] != "human":
+        raise AssertionError("race did not leave a recoverable board")
+    if not client.get(f"/board/api/boards/{board['id']}/history").json()["turns"][0][
+        "can_undo"
+    ]:
+        next_turn, next_claim = _handoff_claim(client, current)
+        applied = _apply(client, board["id"], next_turn, next_claim["version"]).json()
+        current = client.post(
+            f"/board/api/boards/{board['id']}/turns/{next_turn}/finish",
+            json={"version": applied["version"], "summary": "done"},
+            headers=_agent_headers(),
+        ).json()
+        turn_id = next_turn
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        save_response, undo_response = list(
+            pool.map(
+                lambda action: (
+                    client.put(
+                        f"/board/api/boards/{board['id']}/human",
+                        json={
+                            "version": current["version"],
+                            "elements": [rectangle("race")],
+                        },
+                    )
+                    if action == "save"
+                    else client.post(
+                        f"/board/api/boards/{board['id']}/turns/{turn_id}/undo",
+                        json={"version": current["version"]},
+                    )
+                ),
+                ("save", "undo"),
+            )
+        )
+    assert sorted([save_response.status_code, undo_response.status_code]) == [200, 409]
+    assert (
+        save_response.json()
+        if save_response.status_code == 200
+        else undo_response.json()
+    )["version"] == current["version"] + 1
+    with storage._connection() as db:
+        assert (
+            db.execute(
+                "SELECT count(*) FROM board_events WHERE board_id=? AND version=?",
+                (board["id"], current["version"] + 1),
+            ).fetchone()[0]
+            == 1
+        )
+
+
 def test_semantic_overlap_and_extent_reject_without_commit(client, monkeypatch):
     board = create(client)
     turn_id, claimed = _handoff_claim(client, board)
