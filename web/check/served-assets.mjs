@@ -16,7 +16,7 @@ const mime = {
 export const staticType = (path) => mime[extname(path)]?.[0] ?? 'application/octet-stream'
 const responseType = (res) => res.headers.get('content-type')?.split(';')[0].trim().toLowerCase()
 
-function safeURL(ref, base) {
+export function safeURL(ref, base) {
   // Generated output uses plain paths. Reject ambiguous encodings before URL normalizes them.
   assert.ok(typeof ref === 'string' && /^[A-Za-z0-9._~:/-]+(?:\?[A-Za-z0-9._~=&-]+)?$(?![\s\S])/.test(ref) &&
     !ref.startsWith('//') && !ref.split('?')[0].split('/').includes('..'), 'unsafe asset URL')

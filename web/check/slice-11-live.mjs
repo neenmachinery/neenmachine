@@ -8,7 +8,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium, webkit } from 'playwright'
-import { waitForArtifactFolder } from './artifact-navigation.mjs'
+import { artifactNavigationURL, waitForArtifactFolder } from './artifact-navigation.mjs'
 import { unhandledFixtureRequest } from './fixture-request.mjs'
 import { target } from './semantic-target.mjs'
 import { sameOriginGet, staticType, verifyServedAssets } from './served-assets.mjs'
@@ -56,7 +56,7 @@ else {
       const page = await context.newPage()
       page.on('pageerror', () => escaped.push('browser runtime error'))
       page.setDefaultTimeout(5000)
-      assert.equal((await page.goto(new URL('/artifacts', live)))?.status(), 200)
+      assert.equal((await page.goto(artifactNavigationURL(rootPath, live)))?.status(), 200)
       const shell = page.locator('main.artifacts-browser')
       await shell.getByRole('heading', { name: 'artifacts', level: 1 }).waitFor()
       await shell.getByRole('searchbox').waitFor()
@@ -188,7 +188,7 @@ async function cell(context, origin, escaped, state, phone) {
   const page = await context.newPage()
   page.on('pageerror', (error) => escaped.push(error.message))
   page.setDefaultTimeout(5000)
-  await page.goto(`${origin}${rootPath}`)
+  await page.goto(artifactNavigationURL(rootPath, origin))
   await page.waitForFunction(() => !!navigator.serviceWorker.controller)
   const shell = page.locator('main.artifacts-browser')
   const phoneList = shell.locator('.list-column')
