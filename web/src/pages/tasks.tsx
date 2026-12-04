@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { feedRunning, refreshTickets, useTaskChanges } from './tasksQuery'
 import { type MouseEvent, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { data, Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useLocation, useNavigation, useNavigationType, useRevalidator, useSearchParams } from 'react-router'
-import { selectId } from '../ListDetail'
+import { type ListDetailHandle, selectId } from '../ListDetail'
 import { notice } from '../notice'
 import { FilterMenu, type Option, PageHeader, SearchField, Select } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
@@ -94,7 +94,7 @@ export function Component() {
   const ticketList = () => main.current?.querySelector<HTMLElement>('.tasks-tickets .list-column')
   // Updates that would move ticket rows wait while the reader is scrolled into the list.
   const changes = useTaskChanges(data.cursor, (key) => ticketDrafts.has(key), () => !ticketList()?.scrollTop)
-  const anchor = useRef<{ id: string; top: number }>(null)
+  const tickets = useRef<ListDetailHandle>(null)
   // The feed's controls go away once they have done their job. When one had focus, focus moves on to the list
   // (or the current view), not to the page.
   const dropped = useRef(false)
@@ -105,23 +105,11 @@ export function Component() {
     dropped.current = false
     ;(ticketList() ?? main.current?.querySelector<HTMLElement>('.tasks-views a[aria-current]'))?.focus({ preventScroll: true })
   })
-  const showUpdates = () => {
-    const list = ticketList()
-    const top = list?.getBoundingClientRect().top ?? 0
-    const row = [...list?.querySelectorAll<HTMLElement>('.rows [data-id]') ?? []].find((row) => row.getBoundingClientRect().bottom > top)
-    anchor.current = row ? { id: row.dataset.id!, top: row.getBoundingClientRect().top - top } : null
-    void changes.showUpdates().finally(() => requestAnimationFrame(() => {
-      // Then on to the row the reader was looking at.
-      const list = ticketList(), active = document.activeElement
-      const target = anchor.current && list?.querySelector<HTMLElement>(`.rows [data-id="${CSS.escape(anchor.current.id)}"]`)
-      if (active === list || active === document.body) {
-        ;(target || list)?.focus({ preventScroll: true })
-        // The row's scroll margin keeps it clear of the sticky group label.
-        target?.scrollIntoView({ block: 'nearest' })
-      }
-      anchor.current = null
-    }))
-  }
+  const showUpdates = () => void changes.showUpdates().finally(() => requestAnimationFrame(() => {
+    // Then on to the row the reader was looking at, which stayed in its place.
+    const active = document.activeElement, id = tickets.current?.rowInView()
+    if (id && (active === ticketList() || active === document.body)) tickets.current?.focusRow(id)
+  }))
 
   const setFilter = (changes: Record<string, string | null>) => setParams((current) => {
     const next = new URLSearchParams(current)
@@ -201,7 +189,7 @@ export function Component() {
 
       {view === 'projects' && <Projects data={data.list as Page<Project>} path={data.path} q={filters.q}
         onCreated={(project) => created(project.key, `created project ${project.key}.`)} onDeleted={(key) => deleted(`deleted project ${key}.`)} onChanged={() => void revalidate()} />}
-      {view === 'tickets' && <Tickets path={data.path} filters={filters} projects={active} arcs={data.arcs} anchor={anchor}
+      {view === 'tickets' && <Tickets path={data.path} filters={filters} projects={active} arcs={data.arcs} list={tickets}
         onCreated={(ticket) => created(ticket.key, `created ${ticket.key}.`)} onDeleted={(key) => deleted(`deleted ${key}.`)} onChanged={() => void revalidate()} />}
       {view === 'docs' && <Docs data={data.list as Page<Doc> | null} path={data.path} filters={filters} project={current} missing={!!missing}
         onCreated={(doc) => created(doc.id, `created ${doc.title}.`)} onDeleted={(title) => deleted(`deleted ${title}.`)} onChanged={() => void revalidate()} />}

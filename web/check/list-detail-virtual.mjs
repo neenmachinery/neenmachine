@@ -1,8 +1,9 @@
 // From web, after `bun run build`: node check/list-detail-virtual.mjs
 // 1. The virtual ListDetail at 50,000 grouped rows of two heights, in Chromium and WebKit: deep links land exactly on their
-//    row, keys move focus across the window edge, back restores the scroll, rows put in front stay still, the DOM stays bounded.
+//    row, keys move focus across the window edge, back restores the scroll, changes above the view keep
+//    the rows on screen still, a deleted focused row hands focus on, the DOM stays bounded.
 // 2. A smoke of every ListDetail page on the built app with fixture APIs: select, keys, Escape, the phone sheet, and
-//    tasks `show more` focusing the first new row.
+//    tasks `show more` focusing the first new row on a middle page and on the last.
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -116,6 +117,33 @@ async function run(engine) {
     await page.evaluate(() => window.prepend(2))
     f = await settle(page, 'prepend at top', (f) => f.first === '-4' && f.label === day(-4))
     say(`prepend: rows on screen stay still (${before} -> ${after}); at the top the new row -4 shows`)
+
+    // A focused row whose item goes away hands focus to the item now at its place.
+    await open('?id=25001')
+    await settle(page, 'deep link before edits', (f) => f.middle === '25001')
+    await page.focus('a[data-id="25003"]')
+    await page.evaluate(() => window.edit((items) => items.filter(({ id }) => id !== '25003')))
+    f = await settle(page, 'focused row deleted', (f) => f.focused === '25004')
+    say(`delete: the focused row 25003 goes away, focus moves to ${f.focused}`)
+    // Changes above the view, but below the first loaded row, keep the first row on screen in its place.
+    const still = async (what, change) => {
+      const { first } = await facts(page)
+      const top = () => page.evaluate((id) => document.querySelector(`a[data-id="${id}"]`)?.getBoundingClientRect().top, first)
+      const was = await top()
+      await page.evaluate(change)
+      await page.waitForTimeout(300)
+      const now = await top()
+      assert.ok(now !== undefined && Math.abs(now - was) <= 1, `${what} moved row ${first}: ${was} -> ${now}`)
+      say(`${what}: row ${first} stays in place (${was} -> ${now})`)
+    }
+    await still('insert above the view', () => window.edit((items) => {
+      const at = items.findIndex(({ id }) => id === '100') + 1
+      return [...items.slice(0, at), { id: '100.5' }, ...items.slice(at)]
+    }))
+    await still('first row to a later group', () => window.edit(([head, ...rest]) => {
+      const at = rest.findIndex(({ id }) => id === '30000') + 1
+      return [...rest.slice(0, at), { ...head, group: 'day 309' }, ...rest.slice(at)]
+    }))
     assert.deepEqual(errors, [])
 
     // Phone: a deep link opens the sheet with focus; back to the list focuses the row, in view.
@@ -138,7 +166,7 @@ const file = (n) => ({ id: `file-${n}`, name: `smoke file ${n}.bin`, mime: 'appl
 const event = (n) => ({ id: n, source: 'neenmachine', kind: 'service_up', title: `smoke event ${n}`, url: null, scope: null, actor: null, occurred_at: now })
 const message = (n, from, to) => ({ id: hex(n), from, to, title: `smoke message ${n}`, body: '', kind: 'info', in_reply_to: null,
   from_session_id: hex(1), to_session_id: hex(2), delivery_state: 'pending import', acknowledged_at: null, created_at: now, expires_at: '2099-01-01T00:00:00Z' })
-const project = { id: '1'.repeat(32), key: 'UX', name: 'smoke', description: '', archived: false, version: 1, ticket_count: 60, open_ticket_count: 60,
+const project = { id: '1'.repeat(32), key: 'UX', name: 'smoke', description: '', archived: false, version: 1, ticket_count: 70, open_ticket_count: 70,
   doc_count: 0, arc_count: 0, created_at: now, updated_at: now, created_by: { name: 'smoke', login: null }, updated_by: { name: 'smoke', login: null } }
 const ticket = (n) => ({ id: hex(n), key: `UX-${n}`, number: n, title: `smoke ticket ${n}`, status: 'todo', priority: 'none', labels: [], comment_count: 0,
   version: 1, created_at: now, updated_at: now, project: { id: project.id, key: 'UX', name: 'smoke' }, arc: null })
@@ -161,8 +189,10 @@ const api = {
   '/tasks/api/projects': () => ({ items: [project], total: 1, limit: 50, offset: 0 }),
   '/tasks/api/projects/UX/arcs': () => ({ items: [], total: 0, limit: 50, offset: 0 }),
   '/tasks/api/changes': () => ({ items: [], next_cursor: 1, has_more: false, reset_required: false }),
-  '/tasks/api/tickets': (url) => url.searchParams.get('cursor') === 'two' ? { items: tickets(51, 10), next_cursor: null, has_more: false }
-    : { items: tickets(1, 50), next_cursor: 'two', has_more: true },
+  '/tasks/api/tickets': (url) => ({
+    two: { items: tickets(51, 10), next_cursor: 'three', has_more: true },
+    three: { items: tickets(61, 10), next_cursor: null, has_more: false },
+  })[url.searchParams.get('cursor')] ?? { items: tickets(1, 50), next_cursor: 'two', has_more: true },
 }
 const files = (n) => ({ [`/artifacts/api/files/file-${n}`]: () => file(n) })
 Object.assign(api, files(1), files(2), files(3))
@@ -223,11 +253,14 @@ async function callers(engine, origin) {
         }
         if (path.startsWith('/tasks') && !phone) {
           // By keyboard: a WebKit click does not focus the button, and More moves focus only from the button.
-          await page.getByRole('button', { name: 'show more' }).focus()
-          await page.keyboard.press('Enter')
-          await wait('show more focuses the first new row', (f) => f.focused === 'UX-51')
+          // A middle page (the button stays), then the last page (the button goes).
+          for (const first of ['UX-51', 'UX-61']) {
+            await page.getByRole('button', { name: 'show more' }).focus()
+            await page.keyboard.press('Enter')
+            await wait(`show more focuses the first new row ${first}`, (f) => f.focused === first)
+          }
         }
-        console.log(`${engine.name()} ${phone ? 'phone' : 'desktop'} ${path}: pass${path.startsWith('/tasks') && !phone ? ' (show more focuses UX-51)' : ''}`)
+        console.log(`${engine.name()} ${phone ? 'phone' : 'desktop'} ${path}: pass${path.startsWith('/tasks') && !phone ? ' (show more focuses UX-51, then UX-61)' : ''}`)
       }
       assert.deepEqual(errors, [])
       await context.close()

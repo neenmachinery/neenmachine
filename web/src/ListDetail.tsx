@@ -12,16 +12,23 @@ const overlay = '(max-width: 1100px)'
 
 // The list's scroll position per history entry, so browser back returns to the same place. A list that mounts
 // again (back from another page) restores from Virtuoso's state, which keeps the measured row heights.
+// Every key move is a new history entry, so only the latest 50 entries are kept.
 const scrolled = new Map<string, { top: number; state?: StateSnapshot }>()
+const keep = (key: string, entry: { top: number; state?: StateSnapshot }) => {
+  scrolled.delete(key)
+  scrolled.set(key, entry)
+  if (scrolled.size > 50) scrolled.delete(scrolled.keys().next().value!)
+}
 
 type PrefetchItem = (id: string) => Promise<unknown> | void
 
 type RowProps<T> = { item: T; href?: string; selected: boolean; tabbable: boolean; position: number; count: number
   title: (item: T) => ReactNode; meta: (item: T) => ReactNode; prefetchItem?: PrefetchItem; mounted: (node: HTMLElement | null) => void | (() => void) }
 
-// Bring a row into view and focus it by id, also when it is outside the rendered window. Callers never look rows up in the DOM.
-// false: the row is not loaded, or it is rendered but cannot take focus now (hidden behind a phone's open panel).
-export type ListDetailHandle = { focusRow: (id: string) => boolean }
+// Rows by id; callers never look rows up in the DOM (only the rows near the view are in it, one render after the items).
+// focusRow brings a row into view and focuses it, also when it is outside the rendered window. false: the row is not loaded,
+// or it is rendered but cannot take focus now (hidden behind a phone's open panel). rowInView: the first row on screen.
+export type ListDetailHandle = { focusRow: (id: string) => boolean; rowInView: () => string | undefined }
 
 // Virtuoso renders one flat line array: group headings are lines of their own, so a row's index is the same for a deep
 // link, a scroll and a key. (GroupedVirtuoso lands a deep link one row late per heading above it: NM-34.)
@@ -175,8 +182,8 @@ export function ListDetail<T extends { id: string }>({ ref, items: input, title,
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null)
   useLayoutEffect(() => setScroller(list.current), [])
   const ready = !!scroller && lines.length > 0
-  // A row to focus as soon as Virtuoso renders it.
-  const pending = useRef<string | null>(null)
+  // A row to focus as soon as Virtuoso renders it, unless focus has moved on from where it was when that was asked.
+  const pending = useRef<{ id: string; from: Element | null } | null>(null)
   const show = (id: string, focus = false) => {
     const node = row(id)
     if (node) {
@@ -186,18 +193,20 @@ export function ListDetail<T extends { id: string }>({ ref, items: input, title,
     }
     const index = lineOf.get(id)
     if (index === undefined) return false
-    if (focus) pending.current = id
+    if (focus) pending.current = { id, from: document.activeElement }
     virtuoso.current?.scrollToIndex({ index, align: 'center' })
     return true
   }
-  useImperativeHandle(ref, () => ({ focusRow: (id) => show(id, true) }))
+  // The first row on screen, found after each scroll or window change.
+  const inView = useRef<string>(undefined)
+  useImperativeHandle(ref, () => ({ focusRow: (id) => show(id, true), rowInView: () => inView.current }))
 
   // After a scroll or a window change: the sticky label names the group of the first row below it, and the list
   // column is the tab stop while the tabbable row is outside the window.
   const label = useRef<HTMLDivElement>(null)
   const [heading, setHeading] = useState<string>()
   const [columnTab, setColumnTab] = useState(false)
-  const live = useRef({ groupOf, tabbable: undefined as string | undefined })
+  const live = useRef({ items, groupOf, tabbable: undefined as string | undefined })
   const frame = useRef(0)
   const schedule = useCallback(() => {
     frame.current ||= requestAnimationFrame(() => {
@@ -206,10 +215,9 @@ export function ListDetail<T extends { id: string }>({ ref, items: input, title,
       if (!column) return
       const { groupOf, tabbable } = live.current
       setColumnTab(!!tabbable && !column.querySelector(`[data-id="${CSS.escape(tabbable)}"]`))
-      if (!label.current) return
-      const line = label.current.getBoundingClientRect().bottom
-      const first = [...column.querySelectorAll<HTMLElement>('.rows [data-id]')].find((node) => node.getBoundingClientRect().bottom > line)
-      setHeading(first && groupOf.get(first.dataset.id!))
+      const line = (label.current ?? column).getBoundingClientRect()[label.current ? 'bottom' : 'top']
+      inView.current = [...column.querySelectorAll<HTMLElement>('.rows [data-id]')].find((node) => node.getBoundingClientRect().bottom > line)?.dataset.id
+      setHeading(inView.current && groupOf.get(inView.current))
     })
   }, [])
   useEffect(() => () => cancelAnimationFrame(frame.current), [])
@@ -218,11 +226,12 @@ export function ListDetail<T extends { id: string }>({ ref, items: input, title,
     if (!node) return
     // Unless focus has gone to another control since. Virtuoso hides a new window until it reaches its first
     // location, and a hidden row takes no focus: try again for up to a second of frames.
-    const id = node.dataset.id
+    const id = node.dataset.id!
     const take = (frames: number) => {
-      if (pending.current !== id || !node.isConnected) return
+      const want = pending.current
+      if (want?.id !== id || !node.isConnected) return
       const active = document.activeElement
-      if (!(active === document.body || active === list.current || side.current?.contains(active))) return void (pending.current = null)
+      if (!(active === want.from || active === document.body || active === list.current || side.current?.contains(active))) return void (pending.current = null)
       node.focus({ preventScroll: true })
       if (document.activeElement === node || !frames) pending.current = null
       else requestAnimationFrame(() => take(frames - 1))
@@ -230,10 +239,16 @@ export function ListDetail<T extends { id: string }>({ ref, items: input, title,
     take(60)
     schedule()
     return () => {
-      // A focused row that leaves the window hands focus to the column, so keys still move from it. A row whose item
-      // is gone lets focus fall to the body, where the page hands it on.
-      if (document.activeElement === node && live.current.groupOf.has(node.dataset.id!)) list.current?.focus({ preventScroll: true })
+      if (pending.current?.id === id) pending.current = null
       schedule()
+      if (document.activeElement !== node) return
+      // A focused row that leaves the window hands focus to the column, so keys still move from it. A row whose item
+      // is gone hands it to the item now at its place, else the one before it; that row takes it when it renders.
+      const { items, groupOf } = live.current
+      const next = groupOf.has(id) ? undefined : items[Math.min(Number(node.parentElement?.getAttribute('aria-posinset')) - 1, items.length - 1)]
+      const target = next && row(next.id)
+      ;(target || list.current)?.focus({ preventScroll: true })
+      if (next && !target) pending.current = { id: next.id, from: list.current }
     }
   }, [])
 
@@ -303,15 +318,14 @@ export function ListDetail<T extends { id: string }>({ ref, items: input, title,
     return () => window.removeEventListener('keydown', onKeyDown)
   })
 
-  // Rows put in front of the loaded ones (a refresh) push the old first row down: Virtuoso keeps the rows on
-  // screen still when its first index drops by the lines put in front. At the top, the new rows simply show.
-  // shortcut: the first index starts at 1,000,000, so a list keeps its rows still for its first million prepended lines.
-  const [front, setFront] = useState({ lines, index: 1_000_000 })
+  // A change above the view (rows put in front, inserted or removed above it, or moved past it) keeps the first row
+  // on screen still: Virtuoso keeps the rows on screen still when its first index drops by the lines put in front, and
+  // rises by the lines taken away. At the top, the new rows simply show.
+  // shortcut: the first index starts at 1,000,000, so a list keeps its rows still for its first million lines put in front.
+  const [front, setFront] = useState({ lines, lineOf, index: 1_000_000 })
   if (front.lines !== lines) {
-    const was = front.lines.findIndex((line) => 'item' in line)
-    const first = front.lines[was]
-    const now = first && 'item' in first ? lineOf.get(first.item.id) : undefined
-    setFront({ lines, index: front.index - (top.current > 0 && now !== undefined ? Math.max(now - was, 0) : 0) })
+    const was = front.lineOf.get(inView.current ?? ''), now = lineOf.get(inView.current ?? '')
+    setFront({ lines, lineOf, index: front.index - (top.current > 0 && was !== undefined && now !== undefined ? now - was : 0) })
   }
 
   // Back or forward to an entry this list was showing: return to its scroll and focus the selected row.
@@ -328,14 +342,14 @@ export function ListDetail<T extends { id: string }>({ ref, items: input, title,
         else {
           // The row is outside the window (or the window is still opening): the column holds focus until it renders.
           list.current.focus({ preventScroll: true })
-          pending.current = selected
+          pending.current = { id: selected, from: list.current }
         }
       }
     }
     return () => {
       const entry: { top: number; state?: StateSnapshot } = { top: top.current }
       virtuoso.current?.getState((state) => { entry.state = state })
-      scrolled.set(key, entry)
+      keep(key, entry)
     }
   }, [key])
   // Where a new window opens: the saved state on back, else centred on a deep-linked row, else the top.
@@ -362,7 +376,7 @@ export function ListDetail<T extends { id: string }>({ ref, items: input, title,
   const select = (id: string) => `${pathname}?${selectId(params, id)}`
 
   const tabbable = multiple ? bulk.tabbable : listed ? selected : items[0]?.id
-  live.current = { groupOf, tabbable: tabbable ?? undefined }
+  live.current = { items, groupOf, tabbable: tabbable ?? undefined }
   useEffect(schedule, [lines, tabbable])
 
   return (

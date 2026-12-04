@@ -1,5 +1,5 @@
 import { useTicketPages } from './tasksQuery'
-import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type RefObject, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { ListDetail, type ListDetailHandle } from '../ListDetail'
 import { Ago } from '../Time'
@@ -92,32 +92,14 @@ export function Projects({ data, path, q, onCreated, onDeleted, onChanged }: { d
   )
 }
 
-export function Tickets({ path, filters, projects, arcs, anchor, onCreated, onDeleted, onChanged }:
-  { path: string; filters: Filters; projects: Project[]; arcs?: Arc[]; anchor: RefObject<{ id: string; top: number } | null> } & Callbacks<Ticket>) {
+export function Tickets({ path, filters, projects, arcs, list, onCreated, onDeleted, onChanged }:
+  { path: string; filters: Filters; projects: Project[]; arcs?: Arc[]; list: RefObject<ListDetailHandle | null> } & Callbacks<Ticket>) {
   const paging = useTicketPages(path)
-  const box = useRef<HTMLDivElement>(null)
   // Tickets are selected by their human key, so `?id=NM-12` opens even when NM-12 is not loaded.
   // Pages arrive in queue order (status group, most urgent, newest), so new rows append below the reader.
   const rows = useMemo(() => paging.items.map((ticket) => ({ ...ticket, id: ticket.key })), [paging.items])
-  const focused = useRef<{ id: string; index: number }>(null)
-  const list = useRef<ListDetailHandle>(null)
-  const rowAt = (id: string) => box.current?.querySelector<HTMLElement>(`.rows [data-id="${CSS.escape(id)}"]`)
-  useLayoutEffect(() => {
-    // After `N updates`, the row that was first on screen returns to the same place (after ListDetail's own adjustment).
-    const list = box.current?.querySelector<HTMLElement>('.list-column')
-    const row = anchor.current && rowAt(anchor.current.id)
-    if (list && row) list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top - anchor.current!.top
-    // A focused row deleted elsewhere hands focus to the row that took its place, or the one before it.
-    const gone = focused.current
-    if (gone && document.activeElement === document.body && rows.length && !rows.some(({ id }) => id === gone.id)) {
-      rowAt(rows[Math.min(gone.index, rows.length - 1)].id)?.focus({ preventScroll: true })
-    }
-  }, [paging.items])
   const filtered = filters.arc || filters.status.length || filters.priority.length || (validLabel(filters.label) && filters.label) || filters.q
-  return (<div ref={box} className="tasks-tickets" onFocus={(event) => {
-    const id = (event.target as HTMLElement).closest<HTMLElement>('.rows [data-id]')?.dataset.id
-    focused.current = id ? { id, index: rows.findIndex((row) => row.id === id) } : null
-  }}>
+  return (<div className="tasks-tickets">
     <ListDetail ref={list} items={rows} group={(ticket) => statusName(ticket.status)}
       title={(ticket) => <><StatusGlyph status={ticket.status} /><span className="tasks-key">{ticket.key}</span><span className="row-title">{ticket.title}</span></>}
       meta={(ticket) => <>
