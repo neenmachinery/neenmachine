@@ -69,6 +69,7 @@ async function run() {
       const project = await json(`${task}/projects`, 'POST', { key: 'LIVE', name: projectName })
       await json(projectPath, 'PATCH', { archived: true, version: project.version })
       console.log(`local checkout: ${execFileSync('git', ['rev-parse', 'HEAD'], { cwd: web, encoding: 'utf8' }).trim()}`)
+      await checkAmbiguousRoot(api, json)
     } else {
       const snapshot = await json('/api/services')
       assert.ok(!snapshot.error && (snapshot.revision === revision || snapshot.revision === revision.slice(0, 7)), 'live revision mismatch')
@@ -471,9 +472,56 @@ async function checkArtifacts(page, origin, assets, arm, settle, width) {
   return elapsed
 }
 
-const sample = { id: 'a'.repeat(32), name: 'exact', parent_id: null }
-assert.ok(!exactOwned([{ ...sample, name: 'exact-other' }, { ...sample, parent_id: sample.id }], 'exact', null, 'parent_id'))
-assert.ok(exactOwned([sample], 'exact', null, 'parent_id') === sample)
-assert.throws(() => exactOwned([sample, { ...sample, id: 'b'.repeat(32) }], 'exact', null, 'parent_id'), /multiple exact/)
+async function checkAmbiguousRoot(api, json) {
+  for (const count of [0, 1, 2]) {
+    const name = `s5-ambiguous-${count}`
+    const search = `${folderList('')}&q=${name}`
+    const lost = new Error('injected lost root create response')
+    let committed, lookups = 0, deletes = 0, unexpected = false
+    const reads = []
+    const fixture = artifactFixture(async (path, method = 'GET') => {
+      if (count !== 1 || !(method === 'GET' && path === folderList(committed) ||
+        method === 'DELETE' && path === `${folders}/${committed}`)) {
+        unexpected = true // Cleanup may swallow a failed DELETE before verifying absence.
+        throw new Error('unexpected ambiguous-root cleanup request')
+      }
+      const response = await api(path, method)
+      if (method === 'DELETE') deletes++
+      else reads.push(response.status)
+      return response
+    }, async (path, method = 'GET', body) => {
+      if (method === 'POST') {
+        assert.ok(path === folders && body?.name === name && Object.keys(body).length === 1,
+          'unexpected ambiguous-root create request')
+        if (count) committed = (await json(path, method, body)).id
+        throw lost
+      }
+      assert.ok(method === 'GET' && (path === search || count === 1 && path === folderList(committed)),
+        'unexpected ambiguous-root fixture read')
+      const data = await json(path)
+      if (path !== search) return data
+      lookups++
+      assert.ok(data.folders.length === (committed && deletes === 0 ? 1 : 0), 'unexpected stored root count')
+      // These rows exist only in the response. The local DB enforces unique root names.
+      data.folders.push({ id: 'a'.repeat(32), name: `${name}-unrelated-canary`, parent_id: null },
+        { id: 'b'.repeat(32), name, parent_id: 'c'.repeat(32) })
+      if (count > 1) data.folders.push({ id: 'd'.repeat(32), name, parent_id: null })
+      return data
+    }, name)
+
+    await assert.rejects(fixture.create(), (error) => error === lost)
+    assert.ok(fixture.root === undefined && lookups === 0, 'ambiguous create guessed ownership before cleanup')
+    if (count > 1) await assert.rejects(fixture.cleanup(), /multiple exact fixture names; refusing cleanup/)
+    else await fixture.cleanup()
+    assert.ok(fixture.root === (count === 1 ? committed : undefined) && fixture.child === undefined &&
+      fixture.filePath === undefined, 'unexpected entry in ambiguous-root fixture ledger')
+    assert.ok(!unexpected, 'cleanup requested a path outside the owned root')
+    assert.equal(deletes, count === 1 ? 1 : 0)
+    assert.deepEqual(reads, count === 1 ? [200, 404] : [])
+    assert.equal(lookups, count === 1 ? 2 : 1)
+    if (count > 1) assert.ok((await api(folderList(committed))).status === 200, 'refused cleanup changed stored root')
+  }
+  console.log('PASS ambiguous artifact root: 0 no delete; 1 exact delete and 404; >1 refused without delete')
+}
 
 await run().catch((error) => { console.error(error.message); process.exitCode = 1 })
