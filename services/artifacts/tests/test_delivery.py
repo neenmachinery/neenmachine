@@ -12,6 +12,7 @@ from nm_svc_artifacts.app import app
 from nm_svc_artifacts.file_response import SingleRangeFileResponse
 
 _API = "/artifacts/api"
+_LEGACY_FILE_COLUMNS = "id, name, mime, size, sha256, created_at, folder_id"
 _DISPATCH = {"X-NM-Pages": "1"}
 _CDN = "https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com https://esm.sh"
 _P = "https://pages.test:10000"
@@ -47,7 +48,8 @@ def legacy_db(data_dir):
             CREATE TABLE files (id TEXT PRIMARY KEY, name TEXT NOT NULL, mime TEXT NOT NULL,
                 size INTEGER NOT NULL, sha256 TEXT NOT NULL, created_at TEXT NOT NULL,
                 folder_id TEXT REFERENCES folders(id));
-            INSERT INTO folders VALUES ('legacy', NULL, 'Reports', '2026-01-01T00:00:00Z');
+            INSERT INTO folders (id, parent_id, name, created_at)
+            VALUES ('legacy', NULL, 'Reports', '2026-01-01T00:00:00Z');
         """)
         db.row_factory = sqlite3.Row
         yield db
@@ -60,7 +62,8 @@ def legacy_artifact(db, data_dir, id, name, body, mime="text/html"):
     blob.write_bytes(body)
     with db:
         db.execute(
-            "INSERT INTO files VALUES (?, ?, ?, ?, ?, '2026-01-01T00:00:00Z', 'legacy')",
+            """INSERT INTO files (id, name, mime, size, sha256, created_at, folder_id)
+               VALUES (?, ?, ?, ?, ?, '2026-01-01T00:00:00Z', 'legacy')""",
             (id, name, mime, len(body), digest),
         )
     return blob
@@ -107,7 +110,9 @@ def test_legacy_html_preview_delivers_and_survives_restart(legacy_db, data_dir):
     blob = legacy_artifact(legacy_db, data_dir, id, "report.HTM", body)
     legacy_artifact(legacy_db, data_dir, text_id, "notes.txt", body, "text/plain")
     expected = dict(
-        legacy_db.execute("SELECT * FROM files WHERE id = ?", (id,)).fetchone()
+        legacy_db.execute(
+            f"SELECT {_LEGACY_FILE_COLUMNS} FROM files WHERE id = ?", (id,)
+        ).fetchone()
     )
     cap = None
     for _ in range(2):
@@ -168,7 +173,9 @@ def test_invalid_legacy_html_aborts_startup_and_rolls_back(
     elif failure == "corrupt":
         bad_blob.write_bytes(b"x" * len(body))
     blobs = {path: path.read_bytes() for path in (data_dir / "blobs").glob("*/*")}
-    files = legacy_db.execute("SELECT * FROM files ORDER BY id").fetchall()
+    files = legacy_db.execute(
+        f"SELECT {_LEGACY_FILE_COLUMNS} FROM files ORDER BY id"
+    ).fetchall()
 
     # The healthy row sorts first, so its new snapshot is part of the rollback.
     with (
@@ -181,7 +188,12 @@ def test_invalid_legacy_html_aborts_startup_and_rolls_back(
     assert reason in str(error.value.__cause__)
     for table in ("artifact_previews", "page_snapshots", "page_assets"):
         assert legacy_db.execute(f"SELECT 1 FROM {table}").fetchall() == []
-    assert legacy_db.execute("SELECT * FROM files ORDER BY id").fetchall() == files
+    assert (
+        legacy_db.execute(
+            f"SELECT {_LEGACY_FILE_COLUMNS} FROM files ORDER BY id"
+        ).fetchall()
+        == files
+    )
     assert {
         path: path.read_bytes() for path in (data_dir / "blobs").glob("*/*")
     } == blobs
