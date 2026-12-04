@@ -54,16 +54,11 @@ export type BoardTurnHistory = {
 export type BoardHistory = { items: HistoryEvent[]; turns: BoardTurnHistory[]; next_before: number | null }
 
 const object = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+const documentShape = (value: unknown): value is BoardDocument => object(value) && typeof value.id === 'string' && typeof value.title === 'string' && Number.isInteger(value.version) && Number.isInteger(value.change_cursor) && Array.isArray(value.elements) && object(value.turn) && object(value.structure) && Array.isArray(value.structure.items) && object(value.layout) && Array.isArray(value.layout.items)
 const nullableString = (value: unknown) => value === null || typeof value === 'string'
 const liveTurnShape = (value: unknown): value is Turn => object(value) && ['human', 'agent_waiting', 'agent_active'].includes(String(value.state)) && nullableString(value.turn_id) && nullableString(value.agent)
 const summaryShape = (value: unknown): value is BoardSummary => object(value) && typeof value.id === 'string' && typeof value.title === 'string' && Number.isInteger(value.version) && typeof value.updated_at === 'string' && liveTurnShape(value.turn)
 const listShape = (value: unknown): value is BoardList => object(value) && Array.isArray(value.items) && value.items.every(summaryShape) && Number.isInteger(value.total) && Number.isInteger(value.limit) && Number.isInteger(value.offset)
-const documentShape = (value: unknown): value is BoardDocument => {
-  if (!summaryShape(value)) return false
-  const fields = value as unknown as Record<string, unknown>
-  return Number.isInteger(fields.change_cursor) && Array.isArray(fields.elements) && object(fields.structure) && Array.isArray(fields.structure.items) && object(fields.layout) && Array.isArray(fields.layout.items)
-}
-
 const historyEventShape = (value: unknown): value is HistoryEvent => object(value) && Number.isInteger(value.id) && Number.isInteger(value.version) && typeof value.kind === 'string' && nullableString(value.turn_id) && (value.actor_kind === 'human' || value.actor_kind === 'agent') && typeof value.actor_name === 'string' && typeof value.summary === 'string' && typeof value.occurred_at === 'string'
 const changeShape = (value: unknown): value is ReviewChange => object(value) && typeof value.id === 'string' && (value.status === 'added' || value.status === 'changed' || value.status === 'removed')
 const turnShape = (value: unknown): value is BoardTurnHistory => object(value) && typeof value.turn_id === 'string' && ['waiting', 'active', 'finished', 'taken_back', 'undone'].includes(String(value.state)) && nullableString(value.agent) && Number.isInteger(value.base_version) && Number.isInteger(value.last_version) && (value.finished_version === null || Number.isInteger(value.finished_version)) && typeof value.summary === 'string' && typeof value.created_at === 'string' && nullableString(value.claimed_at) && nullableString(value.finished_at) && nullableString(value.undone_at) && Number.isInteger(value.apply_count) && typeof value.can_take_back === 'boolean' && typeof value.can_undo === 'boolean' && (value.changes === null || (Array.isArray(value.changes) && value.changes.every(changeShape))) && nullableString(value.undo_unavailable_reason)
