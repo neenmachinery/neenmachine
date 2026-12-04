@@ -167,8 +167,6 @@ async function exercise(page, spec, touch, label, keys) {
   }
   const closed = async (popup) => {
     await page.waitForFunction(node => !node.isConnected, popup)
-    // The history sheet also closes through the router's search-param update.
-    if (historySheet) await dialog.waitFor({ state: 'detached' })
     assert.equal(await page.locator(openLayers).count(), 0)
     await focused(opener)
     assert.equal(await opener.evaluate(node => !!node.closest('[aria-hidden="true"]')), false)

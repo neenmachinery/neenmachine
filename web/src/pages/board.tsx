@@ -2,7 +2,7 @@ import { CaptureUpdateAction, Excalidraw, restoreElements } from '@excalidraw/ex
 import type { ExcalidrawImperativeAPI, ExcalidrawProps } from '@excalidraw/excalidraw/types'
 import '@excalidraw/excalidraw/index.css'
 import { type MouseEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useParams, useSearchParams } from 'react-router'
+import { useParams } from 'react-router'
 import { isHumanElementType, semanticLabel, AGENT_ID_PREFIX } from '../boardScene'
 import { Dialog, openDialog } from '../Dialog'
 import type { BoardDocument, BoardTurnHistory, HistoryEvent, ReviewChange } from './boardApi'
@@ -27,8 +27,7 @@ function BoardEditor({ id }: { id: string }) {
   const [view, setView] = useState(emptyBoardView)
   const { document, scene, draft, save: saveState, failure, connection, notice, overlap, handingOff, history, historyLoading, historyFailure, action } = view
   const session = useRef<ReturnType<typeof createBoardSession>>(null)
-  const [search, setSearch] = useSearchParams()
-  const [dialog, setDialog] = useState<BoardModal>(() => search.get('panel') === 'history' ? 'history' : null)
+  const [dialog, setDialog] = useState<BoardModal>(null)
   const [tab, setTab] = useState<BoardTab>('history')
   const [expandedTurns, setExpandedTurns] = useState<Set<string>>(() => new Set())
   const [focusedChanges, setFocusedChanges] = useState<string[]>([])
@@ -63,12 +62,6 @@ function BoardEditor({ id }: { id: string }) {
       globalThis.document.removeEventListener('visibilitychange', visible)
     }
   }, [id])
-
-  useEffect(() => {
-    const urlOpen = search.get('panel') === 'history'
-    if (urlOpen && dialog !== 'history') setDialog('history')
-    if (!urlOpen && dialog === 'history') setDialog(null)
-  }, [dialog, search])
 
   useLayoutEffect(() => {
     if (document?.turn.state !== 'human' && !dialog && globalThis.document.activeElement === globalThis.document.body) historyButton.current?.focus()
@@ -109,19 +102,11 @@ function BoardEditor({ id }: { id: string }) {
     const blob = new Blob([JSON.stringify({ version: document?.version, elements }, null, 2)], { type: 'application/json' })
     const link = globalThis.document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = `${document?.title ?? 'board'}-local-drawing.json`; link.click(); URL.revokeObjectURL(link.href)
   }
-  function openHistory(event: MouseEvent<HTMLButtonElement>, nextTab: BoardTab = reviewChanges.length ? 'change' : 'outline') {
+  function openHistory(event: MouseEvent<HTMLButtonElement>, nextTab: BoardTab) {
     setTab(nextTab)
-    openDialog(event, () => {
-      const next = new URLSearchParams(search); next.set('panel', 'history'); setSearch(next)
-      setDialog('history')
-    })
+    openDialog(event, () => setDialog('history'))
   }
-  function closeDialog() {
-    if (dialog === 'history') {
-      const next = new URLSearchParams(search); next.delete('panel'); setSearch(next)
-    }
-    setDialog(null)
-  }
+  function closeDialog() { setDialog(null) }
   function semanticElement(id: string) {
     return minimap.find(candidate => (candidate.customData as { board?: { semanticId?: string } } | undefined)?.board?.semanticId === id)
   }
