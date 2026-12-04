@@ -114,27 +114,35 @@ async function check(browser, width, colorScheme) {
       else await nav(name).click()
     }
     const heading = (name) => page.getByRole('heading', { name, exact: true, level: 1 })
-    const shape = (name) => page.locator(`.skeleton-body[data-shape="${name}"]:visible`)
+    const skeleton = (name) => `.skeleton-body[data-shape="${name}"]`
+    const shape = (name) => page.locator(`${skeleton(name)}:visible`)
     const geometry = async (name, kind) => {
-      const body = shape(kind)
-      await body.waitFor()
       await heading(name).waitFor()
       await brand.waitFor()
-      const facts = await body.evaluate((el) => {
-        const rows = [...el.querySelectorAll('.skeleton-row')]
+      // WebKit can resolve the body before the rows have layout during a route transition.
+      const measurement = await page.waitForFunction((selector) => {
+        const el = document.querySelector(selector)
+        const rows = el?.querySelectorAll('.skeleton-row')
+        if (!rows?.length) return false
         const box = el.getBoundingClientRect()
+        const row = rows[0].getBoundingClientRect()
         const css = getComputedStyle(el)
+        const expectedHeight = parseFloat(css.getPropertyValue(el.dataset.layout === 'columns' ? '--control' : '--row-height')) + (el.dataset.shape === 'chat' ? 12 : 0)
+        if (!(box.width > 0 && box.height > 0 && row.width > 0 && row.height > 0 &&
+          css.visibility === 'visible' && getComputedStyle(rows[0]).visibility === 'visible' &&
+          Number.isFinite(expectedHeight) && expectedHeight > 0)) return false
         const count = el.closest('main').querySelectorAll('[role=status]').length
         return { hidden: el.getAttribute('aria-hidden'), rows: rows.length, count,
-          height: rows[0].getBoundingClientRect().height,
-          expectedHeight: parseFloat(css.getPropertyValue(el.dataset.layout === 'columns' ? '--control' : '--row-height')) + (el.dataset.shape === 'chat' ? 12 : 0),
+          height: row.height, expectedHeight,
           themed: getComputedStyle(rows[0].querySelector('i')).backgroundColor === getComputedStyle(el.closest('main').querySelector('header')).borderBottomColor,
           motion: [el, ...el.querySelectorAll('*')].some((node) => getComputedStyle(node).animationName !== 'none'),
           controls: el.querySelectorAll('a,button,input,select,textarea,[tabindex]').length,
           fits: box.width > 0 && box.right <= innerWidth && document.documentElement.scrollWidth === innerWidth,
           layout: el.dataset.layout, header: el.closest('main').querySelector('header').getBoundingClientRect().toJSON(),
         }
-      })
+      }, skeleton(kind))
+      const facts = await measurement.jsonValue()
+      await measurement.dispose()
       assert.deepEqual({ ...facts, header: undefined }, { hidden: 'true', rows: 8, count: 1,
         height: facts.expectedHeight, expectedHeight: facts.expectedHeight, themed: true, motion: false, controls: 0, fits: true,
         layout: kind === 'finder' && !phone ? 'columns' : 'list', header: undefined }, `${name} skeleton geometry`)
