@@ -455,6 +455,37 @@ def test_preflight_lets_only_the_running_tasks_hold_its_lock(
             d.preflight()
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        "",
+        "CREATE INDEX stray ON tickets (title);",
+        "ALTER TABLE tickets ADD COLUMN stray TEXT;",
+    ],
+    ids=["unchanged", "an object added", "an object changed"],
+)
+def test_a_release_without_schema_changes_needs_no_added(
+    tmp_path, origin, monkeypatch, change
+):
+    lsof_reports(monkeypatch, "4242", ["4242"])
+    port = origin.rsplit(":", 1)[1]
+    d = driver(tmp_path, int(port))
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path / "data"))
+    argv = ["--repo", str(d.repo), "--target", d.target, "--rollback", d.rollback]
+    argv += ["--snapshots", str(d.snapshots), "--local", "--port", port]
+    assert deploy.main([*argv, "--tasks-origin", origin]) == 0  # preflight only
+    pre = deploy.capture(d.db, live=True)
+    stopped = datetime.now(UTC)
+    with closing(sqlite3.connect(d.db)) as c:
+        c.executescript(change)
+    post = deploy.capture(d.db, live=True, base=pre)
+    if not change:
+        assert deploy.verify(pre, post, stopped, d.db, frozenset()) == {}
+        return
+    with pytest.raises(AssertionError, match="stray|schema sql changed"):
+        deploy.verify(pre, post, stopped, d.db, frozenset())
+
+
 def test_stop_requires_scheduler_lock_released(tmp_path, monkeypatch):
     with closing(socket.socket()) as s:  # a free port: nothing listens there
         s.bind(("127.0.0.1", 0))

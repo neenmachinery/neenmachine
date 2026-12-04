@@ -1,4 +1,4 @@
-"""Deploy driver for a tasks release that adds schema objects to tasks.db.
+"""Deploy driver for a tasks release, with or without schema changes to tasks.db.
 
 Run with the deploy checkout's Python from a clean checkout of the target, so
 the driver file survives the checkout it makes in --repo. --added names every
@@ -7,7 +7,8 @@ object the target's startup adds (repeat it; TYPE:NAME as in sqlite_schema).
 table (repeat per table; TABLE:COL[,COL...]): that table's sql must equal the
 old sql once each `, COL TYPE` definition is removed, old rows must be equal
 over the old columns, and every added column must be NULL. Added tables must
-be empty. Nothing else may appear or change:
+be empty. Nothing else may appear or change, so a release with neither flag
+must leave every object, its sql and its columns exactly as they were:
 
   python deploy.py --repo <deploy> --target SHA --rollback SHA \
       --snapshots /Volumes/nm-data/backups \
@@ -742,7 +743,7 @@ def main(argv):
         "--added",
         type=schema_object,
         action="append",
-        required=True,
+        default=[],
         metavar="TYPE:NAME",
         help="a schema object the target adds (repeat for each)",
     )
