@@ -23,16 +23,26 @@ STATUSES = get_args(Status)
 PRIORITIES = get_args(Priority)
 ARC_STATUSES = get_args(ArcStatus)
 MAX_INTEGER = 2**63 - 1
+# One /changes page, the tickets ?id= filter, and one bulk edit share this bound, so a full bulk
+# edit emits at most one change page and its tickets fit one membership query.
+PAGE_LIMIT = 200
 
 
 class TaskError(Exception):
     def __init__(
-        self, status: int, code: str, detail: str, current: dict | None = None
+        self,
+        status: int,
+        code: str,
+        detail: str,
+        current: dict | None = None,
+        items: list[dict] | None = None,
     ):
         super().__init__(detail)
         self.status = status
         self.body = {"code": code, "detail": detail}
-        if status == 409:
+        if items is not None:
+            self.body["items"] = items
+        elif status == 409:
             self.body["current"] = current
 
 
@@ -172,6 +182,49 @@ class TicketPatch(Patch):
     labels: Labels | None = None
     links: Links | None = None
     arc_id: ArcId | None = None
+
+
+class BulkTicket(Payload):
+    key: Annotated[
+        str, StringConstraints(strip_whitespace=True, to_upper=True, max_length=40)
+    ]
+    version: Version
+
+
+NonEmptyLabels = Annotated[list[Label], Field(min_length=1, max_length=20)]
+
+
+class BulkTicketChanges(Patch):
+    nullable_fields = frozenset({"arc_id"})
+
+    status: Status | None = None
+    priority: Priority | None = None
+    arc_id: ArcId | None = None
+    add_labels: NonEmptyLabels | None = None
+    remove_labels: NonEmptyLabels | None = None
+
+    @model_validator(mode="after")
+    def disjoint_labels(self):
+        if set(self.add_labels or ()) & set(self.remove_labels or ()):
+            raise ValueError("a label cannot be both added and removed")
+        return self
+
+
+def _unique_keys(tickets: list[BulkTicket]) -> list[BulkTicket]:
+    if len({ticket.key for ticket in tickets}) != len(tickets):
+        raise ValueError("ticket keys must be distinct")
+    return tickets
+
+
+class TicketBulkEdit(Payload):
+    """The same changes for every listed ticket, each guarded by the version the client read."""
+
+    tickets: Annotated[
+        list[BulkTicket],
+        Field(min_length=1, max_length=PAGE_LIMIT),
+        AfterValidator(_unique_keys),
+    ]
+    changes: BulkTicketChanges
 
 
 class DocCreate(Payload):
