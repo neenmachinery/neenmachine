@@ -21,7 +21,8 @@ COMMANDS = """commands (use tk RESOURCE COMMAND --help for all options):
   project list [--all] | show KEY | create KEY NAME | edit KEY
   project archive KEY | unarchive KEY | rm KEY --yes
   arc list PROJECT | show ID | create PROJECT TITLE | edit ID | delete ID --yes
-  ticket list [--project KEY] [--arc ID] | show KEY | create PROJECT TITLE | edit KEY
+  ticket list [--project KEY] [--arc ID] [--view active|history] [--cursor C]
+  ticket show KEY | create PROJECT TITLE | edit KEY
   ticket comment KEY (--body TEXT | --body-file PATH) | comments KEY | delete KEY
   doc list PROJECT | show ID | create PROJECT TITLE | edit ID | delete ID
 
@@ -84,6 +85,12 @@ def parser():
                     p.add_argument("--status", choices=STATUSES, action="append")
                     p.add_argument("--priority", choices=PRIORITIES, action="append")
                     p.add_argument("--label", action="append")
+                    p.add_argument(
+                        "--view",
+                        choices=("active", "history"),
+                        help="default: all tickets. active: open, or done/canceled updated in the last 7 days. history: done/canceled older than that.",
+                    )
+                    p.add_argument("--cursor", help="next_cursor of the previous page")
             elif action == "create" and resource != "project":
                 p.add_argument("project", metavar="PROJECT")
             else:
@@ -92,7 +99,8 @@ def parser():
                 )
             if action in {"list", "comments"}:
                 p.add_argument("--limit", type=int)
-                p.add_argument("--offset", type=int)
+                if resource != "ticket":
+                    p.add_argument("--offset", type=int)
             if action in {"create", "edit"}:
                 field = "name" if resource == "project" else "title"
                 if action == "create":
@@ -244,6 +252,8 @@ def api_error(response, show):
         body = {}
     code = body.get("code")
     detail = body.get("detail")
+    if code == "bad_cursor":
+        fix = "pass next_cursor from the previous page of the same command."
     if code == "stale_update" and show:
         fix = f"run '{show}', merge your change, and retry."
     return Failure(
@@ -398,8 +408,9 @@ def execute(args, config):
         elif resource == "ticket":
             if project is not None:
                 query["project"] = project
-            if "arc" in values:
-                query["arc"] = values["arc"]
+            for key in ("arc", "view", "cursor"):
+                if key in values:
+                    query[key] = values[key]
             for key in ("status", "priority"):
                 if key in values:
                     query[key] = ",".join(values[key])
@@ -506,10 +517,13 @@ def human(args, result):
             rows = [tuple(field.upper() for field in fields)]
             rows.extend(tuple(str(item[key]) for key in fields) for item in result["items"])
         widths = [max(map(len, column)) for column in zip(*rows)]
-        return "\n".join(
+        table = "\n".join(
             "  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip()
             for row in rows
         )
+        if result.get("next_cursor"):
+            table += f"\nmore: repeat with --cursor {result['next_cursor']}"
+        return table
     return "\n".join(
         f"{key}: {json.dumps(value, ensure_ascii=False) if isinstance(value, (list, dict, bool)) else value}"
         for key, value in sorted(result.items())

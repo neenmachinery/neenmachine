@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { refreshTickets, ticketListQuery, ticketQuery, useTicketPages, useTicketStatusChange } from './tasksQuery'
 import { Dialog, openDialog } from '../Dialog'
 import { type FormEvent, type KeyboardEvent as KeyEvent, type MouseEvent, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from 'react'
@@ -120,14 +120,32 @@ function usePaging<T extends { id: string }>(first: Page<T> | null, path: string
   return { ...state, more, loadMore }
 }
 
-function More({ shown, total, more, loadMore }: { shown: number; total: number; more: string; loadMore: () => void }) {
-  if (shown >= total) return null
+// `left` is the count still to load, or null when the list has more but does not count them.
+// The button stays focusable while loading; when the page arrives, focus moves from it to the first new row.
+function More({ left, more, loadMore }: { left: number | null; more: string; loadMore: () => void }) {
+  const button = useRef<HTMLButtonElement>(null)
+  const resume = useRef<{ list: Element; shown: number } | null>(null)
+  const loading = more === 'loading'
+  const failed = !loading && more !== 'idle'
+  useEffect(() => {
+    if (loading || !resume.current) return
+    const { list, shown } = resume.current
+    resume.current = null
+    const active = document.activeElement
+    if (!failed && (active === button.current || active === document.body)) list.querySelectorAll<HTMLElement>('[data-id]')[shown]?.focus()
+  }, [loading])
+  if (left !== null && left <= 0) return null
   return (
     <p className="list-note">
-      <button type="button" className="button ghost" onClick={loadMore} disabled={more === 'loading'}>
-        {more === 'loading' ? 'loading…' : `show more (${total - shown} left)`}
+      <button ref={button} type="button" className="button ghost" aria-disabled={loading} onClick={() => {
+        if (loading) return
+        const list = button.current?.closest('.list-column')
+        resume.current = list ? { list, shown: list.querySelectorAll('[data-id]').length } : null
+        loadMore()
+      }}>
+        {loading ? 'loading…' : failed ? 'retry' : left === null ? 'show more' : `show more (${left} left)`}
       </button>
-      {more !== 'idle' && more !== 'loading' && <span role="alert"> {more}</span>}
+      {failed && <span role="alert"> {more}</span>}
     </p>
   )
 }
@@ -326,15 +344,16 @@ function Projects({ data, path, q, onCreated, onDeleted, onChanged }: { data: Pa
         ? <ProjectForm onSaved={onCreated} />
         : <ProjectPanel key={id} projectKey={id} item={row} onChanged={onChanged} onDeleted={() => onDeleted(id)} />}>
       {rows.length === 0 && <p className="list-note muted">{q ? 'no projects match.' : 'no projects yet. choose new project to start one.'}</p>}
-      <More shown={paging.items.length} total={paging.total} more={paging.more} loadMore={() => void paging.loadMore()} />
+      <More left={paging.total - paging.items.length} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>
   )
 }
 
 function Tickets({ path, filters, projects, arcs, onCreated, onDeleted, onChanged }:
   { path: string; filters: Filters; projects: Project[]; arcs?: Arc[] } & Callbacks<Ticket>) {
-  const paging = useTicketPages(path, pageSize)
+  const paging = useTicketPages(path)
   // Tickets are selected by their human key, so `?id=NM-12` opens even when NM-12 is not loaded.
+  // Pages arrive in queue order (status group, most urgent, newest), so new rows append below the reader.
   const rows = useMemo(() => paging.items.map((ticket) => ({ ...ticket, id: ticket.key })), [paging.items])
   const filtered = filters.arc || filters.status.length || filters.priority.length || (validLabel(filters.label) && filters.label) || filters.q
   return (
@@ -349,7 +368,7 @@ function Tickets({ path, filters, projects, arcs, onCreated, onDeleted, onChange
       panel={(id) => id === NEW
         ? <TicketForm projects={projects} project={filters.project} arcs={arcs} arc={filters.arc} onSaved={onCreated} />
         : <TicketPanel key={id} ticketKey={id} onChanged={onChanged} onDeleted={() => onDeleted(id)} />}>
-      <p className="sr-only" aria-live="polite">{plural(paging.total, 'ticket')}</p>
+      <p className="sr-only" aria-live="polite">{plural(rows.length, 'ticket')}{paging.hasMore ? ' shown, more available' : ''}</p>
       {paging.error ? <p className="alert" role="alert">{failure(paging.error)}</p>
         : paging.loading ? <p className="list-note muted" role="status">loading…</p>
         : paging.missing ? <p className="list-note muted">{filters.arc && filters.arc !== 'none' ? <>arc unavailable. <Link to={`/tasks?view=tickets&project=${encodeURIComponent(filters.project)}`}>choose another arc</Link>.</> : <>project {filters.project} does not exist. it was deleted, or the link is wrong. <Link to="/tasks">all tickets</Link></>}</p>
@@ -359,7 +378,7 @@ function Tickets({ path, filters, projects, arcs, onCreated, onDeleted, onChange
             <p>no projects yet. create a project first, then add tickets to it.</p>
             <span className="empty-actions"><Link className="button" data-panel-opener="empty-tickets" to={`/tasks?view=projects&id=${NEW}`}>new project</Link></span>
           </div>)}
-      <More shown={paging.items.length} total={paging.total} more={paging.more} loadMore={() => void paging.loadMore()} />
+      <More left={paging.hasMore ? null : 0} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>
   )
 }
@@ -378,7 +397,7 @@ function Docs({ data, path, filters, project, missing, onCreated, onDeleted, onC
       {!filters.project ? <p className="list-note muted">docs belong to a project. choose one above or <Link to="/tasks?view=projects">browse projects</Link>.</p>
         : missing ? <p className="list-note muted">project {filters.project} does not exist. it was deleted, or the link is wrong.</p>
         : paging.items.length === 0 && <p className="list-note muted">{filters.q ? 'no docs match.' : `no docs in ${filters.project} yet. choose new doc to write one.`}</p>}
-      <More shown={paging.items.length} total={paging.total} more={paging.more} loadMore={() => void paging.loadMore()} />
+      <More left={paging.total - paging.items.length} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>
   )
 }
@@ -544,7 +563,8 @@ function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { projectKey: 
 
 function ProjectOverview({ project }: { project: Project }) {
   const [content, setContent] = useState<{ arcs: Page<Arc> } | { error: string }>()
-  const tickets = useQuery(ticketListQuery(useQueryClient(), `/tickets?${query({ project: project.key, arc: 'none', limit: String(pageSize) })}`))
+  const tickets = useInfiniteQuery(ticketListQuery(useQueryClient(), `/tickets?${query({ project: project.key, arc: 'none', limit: String(pageSize) })}`))
+  const unassigned = tickets.data?.[0]
   const [attempt, setAttempt] = useState(0)
   const [retrying, setRetrying] = useState(false)
   const focusAfterRetry = useRef(false)
@@ -579,8 +599,8 @@ function ProjectOverview({ project }: { project: Project }) {
     </ul> : <p className="muted tasks-empty">no arcs yet.</p>}
     {content.arcs.total > content.arcs.items.length && <p className="muted tasks-hint">showing {content.arcs.items.length} of {content.arcs.total} arcs.</p>}
     <div className="tasks-section-heading"><h3>unassigned tickets</h3><Link className="tasks-overview-all" to={`/tasks?view=tickets&project=${encodeURIComponent(project.key)}&arc=none`}>view all</Link></div>
-    {tickets.data?.items.length ? <ul className="tasks-nested-list">
-      {tickets.data.items.map((ticket) => <li key={ticket.id}><Link to={`/tasks?view=tickets&project=${encodeURIComponent(project.key)}&arc=none&id=${encodeURIComponent(ticket.key)}`}>
+    {unassigned?.items.length ? <ul className="tasks-nested-list">
+      {unassigned.items.map((ticket) => <li key={ticket.id}><Link to={`/tasks?view=tickets&project=${encodeURIComponent(project.key)}&arc=none&id=${encodeURIComponent(ticket.key)}`}>
         <StatusGlyph status={ticket.status} /><span className="tasks-key">{ticket.key}</span><span className="row-title">{ticket.title}</span>
       </Link></li>)}
     </ul> : tickets.isError ? <p className="alert" role="alert">{failure(tickets.error)} <button className="button" onClick={() => void tickets.refetch()}>retry</button></p>
@@ -596,8 +616,8 @@ function Progress({ arc }: { arc: Arc }) {
 function ArcPanel({ project, arcId, onBack, onMismatch, onChanged }: { project: Project; arcId: string; onBack: () => void; onMismatch: () => void; onChanged: () => void }) {
   const [, setParams] = useSearchParams()
   const [arc, setArc, reload] = useResource<Arc>(arcId === NEW ? '' : arcPath(arcId), isArc)
-  const ticketList = useQuery({ ...ticketListQuery(useQueryClient(), `/tickets?${query({ project: project.key, arc: arcId, limit: String(pageSize) })}`), enabled: arcId !== NEW })
-  const tickets = ticketList.data ?? (ticketList.isError ? { error: failure(ticketList.error) } : undefined)
+  const ticketList = useInfiniteQuery({ ...ticketListQuery(useQueryClient(), `/tickets?${query({ project: project.key, arc: arcId, limit: String(pageSize) })}`), enabled: arcId !== NEW })
+  const tickets = ticketList.data?.[0] ?? (ticketList.isError ? { error: failure(ticketList.error) } : undefined)
   const [mode, setMode] = useState<'view' | 'edit' | 'delete'>('view')
   const writes = useWrites('arc', () => setArc('gone'))
   const ticketUrl = (id?: string) => `/tasks?${query({ view: 'tickets', project: project.key, arc: arcId, id })}`
@@ -622,8 +642,11 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged }: { project: 
     if (mode === 'edit') writes.setConflict('reloaded')
     else { writes.reset(); setMode('view') }
   })
-  const grouped = statuses.map((status) => [status, !tickets || 'error' in tickets ? [] : tickets.items.filter((ticket) => ticket.status === status)] as const)
-  const ticketCount = tickets && !('error' in tickets) ? tickets.total : null
+  const loaded = tickets && !('error' in tickets) ? tickets : null
+  const grouped = statuses.map((status) => [status, loaded ? loaded.items.filter((ticket) => ticket.status === status) : []] as const)
+  // The page is in queue order, so only the last loaded group can be partial.
+  const partial = loaded?.has_more ? loaded.items.at(-1)?.status : undefined
+  const remaining = !loaded ? 'its tickets' : loaded.has_more ? `${loaded.items.length}+ tickets` : plural(loaded.items.length, 'ticket')
   return <div className="tasks-panel">
     <button type="button" className="button ghost tasks-back" onClick={onBack}>back to project</button>
     <p className="event-kind"><ArcStatusGlyph status={arc.status} /> arc <span className="tasks-key">{project.key}</span></p>
@@ -640,14 +663,14 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged }: { project: 
       {!tickets ? <p className="muted tasks-empty" role="status">loading tickets…</p>
         : 'error' in tickets ? <p className="alert tasks-empty" role="alert">{tickets.error}</p>
           : tickets.items.length ? <div className="tasks-ticket-groups">{grouped.map(([status, rows]) => rows.length > 0 && <section key={status}>
-            <h4>{statusName(status)} <span className="count">{rows.length}</span></h4>
+            <h4>{statusName(status)} <span className="count">{rows.length}{status === partial && '+'}</span></h4>
             <ul className="tasks-nested-list">{rows.map((ticket) => <li key={ticket.id}><Link to={ticketUrl(ticket.key)}>
               <StatusGlyph status={ticket.status} /><span className="tasks-key">{ticket.key}</span><span className="row-title">{ticket.title}</span>
             </Link></li>)}</ul>
           </section>)}</div> : <p className="muted tasks-empty">no tickets in this arc.</p>}
-      {tickets && !('error' in tickets) && tickets.total > tickets.items.length && <Link className="tasks-view-all" to={ticketUrl()}>view all {tickets.total} tickets</Link>}
+      {tickets && !('error' in tickets) && tickets.has_more && <Link className="tasks-view-all" to={ticketUrl()}>view all tickets</Link>}
       {mode === 'delete'
-        ? <Confirm text={`delete ${arc.title}? ${plural(ticketCount!, 'ticket')} will remain and become unassigned.`} busy={writes.busy} label="delete arc"
+        ? <Confirm text={loaded?.items.length === 0 ? `delete ${arc.title}? it has no tickets.` : `delete ${arc.title}? ${remaining} will remain and become unassigned.`} busy={writes.busy} label="delete arc"
           onCancel={() => setMode('view')} onConfirm={() => void writes.run(async () => {
             await request('DELETE', `${arcPath(arc.id)}?version=${arc.version}`, null)
             notice.success(`deleted arc ${arc.title}.`)
@@ -655,7 +678,7 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged }: { project: 
             onChanged()
           })} />
         : <Actions><button type="button" className="button" onClick={() => { writes.reset(); setMode('edit') }}>edit</button>
-          <button type="button" className="button danger" disabled={ticketCount === null} onClick={() => setMode('delete')}>delete</button></Actions>}
+          <button type="button" className="button danger" onClick={() => setMode('delete')}>delete</button></Actions>}
       {writes.conflict && <Conflict what="arc" editing={false} onReload={reloadCurrent} />}
       <p className="form-error" role="alert">{writes.error}</p>
     </>}

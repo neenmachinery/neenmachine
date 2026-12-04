@@ -41,7 +41,7 @@ const fixtures = {
   '/tasks/api/projects': { ...emptyPage, items: [project], total: 1 },
   '/tasks/api/projects/UX': project,
   '/tasks/api/projects/UX/arcs': emptyPage,
-  '/tasks/api/tickets': emptyPage,
+  '/tasks/api/tickets': { items: [], next_cursor: null, has_more: false },
   [`/board/api/boards/${id}/document`]: { id, title: 'dialog gate board', version: 1, change_cursor: 1,
     turn: { state: 'human', turn_id: null, agent: null }, elements: [], structure: { items: [] }, layout: { items: [], bounds: null } },
   [`/board/api/boards/${id}/history`]: {

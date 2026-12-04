@@ -48,7 +48,7 @@ for (const [engine, browserType] of Object.entries(engines)) {
           return route.fulfill({ json: { items, total: items.length, folders: here ? [] : [storedFolder], path: here ? [storedFolder] : [] } })
         }
         if (path === '/artifacts/api/limits') return route.fulfill({ json: { max_bytes: 1024 } })
-        if (path === '/tasks/api/tickets') return route.fulfill({ json: list([stored]) })
+        if (path === '/tasks/api/tickets') return route.fulfill({ json: { items: [stored], next_cursor: null, has_more: false } })
         if (path === '/tasks/api/tickets/NM-1') {
           if (route.request().method() !== 'PATCH') return route.fulfill({ json: stored })
           const body = route.request().postDataJSON()

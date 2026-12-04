@@ -174,14 +174,14 @@ def test_arc_crud_assignment_progress_filters_and_lifecycle(client, database):
         "done": 0,
         "total": 0,
     }
-    assert result(client.get(TICKETS, params={"arc": planned["id"]}))["total"] == 1
-    assert result(client.get(TICKETS, params={"arc": "none"}))["total"] == 0
+    assert len(result(client.get(TICKETS, params={"arc": planned["id"]}))["items"]) == 1
+    assert len(result(client.get(TICKETS, params={"arc": "none"}))["items"]) == 0
     ticket = result(client.patch(TICKET, json={"version": 3, "arc_id": None}))
     assert ticket["arc"] is None
-    assert result(client.get(TICKETS, params={"arc": "none"}))["total"] == 1
+    assert len(result(client.get(TICKETS, params={"arc": "none"}))["items"]) == 1
     ticket = result(client.patch(TICKET, json={"version": 4, "arc_id": active["id"]}))
-    assert result(client.get(TICKETS, params={"arc": planned["id"]}))["total"] == 0
-    assert result(client.get(TICKETS, params={"arc": active["id"]}))["total"] == 1
+    assert len(result(client.get(TICKETS, params={"arc": planned["id"]}))["items"]) == 0
+    assert len(result(client.get(TICKETS, params={"arc": active["id"]}))["items"]) == 1
     ticket = result(client.patch(TICKET, json={"version": 5, "arc_id": planned["id"]}))
 
     stale_delete = result(
@@ -207,7 +207,7 @@ def test_arc_crud_assignment_progress_filters_and_lifecycle(client, database):
         client.patch(PROJECT, json={"version": project["version"], "archived": True})
     )
     assert result(client.get(f"{PROJECT}/arcs"))["total"] == 3
-    assert result(client.get(TICKETS))["total"] == 0
+    assert len(result(client.get(TICKETS))["items"]) == 0
     before = result(client.get(EVENTS))["next_after"]
     result(client.delete(PROJECT, params={"version": archived["version"]}), 204)
     assert (
@@ -323,8 +323,8 @@ def test_project_crud_archive_search_counts_and_retired_key(client, database):
         assert result(client.get(f"{API}/projects", params={"archived": flag}))[
             "items"
         ] == [archived]
-    assert result(client.get(TICKETS))["total"] == 0
-    assert result(client.get(TICKETS, params={"project": "nm"}))["total"] == 2
+    assert len(result(client.get(TICKETS))["items"]) == 0
+    assert len(result(client.get(TICKETS, params={"project": "nm"}))["items"]) == 2
     assert result(client.get(TICKET))["project"]["name"] == "Renamed"
     assert result(client.get(f"{PROJECT}/docs"))["items"][0]["id"] == doc["id"]
 
@@ -515,17 +515,15 @@ def test_ticket_filters_summary_order_and_pagination(client):
         "limit": 2,
     }
     first = result(client.get(TICKETS, params=query))
-    assert first["total"] == 4 and first["limit"] == 2 and first["offset"] == 0
-    assert [t["number"] for t in first["items"]] == [4, 3]
+    assert first["has_more"] and [t["number"] for t in first["items"]] == [4, 3]
     assert not {"body", "links", "created_by", "updated_by"} & first["items"][0].keys()
-    assert [
-        t["number"]
-        for t in result(client.get(TICKETS, params={**query, "offset": 2}))["items"]
-    ] == [2, 1]
+    rest = result(client.get(TICKETS, params={**query, "cursor": first["next_cursor"]}))
+    assert [t["number"] for t in rest["items"]] == [2, 1]
+    assert rest == {"items": rest["items"], "next_cursor": None, "has_more": False}
     assert [
         t["key"] for t in result(client.get(TICKETS, params={"q": "nm-3"}))["items"]
     ] == ["NM-3"]
-    assert result(client.get(TICKETS, params={"q": "SHIP TRACKER"}))["total"] == 6
+    assert len(result(client.get(TICKETS, params={"q": "SHIP TRACKER"}))["items"]) == 6
 
 
 def test_author_precedence_and_shared_guard(client, monkeypatch):
@@ -679,7 +677,7 @@ def test_invalid_query_patch_and_json_shape(client):
         {"priority": "invalid"},
         {"q": "x" * 257},
         {"limit": 0},
-        {"offset": -1},
+        {"limit": 201},
         {"label": "Bad!"},
     ):
         error = result(client.get(TICKETS, params=query), 422)
@@ -751,7 +749,7 @@ def test_outbox_failure_rolls_back_writes(client, database):
             storage.create_ticket(
                 "NM", TicketCreate(title="not committed", labels=["test"]), LOCAL
             )
-        assert result(client.get(TICKETS))["total"] == 0
+        assert len(result(client.get(TICKETS))["items"]) == 0
         assert result(client.get(EVENTS))["events"] == []
         db.execute("DROP TRIGGER break_outbox")
         ticket = create_ticket(client, labels=["old"], links=[{"url": "/old"}])
