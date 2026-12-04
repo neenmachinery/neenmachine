@@ -360,6 +360,43 @@ def delete_view(ref: str, version: Version):
     return Response(status_code=204)
 
 
+# Trash without activation: DELETE routes stay hard deletes until the web restore surface ships.
+@api.post("/projects/{key}/trash")
+def trash_project(key: str, version: Version):
+    return storage.trash_project(key.strip().upper(), version)
+
+
+@api.post("/arcs/{arc_id}/trash")
+def trash_arc(arc_id: str, version: Version):
+    return storage.trash_arc(arc_id.strip(), version)
+
+
+@api.post("/tickets/{key}/trash")
+def trash_ticket(key: str, version: Version):
+    return storage.trash_ticket(key.strip().upper(), version)
+
+
+@api.post("/docs/{doc_id}/trash")
+def trash_doc(doc_id: str, updated_at: str):
+    return storage.trash_doc(doc_id.strip(), updated_at)
+
+
+@api.get("/trash")
+def trash(q: Search = "", limit: Limit = 50, offset: Offset = 0):
+    return storage.list_trash(q, limit, offset)
+
+
+@api.post("/trash/{batch_id}/restore")
+def restore_trash(batch_id: str):
+    return storage.restore_trash(batch_id)
+
+
+@api.delete("/trash/{batch_id}", status_code=204)
+def purge_trash(batch_id: str):
+    storage.purge_trash_batch(batch_id)
+    return Response(status_code=204)
+
+
 @api.get("/events")
 def events(after: str = "0", limit: Annotated[int, Query(ge=1, le=200)] = 200):
     return storage.list_events(event_cursor(after), limit)

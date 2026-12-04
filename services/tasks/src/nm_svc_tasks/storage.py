@@ -445,9 +445,15 @@ def create_project(payload: ProjectCreate, author: Author):
     with _transaction(write=True) as db:
         key = payload.key
         existing = db.execute(
-            "SELECT deleted_at FROM projects WHERE key = ?", (key,)
+            "SELECT deleted_at, trash_batch_id FROM projects WHERE key = ?", (key,)
         ).fetchone()
         if existing is not None:
+            if existing["trash_batch_id"] is not None:
+                raise TaskError(
+                    409,
+                    "project_key_in_trash",
+                    f"project {key} is in trash; restore it or use a different key.",
+                )
             if existing["deleted_at"] is not None:
                 raise TaskError(
                     409,
@@ -499,6 +505,14 @@ def delete_project(key, version, author: Author):
             ("arc", "SELECT id, project_id FROM arcs WHERE project_id = ?"),
         ):
             _changes(db, entity_type, "delete", source, (row["id"],), now)
+        # Children trashed on their own go with the project, and so do their batches.
+        db.execute(
+            """DELETE FROM task_trash_batches WHERE id IN (
+                SELECT trash_batch_id FROM arcs WHERE project_id = :p
+                UNION SELECT trash_batch_id FROM tickets WHERE project_id = :p
+                UNION SELECT trash_batch_id FROM docs WHERE project_id = :p)""",
+            {"p": row["id"]},
+        )
         db.execute("DELETE FROM tickets WHERE project_id = ?", (row["id"],))
         db.execute("DELETE FROM docs WHERE project_id = ?", (row["id"],))
         db.execute("DELETE FROM arcs WHERE project_id = ?", (row["id"],))
@@ -1236,6 +1250,264 @@ def delete_view(ref, version):
         _change(db, "view", row["id"], "", "delete", _now())
 
 
+# Trash: one delete is one batch. A batch owns the rows it marked; rows trashed earlier keep
+# their own batch, so restore and purge touch only owned rows. Nothing renames: titles may
+# duplicate, and a trashed project keeps its unique key. Events stay until purge.
+TRASH_DAYS = 30
+_TRASH_TABLES = (  # purge order: children before the project they reference
+    ("ticket", "tickets", "project_id"),
+    ("doc", "docs", "project_id"),
+    ("arc", "arcs", "project_id"),
+    ("project", "projects", "id"),
+)
+
+
+def _owned(batch):
+    return f"deleted_at IS NOT NULL AND trash_batch_id = {batch}"  # the {table}_trash index
+
+
+_OWNED = _owned("?")
+_TRASH_ENTRIES = f"""SELECT b.id, b.root_type, b.root_id, b.deleted_at,
+    coalesce(a.title, t.title, d.title, p.name) AS title,
+    CASE b.root_type WHEN 'project' THEN p.key WHEN 'ticket' THEN p.key || '-' || t.number
+        END AS key,
+    {_PROJECT_REF},
+    (SELECT count(1) FROM arcs WHERE {_owned("b.id")}) AS arc_count,
+    (SELECT count(1) FROM tickets WHERE {_owned("b.id")}) AS ticket_count,
+    (SELECT count(1) FROM docs WHERE {_owned("b.id")}) AS doc_count
+    FROM task_trash_batches b
+    LEFT JOIN arcs a ON b.root_type = 'arc' AND a.id = b.root_id
+    LEFT JOIN tickets t ON b.root_type = 'ticket' AND t.id = b.root_id
+    LEFT JOIN docs d ON b.root_type = 'doc' AND d.id = b.root_id
+    JOIN projects p ON p.id = coalesce(a.project_id, t.project_id, d.project_id, b.root_id)"""
+
+
+def _trash_resource(row):
+    return {
+        **{
+            field: row[field]
+            for field in ("id", "root_type", "root_id", "deleted_at", "title", "key")
+        },
+        "project": _project_ref(row),
+        "counts": {
+            "arcs": row["arc_count"],
+            "tickets": row["ticket_count"],
+            "docs": row["doc_count"],
+        },
+    }
+
+
+def _trash_entry(db, batch_id):
+    row = db.execute(f"{_TRASH_ENTRIES} WHERE b.id = ?", (batch_id,)).fetchone()
+    return _trash_resource(_required(row, "trash_batch", batch_id))
+
+
+def _batch_changes(db, batch_id, op, now):
+    for entity_type, table, project in _TRASH_TABLES:
+        _changes(
+            db,
+            entity_type,
+            op,
+            f"SELECT id, {project} AS project_id FROM {table} WHERE {_OWNED}",
+            (batch_id,),
+            now,
+        )
+
+
+def _arc_tickets_changed(db, arc_id, now):
+    """Active tickets of an arc read as unassigned (or assigned again) without a version bump."""
+    _changes(
+        db,
+        "ticket",
+        "update",
+        "SELECT id, project_id, version FROM tickets WHERE arc_id = ? AND deleted_at IS NULL",
+        (arc_id,),
+        now,
+    )
+
+
+def _trash(db, root_type, root_id):
+    batch_id, now = uuid4().hex, _now()
+    _insert(
+        db,
+        "task_trash_batches",
+        {"id": batch_id, "root_type": root_type, "root_id": root_id, "deleted_at": now},
+    )
+    mark = "SET deleted_at = ?, trash_batch_id = ? WHERE deleted_at IS NULL AND"
+    if root_type == "project":
+        for _, table, _ in _TRASH_TABLES[:-1]:
+            db.execute(
+                f"UPDATE {table} {mark} project_id = ?", (now, batch_id, root_id)
+            )
+    db.execute(
+        f"UPDATE {root_type}s {mark} id = ?",
+        (now, batch_id, root_id),
+    )
+    _batch_changes(db, batch_id, "trash", now)
+    if root_type == "arc":
+        _arc_tickets_changed(db, root_id, now)
+    return _trash_entry(db, batch_id)
+
+
+def trash_project(key, version):
+    with _transaction(write=True) as db:
+        row = _project(db, key)
+        _check(row["version"], version, key, lambda: _project_detail(db, key))
+        return _trash(db, "project", row["id"])
+
+
+def trash_arc(arc_id, version):
+    with _transaction(write=True) as db:
+        row = _arc(db, arc_id)
+        _check(row["version"], version, arc_id, lambda: _arc_resource(row))
+        return _trash(db, "arc", row["id"])
+
+
+def trash_ticket(key, version):
+    with _transaction(write=True) as db:
+        row = _ticket(db, key)
+        _check(row["version"], version, key, lambda: _ticket_resource(db, row))
+        return _trash(db, "ticket", row["id"])
+
+
+def trash_doc(doc_id, updated_at):
+    with _transaction(write=True) as db:
+        row = _doc(db, doc_id)
+        _check(row["updated_at"], updated_at, doc_id, lambda: _doc_resource(row))
+        return _trash(db, "doc", row["id"])
+
+
+def list_trash(q, limit, offset):
+    """Every batch, nested older batches included, grouped by project and then root type."""
+    where, params = ["1"], []
+    _search(where, params, q, "title", "coalesce(key, '')", "ref_key", "ref_name")
+    with _transaction() as db:
+        return _page(
+            db,
+            "*",
+            f"FROM ({_TRASH_ENTRIES})",
+            where,
+            params,
+            """ref_key, CASE root_type WHEN 'project' THEN 0 WHEN 'arc' THEN 1
+                WHEN 'ticket' THEN 2 ELSE 3 END, deleted_at DESC, id""",
+            limit,
+            offset,
+            _trash_resource,
+        )
+
+
+def restore_trash(batch_id):
+    """Clear only this batch's rows and return the restored identity, which never changes."""
+    with _transaction(write=True) as db:
+        entry = _trash_entry(db, batch_id)
+        project = entry["project"]
+        if (
+            entry["root_type"] != "project"
+            and db.execute(
+                "SELECT deleted_at FROM projects WHERE id = ?", (project["id"],)
+            ).fetchone()["deleted_at"]
+        ):
+            raise TaskError(
+                409,
+                "project_in_trash",
+                f"project {project['key']} is in trash; restore it first.",
+            )
+        now = _now()
+        _batch_changes(db, batch_id, "restore", now)
+        for _, table, _ in _TRASH_TABLES:
+            db.execute(
+                f"UPDATE {table} SET deleted_at = NULL, trash_batch_id = NULL WHERE {_OWNED}",
+                (batch_id,),
+            )
+        if entry["root_type"] == "arc":
+            _arc_tickets_changed(db, entry["root_id"], now)
+        db.execute("DELETE FROM task_trash_batches WHERE id = ?", (batch_id,))
+        return {
+            "root_type": entry["root_type"],
+            "id": entry["root_id"],
+            "key": entry["key"],
+            "title": entry["title"],
+            "project": project,
+        }
+
+
+def purge_trash_batch(batch_id):
+    """Delete only this batch's rows and the events of its tickets (and project). A purged
+    project stays a retired key, like a hard-deleted one."""
+    with _transaction(write=True) as db:
+        entry = _trash_entry(db, batch_id)
+        root_type, root_id = entry["root_type"], entry["root_id"]
+        if (
+            root_type == "project"
+            and db.execute(
+                """SELECT 1 FROM arcs WHERE project_id = :p AND trash_batch_id IS NOT :b
+                UNION ALL SELECT 1 FROM tickets WHERE project_id = :p AND trash_batch_id IS NOT :b
+                UNION ALL SELECT 1 FROM docs WHERE project_id = :p AND trash_batch_id IS NOT :b""",
+                {"p": root_id, "b": batch_id},
+            ).fetchone()
+        ):
+            raise TaskError(
+                409,
+                "trash_conflict",
+                "items trashed earlier are inside it; purge or restore them first.",
+            )
+        now = _now()
+        _batch_changes(db, batch_id, "purge", now)
+        if (
+            root_type == "arc"
+        ):  # deleting the arc unassigns its tickets (ON DELETE SET NULL)
+            _arc_tickets_changed(db, root_id, now)
+        db.execute(
+            f"DELETE FROM events WHERE ticket_id IN (SELECT id FROM tickets WHERE {_OWNED})",
+            (batch_id,),
+        )
+        if root_type == "project":
+            db.execute(
+                "DELETE FROM events WHERE project_key = ?", (entry["project"]["key"],)
+            )
+        for _, table, _ in _TRASH_TABLES[:-1]:
+            db.execute(f"DELETE FROM {table} WHERE {_OWNED}", (batch_id,))
+        db.execute(
+            f"UPDATE projects SET trash_batch_id = NULL WHERE {_OWNED}", (batch_id,)
+        )
+        db.execute("DELETE FROM task_trash_batches WHERE id = ?", (batch_id,))
+
+
+PURGE_GROUP = 100
+
+
+def purge_trash(now=None):
+    """Purge batches older than the trash window, oldest first so an earlier child batch goes
+    before the parent batch that contains it. Not scheduled until purge is activated."""
+    cutoff = _stamp((now or datetime.now(UTC)) - timedelta(days=TRASH_DAYS))
+    purged = failed = 0
+    after = ("", "")
+    while True:
+        with _transaction() as db:
+            due = db.execute(
+                """SELECT deleted_at, id FROM task_trash_batches
+                    WHERE deleted_at <= ? AND (deleted_at, id) > (?, ?)
+                    ORDER BY deleted_at, id LIMIT ?""",
+                (cutoff, *after, PURGE_GROUP),
+            ).fetchall()
+        if not due:
+            break
+        after = tuple(due[-1])
+        for _, batch_id in due:
+            try:
+                purge_trash_batch(batch_id)
+                purged += 1
+            except (TaskError, sqlite3.Error):
+                failed += 1
+                logging.getLogger(__name__).exception(
+                    "cannot purge task trash batch %s", batch_id
+                )
+    logging.getLogger(__name__).info(
+        "purged %d task trash batches; %d failed", purged, failed
+    )
+    return {"purged": purged, "failed": failed}
+
+
 # The cache change feed, separate from the activity outbox (`events`): every mutation appends one
 # row per entity it creates, updates or deletes, in the mutation's own transaction.
 _CHANGE_COLUMNS = "entity_type, entity_id, project_id, op, version, occurred_at"
@@ -1355,10 +1627,7 @@ _EVENT_COLUMNS = """id, kind, ticket_id, ticket_key, title, project_key, author,
 def list_events(after, limit):
     with _transaction() as db:
         rows = db.execute(
-            f"""SELECT {_EVENT_COLUMNS} FROM events e WHERE id > ? AND NOT EXISTS (
-                    SELECT 1 FROM tickets t JOIN projects p ON p.id = t.project_id
-                    WHERE t.id = e.ticket_id AND NOT ({_TICKET_ACTIVE}))
-                ORDER BY id LIMIT ?""",
+            f"SELECT {_EVENT_COLUMNS} FROM events WHERE id > ? ORDER BY id LIMIT ?",
             (after, limit + 1),
         ).fetchall()
     items = []
