@@ -131,7 +131,15 @@ def test_verify_allows_only_row_changes_written_after_stop(tmp_path, written):
             deploy.verify(pre, deploy.capture(db), stopped, db)
 
 
-def test_restore_always_runs_down_even_with_no_listener(tmp_path):
+def test_restore_always_runs_down_even_with_no_listener(tmp_path, monkeypatch):
+    real_run = deploy.run
+
+    def run(*args, **kwargs):  # lsof is macOS-only; report "nothing holds it"
+        if args[0] == "/usr/sbin/lsof":
+            return subprocess.CompletedProcess(args, 1, "", "")
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(deploy, "run", run)
     db, _ = migrated(tmp_path)
     cap = deploy.capture(db)
     (tmp_path / "snaps").mkdir()
