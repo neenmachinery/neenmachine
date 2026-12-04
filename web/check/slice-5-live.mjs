@@ -414,7 +414,10 @@ async function checkArtifacts(page, origin, assets, arm, settle, width) {
   const { root, child, childName, name, filename } = assets
   const artifactUrl = `${origin}/artifacts/${assets.filePath.split('/').at(-1)}`
   const fileRow = (column) => column.getByRole('option').filter({ has: page.getByText(filename, { exact: true }) })
-  const move = page.getByRole('button', { name: 'move to', exact: true })
+  const move = async () => {
+    await page.getByRole('button', { name: 'file actions', exact: true }).click()
+    await page.getByRole('button', { name: 'move to folder', exact: true }).click()
+  }
   const crumbSelector = `.crumbs a[href="/artifacts?folder=${child}"]:not(.crumb.dots:not(.up) a)`
   const crumb = page.locator(crumbSelector).filter({ visible: true })
   const toast = page.locator('[data-sonner-toast]')
@@ -422,7 +425,7 @@ async function checkArtifacts(page, origin, assets, arm, settle, width) {
   await page.goto(artifactUrl)
   await controlled(page)
   await page.evaluate(() => { Object.defineProperty(navigator.clipboard, 'writeText', { value: async () => {} }) })
-  await move.click()
+  await move()
   await page.getByRole('button', { name: childName, exact: true }).click()
   const held = arm(child)
   const elapsed = await visibleChange(page.getByRole('button', { name: `move to ${childName}`, exact: true }), crumbSelector, childName, 'body')
@@ -440,7 +443,7 @@ async function checkArtifacts(page, origin, assets, arm, settle, width) {
   await page.waitForFunction(() => document.querySelectorAll('[data-sonner-toast]').length === 3)
   assert.ok(await toast.filter({ visible: true }).count() === 2, 'Sonner should show only two toasts at rest')
 
-  await move.click()
+  await move()
   await page.getByRole('button', { name: 'up one folder' }).click()
   arm(root).resolve('send')
   await page.getByRole('button', { name: `move to ${name}`, exact: true }).click()
