@@ -61,96 +61,73 @@ from nm_core.manifest import discover
 # receipts, so verify checks their schema only, never their rows.
 VOLATILE = frozenset({"run_receipts", "schedule_runs"})
 
-
-def _trash_stamp(kind, table):
-    """Trash, restore and purge change only deleted_at and trash_batch_id, with no updated_at
-    bump; their change row is stamped after stop and matches the row's trash state."""
-    return (
-        "coalesce((SELECT max(occurred_at) FROM task_changes"
-        f" WHERE entity_type='{kind}' AND entity_id={table}.id AND ("
-        f"op='trash' AND occurred_at={table}.deleted_at"
-        f" OR op='restore' AND {table}.deleted_at IS NULL"
-        f" AND {table}.trash_batch_id IS NULL"
-        f" OR op='purge' AND {table}.trash_batch_id IS NULL)), '')"
-    )
-
-
-# A pre-existing row may differ only when this column shows a write after stop.
-STAMPED = {
-    # a project delete sets only deleted_at
-    "projects": "max(coalesce(deleted_at, updated_at), "
-    + _trash_stamp("project", "projects")
-    + ")",
-    # An arc delete nulls arc_id (ON DELETE SET NULL) with no updated_at bump; it
-    # writes a ticket update change row instead.
-    "tickets": "max(updated_at, coalesce((SELECT max(occurred_at) FROM task_changes"
-    " WHERE entity_type='ticket' AND entity_id=tickets.id AND op='update'"
-    " AND tickets.arc_id IS NULL), ''), " + _trash_stamp("ticket", "tickets") + ")",
-    "docs": f"max(updated_at, {_trash_stamp('doc', 'docs')})",
-    "arcs": f"max(updated_at, {_trash_stamp('arc', 'arcs')})",
-    "comments": "created_at",
-    "events": "occurred_at",
-    "task_changes": "occurred_at",
-    "saved_views": "updated_at",
-    "task_trash_batches": "deleted_at",
-}
-
 # = nm_svc_tasks.storage.CHANGE_RETENTION; the scheduled prune deletes task_changes older than it.
 CHANGE_RETENTION = datetime.timedelta(days=7)
 
 
-def _gone(kind, key=":k", ops="'delete', 'purge'"):
-    return (
-        f"SELECT 1 FROM task_changes WHERE entity_type={kind} AND entity_id={key}"
-        f" AND op IN ({ops}) AND occurred_at>=:after"
-    )
+def _own(kind, ops=None, part=0):
+    """A change row for entity `kind` whose id is key part `part`, with one of `ops`."""
+    only = f" AND c.op IN ({', '.join(map(repr, ops))})" if ops else ""
+    return f"c.entity_type='{kind}' AND c.entity_id=:k{part}{only}"
 
 
-def _deleted(kind):
-    return _gone(f"'{kind}'")
-
-
-# json_extract of a json_array key the capture keeps
-def _part(i):
-    return f"json_extract(:k, '$[{i}]')"
-
-
-# A pre-existing row may be missing only when the live db shows the service deleted it after
-# stop: table -> (sql value the capture keeps, query on that value). Other missing rows fail.
-GONE = {
-    "tickets": ("id", _deleted("ticket")),
-    "docs": ("id", _deleted("doc")),
-    "arcs": ("id", _deleted("arc")),
-    # A ticket purge cascades to its comments without comment change rows.
+# Every task mutation writes task_changes rows in its own transaction. A changed, added or
+# missing row is a write made after stop only when a task_changes row stamped after stop names
+# its entity, or the entity it belongs to: table -> (the key the capture keeps per row, as a
+# json array whose parts bind :k0, :k1; the change rows `c` that explain the row). A changed row
+# is checked with its keys before and after. Other tables and rows without a match fail.
+OWNERS = {
+    "projects": (
+        "json_array(id)",
+        # a ticket create bumps its project's next_ticket_number
+        (
+            f"{_own('project')} OR c.entity_type='ticket' AND c.op='create'"
+            " AND c.project_id=:k0"
+        ),
+    ),
+    "arcs": ("json_array(id)", _own("arc")),
+    "tickets": (
+        "json_array(id, arc_id)",
+        # an arc purge nulls arc_id (ON DELETE SET NULL) on tickets trashed before it, which
+        # get no change row; every other arc op writes the ticket's own change rows
+        f"{_own('ticket')} OR {_own('arc', ['purge'], 1)}",
+    ),
+    "docs": ("json_array(id)", _own("doc")),
+    "saved_views": ("json_array(id)", _own("view")),
+    # a ticket purge cascades to its comments without comment change rows
     "comments": (
         "json_array(id, ticket_id)",
-        _gone("'comment'", _part(0)) + " UNION ALL " + _gone("'ticket'", _part(1)),
+        f"{_own('comment')} OR {_own('ticket', ['purge'], 1)}",
     ),
-    "saved_views": ("id", _deleted("view")),
-    # A ticket edit deletes and reinserts these; a ticket delete cascades to them.
     **dict.fromkeys(
         ["ticket_labels", "ticket_links"],
         (
-            "ticket_id",
-            "SELECT 1 FROM tickets WHERE id=:k AND updated_at>=:after UNION ALL "
-            + _deleted("ticket"),
+            "json_array(ticket_id)",
+            _own("ticket", ["create", "update", "delete", "purge"]),
         ),
     ),
-    # A project delete or purge drops its events; a ticket purge drops the ticket's.
+    # A ticket create, edit or comment adds its event; a ticket purge drops them. A project delete
+    # adds one and drops the project's events, and so does its purge; trash keeps them.
     "events": (
-        "json_array(project_key, ticket_id)",
-        f"SELECT 1 FROM projects WHERE key={_part(0)} AND deleted_at>=:after"
-        " UNION ALL SELECT 1 FROM task_changes c JOIN projects p ON p.id=c.entity_id"
-        f" WHERE c.entity_type='project' AND c.op='purge' AND p.key={_part(0)}"
-        " AND c.occurred_at>=:after UNION ALL "
-        + _gone("'ticket'", _part(1), "'purge'"),
+        "json_array(ticket_id, project_key)",
+        (
+            f"{_own('ticket', ['create', 'update', 'purge'])} OR c.entity_type='project'"
+            " AND c.op IN ('delete', 'purge')"
+            " AND c.entity_id=(SELECT id FROM projects WHERE key=:k1)"
+        ),
     ),
-    "task_changes": ("occurred_at", "SELECT 1 WHERE :k < :pruned"),
-    # Restore and purge drop their batch; a project delete drops its children's batches.
+    # trash adds its batch; restore and purge drop it; a project delete drops its children's
     "task_trash_batches": (
         "json_array(root_type, root_id)",
-        _gone(_part(0), _part(1), "'restore', 'purge', 'delete'"),
+        (
+            "c.entity_type=:k0 AND c.entity_id=:k1"
+            " AND c.op IN ('trash', 'restore', 'purge', 'delete')"
+        ),
     ),
+    # a change row explains itself; the scheduled prune is checked apart (it writes none)
+    "task_changes": ("json_array(id, occurred_at)", "c.id=:k0"),
+    # AUTOINCREMENT counters move with every change row and event; VOLATILE ones are checked apart
+    "sqlite_sequence": ("json_array(name)", ":k0 IN ('task_changes', 'events')"),
 }
 
 
@@ -305,8 +282,8 @@ def capture(db, live=False, base=None):
                 "hashed": hashed,
                 "extra_not_null": extra_not_null,
             }
-            if t in GONE:
-                keyed = f'SELECT rowid, {GONE[t][0]} FROM "{t}"'
+            if t in OWNERS:
+                keyed = f'SELECT rowid, {OWNERS[t][0]} FROM "{t}"'
                 tables[t]["keys"] = {str(r): k for r, k in c.execute(keyed)}
     return {"integrity": integrity, "fk": fk, "schema": schema, "tables": tables}
 
@@ -320,34 +297,25 @@ def summary(cap):
     }
 
 
-def _unexplained(c, table, rowid, after):
-    """Why a changed pre-existing row is not a write made after `after`."""
-    if table in STAMPED:
-        sql = f'SELECT {STAMPED[table]} FROM "{table}" WHERE rowid=?'
-        return c.execute(sql, (rowid,)).fetchone()[0] < after
-    if table in ("ticket_labels", "ticket_links"):
-        sql = (
-            f'SELECT t.updated_at FROM "{table}" x JOIN tickets t ON t.id=x.ticket_id'
-            " WHERE x.rowid=?"
-        )
-        v = c.execute(sql, (rowid,)).fetchone()
-        return not v or v[0] < after
-    if table == "sqlite_sequence":
-        sql = "SELECT name FROM sqlite_sequence WHERE rowid=?"
-        (name,) = c.execute(sql, (rowid,)).fetchone()
-        if name == "task_changes" or name in VOLATILE:
-            return False
-        recent = "SELECT 1 FROM events WHERE occurred_at >= ? LIMIT 1"
-        return name != "events" or not c.execute(recent, (after,)).fetchone()
-    return True
-
-
-def _unexplained_delete(c, table, keys, rowid, after, pruned):
-    """Why a missing pre-existing row is not a delete the service made after `after`."""
-    if table not in GONE:
-        return True
-    params = {"k": keys[rowid], "after": after, "pruned": pruned}
-    return not c.execute(GONE[table][1], params).fetchone()
+def _explained(c, table, keys, gone, after, pruned):
+    """Whether a change to a row with these capture keys is a write made after `after`."""
+    if table not in OWNERS:
+        return False
+    parts = [json.loads(k) for k in keys]
+    if table == "sqlite_sequence" and parts[0][0] in VOLATILE:
+        return True  # the scheduler's counters, like its tables
+    if table == "task_changes" and gone:
+        return parts[0][1] < pruned  # the scheduled prune
+    explains = (
+        "SELECT 1 FROM task_changes c WHERE c.occurred_at>=:after"
+        f" AND ({OWNERS[table][1]})"
+    )
+    return any(
+        c.execute(
+            explains, {"after": after, **{f"k{i}": v for i, v in enumerate(p)}}
+        ).fetchone()
+        for p in parts
+    )
 
 
 def _grown(pre, post, table, columns, old_sql, new_sql):
@@ -401,13 +369,12 @@ def verify(pre, post, since, db, added, added_columns=frozenset()):
             ra, rb = a["rows"], b["rows"]
             same = ra.keys() & rb.keys()
             changed = (ra.keys() ^ rb.keys()) | {k for k in same if ra[k] != rb[k]}
+            keys = [cap.get("keys", {}) for cap in (a, b)]
             bad = [
                 k
                 for k in sorted(changed, key=int)
-                if (
-                    _unexplained_delete(c, t, a.get("keys"), k, after, pruned)
-                    if k not in rb
-                    else _unexplained(c, t, int(k), after)
+                if not _explained(
+                    c, t, [ks[k] for ks in keys if k in ks], k not in rb, after, pruned
                 )
             ]
             diffs[t] = {"changed": sorted(changed, key=int), "unexplained": bad}
