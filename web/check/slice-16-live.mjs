@@ -372,7 +372,7 @@ async function runCell(browser, options, origin, request, json, cell) {
     await assets.cleanup().catch((error) => failures.push(`cleanup failed for ${name} (${error.message})`))
   }
   if (failures.length) throw new Error(`${cell}: ${failures.join('; ')}`)
-  console.log(`PASS ${cell}: undo, Trash restore of file and folder, permanent delete; zero residue for ${name}`)
+  console.log(`PASS ${cell}: name reuse, undo, Trash restore of file and folder, permanent delete; zero residue for ${name}`)
 }
 
 // Lose the root create response after 0, 1 or 2 matching commits; recovery deletes only one exact match.
