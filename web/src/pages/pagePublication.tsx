@@ -1,6 +1,6 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
-import { Dialog, openDialog } from '../Dialog'
+import { Dialog } from '../Dialog'
 import { Glyph, Select } from '../ui'
 import { CopyButton, failure } from './artifactCommands'
 import { type Artifact, type Crumb, type Listing, list, pageSize } from './artifactsApi'
@@ -32,15 +32,6 @@ function publicationLabel(command: Command) {
   if (command.action === 'replace') return 'replace page'
   if (command.action === 'publish' && command.kind === 'folder') return 'publish folder'
   return 'publish page'
-}
-
-export function PublishSource({ kind, source }: { kind: SourceKind; source: Crumb }) {
-  const [open, setOpen] = useState(false)
-  const command = { action: 'publish' as const, kind, source }
-  return <>
-    <button type="button" className="button publish-trigger" aria-haspopup="dialog" onClick={(event) => openDialog(event, () => setOpen(true))}>{publicationLabel(command)}</button>
-    {open && <Publication command={command} onClose={() => setOpen(false)} />}
-  </>
 }
 
 export function DeletePublication({ page, onClose, onDeleted }: {

@@ -47,7 +47,7 @@ const fixtures = [
     },
   },
   {
-    label: 'artifacts', path: '/artifacts', sentinel: (page) => page.getByText(artifact.name, { exact: true }),
+    label: 'artifacts', path: '/artifacts', sentinel: (page) => page.locator('.finder-rows, .list-column').getByText(artifact.name, { exact: true }),
     responses: {
       '/artifacts/api/files': { folders: [], path: [], items: [artifact], total: 1 },
       '/artifacts/api/limits': { max_bytes: 2_000_000 },
@@ -342,8 +342,8 @@ async function exerciseArtifacts(page) {
   await page.goto(new URL('/artifacts?folder=ux-folder', base).href)
   const trigger = button(page, 'ux folder folder actions')
   const menu = modal(page, 'ux folder folder actions')
-  for (const [action, name, initial, closeKey] of [['rename', 'rename ux folder', 'textbox'], ['delete', 'delete ux folder?', 'button'],
-    ['publish folder', 'publish folder', 'textbox'], ['delete', 'delete ux folder?', 'button', 'Enter']]) {
+  for (const [action, name, initial, closeKey] of [['rename', 'rename ux folder', 'textbox'], ['permanently delete', 'permanently delete ux folder?', 'button'],
+    ['publish folder', 'publish folder', 'textbox'], ['permanently delete', 'permanently delete ux folder?', 'button', 'Enter']]) {
     await trigger.click()
     await button(menu, action).click()
     const dialog = modal(page, name)

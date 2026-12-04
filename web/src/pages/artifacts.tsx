@@ -1,47 +1,23 @@
-import { SkeletonDetail, SkeletonPage } from '../Skeleton'
-import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
-import { artifactQuery, listingQuery, refreshArtifacts, useArtifactChange } from './artifactsQuery'
-import { Dialog, openDialog } from '../Dialog'
-import { Publication, PublishSource } from './pagePublication'
-import { CopyButton, errorText, failure, mutate, shellQuote, unreachable } from './artifactCommands'
+import { SkeletonDetail } from '../Skeleton'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { artifactQuery, artifactWrite, refreshArtifacts, uploadLimits, useArtifactBrowser, useArtifactChange, useArtifactsOnline } from './artifactsQuery'
+import { Dialog } from '../Dialog'
+import { Publication } from './pagePublication'
+import { CopyButton, failure, shellQuote } from './artifactCommands'
 import { type ReactNode, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from 'react'
-import { Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, matchPath, useLoaderData, useNavigate, useNavigation, useSearchParams } from 'react-router'
-import { readJson } from '../api'
+import { Link, matchPath, useLocation, useNavigate, useSearchParams } from 'react-router'
+import { useArtifactUploads } from './artifactUploads'
 import { ListDetail } from '../ListDetail'
 import { usePrefetchTextWorker } from '../textWorker'
 import { size } from '../size'
-import { Time } from '../Time'
 import { notice } from '../notice'
 import { shortcuts } from '../shortcuts'
 import { CutStart, Glyph, Icon, ignoreHotkey, LegacyMenu as Menu, PageHeader, PageState, SearchField, useFinderColumns } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 import { ArtifactHead, Where } from '../ArtifactPreview'
-import { ArtifactView, useMoveFile } from './artifact'
-import { Columns, type FolderCommand, fileRow, folderRow } from './artifactsColumns'
-import { type Artifact, type Crumb, type Folder, api, folderUrl, isArtifact, kindLabel, pageSize, selectIn } from './artifactsApi'
-
-type Upload = { key: number; file: File; folder: string; progress?: number; state: 'waiting' | 'uploading' | 'error'; error?: string }
-export async function loader({ request }: LoaderFunctionArgs) {
-  const params = new URL(request.url).searchParams
-  const q = params.get('q') ?? ''
-  const folder = params.get('folder') ?? ''
-  const everywhere = q !== '' && params.get('everywhere') === '1'
-  const limits = await fetch(`${api}/limits`, { signal: request.signal, cache: 'no-store' })
-    .then((r) => readJson<{ max_bytes: number }>(r, (b) => typeof b?.max_bytes === 'number'))
-  return { q, folder, everywhere, maxBytes: limits.max_bytes }
-}
-
-// Moving the selection (`?id=`) keeps the loaded rows and their "more" pages; other changes reload.
-export function shouldRevalidate({ currentUrl, nextUrl, defaultShouldRevalidate }: ShouldRevalidateFunctionArgs) {
-  const rest = (url: URL) => {
-    const params = new URLSearchParams(url.search)
-    params.delete('id')
-    // The scope is kept without a search, where it changes nothing listed.
-    if (!params.get('q')) params.delete('everywhere')
-    return `${url.pathname}?${params}`
-  }
-  return currentUrl.search !== nextUrl.search && rest(currentUrl) === rest(nextUrl) ? false : defaultShouldRevalidate
-}
+import { ArtifactView, FolderPicker, useMoveFile } from './artifact'
+import { Columns, type FolderCommand, type Row, fileRow, folderRow } from './artifactsColumns'
+import { type Artifact, type Crumb, type Folder, api, folderUrl, kindLabel, selectIn } from './artifactsApi'
 
 // Quiet, collapsed curl help for sending files from another machine. `copy` is the command as plain text.
 export function Curl({ copy, children }: { copy: string; children: ReactNode }) {
@@ -66,33 +42,6 @@ function When({ iso }: { iso: string }) {
   const now = new Date()
   const text = at.toDateString() === now.toDateString() ? clock.format(at) : at.getFullYear() === now.getFullYear() ? day.format(at) : dayYear.format(at)
   return <time className="cell time" dateTime={iso} title={new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'short' }).format(at)}>{text}</time>
-}
-
-// One XMLHttpRequest per file: fetch cannot report upload progress.
-function send(file: File, folder: string, progress: (fraction?: number) => void, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest()
-    xhr.open('POST', `${api}/files?${new URLSearchParams({ folder })}`)
-    xhr.upload.onprogress = ({ lengthComputable, loaded, total }) => {
-      progress(lengthComputable && total > 0 ? Math.min(loaded / total, 1) : undefined)
-    }
-    xhr.onload = () => {
-      let body: unknown = null
-      try {
-        body = JSON.parse(xhr.responseText)
-      } catch {}
-      if (xhr.status === 201 && isArtifact(body)) resolve()
-      else reject(new Error(errorText(xhr.status, xhr.responseText)))
-    }
-    xhr.onerror = () => reject(new Error(unreachable))
-    xhr.onabort = () => reject(new Error('upload stopped.'))
-    const abort = () => xhr.abort()
-    signal.addEventListener('abort', abort, { once: true })
-    xhr.onloadend = () => signal.removeEventListener('abort', abort)
-    const form = new FormData()
-    form.append('file', file)
-    xhr.send(form)
-  })
 }
 
 // Keep the current label's room first. Fold parents as a group when their full labels won't fit.
@@ -148,63 +97,51 @@ export function Crumbs({ path, current }: { path: Crumb[]; current?: ReactNode }
 }
 
 export function Component() {
-  const route = useLoaderData<typeof loader>()
   const client = useQueryClient()
   const prefetchItem = useCallback((id: string) => {
     if (!id.startsWith('folder-')) return client.prefetchQuery(artifactQuery(client, id))
   }, [client])
   const moveFile = useMoveFile()
-  const [paging, setPaging] = useState({ route, count: 1 })
-  if (paging.route !== route) setPaging({ route, count: 1 })
-  const pages = useQueries({ queries: Array.from({ length: paging.route === route ? paging.count : 1 }, (_, index) =>
-    listingQuery(client, route.folder, route.q, route.everywhere, index * pageSize)) })
-  const first = pages[0]
-  const data = { ...route, listing: first.data }
-  const last = pages.at(-1)!
-  const items = pages.flatMap(({ data }) => data?.items ?? [])
-  const total = first.data?.total ?? 0
-  const more = last.isPending || last.isFetching ? 'loading' : last.isError ? failure(last.error) : 'idle'
   const [params, setParams] = useSearchParams()
-  const navigation = useNavigation()
   const navigate = useNavigate()
+  const { state } = useLocation()
+  const folder = params.get('folder') ?? ''
+  const q = params.get('q') ?? ''
+  const everywhere = params.get('everywhere') === '1'
+  const browser = useArtifactBrowser(folder, q, everywhere)
+  const { listing, items, online } = browser
+  const data = { folder, q, everywhere: !!q && everywhere, listing }
+  const total = listing?.total ?? 0
   const revalidate = () => refreshArtifacts(client)
   // The selected row may not be in the new results (folders are left out of a search).
   const [query, setQuery] = useUrlSearch({ drop: ['id'] })
   // The search scope, also without a search: clearing the box keeps it for the next one.
-  const everywhere = params.get('everywhere') === '1'
   const searchBox = useRef<HTMLDivElement>(null)
   usePrefetchTextWorker()
-  const showColumns = useFinderColumns(data.q)
+  const [selecting, selectMode] = useState(false)
+  const [selection, setSelection] = useState<Map<string, Row>>(new Map())
+  const [batch, setBatch] = useState<Row[]>()
+  const [batchMoving, setBatchMoving] = useState(false)
   const selected = params.get('id')
-  const fileDelete = useRef<HTMLButtonElement>(null)
+  const finder = useFinderColumns(q)
+  const showColumns = finder && !selecting && !!listing
+  const fileDelete = useRef<(() => void)>(null)
   const [publishFolder, setPublishFolder] = useState<Crumb>()
   const [folderCommand, setFolderCommand] = useState<FolderCommand | null>(null)
   const focusRow = useRef<string | null>(params.get('id') ?? '')
-  const latestFolder = useRef(route.folder)
-  latestFolder.current = route.folder
-  const previousFolder = useRef(route.folder)
-  if (previousFolder.current !== route.folder) {
-    previousFolder.current = route.folder
-    focusRow.current = params.get('id') ?? ''
+  const previousFolder = useRef(folder)
+  if (previousFolder.current !== folder) {
+    previousFolder.current = folder
+    focusRow.current = state?.artifactRow ?? params.get('id') ?? ''
   }
-  const [uploads, setUploads] = useState<Upload[]>([])
+  const { rows: uploads, owner } = useArtifactUploads()
+  const limits = useQuery(uploadLimits())
+  const canUpload = online && !!limits.data && !!listing
   const [dragging, setDragging] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
-  const queue = useRef<Upload[]>([])
-  const nextKey = useRef(0)
-  const stop = useRef<AbortController>(null)
-  const path = data.listing?.path ?? []
+  const path = listing?.path ?? []
   const current = path.at(-1)
-
-  // Leaving the page stops the upload in flight and drops the rest of the queue.
-  useEffect(() => {
-    const controller = new AbortController()
-    stop.current = controller
-    return () => {
-      queue.current.length = 0
-      controller.abort()
-    }
-  }, [])
+  const upload = (files: File[]) => { if (canUpload) owner.add(files, folder, limits.data!.max_bytes) }
 
   useEffect(() => {
     if (focusRow.current === null) return
@@ -230,53 +167,11 @@ export function Component() {
       event.preventDefault()
       const parent = path.at(-2)?.id
       if (cmdUp) void navigate(folderUrl(parent), { preventScrollReset: true })
-      else void navigate(selectIn(parent, `folder-${data.folder}`))
+      else void navigate(folderUrl(parent), { state: { artifactRow: `folder-${folder}` } })
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   })
-
-  function loadMore() {
-    if (last.isError) void last.refetch()
-    else setPaging({ route, count: pages.length + 1 })
-  }
-
-  function update(key: number, change: Partial<Upload>) {
-    setUploads((current) => current.map((upload) => (upload.key === key ? { ...upload, ...change } : upload)))
-  }
-
-  async function upload(files: File[]) {
-    if (!files.length) return
-    // Files go to the folder shown when they were chosen, even if the page moves on before they are sent.
-    const folder = latestFolder.current
-    const batch: Upload[] = files.map((file) => ({
-      key: nextKey.current++, file, folder,
-      ...(file.size > data.maxBytes ? { state: 'error', error: `larger than the ${size(data.maxBytes)} limit` } : { state: 'waiting' }),
-    }))
-    // A new batch clears the errors of the last one.
-    setUploads((current) => [...current.filter(({ state }) => state !== 'error'), ...batch])
-    const idle = queue.current.length === 0
-    queue.current.push(...batch.filter(({ state }) => state === 'waiting'))
-    if (!idle) return
-    // Upload one file at a time, so each gets the full connection and a clear progress bar.
-    const signal = stop.current!.signal
-    let done = 0
-    while (queue.current.length) {
-      const { key, file, folder } = queue.current[0]
-      update(key, { state: 'uploading' })
-      try {
-        await send(file, folder, (progress) => update(key, { progress }), signal)
-        setUploads((current) => current.filter((upload) => upload.key !== key))
-        done++
-      } catch (error) {
-        update(key, { state: 'error', error: (error as Error).message })
-      }
-      queue.current.shift()
-    }
-    if (signal.aborted || !done) return
-    notice.success(`uploaded ${done} file${done === 1 ? '' : 's'}.`)
-    void revalidate()
-  }
 
   // Files dropped anywhere on the page upload; the browser must not open them instead.
   useEffect(() => {
@@ -284,7 +179,7 @@ export function Component() {
     const over = (event: DragEvent) => {
       if (!hasFiles(event)) return
       event.preventDefault()
-      setDragging(true)
+      if (canUpload) setDragging(true)
     }
     const leave = (event: DragEvent) => {
       if (event.relatedTarget === null) setDragging(false)
@@ -347,39 +242,37 @@ export function Component() {
   // The empty result's buttons go away with it: focus goes to the search box.
   const focusSearch = () => searchBox.current?.querySelector('input')?.focus()
 
-  const searching = navigation.state === 'loading' && navigation.location.pathname === '/artifacts'
-  // A folder, search or file on its way: a progress line under the header and a dimmed list.
-  const pending = navigation.state === 'loading' && navigation.location.pathname.startsWith('/artifacts')
   const folderCount = rows.length - items.length
-  const errors = uploads.filter(({ state }) => state === 'error')
-  const uploadUrl = `${window.location.origin}${api}/files${data.folder ? `?folder=${data.folder}` : ''}`
-
-  const moreRows = items.length < total && (
-    <p className="list-note">
-      <button type="button" className="button ghost" onClick={() => void loadMore()} disabled={more === 'loading'}>
-        {more === 'loading' ? 'loading…' : `show more (${total - items.length} left)`}
-      </button>
-      {more !== 'idle' && more !== 'loading' && <span role="alert"> {more}</span>}
-    </p>
-  )
-
-  if (first.isError && first.data === undefined) throw first.error
-  if (first.isPending) return <SkeletonPage name="artifacts" shape="finder" search={params.toString()} />
-  if (!data.listing) {
-    return <PageState title="folder not found" page="artifacts" header={<Crumbs path={[]} current="not found" />}
-      message="this folder does not exist. it was deleted, or the link is wrong." action={<Link className="button" to="/artifacts">back to artifacts</Link>} />
-  }
+  const uploadUrl = `${window.location.origin}${api}/files${data.folder ? `?folder=${encodeURIComponent(folder)}` : ''}`
+  const hasUploads = uploads.some((upload) => upload.folder === folder)
+  const moreRows = <>
+    {browser.error && online && <p className="list-note" role="status">{listing ? 'some files could not load.' : failure(browser.error)} <button type="button" className="button" onClick={browser.retry}>retry</button></p>}
+    {browser.pending && online && <p className="list-note" role="status">loading files…</p>}
+    {browser.loadingMore && online && <p className="list-note" role="status">loading more files…</p>}
+    <div ref={browser.edge} className="artifact-page-edge" aria-hidden="true" />
+  </>
+  const overview = <aside className="artifact-overview" aria-label="folder overview">
+    <h2>{current?.name ?? 'artifacts'}</h2>
+    <p>{folderCount.toLocaleString('en-US')} folders · {total.toLocaleString('en-US')} {q ? 'matches' : 'files'}</p>
+    {!q && <p className="muted">{size(items.reduce((bytes, file) => bytes + file.size, 0))} in {items.length === total ? 'this folder' : 'loaded files'}</p>}
+    {!q && items.length > 0 && <><h3>recent uploads</h3><ul>{items.slice(0, 3).map((file) => <li key={file.id}>
+      <Link to={selectIn(folder, file.id)}>{file.name}</Link></li>)}</ul></>}
+    <p className="muted">open a folder or file with one click. use ↑ and ↓ to browse, and enter to open.</p>
+  </aside>
+  if (listing === null) return <PageState title="folder not found" page="artifacts" header={<Crumbs path={[]} current="not found" />}
+    message="this folder does not exist. it was deleted, or the link is wrong." action={<Link className="button" to="/artifacts">back to artifacts</Link>} />
 
   return (
-    <main className="artifacts" aria-busy={pending || undefined}>
+    <main className="artifacts artifacts-browser" data-detail={!!selected || undefined}>
       <title>{`${current ? current.name : 'artifacts'} · neenmachine`}</title>
       <PageHeader title={<>
+        {current && <Link className="button artifact-parent" to={folderUrl(path.at(-2)?.id)} state={{ artifactRow: `folder-${current.id}` }} aria-label={`back to ${path.at(-2)?.name ?? 'artifacts'}`}>← back</Link>}
         <Crumbs path={path} />
         {current && (
           // The key resets the menu when the folder changes: it must not stay open, mid-confirm, on the parent.
           <Menu key={current.id} label={`${current.name} folder actions`} icon="more">
-            {(close) => <><button type="button" className="button publish-trigger" onClick={() => { close(); setPublishFolder(current) }}>publish folder</button>
-              <FolderCommands empty={data.q ? undefined : !folderCount && !total} onCommand={(_, mode) => { close(); setFolderCommand({ folder: current, mode }) }} /></>}
+            {(close) => <><button type="button" className="button publish-trigger" disabled={!online} onClick={() => { close(); setPublishFolder(current) }}>publish folder</button>
+              <FolderCommands disabled={!online} empty={data.q ? undefined : !folderCount && !total} onCommand={(_, mode) => { close(); setFolderCommand({ folder: current, mode }) }} /></>}
           </Menu>
         )}
       </>}>
@@ -405,15 +298,18 @@ export function Component() {
           </div>}
         </Menu>
         <Menu key={data.folder} label="new folder" icon="folder-plus" text="new folder">
-          {(close) => <NewFolder parent={data.folder} onCreated={(folder) => {
+          {(close) => <NewFolder disabled={!online || !listing} parent={data.folder} onCreated={(folder) => {
             // Focus goes to the new row, not back to this button.
             close(false)
-            if (showColumns) void navigate(selectIn(data.folder, `folder-${folder.id}`), { preventScrollReset: true })
-            else focusRow.current = `folder-${folder.id}`
-            void revalidate()
+            focusRow.current = `folder-${folder.id}`
           }} />}
         </Menu>
-        <button type="button" className="button primary" aria-label="upload" title="upload" onClick={() => picker.current?.click()}>
+        <button type="button" className="button artifact-select" aria-pressed={selecting} disabled={!listing && !selecting} onClick={() => {
+          if (selecting) setSelection(new Map())
+          else if (selected) setParams((next) => { const copy = new URLSearchParams(next); copy.delete('id'); return copy }, { replace: true })
+          selectMode(!selecting)
+        }}>{selecting ? 'done' : 'organize'}</button>
+        <button type="button" className="button primary artifact-upload" disabled={!canUpload} aria-label="upload" title="upload" onClick={() => picker.current?.click()}>
           <Glyph name="upload" /><span className="label">upload</span>
         </button>
         <input ref={picker} type="file" multiple hidden onChange={(event) => {
@@ -421,66 +317,37 @@ export function Component() {
           event.target.value = ''
         }} />
       </PageHeader>
-      {pending && <div className="nav-progress" aria-hidden="true" />}
+      {!online && <p className="artifact-status" role="status">offline · changes are unavailable.</p>}
+      {limits.isError && online && <p className="artifact-status" role="status">upload unavailable. <button type="button" className="button" onClick={() => void limits.refetch()}>retry upload setup</button></p>}
 
-      <div className="upload-strip">
-        {uploads.some(({ state }) => state !== 'error') && (
-          <ul className="uploads">
-            {uploads.filter(({ state }) => state !== 'error').map(({ key, file, progress, state }) => (
-              <li key={key}>
-                <span className="upload-name">{file.name}</span>
-                <progress value={state === 'waiting' ? 0 : progress} aria-label={`${file.name} upload`} />
-                <span className="muted">{state === 'waiting' ? 'waiting' : progress === undefined ? 'uploading…' : `${Math.floor(progress * 100)}%`}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-        <div role="alert">
-          {errors.length > 0 && (
-            <ul className="upload-errors">
-              {errors.map(({ key, file, error }) => <li key={key}><strong>{file.name}</strong> was not uploaded: {error}</li>)}
-            </ul>
-          )}
-        </div>
-      </div>
+      {hasUploads && <ul className="uploads" aria-label="uploads to this folder">
+        {uploads.filter((upload) => upload.folder === folder).map(({ id, file, state, progress, message }) => <li key={id}>
+          <span className="upload-name">{file.name}</span>
+          {(state === 'queued' || state === 'sending') && <progress max={1} value={state === 'queued' ? 0 : progress} aria-label={`${file.name} upload`} />}
+          <span role="status">{message ?? (state === 'queued' ? 'queued' : progress === undefined ? 'uploading…' : `${Math.floor(progress * 100)}%`)}</span>
+          {state === 'refused' && <button type="button" className="button" disabled={!online} onClick={() => owner.retry(id)}>retry</button>}
+          <button type="button" className="button ghost" onClick={() => owner.cancel(id)}>{state === 'queued' ? 'cancel' : state === 'sending' ? 'stop transfer' : 'dismiss'}</button>
+        </li>)}
+      </ul>}
 
-      <p className="sr-only" aria-live="polite">
-        {searching ? 'searching…' : data.q ? `${total} match${total === 1 ? '' : 'es'} for “${data.q}”`
-          : `${folderCount} folder${folderCount === 1 ? '' : 's'}, ${total} file${total === 1 ? '' : 's'}`}
-      </p>
-      {showColumns ? (
-        <Columns listing={data.listing} folder={data.folder} selected={selected} items={items} more={moreRows}
-          onFolderCommand={setFolderCommand}
-          onFileDelete={() => fileDelete.current?.click()} onMove={dragMove}
+      {showColumns && listing ? (
+        <Columns listing={listing} folder={folder} selected={selected} items={items} more={moreRows} overview={overview} online={online}
+          onFolderCommand={setFolderCommand} onFileDelete={() => fileDelete.current?.()} onMove={dragMove}
           preview={selected && !selected.startsWith('folder-') && (
             <Panel key={selected} id={selected} item={items.find(({ id }) => id === selected)} deleteTrigger={fileDelete}
-              onDeleted={(name) => { notice.success(`deleted ${name}.`); removed(selected); void revalidate() }}
-              onGone={() => void revalidate()} />
+              onDeleted={(name) => { notice.success(`permanently deleted ${name}.`); removed(selected) }} onGone={() => void revalidate()} />
           )} />
-      ) : rows.length === 0 && !selected ? (
-        data.q ? (
-          <div className="empty-state">
-            <p>no file names match “{data.q}”{data.everywhere ? ' in any folder' : current ? ` in ${current.name}` : ' at the top level'}.</p>
-            <span className="empty-actions">
-              {!data.everywhere && <button type="button" className="button" onClick={() => { setEverywhere(true); focusSearch() }}>search everywhere</button>}
-              <button type="button" className="button ghost" onClick={() => { setSearch((params) => params.delete('q')); focusSearch() }}>clear search</button>
-            </span>
-          </div>
-        ) : (
-          <div className="empty-state">
-            <p>{current ? 'this folder is empty.' : 'no files yet.'} drop files here or upload them.</p>
-            <span className="empty-actions">
-              <button type="button" className="button" onClick={() => picker.current?.click()}><Glyph name="upload" />upload files</button>
-            </span>
-          </div>
-        )
-      ) : (
+      ) : <div className="artifact-workspace">
         <ListDetail
-          items={rows}
+          items={rows} backLabel="back to files"
+          {...(selecting ? { selectionMode: 'multiple' as const, selectedIds: new Set(selection.keys()), onSelectedIdsChange: (ids: ReadonlySet<string>) => {
+            const known = new Map([...selection, ...rows.map((row) => [row.id, row] as const)])
+            setSelection(new Map([...ids].flatMap((id) => known.has(id) ? [[id, known.get(id)!]] : [])))
+          }, bulkActions: () => <button type="button" className="button" disabled={!online} onClick={() => setBatch([...selection.values()])}>move selected</button> } : { selectionMode: 'single' as const })}
           prefetchItem={prefetchItem}
           group={(row) => (row.folder ? 'folders' : data.q ? (data.everywhere ? 'matches everywhere' : 'matches') : 'files')}
           title={(row) => row.folder
-            ? <><Glyph name="folder" /><span className="row-title">{row.folder.name}</span></>
+            ? <><Glyph name="folder" /><span className="row-title">{row.folder.name}</span><Glyph name="chevron" /></>
             : <><Glyph name={row.file.kind} /><span className="row-text"><span className="row-title">{row.file.name}</span>
               {/* Where a narrow list has no room for the "where" column, the folder goes under the name. */}
               {data.everywhere && <CutStart className="row-where">{where(row.file)}</CutStart>}</span></>}
@@ -497,23 +364,46 @@ export function Component() {
           link={(row) => (row.folder ? folderUrl(row.folder.id) : null)}
           panel={(id, row) => id.startsWith('folder-')
             ? row?.folder
-              ? <FolderPanel key={id} folder={row.folder} onDeleted={() => removed(id)} />
+              ? <Link className="button" to={folderUrl(row.folder.id)}>open {row.folder.name}</Link>
               : <p className="muted">folder not found. it was deleted, or the link is wrong.</p>
-            : <Panel key={id} id={id} item={row?.file} onDeleted={(name) => { notice.success(`deleted ${name}.`); removed(id) }} onGone={() => void revalidate()} />}
+            : <Panel key={id} id={id} item={row?.file} onDeleted={(name) => { notice.success(`permanently deleted ${name}.`); removed(id) }} onGone={() => void revalidate()} />}
         >
+          {!rows.length && !!listing && !hasUploads && <div className="empty-state">
+            <p>{q ? 'no matches' : current ? 'this folder is empty' : 'no artifacts yet'}</p>
+            {q ? <button type="button" className="button" onClick={() => { setSearch((next) => next.delete('q')); focusSearch() }}>clear search</button>
+              : <button type="button" className="button" disabled={!canUpload} onClick={() => picker.current?.click()}>upload files</button>}
+          </div>}
           {moreRows}
         </ListDetail>
-      )}
+        {!selected && overview}
+      </div>}
+
+      {batch && <Dialog open title={`move ${batch.length} selected`} description="items move one at a time. unsuccessful moves stay selected." busy={batchMoving} onOpenChange={() => setBatch(undefined)}>
+        {(cancel, complete) => <><FolderPicker start={folder} run={async (at, name, crumbs) => {
+          setBatchMoving(true)
+          let failed = 0
+          for (const row of batch) {
+            try {
+              if (row.file && (row.file.folder_id ?? '') !== at) await moveFile(row.file, at || null, name, crumbs, false)
+              if (row.folder && (row.folder.parent_id ?? '') !== at) await artifactWrite(client, 'PATCH', `/folders/${encodeURIComponent(row.folder.id)}`, { parent_id: at || null })
+              setSelection((prior) => { const next = new Map(prior); next.delete(row.id); return next })
+            } catch { failed++ }
+          }
+          setBatchMoving(false)
+          complete(() => { setBatch(undefined); notice[failed ? 'error' : 'success'](`${batch.length - failed} completed. ${failed ? `${failed} could not be confirmed; check their folders before retrying.` : ''}`) })
+        }} />{cancel}</>}
+      </Dialog>}
 
       {folderCommand && <FolderCommandDialog key={folderCommand.folder.id} command={folderCommand}
         onClose={() => setFolderCommand(null)}
         onDeleted={() => {
+          void revalidate()
           const { folder } = folderCommand
-          notice.success(`deleted folder ${folder.name}.`)
+          notice.success(`permanently deleted folder ${folder.name}.`)
           const index = path.findIndex(({ id }) => id === folder.id)
           if (index >= 0 || selected === `folder-${folder.id}`) {
             void navigate(folderUrl(index >= 0 ? path[index - 1]?.id : data.folder), { replace: true })
-          } else void revalidate()
+          }
         }} />}
       {publishFolder && <Publication command={{ action: 'publish', kind: 'folder', source: publishFolder }} onClose={() => setPublishFolder(undefined)} />}
       {dragging && <div className="drop-target" aria-hidden="true">drop to upload{current ? ` into ${current.name}` : ''}</div>}
@@ -522,17 +412,19 @@ export function Component() {
 }
 
 // A new folder in the current one: a name field; the API's reason shows when it refuses the name.
-function NewFolder({ parent, onCreated }: { parent: string; onCreated: (folder: Folder) => void }) {
+function NewFolder({ parent, onCreated, disabled }: { parent: string; onCreated: (folder: Folder) => void; disabled: boolean }) {
+  const client = useQueryClient()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   return (
     <form className="menu-form" onSubmit={async (event) => {
       event.preventDefault()
+      if (busy || disabled) return
       const name = new FormData(event.currentTarget).get('name') as string
       setBusy(true)
       setError('')
       try {
-        onCreated(await mutate('POST', '/folders', { name, parent_id: parent || null }))
+        onCreated(await artifactWrite(client, 'POST', '/folders', { name, parent_id: parent || null }))
       } catch (error) {
         setError(failure(error))
         setBusy(false)
@@ -541,7 +433,7 @@ function NewFolder({ parent, onCreated }: { parent: string; onCreated: (folder: 
       <label htmlFor="new-folder-name">folder name</label>
       <NameInput id="new-folder-name" invalid={!!error} describedBy="new-folder-error" />
       <p id="new-folder-error" className="form-error" role="alert">{error}</p>
-      <button type="submit" className="button primary" disabled={busy}>{busy ? 'creating…' : 'create folder'}</button>
+      <button type="submit" className="button primary" disabled={busy || disabled}>{busy ? 'creating…' : 'create folder'}</button>
     </form>
   )
 }
@@ -568,22 +460,24 @@ function FolderCommandDialog({ command: { folder, mode }, onClose, onDeleted }: 
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const online = useArtifactsOnline()
+  const client = useQueryClient()
   const rename = mode === 'rename'
   const change = useArtifactChange()
   const path = `/folders/${encodeURIComponent(folder.id)}`
-  return <Dialog open title={`${rename ? 'rename' : 'delete'} ${folder.name}${rename ? '' : '?'}`}
+  return <Dialog open title={`${rename ? 'rename' : 'permanently delete'} ${folder.name}${rename ? '' : '?'}`}
     description={rename ? undefined : 'only an empty folder can be deleted. this cannot be undone.'}
     intent={rename ? 'default' : 'danger'} busy={busy} onOpenChange={() => { if (rename) renameDrafts.delete(folder.id); onClose() }}>
     {(cancel, complete) => <form onInput={(event) => {
       if (rename) renameDrafts.set(folder.id, String(new FormData(event.currentTarget).get('name') ?? ''))
     }} onSubmit={async (event) => {
       event.preventDefault()
-      if (busy) return
+      if (busy || !online) return
       const name = String(new FormData(event.currentTarget).get('name') ?? '')
       setBusy(true)
       setError('')
       try {
-        if (!rename) await mutate('DELETE', path)
+        if (!rename) await artifactWrite(client, 'DELETE', path, undefined, false)
         else if (name !== folder.name) {
           await change.mutateAsync({ entity: { kind: 'folder', ...folder }, name })
         }
@@ -599,49 +493,32 @@ function FolderCommandDialog({ command: { folder, mode }, onClose, onDeleted }: 
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="actions dialog-actions">
         {cancel}
-        <button type="submit" className={`button ${rename ? 'primary' : 'danger'}`} disabled={busy}>
-          {rename ? busy ? 'saving…' : 'save' : busy ? 'deleting…' : 'delete folder'}
+        <button type="submit" className={`button ${rename ? 'primary' : 'danger'}`} disabled={busy || !online}>
+          {rename ? busy ? 'saving…' : 'save' : busy ? 'deleting…' : 'permanently delete folder'}
         </button>
       </div>
     </form>}
   </Dialog>
 }
 
-function FolderCommands({ empty, onCommand }: {
-  empty?: boolean; onCommand: (event: React.MouseEvent<HTMLButtonElement>, mode: FolderCommand['mode']) => void
+function FolderCommands({ empty, onCommand, disabled }: {
+  disabled: boolean; empty?: boolean; onCommand: (event: React.MouseEvent<HTMLButtonElement>, mode: FolderCommand['mode']) => void
 }) {
   const hint = useId()
   return <div className="folder-actions">
     <div className="actions">
-      <button type="button" className="button" aria-haspopup="dialog" onClick={(event) => onCommand(event, 'rename')}>rename</button>
-      <button type="button" className="button" aria-haspopup="dialog" disabled={empty === false} aria-describedby={empty === false ? hint : undefined}
-        onClick={(event) => onCommand(event, 'confirm')}>delete</button>
+      <button type="button" className="button" aria-haspopup="dialog" disabled={disabled} onClick={(event) => onCommand(event, 'rename')}>rename</button>
+      <button type="button" className="button" aria-haspopup="dialog" disabled={disabled || empty === false} aria-describedby={empty === false ? hint : undefined}
+        onClick={(event) => onCommand(event, 'confirm')}>permanently delete</button>
     </div>
     {empty === false && <p id={hint} className="muted hint">only an empty folder can be deleted.</p>}
   </div>
 }
 
-function FolderPanel({ folder, onDeleted }: { folder: Folder; onDeleted: () => void }) {
-  const [command, setCommand] = useState<FolderCommand>()
-  return (
-    <>
-      <p className="event-kind"><Glyph name="folder" />folder</p>
-      <h2 className="artifact-name">{folder.name}</h2>
-      <p className="meta"><span>created <Time iso={folder.created_at} /></span></p>
-      <div className="artifact-actions"><Link className="button primary" to={folderUrl(folder.id)}>open folder</Link>
-        <PublishSource kind="folder" source={folder} /></div>
-      <FolderCommands onCommand={(event, mode) => openDialog(event, () => setCommand({ folder, mode }))} />
-      {command && <FolderCommandDialog command={command} onClose={() => setCommand(undefined)}
-        onDeleted={() => { notice.success(`deleted folder ${folder.name}.`); onDeleted() }} />}
-      <p className="muted hint">only an empty folder can be deleted.</p>
-    </>
-  )
-}
-
 // The selected file: from the loaded rows, else fetched by id (a reload on a later page, or a shared link).
 // A listed file found deleted (in another tab, with curl) refreshes the list and keeps its name and kind on show.
 function Panel({ id, item, onDeleted, onGone, deleteTrigger }: {
-  id: string; item?: Artifact; onDeleted: (name: string) => void; onGone: () => void; deleteTrigger?: { current: HTMLButtonElement | null }
+  id: string; item?: Artifact; onDeleted: (name: string) => void; onGone: () => void; deleteTrigger?: React.Ref<() => void>
 }) {
   const query = useQuery(artifactQuery(useQueryClient(), id))
   const artifact = query.data === null ? 'missing' : query.data ?? item ?? (query.isError ? { error: failure(query.error) } : undefined)

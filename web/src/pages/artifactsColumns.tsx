@@ -7,15 +7,15 @@ import { size } from '../size'
 import { shortcuts } from '../shortcuts'
 import { type Artifact, type Crumb, type Folder, type Listing, folderUrl, selectIn } from './artifactsApi'
 
-type Row = { id: string; folder: Folder; file?: undefined } | { id: string; file: Artifact; folder?: undefined }
+export type Row = { id: string; folder: Folder; file?: undefined } | { id: string; file: Artifact; folder?: undefined }
 export const folderRow = (folder: Folder): Row => ({ id: `folder-${folder.id}`, folder })
 export const fileRow = (file: Artifact): Row => ({ id: file.id, file })
 export type FolderCommand = { folder: Crumb; mode: 'rename' | 'confirm' }
 const finder = shortcuts['finder columns']
 const dragType = 'application/x-nm-artifact'
 
-export function Columns({ listing, folder, selected, items, preview, more, onFolderCommand, onFileDelete, onMove }: {
-  listing: Listing; folder: string; selected: string | null; items: Artifact[]; preview: ReactNode; more: ReactNode;
+export function Columns({ listing, folder, selected, items, preview, more, overview, online, onFolderCommand, onFileDelete, onMove }: {
+  listing: Listing; folder: string; selected: string | null; items: Artifact[]; preview: ReactNode; more: ReactNode; overview: ReactNode; online: boolean;
   onFolderCommand: (command: FolderCommand) => void; onFileDelete: () => void; onMove: (file: Artifact, to: Folder) => Promise<void>
 }) {
   const navigate = useNavigate()
@@ -66,10 +66,10 @@ export function Columns({ listing, folder, selected, items, preview, more, onFol
     } else if (finder.preview.keys.includes(event.key) && !event.metaKey && row?.file) {
       event.preventDefault()
       void navigate(`/artifacts/${encodeURIComponent(row.id)}`)
-    } else if (finder.rename.keys.includes(event.key) && !event.metaKey && row?.folder) {
+    } else if (online && finder.rename.keys.includes(event.key) && !event.metaKey && row?.folder) {
       event.preventDefault()
       onFolderCommand({ folder: row.folder, mode: 'rename' })
-    } else if (finder.delete.keys.includes(event.key) && event.metaKey && row) {
+    } else if (online && finder.delete.keys.includes(event.key) && event.metaKey && row) {
       event.preventDefault()
       if (row.folder) onFolderCommand({ folder: row.folder, mode: 'confirm' })
       else onFileDelete()
@@ -86,8 +86,8 @@ export function Columns({ listing, folder, selected, items, preview, more, onFol
               columnRef={(node) => { columns.current[level] = node }} onKeyDown={(event, rows, selection) => keys(event, level, rows, selection)}
               rowProps={(row) => ({
                 onClick: () => { columns.current[level]?.focus(); open(level, row) },
-                draggable: !!row.file,
-                onDragStart: row.file ? (event) => {
+                draggable: online && !!row.file,
+                onDragStart: online && row.file ? (event) => {
                   dragged.current = row.file!
                   event.dataTransfer.setData(dragType, row.id)
                   event.dataTransfer.effectAllowed = 'move'
@@ -113,7 +113,7 @@ export function Columns({ listing, folder, selected, items, preview, more, onFol
               })} over={over} />
           ))}
         </div>
-        {file && <section className="finder-preview detail-panel" aria-label="preview"><div className="panel-body">{preview}</div></section>}
+        {file ? <section className="finder-preview detail-panel" aria-label="preview"><div className="panel-body">{preview}</div></section> : overview}
       </div>
       <nav className="finder-path" aria-label="path">
         {crumbs.map((crumb, level) => (
@@ -164,8 +164,8 @@ function Column({ folder, name, current, revision, selected, more, columnRef, on
             {row.folder ? <Glyph name="chevron" /> : <span className="finder-size">{size(row.file.size)}</span>}
           </div>
         })}
+        {more}
       </div>
-      {more}
     </div>
   )
 }
