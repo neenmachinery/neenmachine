@@ -259,7 +259,7 @@ async function check(browser, width, colorScheme) {
       const metadata = `/artifacts/api/files/${file.id}`
       await go('artifacts')
       await visible(page.getByText(file.name, { exact: true }))
-      await page.clock.pauseAt(new Date(await page.evaluate(Date.now) + 1000))
+      await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 1000))
       const before = count(metadata)
       await page.evaluate((id) => {
         document.querySelector(`[data-id="${id}"]`).dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
