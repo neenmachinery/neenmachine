@@ -1,6 +1,6 @@
 // Local: uv sync --locked; cd web; bun run build; node check/slice-16-live.mjs local
 // Live (after review and local proof): SLICE_16_ORIGIN=<origin> node check/slice-16-live.mjs live FULL_SHA
-// Trash, undo, Trash-view restore and permanent delete on one generated temporary folder; ends with zero residue.
+// Name reuse after trash, then trash, undo, Trash-view restore and permanent delete on one generated temporary folder; ends with zero residue.
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -20,6 +20,7 @@ const files = `${api}/files`
 const folders = `${api}/folders`
 const trash = `${api}/trash`
 const filename = 'sample.txt'
+const child = 'drafts'
 const timeout = 5000
 const web = fileURLToPath(new URL('../', import.meta.url))
 const [mode, revision, ...extra] = process.argv.slice(2)
@@ -72,7 +73,7 @@ async function run() {
         }
       } finally { await browser.close() }
     }
-    console.log('PASS 8/8: trash, undo, Trash restore, permanent delete; active service worker; zero residue')
+    console.log('PASS 8/8: name freed by trash, trash, undo, Trash restore, permanent delete; active service worker; zero residue')
   } finally {
     try { await server?.close() } finally {
       await Promise.all(processes.map(async (child) => {
@@ -114,14 +115,15 @@ export function exactRoot(rows, name) {
 
 // The owned-id ledger. Every mutation proves ownership first; cleanup leaves nothing active or in Trash.
 function fixture(request, json, name) {
-  const ledger = { root: undefined, file: undefined, batches: new Set() }
+  const ledger = { root: undefined, file: undefined, children: new Set(), batches: new Set() }
   let recoverRoot = false
   const ownedEntries = async () => {
     const found = []
-    for (const q of [name, filename]) {
+    for (const q of [name, filename, child]) {
       const data = await json(`${trash}?q=${encodeURIComponent(q)}&limit=200`)
       found.push(...data.items.filter((entry) => (entry.root_id === ledger.root && entry.root_type === 'folder' && entry.name === name) ||
-        (entry.root_id === ledger.file && entry.root_type === 'file' && entry.name === filename)))
+        (entry.root_id === ledger.file && entry.root_type === 'file' && entry.name === filename) ||
+        (ledger.children.has(entry.root_id) && entry.root_type === 'folder' && entry.name === child)))
     }
     return [...new Map(found.map((entry) => [entry.id, entry])).values()]
   }
@@ -165,6 +167,27 @@ function fixture(request, json, name) {
       return file
     },
     rootActive, ownedEntries,
+    // A trashed folder frees its name: delete, recreate the same name, then remove both.
+    async recreateChild() {
+      const body = JSON.stringify({ name: child, parent_id: ledger.root })
+      const create = async () => {
+        const res = await request(folders, 'POST', body)
+        assert.equal(res.status, 201, `child create returned HTTP ${res.status}`)
+        const row = await res.json()
+        assert.ok(id(row.id) && row.name === child && row.parent_id === ledger.root, 'invalid child folder')
+        ledger.children.add(row.id)
+        return row
+      }
+      const first = await create()
+      const entries = [await json(`${folders}/${first.id}`, 'DELETE')]
+      const second = await create()
+      assert.equal((await request(folders, 'POST', body)).status, 409, 'an active duplicate name was accepted')
+      entries.push(await json(`${folders}/${second.id}`, 'DELETE'))
+      for (const entry of entries) {
+        assert.ok(ledger.children.has(entry.root_id) && entry.name === child, 'unexpected child trash entry')
+        assert.equal((await request(`${trash}/${entry.id}`, 'DELETE')).status, 204, 'child purge failed')
+      }
+    },
     async cleanup() {
       if (recoverRoot && !ledger.root) {
         const data = await json(`${files}?folder=&limit=1&q=${encodeURIComponent(name)}`)
@@ -197,6 +220,9 @@ async function runCell(browser, options, origin, request, json, cell) {
   let violations = 0, pageErrors = 0, step = 'setup'
   try {
     await assets.create()
+    step = 'delete then recreate the same folder name'
+    await assets.recreateChild()
+    step = 'setup'
     // Every browser API request goes through this checked bridge; unrelated rows never reach the page.
     await context.route(/\/api(?:\/|\?|$)/, (route) => { violations++; return route.abort() })
     await context.exposeBinding('slice16Api', async (_source, href, method, body) => {
