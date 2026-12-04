@@ -18,7 +18,7 @@ export const shortcuts = {
     preview: { keys: [' '], what: 'open full preview' },
     rename: { keys: ['Enter'], what: 'rename selected folder' },
     parent: { keys: ['ArrowUp'], mod: 'meta', what: 'go to parent folder' },
-    delete: { keys: ['Backspace'], mod: 'meta', what: 'delete selected item (asks first)' },
+    delete: { keys: ['Backspace'], mod: 'meta', what: 'move selected item to trash' },
   },
   lists: {
     step: { keys: ['j', 'k', 'ArrowDown', 'ArrowUp'], what: 'next or previous row' },

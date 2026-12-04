@@ -2,8 +2,9 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import { onlineManager, useQueries, notifyManager, replaceEqualDeep, mutationOptions, queryOptions, type QueryClient, useMutation, useQueryClient } from '@tanstack/react-query'
 import { isWriteRefusal, readJson, UnknownWrite } from '../api'
 import { FieldPatches } from '../fieldPatches'
-import { api, type Artifact, type Crumb, type Folder, type Listing, isArtifact, list, pageSize } from './artifactsApi'
-import { ArtifactRefusal, mutate } from './artifactCommands'
+import { notice } from '../notice'
+import { api, type Artifact, type Crumb, type Folder, type Listing, type Restored, type TrashEntry, isArtifact, isRestored, isTrashEntry, list, pageSize, restoredUrl } from './artifactsApi'
+import { ArtifactRefusal, failure, mutate, refusal } from './artifactCommands'
 
 const root = ['artifacts'] as const
 const listings = [...root, 'listing'] as const
@@ -177,6 +178,8 @@ export function artifactQuery(client: QueryClient, id: string) {
 }
 
 export const refreshArtifacts = (client: QueryClient) => client.invalidateQueries({ queryKey: root })
+// A file found missing refreshes the lists that still show it, not its own known-missing detail.
+export const refreshListings = (client: QueryClient) => client.invalidateQueries({ queryKey: listings })
 
 function affects(change: Change, move: Move | undefined, key: readonly unknown[], raw?: Payload): boolean {
   const { entity } = change
@@ -359,4 +362,84 @@ export async function artifactWrite(client: QueryClient, method: string, path: s
     void refreshArtifacts(client)
     throw new UnknownWrite(error)
   }
+}
+
+// Trash is small and searched by name, so one page of the newest 200 entries is the view.
+export const trashLimit = 200
+export function trashQuery(q: string) {
+  return queryOptions({ queryKey: [...root, 'trash', q] as const, staleTime: 15_000, retry: false,
+    queryFn: async ({ signal }) => {
+      const response = await fetch(`${api}/trash?${new URLSearchParams({ q, limit: String(trashLimit) })}`, { signal, cache: 'no-store' })
+      if (!response.ok) throw await refusal(response)
+      return readJson<{ items: TrashEntry[]; total: number }>(response,
+        (body) => Array.isArray(body?.items) && body.items.every(isTrashEntry) && Number.isSafeInteger(body.total))
+    } })
+}
+
+async function confirmed<T>(write: Promise<unknown>, valid: (body: unknown) => body is T) {
+  const value = await write
+  if (!valid(value)) throw new UnknownWrite(new Error('the artifacts service sent a response this page cannot read.'))
+  return value
+}
+
+// Server-first: the notice acknowledges at once, then offers undo through the same restore as the Trash view.
+export async function moveToTrash(client: QueryClient, kind: 'file' | 'folder', item: { id: string; name: string },
+  show: (url: string) => void, onTrashed: () => void) {
+  const id = `artifact-trash:${item.id}`
+  notice.loading(`moving ${item.name} to trash…`, { id })
+  let entry: TrashEntry
+  try {
+    entry = await confirmed(artifactWrite(client, 'DELETE', `/${kind}s/${encodeURIComponent(item.id)}`, undefined, false), isTrashEntry)
+  } catch (error) {
+    notice.error(error instanceof UnknownWrite ? `move of ${item.name} to trash not confirmed. the artifacts service did not answer.` : failure(error), { id })
+    throw error
+  }
+  onTrashed()
+  // The file is known gone: a hover prefetch from a stale row must not ask again. Restore refreshes it.
+  if (kind === 'file') client.setQueryData(artifactQuery(client, item.id).queryKey, { fence: performance.now(), raw: { kind: 'file', value: null }, shown: { kind: 'file', value: null } })
+  void client.invalidateQueries({ queryKey: root, predicate: ({ queryKey }) => queryKey[1] !== (kind === 'file' ? 'file' : 'listing') || queryKey[2] !== item.id })
+  notice.undo(`moved ${item.name} to trash.`, { id, duration: 6000, undo: () => void restoreFromTrash(client, entry, show).catch(() => {}) })
+}
+
+// One restore per Trash entry at a time: a second undo click, or the Trash view during an undo, joins the first.
+const restoring = new Map<string, Promise<Restored>>()
+
+export function restoreFromTrash(client: QueryClient, entry: Pick<TrashEntry, 'id' | 'name' | 'path'>, show: (url: string) => void): Promise<Restored> {
+  let run = restoring.get(entry.id)
+  if (!run) {
+    run = restoreOnce(client, entry, show).finally(() => restoring.delete(entry.id))
+    restoring.set(entry.id, run)
+  }
+  return run
+}
+
+// A 404 means another tab or click already handled the entry: say so and refresh, with no retry that can only fail.
+export const goneFromTrash = (error: unknown) => error instanceof ArtifactRefusal && error.status === 404
+
+async function restoreOnce(client: QueryClient, entry: Pick<TrashEntry, 'id' | 'name' | 'path'>, show: (url: string) => void): Promise<Restored> {
+  // A fresh id per attempt: Sonner drops a new toast that reuses a just-dismissed id (undo, retry).
+  const id = `artifact-restore:${crypto.randomUUID()}`
+  notice.loading(`restoring ${entry.name}…`, { id })
+  try {
+    const result = await confirmed(artifactWrite(client, 'POST', `/trash/${encodeURIComponent(entry.id)}/restore`), isRestored)
+    notice.success(restoredText(result, entry.path), { id, duration: 6000, action: { label: 'show', run: () => show(restoredUrl(result)) } })
+    return result
+  } catch (error) {
+    if (goneFromTrash(error)) {
+      void refreshArtifacts(client)
+      notice.error(`${entry.name} was ${failure(error)}`, { id })
+    } else if (error instanceof UnknownWrite) {
+      // The lists were refreshed; a retry is safe because a done restore answers 404.
+      notice.error(`restore of ${entry.name} not confirmed. the artifacts service did not answer.`, { id, action: { label: 'retry', run: () => void restoreFromTrash(client, entry, show).catch(() => {}) } })
+    } else notice.error(failure(error), { id })
+    throw error
+  }
+}
+
+// Where the restore went, and why when it is not where the item was.
+export function restoredText({ name, renamed_from, path }: Restored, was?: Crumb[]) {
+  const place = path.at(-1)?.name ?? 'artifacts'
+  const moved = was?.length && !path.length ? ` to artifacts, because ${was.at(-1)!.name} is in trash` : ''
+  if (renamed_from) return `restored${moved} as ${name}${moved ? '' : `, because ${renamed_from} was taken in ${place}`}.`
+  return `restored ${name}${moved}.`
 }

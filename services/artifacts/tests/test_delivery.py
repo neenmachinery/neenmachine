@@ -235,7 +235,7 @@ def test_stable_and_preview_redirect_then_revocation(client):
         assert len(cap) == 47 and cap.startswith("/s/") and cap.endswith("/")
         assert read(client, cap, Origin="https://other.test").status_code == 200
         assert client.get(cap).status_code == 404
-        assert client.delete(delete_url).status_code == 204
+        assert client.delete(delete_url).is_success
         revoked = read(client, cap)
         absent = read(client, f"/s/{'C' * 43}/")
         assert (

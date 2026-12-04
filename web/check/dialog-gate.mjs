@@ -62,7 +62,7 @@ const routes = [
   { path: '/', trigger: palette, name: palette, style: 'palette', initial: ['combobox'] },
   { path: '/artifacts/ux-image', trigger: 'view ux image.png larger', name: image.name, style: 'viewer', initial: ['button', 'close viewer'] },
   { path: '/artifacts/ux-video', trigger: 'open larger', name: video.name, style: 'viewer', initial: ['button', 'close viewer'], video: true },
-  ...[['rename', 'rename ux folder', ['textbox', 'folder name']], ['delete', 'delete ux folder?', ['button', 'cancel']],
+  ...[['rename', 'rename ux folder', ['textbox', 'folder name']],
     ['publish folder', 'publish page', ['combobox', 'source kind folder'], 'publication']].map(([command, name, initial, style]) => ({
     path: '/artifacts?folder=ux-folder', trigger: folderActions, command, name, initial, style,
   })),

@@ -10,13 +10,13 @@ import { type Artifact, type Crumb, type Folder, type Listing, folderUrl, select
 export type Row = { id: string; folder: Folder; file?: undefined } | { id: string; file: Artifact; folder?: undefined }
 export const folderRow = (folder: Folder): Row => ({ id: `folder-${folder.id}`, folder })
 export const fileRow = (file: Artifact): Row => ({ id: file.id, file })
-export type FolderCommand = { folder: Crumb; mode: 'rename' | 'confirm' }
+export type FolderCommand = { folder: Crumb; mode: 'rename' | 'trash' }
 const finder = shortcuts['finder columns']
 const dragType = 'application/x-nm-artifact'
 
-export function Columns({ listing, folder, selected, items, preview, more, overview, online, onFolderCommand, onFileDelete, onMove }: {
+export function Columns({ listing, folder, selected, items, preview, more, overview, online, onFolderCommand, onFileTrash, onMove }: {
   listing: Listing; folder: string; selected: string | null; items: Artifact[]; preview: ReactNode; more: ReactNode; overview: ReactNode; online: boolean;
-  onFolderCommand: (command: FolderCommand) => void; onFileDelete: () => void; onMove: (file: Artifact, to: Folder) => Promise<void>
+  onFolderCommand: (command: FolderCommand) => void; onFileTrash: () => void; onMove: (file: Artifact, to: Folder) => Promise<void>
 }) {
   const navigate = useNavigate()
   const crumbs = [{ id: '', name: 'artifacts' }, ...listing.path]
@@ -33,7 +33,8 @@ export function Columns({ listing, folder, selected, items, preview, more, overv
     if (focus.current !== null) {
       columns.current[Math.min(focus.current, last)]?.focus()
       focus.current = null
-    } else if (file && document.activeElement === document.body && navigator.userActivation?.hasBeenActive) {
+    } else if (document.activeElement === document.body && navigator.userActivation?.hasBeenActive) {
+      // A file shown or a folder left (trashed from its menu): the last column holds the user's place.
       columns.current[last]?.focus()
     }
   }, [folder, selected, last, file])
@@ -71,8 +72,8 @@ export function Columns({ listing, folder, selected, items, preview, more, overv
       onFolderCommand({ folder: row.folder, mode: 'rename' })
     } else if (online && finder.delete.keys.includes(event.key) && event.metaKey && row) {
       event.preventDefault()
-      if (row.folder) onFolderCommand({ folder: row.folder, mode: 'confirm' })
-      else onFileDelete()
+      if (row.folder) onFolderCommand({ folder: row.folder, mode: 'trash' })
+      else onFileTrash()
     }
   }
 

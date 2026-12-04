@@ -1,7 +1,7 @@
-"""Read-only deploy verifier for the artifacts trash-schema expansion.
+"""Read-only deploy verifier for the artifacts folders rebuild (slice 16).
 
   capture <artifacts dir> <pre.json>          before deploy, service stopped
-  verify-expanded <artifacts dir> <pre.json>  after deploy, writes paused
+  verify-rebuilt <artifacts dir> <pre.json>   after deploy, writes paused
   verify-restored <artifacts dir> <pre.json>  after a restore
 
 <artifacts dir> holds artifacts.db; blobs are read from NM_ARTIFACTS_DIR or
@@ -21,37 +21,19 @@ from pathlib import Path
 
 from nm_svc_artifacts.presentation import is_html
 
-NEW_COLUMNS = ("deleted_at", "trash_batch_id")
-ADDED_SQL = ", deleted_at TEXT, trash_batch_id TEXT"
-TRASHABLE = ("files", "folders")
-ADDED = {
-    "files_trash": [
-        "index",
-        "files",
-        "CREATE INDEX files_trash ON files (deleted_at, trash_batch_id)",
-    ],
-    "folders_trash": [
-        "index",
-        "folders",
-        "CREATE INDEX folders_trash ON folders (deleted_at, trash_batch_id)",
-    ],
-    "artifact_trash_batches": [
-        "table",
-        "artifact_trash_batches",
-        None,
-    ],  # see verify_expanded
-    "sqlite_autoindex_artifact_trash_batches_1": [
-        "index",
-        "artifact_trash_batches",
-        None,
-    ],
-}
-BATCH_COLUMNS = [
-    [0, "id", "TEXT", 0, None, 1, 0],
-    [1, "root_type", "TEXT", 0, None, 0, 0],
-    [2, "root_id", "TEXT", 0, None, 0, 0],
-    [3, "deleted_at", "TEXT", 0, None, 0, 0],
+ROOT_NAME_SQL = (
+    "CREATE UNIQUE INDEX folders_root_name ON folders"
+    " (coalesce(parent_id, ''), name) WHERE deleted_at IS NULL"
+)
+FOLDER_COLUMNS = [
+    "id",
+    "parent_id",
+    "name",
+    "created_at",
+    "deleted_at",
+    "trash_batch_id",
 ]
+FOLDER_INDEXES = ["folders_root_name", "folders_trash", "sqlite_autoindex_folders_1"]
 
 
 class Failed(Exception):
@@ -82,9 +64,10 @@ def quote(name):
 
 
 def rows_hash(c, table, columns):
+    # rowid is part of the hash: the rebuild must copy rows, not renumber them.
     digest = sha256()
     names = ",".join(quote(column) for column in columns)
-    for row in c.execute(f"SELECT {names} FROM {quote(table)} ORDER BY rowid"):
+    for row in c.execute(f"SELECT rowid, {names} FROM {quote(table)} ORDER BY rowid"):
         digest.update(repr(tuple(row)).encode() + b"\n")
     return digest.hexdigest()
 
@@ -106,7 +89,7 @@ def blob_inventory(root: Path):
 
 
 def state(c, blobs: Path):
-    """Everything the expansion must preserve, as JSON-compatible values."""
+    """Everything the rebuild must preserve, as JSON-compatible values."""
     blobs = blob_inventory(blobs)
     check(
         c.execute("PRAGMA integrity_check").fetchall() == [("ok",)],
@@ -165,14 +148,27 @@ def state(c, blobs: Path):
     }, referenced
 
 
+def key_columns(index):
+    # cid -2 is an expression key; the floor index keyed name (cid 2) alone.
+    return [r[1] for r in index[3] if r[5]]
+
+
 def capture(c, blobs: Path):
     pre, referenced = state(c, blobs)
-    for table in TRASHABLE:
-        names = {column[1] for column in pre["tables"][table]["columns"]}
-        check(not names & set(NEW_COLUMNS), f"capture.not_expanded:{table}")
-    check(not ADDED.keys() & pre["schema"].keys(), "capture.not_expanded:schema")
+    folders = pre["tables"]["folders"]
+    check(
+        [column[1] for column in folders["columns"]] == FOLDER_COLUMNS,
+        "capture.floor_columns",
+    )
+    indexes = folders["indexes"]
+    check(
+        [name for name, index in indexes.items() if index[1] == "u"]
+        == ["sqlite_autoindex_folders_2"],
+        "capture.floor_unique_constraint",
+    )
+    check(key_columns(indexes["folders_root_name"]) == [2], "capture.floor_root_name")
     # Startup deletes unreferenced blobs and backfills HTML previews; either
-    # would make verify-expanded fail after the deploy, so refuse up front.
+    # would make verify-rebuilt fail after the deploy, so refuse up front.
     check(pre["blobs"].keys() <= referenced, "capture.no_unreferenced_blobs")
     missing = c.execute(
         "SELECT name FROM files f WHERE NOT EXISTS"
@@ -182,53 +178,34 @@ def capture(c, blobs: Path):
     return pre
 
 
-def verify_expanded(c, blobs: Path, pre: dict):
+def verify_rebuilt(c, blobs: Path, pre: dict):
     post, _ = state(c, blobs)
+    expected = dict(pre["schema"])
+    del expected["sqlite_autoindex_folders_2"]  # the table UNIQUE is gone
+    check(post["schema"].keys() == expected.keys(), "schema.objects")
+    for name, old in expected.items():
+        if name not in ("folders", "folders_root_name"):
+            check(post["schema"][name] == old, f"schema.sql_unchanged:{name}")
+    kind, table, sql = post["schema"]["folders_root_name"]
     check(
-        post["schema"].keys() == pre["schema"].keys() | ADDED.keys(), "schema.objects"
+        [kind, table, " ".join(sql.split())] == ["index", "folders", ROOT_NAME_SQL],
+        "folders_root_name.sql",
     )
-    for name, (kind, table, sql) in ADDED.items():
-        new = post["schema"][name]
-        # The batch table's sql text is free-form; its columns are checked below.
-        check(
-            new[:2] == [kind, table] and (sql is None or new[2] == sql),
-            f"schema.added:{name}",
-        )
-    for name, old in pre["schema"].items():
-        kind, table, sql = post["schema"][name]
-        if name in TRASHABLE:
-            check(sql.count(ADDED_SQL) == 1, f"schema.sql_added_once:{name}")
-            sql = sql.replace(ADDED_SQL, "", 1)
-        check([kind, table, sql] == old, f"schema.sql_unchanged:{name}")
-    batches = post["tables"].pop("artifact_trash_batches")
-    check(batches["columns"] == BATCH_COLUMNS, "trash_batches.columns")
-    check(batches["rows"] == 0, "trash_batches.empty")
-    for table in TRASHABLE:
-        old, new = pre["tables"][table], post["tables"][table]
-        n = len(old["columns"])
-        added = [
-            [n + i, name, "TEXT", 0, None, 0, 0] for i, name in enumerate(NEW_COLUMNS)
-        ]
-        check(new["columns"] == old["columns"] + added, f"{table}.columns")
-        trash = new["indexes"].pop(f"{table}_trash", None)
-        check(trash is not None and trash[:3] == [0, "c", 0], f"{table}.trash_index")
-        check(
-            [r[2] for r in trash[3] if r[5]] == list(NEW_COLUMNS),
-            f"{table}.trash_index_columns",
-        )
-        check(new["indexes"] == old["indexes"], f"{table}.indexes")
-        check(new["foreign_keys"] == old["foreign_keys"], f"{table}.foreign_keys")
-        check(new["rows"] == old["rows"], f"{table}.rows")
-        # The deploy runs with writes paused, so pre-existing rows must not change.
-        pre_columns = [column[1] for column in old["columns"]]
-        check(rows_hash(c, table, pre_columns) == old["hash"], f"{table}.hash")
-        nulls = c.execute(
-            f"SELECT COUNT(*) FROM {table} WHERE deleted_at IS NOT NULL OR trash_batch_id IS NOT NULL"
-        ).fetchone()[0]
-        check(nulls == 0, f"{table}.new_columns_null")
-    for table, old in pre["tables"].items():
-        if table not in TRASHABLE:
-            check(post["tables"][table] == old, f"{table}.unchanged")
+    old, new = pre["tables"]["folders"], post["tables"]["folders"]
+    for key in ("columns", "foreign_keys", "rows", "hash"):
+        check(new[key] == old[key], f"folders.{key}")
+    check(sorted(new["indexes"]) == FOLDER_INDEXES, "folders.indexes")
+    for name in ("folders_trash", "sqlite_autoindex_folders_1"):
+        check(new["indexes"][name] == old["indexes"][name], f"folders.index:{name}")
+    root_name = new["indexes"]["folders_root_name"]
+    check(
+        root_name[:3] == [1, "c", 1] and key_columns(root_name) == [-2, 2],
+        "folders.root_name_index",
+    )
+    # files keeps its schema text, so it still references folders(id).
+    for name, old in pre["tables"].items():
+        if name != "folders":
+            check(post["tables"][name] == old, f"{name}.unchanged")
     check(post["sizes"] == pre["sizes"], "sizes")
     check(post["blobs"] == pre["blobs"], "blobs")
 
@@ -256,7 +233,7 @@ def main(argv):
                 path.write_text(json.dumps(pre, indent=1, sort_keys=True))
             else:
                 verify = {
-                    "verify-expanded": verify_expanded,
+                    "verify-rebuilt": verify_rebuilt,
                     "verify-restored": verify_restored,
                 }
                 pre = json.loads(path.read_text())

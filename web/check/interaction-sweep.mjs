@@ -342,16 +342,12 @@ async function exerciseArtifacts(page) {
   await page.goto(new URL('/artifacts?folder=ux-folder', base).href)
   const trigger = button(page, 'ux folder folder actions')
   const menu = modal(page, 'ux folder folder actions')
-  for (const [action, name, initial, closeKey] of [['rename', 'rename ux folder', 'textbox'], ['permanently delete', 'permanently delete ux folder?', 'button'],
-    ['publish folder', 'publish page', 'combobox'], ['permanently delete', 'permanently delete ux folder?', 'button', 'Enter']]) {
+  for (const [action, name, initial] of [['rename', 'rename ux folder', 'textbox'], ['publish folder', 'publish page', 'combobox']]) {
     await trigger.click()
     await button(menu, action).click()
     const dialog = modal(page, name)
-    await focused(dialog.getByRole(initial, { name: initial === 'button' ? 'cancel' : /source kind|folder name/ }))
-    if (closeKey) {
-      await page.keyboard.press(closeKey)
-      await dialog.waitFor({ state: 'detached' })
-    } else await closeWithEscape(page, dialog)
+    await focused(dialog.getByRole(initial, { name: /source kind|folder name/ }))
+    await closeWithEscape(page, dialog)
     await focused(trigger)
   }
 }
