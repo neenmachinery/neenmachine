@@ -21,11 +21,13 @@ function Harness() {
   const [many, setMany] = useState<string[]>([])
   const [checked, setChecked] = useState(false)
   const [radio, setRadio] = useState('one')
+  // A Combobox with onQueryChange is caller-filtered, so narrow the options the way real callers do.
+  const found = options.filter(({ label }) => label.toLowerCase().includes(query.trim().toLowerCase()))
   return <main style={{ maxWidth: 480, margin: '24px auto', display: 'grid', gap: 16 }}>
     <h1>choice primitive states</h1>
     <p data-loaded="true">loaded {count} choices</p>
     <Select label="select choice" value={selected} options={options} onValueChange={setSelected} disabled={disabled} />
-    <Combobox label="find choice" value={selected} options={options} onValueChange={setSelected} query={query} onQueryChange={setQuery} disabled={disabled} />
+    <Combobox label="find choice" value={selected} options={found} onValueChange={setSelected} query={query} onQueryChange={setQuery} disabled={disabled} />
     <MultiSelect label="choose several" values={many} options={options} onValuesChange={setMany} summary="choices" disabled={disabled} />
     <Checkbox label="include archived" checked={checked} onCheckedChange={setChecked} disabled={disabled} />
     <RadioGroup label="display density" value={radio} options={[{ value: 'one', label: 'comfortable' }, { value: 'two', label: 'compact', disabled }]} onValueChange={setRadio} />

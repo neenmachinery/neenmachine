@@ -100,7 +100,7 @@ export function Choices({ label, all, value, onChange }: { label: string; all: O
 function usePickerText(value: string, chosen?: string) {
   const [typed, setTyped] = useState<{ value: string; text: string | null }>({ value, text: null })
   const text = typed.value === value ? typed.text : null
-  // Closing with no option chosen (Enter on no match, Escape, blur) clears the input: show the chosen label again.
+  // Closing with no option chosen (Enter on no match, Escape while the popup is open, blur) clears the input: show the chosen label again.
   const setQuery = (text: string, { reason }: { reason: string }) => setTyped({ value, text: reason === 'input-clear' ? null : text })
   return { query: text ?? chosen ?? '', setQuery, q: text === null || text === chosen ? '' : text.trim() }
 }
