@@ -25,13 +25,14 @@ import sys
 import sysconfig
 from collections import defaultdict
 from contextlib import closing, contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from itertools import count, product
 from pathlib import Path
 from string import Template
 from types import MappingProxyType
 
 from nm_core import backup, manifest
+from nm_core.config import load_env, log_dir
 from nm_svc_board import collaboration, layout, migration, render, scene, storage
 from nm_svc_board.model import MAX_INTEGER, BoardError
 
@@ -1503,7 +1504,10 @@ async def _live_presence(client, identifier, revision, before):
             )
 
 
-async def _live_verify(client, log, since):
+async def _live_verify(client, since):
+    with check("live_config"):
+        load_env(ROOT)
+        log = log_dir() / "board.log"
     receipt = _startup_receipt(log, since)
     async with asyncio.timeout(300):
         require(
@@ -1531,16 +1535,20 @@ async def _live_verify(client, log, since):
     return len(boards), receipt[1]
 
 
-async def _run_live_verify(port, log, since):
+async def _run_live_verify(origin: str, since_text: str):
     from httpx2 import AsyncClient
 
     logging.getLogger("httpx2").disabled = True
 
     with check("live_arguments"):
-        since = datetime.fromisoformat(since)
-        require(since.tzinfo is not None and 1 <= port <= 65535, "live_arguments")
+        since = datetime.fromisoformat(since_text)
+        require(since.utcoffset() == timedelta(0), "live_arguments")
+        loopback = re.fullmatch(r"http://127\.0\.0\.1:([0-9]{1,5})", origin)
+        require(
+            loopback is not None and 1 <= int(loopback[1]) <= 65535, "live_arguments"
+        )
     async with AsyncClient(
-        base_url=f"http://127.0.0.1:{port}",
+        base_url=origin,
         trust_env=False,
         follow_redirects=False,
         timeout=25,
@@ -1549,7 +1557,7 @@ async def _run_live_verify(port, log, since):
             "X-Neenmachine-Author": "board release verifier",
         },
     ) as client:
-        count, cleanup = await _live_verify(client, log, since)
+        count, cleanup = await _live_verify(client, since)
     print(
         f"live verification passed: boards={count} orphan_cleanup={cleanup} schema=v2 integrity=ok foreign_keys=ok"
     )
@@ -1577,20 +1585,21 @@ def main():
     audit.add_argument("--report", type=Path, required=True, metavar="FILE")
     audit.add_argument("--evidence", type=Path, required=True, metavar="DIR")
     live = commands.add_parser(
-        "live-verify", help="verify the running loopback board without durable writes"
+        "live-verify",
+        help="verify the running loopback board without durable writes",
+        description="Verify loopback board and its startup receipt using deploy configuration.",
     )
     live.add_argument(
-        "--port", type=int, default=8106, help="board loopback port (default: 8106)"
+        "--origin", required=True, help="board loopback origin (http://127.0.0.1:8106)"
     )
-    live.add_argument("--log", type=Path, required=True, help="board.log file")
     live.add_argument(
         "--since",
         required=True,
-        help="ISO 8601 timestamp with offset, taken before startup",
+        help="ISO 8601 UTC timestamp (Z or +00:00), taken before startup",
     )
     args = parser.parse_args()
     if args.command == "live-verify":
-        asyncio.run(_run_live_verify(args.port, args.log, args.since))
+        asyncio.run(_run_live_verify(args.origin, args.since))
         return 0
     if args.command == "rehearse":
         rehearse(args.backup_set, args.scratch, prove_revision(args.revision))
