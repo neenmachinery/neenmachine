@@ -105,7 +105,17 @@ export async function request<T>(method: string, path: string, valid: Check | nu
   return json
 }
 
-export const get = <T>(path: string, valid: Check, signal?: AbortSignal) => request<T>('GET', path, valid, undefined, signal)
+const readFences = new WeakMap<object, number>()
+export const taskReadFence = (value: object) => readFences.get(value) ?? -Infinity
+export async function get<T>(path: string, valid: Check, signal?: AbortSignal): Promise<T> {
+  const fence = performance.now()
+  const value = await request<T>('GET', path, valid, undefined, signal)
+  if (value && typeof value === 'object') {
+    readFences.set(value, fence)
+    if ('items' in value && Array.isArray(value.items)) for (const row of value.items) readFences.set(row, fence)
+  }
+  return value
+}
 export const query = (params: Record<string, string | undefined>) =>
   new URLSearchParams(Object.entries(params).filter((entry): entry is [string, string] => !!entry[1])).toString()
 

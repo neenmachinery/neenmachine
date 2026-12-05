@@ -24,6 +24,7 @@ for (const [engine, browserType] of Object.entries(engines)) {
       let storedFile = { ...file }
       let storedFolder = { ...folder }
       let response = null
+      let commentResponse = null
       let moveResponse = null
       let renameResponse = null
       const pageErrors = []
@@ -49,6 +50,14 @@ for (const [engine, browserType] of Object.entries(engines)) {
         }
         if (path === '/artifacts/api/limits') return route.fulfill({ json: { max_bytes: 1024 } })
         if (path === '/tasks/api/tickets') return route.fulfill({ json: { items: [stored], next_cursor: null, has_more: false } })
+        if (path === '/tasks/api/changes') return route.fulfill({ json: { items: [], next_cursor: 0, has_more: false, reset_required: false } })
+        if (path === '/tasks/api/tickets/NM-1/comments') {
+          if (route.request().method() === 'POST') {
+            await commentResponse.promise
+            return route.fulfill({ status: 400, json: { detail: 'test comment refusal' } })
+          }
+          return route.fulfill({ json: list() })
+        }
         if (path === '/tasks/api/tickets/NM-1') {
           if (route.request().method() !== 'PATCH') return route.fulfill({ json: stored })
           const body = route.request().postDataJSON()
@@ -103,6 +112,32 @@ for (const [engine, browserType] of Object.entries(engines)) {
 
         await page.evaluate(() => window.dispatchEvent(new Event('focus')))
         await status(page).getByText('backlog', { exact: true }).waitFor()
+        // Priority used to wait for the server. A rejected edit restores it without losing its control.
+        response = gate()
+        const priority = page.locator('.tasks-panel .tasks-controls').getByRole('button').nth(1)
+        await priority.click()
+        await page.getByRole('option', { name: 'urgent', exact: true }).click()
+        await priority.getByText('urgent', { exact: true }).waitFor({ timeout: 1000 })
+        response.resolve({ status: 400, expectedVersion: 3 })
+        await priority.getByText('no priority', { exact: true }).waitFor()
+        assert.equal(await priority.evaluate((node) => document.activeElement === node), true)
+        assert.match(page.url(), /id=NM-1/)
+
+        commentResponse = gate()
+        const comments = page.getByRole('region', { name: 'comments', exact: true })
+        const draft = comments.getByRole('textbox', { name: 'comment', exact: true })
+        const post = comments.getByRole('button', { name: 'comment', exact: true })
+        await draft.fill('unsent comment')
+        await post.click()
+        await draft.focus()
+        const pendingComment = comments.getByRole('article').filter({ hasText: 'unsent comment' })
+        await pendingComment.waitFor({ timeout: 1000 })
+        commentResponse.resolve()
+        await comments.getByText('test comment refusal').waitFor()
+        await pendingComment.waitFor({ state: 'detached' })
+        assert.equal(await draft.inputValue(), 'unsent comment')
+        assert.equal(await draft.evaluate((node) => document.activeElement === node), true)
+        assert.equal(await post.isEnabled(), true)
         await page.getByRole('button', { name: 'edit', exact: true }).click()
         await page.getByLabel('title', { exact: true }).fill('unsaved draft')
         await page.locator('select[name=status]').selectOption('done')
@@ -110,9 +145,11 @@ for (const [engine, browserType] of Object.entries(engines)) {
         stored = { ...stored, version: 4, title: 'server title' }
         response = gate()
         await page.getByRole('button', { name: 'save', exact: true }).click()
+        await page.getByLabel('title', { exact: true }).focus()
         response.resolve({ status: 409, expectedVersion: 3 })
         await page.getByText('your draft is kept.', { exact: false }).waitFor()
         assert.equal(await page.getByLabel('title', { exact: true }).inputValue(), 'unsaved draft')
+        assert.equal(await page.getByLabel('title', { exact: true }).evaluate((node) => document.activeElement === node), true)
         assert.match(page.url(), /id=NM-1/)
         await page.getByRole('button', { name: 'reload current' }).click()
         await page.getByText('show the current ticket').click()

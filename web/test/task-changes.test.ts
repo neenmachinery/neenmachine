@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test'
 import { focusManager, InfiniteQueryObserver, MutationObserver, onlineManager, QueryClient, QueryObserver } from '@tanstack/react-query'
-import { type FeedState, serverVersion, taskChangeFeed, ticketListQuery, ticketQuery, ticketStatusChange } from '../src/pages/tasksQuery'
+import { type FeedState, serverVersion, taskChangeFeed, ticketListQuery, ticketQuery, taskWrite } from '../src/pages/tasksQuery'
 import type { Status, TaskChange, Ticket } from '../src/pages/tasksApi'
 
 const time = '2026-12-02T00:00:00.000000Z'
@@ -403,7 +403,7 @@ test('two tabs converge on one write through the overlay', async () => {
   const b = await tab(2)
   try {
     await until(() => a.timers.length === 1 && b.timers.length === 1)
-    await new MutationObserver(a.client, ticketStatusChange(a.client)).mutate({ ticket: a.detail()!, fields: { status: 'done' } })
+    await new MutationObserver(a.client, taskWrite(a.client, 'ticket')).mutate({ kind: 'ticket', entity: a.detail()!, fields: { status: 'done' } })
     api.edit('NM-2', { title: 'b edit' })
     await a.tick()
     await b.tick()
@@ -496,7 +496,7 @@ test('the feed does not read a ticket again when this tab holds that version (it
   const a = await tab(1)
   try {
     await until(() => a.timers.length === 1)
-    await new MutationObserver(a.client, ticketStatusChange(a.client)).mutate({ ticket: a.detail()!, fields: { status: 'done' } })
+    await new MutationObserver(a.client, taskWrite(a.client, 'ticket')).mutate({ kind: 'ticket', entity: a.detail()!, fields: { status: 'done' } })
     const reads = () => api.requests.filter((request) => request === 'GET /tickets/NM-1').length
     const before = reads()
     await a.tick()
