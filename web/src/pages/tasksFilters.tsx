@@ -96,11 +96,20 @@ export function Choices({ label, all, value, onChange }: { label: string; all: O
   )
 }
 
-// The text typed into a picker. It shows the chosen option until the reader types; `q` is what the server is asked.
+// Only user edits create a draft; Base UI's selection and close-time input writes must not replace it.
 function usePickerText(value: string, chosen?: string) {
-  const [typed, setTyped] = useState<{ value: string; text: string | null }>({ value, text: null })
-  const text = typed.value === value ? typed.text : null
-  return { query: text ?? chosen ?? '', setQuery: (text: string) => setTyped({ value, text }), q: text === null || text === chosen ? '' : text.trim() }
+  const [draft, setDraft] = useState<{ value: string; text: string } | null>(null)
+  const text = draft?.value === value ? draft.text : null
+  return {
+    q: text === null || text === chosen ? '' : text.trim(),
+    input: {
+      query: text ?? chosen ?? '',
+      onQueryChange: (text: string, { reason }: { reason: string }) => {
+        if (reason === 'input-change') setDraft({ value, text })
+      },
+      onClose: () => setDraft(null),
+    },
+  }
 }
 // Unfiltered: the fixed options, the server's in its order, then the chosen one so the picker keeps showing it.
 // While the reader types, the server's matches come first (Enter picks the first), then fixed or chosen ones whose label matches.
@@ -117,7 +126,7 @@ export function ProjectPicker({ value, all, placeholder, onValueChange }: { valu
   const chosen = value ? (project ? projectOption(project) : { value, label: value }) : all ? { value: '', label: all } : undefined
   const text = usePickerText(value, chosen?.label)
   const found = useInfiniteQuery({ ...projectsQuery(text.q, false), placeholderData: keepPreviousData }).data?.pages[0]?.items ?? []
-  return <Combobox label="project" value={value} placeholder={placeholder} onValueChange={onValueChange} query={text.query} onQueryChange={text.setQuery}
+  return <Combobox label="project" value={value} placeholder={placeholder} onValueChange={onValueChange} {...text.input}
     options={pickerOptions(text.q, all ? [{ value: '', label: all }] : [], found.map(projectOption), chosen)} />
 }
 
@@ -128,6 +137,6 @@ export function ArcPicker({ project, value, fixed, onValueChange }: { project: s
   const chosen = fixed.find((option) => option.value === value) ?? (arc ? arcOption(arc) : undefined)
   const text = usePickerText(value, chosen?.label)
   const found = useQuery({ ...arcsQuery(project, text.q), placeholderData: keepPreviousData }).data?.items ?? []
-  return <Combobox label="arc" value={value} placeholder="search arcs" onValueChange={onValueChange} query={text.query} onQueryChange={text.setQuery}
+  return <Combobox label="arc" value={value} placeholder="search arcs" onValueChange={onValueChange} {...text.input}
     options={pickerOptions(text.q, fixed, found.map(arcOption), chosen)} />
 }

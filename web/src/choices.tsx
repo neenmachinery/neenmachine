@@ -109,7 +109,7 @@ function ComboField({ label, placeholder, inline, listRef }: {
 
 type ComboProps = {
   label: string; options: ChoiceOption[]; virtualizeAfter?: number; disabled?: boolean
-  query?: string; onQueryChange?: (query: string) => void
+  query?: string; onQueryChange?: (query: string, details: BaseCombobox.Root.ChangeEventDetails) => void
 }
 
 function useCombo({ options, virtualizeAfter = 100, query, onQueryChange, disabled }: ComboProps) {
@@ -129,12 +129,12 @@ function useCombo({ options, virtualizeAfter = 100, query, onQueryChange, disabl
   }
 }
 
-export function Combobox({ value, onValueChange, placeholder = 'search…', inline, ...props }: ComboProps & {
-  value: string; onValueChange: (value: string) => void; placeholder?: string; inline?: boolean
+export function Combobox({ value, onValueChange, onClose, placeholder = 'search…', inline, ...props }: ComboProps & {
+  value: string; onValueChange: (value: string) => void; onClose?: () => void; placeholder?: string; inline?: boolean
 }) {
   const { root, listRef } = useCombo(props)
   return <BaseCombobox.Root {...root} value={props.options.find((option) => option.value === value) ?? null}
-    inline={inline} open={inline || undefined} autoHighlight
+    inline={inline} open={inline || undefined} autoHighlight onOpenChange={(open) => { if (!open) onClose?.() }}
     // A caller that owns the query (a server search, the palette) has already narrowed the options.
     filteredItems={inline || props.onQueryChange ? props.options : undefined}
     onValueChange={(option) => { if (option) onValueChange(option.value) }}>
