@@ -49,13 +49,11 @@ for (const [name, input, issue] of [
   expect(classifyScene(input)).toEqual({ issue })
 })
 
-test('preserves migrated group labels and layout intent in canonical elements', () => {
-  const member = {
-    ...mark('member'), groupIds: ['g_stages'],
-    customData: { board: { semanticId: 'member', legacyShape: 'database', legacyGroups: { stages: 'Phase café λ' } } },
-  }
-  expect(parseElement(member)).toEqual(member)
-  expect(() => parseElement({ ...member, customData: { board: { legacyGroups: { stages: 7 } } } })).toThrow()
+test('accepts migrated shape and direction intent', () => {
+  const shape = { ...mark('shape'), customData: { board: { legacyShape: 'database' } } }
+  const frame = { ...mark('frame'), type: 'frame', customData: { board: { legacyDirection: 'down' } } }
+  expect(parseElement(shape)).toEqual(shape)
+  expect(parseElement(frame)).toEqual(frame)
 })
 
 test('scene ingress preserves copied local relations and detaches relations outside the copy', () => {

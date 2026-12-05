@@ -3,7 +3,6 @@
 import json
 import re
 import sqlite3
-from collections import defaultdict
 from contextlib import closing
 from functools import lru_cache
 
@@ -154,17 +153,10 @@ def _failed(detail):
 
 
 def _retain_legacy_intent(elements, items):
-    # Every primary member keeps the label so deleting a peer cannot lose it.
-    groups = defaultdict(dict)
     by_id = {item["id"]: item for item in items}
-    for group in (item for item in items if item["kind"] == "group"):
-        for member in group["members"]:
-            groups[member][group["id"]] = group["label"]
     for element in elements:
         metadata = element["customData"]["board"]
         ident = metadata["semanticId"]
-        if ident in groups and metadata["part"] in ("node", "container", "text"):
-            metadata["legacyGroups"] = groups[ident]
         if metadata["part"] == "node":
             metadata["legacyShape"] = by_id[ident]["shape"]
         if metadata["part"] == "container":
@@ -197,7 +189,14 @@ def _convert(row):
         )
         _retain_legacy_intent(generated, document["items"])
     scene, _ = canonical_scene([*human, *generated])
-    return scene, len(human)
+    # Even at 6 JSON bytes per scalar, the v1 limits (50 groups, 48-byte IDs,
+    # 500-scalar labels) fit the 256 KiB structure budget: 1 + 50*(48+6+500*6).
+    facts = {
+        item["id"]: item["label"]
+        for item in document["items"]
+        if item["kind"] == "group"
+    }
+    return scene, len(human), storage._json(dict(sorted(facts.items())))
 
 
 def _stage(db, boards, events, open_turns, scenes):
@@ -206,6 +205,7 @@ def _stage(db, boards, events, open_turns, scenes):
     _run(db, _STAGE_SCHEMA)
     for row in boards:
         board_id = row["id"]
+        elements, human_count, facts = scenes[board_id]
         storage._insert(
             db,
             _STAGE + "boards",
@@ -224,9 +224,9 @@ def _stage(db, boards, events, open_turns, scenes):
                     )
                 },
                 "revision": row["version"],
+                "legacy_group_facts_json": facts,
             },
         )
-        elements, human_count = scenes[board_id]
         for index, element in enumerate(elements):
             storage._insert(
                 db,
@@ -287,9 +287,19 @@ def _validate_staged(db, scenes, history_count):
         db.execute(f"SELECT count(*) FROM {_STAGE}{table}").fetchone()[0]
         for table in storage.ELEMENT_TABLES
     ]
-    if counts != [len(scenes), sum(len(s) for s, _ in scenes.values()), history_count]:
+    if counts != [
+        len(scenes),
+        sum(len(s) for s, _, _ in scenes.values()),
+        history_count,
+    ]:
         raise _failed("staged row counts do not match")
-    for board_id, (expected, human_count) in scenes.items():
+    for board_id, (expected, human_count, facts) in scenes.items():
+        stored = db.execute(
+            f"SELECT legacy_group_facts_json FROM {_STAGE}boards WHERE id=?",
+            (board_id,),
+        ).fetchone()
+        if stored["legacy_group_facts_json"] != facts:
+            raise _failed("staged legacy group facts do not match")
         scene, _ = canonical_scene(
             [
                 json.loads(row[0])

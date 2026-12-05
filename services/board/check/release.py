@@ -198,7 +198,9 @@ def _reconcile_inventory(before, events, turns, boards, operations):
         for b in before
     ]
     require(
-        boards == expected and board_list(boards) == board_list(expected),
+        [{key: b[key] for key in (*BOARD_FIELDS, "revision")} for b in boards]
+        == expected
+        and board_list(boards) == board_list(expected),
         "board_list_urls",
     )
     require(
@@ -266,15 +268,15 @@ def _source_parts(items):
 
 
 def _source_groups(items):
-    labels = defaultdict(dict)
+    memberships = defaultdict(set)
     for ident, item in items.items():
         if item["kind"] == "group":
             for member in item["members"]:
                 require(
                     items[member]["kind"] in _PRIMARY_PART, "semantic_relationships"
                 )
-                labels[member][ident] = item["label"]
-    return labels
+                memberships[member].add(ident)
+    return memberships
 
 
 def _visible_words(text):
@@ -298,7 +300,7 @@ def _migration_id(board_id, key, occupied):
         suffix += 1
 
 
-def _expected_metadata(board_id, item, part, role, pattern, labels):
+def _expected_metadata(board_id, item, part, role, pattern):
     ident = item["id"]
     facts = {
         "semanticId": ident,
@@ -312,12 +314,10 @@ def _expected_metadata(board_id, item, part, role, pattern, labels):
         facts["legacyShape"] = item["shape"]
     if part == "container":
         facts["legacyDirection"] = item["direction"]
-    if part == _PRIMARY_PART.get(item["kind"]) and labels[ident]:
-        facts["legacyGroups"] = labels[ident]
     return facts
 
 
-def _element_facts(board_id, items, labels, human, generated):
+def _element_facts(board_id, items, human, generated):
     expected = dict(_source_parts(items))
     actual = {}
     occupied = {e["id"] for e in human}
@@ -330,7 +330,7 @@ def _element_facts(board_id, items, labels, human, generated):
         require(key in expected and key not in actual, "semantic_elements")
         shape, role, text = expected[key]
         item = items[ident]
-        facts = _expected_metadata(board_id, item, part, role, pattern, labels)
+        facts = _expected_metadata(board_id, item, part, role, pattern)
         require(meta == facts, "semantic_elements")
         require(
             element["id"] == _migration_id(board_id, key, occupied), "semantic_elements"
@@ -427,16 +427,28 @@ def _container_direction(items, parts):
         require(arranged, "semantic_relationships")
 
 
-def _reconcile_semantics(board, human, generated):
+def _reconcile_semantics(board, facts, human, generated):
     with check("semantic_elements"):
         document = json.loads(board["structure_json"])
         require(document["format"] == "board/v1", "semantic_elements")
         items = {item["id"]: item for item in document["items"]}
         require(len(items) == len(document["items"]), "semantic_elements")
-        labels = _source_groups(items)
-        parts = _element_facts(board["id"], items, labels, human, generated)
+        parts = _element_facts(board["id"], items, human, generated)
+    with check("legacy_group_facts"):
+        expected = {
+            ident: item["label"]
+            for ident, item in items.items()
+            if item["kind"] == "group"
+        }
+        require(
+            facts
+            == json.dumps(
+                expected, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+            ),
+            "legacy_group_facts",
+        )
     with check("semantic_relationships"):
-        _semantic_relationships(board["id"], items, labels, parts)
+        _semantic_relationships(board["id"], items, _source_groups(items), parts)
         _container_direction(items, parts)
 
 
@@ -483,9 +495,10 @@ def reconcile(legacy, migrated, counts):
     testing = [b["id"] for b in boards if b["title"] == "testing"]
     require(len(testing) == 1, "testing_board")
     per_board = by_board(elements)
+    facts = {b["id"]: b["legacy_group_facts_json"] for b in boards}
     for board in before:
         human, actual, generated = _canonical_elements(board, per_board[board["id"]])
-        _reconcile_semantics(board, human, generated)
+        _reconcile_semantics(board, facts[board["id"]], human, generated)
         _reconcile_relationships(human, actual)
         counts["human_element_count"] += len(human)
         counts["semantic_element_count"] += len(generated)

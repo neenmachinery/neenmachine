@@ -95,8 +95,7 @@ def contents(tables):
     with closing(storage._connection()) as db:
         return {
             table: [
-                tuple(row)
-                for row in db.execute(f"SELECT * FROM {table} ORDER BY rowid")
+                dict(row) for row in db.execute(f"SELECT * FROM {table} ORDER BY rowid")
             ]
             for table in tables
         }
@@ -178,7 +177,9 @@ def test_migration_matrix_preserves_elements_urls_history_and_renders(v1, monkey
             assert any(e.get("text") == "café λ" for e in generated)
         facts = collaboration.operations_after(board_id, 0, 100)
         assert {fact["id"] for fact in facts if fact["id"].startswith("v1_event_")} == {
-            f"v1_event_{event[0]}" for event in old_events if event[1] == board_id
+            f"v1_event_{event['id']}"
+            for event in old_events
+            if event["board_id"] == board_id
         }
         assert sum(
             fact["summary"] == "collaboration model upgraded" for fact in facts
@@ -247,7 +248,7 @@ def test_failure_leaves_v1_tables_and_resumes_deterministically(
     ) in str(error.value)
     after = contents(migration._V1_TABLES)
     if failure == "source_changed":
-        assert after.pop("boards")[0][1] == "concurrent"
+        assert after.pop("boards")[0]["title"] == "concurrent"
         before.pop("boards")
     assert after == before
     staged = contents([migration._STAGE + "board_elements"])
@@ -285,6 +286,15 @@ def test_v1_initializes_only_v1_and_v2_schema_is_noop(v1):
         assert migration._schema(db) == migration._known()[0]
     migration.migrate()
     with closing(storage._connection()) as observer:
+        columns = {
+            row["name"]: row for row in observer.execute("PRAGMA table_info(boards)")
+        }
+        column = columns["legacy_group_facts_json"]
+        assert (column["type"], column["notnull"], column["dflt_value"]) == (
+            "TEXT",
+            1,
+            "'{}'",
+        )
         token = observer.execute("PRAGMA data_version").fetchone()[0]
         migration.migrate()
         assert observer.execute("PRAGMA data_version").fetchone()[0] == token

@@ -7,12 +7,12 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from nm_core import backup
 from nm_svc_board import migration, storage
 from nm_svc_board.app import app
-from nm_svc_board.model import BoardError
-from test_board import freedraw, rectangle, text
+from test_board import API, create, freedraw, rectangle, text
 from test_board_migration import old_board, v1  # noqa: F401
-from test_collaboration import add, apply, bound, delete, snapshot, update
+from test_collaboration import add, bound, delete, update
 
 DRIVER = Path(__file__).resolve().parents[1] / "check/release.py"
 
@@ -145,7 +145,10 @@ def test_online_rehearsal_reconciles_wal_without_disclosing_contents(source, tmp
     assert list(scratch.iterdir()) == []
     assert writer.execute("SELECT count(*) FROM boards").fetchone() == (3,)
     assert migration._schema(writer) == migration._known()[0]
-    assert storage._board(writer, ids[0])[1] == "testing"
+    assert (
+        writer.execute("SELECT title FROM boards WHERE id=?", (ids[0],)).fetchone()[0]
+        == "testing"
+    )
 
 
 def _mutate_composed_parts(result, loss):
@@ -174,9 +177,6 @@ def _mutate_composed_parts(result, loss):
         ("parent_missing", "semantic_relationships"),
         ("shape_changed", "semantic_elements"),
         ("child_text_missing", "semantic_elements"),
-        ("group_label_missing", "semantic_elements"),
-        ("group_label_changed", "semantic_elements"),
-        ("group_label_extra", "semantic_elements"),
         ("visible_text_changed", "semantic_elements"),
     ],
 )
@@ -189,20 +189,6 @@ def test_rehearsal_rejects_deterministic_semantic_loss(
     scratch = tmp_path / "scratch"
     scratch.mkdir(mode=0o700)
     compose = migration.compose_cluster
-    convert = migration._convert
-
-    def lossy_convert(board):
-        elements, human_count = convert(board)
-        for e in elements[human_count:]:
-            meta = e["customData"]["board"]
-            match (loss, *_part(e)):
-                case ("group_label_missing", "end", "node"):
-                    meta.pop("legacyGroups")
-                case ("group_label_changed", "end", "node"):
-                    meta["legacyGroups"]["stages"] = "Different label"
-                case ("group_label_extra", "end", "node-label"):
-                    meta["legacyGroups"] = {"stages": "PRIVATE_GROUP café λ"}
-        return elements, human_count
 
     def lossy_compose(request, context):
         # A deterministic converter defect, not a post-conversion inconsistency.
@@ -223,170 +209,131 @@ def test_rehearsal_rejects_deterministic_semantic_loss(
         return result
 
     monkeypatch.setattr(migration, "compose_cluster", lossy_compose)
-    monkeypatch.setattr(migration, "_convert", lossy_convert)
     with pytest.raises(driver["CheckFailed"], match=f"^{check_name}$"):
         driver["rehearse"](path, scratch)
     assert list(writer.iterdump()) == before
     assert not list(scratch.iterdir())
 
 
-@pytest.fixture
-def migrated_groups(v1):  # noqa: F811
-    ident = old_board("group fixture", semantic=True)
-    items = [
-        dict(item, members=["start", "end", "third"])
-        if item["id"] == "stages"
-        else item
-        for item in ALL_KINDS["items"]
-    ]
-    items += [
-        {
-            "kind": "node",
-            "id": "third",
-            "label": "Extra",
-            "shape": "box",
-            "parent": "system",
-        },
-        {
-            "kind": "group",
-            "id": "notes",
-            "label": "Side notes",
-            "members": ["end", "third"],
-        },
-    ]
-    with storage._transaction(write=True) as db:
-        db.execute(
-            "UPDATE boards SET structure_json=? WHERE id=?",
-            (json.dumps({"format": "board/v1", "items": items}), ident),
-        )
-    migration.migrate()
-    return ident
-
-
-_GROUP_FACTS = {
-    ("start", "node"): {"stages": "PRIVATE_GROUP café λ"},
-    ("end", "node"): {"stages": "PRIVATE_GROUP café λ", "notes": "Side notes"},
-    ("third", "node"): {"stages": "PRIVATE_GROUP café λ", "notes": "Side notes"},
-}
-
-
-def _part(element):
-    meta = element["customData"]["board"]
-    return meta["semanticId"], meta["part"]
-
-
-def _group_facts(rows):
-    return {
-        _part(row["element"]): meta["legacyGroups"]
-        for row in rows.values()
-        if "legacyGroups"
-        in (meta := row["element"].get("customData", {}).get("board", {}))
-    }
-
-
 @pytest.mark.parametrize(
-    "member",
+    "wrong_facts",
     [
-        pytest.param(("start", "node"), id="first"),
-        pytest.param(("end", "node"), id="middle"),
-        pytest.param(("third", "node"), id="last"),
+        "{}",
+        '{"stages":"Changed"}',
+        '{"extra":"Extra","stages":"PRIVATE_GROUP café λ"}',
+        '{"stages": "PRIVATE_GROUP café λ"}',
     ],
+    ids=["missing", "changed", "extra", "noncanonical"],
 )
-def test_migrated_group_metadata_survives_member_delete(migrated_groups, member):
-    board = migrated_groups
-    before = snapshot(board)
-    removed = next(
-        ident for ident, row in before.items() if _part(row["element"]) == member
-    )
-    apply(board, delete(removed, before[removed]["revision"]))
-    after = snapshot(board)
-    assert removed not in after
-    for ident, row in after.items():
-        assert row["element"]["groupIds"] == before[ident]["element"]["groupIds"]
-    assert _group_facts(after) == {
-        key: facts for key, facts in _GROUP_FACTS.items() if key != member
-    }, "deleting a primary member must preserve exact legacy group facts on survivors"
-
-
-@pytest.mark.parametrize(
-    "changes",
-    [
-        pytest.param({"opacity": 80}, id="update"),
-        pytest.param({"x": 1}, id="move"),
-        pytest.param({"groupIds": []}, id="ungroup"),
-    ],
-)
-def test_migrated_group_metadata_survives_update(migrated_groups, changes):
-    board = migrated_groups
-    row = next(
-        row
-        for row in snapshot(board).values()
-        if _part(row["element"]) == ("third", "node")
-    )
-    element = row["element"]
-    if "x" in changes:
-        changes = {"x": element["x"] + changes["x"]}
-    apply(board, update(dict(element, **changes), row["revision"]))
-    with TestClient(app):  # Run the normal startup on the edited v2 database.
-        after = snapshot(board)
-    assert {key: after[element["id"]]["element"][key] for key in changes} == changes
-    assert _group_facts(after) == _GROUP_FACTS
-
-
-@pytest.mark.parametrize(
-    ("rejected", "status"), [("stale", 409), ("duplicate", 422), ("malformed", 422)]
-)
-def test_failed_group_edits_leave_committed_state_unchanged(
-    migrated_groups, rejected, status
+def test_rehearsal_rejects_wrong_board_facts(
+    source, tmp_path, monkeypatch, wrong_facts
 ):
-    board = migrated_groups
-    before = snapshot(board)
-    rows = {_part(row["element"]): row for row in before.values()}
-    first, middle = rows["start", "node"], rows["end", "node"]
-    valid = update(dict(first["element"], opacity=80), first["revision"])
-    match rejected:
-        case "stale":
-            failure = delete(middle["element"]["id"], middle["revision"] + 1)
-        case "duplicate":
-            failure = valid
-        case "malformed":
-            bad = dict(
-                middle["element"], customData={"board": {"legacyGroups": {"stages": 7}}}
+    path, writer, (board, _) = source
+    before = list(writer.iterdump())
+    driver = runpy.run_path(str(DRIVER))
+    stage = migration._stage
+
+    def lossy_stage(db, boards, events, turns, scenes):
+        # Simulate a self-consistent converter defect; staging alone cannot catch it.
+        elements, human_count, _ = scenes[board]
+        scenes[board] = elements, human_count, wrong_facts
+        stage(db, boards, events, turns, scenes)
+
+    monkeypatch.setattr(migration, "_stage", lossy_stage)
+    with pytest.raises(driver["CheckFailed"], match="^legacy_group_facts$"):
+        driver["rehearse"](path, tmp_path)
+    assert list(writer.iterdump()) == before
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["migrated", "native"])
+def test_public_edits_never_write_or_expose_group_archive(source, native):
+    _, _, (board, _) = source
+    column = "legacy_group_facts_json"
+    expected = "{}" if native else '{"stages":"PRIVATE_GROUP café λ"}'
+    forged = {column: {"stages": "FORGED"}}
+
+    def scene(client):
+        response = client.get(path + "/scene")
+        assert response.status_code == 200, response.text
+        for wire in (response.text, client.get(path + "/read").text):
+            assert all(
+                value not in wire for value in (column, "PRIVATE_GROUP", "FORGED")
             )
-            failure = update(bad, middle["revision"])
-    with pytest.raises(BoardError) as error:
-        apply(board, valid, failure)
-    assert error.value.status == status
-    after = snapshot(board)
-    assert after == before
-    assert _group_facts(after) == _GROUP_FACTS
+        with storage._transaction() as db:
+            assert (
+                db.execute(
+                    "SELECT legacy_group_facts_json FROM boards WHERE id=?", (board,)
+                ).fetchone()[0]
+                == expected
+            )
+        return response.json()
 
-
-def test_migrated_group_metadata_ends_with_last_member(migrated_groups):
-    board = migrated_groups
-    before = snapshot(board)
-    for members, survivor in [
-        ({"start", "end"}, {("third", "node"): _GROUP_FACTS["third", "node"]}),
-        ({"third"}, {}),
-    ]:
-        apply(
-            board,
-            *(
-                delete(ident, row["revision"])
-                for ident, row in before.items()
-                if _part(row["element"])[0] in members
-            ),
+    def submit(client, *ops, status=200, **extra):
+        before = scene(client)
+        response = client.post(
+            path + "/apply", json={"operations": ops, "summary": "edit", **extra}
         )
-        before = snapshot(board)
-        assert _group_facts(before) == survivor
-    fresh = [rectangle(ident, groupIds=["new_group"]) for ident in ("new-a", "new-b")]
-    apply(board, *(add(e) for e in fresh))
-    after = snapshot(board)
-    assert [after[e["id"]]["element"]["groupIds"] for e in fresh] == [
-        ["new_group"],
-        ["new_group"],
-    ]
-    assert not _group_facts(after)
+        assert response.status_code == status, response.text
+        if status != 200:
+            assert scene(client) == before
+        return response.json()
+
+    with TestClient(app) as client:
+        if native:
+            board = create(client)["id"]
+        path = f"{API}/{board}"
+        member = rectangle("fresh", groupIds=["new_group"])
+        submit(client, add(dict(member, customData={"board": forged})))
+        assert any(row["element"] == member for row in scene(client)["elements"])
+        row = next(
+            row for row in scene(client)["elements"] if row["element"]["groupIds"]
+        )
+        element, revision = row["element"], row["revision"]
+        ident = element["id"]
+        stripped = {k: v for k, v in element.items() if k != "customData"}
+        replacement = dict(stripped, opacity=80)
+        edit = update(replacement, revision)
+        for ops, status, extra in (
+            ((edit,), 422, forged),
+            ((edit, edit), 422, {}),
+            ((update(replacement, revision + 1),), 409, {}),
+            ((update(dict(replacement, width="invalid"), revision),), 422, {}),
+        ):
+            submit(client, *ops, status=status, **extra)
+        revision = submit(client, edit)["element_revisions"][ident]
+        browser = dict(
+            replacement,
+            opacity=90,
+            version=2,
+            versionNonce=42,
+            customData={"board": forged},
+        )
+        revision = submit(client, update(browser, revision))["element_revisions"][ident]
+        row = next(
+            row for row in scene(client)["elements"] if row["element"]["id"] == ident
+        )
+        assert row["element"] == dict(replacement, opacity=90)
+        gone = submit(client, delete(ident, revision))
+        restore = dict(
+            update(dict(browser, boundElements=None), gone["element_revisions"][ident]),
+            op="restore",
+        )
+        restored = submit(client, restore)
+        assert any(row["element"]["id"] == ident for row in scene(client)["elements"])
+        response = client.post(
+            f"{path}/operations/{restored['operation_id']}/undo", json={}
+        )
+        assert response.status_code == 200, response.text
+        assert all(row["element"]["id"] != ident for row in scene(client)["elements"])
+
+    with TestClient(app) as client:
+        while members := [
+            row for row in scene(client)["elements"] if row["element"]["groupIds"]
+        ]:
+            row = members[0]
+            submit(client, delete(row["element"]["id"], row["revision"]))
+        assert not any(row["element"]["groupIds"] for row in scene(client)["elements"])
 
 
 @pytest.mark.parametrize("error", [None, OSError, KeyboardInterrupt])
@@ -554,3 +501,49 @@ def test_redacts_errors_and_cleans_private_copy(source, tmp_path, monkeypatch, f
         assert render_calls and any(e.get("customData") for e in render_calls[-1])
     assert list(writer.iterdump()) == before
     assert not list(scratch.iterdir())
+
+
+def test_release_preserves_large_overlapping_group_facts(v1, tmp_path):  # noqa: F811
+    members = [f"node{i}" for i in range(21)]
+    facts = {f"group{i:02}": "🧪" * 500 for i in range(50)}
+    document = {
+        "format": "board/v1",
+        "items": [
+            {
+                "kind": "node",
+                "id": member,
+                "label": member,
+                "shape": "box",
+                "parent": "root",
+            }
+            for member in members
+        ]
+        + [
+            {"kind": "group", "id": ident, "label": label, "members": members}
+            for ident, label in reversed(list(facts.items()))
+        ],
+    }
+    board = old_board("testing", semantic=True)
+    with storage._transaction(write=True) as db:
+        db.execute(
+            "UPDATE boards SET structure_json=? WHERE id=?",
+            (storage._json(document), board),
+        )
+    path = Path(os.environ["NM_DATA_DIR"]) / "board/board.db"
+    driver = runpy.run_path(str(DRIVER))
+    try:
+        report = driver["rehearse"](path, tmp_path)
+    except driver["CheckFailed"] as exc:
+        pytest.fail(f"valid v1 overlapping groups must migrate and render: {exc}")
+    assert report["rendered_board_count"] == 1 and report["idempotent"]
+    migration.migrate()
+    captured = driver["capture_v2"](path)
+    snapshot = tmp_path / "v2.db"
+    snapshot.touch(mode=0o600)
+    backup._snapshot(path, snapshot)
+    assert driver["capture_v2"](snapshot) == captured
+    boards, elements, _ = captured
+    assert boards[0]["legacy_group_facts_json"] == json.dumps(
+        facts, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+    )
+    assert all("🧪" not in row["element_json"] for row in elements)

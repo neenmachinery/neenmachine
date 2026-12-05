@@ -70,7 +70,11 @@ def _insert(db: sqlite3.Connection, table: str, values: dict) -> sqlite3.Cursor:
 
 
 def _board(db: sqlite3.Connection, board_id: str) -> sqlite3.Row:
-    row = db.execute("SELECT * FROM boards WHERE id = ?", (board_id,)).fetchone()
+    row = db.execute(
+        "SELECT id,title,revision,created_at,updated_at,created_by,created_login,updated_by,updated_login "
+        "FROM boards WHERE id = ?",
+        (board_id,),
+    ).fetchone()
     if row is None:
         raise BoardError(404, "board_not_found", f"board {board_id} was not found.")
     return row
@@ -86,7 +90,9 @@ CREATE TABLE boards (
   created_by TEXT NOT NULL,
   created_login TEXT,
   updated_by TEXT NOT NULL,
-  updated_login TEXT
+  updated_login TEXT,
+  legacy_group_facts_json TEXT NOT NULL DEFAULT '{}'
+    CHECK (length(CAST(legacy_group_facts_json AS BLOB)) <= 262144)
 );
 CREATE TABLE board_elements (
   board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
