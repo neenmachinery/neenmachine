@@ -42,12 +42,10 @@ const fixtures = {
   '/tasks/api/projects/UX': project,
   '/tasks/api/projects/UX/arcs': emptyPage,
   '/tasks/api/tickets': { items: [], next_cursor: null, has_more: false },
-  [`/board/api/boards/${id}/document`]: { id, title: 'dialog gate board', version: 1, change_cursor: 1,
-    turn: { state: 'human', turn_id: null, agent: null }, elements: [], structure: { items: [] }, layout: { items: [], bounds: null } },
-  [`/board/api/boards/${id}/history`]: {
-    items: [{ id: 1, version: 1, kind: 'board_created', turn_id: null, actor_kind: 'human', actor_name: 'gate', summary: '', occurred_at: now }],
-    turns: [], next_before: null,
-  },
+  [`/board/api/boards/${id}/presence`]: { presence_id: 'gate', cursor: 0, presence: { presence_id: 'gate', actor: { kind: 'human', name: 'gate', login: null }, connected: false, status: 'editing', focus: [], target: null } },
+  [`/board/api/boards/${id}/presence/gate`]: {},
+  [`/board/api/boards/${id}/scene`]: { id, title: 'dialog gate board', revision: 0, cursor: 0, updated_at: now, elements: [], tombstones: [], presence: [] },
+  [`/board/api/boards/${id}/history`]: { items: [], next_before: null },
   ...(config ? JSON.parse(readFileSync(config, 'utf8')) : {}),
 }
 
@@ -57,7 +55,7 @@ const openLayers = '.dialog[data-open]'
 const locked = () => [document.documentElement, document.body].some((node) => getComputedStyle(node).overflowY === 'hidden')
 const palette = 'go to a page or search'
 const folderActions = 'ux folder folder actions'
-const boardHistoryStyle = 'board-dialog board-history-sheet'
+const boardHistoryStyle = 'board-history-sheet'
 const routes = [
   { path: '/', trigger: palette, name: palette, style: 'palette', initial: ['combobox'] },
   { path: '/artifacts/ux-image', trigger: 'view ux image.png larger', name: image.name, style: 'viewer', initial: ['button', 'close viewer'] },
@@ -70,8 +68,7 @@ const routes = [
   { path: '/pages?id=ux-page', trigger: 'replace…', name: 'replace page', style: 'publication', initial: ['combobox', 'source kind choose…'], choice: true },
   { path: '/pages?id=ux-page', trigger: 'revoke…', name: 'revoke ux route page?', style: 'publication', initial: ['button', 'cancel'] },
   { path: '/tasks?view=projects&id=UX', trigger: 'delete', name: 'delete project UX?', initial: ['button', 'cancel'] },
-  { path: `/board/${id}`, trigger: 'history', name: 'board review and history', style: boardHistoryStyle, initial: ['tab', 'Outline'] },
-  { path: `/board/${id}`, trigger: 'hand to agent', name: 'hand to agent', style: 'board-dialog', initial: ['button', 'cancel'] },
+  { path: `/board/${id}`, trigger: 'history', name: 'board history', style: boardHistoryStyle, initial: ['button', 'close'] },
 ]
 
 const readKeyups = (page) => page.evaluate(() => window.tabSamples.splice(0))
@@ -152,7 +149,7 @@ async function exercise(page, spec, touch, label, keys) {
   const dialog = page.getByRole('dialog', { name: spec.name, exact: true }).and(page.locator(openLayers))
   const initial = dialog.getByRole(spec.initial[0], { name: spec.initial[1], exact: true })
   const historySheet = spec.style === boardHistoryStyle
-  const closeHistory = button(dialog, 'close history')
+  const closeHistory = button(dialog, 'close')
   await page.goto(new URL(spec.path, base).href)
   await opener.waitFor()
   const wasLocked = await page.evaluate(locked)
@@ -209,7 +206,6 @@ async function exercise(page, spec, touch, label, keys) {
   await before.dispose()
   if (historySheet) {
     // Keep the one/zero-stop probes without replacing traversal of the real sheet.
-    await dialog.getByRole('tablist').evaluate(node => { node.inert = true })
     await popup.evaluate(node => {
       node.insertAdjacentHTML('afterbegin', '<button hidden>hidden</button><div inert><button>inert</button></div>')
       node.insertAdjacentHTML('beforeend', '<button disabled>disabled</button><button style="display:none">unrendered</button>')
@@ -228,12 +224,11 @@ async function exercise(page, spec, touch, label, keys) {
   await dialog.and(page.locator(':not([data-starting-style])')).waitFor()
   await outside.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)))
   const pointOutside = await outside.evaluate(node => !node.contains(document.elementFromPoint(4, 4)))
-  assert.equal(pointOutside, !(touch && (spec.style === 'viewer' || historySheet)), `${label}: pointer hit contract`)
+  assert.equal(pointOutside, !(touch && spec.style === 'viewer'), `${label}: pointer hit contract`)
   await (touch ? page.touchscreen.tap(4, 4) : page.mouse.click(4, 4))
   if (!pointOutside) {
     assert.ok(await outside.evaluate(node => node.hasAttribute('data-open') && node.contains(document.activeElement)), 'full-screen viewer blocks a corner press')
-    if (historySheet) await activate(closeHistory)
-    else await page.keyboard.press('Escape')
+    await page.keyboard.press('Escape')
   }
   await closed(outside)
   return count
@@ -264,15 +259,26 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       const known = new Set()
       page.on('console', msg => {
         if (msg.type() !== 'error') return
-        if (spec.style?.startsWith('board-dialog') && msg.text() === 'Permissions policy violation: unload is not allowed in this document.') known.add(msg.text())
+        if (spec.style === boardHistoryStyle && msg.text() === 'Permissions policy violation: unload is not allowed in this document.') known.add(msg.text())
         else errors.push(`console: ${msg.text()}`)
       })
       page.on('requestfailed', request => errors.push(`request: ${request.url()} ${request.failure().errorText}`))
       page.on('response', response => response.status() >= 400 && errors.push(`HTTP ${response.status()}: ${response.url()}`))
+      if (spec.style === boardHistoryStyle) await page.addInitScript(board => {
+        const fetchRequest = window.fetch
+        window.fetch = (url, options) => {
+          if (!String(url).startsWith(`/board/api/boards/${board}/watch?`)) return fetchRequest(url, options)
+          return Promise.resolve(new Response(new ReadableStream({ start(controller) {
+            controller.enqueue(new TextEncoder().encode('event: snapshot\ndata: {"cursor":0,"presence":[]}\n\n'))
+            options.signal.addEventListener('abort', () => controller.close(), { once: true })
+          } }), { headers: { 'Content-Type': 'text/event-stream' } }))
+        }
+      }, id)
       await page.route('**/*', async route => {
         const request = route.request()
         const url = new URL(request.url())
-        if (!['GET', 'HEAD'].includes(request.method())) {
+        const boardPresence = spec.style === boardHistoryStyle && (request.method() === 'POST' && url.pathname === `/board/api/boards/${id}/presence` || ['PATCH', 'DELETE'].includes(request.method()) && url.pathname === `/board/api/boards/${id}/presence/gate`)
+        if (!boardPresence && !['GET', 'HEAD'].includes(request.method())) {
           errors.push(`unexpected mutation blocked: ${request.method()} ${url.pathname}`)
           return route.abort()
         }
@@ -280,7 +286,6 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         if (url.pathname === '/ux-fixture-page.html') return route.fulfill({ contentType: 'text/html', body: '<p>fixture</p>' })
         if (url.pathname === videoRaw) return serveVideo(route)
         if (url.pathname === raw) return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"/>' })
-        if (url.pathname === '/board/api/stream') return route.fulfill({ contentType: 'text/event-stream', body: ': heartbeat\n\n' })
         const fixture = fixtures[url.pathname + url.search] ?? fixtures[url.pathname + '?folder=' + url.searchParams.get('folder')] ?? fixtures[url.pathname]
         if (fixture !== undefined) return route.fulfill({ json: fixture })
         if (url.pathname.includes('/api/')) {

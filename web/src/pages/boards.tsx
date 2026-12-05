@@ -2,18 +2,12 @@ import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { type LoaderFunctionArgs, useLoaderData, useNavigate } from 'react-router'
 import { Ago } from '../Time'
 import { Button, Input, ListRow, PageHeader } from '../ui'
-import { createBoard, listBoards, type BoardSummary } from './boardApi'
+import { createBoard, listBoards } from './boardApi'
 import './boards.css'
 
 const PAGE_SIZE = 50
 
 export const loader = ({ request }: LoaderFunctionArgs) => listBoards(PAGE_SIZE, 0, request.signal)
-
-function turnLabel(board: BoardSummary) {
-  if (board.turn.state === 'human') return 'human turn'
-  if (board.turn.state === 'agent_waiting') return 'waiting for agent'
-  return `${board.turn.agent ?? 'agent'} working`
-}
 
 export function Component() {
   const initial = useLoaderData<typeof loader>()
@@ -90,7 +84,7 @@ export function Component() {
                 <li key={board.id}>
                   <ListRow to={`/board/${encodeURIComponent(board.id)}`}>
                     <span className="board-row-title">{board.title}</span>
-                    <span className="board-row-meta"><span>{turnLabel(board)}</span><Ago iso={board.updated_at} /></span>
+                    <span className="board-row-meta"><span>revision {board.revision}</span><Ago iso={board.updated_at} /></span>
                   </ListRow>
                 </li>
               ))}

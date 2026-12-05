@@ -1,96 +1,166 @@
-import type { LocalLayout, SemanticDocument } from '../boardLayout'
+import { parseElement, type CanonicalElement } from '../boardScene'
 
-export type Turn = { state: 'human' | 'agent_waiting' | 'agent_active'; turn_id: string | null; agent: string | null }
-export type BoardSummary = { id: string; title: string; version: number; updated_at: string; turn: Turn }
-export type BoardList = { items: BoardSummary[]; total: number; limit: number; offset: number }
-export type BoardDocument = {
-  id: string
-  title: string
-  version: number
-  updated_at: string
-  turn: Turn
-  elements: Record<string, unknown>[]
-  structure: SemanticDocument
-  layout: LocalLayout
-  change_cursor: number
-  image: { media_type: 'image/png'; url: string; warnings: unknown[] }
-}
-export type BoardEvent = { board_id: string; version: number; kind: string; turn: Turn; actor: { kind: string; name: string }; summary: string }
-export type ResetEvent = { board_id: string; reason: 'cursor_pruned' | 'cursor_ahead'; current_cursor: number; current_version: number }
-export type BoardFailure = Error & { status: number; code: string; body: Record<string, unknown> }
-export type HistoryEvent = {
-  id: number
-  version: number
-  kind: string
-  turn_id: string | null
-  actor_kind: 'human' | 'agent'
-  actor_name: string
-  summary: string
-  occurred_at: string
-}
-export type ReviewChange = { id: string; status: 'added' | 'changed' | 'removed' }
-export type BoardTurnHistory = {
-  turn_id: string
-  state: 'waiting' | 'active' | 'finished' | 'taken_back' | 'undone'
-  agent: string | null
-  base_version: number
-  last_version: number
-  finished_version: number | null
-  summary: string
-  created_at: string
-  claimed_at: string | null
-  finished_at: string | null
-  undone_at: string | null
-  can_take_back: boolean
-  can_undo: boolean
-  apply_count: number
-  changes: ReviewChange[] | null
-  undo_unavailable_reason: string | null
-}
-export type BoardHistory = { items: HistoryEvent[]; turns: BoardTurnHistory[]; next_before: number | null }
+type RecordValue = Record<string, unknown>
+export type BoardSummary = { id: string; title: string; revision: number; updated_at: string }
+export type Actor = { kind: 'human' | 'agent'; name: string; login: string | null }
+export type Presence = { presence_id: string; actor: Actor; connected: boolean; status: string; focus: string[]; target: { x: number; y: number } | null }
+export type Scene = BoardSummary & { cursor: number; elements: { element: CanonicalElement; revision: number }[]; tombstones: { id: string; revision: number; position: number }[]; presence: Presence[] }
+export type Operation = { op: 'add'; element: CanonicalElement } | { op: 'update' | 'restore'; id: string; if_revision: number; element: CanonicalElement } | { op: 'delete'; id: string; if_revision: number }
+export type Change = { id: string; expected_revision: number | null; current_revision: number | null }
+export type HistoryItem = { operation_id: string; cursor: number; board_revision: number; actor: Actor; summary: string; occurred_at: string; touched_ids: string[]; can_undo: boolean }
+export type Delta = { type: 'delta'; cursor: number; board_revision: number; operation_id: string; elements: Map<string, CanonicalElement | null>; revisions: Map<string, number>; created_ids: string[] }
+export type WatchEvent = Delta | { type: 'snapshot'; cursor: number; presence: Presence[] } | { type: 'presence'; remove: boolean; generation: number; presence: Presence }
 
-const object = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
-const documentShape = (value: unknown): value is BoardDocument => object(value) && typeof value.id === 'string' && typeof value.title === 'string' && Number.isInteger(value.version) && Number.isInteger(value.change_cursor) && Array.isArray(value.elements) && object(value.turn) && object(value.structure) && Array.isArray(value.structure.items) && object(value.layout) && Array.isArray(value.layout.items)
-const nullableString = (value: unknown) => value === null || typeof value === 'string'
-const liveTurnShape = (value: unknown): value is Turn => object(value) && ['human', 'agent_waiting', 'agent_active'].includes(String(value.state)) && nullableString(value.turn_id) && nullableString(value.agent)
-const summaryShape = (value: unknown): value is BoardSummary => object(value) && typeof value.id === 'string' && typeof value.title === 'string' && Number.isInteger(value.version) && typeof value.updated_at === 'string' && liveTurnShape(value.turn)
-const listShape = (value: unknown): value is BoardList => object(value) && Array.isArray(value.items) && value.items.every(summaryShape) && Number.isInteger(value.total) && Number.isInteger(value.limit) && Number.isInteger(value.offset)
-const historyEventShape = (value: unknown): value is HistoryEvent => object(value) && Number.isInteger(value.id) && Number.isInteger(value.version) && typeof value.kind === 'string' && nullableString(value.turn_id) && (value.actor_kind === 'human' || value.actor_kind === 'agent') && typeof value.actor_name === 'string' && typeof value.summary === 'string' && typeof value.occurred_at === 'string'
-const changeShape = (value: unknown): value is ReviewChange => object(value) && typeof value.id === 'string' && (value.status === 'added' || value.status === 'changed' || value.status === 'removed')
-const turnShape = (value: unknown): value is BoardTurnHistory => object(value) && typeof value.turn_id === 'string' && ['waiting', 'active', 'finished', 'taken_back', 'undone'].includes(String(value.state)) && nullableString(value.agent) && Number.isInteger(value.base_version) && Number.isInteger(value.last_version) && (value.finished_version === null || Number.isInteger(value.finished_version)) && typeof value.summary === 'string' && typeof value.created_at === 'string' && nullableString(value.claimed_at) && nullableString(value.finished_at) && nullableString(value.undone_at) && Number.isInteger(value.apply_count) && typeof value.can_take_back === 'boolean' && typeof value.can_undo === 'boolean' && (value.changes === null || (Array.isArray(value.changes) && value.changes.every(changeShape))) && nullableString(value.undo_unavailable_reason)
-const historyShape = (value: unknown): value is BoardHistory => object(value) && Array.isArray(value.items) && value.items.every(historyEventShape) && Array.isArray(value.turns) && value.turns.every(turnShape) && (value.next_before === null || Number.isInteger(value.next_before))
+const invalid = (): never => { throw new Error('board returned an invalid response') }
+const obj = (v: unknown): RecordValue => v && typeof v === 'object' && !Array.isArray(v) ? v as RecordValue : invalid()
+const str = (v: unknown): string => typeof v === 'string' && v.length ? v : invalid()
+const integer = (v: unknown, min = 0): number => typeof v === 'number' && Number.isSafeInteger(v) && v >= min ? v : invalid()
+const finite = (v: unknown): number => typeof v === 'number' && Number.isFinite(v) ? v : invalid()
+const bool = (v: unknown): boolean => typeof v === 'boolean' ? v : invalid()
+const nullable = <T>(v: unknown, read: (v: unknown) => T) => v === null ? null : read(v)
+const array = <T>(v: unknown, read: (v: unknown) => T): T[] => Array.isArray(v) ? v.map(read) : invalid()
+const id = (v: unknown): string => /^[A-Za-z0-9_-]{1,64}$/.test(str(v)) ? str(v) : invalid()
+const unique = (ids: string[]) => new Set(ids).size === ids.length ? ids : invalid()
+const ids = (v: unknown) => unique(array(v, id))
+const revision = (v: unknown) => integer(v, 1)
+const actor = (v: unknown): Actor => {
+  const r = obj(v)
+  const kind = r.kind
+  if (kind !== 'human' && kind !== 'agent') return invalid()
+  return { kind, name: str(r.name), login: nullable(r.login, str) }
+}
+function presence(v: unknown): Presence {
+  const r = obj(v)
+  return { presence_id: id(r.presence_id), actor: actor(r.actor), connected: bool(r.connected), status: str(r.status), focus: ids(r.focus), target: nullable(r.target, v => { const p = obj(v); return { x: finite(p.x), y: finite(p.y) } }) }
+}
+function peers(v: unknown) {
+  const result = array(v, presence)
+  unique(result.map(p => p.presence_id))
+  return result
+}
+function summary(v: unknown): BoardSummary {
+  const r = obj(v)
+  return { id: id(r.id), title: str(r.title), revision: integer(r.revision), updated_at: str(r.updated_at) }
+}
+export function parseScene(v: unknown, board: string): Scene {
+  const r = obj(v)
+  const head = summary(r)
+  if (head.id !== board) return invalid()
+  const elements = array(r.elements, v => { const row = obj(v); return { element: parseElement(row.element), revision: revision(row.revision) } })
+  const tombstones = array(r.tombstones, v => { const row = obj(v); return { id: id(row.id), revision: revision(row.revision), position: integer(row.position) } })
+  unique([...elements.map(e => e.element.id), ...tombstones.map(t => t.id)])
+  if (new Set(tombstones.map(t => t.position)).size !== tombstones.length || tombstones.some(t => t.position >= elements.length + tombstones.length)) return invalid()
+  return { ...head, cursor: integer(r.cursor), elements, tombstones, presence: peers(r.presence) }
+}
+export function parseWatchEvent(type: string, raw: unknown, rawId: string): WatchEvent {
+  const r = obj(raw)
+  if (type === 'snapshot') return { type, cursor: integer(r.cursor), presence: peers(r.presence) }
+  if (type === 'presence' && (r.kind === 'upsert' || r.kind === 'remove')) return { type, remove: r.kind === 'remove', generation: revision(r.generation), presence: presence(r.presence) }
+  if (type !== 'delta' || !/^[1-9]\d*$/.test(rawId)) return invalid()
+  const elements = new Map(Object.entries(obj(r.elements)).map(([key, value]) => [id(key), nullable(value, parseElement)]))
+  const revisions = new Map(Object.entries(obj(r.element_revisions)).map(([key, rev]) => [id(key), revision(rev)]))
+  const created_ids = ids(r.created_ids)
+  const additions = [...elements].filter(([key, value]) => value && revisions.get(key) === 1)
+  if (elements.size !== revisions.size || [...elements].some(([key, value]) => !revisions.has(key) || (value !== null && value.id !== key)) || additions.length !== created_ids.length || created_ids.some(key => revisions.get(key) !== 1 || !elements.get(key))) return invalid()
+  actor(r.actor)
+  str(r.summary)
+  str(r.occurred_at)
+  return { type, cursor: revision(Number(rawId)), board_revision: revision(r.board_revision), operation_id: id(r.operation_id), elements, revisions, created_ids }
+}
 
-async function request<T>(url: string, init: RequestInit | undefined, valid: (value: unknown) => value is T, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(url, { ...init, signal, headers: init?.body ? { 'Content-Type': 'application/json', ...init.headers } : init?.headers })
-  const body: unknown = await response.json().catch(() => ({}))
-  if (!response.ok) {
-    const failure = new Error(object(body) && typeof body.detail === 'string' ? body.detail : `request failed (${response.status})`) as BoardFailure
-    failure.status = response.status
-    failure.code = object(body) && typeof body.code === 'string' ? body.code : 'request_failed'
-    failure.body = object(body) ? body : {}
-    throw failure
+export class BoardFailure extends Error {
+  readonly code: string
+  readonly changes: Change[]
+  constructor(readonly status: number, body: unknown) {
+    const r = body && typeof body === 'object' ? body as RecordValue : {}
+    super(typeof r.detail === 'string' ? r.detail : `request failed (${status})`)
+    this.code = typeof r.code === 'string' ? r.code : 'request_failed'
+    this.changes = array(r.conflicts ?? r.changed ?? [], v => {
+      const row = obj(v)
+      return { id: id(row.id), expected_revision: nullable(row.expected_revision, revision), current_revision: nullable(row.current_revision, revision) }
+    })
   }
-  if (!valid(body)) throw new Error('board returned an unexpected response')
-  return body
 }
+async function checked(response: Response) {
+  if (!response.ok) throw new BoardFailure(response.status, await response.json().catch(() => null))
+  return response
+}
+async function json<T>(url: string, signal: AbortSignal | undefined, project: (value: unknown) => T, body?: unknown, method = 'POST'): Promise<T> {
+  const response = await checked(await fetch(url, { signal, ...(body === undefined ? {} : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) }))
+  return project(await response.json())
+}
+const root = '/board/api/boards'
+const boardUrl = (board: string) => `${root}/${encodeURIComponent(board)}`
+const presenceUrl = (board: string, p: string) => `${boardUrl(board)}/presence/${encodeURIComponent(p)}`
+export const listBoards = (limit = 50, offset = 0, signal?: AbortSignal) => json(`${root}?limit=${limit}&offset=${offset}`, signal, v => { const r = obj(v); return { items: array(r.items, summary), total: integer(r.total), limit: revision(r.limit), offset: integer(r.offset) } })
+export const createBoard = (title: string, signal?: AbortSignal) => json(root, signal, summary, { title })
+export const getScene = (board: string, signal: AbortSignal) => json(`${boardUrl(board)}/scene`, signal, v => parseScene(v, board))
+export const createPresence = (board: string, signal: AbortSignal) => json(`${boardUrl(board)}/presence`, signal, v => { const r = obj(v); const session = presence(r.presence); if (id(r.presence_id) !== session.presence_id) return invalid(); return { session, cursor: integer(r.cursor) } }, { status: 'editing' })
+export const updatePresence = (board: string, p: string, focus: string[], target: Presence['target'], signal: AbortSignal) => json(presenceUrl(board, p), signal, presence, { status: 'editing', focus, target }, 'PATCH')
+export const done = (board: string, p: string) => fetch(presenceUrl(board, p), { method: 'DELETE', keepalive: true }).then(checked)
+function accepted(v: unknown) {
+  const r = obj(v)
+  for (const [key, value] of Object.entries(obj(r.element_revisions))) { id(key); revision(value) }
+  ids(r.created_ids)
+  return { operation_id: id(r.operation_id), board_revision: revision(r.board_revision), cursor: revision(r.cursor) }
+}
+export const apply = (board: string, operations: Operation[], signal: AbortSignal) => json(`${boardUrl(board)}/apply`, signal, accepted, { summary: 'edit board', operations })
+export const undo = (board: string, operation: string, signal: AbortSignal) => json(`${boardUrl(board)}/operations/${encodeURIComponent(operation)}/undo`, signal, accepted, {})
+export const history = (board: string, before: number | null, signal: AbortSignal) => json(`${boardUrl(board)}/history?limit=20${before === null ? '' : `&before=${before}`}`, signal, v => {
+  const r = obj(v)
+  const items: HistoryItem[] = array(r.items, value => {
+    const item = obj(value)
+    return { operation_id: id(item.operation_id), cursor: revision(item.cursor), board_revision: revision(item.board_revision), actor: actor(item.actor), summary: str(item.summary), occurred_at: str(item.occurred_at), touched_ids: ids(item.touched_ids), can_undo: bool(item.can_undo) }
+  })
+  return { items, next_before: nullable(r.next_before, revision) }
+})
 
-const boardUrl = (id: string) => `/board/api/boards/${encodeURIComponent(id)}`
-export const listBoards = (limit = 50, offset = 0, signal?: AbortSignal) => request(`/board/api/boards?${new URLSearchParams({ limit: String(limit), offset: String(offset) })}`, undefined, listShape, signal)
-export const createBoard = (title: string, signal?: AbortSignal) => request('/board/api/boards', { method: 'POST', body: JSON.stringify({ title }) }, documentShape, signal)
-export const getBoard = (id: string, signal?: AbortSignal) => request(`${boardUrl(id)}/document`, undefined, documentShape, signal)
-export const saveBoard = (id: string, version: number, elements: Record<string, unknown>[], signal?: AbortSignal) => request(`${boardUrl(id)}/human`, { method: 'PUT', body: JSON.stringify({ version, elements }) }, documentShape, signal)
-export const handoffBoard = (id: string, version: number, signal?: AbortSignal) => request(`${boardUrl(id)}/handoff`, { method: 'POST', body: JSON.stringify({ version }) }, documentShape, signal)
-export const getBoardHistory = (id: string, limit = 50, before?: number, signal?: AbortSignal) => {
-  const query = new URLSearchParams({ limit: String(limit) })
-  if (before !== undefined) query.set('before', String(before))
-  return request(`${boardUrl(id)}/history?${query}`, undefined, historyShape, signal)
+const watchIdleMs = 35_000 // Two 15s service heartbeats plus delivery margin.
+export async function watch(board: string, p: string, after: number, link: AbortController, event: (frame: WatchEvent) => void) {
+  const query = new URLSearchParams({ after: String(after), presence_id: p })
+  const { signal } = link
+  let idle = setTimeout(() => link.abort(), watchIdleMs)
+  const renew = () => { clearTimeout(idle); idle = setTimeout(() => link.abort(), watchIdleMs) }
+  try {
+    const response = await checked(await fetch(`${boardUrl(board)}/watch?${query}`, { signal }))
+    signal.throwIfAborted()
+    if (!response.body || !response.headers.get('Content-Type')?.startsWith('text/event-stream')) return invalid()
+    const reader = response.body.pipeThrough(new TextDecoderStream('utf-8', { fatal: true })).getReader()
+    // WebKit can leave the decoded read pending after the upstream socket closes.
+    const cancel = () => { void reader.cancel().catch(() => {}) }
+    signal.addEventListener('abort', cancel, { once: true })
+    let buffer = ''
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        signal.throwIfAborted()
+        if (done) break
+        buffer += value
+        let end: number
+        while ((end = buffer.indexOf('\n\n')) >= 0) {
+          const frame = buffer.slice(0, end)
+          buffer = buffer.slice(end + 2)
+          if (frame !== ': heartbeat') {
+            const match = /^(?:id: (\d+)\n)?event: ([a-z]+)\ndata: (.+)$/.exec(frame)
+            if (!match || (match[2] === 'delta') !== (match[1] !== undefined)) return invalid()
+            event(parseWatchEvent(match[2], JSON.parse(match[3]), match[1] ?? ''))
+            signal.throwIfAborted()
+          }
+          renew()
+        }
+        if (buffer.length > 4 * 1024 * 1024) return invalid()
+      }
+      if (buffer) return invalid()
+    } finally {
+      signal.removeEventListener('abort', cancel)
+      if (!signal.aborted) cancel()
+    }
+  } finally { clearTimeout(idle) }
 }
-export const takeBackBoard = (id: string, turnId: string, version: number, signal?: AbortSignal) => request(`${boardUrl(id)}/turns/${encodeURIComponent(turnId)}/take-back`, { method: 'POST', body: JSON.stringify({ version }) }, documentShape, signal)
-export const undoBoard = (id: string, turnId: string, version: number, signal?: AbortSignal) => request(`${boardUrl(id)}/turns/${encodeURIComponent(turnId)}/undo`, { method: 'POST', body: JSON.stringify({ version }) }, documentShape, signal)
-
-export function isBoardEvent(value: unknown): value is BoardEvent {
-  return object(value) && typeof value.board_id === 'string' && Number.isInteger(value.version) && typeof value.kind === 'string' && object(value.turn)
-}
-export function isResetEvent(value: unknown): value is ResetEvent {
-  return object(value) && typeof value.board_id === 'string' && (value.reason === 'cursor_pruned' || value.reason === 'cursor_ahead') && Number.isInteger(value.current_cursor) && Number.isInteger(value.current_version)
+export async function renderPng(board: string, version: number, signal: AbortSignal) {
+  const response = await checked(await fetch(`${boardUrl(board)}/render.png?version=${version}`, { signal }))
+  const match = /^"board-(\d+)-png-v1"$/.exec(response.headers.get('ETag') ?? '')
+  const board_revision = match ? integer(Number(match[1])) : invalid()
+  if (board_revision !== version || response.headers.get('Content-Type') !== 'image/png') throw new Error('board image is stale')
+  return { board_revision, blob: await response.blob() }
 }

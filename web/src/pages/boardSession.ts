@@ -1,295 +1,405 @@
-import { AGENT_ID_PREFIX, canonicalizeHumanElements } from '../boardScene'
-import {
-  type BoardDocument, type BoardFailure, type BoardHistory, getBoard, getBoardHistory,
-  handoffBoard, isBoardEvent, isResetEvent, saveBoard, takeBackBoard, undoBoard,
-} from './boardApi'
+import type { restoreElements } from '@excalidraw/excalidraw'
+import type { AppState, ExcalidrawImperativeAPI } from '@excalidraw/excalidraw/types'
+import type { ExcalidrawElement } from '@excalidraw/excalidraw/element/types'
+import * as api from './boardApi'
+import { changedIds, closure, equal, hydrate, layerNotice, projectScene, validateRelationships, type Elements } from '../boardScene'
 
-type Elements = readonly Record<string, unknown>[]
-type Connection = 'connecting' | 'live' | 'offline' | 'reconnecting' | 'resyncing'
-type Stream = Pick<EventSource, 'addEventListener' | 'close' | 'onopen' | 'onerror'>
-type TurnAction = 'take-back' | 'undo'
-const RETRIES = [1000, 2000, 5000, 10000, 30000]
-const conflictMessage = 'the server changed while this drawing was unsaved. download it or reload the server version.'
-const undoUnavailable = 'newer work exists; this turn can no longer be undone.'
-const message = (error: unknown) => error instanceof Error ? error.message : 'the board could not save this change.'
-const stale = (error: BoardFailure) => error.status === 412 || (error.status === 409 && error.code === 'stale_version')
-const signature = (elements: Elements) => elements.map(e => `${e.id}:${e.version}:${e.versionNonce}:${e.isDeleted}`).join('|')
-const browser = {
-  getBoard, getBoardHistory, saveBoard, handoffBoard, takeBackBoard, undoBoard,
-  online: () => navigator.onLine,
-  stream: (url: string): Stream => new EventSource(url),
-  delay: (fn: () => void, ms: number) => { const timer = setTimeout(fn, ms); return () => clearTimeout(timer) },
+type Baseline = { cursor: number; revision: number; order: string[]; elements: Elements; revisions: Map<string, number> }
+type Transport = 'loading' | 'live' | 'reconnecting' | 'disconnected' | 'resync' | 'error'
+type Status = {
+  transport: Transport; title: string; revision: number; empty: boolean; ready: boolean
+  peers: api.Presence[]; saving: boolean; dirty: boolean; issue?: string; conflict: api.Change[]; deletedConflict?: string
+  history: api.HistoryItem[]; historyLoading: boolean; historyError?: string; historyNext: number | null; undoFailure?: { operation: string; message: string; changes: api.Change[] }
+}
+const initial: Status = { transport: 'loading', title: '', revision: 0, empty: true, ready: false, peers: [], saving: false, dirty: false, conflict: [], history: [], historyLoading: false, historyNext: null }
+const delay = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
+  const end = () => { clearTimeout(timer); signal.removeEventListener('abort', end); resolve() }
+  const timer = setTimeout(end, ms)
+  if (signal.aborted) end()
+  else signal.addEventListener('abort', end, { once: true })
+})
+const message = (e: unknown) => e instanceof Error ? e.message : 'board request failed'
+function snapshot(scene: api.Scene): Baseline {
+  const elements: Elements = new Map(scene.elements.map(row => [row.element.id, row.element]))
+  validateRelationships(elements)
+  const order = [...elements.keys()]
+  for (const mark of [...scene.tombstones].sort((a,b) => a.position - b.position)) order.splice(mark.position, 0, mark.id)
+  return { cursor: scene.cursor, revision: scene.revision, order, elements, revisions: new Map([...scene.elements.map(row => [row.element.id, row.revision] as const), ...scene.tombstones.map(row => [row.id, row.revision] as const)]) }
+}
+function ordered(order: string[], elements: Elements): Elements {
+  const result: Elements = new Map()
+  for (const id of order) { const element = elements.get(id); if (element) result.set(id, element) }
+  for (const [id, element] of elements) if (!result.has(id)) result.set(id, element)
+  return result
+}
+export function advance(base: Baseline, delta: api.Delta): Baseline {
+  if (delta.cursor <= base.cursor) {
+    if (delta.board_revision > base.revision) throw new Error('watch cursor went backwards')
+    return base
+  }
+  if (delta.board_revision !== base.revision + 1) throw new Error('watch missed a board revision')
+  const elements = new Map(base.elements)
+  const revisions = new Map(base.revisions)
+  const additions = new Set(delta.created_ids)
+  for (const [id, after] of delta.elements) {
+    const previous = revisions.get(id)
+    const revision = delta.revisions.get(id)
+    if (revision !== (previous ?? 0) + 1 || (previous === undefined) !== additions.has(id) || (!after && !elements.has(id))) throw new Error(`invalid durable revision for ${id}`)
+    if (after) elements.set(id, after)
+    else elements.delete(id)
+    revisions.set(id, revision)
+  }
+  const order = [...base.order, ...delta.created_ids]
+  validateRelationships(elements)
+  return { cursor: delta.cursor, revision: delta.board_revision, order, elements: ordered(order, elements), revisions }
+}
+export function draftAgainst(before: Baseline, after: Baseline, draft: Elements) {
+  const local = changedIds(before.elements, draft)
+  const remote = changedIds(before.elements, after.elements)
+  const related = closure(local, before.elements, after.elements, draft)
+  const theirClosure = closure(remote, before.elements, after.elements, draft)
+  const localIds = new Set(local)
+  let collisions = remote.filter(id => localIds.has(id) && !equal(draft.get(id), after.elements.get(id)))
+  const merged = new Map(after.elements)
+  for (const id of local) {
+    const mark = draft.get(id)
+    if (mark) merged.set(id, mark)
+    else merged.delete(id)
+  }
+  try { validateRelationships(merged) }
+  catch (error) {
+    collisions = remote.filter(id => related.has(id) && theirClosure.has(id))
+    if (!collisions.length) throw error
+  }
+  // Preserve the local side of each conflicting closure until the user chooses.
+  if (collisions.length) for (const id of closure(collisions, before.elements, draft)) {
+    const mark = draft.get(id)
+    if (mark) merged.set(id, mark)
+    else merged.delete(id)
+  }
+  return { merged: ordered(after.order, merged), collisions }
+}
+export function browserOperations(base: Baseline, draft: Elements): api.Operation[] {
+  validateRelationships(draft)
+  const changed = changedIds(base.elements, draft)
+  if (!changed.length) return []
+  return [...closure(changed, base.elements, draft)].flatMap<api.Operation>(id => {
+    const element = draft.get(id)
+    const if_revision = base.revisions.get(id)
+    if (!element) return base.elements.has(id) && if_revision ? [{ op: 'delete', id, if_revision }] : []
+    if (!if_revision) return [{ op: 'add', element }]
+    return [{ op: base.elements.has(id) ? 'update' : 'restore', id, if_revision, element }]
+  })
 }
 
-export type BoardView = {
-  document?: BoardDocument
-  scene: Elements
-  draft: Elements
-  save: 'saved' | 'unsaved' | 'saving' | 'conflict'
-  connection: Connection
-  failure: string
-  overlap: string[] | null
-  notice: string
-  handingOff: boolean
-  history?: BoardHistory
-  historyLoading: boolean
-  historyFailure: string
-  action?: TurnAction
-}
-export const emptyBoardView: BoardView = {
-  scene: [], draft: [], save: 'saved', connection: 'connecting', failure: '', overlap: null,
-  notice: '', handingOff: false, historyLoading: false, historyFailure: '',
-}
+export class BoardSession {
+  private state = initial
+  private readonly listeners = new Set<() => void>()
+  private life?: AbortController
+  private stream?: AbortController
+  private self?: string
+  private base?: Baseline
+  private draft?: Elements
+  private editor?: Pick<ExcalidrawImperativeAPI, 'getSceneElementsIncludingDeleted'> & { replace: (elements: readonly ExcalidrawElement[]) => void }
+  private queued: api.Delta[] = []
+  private generation = new Map<string, number>()
+  private peers = new Map<string, api.Presence>()
+  private received = new Map<number, string>()
+  private gesture = false
+  private busy = false
+  private reading = false
+  private deferred = false
+  private localWrite?: { desired: Elements; operation?: string; cursor?: number; waiting: boolean }
+  private presenceTimer?: ReturnType<typeof setTimeout>
+  private focus: string[] = []
+  private target: api.Presence['target'] = null
+  private sentPresence = ''
+  private saveTimer?: ReturnType<typeof setTimeout>
+  private lastError?: string
+  private historyOpen = false
+  private initialScene: readonly ExcalidrawElement[] = []
 
-export function createBoardSession(id: string, render: (view: BoardView) => void, io = browser) {
-  const lifetime = new AbortController()
-  const { signal } = lifetime
-  let view = emptyBoardView
-  let cursor = 0, revision = 0, saved = 0, rejected = -1, retryIndex = 0, historySequence = 0
-  let lastSignature = '', drawing = false, reloading = false
-  let source: Stream | null = null
-  let cancelRetry: (() => void) | undefined, cancelSave: (() => void) | undefined
-  let reading: Promise<void> | undefined, writing: Promise<boolean> | undefined
-  let replacement: BoardDocument | undefined
-  let resync: { version: number; reset: boolean } | undefined
-  const dirty = () => revision > saved
-  const version = () => view.document?.version ?? 0
-  const conflicted = () => view.save === 'conflict'
-  function publish(patch: Partial<BoardView>) {
-    if (signal.aborted) return
-    view = { ...view, ...patch }; render(view)
+  constructor(readonly board: string, private readonly restore: typeof restoreElements) {}
+  getSnapshot = () => this.state
+  subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
+  getInitial = () => this.initialScene
+  attach = (editor: NonNullable<BoardSession['editor']>) => { this.editor = editor; this.paint() }
+  private publish(patch: Partial<Status>) {
+    if (Object.entries(patch).every(([key,value]) => Object.is(value, this.state[key as keyof Status]))) return
+    this.state = { ...this.state, ...patch }
+    for (const listener of this.listeners) listener()
   }
-  function closeStream() { source?.close(); source = null }
-  function stopRetry() { cancelRetry?.(); cancelRetry = undefined }
-  function stopSave() { cancelSave?.(); cancelSave = undefined }
-  function conflict(failure = conflictMessage) {
-    closeStream(); stopRetry(); stopSave()
-    publish({ save: 'conflict', failure, overlap: null })
+  private sharedPresence() { this.publish({ peers: [...this.peers.values()].filter(p => p.presence_id !== this.self) }) }
+  private replacePeers(peers: api.Presence[]) { this.peers = new Map(peers.map(p => [p.presence_id, p])); this.generation.clear(); this.sharedPresence() }
+  start = (forceScene = false) => {
+    if (this.life) return
+    const life = this.life = new AbortController()
+    void this.connect(life.signal, forceScene || !this.base)
   }
-  async function refreshHistory(before?: number) {
-    const sequence = ++historySequence
-    publish({ historyLoading: true, historyFailure: '' })
-    try {
-      const next = await io.getBoardHistory(id, 50, before, signal)
-      if (signal.aborted || sequence !== historySequence) return
-      if (before && view.history) {
-        const itemIds = new Set(view.history.items.map(item => item.id))
-        const turnIds = new Set(view.history.turns.map(turn => turn.turn_id))
-        publish({ history: {
-          items: [...view.history.items, ...next.items.filter(item => !itemIds.has(item.id))],
-          turns: [...view.history.turns, ...next.turns.filter(turn => !turnIds.has(turn.turn_id))],
-          next_before: next.next_before,
-        }, historyLoading: false })
-      } else publish({ history: next, historyLoading: false })
-    } catch (error) {
-      if (!signal.aborted && sequence === historySequence) publish({ historyLoading: false, historyFailure: `history could not load. ${message(error)}` })
-    }
+  stop = () => {
+    this.life?.abort(); this.life = undefined
+    this.stream?.abort(); this.stream = undefined
+    clearTimeout(this.saveTimer)
+    clearTimeout(this.presenceTimer); this.presenceTimer = undefined
+    this.queued = []; this.reading = false
+    this.gesture = false; this.busy = false
+    if (this.localWrite?.waiting) { this.localWrite = undefined; this.publish({ saving: false }) }
+    this.endPresence()
   }
-  async function install(next: BoardDocument, replace = false, announce = '') {
-    if (next.version < version()) throw new Error('the server returned an older board.')
-    if (!replace && next.version === version()) return false
-    const scene = [...next.elements, ...(next.layout.elements ?? [])]
-    if (signal.aborted) return false
-    if (!replace && dirty()) { replacement = next; conflict(); return false }
-    saved = revision; replacement = undefined; lastSignature = signature(next.elements)
-    publish({ document: next, scene, draft: next.elements, save: 'saved', failure: '', overlap: null, notice: announce })
-    return true
+  private endPresence() {
+    const id = this.self
+    this.self = undefined
+    this.sentPresence = ''
+    if (id) void api.done(this.board, id).catch(() => {})
   }
-  function scheduleReconnect() {
-    if (signal.aborted || cancelRetry || source || dirty() || conflicted() || !io.online()) return
-    publish({ connection: 'reconnecting' })
-    cancelRetry = io.delay(() => { cancelRetry = undefined; connect() }, RETRIES[Math.min(retryIndex++, RETRIES.length - 1)])
-  }
-  function connect() {
-    if (signal.aborted) return
-    if (!io.online()) { closeStream(); stopRetry(); publish({ connection: 'offline' }); return }
-    if (source || reading || reloading || dirty() || conflicted() || view.handingOff || view.action) return
-    stopRetry()
-    if (!view.document || resync) {
-      const target = resync
-      publish({ connection: target?.reset ? 'resyncing' : 'connecting' })
-      reading = (async () => {
-        try {
-          const next = await io.getBoard(id, signal)
-          if (signal.aborted) return
-          if (next.version < Math.max(target?.version ?? 0, version())) throw new Error('the server returned an older board.')
-          if (dirty()) { replacement = next; conflict(); return }
-          const installed = await install(next, false, next.turn.agent ? `${next.turn.agent} updated the board.` : '')
-          if (signal.aborted || conflicted()) return
-          cursor = target?.reset ? next.change_cursor : Math.max(cursor, next.change_cursor)
-          resync = undefined
-          publish({ failure: '' })
-          if (installed || !view.history) void refreshHistory()
-        } catch (error) {
-          if (signal.aborted) return
-          if (dirty()) conflict()
-          else {
-            publish({ failure: view.document ? `live updates could not resync. ${message(error)}` : message(error) })
-            if (view.document) scheduleReconnect()
-          }
-        } finally { reading = undefined }
-        if (!cancelRetry && view.document && !resync) connect()
-      })()
-      return
-    }
-    publish({ connection: retryIndex ? 'reconnecting' : 'connecting' })
-    const stream = io.stream(`/board/api/stream?board_id=${encodeURIComponent(id)}&after=${cursor}`)
-    source = stream
-    stream.onopen = () => { if (source === stream) { retryIndex = 0; publish({ connection: 'live' }) } }
-    stream.onerror = () => { if (source === stream) { closeStream(); if (io.online()) scheduleReconnect(); else connect() } }
-    for (const kind of ['board', 'reset'] as const) stream.addEventListener(kind, (event: Event) => {
-      if (source !== stream) return
-      const { data, lastEventId } = event as MessageEvent<string>
-      let body: unknown
-      try { body = JSON.parse(data) } catch { closeStream(); scheduleReconnect(); return }
-      if (kind === 'reset') {
-        closeStream()
-        if (!isResetEvent(body) || body.board_id !== id) { scheduleReconnect(); return }
-        resync = { version: body.current_version, reset: true }
-      } else {
-        if (!isBoardEvent(body) || body.board_id !== id) return
-        const eventCursor = Number(lastEventId)
-        if (!Number.isSafeInteger(eventCursor) || eventCursor <= cursor) return
-        cursor = eventCursor
-        if (body.version <= version()) return
-        closeStream()
-        resync = { version: body.version, reset: false }
-      }
-      if (dirty()) conflict()
-      else connect()
-    })
-  }
-  function scheduleSave(ms = 500) {
-    stopSave()
-    if (!signal.aborted && dirty() && !drawing && !conflicted()) {
-      cancelSave = io.delay(() => { cancelSave = undefined; void save() }, ms)
-    }
-  }
-  function save(): Promise<boolean> {
-    if (writing) return writing
-    if (signal.aborted || conflicted()) return Promise.resolve(false)
-    if (!dirty() || view.document?.turn.state !== 'human') return Promise.resolve(!dirty())
-    stopSave()
-    const sequence = revision
-    const previous = version()
-    writing = (async () => {
-      let next: BoardDocument
+  private async connect(signal: AbortSignal, fresh: boolean) {
+    let elapsed = 0
+    let latency = 200
+    let from = this.base?.cursor ?? 0
+    while (!signal.aborted) {
+      const link = this.stream = new AbortController()
+      let attached = false
+      let sceneRead: Promise<void> | undefined
       try {
-        const elements = canonicalizeHumanElements(view.draft)
-        publish({ save: 'saving', failure: '', overlap: null })
-        next = await io.saveBoard(id, previous, elements, signal)
-        if (signal.aborted || conflicted()) return false
-        if (next.version <= version()) throw new Error('the save did not return a newer board.')
-      } catch (error) {
-        if (signal.aborted || conflicted()) return false
-        const failure = error as BoardFailure
-        if (stale(failure)) conflict()
-        else if (failure.code === 'scene_overlaps_agent_layer') {
-          rejected = sequence
-          const ids: unknown = failure.body.element_ids
-          publish({ save: 'unsaved', overlap: Array.isArray(ids) ? ids.filter((value): value is string => typeof value === 'string') : [], failure: message(error) })
-          if (sequence !== revision) scheduleSave()
-        } else {
-          publish({ save: 'unsaved', failure: failure.status === 503 ? 'the board is busy. your drawing is still here and will retry.' : `your drawing is still here. ${message(error)}` })
-          if (failure.status === 503) scheduleSave(2000)
+        if (!this.self) {
+          const joined = await api.createPresence(this.board, signal)
+          if (signal.aborted) { void api.done(this.board, joined.session.presence_id).catch(() => {}); return }
+          this.self = joined.session.presence_id
+          if (fresh) from = joined.cursor
         }
-        return false
+        await api.watch(this.board, this.self, fresh ? from : this.base!.cursor, link, frame => {
+          if (signal.aborted || link.signal.aborted) return
+          if (frame.type === 'snapshot') {
+            if (attached) throw new Error('unexpected watch snapshot')
+            attached = true
+            this.replacePeers(frame.presence)
+            if (fresh) {
+              this.reading = true
+              sceneRead = this.refreshScene(link.signal, frame.cursor).catch(e => { if (!link.signal.aborted) { this.lastError = message(e); link.abort() } })
+            } else this.live()
+            elapsed = 0; latency = 200
+          } else {
+            if (!attached) throw new Error('watch did not attach')
+            if (frame.type === 'presence') {
+              const id = frame.presence.presence_id
+              if (frame.generation <= (this.generation.get(id) ?? 0)) return
+              this.generation.set(id, frame.generation)
+              if (frame.remove) this.peers.delete(id)
+              else this.peers.set(id, frame.presence)
+              this.sharedPresence()
+            } else {
+              this.queued.push(frame)
+              if (this.queued.length > 512) throw new Error('board replay is too large')
+              this.drain()
+            }
+          }
+        })
+      } catch (e) {
+        if (signal.aborted) return
+        if (e instanceof api.BoardFailure && e.status === 404) {
+          if (e.code === 'presence_expired') { this.endPresence(); fresh = true }
+          else { this.publish({ transport: 'error', issue: e.message }); return }
+        } else if (e instanceof api.BoardFailure && e.code === 'presence_attached') {
+          // The previous request is already aborted; allow the server to detach it before retrying.
+        } else if (e instanceof api.BoardFailure && ['cursor_ahead', 'cursor_pruned'].includes(e.code)) {
+          this.publish({ transport: 'resync', issue: e.message }); return
+        } else if (this.lastError || (e instanceof Error && !(e instanceof TypeError) && e.name !== 'AbortError' && !(e instanceof api.BoardFailure && e.status >= 500))) {
+          this.publish({ transport: 'resync', issue: this.lastError ?? message(e) }); return
+        }
+      } finally {
+        link.abort()
+        await sceneRead
+        this.reading = false
       }
-      cursor = Math.max(cursor, next.change_cursor); saved = sequence
-      publish({ document: next, save: dirty() ? 'unsaved' : 'saved', notice: `saved version ${next.version}.` })
-      if (dirty()) scheduleSave(0)
-      else connect()
-      return true
-    })().finally(() => { writing = undefined })
-    return writing
-  }
-  async function act(kind: TurnAction, turnId: string) {
-    if (signal.aborted || view.action || dirty() || conflicted() || !view.document) return
-    const allowed = view.history?.turns.find(turn => turn.turn_id === turnId)
-    if (!allowed || (kind === 'take-back' ? !allowed.can_take_back : !allowed.can_undo)) return
-    closeStream(); stopRetry(); publish({ action: kind, failure: '' })
-    try {
-      const next = await (kind === 'take-back' ? io.takeBackBoard : io.undoBoard)(id, turnId, version(), signal)
       if (signal.aborted) return
-      if (next.version <= version()) throw new Error(`the ${kind} action did not return a newer board.`)
-      if (dirty()) { replacement = next; conflict(); return }
-      await install(next, false, kind === 'take-back' ? 'agent turn taken back.' : 'agent turn undone.')
-      cursor = Math.max(cursor, next.change_cursor); resync = undefined
-      void refreshHistory()
-    } catch (error) {
-      if (signal.aborted) return
-      const failure = error as BoardFailure
-      if (kind === 'undo' && failure.status === 409 && failure.code === 'undo_unavailable') {
-        const history = view.history && { ...view.history, turns: view.history.turns.map(turn => turn.turn_id === turnId ? { ...turn, can_undo: false, changes: null, undo_unavailable_reason: undoUnavailable } : turn) }
-        publish({ history, notice: undoUnavailable })
-        resync = { version: version(), reset: false }
-        void refreshHistory()
-      } else if (stale(failure)) resync = { version: version(), reset: false }
-      else publish({ failure: `${kind === 'take-back' ? 'take back' : 'undo'} failed. ${message(error)}` })
-    } finally {
-      publish({ action: undefined }); connect()
+      if (this.lastError) { this.publish({ transport: 'resync', issue: this.lastError }); return }
+      fresh = !this.base || fresh && this.state.transport !== 'live'
+      this.queued = []
+      this.publish({ transport: elapsed >= 5000 ? 'disconnected' : 'reconnecting' })
+      await delay(latency, signal)
+      elapsed += latency
+      latency = Math.min(5000, latency * 2)
+      if (elapsed >= 40000) { this.endPresence(); fresh = true; elapsed = 0 }
     }
   }
-  connect()
-  return {
-    reconnect: () => { retryIndex = 0; connect() },
-    retryNow: () => { closeStream(); stopRetry(); retryIndex = 0; connect() },
-    refreshHistory: () => refreshHistory(),
-    loadMoreHistory: () => view.history?.next_before ? refreshHistory(view.history.next_before) : Promise.resolve(),
-    edit(draft: Elements) {
-      if (signal.aborted || reloading || view.handingOff || view.action || view.document?.turn.state !== 'human') return
-      const human = draft.filter(e => typeof e.id === 'string' && !e.id.startsWith(AGENT_ID_PREFIX))
-      const key = signature(human)
-      if (key === lastSignature) return
-      lastSignature = key; revision++
-      closeStream(); stopRetry()
-      if (resync && !conflicted()) conflict()
-      if (drawing && view.save === 'unsaved') view = { ...view, draft: human }
-      else publish({ draft: human, save: conflicted() ? 'conflict' : 'unsaved' })
-      scheduleSave()
-    },
-    pointer(down: boolean) {
-      if (drawing === down) return
-      drawing = down
-      if (down) stopSave()
-      else if (dirty()) { publish({ draft: view.draft }); if (revision !== rejected) scheduleSave() }
-    },
-    save,
-    async handoff() {
-      if (signal.aborted || view.handingOff || view.document?.turn.state !== 'human' || conflicted()) return
-      publish({ handingOff: true }); closeStream(); stopRetry()
-      try {
-        while (dirty()) if (!await save()) return
-        if (signal.aborted || conflicted()) return
-        const next = await io.handoffBoard(id, version(), signal)
-        if (signal.aborted) return
-        if (next.version <= version()) throw new Error('the handoff did not return a newer board.')
-        await install(next, false, 'the board is waiting for an agent.')
-        cursor = Math.max(cursor, next.change_cursor)
-        void refreshHistory()
-      } catch (error) {
-        if (signal.aborted) return
-        if (stale(error as BoardFailure)) conflict()
-        else publish({ failure: message(error) })
-      } finally {
-        publish({ handingOff: false }); connect()
+  private live() { this.publish({ transport: 'live' }); this.schedule(); this.schedulePresence() }
+  private async refreshScene(signal: AbortSignal, attachedCursor: number) {
+    const scene = await api.getScene(this.board, signal)
+    if (signal.aborted) return
+    const next = snapshot(scene)
+    if (next.cursor < attachedCursor || (this.base && next.cursor < this.base.cursor)) throw new Error('scene is older than the attached watch')
+    if (this.base) this.integrate(next, this.localWrite?.cursor !== undefined && next.cursor >= this.localWrite.cursor ? this.localWrite.operation : undefined)
+    else {
+      this.base = next; this.draft = next.elements
+      this.initialScene = hydrate(this.restore, next.elements, next.revisions)
+    }
+    this.reading = false
+    this.drain()
+    this.publish({ title: scene.title, revision: this.base!.revision, empty: !this.draft?.size, ready: true })
+    this.live()
+  }
+  private drain() {
+    if (!this.base || this.reading || this.busy || this.gesture || this.localWrite?.waiting) return
+    while (this.queued.length) {
+      const delta = this.queued[0]
+      const old = this.received.get(delta.cursor)
+      const identity = JSON.stringify([delta.operation_id, delta.board_revision, [...delta.elements], [...delta.revisions], delta.created_ids])
+      if (old && old !== identity) throw new Error('watch replay changed a durable event')
+      const next = advance(this.base, delta)
+      if (next !== this.base) {
+        this.integrate(next, delta.operation_id)
+        this.received.set(delta.cursor, identity)
+        if (this.received.size > 64) this.received.delete(this.received.keys().next().value!)
       }
-    },
-    takeBack: (turnId: string) => act('take-back', turnId),
-    undo: (turnId: string) => act('undo', turnId),
-    async reload() {
-      if (signal.aborted || !conflicted() || reloading) return
-      reloading = true
-      try {
-        if (reading) await reading
-        if (writing) await writing
-        const next = replacement ?? await io.getBoard(id, signal)
-        await install(next, true, 'server version loaded.')
-        cursor = next.change_cursor; resync = undefined
-        void refreshHistory()
-      } catch (error) { publish({ failure: `could not reload the server version. ${message(error)}` }) }
-      finally { reloading = false; connect() }
-    },
-    dispose() { lifetime.abort(); historySequence++; closeStream(); stopRetry(); stopSave() },
+      this.queued.shift()
+    }
+  }
+  private integrate(next: Baseline, operation?: string) {
+    const before = this.base!
+    let comparison = before
+    if (operation && operation === this.localWrite?.operation) {
+      comparison = { ...before, elements: this.localWrite.desired }
+      this.localWrite = undefined
+      this.publish({ saving: false })
+    }
+    const draft = this.draft ?? before.elements
+    const result = draftAgainst(comparison, next, draft)
+    const additions = result.collisions.map(id => ({ id, expected_revision: before.revisions.get(id) ?? null, current_revision: next.revisions.get(id) ?? null }))
+    const conflicts = new Map(this.state.conflict.map(change => [change.id, { ...change, current_revision: next.revisions.get(change.id) ?? null }]))
+    for (const change of additions) if (!conflicts.has(change.id)) conflicts.set(change.id, change)
+    this.base = next
+    this.draft = result.merged
+    this.paint()
+    if (conflicts.size) {
+      const deletedConflict = [...conflicts.keys()].find(id => !next.elements.has(id) && this.draft?.has(id) && next.revisions.has(id))
+      this.publish({ deletedConflict, conflict: [...conflicts.values()], dirty: true, revision: next.revision })
+    } else {
+      this.publish({ revision: next.revision, empty: !this.draft.size, dirty: changedIds(next.elements, this.draft).length > 0 })
+      this.schedule()
+    }
+    if (this.historyOpen) void this.loadHistory()
+  }
+  private paint() {
+    if (!this.editor || !this.base || !this.draft || this.gesture || this.busy) return
+    this.editor.replace(hydrate(this.restore, this.draft, this.base.revisions, this.editor.getSceneElementsIncludingDeleted()))
+  }
+  setGesture = (active: boolean) => { this.gesture = active; if (!active) this.schedule() }
+  changed = (elements: readonly ExcalidrawElement[], state: AppState) => {
+    if (!this.base) return
+    const focus = Object.keys(state.selectedElementIds).filter(id => state.selectedElementIds[id] && this.base!.elements.has(id)).sort()
+    if (!equal(focus, this.focus)) { this.focus = focus; this.schedulePresence() }
+    this.busy = !!(state.editingTextElement || state.newElement || state.isResizing || state.isRotating || state.editingLinearElement)
+    if (this.busy || this.gesture) return
+    try {
+      const draft = projectScene(elements, this.draft ?? this.base.elements, new Set(this.base.revisions.keys()))
+      const canonical = ordered(this.base.order, draft)
+      const orderChanged = !equal([...draft.keys()], [...canonical.keys()])
+      const unchanged = !changedIds(this.draft ?? this.base.elements, canonical).length
+      this.draft = canonical
+      if (orderChanged) {
+        if (unchanged) this.publish({ issue: layerNotice })
+        this.paint()
+      }
+      this.publish({ dirty: changedIds(this.base.elements, canonical).length > 0, empty: !draft.size })
+    } catch (e) {
+      this.publish({ issue: message(e) }); this.paint()
+    }
+    this.schedule()
+  }
+  point = (target: api.Presence['target']) => { this.target = target; this.schedulePresence() }
+  private schedulePresence() {
+    if (this.presenceTimer || !this.self || !this.life || this.state.transport !== 'live') return
+    const p = this.self
+    const signal = this.life.signal
+    this.presenceTimer = setTimeout(() => {
+      this.presenceTimer = undefined
+      if (this.self !== p || signal.aborted || this.state.transport !== 'live') return
+      const metadata = JSON.stringify([this.focus, this.target])
+      if (metadata === this.sentPresence) return
+      this.sentPresence = metadata
+      void api.updatePresence(this.board, p, this.focus, this.target, signal).catch(() => {})
+    }, 100)
+  }
+  notice = (issue: string) => this.publish({ issue })
+  dismiss = () => this.publish({ issue: undefined })
+  private schedule() {
+    clearTimeout(this.saveTimer)
+    if (this.gesture || this.busy || !this.base || !this.life) return
+    this.saveTimer = setTimeout(() => {
+      try { this.drain() } catch (e) { this.lastError = message(e); this.stream?.abort(); return }
+      void this.save()
+    }, this.state.dirty ? 350 : 0)
+  }
+  private async save() {
+    if (this.gesture || this.busy || this.deferred || this.state.transport !== 'live' || !this.base || !this.draft || this.state.conflict.length || this.localWrite || !this.state.dirty || !this.life) return
+    const desired = this.draft
+    let operations: api.Operation[]
+    try { operations = browserOperations(this.base, desired) } catch (e) { this.deferred = true; this.notice(message(e)); return }
+    if (operations.length) await this.submit(signal => api.apply(this.board, operations, signal), desired)
+  }
+  private async submit(write: (signal: AbortSignal) => ReturnType<typeof api.apply>, desired: Elements, undo?: string) {
+    const signal = this.life!.signal
+    const pending: NonNullable<BoardSession['localWrite']> = { desired, waiting: true }
+    this.localWrite = pending
+    this.publish({ saving: true, issue: undefined, undoFailure: undefined })
+    try {
+      const ack = await write(signal)
+      if (signal.aborted) return
+      if (ack.cursor <= this.base!.cursor) throw new Error('write acknowledgement is older than the board')
+      pending.operation = ack.operation_id
+      pending.cursor = ack.cursor
+      pending.waiting = false
+    } catch (e) {
+      if (signal.aborted) return
+      this.localWrite = undefined
+      const changes = e instanceof api.BoardFailure ? e.changes : []
+      this.deferred = true
+      if (undo) this.publish({ saving: false, undoFailure: { operation: undo, message: message(e), changes } })
+      else this.publish({ saving: false, issue: message(e), conflict: changes })
+    }
+    try { this.drain() } catch (e) { this.lastError = message(e); this.stream?.abort() }
+  }
+  reconnect = () => {
+    const requireScene = this.state.transport === 'resync'
+    this.stop(); this.lastError = undefined; this.deferred = false
+    this.publish({ transport: 'reconnecting', issue: undefined })
+    this.start(requireScene)
+  }
+  retry = () => { this.deferred = false; this.dismiss(); this.schedule() }
+  recover = (action: 'current' | 'retry' | 'reload') => {
+    if (!this.base || !this.draft || this.gesture || this.busy || this.localWrite) return
+    if (action === 'retry') {
+      if (this.state.conflict.some(change => change.current_revision !== null && !this.base!.elements.has(change.id) && this.draft!.has(change.id))) return
+      try { validateRelationships(this.draft) } catch (e) { this.notice(message(e)); return }
+    } else if (action === 'current') {
+      const merged = new Map(this.draft)
+      for (const id of closure(this.state.conflict.map(change => change.id), this.base.elements, this.draft)) {
+        const current = this.base.elements.get(id)
+        if (current) merged.set(id, current)
+        else merged.delete(id)
+      }
+      this.draft = ordered(this.base.order, merged)
+    } else {
+      this.draft = this.base.elements
+    }
+    this.publish({ conflict: [], deletedConflict: undefined, issue: undefined, dirty: changedIds(this.base.elements, this.draft).length > 0, undoFailure: undefined })
+    this.paint()
+    if (action === 'reload') { this.stop(); this.lastError = undefined; this.deferred = false; this.publish({ transport: 'reconnecting' }); this.start(true) }
+    else this.retry()
+  }
+  showHistory = (open: boolean) => { this.historyOpen = open; if (open) return this.loadHistory() }
+  loadHistory = async (more = false) => {
+    const signal = this.life?.signal
+    if (!signal || this.state.historyLoading) return
+    this.publish({ historyLoading: true, historyError: undefined })
+    try {
+      const result = await api.history(this.board, more ? this.state.historyNext : null, signal)
+      if (!signal.aborted) this.publish({ history: more ? [...this.state.history, ...result.items] : result.items, historyNext: result.next_before })
+    } catch (e) { if (!signal.aborted) this.publish({ historyError: message(e) }) }
+    finally { if (!signal.aborted) this.publish({ historyLoading: false }) }
+  }
+  undoOperation = async (id: string) => {
+    if (!this.base || !this.life || this.state.dirty || this.state.transport !== 'live' || this.localWrite) return
+    await this.submit(signal => api.undo(this.board, id, signal), this.base.elements, id)
   }
 }
