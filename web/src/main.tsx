@@ -1,10 +1,11 @@
-import { focusManager, QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
+import { focusManager, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { createRoot } from 'react-dom/client'
 import { createBrowserRouter, isRouteErrorResponse, Link, matchPath, Outlet, useLocation, useNavigation, useRouteError } from 'react-router'
 import { RouterProvider } from 'react-router/dom'
 import { AppShell, Caps } from './AppShell'
 import { dashboardQuery } from './pages/dashboardQuery'
 import { lazyRoute } from './intentPrefetch'
+import { queryClient } from './queryClient'
 import { type Shape, SkeletonPage } from './Skeleton'
 import { shortcuts } from './shortcuts'
 import { PageState } from './ui'
@@ -37,8 +38,6 @@ const routes = [...nav, ...details.map(register)]
 function register({ path, name, shape = 'list-detail', lazy }: Page) {
   return { path, name, shape, ...lazyRoute(lazy) }
 }
-
-const queryClient = new QueryClient({ defaultOptions: { queries: { refetchOnWindowFocus: true } } })
 
 // Query's default only listens to visibility; switching windows may leave this tab visible.
 focusManager.setEventListener((notify) => {

@@ -77,6 +77,8 @@
 .choice-copy > span:first-child { overflow-wrap: anywhere; }
 .choice-hint { overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .choice-empty { padding: 12px; color: var(--muted); }
+/* Base UI keeps the empty-state element while there are options. */
+.choice-empty:empty { display: none; }
 .choice-field { display: inline-flex; flex-direction: column; gap: 3px; }
 .choice-field-label { font-size: 12px; font-weight: 600; }
 .choice-input-group { gap: 0; }

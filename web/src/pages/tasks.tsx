@@ -1,74 +1,47 @@
-import { useQueryClient } from '@tanstack/react-query'
-import { feedRunning, refreshTickets, useTaskChanges } from './tasksQuery'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { feedRunning, lastCursor, refreshTickets, useTaskChanges } from './tasksQuery'
 import { type MouseEvent, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
-import { data, Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useLocation, useNavigation, useNavigationType, useRevalidator, useSearchParams } from 'react-router'
+import { Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useLocation, useNavigationType, useSearchParams } from 'react-router'
 import { selectId } from '../ListDetail'
 import { notice } from '../notice'
-import { FilterMenu, type Option, PageHeader, SearchField, Select } from '../ui'
+import { queryClient } from '../queryClient'
+import { PageHeader, SearchField } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
-import { ApiError, type Arc, type Doc, get, type ChangePage, isArc, isChangePage, isDoc, isPage, isProject, type Page, type Project, projectPath, query } from './tasksApi'
-import { views, type View, pageSize, NEW, validLabel, statusName, readFilters, statusOptions, priorityOptions, plural, LabelFilter, Choices } from './tasksFilters'
+import { get, type ChangePage, isChangePage, query } from './tasksApi'
+import { docsQuery, projectQuery, projectsQuery, refreshEntities } from './tasksEntities'
+import { views, type View, pageSize, NEW, validLabel, readFilters, statusOptions, priorityOptions, plural, LabelFilter, Choices, ProjectPicker, ArcPicker } from './tasksFilters'
 import { ticketDrafts } from './tasksForms'
 import { Projects, Tickets, Docs } from './tasksLists'
 
-// A list that cannot exist (docs without a project) or whose project is gone is null.
-async function orMissing<T>(load: Promise<T>, codes = ['project_not_found']): Promise<T | null> {
-  try {
-    return await load
-  } catch (error) {
-    if (error instanceof ApiError && codes.includes(error.code)) return null
-    throw error
-  }
-}
-
-export async function loader(args: LoaderFunctionArgs) {
-  try {
-    return await loadTasks(args)
-  } catch (error) {
-    if (error instanceof TypeError || (error instanceof ApiError && error.status >= 500)) throw error
-    if (error instanceof ApiError) throw data(error.message, { status: error.status })
-    throw data('the tasks service sent a response this page cannot read.', { status: 500 })
-  }
-}
-
-async function loadTasks({ request: { url, signal } }: LoaderFunctionArgs) {
-  const filters = readFilters(new URL(url).searchParams)
-  const { view, project, q, arc } = filters
-  // The change feed's first cursor, read beside the loader's reads and before any ticket query of this page,
-  // once per page mount (a running feed keeps its own). The feed reads it itself if this fails.
-  const reading = feedRunning() ? null : get<ChangePage>('/changes', isChangePage, signal).then(({ next_cursor }) => next_cursor, () => null)
-  if (view === 'projects') {
-    const path = `/projects?${query({ q, archived: filters.archived ? 'all' : undefined, limit: String(pageSize) })}`
-    const list = await get<Page<Project>>(path, isPage(isProject), signal)
-    return { filters, path, cursor: await reading, projects: [] as Project[], arcs: undefined as Arc[] | undefined, list }
-  }
-  const path = view === 'tickets'
-    ? `/tickets?${query({ project, status: filters.status.join(','), priority: filters.priority.join(','), label: validLabel(filters.label) ? filters.label : undefined, arc, q, limit: String(pageSize) })}`
-    : `${projectPath(project)}/docs?${query({ q, limit: String(pageSize) })}`
-  // shortcut: the project pickers load the first 500 projects; page them when there are more.
-  const [projects, rows, arcs] = await Promise.all([
-    get<Page<Project>>('/projects?archived=all&limit=500', isPage(isProject), signal),
-    view === 'tickets' || !project ? null : orMissing(get<Page<Doc>>(path, isPage(isDoc), signal)),
-    view === 'tickets' && project ? orMissing(get<Page<Arc>>(`${projectPath(project)}/arcs?limit=${pageSize}`, isPage(isArc), signal)) : null,
+// The Query cache owns every row; the loader only starts the page: the change feed's first cursor, and the shown
+// view's first reads from the cache (or the network on a first visit), so the page opens with its rows.
+export async function loader({ request: { url, signal } }: LoaderFunctionArgs) {
+  const { view, project, q, archived } = readFilters(new URL(url).searchParams)
+  // The feed starts where the last page's feed stopped, so a page entered again (Back, Forward) waits for no read.
+  // Else the cursor is read beside these reads and before any ticket query of this page (a running feed keeps its
+  // own). The feed reads it itself if this fails.
+  const reading = feedRunning() ? null
+    : lastCursor() ?? get<ChangePage>('/changes', isChangePage, signal).then(({ next_cursor }) => next_cursor, () => null)
+  // A failed read shows on the page, with its retry.
+  const ensure = (read: Promise<unknown>) => read.catch(() => {})
+  await Promise.all([
+    view === 'projects' && ensure(queryClient.ensureInfiniteQueryData(projectsQuery(q, archived))),
+    view !== 'projects' && project && ensure(queryClient.ensureQueryData(projectQuery(project))),
+    view === 'docs' && project && ensure(queryClient.ensureInfiniteQueryData(docsQuery(project, q))),
   ])
-  return { filters, path, cursor: await reading, projects: projects.items, arcs: arcs?.items, list: rows }
+  return { cursor: await reading }
 }
 
-// Moving the selection (`?id=`) keeps the loaded rows and their "more" pages; other changes reload.
+// Views, filters and selection change only the URL within the page: the cache shows their rows at once (also on
+// back and forward) and refreshes them. Only entering the page runs the loader.
 export function shouldRevalidate({ currentUrl, nextUrl, defaultShouldRevalidate }: ShouldRevalidateFunctionArgs) {
-  const rest = (url: URL) => {
-    const params = new URLSearchParams(url.search)
-    params.delete('id')
-    return `${url.pathname}?${params}`
-  }
-  return currentUrl.search !== nextUrl.search && rest(currentUrl) === rest(nextUrl) ? false : defaultShouldRevalidate
+  return currentUrl.pathname === nextUrl.pathname ? false : defaultShouldRevalidate
 }
 
 export function Component() {
-  const data = useLoaderData<typeof loader>()
-  const { filters } = data
-  const [, setParams] = useSearchParams()
-  const navigation = useNavigation()
+  const { cursor } = useLoaderData<typeof loader>()
+  const [params, setParams] = useSearchParams()
+  const filters = readFilters(params)
   const { key } = useLocation()
   const navigationType = useNavigationType()
   const main = useRef<HTMLElement>(null)
@@ -87,13 +60,12 @@ export function Component() {
     if (opener) main.current?.querySelector<HTMLElement>(`a[data-panel-opener="${CSS.escape(opener)}"]`)?.focus()
   }, [key, navigationType])
 
-  const { revalidate: refreshRoute } = useRevalidator()
   const client = useQueryClient()
-  const revalidate = () => { void refreshTickets(client); return refreshRoute() }
+  const refresh = () => { void refreshTickets(client); void refreshEntities(client) }
   const [search, setSearch] = useUrlSearch({ drop: ['id'] })
   const ticketList = () => main.current?.querySelector<HTMLElement>('.tasks-tickets .list-column')
   // Updates that would move ticket rows wait while the reader is scrolled into the list.
-  const changes = useTaskChanges(data.cursor, (key) => ticketDrafts.has(key), () => !ticketList()?.scrollTop)
+  const changes = useTaskChanges(cursor, (key) => ticketDrafts.has(key), () => !ticketList()?.scrollTop)
   const anchor = useRef<{ id: string; top: number }>(null)
   // The feed's controls go away once they have done their job. When one had focus, focus moves on to the list
   // (or the current view), not to the page.
@@ -135,28 +107,24 @@ export function Component() {
   const created = (id: string, text: string) => {
     notice.success(text)
     select(id)
-    void revalidate()
+    refresh()
   }
   const deleted = (text: string) => {
     notice.success(text)
     select(null)
-    void revalidate()
+    refresh()
   }
 
   const { view, project } = filters
-  const current = data.projects.find(({ key }) => key === project)
-  const active = data.projects.filter(({ archived }) => !archived)
-  // Active projects, and the chosen one when it is archived (a direct link).
-  const pickable = current?.archived ? [...active, current] : active
-  const projectOptions = pickable.map(({ key, name, archived }) => ({ value: key, label: archived ? `${name} (archived)` : name, hint: key }))
+  const current = useQuery({ ...projectQuery(project), enabled: !!project && view !== 'projects' }).data
   const viewUrl = (name: View) => `/tasks?${query({ view: name, project: name === 'projects' ? undefined : project })}`
-  const arcOptions: Option[] = (data.arcs ?? []).map(({ id, title, status }) => ({ value: id, label: title, hint: statusName(status) }))
   const newLabel = { projects: 'new project', tickets: 'new ticket', docs: 'new doc' }[view]
-  const pending = navigation.state === 'loading' && navigation.location.pathname === '/tasks'
-  const missing = view === 'docs' && project && !data.list
+  // The rows of the ticket view's query.
+  const ticketsPath = `/tickets?${query({ project, status: filters.status.join(','), priority: filters.priority.join(','),
+    label: validLabel(filters.label) ? filters.label : undefined, arc: filters.arc, q: filters.q, limit: String(pageSize) })}`
 
   return (
-    <main ref={main} className="tasks" aria-busy={pending || undefined} onClickCapture={rememberPanelOpener}>
+    <main ref={main} className="tasks" onClickCapture={rememberPanelOpener}>
       <title>{`${view}${current ? ` · ${current.key}` : ''} · tasks · neenmachine`}</title>
       <PageHeader title="tasks">
         <span className="tasks-feed" role="status">
@@ -167,20 +135,17 @@ export function Component() {
         <nav className="tasks-views" aria-label="views">
           {views.map((name) => <Link key={name} className="button ghost" to={viewUrl(name)} aria-current={name === view ? 'page' : undefined}>{name}</Link>)}
         </nav>
-        {(view !== 'docs' || (current && !missing)) && (
+        {(view !== 'docs' || current) && (
           <button type="button" className="button primary" onClick={() => setParams((current) => selectId(current, NEW), { preventScrollReset: true })}>{newLabel}</button>
         )}
       </PageHeader>
 
       <div className="filter-bar" role="search" aria-label={view}>
-        {view !== 'projects' && (
-          <Select label="project" value={project} onValueChange={(key) => setFilter({ project: key, arc: null, id: null, tab: null })}
-            placeholder={view === 'docs' ? 'choose a project' : 'all active projects'} options={view === 'tickets' ? [{ value: '', label: 'all active projects' }, ...projectOptions] : projectOptions} />
-        )}
+        {view !== 'projects' && <ProjectPicker value={project} all={view === 'tickets' ? 'all active projects' : undefined}
+          placeholder={view === 'docs' ? 'choose a project' : 'all active projects'} onValueChange={(key) => setFilter({ project: key, arc: null, id: null, tab: null })} />}
         {view === 'tickets' && <>
-          {project && <span className="tasks-arc-filter"><FilterMenu label="arc" value={filters.arc} active={!!filters.arc}
-            onChange={(arc) => setFilter({ arc, id: null, tab: null })}
-            options={[{ value: '', label: 'all arcs' }, { value: 'none', label: 'unassigned' }, ...arcOptions]} /></span>}
+          {project && <span className="tasks-arc-filter"><ArcPicker key={project} project={project} value={filters.arc}
+            fixed={[{ value: '', label: 'all arcs' }, { value: 'none', label: 'unassigned' }]} onValueChange={(arc) => setFilter({ arc, id: null, tab: null })} /></span>}
           <Choices label="status" all={statusOptions} value={filters.status} onChange={(value) => setFilter({ status: value.join(',') })} />
           <Choices label="priority" all={priorityOptions} value={filters.priority} onChange={(value) => setFilter({ priority: value.join(',') })} />
           <LabelFilter key={filters.label} value={filters.label} onChange={(label) => setFilter({ label })} />
@@ -199,12 +164,12 @@ export function Component() {
         )}
       </div>
 
-      {view === 'projects' && <Projects data={data.list as Page<Project>} path={data.path} q={filters.q}
-        onCreated={(project) => created(project.key, `created project ${project.key}.`)} onDeleted={(key) => deleted(`deleted project ${key}.`)} onChanged={() => void revalidate()} />}
-      {view === 'tickets' && <Tickets path={data.path} filters={filters} projects={active} arcs={data.arcs} anchor={anchor}
-        onCreated={(ticket) => created(ticket.key, `created ${ticket.key}.`)} onDeleted={(key) => deleted(`deleted ${key}.`)} onChanged={() => void revalidate()} />}
-      {view === 'docs' && <Docs data={data.list as Page<Doc> | null} path={data.path} filters={filters} project={current} missing={!!missing}
-        onCreated={(doc) => created(doc.id, `created ${doc.title}.`)} onDeleted={(title) => deleted(`deleted ${title}.`)} onChanged={() => void revalidate()} />}
+      {view === 'projects' && <Projects filters={filters}
+        onCreated={(project) => created(project.key, `created project ${project.key}.`)} onDeleted={(key) => deleted(`deleted project ${key}.`)} onChanged={refresh} />}
+      {view === 'tickets' && <Tickets path={ticketsPath} filters={filters} anchor={anchor}
+        onCreated={(ticket) => created(ticket.key, `created ${ticket.key}.`)} onDeleted={(key) => deleted(`deleted ${key}.`)} onChanged={refresh} />}
+      {view === 'docs' && <Docs filters={filters} project={current}
+        onCreated={(doc) => created(doc.id, `created ${doc.title}.`)} onDeleted={(title) => deleted(`deleted ${title}.`)} onChanged={refresh} />}
     </main>
   )
 }

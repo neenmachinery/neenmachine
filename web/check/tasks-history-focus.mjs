@@ -18,6 +18,9 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           writes.push(request.method())
           return route.abort()
         }
+        const path = new URL(request.url()).pathname
+        if (path === '/tasks/api/tickets') return route.fulfill({ json: { items: [], next_cursor: null, has_more: false } })
+        if (path === '/tasks/api/changes') return route.fulfill({ json: { items: [], next_cursor: 0, has_more: false, reset_required: false } })
         return route.fulfill({ json: { items: [], total: 0, limit: 50, offset: 0, services: [] } })
       })
       for (const [source, name] of [['/tasks', 'new project'], ['/tasks?id=new', 'create a project']]) {

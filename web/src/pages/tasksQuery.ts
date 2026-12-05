@@ -2,6 +2,7 @@ import { isWriteRefusal, UnknownWrite } from '../api'
 import { focusManager, type InfiniteData, infiniteQueryOptions, mutationOptions, onlineManager, type Query, queryOptions, type QueryClient, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { FieldPatches } from '../fieldPatches'
+import { invalidateEntities } from './tasksEntities'
 import { ApiError, type Arc, arcPath, type ChangePage, failure, get, isArc, isChangePage, isProject, isTicket, isTicketPage, type Project, projectPath, request, type Status, type TaskChange, type Ticket, type TicketPage, type TicketSummary, ticketPath } from './tasksApi'
 
 const root = ['tickets'] as const
@@ -220,6 +221,8 @@ type Batch = {
   client: QueryClient; dirty: (key: string) => boolean; signal?: AbortSignal
   // Tickets changed by this batch with their newest version; moved is the subset that changes an active list.
   changed: Map<string, number>; moved: Map<string, number>
+  // Arcs this batch trashed, purged or deleted: their rows are unassigned after every read succeeded.
+  arcsGone: Set<string>
 }
 
 // A project rename shows on its cached rows at once.
@@ -244,44 +247,50 @@ async function holding(route: string, search: string, ids: string[], signal?: Ab
   return held
 }
 
-// An arc change bumps no ticket version, so its tickets' rows are changed in place here, and every ticket that
-// joins or leaves the arc is checked against the active lists (an arc=none or arc=ID filter moves it).
-// A rename shows at once; a trashed, purged or deleted arc leaves its tickets unassigned; a restored arc labels
-// the loaded unassigned tickets the server says belong to it.
-async function changeArc({ client, signal, changed }: Batch, change: TaskChange) {
-  const rows = ticketQueries(client).flatMap(rowsIn)
-  const check = (moving: TicketSummary[]) => {
-    for (const { id, version } of moving) changed.set(id, Math.max(changed.get(id) ?? 0, version))
+// An arc change bumps no ticket version, so its tickets' rows are changed in place, and every ticket that joins or
+// leaves the arc is checked against the active lists (an arc=none or arc=ID filter moves it).
+const changeArc = (batch: Batch, change: TaskChange) =>
+  gone(change) ? arcGone(batch, change) : change.op === 'restore' ? arcRestored(batch, change) : change.op === 'update' ? arcRenamed(batch, change) : undefined
+
+function check(changed: Batch['changed'], moving: TicketSummary[]) {
+  for (const { id, version } of moving) changed.set(id, Math.max(changed.get(id) ?? 0, version))
+}
+
+// A trashed, purged or deleted arc leaves its tickets unassigned once the batch's reads succeed: a failed read
+// retries the change, and the retry must still find the rows that carry the arc.
+async function arcGone({ client, signal, changed, arcsGone }: Batch, change: TaskChange) {
+  check(changed, ticketQueries(client).flatMap(rowsIn).filter(({ arc }) => arc?.id === change.entity_id))
+  arcsGone.add(change.entity_id)
+  // The server cannot name a trashed arc's tickets, so each unassigned list of its project reads its window once:
+  // the rows it now holds but has not loaded joined it.
+  for (const query of ticketQueries(client).filter((query) => isList(query) && query.isActive())) {
+    const [route, search] = String(query.queryKey[2]).split('?')
+    const params = new URLSearchParams(search)
+    const loaded = rowsIn(query)
+    if (params.get('arc') !== 'none' || (loaded.length && loaded[0].project.id !== change.project_id)) continue
+    params.set('limit', '200')
+    const page = await orGone(get<TicketPage>(`${route}?${params}`, isTicketPage, signal), 'project_not_found')
+    const ids = new Set(loaded.map(({ id }) => id))
+    check(changed, page?.items.filter(({ id, project }) => project.id === change.project_id && !ids.has(id)) ?? [])
   }
-  if (gone(change)) {
-    check(rows.filter(({ arc }) => arc?.id === change.entity_id))
-    mapRows(client, (row) => row.arc?.id === change.entity_id ? { ...row, arc: null } : row)
-    // The server cannot name a trashed arc's tickets, so each unassigned list of its project reads its window once:
-    // the rows it now holds but has not loaded joined it.
-    for (const query of ticketQueries(client).filter((query) => isList(query) && query.isActive())) {
-      const [route, search] = String(query.queryKey[2]).split('?')
-      const params = new URLSearchParams(search)
-      const loaded = rowsIn(query)
-      if (params.get('arc') !== 'none' || (loaded.length && loaded[0].project.id !== change.project_id)) continue
-      params.set('limit', '200')
-      const page = await orGone(get<TicketPage>(`${route}?${params}`, isTicketPage, signal), 'project_not_found')
-      const ids = new Set(loaded.map(({ id }) => id))
-      check(page?.items.filter(({ id, project }) => project.id === change.project_id && !ids.has(id)) ?? [])
-    }
-    return
-  }
-  if (change.op === 'restore') {
-    const unassigned = rows.filter(({ arc, project }) => !arc && project.id === change.project_id)
-    if (!unassigned.length) return
-    const fresh = await orGone(get<Arc>(arcPath(change.entity_id), isArc, signal), 'arc_not_found')
-    if (!fresh) return
-    const joined = await holding('/tickets', `project=${encodeURIComponent(fresh.project.key)}&arc=${fresh.id}`,
-      [...new Set(unassigned.map(({ id }) => id))], signal)
-    const arc = { id: fresh.id, title: fresh.title, status: fresh.status }
-    mapRows(client, (row) => !row.arc && joined.has(row.id) ? { ...row, arc } : row)
-    return check(unassigned.filter(({ id }) => joined.has(id)))
-  }
-  if (change.op !== 'update' || !ticketQueries(client).flatMap(rowsIn).some(({ arc }) => arc?.id === change.entity_id)) return
+}
+
+// A restored arc labels the loaded unassigned tickets the server says belong to it.
+async function arcRestored({ client, signal, changed }: Batch, change: TaskChange) {
+  const unassigned = ticketQueries(client).flatMap(rowsIn).filter(({ arc, project }) => !arc && project.id === change.project_id)
+  if (!unassigned.length) return
+  const fresh = await orGone(get<Arc>(arcPath(change.entity_id), isArc, signal), 'arc_not_found')
+  if (!fresh) return
+  const joined = await holding('/tickets', `project=${encodeURIComponent(fresh.project.key)}&arc=${fresh.id}`,
+    [...new Set(unassigned.map(({ id }) => id))], signal)
+  const arc = { id: fresh.id, title: fresh.title, status: fresh.status }
+  mapRows(client, (row) => !row.arc && joined.has(row.id) ? { ...row, arc } : row)
+  check(changed, unassigned.filter(({ id }) => joined.has(id)))
+}
+
+// A rename shows at once.
+async function arcRenamed({ client, signal }: Batch, change: TaskChange) {
+  if (!ticketQueries(client).flatMap(rowsIn).some(({ arc }) => arc?.id === change.entity_id)) return
   const fresh = await orGone(get<Arc>(arcPath(change.entity_id), isArc, signal), 'arc_not_found')
   if (fresh) mapRows(client, (row) => row.arc?.id === fresh.id && (row.arc.title !== fresh.title || row.arc.status !== fresh.status)
     ? { ...row, arc: { id: fresh.id, title: fresh.title, status: fresh.status } } : row)
@@ -340,10 +349,12 @@ const handlers: Partial<Record<TaskChange['entity_type'], (batch: Batch, change:
 // Merge one batch into the ticket caches. Returns the tickets (with their versions) whose change would insert, move or
 // remove a row of the active list: the caller shows those now or buffers them. Everything else applies at once.
 export async function applyTaskChanges(client: QueryClient, changes: TaskChange[], dirty: (key: string) => boolean, signal?: AbortSignal) {
-  const batch: Batch = { client, dirty, signal, changed: new Map(), moved: new Map() }
+  const batch: Batch = { client, dirty, signal, changed: new Map(), moved: new Map(), arcsGone: new Set() }
   const latest = new Map(changes.map((change) => [`${change.entity_type}:${change.entity_id}`, change]))
   for (const change of latest.values()) await handlers[change.entity_type]?.(batch, change)
+  void invalidateEntities(client, changes)
   await countMoves(batch)
+  if (batch.arcsGone.size) mapRows(client, (row) => row.arc && batch.arcsGone.has(row.arc.id) ? { ...row, arc: null } : row)
   return batch.moved
 }
 
@@ -360,6 +371,9 @@ type FeedOptions = { dirty: (key: string) => boolean; atTop: () => boolean; onSt
 let feeds = 0
 // Whether a page's feed already owns its cursor, so the page loader need not read another.
 export const feedRunning = () => feeds > 0
+// Where the last page's feed stopped: the cached task reads are current up to it, so the next page starts there.
+let stoppedAt: number | null = null
+export const lastCursor = () => stoppedAt
 
 // One tab's cursor over /tasks/api/changes. It polls only while the page is visible and online, drains
 // `has_more` at once, retries with backoff, and stops for good on `stop()`. `start` is the cursor read
@@ -385,7 +399,7 @@ export function taskChangeFeed(client: QueryClient, start: number | null, { dirt
       if (page.reset_required) {
         // The changes since this tab's reads are gone: reread every active task query, then go on from the high water.
         pending.clear()
-        await client.invalidateQueries({ queryKey: root })
+        await Promise.all([client.invalidateQueries({ queryKey: root }), invalidateEntities(client, null)])
       } else if (cursor !== null) {
         const moved = await applyTaskChanges(client, page.items, dirty, abort.signal)
         for (const change of page.items) if (change.entity_type === 'ticket' && gone(change)) pending.delete(change.entity_id)
@@ -439,6 +453,7 @@ export function taskChangeFeed(client: QueryClient, start: number | null, { dirt
       if (stopped) return
       stopped = true
       feeds--
+      stoppedAt = cursor
       cancel()
       abort.abort()
       unwatch()

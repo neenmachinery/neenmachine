@@ -1,36 +1,24 @@
+import { onlineManager, useInfiniteQuery } from '@tanstack/react-query'
 import { useTicketPages } from './tasksQuery'
-import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { docsQuery, projectsQuery, useOffsetPages } from './tasksEntities'
+import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { Link } from 'react-router'
 import { ListDetail } from '../ListDetail'
 import { Ago } from '../Time'
 import { Glyph } from '../ui'
-import { type Arc, type Doc, failure, get, isDoc, isPage, isProject, type Page, type Project, type Ticket } from './tasksApi'
+import { type Doc, failure, type Project, type Ticket } from './tasksApi'
 import { NEW, validLabel, statusName, type Filters, StatusGlyph, plural } from './tasksFilters'
 import { ProjectForm, TicketForm, DocForm } from './tasksForms'
 import { ProjectPanel, TicketPanel, DocPanel } from './tasksPanels'
 
-// The loader's first page, then the "more" pages added here until the next load.
-function usePaging<T extends { id: string }>(first: Page<T> | null, path: string, valid: (body: any) => boolean) {
-  const [state, setState] = useState({ first, items: first?.items ?? [], total: first?.total ?? 0 })
-  const [more, setMore] = useState('idle')
-  const shown = useRef(first)
-  shown.current = first
-  if (state.first !== first) {
-    setState({ first, items: first?.items ?? [], total: first?.total ?? 0 })
-    setMore('idle')
-  }
-  async function loadMore() {
-    setMore('loading')
-    try {
-      const page = await get<Page<T>>(`${path}&offset=${state.items.length}`, isPage(valid))
-      if (shown.current !== first) return
-      setState((current) => ({ ...current, total: page.total, items: [...current.items, ...page.items.filter((item) => !current.items.some(({ id }) => id === item.id))] }))
-      setMore('idle')
-    } catch (error) {
-      setMore(failure(error))
-    }
-  }
-  return { ...state, more, loadMore }
+// What an entity list says besides its rows: loading, a failed first read, or rows kept from an earlier read.
+function ReadStatus({ list }: { list: Pick<ReturnType<typeof useOffsetPages>, 'loading' | 'error' | 'stale' | 'refetch'> }) {
+  if (list.loading) return <p className="list-note muted" role="status">loading…</p>
+  if (list.error) return <p className="alert" role="alert">{failure(list.error)} <button type="button" className="button" onClick={list.refetch}>retry</button></p>
+  if (!list.stale) return null
+  return onlineManager.isOnline()
+    ? <p className="list-note muted" role="status">could not refresh; showing the rows read before. <button type="button" className="button ghost" onClick={list.refetch}>retry</button></p>
+    : <p className="list-note muted" role="status">offline; showing the rows read before.</p>
 }
 
 // `left` is the count still to load, or null when the list has more but does not count them.
@@ -69,8 +57,8 @@ function Cell({ iso }: { iso: string }) {
 
 type Callbacks<T> = { onCreated: (item: T) => void; onDeleted: (name: string) => void; onChanged: () => void }
 
-export function Projects({ data, path, q, onCreated, onDeleted, onChanged }: { data: Page<Project>; path: string; q: string } & Callbacks<Project>) {
-  const paging = usePaging(data, path, isProject)
+export function Projects({ filters, onCreated, onDeleted, onChanged }: { filters: Filters } & Callbacks<Project>) {
+  const paging = useOffsetPages(projectsQuery(filters.q, filters.archived))
   // Projects are selected by key, so a link names the project.
   const rows = useMemo(() => paging.items.map((project) => ({ ...project, id: project.key })), [paging.items])
   return (
@@ -82,18 +70,20 @@ export function Projects({ data, path, q, onCreated, onDeleted, onChanged }: { d
         <Cell iso={project.updated_at} />
       </>}
       href={(project) => `/tasks?view=tickets&project=${encodeURIComponent(project.key)}`}
-      panel={(id, row) => id === NEW
+      toolbar={<ReadStatus list={paging} />}
+      panel={(id) => id === NEW
         ? <ProjectForm onSaved={onCreated} />
-        : <ProjectPanel key={id} projectKey={id} item={row} onChanged={onChanged} onDeleted={() => onDeleted(id)} />}>
-      {rows.length === 0 && <p className="list-note muted">{q ? 'no projects match.' : 'no projects yet. choose new project to start one.'}</p>}
+        : <ProjectPanel key={id} projectKey={id} item={paging.items.find(({ key }) => key === id)} onChanged={onChanged} onDeleted={() => onDeleted(id)} />}>
+      {!paging.loading && !paging.error && rows.length === 0 && <p className="list-note muted">{filters.q ? 'no projects match.' : 'no projects yet. choose new project to start one.'}</p>}
       <More left={paging.total - paging.items.length} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>
   )
 }
 
-export function Tickets({ path, filters, projects, arcs, anchor, onCreated, onDeleted, onChanged }:
-  { path: string; filters: Filters; projects: Project[]; arcs?: Arc[]; anchor: RefObject<{ id: string; top: number } | null> } & Callbacks<Ticket>) {
+export function Tickets({ path, filters, anchor, onCreated, onDeleted, onChanged }:
+  { path: string; filters: Filters; anchor: RefObject<{ id: string; top: number } | null> } & Callbacks<Ticket>) {
   const paging = useTicketPages(path)
+  const noProjects = useInfiniteQuery(projectsQuery('', false)).data?.pages[0]?.items.length === 0
   const box = useRef<HTMLDivElement>(null)
   // Tickets are selected by their human key, so `?id=NM-12` opens even when NM-12 is not loaded.
   // Pages arrive in queue order (status group, most urgent, newest), so new rows append below the reader.
@@ -125,13 +115,13 @@ export function Tickets({ path, filters, projects, arcs, anchor, onCreated, onDe
       </>}
       href={() => null}
       panel={(id) => id === NEW
-        ? <TicketForm projects={projects} project={filters.project} arcs={arcs} arc={filters.arc} onSaved={onCreated} />
+        ? <TicketForm project={filters.project} arc={filters.arc} onSaved={onCreated} />
         : <TicketPanel key={id} ticketKey={id} onChanged={onChanged} onDeleted={() => onDeleted(id)} />}>
       <p className="sr-only" aria-live="polite">{plural(rows.length, 'ticket')}{paging.hasMore ? ' shown, more available' : ''}</p>
       {paging.error ? <p className="alert" role="alert">{failure(paging.error)}</p>
         : paging.loading ? <p className="list-note muted" role="status">loading…</p>
         : paging.missing ? <p className="list-note muted">{filters.arc && filters.arc !== 'none' ? <>arc unavailable. <Link to={`/tasks?view=tickets&project=${encodeURIComponent(filters.project)}`}>choose another arc</Link>.</> : <>project {filters.project} does not exist. it was deleted, or the link is wrong. <Link to="/tasks">all tickets</Link></>}</p>
-        : rows.length === 0 && (filtered || projects.length
+        : rows.length === 0 && (filtered || !noProjects
           ? <p className="list-note muted">{filtered ? 'no tickets match these filters.' : 'no tickets yet. choose new ticket to add one.'}</p>
           : <div className="empty-state">
             <p>no projects yet. create a project first, then add tickets to it.</p>
@@ -142,9 +132,8 @@ export function Tickets({ path, filters, projects, arcs, anchor, onCreated, onDe
   </div>)
 }
 
-export function Docs({ data, path, filters, project, missing, onCreated, onDeleted, onChanged }:
-  { data: Page<Doc> | null; path: string; filters: Filters; project?: Project; missing: boolean } & Callbacks<Doc>) {
-  const paging = usePaging(data, path, isDoc)
+export function Docs({ filters, project, onCreated, onDeleted, onChanged }: { filters: Filters; project?: Project | null } & Callbacks<Doc>) {
+  const paging = useOffsetPages({ ...docsQuery(filters.project, filters.q), enabled: !!filters.project })
   return (
     <ListDetail items={paging.items}
       title={(doc) => <><Glyph name="text" /><span className="row-title">{doc.title}</span></>}
@@ -152,10 +141,11 @@ export function Docs({ data, path, filters, project, missing, onCreated, onDelet
       href={() => null}
       panel={(id, row) => id === NEW
         ? project ? <DocForm project={project.key} onSaved={onCreated} /> : <p className="muted">choose a project first.</p>
-        : <DocPanel key={id} docId={id} item={row} onChanged={onChanged} onDeleted={(title) => onDeleted(title)} />}>
+        : <DocPanel key={id} docId={id} item={row} onChanged={onChanged} onDeleted={(title) => onDeleted(title)} />}
+      toolbar={filters.project && !paging.missing && <ReadStatus list={paging} />}>
       {!filters.project ? <p className="list-note muted">docs belong to a project. choose one above or <Link to="/tasks?view=projects">browse projects</Link>.</p>
-        : missing ? <p className="list-note muted">project {filters.project} does not exist. it was deleted, or the link is wrong.</p>
-        : paging.items.length === 0 && <p className="list-note muted">{filters.q ? 'no docs match.' : `no docs in ${filters.project} yet. choose new doc to write one.`}</p>}
+        : paging.missing ? <p className="list-note muted">project {filters.project} does not exist. it was deleted, or the link is wrong.</p>
+        : !paging.loading && !paging.error && paging.items.length === 0 && <p className="list-note muted">{filters.q ? 'no docs match.' : `no docs in ${filters.project} yet. choose new doc to write one.`}</p>}
       <More left={paging.total - paging.items.length} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>
   )
