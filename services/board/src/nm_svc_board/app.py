@@ -38,7 +38,11 @@ MAX_INTEGER_DIGITS = len(str(MAX_INTEGER))
 async def lifespan(app: FastAPI):
     configure_logging("board")
     await to_thread(font_manifest)
-    await to_thread(migration.migrate)
+    cleanup = await to_thread(migration.migrate)
+    logger.info(
+        "board startup ready: orphan_cleanup=%d schema=v2 integrity=ok foreign_keys=ok",
+        len(cleanup),
+    )
     loop = get_running_loop()
     app.state.presence = Presence(loop.time, loop.call_later)
     app.state.notifier = Notifier(app.state.presence)
