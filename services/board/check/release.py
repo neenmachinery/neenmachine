@@ -8,10 +8,12 @@ include exact orphan history keys; do not publish it.
 """
 
 import argparse
+import asyncio
 import fcntl
 import hashlib
 import importlib.metadata
 import json
+import logging
 import os
 import re
 import secrets
@@ -23,6 +25,7 @@ import sys
 import sysconfig
 from collections import defaultdict
 from contextlib import closing, contextmanager
+from datetime import UTC, datetime
 from itertools import count, product
 from pathlib import Path
 from string import Template
@@ -30,7 +33,7 @@ from types import MappingProxyType
 
 from nm_core import backup, manifest
 from nm_svc_board import collaboration, layout, migration, render, scene, storage
-from nm_svc_board.model import BoardError
+from nm_svc_board.model import MAX_INTEGER, BoardError
 
 ROOT = Path(__file__).resolve().parents[3]
 BOARD_FIELDS = (
@@ -1288,6 +1291,270 @@ def audit_report(report, evidence, revision):
             )
 
 
+_LIVE_READY = "board startup ready:"
+_LIVE_STATUS = re.compile(
+    r"board startup ready: orphan_cleanup=(0|[1-9][0-9]?) schema=v2 integrity=ok foreign_keys=ok"
+)
+_LIVE_BODY_LIMIT = 16 * 1024 * 1024
+_LIVE_BOARD_LIMIT = 1000
+
+
+def _startup_receipt(path, since):
+    with check("startup_log"):
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as log:
+            info = os.fstat(log.fileno())
+            require(stat.S_ISREG(info.st_mode), "startup_log")
+            offset = max(0, info.st_size - 128 * 1024)
+            log.seek(offset)
+            if offset:
+                log.readline(info.st_size - offset)
+            entries = log.read(info.st_size - log.tell()).splitlines()
+        receipts = []
+        for line in entries:
+            entry = json.loads(line, object_pairs_hook=_unique_object)
+            message = entry["message"]
+            if not message.startswith(_LIVE_READY):
+                continue
+            timestamp = datetime.fromisoformat(entry["time"])
+            if timestamp < since:
+                continue
+            match = _LIVE_STATUS.fullmatch(message)
+            require(
+                entry.keys() == {"time", "level", "logger", "message"}
+                and entry["level"] == "INFO"
+                and entry["logger"] == "nm_core.board"
+                and timestamp <= datetime.now(UTC)
+                and match is not None
+                and int(match[1]) <= migration.ORPHAN_HISTORY_LIMIT,
+                "startup_log",
+            )
+            receipts.append((timestamp, int(match[1])))
+        require(len(receipts) == 1, "startup_log")
+        return receipts[0]
+
+
+def _live_headers(response, status, media, name):
+    require(
+        response.status_code == status
+        and response.headers.get("content-type", "").split(";", 1)[0] == media
+        and response.headers.get("content-encoding", "identity") == "identity",
+        name,
+    )
+
+
+async def _live_request(
+    client, name, path, *, method="GET", status=200, png=False, **kwargs
+):
+    media = "image/png" if png else "application/json"
+    with check(name):
+        async with (
+            asyncio.timeout(25),
+            client.stream(method, path, **kwargs) as response,
+        ):
+            _live_headers(response, status, media, name)
+            body = bytearray()
+            async for chunk in response.aiter_bytes():
+                body.extend(chunk)
+                require(len(body) <= _LIVE_BODY_LIMIT, name)
+        if png:
+            require(body.startswith(b"\x89PNG\r\n\x1a\n") and len(body) > 8, name)
+            return None
+        value = json.loads(body, object_pairs_hook=_unique_object)
+        require(isinstance(value, dict), name)
+        return value
+
+
+def _live_integer(value):
+    return type(value) is int and 0 <= value <= MAX_INTEGER
+
+
+async def _live_inventory(client):
+    boards = {}
+    total = None
+    with check("board_inventory"):
+        for offset in range(0, _LIVE_BOARD_LIMIT, 50):
+            page = await _live_request(
+                client,
+                "board_inventory",
+                "/board/api/boards",
+                params={"offset": offset, "limit": 50},
+            )
+            if total is None:
+                total = page["total"]
+            require(
+                _live_integer(page["total"])
+                and page["total"] == total
+                and 0 < total <= _LIVE_BOARD_LIMIT
+                and page["offset"] == offset
+                and page["limit"] == 50
+                and isinstance(page["items"], list)
+                and len(page["items"]) == min(50, total - offset),
+                "board_inventory",
+            )
+            for item in page["items"]:
+                identifier, revision = item["id"], item["revision"]
+                require(
+                    re.fullmatch(r"[0-9a-f]{32}", identifier)
+                    and identifier not in boards
+                    and _live_integer(revision),
+                    "board_inventory",
+                )
+                boards[identifier] = revision
+            if len(boards) == total:
+                return boards
+        raise CheckFailed("board_inventory")
+
+
+async def _live_snapshot(client, path, kind, identifier, revision):
+    snapshot = await _live_request(client, kind, f"{path}/{kind}")
+    with check(kind):
+        require(
+            snapshot["id"] == identifier
+            and _live_integer(snapshot["revision"])
+            and snapshot["revision"] == revision
+            and _live_integer(snapshot["cursor"])
+            and isinstance(snapshot["elements"], list)
+            and len(snapshot["elements"]) <= scene.MAX_ELEMENTS
+            and all(isinstance(item["element"], dict) for item in snapshot["elements"])
+            and isinstance(snapshot["presence"], list),
+            kind,
+        )
+    return snapshot
+
+
+async def _live_heartbeat(client, path, presence_id, cursor):
+    with check("watch_heartbeat"):
+        async with (
+            asyncio.timeout(25),
+            client.stream(
+                "GET",
+                f"{path}/watch",
+                params={"after": cursor, "presence_id": presence_id},
+            ) as response,
+        ):
+            _live_headers(response, 200, "text/event-stream", "watch_heartbeat")
+            pending = bytearray()
+            received = 0
+            async for chunk in response.aiter_bytes():
+                received += len(chunk)
+                require(received <= _LIVE_BODY_LIMIT, "watch_heartbeat")
+                pending.extend(chunk)
+                while (end := pending.find(b"\n\n")) >= 0:
+                    if pending[:end] == b": heartbeat":
+                        return
+                    del pending[: end + 2]
+        raise CheckFailed("watch_heartbeat")
+
+
+async def _live_presence(client, identifier, revision, before):
+    path = f"/board/api/boards/{identifier}"
+    cursor = before["cursor"]
+    history = await _live_request(client, "history", f"{path}/history?limit=1")
+    require(
+        isinstance(history.get("items"), list) and len(history["items"]) <= 1, "history"
+    )
+    presence_id = None
+    try:
+        created = await _live_request(
+            client,
+            "presence_create",
+            f"{path}/presence",
+            method="POST",
+            status=201,
+            json={"status": "release verification"},
+        )
+        candidate = created.get("presence_id")
+        require(
+            isinstance(candidate, str)
+            and re.fullmatch(r"prs_[A-Za-z0-9_-]{32}", candidate),
+            "presence_create",
+        )
+        presence_id = candidate
+        require(created.get("cursor") == cursor, "presence_cursor")
+        active = await _live_snapshot(client, path, "scene", identifier, revision)
+        require(
+            any(item.get("presence_id") == presence_id for item in active["presence"]),
+            "presence_visible",
+        )
+        await _live_heartbeat(client, path, presence_id, cursor)
+    finally:
+        if presence_id is not None:
+            done = await _live_request(
+                client,
+                "presence_delete",
+                f"{path}/presence/{presence_id}",
+                method="DELETE",
+            )
+            require(
+                done == {"presence_id": presence_id, "done": True}, "presence_delete"
+            )
+            after = await _live_snapshot(client, path, "scene", identifier, revision)
+            require(
+                all(
+                    item.get("presence_id") != presence_id for item in after["presence"]
+                ),
+                "presence_cleanup",
+            )
+            require(
+                after["cursor"] == cursor
+                and await _live_request(client, "history", f"{path}/history?limit=1")
+                == history,
+                "presence_history",
+            )
+
+
+async def _live_verify(client, log, since):
+    receipt = _startup_receipt(log, since)
+    async with asyncio.timeout(300):
+        require(
+            await _live_request(client, "health", "/board/healthz") == {"status": "ok"},
+            "health",
+        )
+        boards = await _live_inventory(client)
+        probe = next(iter(boards))
+        for identifier, revision in boards.items():
+            path = f"/board/api/boards/{identifier}"
+            await _live_snapshot(client, path, "read", identifier, revision)
+            snapshot = await _live_snapshot(client, path, "scene", identifier, revision)
+            if identifier == probe:
+                before = snapshot
+            await _live_request(
+                client,
+                "render_png",
+                f"{path}/render.png",
+                png=True,
+                params={"version": revision},
+            )
+        require(await _live_inventory(client) == boards, "board_inventory_changed")
+    await _live_presence(client, probe, boards[probe], before)
+    require(_startup_receipt(log, since) == receipt, "startup_log_changed")
+    return len(boards), receipt[1]
+
+
+async def _run_live_verify(port, log, since):
+    from httpx2 import AsyncClient
+
+    logging.getLogger("httpx2").disabled = True
+
+    with check("live_arguments"):
+        since = datetime.fromisoformat(since)
+        require(since.tzinfo is not None and 1 <= port <= 65535, "live_arguments")
+    async with AsyncClient(
+        base_url=f"http://127.0.0.1:{port}",
+        trust_env=False,
+        follow_redirects=False,
+        timeout=25,
+        headers={
+            "Accept-Encoding": "identity",
+            "X-Neenmachine-Author": "board release verifier",
+        },
+    ) as client:
+        count, cleanup = await _live_verify(client, log, since)
+    print(
+        f"live verification passed: boards={count} orphan_cleanup={cleanup} schema=v2 integrity=ok foreign_keys=ok"
+    )
+
+
 class ReleaseParser(argparse.ArgumentParser):
     def error(self, _message):
         self.exit(2, "release check failed: command_arguments (see --help)\n")
@@ -1309,7 +1576,22 @@ def main():
     run.add_argument("--revision", required=True, metavar="FULL_SHA")
     audit.add_argument("--report", type=Path, required=True, metavar="FILE")
     audit.add_argument("--evidence", type=Path, required=True, metavar="DIR")
+    live = commands.add_parser(
+        "live-verify", help="verify the running loopback board without durable writes"
+    )
+    live.add_argument(
+        "--port", type=int, default=8106, help="board loopback port (default: 8106)"
+    )
+    live.add_argument("--log", type=Path, required=True, help="board.log file")
+    live.add_argument(
+        "--since",
+        required=True,
+        help="ISO 8601 timestamp with offset, taken before startup",
+    )
     args = parser.parse_args()
+    if args.command == "live-verify":
+        asyncio.run(_run_live_verify(args.port, args.log, args.since))
+        return 0
     if args.command == "rehearse":
         rehearse(args.backup_set, args.scratch, prove_revision(args.revision))
         return 0

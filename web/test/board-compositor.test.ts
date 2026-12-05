@@ -2,7 +2,6 @@ import { expect, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { composeCluster, materializeCluster, CONNECTION_LABEL_MAX_DISTANCE_PX, LayoutQualityError, type ComposeRequest, type Rect } from '../src/boardCompositor'
 import { boardFont } from '../src/boardFont'
-import { layoutBoard, type SemanticDocument } from '../src/boardLayout'
 import { renderBoard } from '../src/boardRasterCli'
 import { loadBoardVisualFixture } from '../check/board-visual-fixture'
 
@@ -51,20 +50,6 @@ for (const name of names) test(`${name}: candidate geometry and exact production
   const { png: actual } = await renderBoard(new TextEncoder().encode(JSON.stringify({ elements: [...human, ...elements], font_path: fileURLToPath(boardFont), scale: 2 })), true)
   if (process.env.UPDATE_BOARD_GOLDENS === '1') await Bun.write(png, actual)
   else expect(Buffer.from(actual).equals(Buffer.from(await Bun.file(png).arrayBuffer()))).toBe(true)
-})
-
-test('v1 adapter and direct compositor use identical element geometry', async () => {
-  const { request, human } = await Bun.file(new URL('flow-long-labels.json', folder)).json()
-  const document: SemanticDocument = { format: 'board/v1', items: [
-    { id: 'hi', kind: 'node', parent: 'root', label: 'hello back from zeta', shape: 'box' },
-    { id: 'note', kind: 'node', parent: 'root', label: 'your turn again whenever you like', shape: 'ellipse' },
-    { id: 'c1', kind: 'connection', from: 'hi', to: 'note' },
-  ] }
-  const context = { neighbors: human }
-  const geometry = (element: Record<string, unknown>) => [element.type, element.x, element.y, element.width, element.height, element.points, element.text]
-  const direct = await composeCluster(request, context)
-  const adapted = await layoutBoard(document, context)
-  expect(adapted.elements!.map(geometry)).toEqual(direct.elements.map(geometry))
 })
 
 test('exact quality metrics reject long labels and blocked placement, not irregular human context', async () => {

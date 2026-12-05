@@ -1,3 +1,4 @@
+import json
 import os
 import sqlite3
 from contextlib import closing
@@ -214,6 +215,7 @@ def test_failure_leaves_v1_tables_and_resumes_deterministically(
     v1,
     monkeypatch,
     no_write_io,  # noqa: F811
+    capsys,
     failure,
 ):
     board_id = old_board("staged", turn="finished", semantic=True)
@@ -228,7 +230,7 @@ def test_failure_leaves_v1_tables_and_resumes_deterministically(
 
             def interrupted_install(db):
                 db.execute("DROP TABLE board_changes")
-                raise sqlite3.OperationalError("forced swap failure")
+                raise sqlite3.OperationalError(f"forced swap failure for {board_id}")
 
             patch.setattr(migration, "_install", interrupted_install)
         else:
@@ -242,15 +244,21 @@ def test_failure_leaves_v1_tables_and_resumes_deterministically(
                     )
 
             patch.setattr(migration, "_validate_staged", write_after_validation)
-        with pytest.raises((BoardError, sqlite3.OperationalError)) as error:
-            migration.migrate()
+        with (
+            pytest.raises(
+                (BoardError, RuntimeError, sqlite3.OperationalError)
+            ) as error,
+            TestClient(app),
+        ):
+            pytest.fail("lifespan yielded after failed migration")
     assert (
         "PNG"
         if failure == "validation"
-        else "swap"
+        else "board migration failed"
         if failure == "swap"
         else "changed during migration"
     ) in str(error.value)
+    assert board_id not in str(error.value) + capsys.readouterr().err
     after = contents(migration._V1_TABLES)
     if failure == "source_changed":
         assert after.pop("boards")[0]["title"] == "concurrent"
@@ -281,6 +289,11 @@ def test_unknown_and_mixed_schemas_fail_closed(v1, extra):
             )
         schema = migration._schema(db)
     before = contents(migration._V1_TABLES)
+    with (
+        pytest.raises(BoardError, match="^unrecognized board database schema$"),
+        TestClient(app),
+    ):
+        pytest.fail("lifespan yielded with an unrecognized schema")
     assert contents(migration._V1_TABLES) == before
     with closing(storage._connection()) as db:
         assert migration._schema(db) == schema
@@ -390,7 +403,12 @@ def test_preexisting_orphan_history(v1, count, capsys, monkeypatch):
     assert contents(storage.ELEMENT_TABLES) == after
 
 
-def test_orphan_cleanup_rolls_back_after_v2_fk_check(v1, monkeypatch):
+@pytest.mark.parametrize(
+    "failure", ("installed schema did not match v2", "integrity_check", "foreign_keys")
+)
+def test_startup_rolls_back_cutover_on_verification_failure(
+    v1, monkeypatch, capsys, failure
+):
     board = old_board()
     seed_orphans(2)
     before = contents(migration._V1_TABLES)
@@ -402,19 +420,91 @@ def test_orphan_cleanup_rolls_back_after_v2_fk_check(v1, monkeypatch):
             "cleanup must precede installation"
         )
         install(db)
-        db.execute("PRAGMA defer_foreign_keys = ON")
-        db.execute(
-            "UPDATE board_operations SET board_id=? WHERE board_id=?",
-            (ABSENT_BOARD, board),
-        )
+        if failure == "installed schema did not match v2":
+            db.execute("DROP INDEX board_operations_board_cursor")
+        elif failure == "integrity_check":
+            db.execute("PRAGMA ignore_check_constraints = ON")
+            db.execute("UPDATE boards SET revision=-1 WHERE id=?", (board,))
+            db.execute("PRAGMA ignore_check_constraints = OFF")
+        else:
+            db.execute("PRAGMA defer_foreign_keys = ON")
+            db.execute(
+                "UPDATE board_operations SET board_id=? WHERE board_id=?",
+                (ABSENT_BOARD, board),
+            )
 
     monkeypatch.setattr(migration, "_install", corrupt_install)
-    with pytest.raises(BoardError, match="^foreign_keys$"):
-        migration.migrate()
+    with pytest.raises(BoardError, match=f"^{failure}$"), TestClient(app):
+        pytest.fail("lifespan yielded after failed cutover verification")
+    assert capsys.readouterr() == ("", "")
     assert contents(migration._V1_TABLES) == before
     with closing(storage._connection()) as db:
         assert db.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         assert len(db.execute("PRAGMA foreign_key_check").fetchall()) == 2
+
+
+@pytest.mark.parametrize("failure", ("integrity_check", "foreign_keys"))
+def test_startup_refuses_invalid_v2(v1, capsys, failure):
+    board = old_board()
+    migration.migrate()
+    path = Path(os.environ["NM_DATA_DIR"]) / "board/board.db"
+    with closing(sqlite3.connect(path)) as db, db:
+        if failure == "integrity_check":
+            db.execute("PRAGMA ignore_check_constraints = ON")
+            db.execute("UPDATE boards SET revision=-1 WHERE id=?", (board,))
+        else:
+            db.execute("PRAGMA foreign_keys = OFF")
+            db.execute("UPDATE board_operations SET board_id=?", (ABSENT_BOARD,))
+    with pytest.raises(BoardError, match=f"^{failure}$"), TestClient(app):
+        pytest.fail("lifespan yielded with an invalid v2 database")
+    assert capsys.readouterr() == ("", "")
+
+
+def test_startup_logs_v1_cleanup_and_v2_noop_before_serving(v1, monkeypatch, capsys):
+    board_id = old_board()
+    seed_orphans(2)
+    connect = storage._connection
+    statements = []
+
+    def trace(*args, **kwargs):
+        db = connect(*args, **kwargs)
+        db.set_trace_callback(statements.append)
+        return db
+
+    monkeypatch.setattr(storage, "_connection", trace)
+    with closing(connect()) as observer:
+        for count in (2, 0):
+            statements.clear()
+            token = observer.execute("PRAGMA data_version").fetchone()[0]
+            with TestClient(app) as client:
+                captured = capsys.readouterr()
+                assert not captured.out
+                assert [
+                    json.loads(line)["message"] for line in captured.err.splitlines()
+                ] == [
+                    f"board startup ready: orphan_cleanup={count} schema=v2 integrity=ok foreign_keys=ok"
+                ]
+                log = (Path(os.environ["NM_LOG_DIR"]) / "board.log").read_text()
+                assert log.splitlines()[-1] == captured.err.strip()
+                assert observer.execute("PRAGMA foreign_key_check").fetchall() == []
+                assert (
+                    observer.execute("SELECT id FROM boards").fetchone()[0] == board_id
+                )
+                assert (
+                    observer.execute(
+                        "SELECT count(*) FROM board_operations"
+                    ).fetchone()[0]
+                    == 1
+                )
+                if not count:
+                    assert (
+                        observer.execute("PRAGMA data_version").fetchone()[0] == token
+                    )
+                    assert "PRAGMA integrity_check" in statements
+                    assert "PRAGMA foreign_key_check" in statements
+                    assert "BEGIN IMMEDIATE" not in statements
+                assert client.get("/board/healthz").status_code == 200
+            assert capsys.readouterr() == ("", "")
 
 
 def test_board_connections_enforce_foreign_keys(v1):
@@ -467,3 +557,14 @@ def test_board_connection_fails_closed_when_fk_cannot_be_enabled(monkeypatch):
             db.execute("SELECT 1")
     finally:
         db.close()
+
+
+def test_empty_database_startup_installs_verified_v2(capsys):
+    with TestClient(app) as client:
+        with closing(storage._connection()) as db:
+            assert migration._schema(db) == migration._known()[2]
+        entry = json.loads(capsys.readouterr().err)
+        assert entry["message"] == (
+            "board startup ready: orphan_cleanup=0 schema=v2 integrity=ok foreign_keys=ok"
+        )
+        assert client.get("/board/healthz").status_code == 200

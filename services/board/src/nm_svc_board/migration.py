@@ -162,8 +162,12 @@ def _semantic(document):
     return items
 
 
+class MigrationError(BoardError):
+    """A startup failure with a fixed, data-free diagnostic."""
+
+
 def _failed(detail):
-    return BoardError(503, "board_migration_failed", detail)
+    return MigrationError(503, "board_migration_failed", detail)
 
 
 def _retain_legacy_intent(elements, items):
@@ -351,6 +355,14 @@ def _check_foreign_keys(db):
         raise _failed("foreign_keys")
 
 
+def _verify_v2(db, v2):
+    if _schema(db) != v2:
+        raise _failed("installed schema did not match v2")
+    if [row[0] for row in db.execute("PRAGMA integrity_check")] != ["ok"]:
+        raise _failed("integrity_check")
+    _check_foreign_keys(db)
+
+
 def migrate(*, database: Path | None = None) -> list[OrphanHistory]:
     """Install the canonical schema and return the orphan keys removed by this run."""
     v1, staged, v2 = _known()
@@ -359,6 +371,7 @@ def migrate(*, database: Path | None = None) -> list[OrphanHistory]:
             token = db.execute("PRAGMA data_version").fetchone()[0]
             schema = _schema(db)
             if schema == v2:
+                _verify_v2(db, v2)
                 return []
             if schema not in (set(), v1, staged):
                 raise _failed("unrecognized board database schema")
@@ -379,6 +392,7 @@ def migrate(*, database: Path | None = None) -> list[OrphanHistory]:
             with storage._transaction(write=True, connection=db):
                 recheck()
                 _run(db, storage.ELEMENT_SCHEMA)
+                _verify_v2(db, v2)
             return []
         scenes = {row["id"]: _convert(row) for row in boards}
         with storage._transaction(write=True, connection=db):
@@ -393,7 +407,5 @@ def migrate(*, database: Path | None = None) -> list[OrphanHistory]:
             # Check remaining legacy relationships before dropping any legacy table.
             _check_foreign_keys(db)
             _install(db)
-            if _schema(db) != v2:
-                raise _failed("installed schema did not match v2")
-            _check_foreign_keys(db)
+            _verify_v2(db, v2)
         return cleanup
