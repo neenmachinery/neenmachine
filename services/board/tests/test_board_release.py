@@ -2,6 +2,7 @@ import gzip
 import json
 import os
 import runpy
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -1087,8 +1088,10 @@ def test_release_accepts_checkpointed_source(
         ("source_sandbox", "source_sandbox"),
         ("private_paths", "private_paths"),
         ("online_backup", "online_backup"),
-        ("migration", "migration"),
-        ("production_render", "production_render"),
+        ("migrate", "migration"),
+        ("_element_facts", "semantic_elements"),
+        ("_render_metrics", "reconciliation"),
+        ("_validate_report", "report_allowlist"),
         ("history_mapping", "history_mapping"),
         ("idempotence", "idempotence"),
         ("private_report", "private_report"),
@@ -1127,10 +1130,13 @@ def test_rehearse_scrubs_guarded_child_status(
         ],
     )
     driver = runpy.run_path(str(DRIVER))
-    globals_ = driver["main"].__globals__
-    monkeypatch.setitem(globals_, "prove_revision", lambda _: REVISION)
-    monkeypatch.setitem(globals_, "prove_wal_vfs", lambda: None)
+    monkeypatch.setattr(signal, "signal", lambda *_: None)
     popen = subprocess.Popen
+
+    def parent_trace(frame, event, _):
+        if event == "call" and frame.f_code.co_name == "_source_command":
+            frame.f_globals["prove_revision"] = lambda _: REVISION
+            frame.f_globals["prove_wal_vfs"] = lambda: None
 
     def launch(command, **kwargs):
         if fault == "profile":
@@ -1143,14 +1149,18 @@ def test_rehearse_scrubs_guarded_child_status(
                 """
 import os, runpy, signal, sys
 fault, private_path = sys.argv[1:3]
+phase_fault = fault in ('migrate', '_element_facts', '_render_metrics', '_validate_report')
 sys.argv = sys.argv[3:]
 def fail(frame, event, arg):
-    if frame.f_code.co_name == '_source_command':
+    name = frame.f_code.co_name
+    if name == '_source_command':
         frame.f_globals['prove_revision'] = lambda _: sys.argv[-1]
-    if frame.f_code.co_name == '_guarded_command':
-        sys.settrace(None)
+    if name == '_guarded_command':
         print(private_path, flush=True)
         print('PRIVATE_CHILD_CONTENT', file=sys.stderr, flush=True)
+        if phase_fault:
+            return
+        sys.settrace(None)
         if fault == 'status':
             sys.exit(79)
         if fault == 'signal':
@@ -1163,6 +1173,8 @@ def fail(frame, event, arg):
             frame.f_globals['_sandbox_verified'] = lambda _: False
             return
         raise frame.f_globals['CheckFailed'](fault)
+    if phase_fault and name == fault:
+        raise RuntimeError(f'{private_path}: PRIVATE_CHILD_CONTENT')
 sys.settrace(fail)
 runpy.run_path(sys.argv[0], run_name='__main__')
 """,
@@ -1176,8 +1188,14 @@ runpy.run_path(sys.argv[0], run_name='__main__')
     monkeypatch.setattr(subprocess, "Popen", launch)
     paths = driver["_wal_paths"](path)
     before = [driver["_file_state"](p) for p in paths]
-    with pytest.raises(driver["CheckFailed"], match=f"^{expected}$"):
-        driver["main"]()
+    trace = sys.gettrace()
+    sys.settrace(parent_trace)
+    try:
+        with pytest.raises(SystemExit) as exit_:
+            runpy.run_path(str(DRIVER), run_name="__main__")
+    finally:
+        sys.settrace(trace)
+    assert exit_.value.code == f"release check failed: {expected}"
     assert capfd.readouterr() == ("", "")
     assert [driver["_file_state"](p) for p in paths] == before
     assert not list(scratch.iterdir())

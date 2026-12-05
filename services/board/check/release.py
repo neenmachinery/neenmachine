@@ -114,6 +114,7 @@ _CHILD_CHECKS = MappingProxyType(
         106: "report_allowlist",
         107: "private_report",
         108: "wal_vfs",
+        109: "reconciliation",
     }
 )
 _UNEXPECTED = "unexpected_or_interrupted"
@@ -1037,8 +1038,9 @@ def _verify_snapshot(target, work):
             migration.migrate()
         with check("v2_inventory"):
             migrated = capture_v2(target)
-        counts = dict.fromkeys(COUNTS, 0)
-        reconcile(legacy, migrated, counts)
+        with check("reconciliation"):
+            counts = dict.fromkeys(COUNTS, 0)
+            reconcile(legacy, migrated, counts)
         with check("idempotence"):
             migration.migrate()
             require(migrated == capture_v2(target), "idempotence")
@@ -1082,8 +1084,9 @@ def _validate_report(report, revision):
 
 
 def serialize(report, revision):
-    _validate_report(report, revision)
-    return json.dumps(report, sort_keys=True) + "\n"
+    with check("report_allowlist"):
+        _validate_report(report, revision)
+        return json.dumps(report, sort_keys=True) + "\n"
 
 
 def _publish_report(scratch, wire):
