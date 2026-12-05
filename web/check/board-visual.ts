@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { chromium, webkit } from 'playwright'
 import { createServer } from 'vite'
-import { composeCluster } from '../src/boardCompositor'
+import { loadBoardVisualFixture } from './board-visual-fixture'
 
 const [target, engine = 'chromium'] = process.argv.slice(2)
 if (!target || (engine !== 'chromium' && engine !== 'webkit')) throw new Error('usage: bun check/board-visual.ts OUTPUT_DIRECTORY [chromium|webkit]')
@@ -28,8 +28,7 @@ try {
   try {
     await mkdir(output, { recursive: true })
     for (const fixture of names) {
-      const { request, human, intent } = await Bun.file(new URL(`../../services/board/tests/fixtures/visual/${fixture}.json`, import.meta.url)).json()
-      const { elements } = await composeCluster(request, { neighbors: human })
+      const { elements, human, intent } = await loadBoardVisualFixture(fixture)
       const turn = { state: 'human', turn_id: null, agent: null }
       const snapshot = {
         id: fixture, title: fixture.replaceAll('-', ' '), version: 1, turn, updated_at: '2026-12-05T00:00:00Z', change_cursor: 1,

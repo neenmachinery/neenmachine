@@ -1,5 +1,5 @@
 {
-  "intent": "NM-37: wrap and center both exact live labels in a compact two-step exchange.",
+  "intent": "NM-37: keep the original wrapped live labels and show the exact tight two-node submit handoff.",
   "request": {
     "id": "flow-long-labels",
     "pattern": "flow",
@@ -24,5 +24,35 @@
       }
     ]
   },
-  "human": []
+  "human": [],
+  "companion": {
+    "id": "post-merge-submit",
+    "pattern": "flow",
+    "seed": 37,
+    "placement": {
+      "side": "right",
+      "anchors": [
+        "flow-long-labels"
+      ]
+    },
+    "items": [
+      {
+        "id": "draft",
+        "kind": "node",
+        "text": "Draft proposal"
+      },
+      {
+        "id": "review",
+        "kind": "node",
+        "text": "Review decision"
+      },
+      {
+        "id": "submit",
+        "kind": "connection",
+        "from": "draft",
+        "to": "review",
+        "label": "submit"
+      }
+    ]
+  }
 }

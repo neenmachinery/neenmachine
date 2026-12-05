@@ -96,9 +96,110 @@ function crosses([a, b]: readonly Point[], [c, d]: readonly Point[]) {
   return side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0
 }
 
+// The intended visual offset is also the hard ceiling, not extra tolerance.
+export const CONNECTION_LABEL_MAX_DISTANCE_PX = 8
+const LABEL_ENDPOINT_CLEARANCE = 4
+const LABEL_WIDTH = 144
+const LABEL_LINES = 2
+const PEER_GAP_MAX = 64
+
+type MeasuredText = { width: number; height: number; lines: string[]; raw: string; size: number }
+
+function shaftDistance(box: Rect, [a, b]: readonly Point[]) {
+  if (hits(a, b, box)) return 0
+  const dx = b[0] - a[0], dy = b[1] - a[1]
+  const distances = [a, b].map(([x, y]) => gap(box, { x, y, width: 0, height: 0 }))
+  for (const x of [box.x, right(box)]) for (const y of [box.y, bottom(box)]) {
+    const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy || 1)))
+    distances.push(Math.hypot(x - a[0] - t * dx, y - a[1] - t * dy))
+  }
+  return Math.min(...distances)
+}
+
+function arrowhead(route: Point[]) {
+  const tip = route.at(-1)!, tail = route.at(-2)!
+  const length = distance(tail, tip)
+  if (!length) return []
+  // Excalidraw's open arrowhead: 25 px or half the last segment, at 20 degrees.
+  const angle = Math.PI / 9, scale = Math.min(25, length / 2) / length
+  const dx = (tail[0] - tip[0]) * scale, dy = (tail[1] - tip[1]) * scale
+  return [-angle, angle].map(a => [tip, [tip[0] + dx * Math.cos(a) - dy * Math.sin(a), tip[1] + dx * Math.sin(a) + dy * Math.cos(a)] as Point] as const)
+}
+
+type RoutedConnection = { item: Connection; arrow: Element; endpoints: Element[]; points: Point[] }
+
+function attachConnectionLabel(link: RoutedConnection, size: number, advance: (s: string, size: number) => number, elements: Element[], routes: Point[][]) {
+  const raw = link.item.label!
+  const widthOf = (line: string) => advance(line, size)
+  const frame = elements.find(e => e.id === link.arrow.frameId)
+  const obstacles = elements.filter(e => e.type !== 'frame' && e.type !== 'arrow' && !e.containerId)
+    .map(e => expand(e, link.endpoints.includes(e) ? LABEL_ENDPOINT_CLEARANCE : MARGIN))
+  const shafts = routes.flatMap(segments)
+  const heads = routes.flatMap(arrowhead)
+  const own = segments(link.points)
+  const max = CONNECTION_LABEL_MAX_DISTANCE_PX
+  const measured = new Set<string>()
+  let actualWidth = 0, actualLines = 0
+  for (let limit = LABEL_WIDTH; limit > 0; limit--) {
+    const lines = wrap(raw, limit, widthOf)
+    const key = lines.join('\n')
+    if (measured.has(key)) continue
+    measured.add(key)
+    const width = Math.max(1, ...lines.map(widthOf)), height = Math.ceil(lines.length * size * 1.25)
+    if (limit === LABEL_WIDTH) { actualWidth = width; actualLines = lines.length }
+    if (width > LABEL_WIDTH || lines.length > LABEL_LINES) break
+    const label: MeasuredText = { width, height, lines, raw, size }
+    for (const [a, b] of own) {
+      const length = distance(a, b)
+      if (!length) continue
+      let nx = (b[1] - a[1]) / length, ny = (a[0] - b[0]) / length
+      if (nx < 0 || nx === 0 && ny > 0) { nx = -nx; ny = -ny }
+      const radius = (Math.abs(nx) * width + Math.abs(ny) * height) / 2
+      for (let slide = 0; slide <= Math.ceil(length / 2); slide++) for (const direction of slide ? [1, -1] : [1]) {
+        const t = Math.max(0, Math.min(1, 0.5 + direction * slide / length))
+        for (const side of [1, -1]) for (let offset = max; offset > LABEL_ENDPOINT_CLEARANCE; offset--) {
+          const spot = {
+            x: a[0] + t * (b[0] - a[0]) + side * nx * (radius + offset) - width / 2,
+            y: a[1] + t * (b[1] - a[1]) + side * ny * (radius + offset) - height / 2,
+            width, height,
+          }
+          // Match the compositor's integer text origins without rounding away the distance check.
+          spot.x = Math.round(spot.x); spot.y = Math.round(spot.y)
+          if (frame && !within(spot, frame) || obstacles.some(e => overlap(spot, e))) continue
+          if (shafts.some(([p, q]) => hits(p, q, expand(spot, LABEL_ENDPOINT_CLEARANCE))) || heads.some(([p, q]) => hits(p, q, spot))) continue
+          if (Math.min(...own.map(segment => shaftDistance(spot, segment))) <= max) return { label, spot }
+        }
+      }
+    }
+  }
+  const ids = [link.item.id]
+  const metrics: Metric[] = []
+  if (actualWidth > LABEL_WIDTH) metrics.push({ metric: 'line_width_px', ids, actual: actualWidth, maximum: LABEL_WIDTH })
+  if (actualLines > LABEL_LINES) metrics.push({ metric: 'label_lines', ids, actual: actualLines, maximum: LABEL_LINES })
+  return { metrics: metrics.length ? metrics : [{ metric: 'connection_label_slots', ids, actual: 0, minimum: 1 }] }
+}
+
 /** Compiles one semantic layout group. Context is read-only; a rejected candidate has no effects. */
 export async function composeCluster(request: ComposeRequest, context: ComposeContext) {
   const advance = await pinnedAdvances()
+  const result = compose(request, context, advance, 0, 0)
+  if (!result.failures) return result
+  // Reflow within the approved peer-gap bounds; each attempt checks all arrows and labels again.
+  if (result.failures.every(metric => metric.metric === 'connection_label_slots')) {
+    for (const [rows, columns] of [[GAP, 0], [0, GAP], [GAP, GAP], [PEER_GAP_MAX, 0], [0, PEER_GAP_MAX], [PEER_GAP_MAX, GAP], [GAP, PEER_GAP_MAX], [PEER_GAP_MAX, PEER_GAP_MAX]]) {
+      if (Math.max(rows, columns) <= result.baseGap) continue
+      try {
+        const wider = compose(request, context, advance, rows, columns)
+        if (!wider.failures) return wider
+      } catch (error) {
+        if (!(error instanceof LayoutQualityError)) throw error
+      }
+    }
+  }
+  throw new LayoutQualityError(result.failures, 'shorten the connection label or split the layout into groups with clearer routes')
+}
+
+function compose(request: ComposeRequest, context: ComposeContext, advance: Awaited<ReturnType<typeof pinnedAdvances>>, rowMinimum: number, columnMinimum: number) {
   const { items, placement } = request
   const ids = new Set(items.map(i => i.id))
   if (ids.size !== items.length) throw new Error('duplicate semantic ID')
@@ -113,6 +214,7 @@ export async function composeCluster(request: ComposeRequest, context: ComposeCo
   const style = profile(neighbors, anchor)
   const seed = request.seed ?? 1
   const { pattern } = request
+  const connections = items.filter((item): item is Connection => item.kind === 'connection')
   const elements: Element[] = []
   const metrics: Metric[] = []
   const record = (metric: string, ids: string[], actual: number, minimum?: number, maximum?: number) => {
@@ -209,8 +311,8 @@ export async function composeCluster(request: ComposeRequest, context: ComposeCo
     } else for (let i = 0; i < body.length; i += Math.max(1, count)) rows.push(body.slice(i, i + count))
     const widths = Array.from({ length: Math.max(1, count) }, (_, c) => Math.max(0, ...rows.filter(r => !headings.includes(r[0])).map(r => r[c]?.width ?? 0)))
     const heights = rows.map(row => Math.max(...row.filter(Boolean).map(b => b.height)))
-    const rowGap = mode === 'lanes' ? 64 : style.gap
-    const breakGap = mode === 'lanes' || mode === 'flow' && horizontal ? 64 : style.gap
+    const rowGap = Math.max(rowMinimum, mode === 'lanes' ? PEER_GAP_MAX : style.gap)
+    const breakGap = Math.max(columnMinimum, mode === 'lanes' || mode === 'flow' && horizontal ? PEER_GAP_MAX : style.gap)
     const w = Math.max(0, ...headings.map(b => b.width), widths.reduce((a, b) => a + b, 0) + Math.max(0, widths.filter(Boolean).length - 1) * breakGap)
     return { width: w, height: heights.reduce((a, b) => a + b, 0) + Math.max(0, rows.length - 1) * rowGap, draw(x: number, y: number) {
       rows.forEach((row, r) => {
@@ -219,14 +321,14 @@ export async function composeCluster(request: ComposeRequest, context: ComposeCo
         for (const [a, b] of pairs(row.filter(v => v?.card))) {
           const first = index.get(a.id)!, second = index.get(b.id)!
           record('peer_row_alignment_px', [a.id, b.id], Math.abs(first.y - second.y), undefined, 2)
-          record('peer_gap_px', [a.id, b.id], second.x - right(first), 32, row.indexOf(b) - row.indexOf(a) === 1 ? 64 : undefined)
+          record('peer_gap_px', [a.id, b.id], second.x - right(first), 32, row.indexOf(b) - row.indexOf(a) === 1 ? PEER_GAP_MAX : undefined)
         }
         if (r && !headings.includes(row[0]) && !headings.includes(rows[r - 1][0])) row.forEach((b, c) => {
           const a = rows[r - 1][c]
           if (!a?.card || !b?.card) return
           const first = index.get(a.id)!, second = index.get(b.id)!
           record('peer_column_alignment_px', [a.id, b.id], Math.abs(first.x - second.x), undefined, 2)
-          record('peer_gap_px', [a.id, b.id], second.y - bottom(first), 32, 64)
+          record('peer_gap_px', [a.id, b.id], second.y - bottom(first), 32, PEER_GAP_MAX)
         })
         y += heights[r] + rowGap
       })
@@ -239,7 +341,8 @@ export async function composeCluster(request: ComposeRequest, context: ComposeCo
   if (!elements.length) return { elements, bounds: null }
 
   const routes: Point[][] = []
-  for (const item of items) if (item.kind === 'connection') {
+  const links: RoutedConnection[] = []
+  for (const item of connections) {
     const a = index.get(item.from), b = index.get(item.to)
     if (!a || !b || a === b) throw new Error(`invalid endpoints for ${item.id}`)
     const blocks = elements.filter(e => e !== a && e !== b && e.type !== 'frame' && e.type !== 'arrow' && e.containerId !== a.id && e.containerId !== b.id)
@@ -267,29 +370,29 @@ export async function composeCluster(request: ComposeRequest, context: ComposeCo
     const binding = (target: Element) => ({ elementId: target.id, focus: 0, gap: 1, fixedPoint: null })
     Object.assign(arrow, { points: route.points.map(([px, py]) => [px - x, py - y]), startBinding: binding(a), endBinding: binding(b), startArrowhead: null, endArrowhead: 'arrow', lastCommittedPoint: null, elbowed: false })
     for (const node of [a, b]) node.boundElements.push({ id: arrow.id, type: 'arrow' })
-    if (item.label) {
-      const label = measure(item.id, item.label, pattern === 'lanes' ? 12 : 16, 144, 2)
-      const frame = elements.find(e => e.id === arrow.frameId)
-      const spots = segments(route.points).flatMap(([p, q]) => {
-        const x = (p[0] + q[0] - label.width) / 2, y = (p[1] + q[1] - label.height) / 2
-        const vertical = [[Math.max(p[0], q[0], right(a), right(b)) + 24, y], [Math.min(p[0], q[0], a.x, b.x) - label.width - 24, y]]
-        const horizontal = [[x, Math.min(p[1], q[1]) - label.height - 12], [x, Math.max(p[1], q[1], bottom(a), bottom(b)) + 24]]
-        const near = p[0] === q[0] ? [[p[0] + 8, y], [p[0] - label.width - 8, y]]
-          : p[1] === q[1] ? [[x, p[1] - label.height - 8], [x, p[1] + 8]] : []
-        return [...near, ...(Math.abs(p[0] - q[0]) > Math.abs(p[1] - q[1]) ? [...horizontal, ...vertical] : [...vertical, ...horizontal])]
-      }).map(([x, y]) => ({ x: Math.round(x), y: Math.round(y), width: label.width, height: label.height }))
-      const spot = spots.find(spot => (!frame || within(spot, frame)) && !elements.some(e => e.type !== 'frame' && e.type !== 'arrow' && overlap(expand(spot, 12), expand(e, 12))) && !routes.some(route => segments(route).some(([p, q]) => hits(p, q, expand(spot, 4)))))
-      record('connection_label_slots', [item.id], Number(Boolean(spot)), 1)
-      if (spot) text(item, 'connection-label', 'muted', label, spot.x, spot.y).frameId = arrow.frameId
-    }
+    links.push({ item, arrow, endpoints: [a, b], points: route.points })
   }
-  reject('shorten the connection label or choose a pattern with clearer routes')
+  reject('choose a pattern with clearer routes')
+  // The shaft corridor needs less whitespace than unrelated elements; only its own endpoints share it.
+  const labelEndpoints = new Map<Element, Element[]>()
+  for (const link of links) if (link.item.label) {
+    const attachment = attachConnectionLabel(link, pattern === 'lanes' ? 12 : 16, advance, elements, routes)
+    if (!attachment.spot) return { failures: attachment.metrics, baseGap: style.gap }
+    const { spot, label } = attachment
+    const placed = text(link.item, 'connection-label', 'muted', label, spot.x, spot.y)
+    placed.frameId = link.arrow.frameId
+    labelEndpoints.set(placed, link.endpoints)
+  }
   for (const item of items) if (item.kind === 'group') {
     if (!item.members.length || item.members.some(id => !index.has(id))) throw new Error(`invalid group ${item.id}`)
     for (const e of elements) if (item.members.includes(e.customData.board.semanticId)) e.groupIds.push(`${request.id}:${item.id}`)
   }
   const visible = elements.filter(e => e.type !== 'frame' && e.type !== 'arrow' && !e.containerId)
-  for (const [a, b] of pairs(visible)) record('expanded_overlap_px2', [a.id, b.id], overlap(expand(a, 12), expand(b, 12)), undefined, 0)
+  for (const [a, b] of pairs(visible)) {
+    const endpoint = labelEndpoints.get(a)?.includes(b) || labelEndpoints.get(b)?.includes(a)
+    const padding = endpoint ? LABEL_ENDPOINT_CLEARANCE / 2 : MARGIN / 2
+    record('expanded_overlap_px2', [a.id, b.id], overlap(expand(a, padding), expand(b, padding)), undefined, 0)
+  }
   for (const e of elements) if (e.frameId) record('outside_frame', [e.id, e.frameId], Number(!within(e.type === 'arrow' ? enclosing((e.points as Point[]).map(([x, y]) => ({ x: x + e.x, y: y + e.y, width: 0, height: 0 }))) : e, elements.find(frame => frame.id === e.frameId)!)), undefined, 0)
   const local = enclosing([...elements.filter(e => e.type !== 'arrow'), ...routes.flat().map(([x, y]) => ({ x, y, width: 0, height: 0 }))])
   // The layout envelope includes its intentional white-space margin; no invisible elements are emitted.
