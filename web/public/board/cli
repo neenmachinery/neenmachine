@@ -850,7 +850,8 @@ def main():
 
 def report(exc, json_mode):
     if json_mode:
-        emit(exc.error, True)
+        sys.stderr.buffer.write(json_line(exc.error))
+        sys.stderr.buffer.flush()
     else:
         print(json.dumps(exc.error, ensure_ascii=False), file=sys.stderr)
     print(f"board: {exc.error['detail']} fix: {exc.fix}", file=sys.stderr)

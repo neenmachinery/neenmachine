@@ -177,6 +177,7 @@ def test_commands(fake, args, method, suffix, payload):
     output = run(*args, pre=options)
     assert output.returncode == 0, output.stderr
     assert json.loads(output.stdout) == {"result": True}
+    assert output.stderr == b""
     assert requests == [(method, suffix, "worker" if options else None, payload)]
 
 
@@ -237,9 +238,14 @@ def test_configure_read_versioned_image_and_apply(fake, tmp_path):
 def test_author_required(fake, args):
     _, requests, _, run = fake
     result = run(args[0], BID, *args[1:])
-    assert (
-        result.returncode == 2 and json.loads(result.stdout)["code"] == "missing_author"
-    )
+    assert result.returncode == 2
+    detail = "agent author is required for this command."
+    assert error_json(result, "set --as NAME or BOARD_AUTHOR.") == {
+        "ok": False,
+        "status": None,
+        "code": "missing_author",
+        "detail": detail,
+    }
     assert not requests
 
 
@@ -270,9 +276,8 @@ def test_file_validation(fake, tmp_path, raw):
         "edit",
         pre=("--as", "worker"),
     )
-    assert (
-        result.returncode == 2 and json.loads(result.stdout)["code"] == "invalid_file"
-    )
+    assert result.returncode == 2
+    assert error_json(result)["code"] == "invalid_file"
     assert not requests
 
 
@@ -288,8 +293,18 @@ def test_file_validation(fake, tmp_path, raw):
 def test_removed_commands_are_usage_errors(fake, args):
     _, requests, _, run = fake
     result = run(*args)
-    assert result.returncode == 2 and json.loads(result.stdout)["code"] == "usage"
+    assert result.returncode == 2
+    assert error_json(result)["code"] == "usage"
     assert not requests
+
+
+def error_json(result, fix=None):
+    assert result.stdout == b""
+    error_line, recovery = result.stderr.decode().splitlines()
+    error = json.loads(error_line)
+    if fix is not None:
+        assert recovery == f"board: {error['detail']} fix: {fix}"
+    return error
 
 
 @pytest.mark.parametrize(
@@ -335,14 +350,13 @@ def test_errors_preserve_all_safe_fields(fake, status, code, exit_code, fix):
         "undo", BID, "--presence", PID, "--operation", "edit", pre=("--as", "worker")
     )
     assert result.returncode == exit_code
-    assert json.loads(result.stdout) == {
+    assert error_json(result, fix) == {
         "ok": False,
         "status": status,
         "code": code,
         "detail": "exact",
         **fields,
     }
-    assert result.stderr.decode() == f"board: exact fix: {fix}\n"
 
 
 def test_watch_sigint_exits_successfully(monkeypatch, tmp_path):
@@ -460,5 +474,6 @@ def test_watch_terminal_errors(fake, status, code, exit_code):
     result = run(
         "watch", BID, "--presence", PID, "--after", "1", pre=("--as", "worker")
     )
-    assert result.returncode == exit_code and json.loads(result.stdout)["code"] == code
+    assert result.returncode == exit_code
+    assert error_json(result)["code"] == code
     assert len(records) == 1
