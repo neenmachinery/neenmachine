@@ -3,7 +3,8 @@
 import json
 import logging
 import math
-from asyncio import to_thread
+import re
+from asyncio import get_running_loop, to_thread
 from contextlib import asynccontextmanager
 from typing import Annotated
 
@@ -14,20 +15,20 @@ from nm_core.logging import configure_logging
 from nm_core.web import install_guard
 from pydantic import BaseModel, ValidationError
 
-from . import storage
+from . import collaboration, migration
 from .model import (
     MAX_INTEGER,
-    ApplyStructure,
+    Apply,
     Author,
     BoardCreate,
     BoardError,
-    FinishTurn,
-    HumanSave,
-    VersionRequest,
+    PresenceMetadata,
+    Undo,
 )
+from .presence import Presence
 from .render import font_manifest, render_png
-from .scene import MAX_SCENE_BYTES
-from .stream import EventStream, Notifier
+from .scene import MAX_REQUEST_BYTES
+from .stream import Notifier
 
 logger = logging.getLogger("nm_core.board")
 MAX_INTEGER_DIGITS = len(str(MAX_INTEGER))
@@ -37,50 +38,46 @@ MAX_INTEGER_DIGITS = len(str(MAX_INTEGER))
 async def lifespan(app: FastAPI):
     configure_logging("board")
     await to_thread(font_manifest)
-    await to_thread(storage.initialize)
-    app.state.notifier = Notifier()
+    try:
+        cleanup = await to_thread(migration.migrate)
+    except migration.MigrationError:
+        raise
+    except Exception:  # noqa: BLE001 - ASGI logs startup exceptions, including their causes.
+        raise RuntimeError("board migration failed") from None
+    loop = get_running_loop()
+    app.state.presence = Presence(loop.time, loop.call_later)
+    app.state.notifier = Notifier(app.state.presence)
+    logger.info(
+        "board startup ready: orphan_cleanup=%d schema=v2 integrity=ok foreign_keys=ok",
+        len(cleanup),
+    )
     try:
         yield
     finally:
         app.state.notifier.close()
+        app.state.presence.close()
 
 
 app = FastAPI(lifespan=lifespan, openapi_url=None, redirect_slashes=False)
 install_guard(app)
 api = APIRouter(prefix="/board/api")
+board = APIRouter(prefix="/boards/{board_id}")
 
 
 @app.middleware("http")
 async def no_store(request: Request, call_next):
     response = await call_next(request)
-    if (
-        request.method == "PUT"
-        and request.url.path.startswith("/board/api/boards/")
-        and request.url.path.endswith(("/human", "/structure"))
-        and response.status_code == 413
-    ):
-        body = b"".join([chunk async for chunk in response.body_iterator])
-        if body in {b"Content Too Large", b'{"detail":"Content Too Large"}'}:
-            response = JSONResponse(
-                {
-                    "code": "board_too_large",
-                    "detail": (
-                        "human request exceeds the 2 MiB limit."
-                        if request.url.path.endswith("/human")
-                        else "semantic request exceeds the 2 MiB limit."
-                    ),
-                },
-                status_code=413,
-            )
-        else:
-            response = Response(body, status_code=413, headers=dict(response.headers))
     response.headers["Cache-Control"] = "no-store"
     return response
 
 
 @app.exception_handler(BoardError)
 async def board_error(request: Request, exc: BoardError):
-    return JSONResponse(exc.body, status_code=exc.status)
+    return JSONResponse(
+        exc.body,
+        status_code=exc.status,
+        headers={"Retry-After": "1"} if exc.body["code"] == "database_busy" else None,
+    )
 
 
 def _validation_detail(errors: list[dict]) -> str:
@@ -88,7 +85,7 @@ def _validation_detail(errors: list[dict]) -> str:
     for error in errors:
         location = ".".join(str(part) for part in error["loc"] if part != "body")
         details.append(f"{location}: {error['msg']}" if location else error["msg"])
-    return "; ".join(details)
+    return "; ".join(details).encode("utf-8", "backslashreplace").decode()
 
 
 @app.exception_handler(RequestValidationError)
@@ -166,9 +163,16 @@ def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]
 async def _mutation_payload[PayloadModel: BaseModel](
     request: Request, model: type[PayloadModel]
 ) -> PayloadModel:
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > MAX_REQUEST_BYTES:
+            raise BoardError(
+                413, "board_too_large", "board request exceeds the 2 MiB limit."
+            )
+        raw.extend(chunk)
     try:
         parsed = json.loads(
-            await request.body(),
+            raw.decode("utf-8"),
             parse_int=_bounded_int,
             parse_float=_bounded_float,
             parse_constant=_reject_constant,
@@ -180,12 +184,19 @@ async def _mutation_payload[PayloadModel: BaseModel](
         raise BoardError(
             422,
             "invalid_request",
-            f"request body contains duplicate key {exc.args[0]}.",
+            f"request body contains duplicate key {exc.args[0].encode('utf-8', 'backslashreplace').decode()}.",
         ) from exc
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (UnicodeError, ValueError, RecursionError) as exc:
         raise BoardError(
             422, "invalid_request", "request body must be valid JSON."
         ) from exc
+    if model is PresenceMetadata:
+        try:
+            json.dumps(parsed, ensure_ascii=False).encode()
+        except UnicodeError as exc:
+            raise BoardError(
+                422, "invalid_request", "request body must be valid Unicode."
+            ) from exc
     try:
         return model.model_validate(parsed)
     except ValidationError as exc:
@@ -208,7 +219,7 @@ Actor = Annotated[Author, Depends(_author)]
 JsonOnly = Annotated[None, Depends(_json_only)]
 Limit = Annotated[int, Query(ge=1, le=50)]
 Offset = Annotated[int, Query(ge=0, le=MAX_INTEGER)]
-Version = Annotated[int, Query(ge=1, le=MAX_INTEGER)]
+Version = Annotated[int, Query(ge=0, le=MAX_INTEGER)]
 
 
 @app.get("/board/healthz")
@@ -216,149 +227,76 @@ def healthz():
     return {"status": "ok"}
 
 
-@api.get("/boards")
+def _single_query(request: Request) -> None:
+    for name in request.query_params:
+        if len(request.query_params.getlist(name)) != 1:
+            raise BoardError(422, "invalid_request", f"{name}: must be supplied once")
+
+
+@api.get("/boards", dependencies=[Depends(_single_query)])
 def boards(limit: Limit = 50, offset: Offset = 0):
-    return storage.list_boards(limit, offset)
+    return collaboration.list_boards(limit, offset)
 
 
 @api.post("/boards", status_code=201)
 async def create_board(request: Request, author: Actor, content_type: JsonOnly):
     payload = await _mutation_payload(request, BoardCreate)
-    return await app.state.notifier.write(storage.create_board, payload.title, author)
+    return await to_thread(collaboration.create, payload.title, author)
 
 
-@api.get("/boards/{board_id}/document")
-def document(board_id: str):
-    return storage.get_document(board_id)
-
-
-@api.put("/boards/{board_id}/human", max_body_size=MAX_SCENE_BYTES)
-async def save_human(
-    board_id: str, request: Request, author: Actor, content_type: JsonOnly
-):
-    payload = await _mutation_payload(request, HumanSave)
-    return await app.state.notifier.write(
-        storage.save_human, board_id, payload.version, payload.elements, author
+@board.get("/scene")
+async def scene(board_id: str):
+    return await to_thread(
+        collaboration.scene, board_id, app.state.presence.snapshot(board_id)
     )
 
 
-@api.get("/boards/{board_id}/read")
-def read_board(board_id: str):
-    return storage.read_board(board_id)
-
-
-@api.post("/boards/{board_id}/handoff")
-async def handoff(
-    board_id: str, request: Request, author: Actor, content_type: JsonOnly
-):
-    payload = await _mutation_payload(request, VersionRequest)
-    return await app.state.notifier.write(
-        storage.handoff, board_id, payload.version, author
+@board.get("/read")
+async def read(board_id: str):
+    return await to_thread(
+        collaboration.read, board_id, app.state.presence.snapshot(board_id)
     )
 
 
-@api.post("/boards/{board_id}/turns/{turn_id}/claim")
-async def claim(
-    board_id: str, turn_id: str, request: Request, author: Actor, content_type: JsonOnly
-):
-    payload = await _mutation_payload(request, VersionRequest)
-    return await app.state.notifier.write(
-        storage.claim, board_id, turn_id, payload.version, author
+async def _accepted(board_id, write, *args):
+    result = await app.state.notifier.write(board_id, write, board_id, *args)
+    return {key: value for key, value in result.items() if key != "elements"}
+
+
+@board.post("/apply")
+async def apply(board_id: str, request: Request, author: Actor, content_type: JsonOnly):
+    payload = await _mutation_payload(request, Apply)
+    _agent_presence(board_id, payload.presence_id, author)
+    return await _accepted(
+        board_id, collaboration.apply, author, payload.operations, payload.summary
     )
 
 
-@api.put("/boards/{board_id}/structure", max_body_size=MAX_SCENE_BYTES)
-async def apply_structure(
-    board_id: str, request: Request, author: Actor, content_type: JsonOnly
-):
-    payload = await _mutation_payload(request, ApplyStructure)
-    return await app.state.notifier.write(
-        storage.apply_structure,
-        board_id,
-        payload.version,
-        payload.turn_id,
-        payload.structure_text,
-        payload.summary,
-        author,
-    )
-
-
-@api.post("/boards/{board_id}/turns/{turn_id}/finish")
-async def finish(
-    board_id: str, turn_id: str, request: Request, author: Actor, content_type: JsonOnly
-):
-    payload = await _mutation_payload(request, FinishTurn)
-    return await app.state.notifier.write(
-        storage.finish, board_id, turn_id, payload.version, payload.summary, author
-    )
-
-
-@api.post("/boards/{board_id}/turns/{turn_id}/take-back")
-async def take_back(
-    board_id: str, turn_id: str, request: Request, author: Actor, content_type: JsonOnly
-):
-    payload = await _mutation_payload(request, VersionRequest)
-    return await app.state.notifier.write(
-        storage.take_back, board_id, turn_id, payload.version, author
-    )
-
-
-@api.post("/boards/{board_id}/turns/{turn_id}/undo")
+@board.post("/operations/{operation_id}/undo")
 async def undo(
-    board_id: str, turn_id: str, request: Request, author: Actor, content_type: JsonOnly
+    board_id: str,
+    operation_id: str,
+    request: Request,
+    author: Actor,
+    content_type: JsonOnly,
 ):
-    payload = await _mutation_payload(request, VersionRequest)
-    return await app.state.notifier.write(
-        storage.undo, board_id, turn_id, payload.version, author
-    )
+    payload = await _mutation_payload(request, Undo)
+    _agent_presence(board_id, payload.presence_id, author)
+    return await _accepted(board_id, collaboration.undo, author, operation_id)
 
 
-def _stream_cursor(request: Request) -> int:
-    values = request.query_params.getlist("after")
-    if (
-        len(values) != 1
-        or not values[0]
-        or not values[0].isascii()
-        or not values[0].isdigit()
-        or len(values[0]) > MAX_INTEGER_DIGITS
-    ):
-        raise BoardError(
-            400,
-            "bad_cursor",
-            "stream after must be one non-negative decimal SQLite integer.",
-        )
-    after = int(values[0])
-    if after > MAX_INTEGER:
-        raise BoardError(
-            400,
-            "bad_cursor",
-            "stream after must be one non-negative decimal SQLite integer.",
-        )
-    return after
-
-
-@api.get("/stream")
-async def stream(request: Request, board_id: str = Query(min_length=1)):
-    after = _stream_cursor(request)
-    initial = await to_thread(storage.stream_batch, board_id, after)
-    return EventStream(
-        app.state.notifier.events(board_id, after, initial),
-        media_type="text/event-stream",
-    )
-
-
-@api.get("/boards/{board_id}/history")
+@board.get("/history", dependencies=[Depends(_single_query)])
 def history(
     board_id: str,
     limit: Limit = 50,
     before: int | None = Query(default=None, ge=1, le=MAX_INTEGER),
 ):
-    return storage.history(board_id, limit, before)
+    return collaboration.history(board_id, limit, before)
 
 
-@api.get("/boards/{board_id}/render.png")
+@board.get("/render.png", dependencies=[Depends(_single_query)])
 def render(board_id: str, version: Version):
-    elements = storage.render_source(board_id, version)
+    elements = collaboration.render_source(board_id, version)
     png, _ = render_png(elements)
     return Response(
         png,
@@ -370,4 +308,73 @@ def render(board_id: str, version: Version):
     )
 
 
+def _agent_presence(board_id, identifier, author):
+    if author.kind == "agent":
+        app.state.presence.require(board_id, identifier, author)
+
+
+async def _metadata(board_id, request):
+    payload = await _mutation_payload(request, PresenceMetadata)
+    metadata = payload.model_dump()
+    cursor = await to_thread(
+        collaboration.presence_context, board_id, metadata["focus"], metadata["target"]
+    )
+    return metadata, cursor
+
+
+@board.post("/presence", status_code=201)
+async def create_presence(
+    board_id: str, request: Request, author: Actor, content_type: JsonOnly
+):
+    metadata, cursor = await _metadata(board_id, request)
+    presence = app.state.presence.create(board_id, author, metadata)
+    return {
+        "presence_id": presence["presence_id"],
+        "cursor": cursor,
+        "presence": presence,
+    }
+
+
+@board.patch("/presence/{presence_id}")
+async def update_presence(
+    board_id: str,
+    presence_id: str,
+    request: Request,
+    author: Actor,
+    content_type: JsonOnly,
+):
+    app.state.presence.require(board_id, presence_id, author)
+    metadata, _ = await _metadata(board_id, request)
+    return app.state.presence.update(board_id, presence_id, author, metadata)
+
+
+@board.delete("/presence/{presence_id}")
+async def done(board_id: str, presence_id: str, author: Actor):
+    return app.state.presence.done(board_id, presence_id, author)
+
+
+def _after(request):
+    values = request.query_params.getlist("after")
+    if len(values) == 1 and re.fullmatch(r"[0-9]+", values[0]):
+        digits = values[0].lstrip("0") or "0"
+        if len(digits) <= MAX_INTEGER_DIGITS and int(digits) <= MAX_INTEGER:
+            return int(digits)
+    raise BoardError(
+        400,
+        "bad_cursor",
+        "watch after must be one non-negative decimal SQLite integer.",
+    )
+
+
+@board.get("/watch")
+async def watch(board_id: str, request: Request, author: Actor):
+    after = _after(request)
+    _single_query(request)
+    identifier = request.query_params.get("presence_id")
+    app.state.presence.require(board_id, identifier, author)
+    current = await to_thread(collaboration.watch_cursor, board_id, after)
+    return app.state.notifier.connect(board_id, identifier, author, after, current)
+
+
+api.include_router(board)
 app.include_router(api)

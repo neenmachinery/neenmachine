@@ -17,7 +17,6 @@
     "@excalidraw/excalidraw": "0.18.1",
     "@resvg/resvg-js": "2.6.2",
     "@tanstack/react-query": "5.108.4",
-    "elkjs": "0.12.2",
     "hast-util-to-jsx-runtime": "^2.3.7",
     "highlight.js": "^11.12.0",
     "mermaid": "^12.4.1",
@@ -43,5 +42,8 @@
     "postcss-selector-parser": "7.1.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.0"
+  },
+  "patchedDependencies": {
+    "@excalidraw/excalidraw@0.18.1": "patches/@excalidraw%2Fexcalidraw@0.18.1.patch"
   }
 }

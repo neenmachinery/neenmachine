@@ -51,16 +51,26 @@ def _destination(data: Path, configured: str | None):
         os.close(fd)
 
 
+def set_timestamp(name: str) -> datetime | None:
+    """Parse a published backup set name; reject pending or malformed names."""
+    match = _SET.fullmatch(name)
+    if match is not None:
+        try:
+            return datetime.strptime(match[1], _STAMP).replace(tzinfo=UTC)
+        except ValueError:
+            pass
+    return None
+
+
 def _complete_sets(fd: int) -> list[tuple[datetime, str]]:
     sets = []
     for name in os.listdir(fd):
-        match = _SET.fullmatch(name)
-        if match is None:
+        stamp = set_timestamp(name)
+        if stamp is None:
             continue
         try:
-            stamp = datetime.strptime(match[1], _STAMP).replace(tzinfo=UTC)
             mode = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
-        except (ValueError, FileNotFoundError):
+        except FileNotFoundError:
             continue
         if stat.S_ISDIR(mode):
             sets.append((stamp, name))

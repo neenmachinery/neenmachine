@@ -194,8 +194,9 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (!paletteKey(event)) return
-      // Suppress the browser shortcut even when a dialog is open.
+      // Reserve this shortcut before embedded editors and the browser can act on it.
       event.preventDefault()
+      event.stopPropagation()
       if (event.repeat || underModal()) return
       setOpen(false)
       setPalette(true)

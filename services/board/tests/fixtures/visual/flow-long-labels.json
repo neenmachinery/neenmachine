@@ -1,0 +1,58 @@
+{
+  "intent": "NM-37: keep the original wrapped live labels and show the exact tight two-node submit handoff.",
+  "request": {
+    "id": "flow-long-labels",
+    "pattern": "flow",
+    "seed": 37,
+    "items": [
+      {
+        "id": "hi",
+        "kind": "node",
+        "text": "hello back from zeta"
+      },
+      {
+        "id": "note",
+        "kind": "node",
+        "text": "your turn again whenever you like",
+        "shape": "ellipse"
+      },
+      {
+        "id": "c1",
+        "kind": "connection",
+        "from": "hi",
+        "to": "note"
+      }
+    ]
+  },
+  "human": [],
+  "companion": {
+    "id": "post-merge-submit",
+    "pattern": "flow",
+    "seed": 37,
+    "placement": {
+      "side": "right",
+      "anchors": [
+        "flow-long-labels"
+      ]
+    },
+    "items": [
+      {
+        "id": "draft",
+        "kind": "node",
+        "text": "Draft proposal"
+      },
+      {
+        "id": "review",
+        "kind": "node",
+        "text": "Review decision"
+      },
+      {
+        "id": "submit",
+        "kind": "connection",
+        "from": "draft",
+        "to": "review",
+        "label": "submit"
+      }
+    ]
+  }
+}

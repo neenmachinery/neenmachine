@@ -1,10 +1,12 @@
+import { LayoutQualityError } from './boardCompositor'
+import { BOARD_FONT_FAMILY } from './boardFont'
 import { Resvg } from '@resvg/resvg-js'
 
 declare const Bun: {
   stdin: { arrayBuffer(): Promise<ArrayBuffer> }
   file(path: string): { arrayBuffer(): Promise<ArrayBuffer> }
 }
-declare const process: { stdout: { write(value: Uint8Array): void }; exitCode?: number }
+declare const process: { argv: string[]; stdout: { write(value: Uint8Array): void }; exitCode?: number }
 
 const MAX_INPUT_BYTES = 4 * 1024 * 1024
 const MAX_OUTPUT_BYTES = 5 * 1024 * 1024
@@ -78,7 +80,6 @@ globalObject.SVGElement = MiniNode
 globalObject.HTMLCanvasElement = MiniCanvas
 globalObject.FontFace = class { family: string; constructor(family: string) { this.family = family } load() { return Promise.resolve(this) } }
 globalObject.Path2D = class { constructor(_path?: string) {} }
-globalObject.fetch = () => { throw new Error('network is disabled in the board renderer') }
 
 const allowedTags = new Set(['svg', 'defs', 'clipPath', 'mask', 'g', 'rect', 'ellipse', 'path', 'text'])
 const allowedAttributes = new Set([
@@ -179,7 +180,7 @@ function replaceUnsupportedSvgText(svg: string, ranges: [number, number][]): { s
   const unique = [...new Set(unsupported)].sort((a, b) => a - b)
   const warning: Warning = {
     code: 'unsupported_glyphs',
-    detail: `image replaced ${replacementCount} unsupported ${replacementCount === 1 ? 'character' : 'characters'}; read exact text in structure_text and human_summary.text_content`,
+    detail: `image replaced ${replacementCount} unsupported ${replacementCount === 1 ? 'character' : 'characters'}; read exact text in the board element manifest`,
     code_points: unique.slice(0, 32).map(value => `U+${value.toString(16).toUpperCase().padStart(4, '0')}`),
     replacement_count: replacementCount,
   }
@@ -215,10 +216,11 @@ function validateRasterOutput(png: Uint8Array, width: number, height: number): v
   if (png.byteLength > MAX_OUTPUT_BYTES || ![137, 80, 78, 71, 13, 10, 26, 10].every((byte, index) => png[index] === byte)) throw new Error('renderer output is not a bounded PNG')
 }
 
-export async function renderBoard(inputBytes: Uint8Array): Promise<{ png: Uint8Array; warnings: Warning[]; pixels: Uint8Array; width: number; height: number; svg: string }> {
+export async function renderBoard(inputBytes: Uint8Array, checkCandidate: boolean | string[] = false): Promise<{ png: Uint8Array; warnings: Warning[]; pixels: Uint8Array; width: number; height: number; svg: string }> {
   const input = parseInput(inputBytes)
   const manifest = await loadManifest(input.font_path)
   const excalidraw = await import('@excalidraw/excalidraw')
+  Object.assign(excalidraw.FONT_FAMILY, { 'Noto Sans': BOARD_FONT_FAMILY })
   const svgNode = await excalidraw.exportToSvg({
     elements: input.elements as never,
     appState: { exportBackground: true, viewBackgroundColor: '#ffffff', exportScale: input.scale, exportEmbedScene: false, frameRendering: { enabled: true, name: true, outline: true, clip: true } },
@@ -235,11 +237,32 @@ export async function renderBoard(inputBytes: Uint8Array): Promise<{ png: Uint8A
   const withoutNamespace = serialized.replace(' xmlns="http://www.w3.org/2000/svg"', '')
   if (/<!|<\?|<script|<foreignObject|\son[a-z]+=|\b(?:href|src)=|https?:|file:|data:/i.test(withoutNamespace)) throw new Error('unsafe content survived export sanitizer')
   const replaced = replaceUnsupportedSvgText(serialized, manifest.cmap_ranges)
-  const renderer = new Resvg(replaced.svg, {
-    fitTo: { mode: 'original' },
+  const options = {
+    fitTo: { mode: 'original' as const },
     font: { fontFiles: [input.font_path], loadSystemFonts: false, defaultFontFamily: 'Noto Sans' },
-    logLevel: 'off',
-  })
+    logLevel: 'off' as const,
+  }
+  if (checkCandidate) {
+    const labels = input.elements.filter(e => (checkCandidate === true || checkCandidate.includes(String(e.id))) && e.type === 'text' && e.fontFamily === BOARD_FONT_FAMILY && e.containerId)
+    const metrics = []
+    for (const label of labels) {
+      const owner = input.elements.find(e => e.id === label.containerId)!
+      const sample = await excalidraw.exportToSvg({ elements: [{ ...label, containerId: null, frameId: null }] as never, files: {}, skipInliningFonts: true }) as unknown as MiniNode
+      const lines = sanitizeExport(sample).match(/<text\b[^>]*>[^<]*<\/text>/g) ?? []
+      const ink = new Resvg(replaceUnsupportedSvgText(`<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024"><g transform="translate(64 64)">${lines.join('')}</g></svg>`, manifest.cmap_ranges).svg, options).innerBBox()
+      if (!ink) continue
+      const [x, y, width, height] = [label.x, label.y, owner.width, owner.height] as number[]
+      const left = x + ink.x - 64 - (owner.x as number), top = y + ink.y - 64 - (owner.y as number)
+      const inset = owner.type === 'ellipse' ? (1 - Math.SQRT1_2) / 2 : owner.type === 'diamond' ? .25 : 0
+      const horizontal = Math.min(left, width - left - ink.width) - width * inset
+      const vertical = Math.min(top, height - top - ink.height) - height * inset
+      for (const [metric, actual] of [['rendered_ink_horizontal_padding_px', horizontal], ['rendered_ink_vertical_padding_px', vertical]] as const) {
+        if (actual < 0) metrics.push({ metric, ids: [String(label.id), String(owner.id)], actual, minimum: 0 })
+      }
+    }
+    if (metrics.length) throw new LayoutQualityError(metrics, 'split the label or use a larger card')
+  }
+  const renderer = new Resvg(replaced.svg, options)
   if (renderer.width !== width || renderer.height !== height) throw new Error('intrinsic SVG dimensions differ from the export')
   const rendered = renderer.render()
   const png = new Uint8Array(rendered.asPng())
@@ -249,10 +272,20 @@ export async function renderBoard(inputBytes: Uint8Array): Promise<{ png: Uint8A
 
 async function main(): Promise<void> {
   try {
-    const result = await renderBoard(new Uint8Array(await Bun.stdin.arrayBuffer()))
+    // Only the dedicated renderer process owns this guard.
+    Object.defineProperty(globalThis, 'fetch', {
+      value: () => { throw new Error('network is disabled in the board renderer') },
+      writable: false,
+      configurable: false,
+    })
+    const result = await renderBoard(new Uint8Array(await Bun.stdin.arrayBuffer()), process.argv[2] === 'check-candidate' ? (process.argv[3] ? JSON.parse(process.argv[3]) as string[] : true) : false)
     console.error(JSON.stringify({ warnings: result.warnings, width: result.width, height: result.height }))
     process.stdout.write(result.png)
   } catch (error) {
+    if (error instanceof LayoutQualityError) {
+      console.error(JSON.stringify({ quality: { metrics: error.metrics, fix: error.fix } }))
+      return
+    }
     console.error(JSON.stringify({ error: 'render_unavailable', detail: error instanceof Error ? error.message : 'unknown raster failure' }))
     process.exitCode = 1
   }

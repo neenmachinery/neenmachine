@@ -12,7 +12,6 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from .identity import semantic_identity
 from .model import BoardError
 from .scene import PADDING, scene_bounds
 
@@ -112,7 +111,7 @@ def image_warnings(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
     count = len(unsupported)
     warning: dict[str, Any] = {
         "code": "unsupported_glyphs",
-        "detail": f"image replaced {count} unsupported {'character' if count == 1 else 'characters'}; read exact text in structure_text and human_summary.text_content",
+        "detail": f"image replaced {count} unsupported {'character' if count == 1 else 'characters'}; read exact text in the board element manifest",
         "code_points": [f"U+{value:04X}" for value in unique[:32]],
         "replacement_count": count,
     }
@@ -140,8 +139,13 @@ def _render_scale(elements: list[dict[str, Any]], requested: float | None) -> fl
 
 
 def render_png(
-    elements: list[dict[str, Any]], *, scale: float | None = None
+    elements: list[dict[str, Any]],
+    *,
+    scale: float | None = None,
+    check_candidate: bool = False,
+    candidate_ids: list[str] | None = None,
 ) -> tuple[bytes, list[dict[str, Any]]]:
+    check_candidate = check_candidate or bool(candidate_ids)
     export_scale = _render_scale(elements, scale)
     bun = shutil.which("bun")
     if bun is None:
@@ -155,6 +159,7 @@ def render_png(
             "font_path": str(_assets() / "NotoSans-Regular-v2.015.ttf"),
             "scale": export_scale,
         },
+        ensure_ascii=False,
         separators=(",", ":"),
     ).encode()
     if len(payload) > _MAX_INPUT:
@@ -167,7 +172,12 @@ def render_png(
             tempfile.TemporaryFile() as stderr_file,
         ):
             process = subprocess.Popen(
-                [bun, "web/src/boardRasterCli.ts"],
+                [
+                    bun,
+                    "web/src/boardRasterCli.ts",
+                    *(["check-candidate"] if check_candidate else []),
+                    *([json.dumps(candidate_ids)] if candidate_ids else []),
+                ],
                 cwd=repo,
                 env={"PATH": os.environ.get("PATH", "")},
                 stdin=subprocess.PIPE,
@@ -193,6 +203,18 @@ def render_png(
         raise BoardError(
             503, "render_unavailable", "board renderer could not start; retry shortly."
         ) from exc
+    if check_candidate and not stdout and process.returncode == 0:
+        try:
+            diagnostics = json.loads(stderr)
+        except (ValueError, UnicodeError):
+            diagnostics = {}
+        if isinstance(diagnostics, dict) and "quality" in diagnostics:
+            raise BoardError(
+                422,
+                "layout_quality_failed",
+                "candidate text spills outside its owning shape",
+                fields=diagnostics["quality"],
+            )
     if (
         process.returncode != 0
         or stdout_size > _MAX_STDOUT
@@ -228,183 +250,3 @@ def render_png(
             "board renderer diagnostics did not match the document; retry shortly.",
         )
     return stdout, raster_warnings
-
-
-def _semantic_common(
-    board_id: str,
-    semantic_id: str,
-    role: str,
-    kind: str,
-    x: float,
-    y: float,
-    width: float,
-    height: float,
-) -> dict[str, Any]:
-    return {
-        **semantic_identity(board_id, semantic_id, role),
-        "type": kind,
-        "x": x,
-        "y": y,
-        "width": width,
-        "height": height,
-        "angle": 0,
-        "strokeColor": "#1f2023",
-        "backgroundColor": "transparent",
-        "fillStyle": "solid",
-        "strokeWidth": 1,
-        "strokeStyle": "solid",
-        "roughness": 0,
-        "opacity": 100,
-        "seed": 1,
-        "groupIds": [],
-        "frameId": None,
-        "roundness": None,
-        "boundElements": [],
-        "locked": True,
-    }
-
-
-def _semantic_text(
-    board_id: str,
-    semantic_id: str,
-    role: str,
-    value: str,
-    x: float,
-    y: float,
-    width: float,
-    height: float,
-) -> dict[str, Any]:
-    element = _semantic_common(board_id, semantic_id, role, "text", x, y, width, height)
-    element.update(
-        {
-            "fontSize": 20,
-            "fontFamily": 5,
-            "text": value,
-            "textAlign": "left",
-            "verticalAlign": "top",
-            "containerId": None,
-            "originalText": value,
-            "autoResize": True,
-            "lineHeight": 1.25,
-        }
-    )
-    return element
-
-
-def _compile_connection(
-    board_id: str, item: dict[str, Any], geometry: dict[str, Any]
-) -> list[dict[str, Any]]:
-    points = geometry["points"]
-    origin_x = min(point[0] for point in points)
-    origin_y = min(point[1] for point in points)
-    element = _semantic_common(
-        board_id,
-        item["id"],
-        "connection",
-        "arrow",
-        origin_x,
-        origin_y,
-        max(1, max(point[0] for point in points) - origin_x),
-        max(1, max(point[1] for point in points) - origin_y),
-    )
-    element.update(
-        {
-            "points": [[x - origin_x, y - origin_y] for x, y in points],
-            "lastCommittedPoint": None,
-            "startBinding": None,
-            "endBinding": None,
-            "startArrowhead": None,
-            "endArrowhead": "arrow",
-            "elbowed": False,
-        }
-    )
-    output = [element]
-    if item.get("label"):
-        output.append(
-            _semantic_text(
-                board_id,
-                item["id"],
-                "connection-label",
-                item["label"],
-                geometry["x"],
-                geometry["y"],
-                max(96, len(item["label"]) * 14),
-                26,
-            )
-        )
-    return output
-
-
-def _compiled_shape_kind(item: dict[str, Any]) -> str:
-    if item["kind"] in {"container", "group"}:
-        return "frame"
-    if item.get("shape") == "ellipse":
-        return "ellipse"
-    if item.get("shape") == "diamond":
-        return "diamond"
-    return "rectangle"
-
-
-def _compile_shape(
-    board_id: str, item: dict[str, Any], geometry: dict[str, Any]
-) -> list[dict[str, Any]]:
-    kind = _compiled_shape_kind(item)
-    shape = _semantic_common(
-        board_id,
-        item["id"],
-        item["kind"],
-        kind,
-        geometry["x"],
-        geometry["y"],
-        geometry["width"],
-        geometry["height"],
-    )
-    if kind == "frame":
-        shape.update(
-            {"name": item["label"], "strokeColor": "#777777", "strokeWidth": 2}
-        )
-        return [shape]
-    label = _semantic_text(
-        board_id,
-        item["id"],
-        "node-label",
-        item["label"],
-        geometry["x"] + 12,
-        geometry["y"] + 12,
-        max(72, geometry["width"] - 24),
-        30,
-    )
-    return [shape, label]
-
-
-def _compile_semantic_item(
-    board_id: str, item: dict[str, Any], geometry: dict[str, Any]
-) -> list[dict[str, Any]]:
-    if item["kind"] == "connection":
-        return _compile_connection(board_id, item, geometry)
-    if item["kind"] == "text":
-        return [
-            _semantic_text(
-                board_id,
-                item["id"],
-                "text",
-                item["text"],
-                geometry["x"],
-                geometry["y"],
-                geometry["width"],
-                geometry["height"],
-            )
-        ]
-    return _compile_shape(board_id, item, geometry)
-
-
-def semantic_elements(
-    board_id: str, structure: dict[str, Any], layout: dict[str, Any]
-) -> list[dict[str, Any]]:
-    """Compile persisted semantic geometry to locked Excalidraw export elements."""
-    semantic = {item["id"]: item for item in structure["items"]}
-    output: list[dict[str, Any]] = []
-    for geometry in layout.get("items", []):
-        item = semantic[geometry["id"]]
-        output.extend(_compile_semantic_item(board_id, item, geometry))
-    return output

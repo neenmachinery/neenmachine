@@ -5,7 +5,7 @@ type Id = { id?: string }
 
 // The last focus outside the notices: where focus goes back when an undo removes its notice.
 let beforeNotices: HTMLElement | null = null
-if (typeof document !== 'undefined') document.addEventListener('focusin', ({ target }) => {
+if (typeof globalThis.document?.addEventListener === 'function') document.addEventListener('focusin', ({ target }) => {
   if (target instanceof HTMLElement && !target.closest('[data-sonner-toaster]')) beforeNotices = target
 }, true)
 const focusBack = () => (beforeNotices?.isConnected ? beforeNotices : document.querySelector<HTMLElement>('main .list-column, main .finder-rows'))?.focus()
