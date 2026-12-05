@@ -2,7 +2,7 @@ import { CaptureUpdateAction, Excalidraw, FONT_FAMILY, restoreElements } from '@
 import type { Collaborator, ExcalidrawImperativeAPI, ExcalidrawProps, SocketId } from '@excalidraw/excalidraw/types'
 import type { ExcalidrawElement } from '@excalidraw/excalidraw/element/types'
 import '@excalidraw/excalidraw/index.css'
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useParams } from 'react-router'
 import { shortcuts } from '../shortcuts'
 import { elbowNotice, imageNotice, layerNotice, linkNotice } from '../boardScene'
@@ -15,9 +15,12 @@ import './board.css'
 Object.assign(FONT_FAMILY, { 'Noto Sans': BOARD_FONT_FAMILY })
 const font = new FontFace('Noto Sans', `url(${boardFont.href})`)
 document.fonts.add(font)
-const canvasActions = { loadScene: false, saveToActiveFile: false, export: false, saveAsImage: false, toggleTheme: false, hyperlink: false, toggleHyperlink: false, bringForward: false, bringToFront: false, sendBackward: false, sendToBack: false } as NonNullable<NonNullable<ExcalidrawProps['UIOptions']>['canvasActions']>
+const canvasActions = { loadScene: false, saveToActiveFile: false, export: false, saveAsImage: false, toggleTheme: false, toggleHyperlink: false, bringForward: false, bringToFront: false, sendBackward: false, sendToBack: false } as NonNullable<NonNullable<ExcalidrawProps['UIOptions']>['canvasActions']>
 const editorOptions = { tools: { image: false }, canvasActions } as const
 const restricted = new Set(['0', 'o', 'e', 'q', '/'])
+const spreadsheetNotice = 'spreadsheet paste is not supported on this board'
+const blockedNotices = new Set([layerNotice, linkNotice, imageNotice, elbowNotice, spreadsheetNotice])
+const blockedNoticeDuration = 6000
 
 // Excalidraw inserts pasted images and mixed HTML before calling onPaste.
 function unsupportedElements(elements: readonly unknown[]): string | undefined {
@@ -35,11 +38,13 @@ function transferIssue(data: DataTransfer) {
   if (data.files.length || [...data.items].some(item => item.kind === 'file') || data.types.some(type => type.startsWith('image/'))) return imageNotice
   const text = data.getData('text/plain').trim()
   if (/^<svg\b/i.test(text)) return imageNotice
+  if (/^(?:https?:\/\/|mailto:|www\.)\S+$/i.test(text)) return linkNotice
   const html = data.getData('text/html')
   if (html) {
     const template = document.createElement('template')
     template.innerHTML = html
     if (template.content.querySelector('img[src], svg, picture')) return imageNotice
+    if (template.content.querySelector('a[href]')) return linkNotice
   }
   if (!text.startsWith('{')) return
   try {
@@ -65,6 +70,23 @@ function BoardEditor({ id }: { id: string }) {
   const dark = useDark()
   const [panel, setPanel] = useState<'history' | 'image' | null>(null)
   const editor = useRef<ExcalidrawImperativeAPI>(null)
+  const dismissButton = useRef<HTMLButtonElement>(null)
+  const feedbackOrigin = useRef<HTMLElement | null>(null)
+  const blockedNotice = view.ready && !view.conflict.length && !view.dirty && view.issue &&
+    view.transport !== 'resync' && view.transport !== 'disconnected' && blockedNotices.has(view.issue) ? view.issue : undefined
+  const dismissBlockedNotice = useCallback(() => {
+    const origin = feedbackOrigin.current
+    // If focus stayed in the editor or moved elsewhere, leave it there.
+    if (document.activeElement === dismissButton.current && origin?.isConnected) origin.focus({ preventScroll: true })
+    session.dismiss()
+  }, [session])
+  useLayoutEffect(() => {
+    if (!blockedNotice) return
+    const active = document.activeElement
+    if (active instanceof HTMLElement && active !== dismissButton.current) feedbackOrigin.current = active
+    const timer = window.setTimeout(dismissBlockedNotice, blockedNoticeDuration)
+    return () => window.clearTimeout(timer)
+  }, [blockedNotice, dismissBlockedNotice])
   const [marks, setMarks] = useState<readonly ExcalidrawElement[]>([])
   const [zoom, setZoom] = useState(1)
   const fitted = useRef(false)
@@ -112,7 +134,13 @@ function BoardEditor({ id }: { id: string }) {
     ? <main className="board-unavailable"><h1>board unavailable</h1><p role="alert">{view.issue ?? 'the board could not connect'}</p><button className="button" onClick={session.reconnect}>retry</button></main>
     : <main className="board-loading" aria-label="loading board"><div className="board-bar-skeleton" /><div className="board-canvas-skeleton" /></main>
   const close = () => { setPanel(null); session.showHistory(false) }
-  return <main className="board-editor">
+  return <main className="board-editor" onKeyDownCapture={event => {
+    if (!blockedNotice || event.key !== 'Escape' || (event.target !== dismissButton.current &&
+      (event.target !== feedbackOrigin.current || !feedbackOrigin.current?.closest('.board-canvas')))) return
+    event.preventDefault()
+    event.stopPropagation()
+    dismissBlockedNotice()
+  }}>
     <header className="board-bar">
       <div className="board-title"><h1>{view.title}</h1><p role="status"><span className={`board-connection ${view.transport}`}>{view.transport === 'resync' ? 'refresh required' : view.transport}</span><span>{view.saving ? 'saving…' : view.dirty ? 'draft unsaved' : `revision ${view.revision}`}</span></p></div>
       <div className="board-actions">
@@ -129,7 +157,7 @@ function BoardEditor({ id }: { id: string }) {
         <button className="button" disabled={view.saving || !!view.deletedConflict || view.transport !== 'live'} onClick={() => session.recover('retry')}>retry my changes</button>
         <button className="button" disabled={view.saving} title="discard unsaved board changes" onClick={() => session.recover('reload')}>reload and discard draft</button>
       </div>
-    </section> : (view.issue || view.transport === 'resync' || view.transport === 'disconnected') && <section className="board-recovery"><p role="alert">{view.issue ?? 'live updates disconnected; draft stays here'}</p><div className="board-actions">{view.transport === 'resync' || view.transport === 'disconnected' ? <button className="button" onClick={session.reconnect}>reconnect</button> : view.dirty ? <button className="button" onClick={session.retry}>retry</button> : <button className="button" onClick={session.dismiss}>dismiss</button>}</div></section>}
+    </section> : (view.issue || view.transport === 'resync' || view.transport === 'disconnected') && <section className="board-recovery"><p role="alert">{view.issue ?? 'live updates disconnected; draft stays here'}</p><div className="board-actions">{view.transport === 'resync' || view.transport === 'disconnected' ? <button className="button" onClick={session.reconnect}>reconnect</button> : view.dirty ? <button className="button" onClick={session.retry}>retry</button> : <button className="button" ref={blockedNotice ? dismissButton : undefined} tabIndex={blockedNotice ? 0 : undefined} onClick={blockedNotice ? dismissBlockedNotice : session.dismiss}>dismiss</button>}</div></section>}
     <section className="board-canvas" aria-label="board canvas" onPointerUpCapture={() => session.setGesture(false)} onPointerCancelCapture={() => session.setGesture(false)} onPointerLeave={() => session.point(null)} onDropCapture={event => {
       event.preventDefault(); event.stopPropagation()
       session.notice(transferIssue(event.dataTransfer) ?? linkNotice)
@@ -140,14 +168,24 @@ function BoardEditor({ id }: { id: string }) {
         event.preventDefault(); event.stopPropagation(); session.notice(issue)
       }
     }} onClickCapture={event => {
-      if (!(event.target instanceof Element) || !event.target.closest('label:has([data-testid="elbow-arrow"])')) return
-      event.preventDefault(); event.stopPropagation(); session.notice(elbowNotice)
+      if (!(event.target instanceof Element)) return
+      // Excalidraw 0.18.1 does not offer a public action veto for these controls.
+      const linkMenu = event.target.closest('.context-menu [data-testid="hyperlink"]')
+      const issue = linkMenu || event.target.closest('button[aria-label="Add link"]') ? linkNotice
+        : event.target.closest('label:has([data-testid="elbow-arrow"])') ? elbowNotice : undefined
+      if (!issue) return
+      event.preventDefault(); event.stopPropagation()
+      if (linkMenu) {
+        editor.current?.updateScene({ appState: { contextMenu: null }, captureUpdate: CaptureUpdateAction.NEVER })
+        event.currentTarget.querySelector<HTMLElement>('.excalidraw')?.focus({ preventScroll: true })
+      }
+      session.notice(issue)
     }} onKeyDownCapture={event => {
       if (event.target instanceof HTMLElement && event.target.closest('textarea, input:not([type="radio"]), [contenteditable="true"]')) return
       const key = event.key.toLowerCase()
       const mod = event.metaKey || event.ctrlKey
       const save = mod && shortcuts.board.save.keys.includes(key)
-      const notice = mod && (event.code === 'BracketLeft' || event.code === 'BracketRight') ? layerNotice : mod && key === 'k' ? linkNotice : !mod && shortcuts.board.image.keys.includes(key) ? imageNotice : null
+      const notice = mod && (event.code === 'BracketLeft' || event.code === 'BracketRight') ? layerNotice : !mod && shortcuts.board.image.keys.includes(key) ? imageNotice : null
       if (notice || (!mod && restricted.has(key)) || save) {
         event.preventDefault(); event.stopPropagation()
         if (notice) session.notice(notice)
@@ -156,7 +194,7 @@ function BoardEditor({ id }: { id: string }) {
     }}>
       <Excalidraw excalidrawAPI={attach} initialData={initialData} onChange={changed} onPointerUpdate={({ button, pointer }) => { session.setGesture(button === 'down'); session.point({ x: pointer.x, y: pointer.y }) }} theme={dark ? 'dark' : 'light'} zenModeEnabled autoFocus UIOptions={editorOptions} validateEmbeddable={() => false}
         onPaste={data => {
-          const issue = unsupportedElements(data.elements ?? []) ?? (data.spreadsheet ? 'spreadsheet paste is not supported on this board' : undefined)
+          const issue = unsupportedElements(data.elements ?? []) ?? (data.spreadsheet ? spreadsheetNotice : undefined)
           if (issue) session.notice(issue)
           return !issue
         }} />
