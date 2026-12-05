@@ -1,19 +1,33 @@
 // Slice 4 manual browser proof; slice 6 release gate. CI integration: /tasks?view=tickets&id=NM-43.
 // From repo root: uv sync --locked; (cd web && bun install --frozen-lockfile && bun run --bun build)
-// With Caddy on PATH and Playwright Chromium + WebKit installed: node web/check/board-release.mjs
+// With Caddy and Playwright Chromium + WebKit: node web/check/board-release.mjs [visual FULL_SHA EMPTY_PRIVATE_DIR]
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { access, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { access, lstat, mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { chromium, webkit } from 'playwright'
 import { boardBlockedChords } from '../src/shortcuts.ts'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
+const [mode, sha, evidenceArg, ...extra] = process.argv.slice(2)
+assert(mode === undefined || mode === 'visual' && /^[0-9a-f]{40}$/.test(sha) && evidenceArg && !extra.length,
+  'usage: node web/check/board-release.mjs [visual FULL_SHA EMPTY_PRIVATE_DIR]')
+const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+const evidence = evidenceArg && resolve(evidenceArg)
+if (evidence) {
+  assert.equal(git('rev-parse', 'HEAD'), sha)
+  git('cat-file', '-e', 'HEAD:web/check/board-release.mjs')
+  assert.equal(git('status', '--porcelain', '--untracked-files=all'), '', 'commit the candidate before capturing')
+  const info = await lstat(evidence)
+  assert(info.isDirectory() && (info.mode & 0o777) === 0o700 && info.uid === process.getuid())
+  assert.equal(await realpath(evidence), evidence, 'use the resolved private evidence path')
+  assert.deepEqual(await readdir(evidence), [], 'use an empty evidence directory')
+}
 const dist = join(root, 'web/dist')
 const python = join(root, '.venv/bin/python')
 await Promise.all([access(join(dist, 'index.html')), access(python)])
@@ -62,7 +76,7 @@ const rendered = page => page.waitForFunction(() => {
   return canvas?.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data.some((v, i) => i % 4 === 3 && v > 0)
 }, undefined, { timeout })
 
-async function fixture(origin, elements) {
+async function fixture(origin, elements, title = 'release check board') {
   const request = async (path, body) => {
     const response = await fetch(`${origin}/board/api/boards${path}`, {
       signal: AbortSignal.timeout(timeout),
@@ -71,7 +85,7 @@ async function fixture(origin, elements) {
     assert(response.ok, response.ok ? undefined : `${response.status} ${await response.text()}`)
     return response.json()
   }
-  const { id } = await request('', { title: 'release check board' })
+  const { id } = await request('', { title })
   const apply = operations => request(`/${id}/apply`, { summary: 'peer edit', operations })
   const stored = async () => {
     const { presence: _presence, ...scene } = await request(`/${id}/scene`)
@@ -725,6 +739,147 @@ async function selectiveUndo(page, { id, apply, stored }) {
   console.log(`  ${id}: draft retained and recoverable; peer revision 7, real HTTP 409, exact feedback, unchanged durable scene, history recovery`)
 }
 
+const fixtures = ['flow-long-labels', 'stack-mixed-human', 'cluster-dense-neighbors', 'compare-unicode', 'lanes-connections']
+const viewports = [{ width: 1440, height: 900 }, { width: 320, height: 568 }]
+const themes = ['light', 'dark']
+const engines = [chromium, webkit]
+
+function visualFixture(name) {
+  // Reuse the seeded fixtures behind the committed golden tests.
+  return JSON.parse(execFileSync('bun', ['--no-env-file', '-e', `
+    import { loadBoardVisualFixture } from './web/check/board-visual-fixture'
+    console.log(JSON.stringify(await loadBoardVisualFixture(process.argv[1])))
+  `, name], { cwd: root, env: { PATH: process.env.PATH }, timeout }))
+}
+
+async function visualBoards(origin, env) {
+  return Promise.all(fixtures.map(async name => {
+    const { human, elements: generated } = visualFixture(name)
+    const { request, companion } = JSON.parse(await readFile(join(root, `services/board/tests/fixtures/visual/${name}.json`)))
+    const elements = JSON.parse(execFileSync(python, ['-I', '-B', '-c', `
+import json
+import sys
+from nm_svc_board.layout import canonical_ids
+name, requests, human_ids, generated = json.load(sys.stdin)
+occupied = set(human_ids)
+result = []
+for request in requests:
+    subset = [e for e in generated if e['customData']['board']['layoutGroupId'] == request['id']]
+    result.extend(canonical_ids(subset, name, request, occupied))
+print(json.dumps(result))
+`], { input: JSON.stringify([name, [request, ...(companion ? [companion] : [])], human.map(e => e.id), generated]), cwd: scratch, env, timeout }))
+    assert.equal(elements.length, generated.length)
+    const board = await fixture(origin, [...human, ...elements], name)
+    const stored = await board.stored()
+    const ids = elements.map(element => element.id)
+    const scene = stored.elements.map(({ element }) => element)
+    assert.equal(scene.length, human.length + ids.length)
+    assert.deepEqual(scene.map(e => e.id).sort(), [...human.map(e => e.id), ...ids].sort())
+    // Validate the canonical state that will actually be drawn, not just the compose result.
+    const input = JSON.stringify({ request: { validate: ids, existing: scene }, context: { neighbors: [] } })
+    const result = JSON.parse(execFileSync('bun', ['--no-env-file', 'web/src/boardLayoutCli.ts'], {
+      cwd: root, env: { PATH: process.env.PATH }, input, timeout,
+    }))
+    assert(!result.quality, `${name}: stored candidate failed hard metrics`)
+    return { name, ...board, count: scene.length }
+  }))
+}
+
+async function capture(browser, origin, engine, board, viewport, theme) {
+  const size = `${viewport.width}x${viewport.height}`
+  const file = `${board.name}-${size}-${theme}-${engine}.png`
+  const page = await browser.newPage({ serviceWorkers: 'block', colorScheme: theme,
+    viewport, deviceScaleFactor: 1, hasTouch: viewport.width === 320, isMobile: viewport.width === 320 })
+  page.setDefaultTimeout(timeout)
+  page.setDefaultNavigationTimeout(timeout)
+  await page.addInitScript(() => { window.EXCALIDRAW_ASSET_PATH = `${location.origin}/_board-assets/` })
+  const faults = []
+  page.on('pageerror', error => faults.push(error.message))
+  page.on('console', message => {
+    if (message.type() === 'error') faults.push(message.text())
+  })
+  page.on('requestfailed', request => faults.push(`${request.failure()?.errorText}: ${request.url()}`))
+  page.on('response', response => { if (!response.ok() && response.status() !== 304) faults.push(`${response.status()}: ${response.url()}`) })
+  await page.route('**/*', route => {
+    if (new URL(route.request().url()).origin === origin) return route.continue()
+    faults.push(`unexpected network origin: ${route.request().url()}`)
+    return route.abort()
+  })
+  const presenceURL = `${origin}/board/api/boards/${board.id}/presence`
+  let presenceId
+  try {
+    const [presence] = await Promise.all([
+      page.waitForResponse(r => r.url() === presenceURL && r.request().method() === 'POST'),
+      page.goto(board.url),
+    ])
+    assert(presence.ok(), file)
+    presenceId = (await presence.json()).presence_id
+    await revision(page, 1)
+    await page.locator('.board-connection.live').waitFor()
+    await page.getByRole('img', { name: `canvas minimap with ${board.count} items` }).waitFor()
+    await rendered(page)
+    await page.waitForFunction(() => [...document.fonts].some(font => font.family.replaceAll('"', '').replaceAll("'", "") === 'Noto Sans' && font.status === 'loaded'))
+    const state = () => page.evaluate(() => ({
+      viewport: { width: innerWidth, height: innerHeight }, scale: devicePixelRatio,
+      theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
+      shell: getComputedStyle(document.documentElement).getPropertyValue('--bg').trim(),
+      zoom: document.querySelector('.board-zoom').textContent,
+      peers: document.querySelectorAll('.board-peers, .excalidraw .collaborator').length,
+      canvas: document.querySelector('.board-canvas canvas.static').toDataURL(),
+    }))
+    await page.evaluate(() => document.fonts.ready.then(() => {}))
+    const before = await state()
+    assert.deepEqual(before.viewport, viewport, file)
+    assert.equal(before.scale, 1, file)
+    assert.equal(before.theme, theme, file)
+    assert.equal(before.shell, theme === 'dark' ? '#191a1d' : '#fff', file)
+    assert.equal(before.peers, 0, file)
+    const png = await page.screenshot({ path: join(evidence, file), animations: 'disabled', caret: 'hide' })
+    assert.equal(png.readUInt32BE(16), viewport.width, file)
+    assert.equal(png.readUInt32BE(20), viewport.height, file)
+    assert.deepEqual(await state(), before, `${file}: viewport, canvas or presence changed during capture`)
+    assert.deepEqual(faults, [], file)
+    return { fixture: board.name, viewport: size, theme, engine, file }
+  } finally {
+    await page.close()
+    // Closing a browser context can cancel the editor's keepalive leave request.
+    if (presenceId) assert((await fetch(`${presenceURL}/${presenceId}`, { method: 'DELETE', signal: AbortSignal.timeout(timeout) })).ok)
+  }
+}
+
+async function writeMatrix(captures) {
+  const pending = new Map(captures.map(cell => [cell.file, cell]))
+  assert.equal(captures.length, 40)
+  assert.equal(pending.size, 40, 'duplicate capture')
+  assert.deepEqual((await readdir(evidence)).sort(), [...pending.keys()].sort())
+  const panels = []
+  for (const fixture of fixtures) for (const { width, height } of viewports) for (const theme of themes) {
+    const viewport = `${width}x${height}`
+    const key = `${fixture}-${viewport}-${theme}`
+    const pair = engines.map(browser => {
+      const engine = browser.name()
+      const path = `${key}-${engine}.png`
+      const cell = pending.get(path)
+      assert.deepEqual(cell, { fixture, viewport, theme, engine, file: path })
+      pending.delete(path)
+      return { engine, file: path }
+    })
+    const panel = `${key}.html`
+    const label = `${fixture} · ${viewport} · ${theme}`
+    const review = theme === 'dark' ? 'pending canvas theme decision' : 'pending fresh visual review'
+    await writeFile(join(evidence, panel), `<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>${label}</title>
+<style>body{font:1rem system-ui;color:#1f2023;background:#fff;margin:1rem}main{display:flex;gap:1rem;flex-wrap:wrap}figure{margin:0;min-width:0;flex:0 1 48%;}img{display:block;max-width:100%;height:auto;border:1px solid #888}</style>
+<h1>${label}</h1><p><code>${sha}</code> · ${review}</p><main>${pair.map(({ engine, file }) =>
+    `<figure><figcaption><a href="${file}">${engine} · full size</a></figcaption><img src="${file}" width="${width}" height="${height}" alt="${engine}: ${label}"></figure>`).join('')}</main></html>`, { flag: 'wx' })
+    panels.push({ fixture, viewport, theme, panel, review, captures: pair })
+  }
+  assert.equal(pending.size, 0, 'unexpected capture')
+  assert.equal(new Set(panels.map(pair => pair.panel)).size, 20)
+  await writeFile(join(evidence, 'manifest.json'), JSON.stringify({ revision: sha, panels }, null, 2) + '\n', { flag: 'wx' })
+  console.log('visual gate: 40 raw captures, 20 paired review panels, hard metrics and browser audits passed')
+}
+
 try {
   const ports = await Promise.all(sockets.map(async socket => {
     socket.listen(0, host)
@@ -754,6 +909,10 @@ ${origin} {
   handle @board {
     reverse_proxy ${address(upstream)}
   }
+  ${evidence ? `handle_path /_board-assets/fonts/* {
+    root * ${JSON.stringify(join(root, 'web/node_modules/@excalidraw/excalidraw/dist/prod/fonts'))}
+    file_server
+  }` : ''}
   handle {
     root * ${JSON.stringify(dist)}
     try_files {path} /index.html
@@ -761,15 +920,32 @@ ${origin} {
   }
 }
 `)
+  execFileSync(python, ['-I', '-B', '-c', `
+from pathlib import Path
+import sys
+from nm_core import db
+from nm_svc_board import migration, storage, scene, render, layout
+for module in (db, migration, storage, scene, render, layout):
+    if not Path(module.__file__).resolve().is_relative_to(sys.argv[1]):
+        raise SystemExit("wrong candidate imports")
+`, root], { cwd: scratch, env })
   console.log(`scratch loopback: app ${upstream}, gateway ${gateway}, admin ${address(admin)}`)
   await Promise.all(sockets.map(socket => new Promise(resolve => socket.close(resolve))))
   await launch(python, ['-I', '-B', '-m', 'uvicorn', 'nm_svc_board.app:app', '--host', host,
     '--port', String(upstream), '--timeout-graceful-shutdown', '3'], env, `http://${address(upstream)}/board/healthz`)
   await launch('caddy', ['run', '--config', caddyfile, '--adapter', 'caddyfile'], env, `${origin}/board/healthz`)
-  for (const engine of [chromium, webkit]) {
+  const boards = evidence ? await visualBoards(origin, env) : []
+  const captures = []
+  for (const engine of engines) {
     console.log(engine.name())
     const browser = await engine.launch({ timeout })
     try {
+      if (evidence) {
+        for (const board of boards) for (const viewport of viewports) for (const theme of themes) {
+          captures.push(await capture(browser, origin, engine.name(), board, viewport, theme))
+        }
+        continue
+      }
       await sceneIngress(browser, origin)
       await pasteRoutes(browser, origin)
       await checkBoard(browser, origin, [rect, { ...rect, id: 'far-mark', x: rect.x + 5 * rect.width, y: rect.y + 4 * rect.height }], false, libraryAdd)
@@ -789,6 +965,7 @@ ${origin} {
       await browser.close()
     }
   }
+  if (evidence) await writeMatrix(captures)
 } finally {
   for (const socket of sockets) if (socket.listening) socket.close()
   for (const { proc, closed } of children.reverse()) {
