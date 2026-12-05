@@ -345,6 +345,32 @@ def test_errors_preserve_all_safe_fields(fake, status, code, exit_code, fix):
     assert result.stderr.decode() == f"board: exact fix: {fix}\n"
 
 
+def test_watch_sigint_exits_successfully(monkeypatch, tmp_path):
+    def interrupt(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "board",
+            "--server",
+            "http://127.0.0.1:1",
+            "--as",
+            "worker",
+            "watch",
+            BID,
+            "--presence",
+            PID,
+            "--after",
+            "0",
+        ],
+    )
+    monkeypatch.setattr(cli.Board, "open", interrupt)
+    assert cli.main() == 0
+
+
 def test_watch_fragmented_reconnect_keeps_only_completed_cursor_and_done(fake):
     _, records, reply, run = fake
     multiline = frame("delta", DELTA, 2, "\r\n").replace(

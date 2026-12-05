@@ -844,7 +844,7 @@ def main():
     except Failure as exc:
         return report(exc, json_mode)
     except KeyboardInterrupt:
-        return 130
+        return 0
     return 0
 
 

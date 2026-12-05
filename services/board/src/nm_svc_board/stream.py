@@ -93,41 +93,60 @@ class Notifier:
             release()
             raise
 
+    async def _replay_batch(self, board_id, after, watch):
+        if watch.done:
+            return []
+        try:
+            return await asyncio.to_thread(
+                collaboration.operations_after, board_id, after, 50
+            )
+        except BoardError as exc:
+            if exc.body["code"] != "database_busy":
+                raise
+            return []
+
+    def _delta_frames(self, batch, watch):
+        for fact in batch:
+            if self._watch_ended(watch):
+                return
+            cursor = fact["cursor"]
+            yield cursor, _frame("delta", collaboration.delta(fact), cursor)
+
+    def _presence_frames(self, watch):
+        while watch.events:
+            yield _frame("presence", watch.events.popleft())
+
+    def _watch_ended(self, watch):
+        return watch.done or self.closing
+
+    async def _wait_for_heartbeat(self, watch, heartbeat_at):
+        try:
+            await asyncio.wait_for(
+                watch.wake.wait(), max(0, heartbeat_at - self.loop.time())
+            )
+        except TimeoutError:
+            return not self._watch_ended(watch)
+        return False
+
     async def _events(self, board_id, after, watch, initial):
         yield _frame("snapshot", initial)
         heartbeat_at = self.loop.time() + HEARTBEAT
         while not self.closing:
-            wake = watch.wake
-            wake.clear()
-            if not watch.done:
-                try:
-                    batch = await asyncio.to_thread(
-                        collaboration.operations_after, board_id, after, 50
-                    )
-                except BoardError as exc:
-                    if exc.body["code"] != "database_busy":
-                        return
-                    batch = []
-                for fact in batch:
-                    if watch.done or self.closing:
-                        break
-                    after = fact["cursor"]
-                    yield _frame("delta", collaboration.delta(fact), after)
-            while watch.events:
-                yield _frame("presence", watch.events.popleft())
-            if watch.done or self.closing:
+            watch.wake.clear()
+            try:
+                batch = await self._replay_batch(board_id, after, watch)
+            except BoardError:
                 return
-            remaining = heartbeat_at - self.loop.time()
-            if remaining <= 0:
+            for cursor, delta in self._delta_frames(batch, watch):
+                after = cursor
+                yield delta
+            for presence in self._presence_frames(watch):
+                yield presence
+            if self._watch_ended(watch):
+                return
+            if heartbeat_at - self.loop.time() <= 0:
                 yield ": heartbeat\n\n"
                 heartbeat_at = self.loop.time() + HEARTBEAT
-            if batch:
-                continue
-            try:
-                await asyncio.wait_for(
-                    wake.wait(), max(0, heartbeat_at - self.loop.time())
-                )
-            except TimeoutError:
-                if not watch.done and not self.closing:
-                    yield ": heartbeat\n\n"
-                    heartbeat_at = self.loop.time() + HEARTBEAT
+            if not batch and await self._wait_for_heartbeat(watch, heartbeat_at):
+                yield ": heartbeat\n\n"
+                heartbeat_at = self.loop.time() + HEARTBEAT
