@@ -2,7 +2,8 @@
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from itertools import chain
 from uuid import uuid4
 
 from . import storage
@@ -28,6 +29,8 @@ class Snapshot:
     revisions: dict[str, int]
     cursor: int
     actors: dict[str, dict]
+    tombstones: list
+    clusters: dict[str, str]
 
 
 def _cursor(db, board_id):
@@ -91,6 +94,10 @@ def presence_context(board_id: str, focus: list[str], target: dict | None) -> in
 def _snapshot(db, board_id: str) -> Snapshot:
     board = dict(storage._board(db, board_id))
     rows = storage.element_rows(db, board_id)
+    clusters = {}
+    for identifier, row in rows.items():
+        if row["cluster_id"] is not None:
+            clusters.setdefault(row["cluster_id"], identifier)
     return Snapshot(
         board,
         {
@@ -101,6 +108,12 @@ def _snapshot(db, board_id: str) -> Snapshot:
         {i: row["revision"] for i, row in rows.items()},
         _cursor(db, board_id),
         {i: _actor(row) for i, row in rows.items()},
+        [
+            json.loads(row["tombstone_json"])
+            for row in rows.values()
+            if row["tombstone_json"] is not None
+        ],
+        clusters,
     )
 
 
@@ -227,9 +240,9 @@ def render_source(board_id: str, version: int) -> list[dict]:
 
 def _fact(row):
     fact = dict(row)
-    for field in ("forward", "inverse", "revisions", "closure"):
-        value = fact.pop(f"{field}_json")
-        fact[field] = json.loads(value) if value is not None else None
+    for key in ("forward", "inverse", "revisions", "closure"):
+        value = fact.pop(f"{key}_json")
+        fact[key] = json.loads(value) if value is not None else None
     return fact
 
 
@@ -323,12 +336,30 @@ def _element_conflict(changed, snap):
             if element
             else None
         )
+    return _conflict(changed)
+
+
+def _conflict(changed):
     return BoardError(
         409,
         "element_conflict",
         "one or more elements changed",
         fields={"conflicts": changed, "retryable": True},
     )
+
+
+def _unused_cluster(snap, namespace):
+    if namespace in snap.clusters:
+        raise _conflict(
+            [
+                {
+                    "id": namespace,
+                    "expected_revision": None,
+                    "current_revision": snap.revisions[snap.clusters[namespace]],
+                    "current": None,
+                }
+            ]
+        )
 
 
 def _explicit(snap, identifier, revision, *, add=False):
@@ -436,11 +467,15 @@ class Candidate:
     envelope: Bounds | None = None
     # The compositor samples the full list to choose anchors, style and placement.
     composed: bool = False
+    clusters: dict[str, str] = field(default_factory=dict)
 
 
 def _context(snap, candidate, after):
     ids = closure(candidate.seeds, snap.elements, after)
-    if candidate.composed:
+    if candidate.clusters:
+        # A transient add/delete can change the allocator inventory without leaving live context.
+        ids.update(snap.revisions)
+    elif candidate.composed:
         ids.update(snap.elements)
     elif candidate.envelope is not None:
         neighbors = {
@@ -468,6 +503,8 @@ def _commit(snap, candidate, actor, summary, *, undoing=False):
     expected = _context(snap, candidate, candidate.after)
     with storage._transaction(write=True) as db:
         current = _snapshot(db, snap.board["id"])
+        for namespace in dict.fromkeys(candidate.clusters.values()):
+            _unused_cluster(current, namespace)
         merged = _merge(current.elements, forward)
         changed = _diff(expected, _context(current, candidate, merged))
         if changed:
@@ -501,7 +538,15 @@ def _commit(snap, candidate, actor, summary, *, undoing=False):
             for i in closure(set(forward), current.elements, merged)
         }
         result = storage.append_operation(
-            db, current.board, actor, summary, forward, inverse, revisions, post
+            db,
+            current.board,
+            actor,
+            summary,
+            forward,
+            inverse,
+            revisions,
+            post,
+            candidate.clusters,
         )
     return {**result, "created_ids": [i for i in forward if i not in snap.revisions]}
 
@@ -748,16 +793,15 @@ def _geometry(scene, ids):
 
 
 def _add_cluster_candidate(
-    snap: Snapshot, op: dict, scene: dict[str, dict]
+    snap: Snapshot, request: dict, scene: dict[str, dict]
 ) -> tuple[dict[str, dict], set[str]]:
-    request = _cluster(op, scene)
     result = compose_cluster(request, compose_context(scene.values()))
     elements = canonical_ids(
         result["elements"],
         snap.board["id"],
         request,
-        scene.values(),
-        reserved=snap.revisions,
+        chain(snap.elements.values(), scene.values()),
+        reserved=snap.tombstones,
     )
     edits = {e["id"]: e for e in elements}
     return _candidate(scene, edits), set(edits)
@@ -850,7 +894,8 @@ def _edit_candidate(
 def _agent(snap, operations):
     before = scene = snap.elements
     seeds = set()
-    created = set()
+    created = {}
+    namespaces = set()
     composed = False
     for op in operations:
         kind = _choice(
@@ -858,8 +903,14 @@ def _agent(snap, operations):
             ("add_cluster", "edit_text", "restyle", "tidy", "move_relative", "delete"),
         )
         if kind == "add_cluster":
-            scene, targets = _add_cluster_candidate(snap, op, scene)
-            created.update(targets)
+            request = _cluster(op, scene)
+            namespace = request["id"]
+            _unused_cluster(snap, namespace)
+            if namespace in namespaces:
+                raise _invalid("duplicate cluster ID in batch")
+            namespaces.add(namespace)
+            scene, targets = _add_cluster_candidate(snap, request, scene)
+            created.update(dict.fromkeys(targets, namespace))
             composed = True
         else:
             scene, targets, geometry_changed = _edit_candidate(
@@ -870,8 +921,8 @@ def _agent(snap, operations):
     modified = {
         i for i in before.keys() | scene.keys() if before.get(i) != scene.get(i)
     }
-    envelope = _check_agent_candidate(before, scene, created)
-    return Candidate(scene, seeds | modified, envelope, composed)
+    envelope = _check_agent_candidate(before, scene, created.keys())
+    return Candidate(scene, seeds | modified, envelope, composed, created)
 
 
 def _check_agent_candidate(before, scene, created):

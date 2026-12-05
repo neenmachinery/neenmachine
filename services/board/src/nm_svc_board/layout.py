@@ -6,10 +6,11 @@ import shutil
 import subprocess
 import tempfile
 from hashlib import sha256
+from itertools import chain
 from pathlib import Path
 
 from .model import BoardError
-from .scene import element_bounds, relations
+from .scene import element_bounds, identity_claims
 
 _MAX_OUTPUT = 4 * 1024 * 1024
 
@@ -123,14 +124,13 @@ def allocate_ids(board_id, namespace, elements, groups, existing, reserved=()):
     Elements use semanticId:part; native groups use namespace:semanticId.
     Layout membership uses the request namespace, not a semantic item ID.
     """
-    element_ids = set(reserved)
-    group_ids = set()
-    layouts = set()
-    for element in existing:
-        element_ids.add(element["id"])
-        element_ids.update(relations(element))
-        group_ids.update(element["groupIds"])
-        layouts.add(element.get("customData", {}).get("board", {}).get("layoutGroupId"))
+    element_ids, group_ids, layouts = set(), set(), set()
+    for ids, groups_for_element, layouts_for_element in chain(
+        map(identity_claims, existing), reserved
+    ):
+        element_ids.update(ids)
+        group_ids.update(groups_for_element)
+        layouts.update(layouts_for_element)
 
     def hashed(kind, key, probe):
         suffix = f"\0{probe}" if kind == "e" or probe else ""

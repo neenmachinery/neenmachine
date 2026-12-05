@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from nm_core import backup
-from nm_svc_board import migration, storage
+from nm_svc_board import layout, migration, storage
 from nm_svc_board.app import app
 from test_board import API, create, freedraw, rectangle, text
 from test_board_migration import old_board, v1  # noqa: F401
@@ -214,6 +214,41 @@ def test_rehearsal_rejects_deterministic_semantic_loss(
     with pytest.raises(driver["CheckFailed"], match=f"^{check_name}$"):
         driver["rehearse"](path, scratch)
     assert list(writer.iterdump()) == before
+    assert not list(scratch.iterdir())
+
+
+@pytest.mark.parametrize("fault", ["namespace", "hash", "probe_order"])
+def test_rehearsal_rejects_allocator_contract_mutation(tmp_path, monkeypatch, fault):
+    fixture = Path(__file__).with_name("fixtures") / "v1-cutover.db.gz"
+    source = tmp_path / "data/board/board.db"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(gzip.decompress(fixture.read_bytes()))
+    source.chmod(0o600)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir(mode=0o700)
+    driver = runpy.run_path(str(DRIVER))
+    allocate = layout.allocate_ids
+    if fault == "namespace":
+
+        def wrong_namespace(board, namespace, *args, **kwargs):
+            return allocate(board, namespace + "-wrong", *args, **kwargs)
+
+        monkeypatch.setattr(layout, "allocate_ids", wrong_namespace)
+    elif fault == "hash":
+        monkeypatch.setattr(layout, "sha256", lambda raw: sha256(raw + b"wrong"))
+    else:
+        probe = layout._allocate
+
+        def wrong_probe_order(keys, occupied, candidate):
+            return probe(
+                keys,
+                occupied,
+                lambda key, i: candidate(key, (1, 0, 3, 2)[i] if i < 4 else i),
+            )
+
+        monkeypatch.setattr(layout, "_allocate", wrong_probe_order)
+    with pytest.raises(driver["CheckFailed"], match="^semantic_elements$"):
+        driver["rehearse"](source, scratch)
     assert not list(scratch.iterdir())
 
 

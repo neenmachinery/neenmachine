@@ -770,6 +770,15 @@ def relations(element: dict) -> set[str]:
     return ids
 
 
+def identity_claims(element):
+    layout = element.get("customData", {}).get("board", {}).get("layoutGroupId")
+    return (
+        [element["id"], *sorted(relations(element))],
+        element["groupIds"],
+        [layout] if layout else [],
+    )
+
+
 def closure(seeds: set[str], *scenes: dict[str, dict]) -> set[str]:
     """Follow references in both directions, including old and new membership."""
     edges: dict[str, set[str]] = {}

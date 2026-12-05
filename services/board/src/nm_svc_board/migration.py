@@ -235,6 +235,7 @@ def _stage(db, boards, events, open_turns, scenes):
                     "element_id": element["id"],
                     "revision": row["version"],
                     "element_json": storage._json(element),
+                    "cluster_id": None if index < human_count else f"m_{board_id}",
                     "actor_kind": "human" if index < human_count else "agent",
                     "actor_name": row["updated_by"],
                     "actor_login": row["updated_login"],

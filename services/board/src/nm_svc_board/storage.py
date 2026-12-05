@@ -9,6 +9,7 @@ from uuid import uuid4
 from nm_core.db import connect
 
 from .model import BoardError
+from .scene import identity_claims
 
 BUSY_TIMEOUT_MS = 5000
 
@@ -99,6 +100,8 @@ CREATE TABLE board_elements (
   element_id TEXT NOT NULL,
   revision INTEGER NOT NULL CHECK (revision > 0),
   element_json TEXT,
+  tombstone_json TEXT CHECK ((element_json IS NULL) != (tombstone_json IS NULL)),
+  cluster_id TEXT,
   actor_kind TEXT NOT NULL,
   actor_name TEXT NOT NULL,
   actor_login TEXT,
@@ -143,7 +146,7 @@ def operation_rows(db: sqlite3.Connection, board_id: str, after: int, limit: int
 
 
 def append_operation(
-    db, board, actor, summary, forward, inverse, revisions, closure_ids
+    db, board, actor, summary, forward, inverse, revisions, closure_ids, clusters
 ):
     board_id = board["id"]
     revision, now, operation_id = (
@@ -154,9 +157,11 @@ def append_operation(
     for identifier, element in forward.items():
         db.execute(
             """INSERT INTO board_elements (board_id, element_id, revision, element_json,
-                   actor_kind, actor_name, actor_login, updated_at) VALUES (?,?,?,?,?,?,?,?)
+                   tombstone_json, cluster_id, actor_kind, actor_name, actor_login, updated_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(board_id, element_id) DO UPDATE SET revision=excluded.revision,
-                   element_json=excluded.element_json, actor_kind=excluded.actor_kind,
+                   element_json=excluded.element_json, tombstone_json=excluded.tombstone_json,
+                   actor_kind=excluded.actor_kind,
                    actor_name=excluded.actor_name, actor_login=excluded.actor_login,
                    updated_at=excluded.updated_at""",
             (
@@ -164,6 +169,10 @@ def append_operation(
                 identifier,
                 revisions[identifier],
                 _json(element) if element is not None else None,
+                _json(identity_claims(inverse[identifier]))
+                if element is None
+                else None,
+                clusters.get(identifier),
                 actor.kind,
                 actor.name,
                 actor.login,

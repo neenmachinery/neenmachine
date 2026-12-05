@@ -17,6 +17,7 @@ import sys
 import tempfile
 from collections import defaultdict
 from contextlib import closing, contextmanager
+from itertools import count
 from pathlib import Path
 
 from nm_core import backup, config
@@ -229,6 +230,8 @@ def _canonical_elements(board, records):
             row["element_id"] == element["id"]
             and row["revision"] == board["version"]
             and row["actor_kind"] == ("human" if i < len(human) else "agent")
+            and row["cluster_id"] == (None if i < len(human) else f"m_{board['id']}")
+            and row["tombstone_json"] is None
             and (row["actor_name"], row["actor_login"], row["updated_at"])
             == (board["updated_by"], board["updated_login"], board["updated_at"]),
             "element_metadata",
@@ -404,6 +407,41 @@ def _container_direction(items, parts):
         require(arranged, "semantic_relationships")
 
 
+def _expected_names(board_id, namespace, domain, keys, occupied):
+    """Release-only oracle for the documented persisted naming contract."""
+    result = {}
+    for key in sorted(set(keys)):
+        for probe in count():
+            if domain == "l" and probe == 0:
+                candidate = namespace
+            else:
+                tokens = [board_id, namespace, key]
+                if domain == "e" or probe:
+                    tokens.append(str(probe))
+                digest = hashlib.sha256("\0".join(tokens).encode("utf-8")).hexdigest()
+                candidate = f"{domain}_{digest[:40]}"
+            if candidate not in occupied:
+                occupied.add(candidate)
+                result[key] = candidate
+                break
+    return result
+
+
+def _source_element_claims(human):
+    ids = {element["id"] for element in human}
+    for element in human:
+        ids.update(
+            element[key] for key in ("frameId", "containerId") if element.get(key)
+        )
+        ids.update(ref["id"] for ref in element.get("boundElements") or ())
+        ids.update(
+            element[key]["elementId"]
+            for key in ("startBinding", "endBinding")
+            if element.get(key)
+        )
+    return ids
+
+
 def _reconcile_semantics(board, facts, human, generated):
     with check("semantic_elements"):
         document = json.loads(board["structure_json"])
@@ -412,17 +450,34 @@ def _reconcile_semantics(board, facts, human, generated):
         require(len(items) == len(document["items"]), "semantic_elements")
         expected = dict(_source_parts(items))
         namespace = f"m_{board['id']}"
-        names, group_ids, layout_id = layout.allocate_ids(
+        names = _expected_names(
             board["id"],
             namespace,
+            "e",
             (f"{ident}:{part}" for ident, part in expected),
+            _source_element_claims(human),
+        )
+        group_ids = _expected_names(
+            board["id"],
+            namespace,
+            "g",
             (
                 f"{namespace}:{ident}"
                 for ident, item in items.items()
                 if item["kind"] == "group"
             ),
-            human,
+            {group for element in human for group in element["groupIds"]},
         )
+        layout_id = _expected_names(
+            board["id"],
+            namespace,
+            "l",
+            [namespace],
+            {
+                element.get("customData", {}).get("board", {}).get("layoutGroupId")
+                for element in human
+            },
+        )[namespace]
         parts = _element_facts(items, generated, expected, names, layout_id)
     with check("legacy_group_facts"):
         expected = {
@@ -506,10 +561,10 @@ def reconcile(legacy, migrated, counts):
         _reconcile_relationships(human, actual)
         counts["human_element_count"] += len(human)
         counts["semantic_element_count"] += len(generated)
-        for name, count in _render_metrics(
+        for name, value in _render_metrics(
             actual, generated, board["id"] == testing[0]
         ).items():
-            counts[name] += count
+            counts[name] += value
 
 
 def rehearse(source, scratch):
