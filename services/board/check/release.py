@@ -617,19 +617,53 @@ def _wal_paths(source):
     return source, Path(f"{source}-wal"), Path(f"{source}-shm")
 
 
-def _source_files(source):
-    with check("source_files"):
-        for path in _wal_paths(source):
-            path = _no_symlinks(path, "source_files")
-            info = path.lstat()
-            require(
-                stat.S_ISREG(info.st_mode)
-                and info.st_size > 0
-                and info.st_nlink == 1
-                and os.access(path, os.R_OK),
-                "source_files",
-            )
-        require(not os.path.lexists(f"{source}-journal"), "source_files")
+def _source_file_status(path):
+    try:
+        info = path.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            return "symlink"
+        _no_symlinks(path, "source_files")
+        if not stat.S_ISREG(info.st_mode):
+            return "not_regular"
+        if info.st_size <= 0:
+            return "empty"
+        if info.st_nlink != 1:
+            return "multiple_links"
+        return "ready" if os.access(path, os.R_OK) else "unreadable"
+    except CheckFailed:
+        return "symlink"
+    except FileNotFoundError:
+        return "missing"
+    except (OSError, RuntimeError, ValueError):
+        return "unavailable"
+
+
+def _rollback_journal_status(source):
+    try:
+        Path(f"{source}-journal").lstat()
+    except FileNotFoundError:
+        return "absent"
+    except (OSError, ValueError):
+        return "unavailable"
+    return "present"
+
+
+def _source_readiness(source):
+    keys = ("database_status", "wal_status", "shm_status", "rollback_journal_status")
+    if source is None:
+        return dict.fromkeys(keys, "not_checked")
+    statuses = [
+        *map(_source_file_status, _wal_paths(source)),
+        _rollback_journal_status(source),
+    ]
+    return dict(zip(keys, statuses, strict=True))
+
+
+def _require_source_ready(readiness):
+    require(
+        all(status in {"ready", "absent"} for status in readiness.values()),
+        "source_files",
+    )
 
 
 def _read_authorizer(action, argument, value, *_):
@@ -666,7 +700,7 @@ def _open_wal(source):
 
 @contextmanager
 def _source_connection(source):
-    _source_files(source)
+    _require_source_ready(_source_readiness(source))
     with _open_wal(source) as db:
         yield db
 
@@ -1137,24 +1171,43 @@ def main():
     audit.add_argument("--report", type=Path, required=True, metavar="FILE")
     audit.add_argument("--evidence", type=Path, required=True, metavar="DIR")
     args = parser.parse_args()
-    revision = prove_revision(getattr(args, "revision", None))
+    if args.command != "audit-report":
+        return _source_command(args)
+    revision = prove_revision()
     prove_imports()
-    if args.command == "audit-report":
-        audit_report(args.report, args.evidence, revision)
-    else:
-        _source_command(args, revision)
+    audit_report(args.report, args.evidence, revision)
+    return 0
 
 
-def _source_command(args, revision):
-    if os.environ.get("_NM_BOARD_RELEASE_SANDBOX") == "1":
-        _guarded_command(args, revision)
-        return
-    prove_wal_vfs()
-    source = configured_source(args.config_root)
-    _source_files(source)
-    _sandbox_run(source, [str(Path(__file__).resolve()), *sys.argv[1:]], timeout=None)
-    if args.command == "locate":
-        print('{"candidate_ready": true, "source_wal_read_only": true}')
+def _source_command(args):
+    guarded = os.environ.get("_NM_BOARD_RELEASE_SANDBOX") == "1"
+    locate = args.command == "locate" and not guarded
+    readiness = _source_readiness(None)
+    ready = False
+    try:
+        revision = prove_revision(getattr(args, "revision", None))
+        prove_imports()
+        if guarded:
+            _guarded_command(args, revision)
+        else:
+            source = configured_source(args.config_root)
+            readiness = _source_readiness(source)
+            _require_source_ready(readiness)
+            prove_wal_vfs()
+            _sandbox_run(
+                source, [str(Path(__file__).resolve()), *sys.argv[1:]], timeout=None
+            )
+        ready = True
+    except CheckFailed:
+        if not locate:
+            raise
+    if locate:
+        print(
+            json.dumps(
+                {"candidate_ready": ready, "source_wal_read_only": ready, **readiness}
+            )
+        )
+    return 0 if ready else 1
 
 
 def _guarded_command(args, revision):
@@ -1175,7 +1228,7 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGHUP, interrupted)
     try:
-        main()
+        sys.exit(main())
     except CheckFailed as exc:
         sys.exit(f"release check failed: {exc}")
     except (Exception, KeyboardInterrupt):  # noqa: BLE001 - Fail closed without private diagnostics.

@@ -5,7 +5,7 @@ import runpy
 import sqlite3
 import subprocess
 import sys
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, suppress
 from hashlib import sha256
 from pathlib import Path
 
@@ -984,6 +984,112 @@ def test_audit_rejects_unsafe_evidence(synthetic_evidence, monkeypatch, fault):
         driver["audit_report"](report, evidence, REVISION)
 
 
+def _set_source_fault(fault, data, status, monkeypatch):
+    match status:
+        case "missing" | "symlink" | "not_regular":
+            fault.unlink()
+            if status == "symlink":
+                fault.symlink_to(data / "PRIVATE_DANGLING_TARGET")
+            if status == "not_regular":
+                fault.mkdir()
+        case "empty":
+            fault.write_bytes(b"")
+        case "multiple_links":
+            (data / "PRIVATE_ALIAS").hardlink_to(fault)
+        case "unreadable":
+            monkeypatch.setattr(os, "access", lambda path, _: path != fault)
+        case "unavailable":
+            lstat = Path.lstat
+
+            def inspect(path):
+                if path == fault:
+                    raise PermissionError(str(fault))
+                return lstat(path)
+
+            monkeypatch.setattr(Path, "lstat", inspect)
+        case "present":
+            fault.symlink_to(data / "PRIVATE_DANGLING_TARGET")
+
+
+@pytest.mark.parametrize(
+    ("suffix", "status"),
+    [
+        ("-wal", "missing"),
+        ("-wal", "symlink"),
+        ("-shm", "symlink"),
+        ("-shm", "not_regular"),
+        ("-shm", "empty"),
+        ("-shm", "multiple_links"),
+        ("-wal", "unreadable"),
+        ("-wal", "unavailable"),
+        ("", "missing"),
+        ("-journal", "present"),
+        ("-journal", "unavailable"),
+        ("", "ready"),
+    ],
+)
+def test_locate_source_readiness(tmp_path, monkeypatch, capsys, suffix, status):
+    driver = runpy.run_path(str(DRIVER))
+    config_root = tmp_path / "PRIVATE_CONFIG"
+    config_root.mkdir()
+    env = config_root / ".env"
+    env.touch(mode=0o600)
+    data = tmp_path / "PRIVATE_DATA"
+    env.write_text(f"NM_DATA_DIR={data}\nPRIVATE_KEY=PRIVATE_VALUE\n")
+    source = data / "board/board.db"
+    source.parent.mkdir(parents=True)
+    for ending in ("", "-wal", "-shm"):
+        Path(f"{source}{ending}").write_text("PRIVATE_BYTES")
+    fault = Path(f"{source}{suffix}")
+    _set_source_fault(fault, data, status, monkeypatch)
+
+    phases = []
+    globals_ = driver["main"].__globals__
+    monkeypatch.delenv("_NM_BOARD_RELEASE_SANDBOX", raising=False)
+    monkeypatch.setitem(globals_, "prove_revision", lambda _: REVISION)
+    monkeypatch.setitem(globals_, "prove_wal_vfs", lambda: phases.append("vfs"))
+    monkeypatch.setitem(
+        globals_, "_sandbox_run", lambda *_, **__: phases.append("sandbox")
+    )
+    args = [str(DRIVER), "locate", "--config-root", str(config_root)]
+    monkeypatch.setattr(sys, "argv", args)
+    code = None
+    with suppress(driver["CheckFailed"]):
+        code = driver["main"]()
+    out, err = capsys.readouterr()
+    assert "PRIVATE_" not in out + err
+    assert not err
+    assert out, f"locate must emit scrubbed JSON for {suffix}: {status}"
+    keys = {
+        "": "database_status",
+        "-wal": "wal_status",
+        "-shm": "shm_status",
+        "-journal": "rollback_journal_status",
+    }
+    ready = status == "ready"
+    expected = {
+        "candidate_ready": ready,
+        "source_wal_read_only": ready,
+        "database_status": "ready",
+        "wal_status": "ready",
+        "shm_status": "ready",
+        "rollback_journal_status": "absent",
+    }
+    expected[keys[suffix]] = status
+    assert json.loads(out) == expected
+    assert code == (0 if ready else 1)
+    assert phases == (["vfs", "sandbox"] if ready else [])
+    if not ready:
+        args[1] = "rehearse"
+        args.extend(
+            ["--scratch", str(tmp_path / "PRIVATE_SCRATCH"), "--revision", REVISION]
+        )
+        with pytest.raises(driver["CheckFailed"], match="^source_files$"):
+            driver["main"]()
+        assert not phases
+        assert capsys.readouterr() == ("", "")
+
+
 @pytest.mark.parametrize("fault", ["mode", "symlink", "relative", "malformed"])
 def test_locate_rejects_unsafe_config_without_disclosing_it(
     tmp_path, monkeypatch, capsys, fault
@@ -1004,6 +1110,14 @@ def test_locate_rejects_unsafe_config_without_disclosing_it(
     globals_ = driver["main"].__globals__
     monkeypatch.setitem(globals_, "prove_revision", lambda _: REVISION)
     monkeypatch.setitem(globals_, "prove_wal_vfs", lambda: None)
-    with pytest.raises(driver["CheckFailed"], match="^source_config$"):
-        driver["main"]()
-    assert capsys.readouterr() == ("", "")
+    assert driver["main"]() == 1
+    out, err = capsys.readouterr()
+    assert not err
+    assert json.loads(out) == {
+        "candidate_ready": False,
+        "source_wal_read_only": False,
+        "database_status": "not_checked",
+        "wal_status": "not_checked",
+        "shm_status": "not_checked",
+        "rollback_journal_status": "not_checked",
+    }
