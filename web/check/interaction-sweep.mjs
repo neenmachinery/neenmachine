@@ -4,7 +4,8 @@ import { chromium, webkit } from 'playwright'
 const base = process.argv[2]
 assert.ok(base, 'usage: bun run test:interactions http://127.0.0.1:<port>')
 
-const now = '2026-12-03T12:00:00Z'
+// The run's own time: a fixed date ages into the long absolute format and changes the layout under test.
+const now = new Date().toISOString()
 const emptyPage = { items: [], total: 0, limit: 50, offset: 0 }
 const taskProject = { id: '1'.repeat(32), key: 'UX', name: 'interaction sweep', description: '', archived: false, version: 1,
   ticket_count: 24, open_ticket_count: 24, doc_count: 0, arc_count: 0, created_at: now, updated_at: now,
@@ -72,6 +73,7 @@ const fixtures = [
     responses: {
       '/tasks/api/projects': { ...emptyPage, items: [taskProject], total: 1 },
       '/tasks/api/tickets': { items: taskTickets, next_cursor: null, has_more: false },
+      '/tasks/api/changes': { items: [], next_cursor: 0, has_more: false, reset_required: false },
     },
   },
   {
@@ -202,6 +204,9 @@ async function assertScrollContainment(page, label, realWheel) {
     return { scrollHeight: document.scrollingElement?.scrollHeight, innerHeight }
   })
   assert.equal(size.scrollHeight, size.innerHeight, `${label}: document grew after scrolling app scrollers to their end`)
+  // Only the sidebar and the page area are grid tracks: side by side in one row, or stacked in two once the shell has one column.
+  const tracks = await page.locator('.app').evaluate((node) => ({ columns: getComputedStyle(node).gridTemplateColumns.split(' ').length, rows: getComputedStyle(node).gridTemplateRows.split(' ').length }))
+  assert.equal(tracks.rows, tracks.columns === 1 ? 2 : 1, `${label}: an in-flow child added a band to the app grid`)
   containment.push({ label, scrollers: scrollers.map(({ name }) => name), ...size })
 }
 
