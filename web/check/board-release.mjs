@@ -47,6 +47,8 @@ const rect = {
   strokeStyle: 'solid', roughness: 0, opacity: 100, groupIds: [], frameId: null,
   roundness: null, seed: 145, boundElements: null, locked: false,
 }
+const invalidSceneNotice = 'this scene contains unsupported or invalid board elements'
+const magicFrame = { ...rect, type: 'magicframe', name: 'Generated frame' }
 const imageNotice = 'images are not supported on this board'
 const linkNotice = 'links are not supported on this board'
 const elbowNotice = 'elbow arrows cannot be created or reshaped on this board'
@@ -325,7 +327,7 @@ async function pasteRoutes(browser, origin) {
   }
 }
 
-async function libraryAdd(page, board) {
+async function libraryPicker(page) {
   await page.keyboard.press('Meta+f')
   const search = page.getByRole('textbox', { name: 'Find text on canvas...', exact: true })
   await search.waitFor()
@@ -338,17 +340,54 @@ async function libraryAdd(page, board) {
   await namedControls(page, 'empty Library')
   await libraryMenu.click()
   await namedControls(page, 'Library menu')
-  const [chooser] = await Promise.all([
-    page.waitForEvent('filechooser'),
-    page.getByTestId('lib-dropdown--load').click(),
-  ])
+  return async source => {
+    const [chooser] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      page.getByTestId('lib-dropdown--load').click(),
+    ])
+    await chooser.setFiles({ name: 'fixture.excalidrawlib', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({
+      type: 'excalidrawlib', version: 2, libraryItems: [{ id: 'fixture', status: 'unpublished', created: 1, elements: [source] }],
+    })) })
+  }
+}
+
+const libraryTile = page => page.locator('.library-unit__active .library-unit__dragger').first()
+
+async function rejectedScene(page, board, action, focused, notice = invalidSceneNotice) {
+  await unchanged(page, board.stored, action, notice, async () => {
+    assert(await focused.evaluate(node => node === document.activeElement),
+      `rejection moved focus to ${await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 220))}`)
+    await dismiss(page)
+    assert(await focused.evaluate(node => node === document.activeElement), 'dismiss did not restore focus')
+  })
+}
+
+async function sceneIngress(browser, origin) {
+  for (const route of ['keyboard', 'context menu', 'drop', 'Library']) {
+    await checkBoard(browser, origin, [rect], false, async (page, board) => {
+      const load = route === 'Library' ? await libraryPicker(page) : null
+      const focused = load ? page.getByRole('button', { name: 'Library: Menu', exact: true }) : page.locator('.board-canvas .excalidraw').first()
+      await focused.focus()
+      await rejectedScene(page, board,
+        () => load ? load(magicFrame) : transferAt(page, route, { text: clip(magicFrame) }), focused)
+      if (load) assert.equal(await libraryTile(page).count(), 0, 'a rejected item must not reach the Library')
+      console.log(`  ${route} magicframe: exact feedback; unchanged pixels, marks, revision, requests and focus`)
+      const invalidStyle = { ...rect, strokeWidth: 7 }
+      if (load) await focused.click()
+      await rejectedScene(page, board,
+        () => load ? load(invalidStyle) : transferAt(page, route, { text: clip(invalidStyle) }), focused)
+      console.log(`  ${route} invalid stroke width: exact feedback; unchanged`)
+    })
+  }
+}
+
+async function libraryAdd(page, board) {
   const source = { ...rect, customData: { board: { semanticId: 'fixture', part: 'body' } } }
-  await chooser.setFiles({ name: 'fixture.excalidrawlib', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({
-    type: 'excalidrawlib', version: 2, libraryItems: [{ id: 'fixture', status: 'unpublished', created: 1, elements: [source] }],
-  })) })
-  const item = page.locator('.library-unit__active .library-unit__dragger').first()
+  const load = await libraryPicker(page)
+  await load(source)
+  const item = libraryTile(page)
   await item.waitFor()
-  assert.equal(await libraryMenu.count(), 1, 'populated Library menu trigger keeps its name')
+  assert.equal(await page.getByRole('tabpanel').getByRole('button', { name: 'Library: Menu', exact: true }).count(), 1)
   await namedControls(page, 'populated Library')
   const bounds = ({ x, y, width, height, strokeWidth }) => ({
     left: x - strokeWidth / 2, right: x + width + strokeWidth / 2,
@@ -731,6 +770,7 @@ ${origin} {
     console.log(engine.name())
     const browser = await engine.launch({ timeout })
     try {
+      await sceneIngress(browser, origin)
       await pasteRoutes(browser, origin)
       await checkBoard(browser, origin, [rect, { ...rect, id: 'far-mark', x: rect.x + 5 * rect.width, y: rect.y + 4 * rect.height }], false, libraryAdd)
       await checkBoard(browser, origin, [rect], false, imageSurface)

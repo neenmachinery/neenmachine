@@ -5,7 +5,7 @@ import '@excalidraw/excalidraw/index.css'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useParams } from 'react-router'
 import { boardBlockedChords, shortcuts } from '../shortcuts'
-import { elbowNotice, imageNotice, linkNotice } from '../boardScene'
+import { classifyScene, elbowNotice, imageNotice, invalidSceneNotice, linkNotice } from '../boardScene'
 import { Dialog, openDialog } from '../Dialog'
 import { renderPng, type Change } from './boardApi'
 import { BoardSession } from './boardSession'
@@ -17,21 +17,10 @@ const font = new FontFace('Noto Sans', `url(${boardFont.href})`)
 document.fonts.add(font)
 const canvasActions = { changeViewBackgroundColor: false, clearCanvas: false, loadScene: false, saveToActiveFile: false, export: false, saveAsImage: false, toggleTheme: false, toggleHyperlink: false, bringForward: false, bringToFront: false, sendBackward: false, sendToBack: false } as NonNullable<NonNullable<ExcalidrawProps['UIOptions']>['canvasActions']>
 const editorOptions = { tools: { image: false }, canvasActions } as const
+const sceneDropNotice = 'drop text to add it; paste scenes or use the Library instead'
 const spreadsheetNotice = 'spreadsheet paste is not supported on this board'
-const blockedNotices = new Set([linkNotice, imageNotice, elbowNotice, spreadsheetNotice, ...boardBlockedChords.map(chord => chord.feedback)])
+const blockedNotices = new Set([linkNotice, imageNotice, elbowNotice, invalidSceneNotice, sceneDropNotice, spreadsheetNotice, ...boardBlockedChords.map(chord => chord.feedback)])
 const blockedNoticeDuration = 6000
-
-// The pinned editor calls onPaste before any clipboard or drop insertion.
-function unsupportedElements(elements: readonly unknown[]): string | undefined {
-  let issue: string | undefined
-  for (const element of elements) {
-    if (!element || typeof element !== 'object') continue
-    if ('type' in element && element.type === 'image') return imageNotice
-    if (('link' in element && element.link != null) || ('type' in element && element.type === 'embeddable')) issue = linkNotice
-    else if (!issue && 'type' in element && element.type === 'arrow' && 'elbowed' in element && element.elbowed === true) issue = elbowNotice
-  }
-  return issue
-}
 
 function transferIssue(data: DataTransfer | null | undefined) {
   if (!data) return
@@ -152,7 +141,7 @@ function BoardEditor({ id }: { id: string }) {
         <button className="button" disabled={view.saving || !!view.deletedConflict || view.transport !== 'live'} onClick={() => session.recover('retry')}>retry my changes</button>
         <button className="button" disabled={view.saving} title="discard unsaved board changes" onClick={() => session.recover('reload')}>reload and discard draft</button>
       </div>
-    </section> : (view.issue || view.transport === 'resync' || view.transport === 'disconnected') && <section className="board-recovery"><p role="alert">{view.issue ?? 'live updates disconnected; draft stays here'}</p><div className="board-actions">{view.transport === 'resync' || view.transport === 'disconnected' ? <button className="button" onClick={session.reconnect}>reconnect</button> : view.dirty ? <button className="button" onClick={session.retry}>retry</button> : <button className="button" ref={blockedNotice ? dismissButton : undefined} tabIndex={blockedNotice ? 0 : undefined} onClick={blockedNotice ? dismissBlockedNotice : session.dismiss}>dismiss</button>}</div></section>}
+    </section> : (view.issue || view.transport === 'resync' || view.transport === 'disconnected') && <section className="board-recovery"><p role="alert">{view.issue ?? 'live updates disconnected; draft stays here'}</p><div className="board-actions">{view.transport === 'resync' || view.transport === 'disconnected' ? <button className="button" onClick={session.reconnect}>reconnect</button> : view.dirty ? <button className="button" onClick={session.retry}>retry</button> : <button className="button" data-prevent-outside-click={blockedNotice ? true : undefined} ref={blockedNotice ? dismissButton : undefined} tabIndex={blockedNotice ? 0 : undefined} onClick={blockedNotice ? dismissBlockedNotice : session.dismiss}>dismiss</button>}</div></section>}
     <section className="board-canvas" aria-label="board canvas" onPointerUpCapture={() => session.setGesture(false)} onPointerCancelCapture={() => session.setGesture(false)} onPointerLeave={() => session.point(null)} onClickCapture={event => {
       if (!(event.target instanceof Element)) return
       // Excalidraw 0.18.1 does not offer a public action veto for these controls.
@@ -182,8 +171,16 @@ function BoardEditor({ id }: { id: string }) {
       }
     }}>
       <Excalidraw excalidrawAPI={attach} initialData={initialData} onChange={changed} onPointerUpdate={({ button, pointer }) => { session.setGesture(button === 'down'); session.point({ x: pointer.x, y: pointer.y }) }} theme={dark ? 'dark' : 'light'} zenModeEnabled autoFocus UIOptions={editorOptions} validateEmbeddable={() => false}
+        onInsertScene={(elements, source) => {
+          const result = classifyScene(elements, source)
+          if (result.issue !== undefined) { session.notice(result.issue); return false }
+          return result.elements
+        }}
         onPaste={(data, event) => {
-          const issue = transferIssue(event?.clipboardData) ?? unsupportedElements(data.elements ?? []) ?? (data.spreadsheet ? spreadsheetNotice : undefined)
+          const transfer = event?.clipboardData
+          const issue = transferIssue(transfer) ?? (data.spreadsheet ? spreadsheetNotice : undefined) ??
+            (event?.type === 'drop' && (data.elements || data.mixedContent || transfer?.types.includes('application/vnd.excalidrawlib+json'))
+              ? (data.elements && classifyScene(data.elements).issue) || sceneDropNotice : undefined)
           if (issue) session.notice(issue)
           return !issue
         }} />

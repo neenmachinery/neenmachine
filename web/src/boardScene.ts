@@ -20,6 +20,7 @@ export type Elements = Map<string, CanonicalElement>
 export const layerNotice = 'layer order is fixed in this release'
 export const linkNotice = 'links are not supported on this board'
 export const imageNotice = 'images are not supported on this board'
+export const invalidSceneNotice = 'this scene contains unsupported or invalid board elements'
 export const elbowNotice = 'elbow arrows cannot be created or reshaped on this board'
 
 const isId = (v: unknown): v is string => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(v)
@@ -65,6 +66,25 @@ export function parseElement(value: unknown): CanonicalElement {
 }
 const stable = (value: unknown): unknown => Array.isArray(value) ? value.map(stable) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(record(value)).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([k,v]) => [k,stable(v)])) : value
 export const equal = (a: unknown, b: unknown) => a === b || JSON.stringify(stable(a)) === JSON.stringify(stable(b))
+function projectElement(e: Record<string, unknown>, original?: CanonicalElement, known = false) {
+  const projected = Object.fromEntries(Object.entries(e).filter(([key]) => !['index','version','versionNonce','updated','isDeleted','link','customData','fixedSegments','startIsSpecial','endIsSpecial'].includes(key)))
+  if (original?.customData) projected.customData = original.customData
+  else if (known && e.customData && !original) projected.customData = e.customData
+  if (e.type === 'frame') {
+    projected.strokeColor = '#bbb'
+    projected.roughness = 0
+    if (projected.name === null) delete projected.name
+  }
+  if (original) {
+    if (Array.isArray(projected.boundElements) && !projected.boundElements.length && original.boundElements === null) projected.boundElements = null
+    if (projected.locked === false && original.locked === undefined) delete projected.locked
+    for (const key of ['lastCommittedPoint','startBinding','endBinding','startArrowhead','endArrowhead']) if (projected[key] === null && original[key] === undefined) delete projected[key]
+    if (e.type === 'frame' && original.name === null && projected.name === undefined) projected.name = null
+  }
+  if (projected.elbowed === false && original?.elbowed === undefined) delete projected.elbowed
+  return projected
+}
+
 export function projectScene(editor: readonly ExcalidrawElement[], baseline: Elements, known: ReadonlySet<string>): Elements {
   const list: Elements = new Map()
   for (const raw of editor) {
@@ -73,27 +93,92 @@ export function projectScene(editor: readonly ExcalidrawElement[], baseline: Ele
     if (e.link != null) throw new Error(linkNotice)
     if (raw.type === 'image') throw new Error(imageNotice)
     const original = baseline.get(raw.id)
-    const projected = Object.fromEntries(Object.entries(e).filter(([key]) => !['index','version','versionNonce','updated','isDeleted','link','customData','fixedSegments','startIsSpecial','endIsSpecial'].includes(key)))
-    if (original?.customData) projected.customData = original.customData
-    else if (known.has(raw.id) && e.customData && !original) projected.customData = e.customData
-    if (raw.type === 'frame') {
-      projected.strokeColor = '#bbb'
-      projected.roughness = 0
-      if (projected.name === null) delete projected.name
-    }
-    if (original) {
-      if (Array.isArray(projected.boundElements) && !projected.boundElements.length && original.boundElements === null) projected.boundElements = null
-      if (projected.locked === false && original.locked === undefined) delete projected.locked
-      for (const key of ['lastCommittedPoint','startBinding','endBinding','startArrowhead','endArrowhead']) if (projected[key] === null && original[key] === undefined) delete projected[key]
-      if (raw.type === 'frame' && original.name === null && projected.name === undefined) projected.name = null
-    }
-    if (projected.elbowed === false && original?.elbowed === undefined) delete projected.elbowed
+    const projected = projectElement(e, original, known.has(raw.id))
     if (projected.elbowed && (!original?.elbowed || !equal(projected, original))) throw new Error(elbowNotice)
     if (original?.elbowed && !projected.elbowed) throw new Error(elbowNotice)
     if (list.has(raw.id)) return error()
     list.set(raw.id, parseElement(projected))
   }
   return list
+}
+
+type Ingress = { elements: CanonicalElement[]; issue?: never } | { issue: string; elements?: never }
+export function classifyScene(input: unknown, source?: 'text'): Ingress {
+  try {
+    if (!Array.isArray(input) || input.length > 1000) return { issue: invalidSceneNotice }
+    const raw = [...input].map(record)
+    if (raw.some(e => e.type === 'image')) return { issue: imageNotice }
+    if (raw.some(e => e.link != null || e.type === 'embeddable' || e.type === 'iframe')) return { issue: linkNotice }
+    if (raw.some(e => e.elbowed === true)) return { issue: elbowNotice }
+    const elements: Elements = new Map()
+    const seen = new Set<string>()
+    for (const e of raw) {
+      const canonical = parseElement(projectElement(e))
+      validateIngressFields(canonical)
+      if (seen.has(canonical.id) || (e.isDeleted !== undefined && typeof e.isDeleted !== 'boolean')) return { issue: invalidSceneNotice }
+      seen.add(canonical.id)
+      if (e.isDeleted !== true) elements.set(canonical.id, canonical)
+    }
+    if (source !== 'text') {
+      // Copies carry only their internal relationships, just like the editor's ID remapping.
+      for (const e of elements.values()) {
+        if (e.frameId && !elements.has(e.frameId)) e.frameId = null
+        if (e.containerId && !elements.has(e.containerId)) e.containerId = null
+        if (e.boundElements) e.boundElements = e.boundElements.filter(b => elements.has(b.id))
+        for (const key of ['startBinding', 'endBinding'] as const) if (e[key] && !elements.has(e[key].elementId)) e[key] = null
+      }
+      validateRelationships(elements)
+      for (const e of elements.values()) {
+        for (const id of [e.containerId, e.startBinding?.elementId, e.endBinding?.elementId]) {
+          if (id && enumOf(elements.get(id)?.type, 'text', 'freedraw', 'line', 'arrow')) error()
+        }
+        const ancestors = new Set([e.id])
+        for (let parent = e.frameId; parent; parent = elements.get(parent)?.frameId ?? null) {
+          if (ancestors.has(parent)) error()
+          ancestors.add(parent)
+        }
+      }
+    }
+    return { elements: [...elements.values()] }
+  } catch {
+    return { issue: invalidSceneNotice }
+  }
+}
+
+// Imported fields must also be within the durable canvas subset, not just the editor's types.
+function validateIngressFields(e: CanonicalElement) {
+  const between = (v: unknown, min: number, max: number) => number(v) && v >= min && v <= max
+  const color = (v: unknown) => typeof v === 'string' && /^(?:transparent|#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8}))$/i.test(v)
+  const extent = 4096
+  if (!between(e.x, -extent, extent) || !between(e.y, -extent, extent) || !between(e.width, 0, extent) || !between(e.height, 0, extent) || !between(e.angle, -2 * Math.PI, 2 * Math.PI) ||
+      !enumOf(e.strokeWidth, 1, 2, 4) || !enumOf(e.roughness, 0, 1, 2) || !between(e.opacity, 10, 100) || Number(e.opacity) % 10 ||
+      !Number.isInteger(e.seed) || !between(e.seed, 0, 2 ** 31 - 1) || !color(e.strokeColor) || !color(e.backgroundColor) ||
+      new Set(e.groupIds).size !== e.groupIds.length || (e.boundElements && new Set(e.boundElements.map(b => `${b.type}:${b.id}`)).size !== e.boundElements.length)) error()
+  if (e.roundness !== null) {
+    const r = record(e.roundness)
+    const expected = e.type === 'rectangle' ? 3 : enumOf(e.type, 'diamond', 'line', 'arrow') ? 2 : null
+    if (r.type !== expected || Object.keys(r).length !== 1) error()
+  }
+  if (e.type === 'frame' && (e.backgroundColor !== 'transparent' || e.fillStyle !== 'solid' || e.strokeWidth !== 2 || e.strokeStyle !== 'solid' || e.opacity !== 100 || (typeof e.name === 'string' && [...e.name].length > 500))) error()
+  if (e.type === 'text') {
+    const text = (v: unknown) => typeof v === 'string' && !!v.trim() && !/[\r\t]/.test(v) && [...v].length <= 5000
+    const heights = new Map([[4, 1.25], [5, 1.25], [6, 1.35], [8, 1.15]])
+    if (!text(e.text) || !text(e.originalText) || !between(e.fontSize, 1, 512) || e.lineHeight !== heights.get(Number(e.fontFamily))) error()
+  }
+  if (Array.isArray(e.points)) {
+    const within = (p: unknown[]) => p.every(v => between(v, -extent, extent))
+    const [first] = e.points
+    if (e.points.length < 2 || e.points.length > 20_000 || !e.points.every(within) || !e.points.some(p => p[0] !== first[0] || p[1] !== first[1])) error()
+    if (Array.isArray(e.lastCommittedPoint) && !within(e.lastCommittedPoint)) error()
+    if (e.type === 'freedraw') {
+      const pressures = e.pressures as number[]
+      if (pressures.length !== (e.simulatePressure ? 0 : e.points.length) || !pressures.every(v => between(v, 2.2250738585072014e-308, 1))) error()
+    }
+    for (const b of [e.startBinding, e.endBinding]) if (b) {
+      const fields = record(b)
+      if (!between(fields.focus, -1, 1) || !between(fields.gap, 0, extent) || (Array.isArray(fields.fixedPoint) && !fields.fixedPoint.every(v => between(v, 0, 1)))) error()
+    }
+  }
 }
 function relations(e: CanonicalElement) {
   return [e.frameId, e.containerId, e.startBinding?.elementId, e.endBinding?.elementId, ...(e.boundElements ?? []).map(b => b.id)].filter((id): id is string => !!id)

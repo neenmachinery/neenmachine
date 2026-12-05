@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { mock } from 'node:test'
 import type { AppState } from '@excalidraw/excalidraw/types'
-import { closure, parseElement } from '../src/boardScene'
+import { classifyScene, closure, elbowNotice, imageNotice, invalidSceneNotice, linkNotice, parseElement } from '../src/boardScene'
 import { parseScene, parseWatchEvent, renderPng, type Delta } from '../src/pages/boardApi'
 import { advance, browserOperations, draftAgainst } from '../src/pages/boardSession'
 
@@ -11,6 +11,51 @@ const head = { id: 'board', title: 'test board', revision: 2, updated_at: '2026-
 const base = { cursor: 10, revision: 2, order: ['a', 'gone'], elements: elements(mark('a')), revisions: new Map([['a', 2], ['gone', 2]]) }
 const human = { kind: 'human', name: 'one', login: null }
 const delta = (overrides: Record<string, unknown> = {}, cursor = '20') => parseWatchEvent('delta', { board_revision: 3, operation_id: 'op', actor: human, summary: 'update', occurred_at: head.updated_at, elements: { a: mark('a', 120) }, element_revisions: { a: 3 }, created_ids: [], ...overrides }, cursor) as Delta
+
+const freehand = { ...mark('freehand'), type: 'freedraw', points: [[0, 0], [20, 10]], pressures: [0.3, 0.7], simulatePressure: false }
+const line = { points: [[0, 0], [20, 10]], lastCommittedPoint: null }
+
+for (const [name, item] of Object.entries({
+  rectangle: mark('rect'), diamond: { ...mark('diamond'), type: 'diamond' }, ellipse: { ...mark('ellipse'), type: 'ellipse' },
+  frame: { ...mark('frame'), type: 'frame', name: 'notes', strokeColor: '#bbb' },
+  text: { ...mark('text'), type: 'text', fontSize: 20, fontFamily: 5, lineHeight: 1.25, text: 'hello', originalText: 'hello', textAlign: 'left', verticalAlign: 'top', containerId: null, autoResize: true },
+  line: { ...mark('line'), ...line, type: 'line' }, arrow: { ...mark('arrow'), ...line, type: 'arrow', endArrowhead: 'arrow' },
+  'migrated freehand': freehand,
+})) test(`scene ingress projects ${name} without editor or copied agent metadata`, () => {
+  const result = classifyScene([{ ...item, version: 9, index: 'a0', link: null, customData: { board: { semanticId: 'fixture' } } }])
+  expect(result).toEqual({ elements: [parseElement(item)] })
+})
+
+const rectangle = mark('rect')
+for (const [name, input, issue] of [
+  ['image overrides link', [{ ...rectangle, link: 'https://example.com' }, { ...rectangle, type: 'image' }], imageNotice],
+  ['linked rectangle', [{ ...rectangle, link: 'https://example.com' }], linkNotice],
+  ['iframe', [{ ...rectangle, type: 'iframe' }], linkNotice],
+  ['embeddable', [{ ...rectangle, type: 'embeddable' }], linkNotice],
+  ['elbow', [{ ...rectangle, type: 'arrow', ...line, elbowed: true }], elbowNotice],
+  ['magic frame', [{ ...rectangle, type: 'magicframe' }], invalidSceneNotice],
+  ['unknown type in mixed input', [rectangle, { ...rectangle, type: 'future-shape' }], invalidSceneNotice],
+  ['unsupported freehand variant', [{ ...freehand, type: 'draw' }], invalidSceneNotice],
+  ['malformed pressure', [{ ...freehand, pressures: [0.3] }], invalidSceneNotice],
+  ['unknown geometry field', [{ ...rectangle, geometry: {} }], invalidSceneNotice],
+  ['noncanonical stroke width', [{ ...rectangle, strokeWidth: 7 }], invalidSceneNotice],
+  ['missing required field', [{ ...rectangle, width: undefined }], invalidSceneNotice],
+  ['duplicate IDs', [rectangle, rectangle], invalidSceneNotice],
+  ['malformed element', [null], invalidSceneNotice],
+  ['malformed scene', { elements: [] }, invalidSceneNotice],
+  ['malformed nested binding', [{ ...rectangle, type: 'line', ...line, startBinding: undefined, endBinding: [] }], invalidSceneNotice],
+  ['throwing input', [{ get type() { throw new Error('unreadable') } }], invalidSceneNotice],
+] as const) test(`scene ingress rejects ${name} without throwing`, () => {
+  expect(classifyScene(input)).toEqual({ issue })
+})
+
+test('scene ingress preserves copied local relations and detaches relations outside the copy', () => {
+  const frame = { ...mark('frame'), type: 'frame', strokeColor: '#bbb' }
+  const child = { ...mark('child'), frameId: 'frame' }
+  expect(classifyScene([frame, child])).toEqual({ elements: [frame, child] })
+  expect(classifyScene([child])).toEqual({ elements: [mark('child')] })
+  expect(classifyScene([{ ...frame, frameId: 'inner' }, { ...frame, id: 'inner', frameId: 'frame' }])).toEqual({ issue: invalidSceneNotice })
+})
 
 test('wire rejects partial deltas and malformed canonical snapshots before integration', () => {
   expect(() => parseScene({ ...head, elements: [{ element: { ...mark('a'), x: '100' }, revision: 2 }] }, 'board')).toThrow()
