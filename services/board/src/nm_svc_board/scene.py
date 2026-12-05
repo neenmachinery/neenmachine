@@ -662,6 +662,54 @@ def _validate_extent(bounds: Bounds | None) -> None:
         )
 
 
+def _legacy_group_labels(value):
+    if not isinstance(value, dict) or not 1 <= len(value) <= 50:
+        raise _invalid("invalid legacy group metadata.")
+    for ident, label in value.items():
+        if (
+            not isinstance(ident, str)
+            or not re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", ident)
+            or not isinstance(label, str)
+            or len(label) > 500
+            or _byte_length(label, "legacy group label") > 2000
+        ):
+            raise _invalid("invalid legacy group metadata.")
+    return value
+
+
+def _canonical_metadata(board):
+    if not isinstance(board, dict):
+        raise _invalid("customData.board must be an object.")
+    metadata = {
+        key: board[key]
+        for key in (
+            "semanticId",
+            "part",
+            "role",
+            "semanticType",
+            "pattern",
+            "layoutGroupId",
+        )
+        if key in board
+    }
+    if any(
+        not isinstance(value, str) or not _ID.fullmatch(value)
+        for value in metadata.values()
+    ):
+        raise _invalid("invalid board element metadata.")
+    for key, values in (
+        ("legacyShape", ("box", "ellipse", "diamond", "database")),
+        ("legacyDirection", ("right", "down")),
+    ):
+        if key in board:
+            if board[key] not in values:
+                raise _invalid("invalid legacy layout metadata.")
+            metadata[key] = board[key]
+    if "legacyGroups" in board:
+        metadata["legacyGroups"] = _legacy_group_labels(board["legacyGroups"])
+    return metadata
+
+
 def canonical_scene(raw: Any) -> tuple[list[dict[str, Any]], Bounds | None]:
     if not isinstance(raw, list) or len(raw) > MAX_ELEMENTS:
         raise _invalid(f"elements must be a list with at most {MAX_ELEMENTS} entries.")
@@ -698,31 +746,11 @@ def canonical_scene(raw: Any) -> tuple[list[dict[str, Any]], Bounds | None]:
     for canonical, (_, raw_element) in zip(elements, active, strict=True):
         board = raw_element.get("customData")
         board = board.get("board") if isinstance(board, dict) else None
-        if board is not None:
-            if not isinstance(board, dict):
-                raise _invalid("customData.board must be an object.")
-            metadata = {
-                key: board[key]
-                for key in (
-                    "semanticId",
-                    "part",
-                    "role",
-                    "semanticType",
-                    "pattern",
-                    "layoutGroupId",
-                )
-                if key in board
-            }
-            if any(
-                not isinstance(value, str) or not _ID.fullmatch(value)
-                for value in metadata.values()
-            ):
-                raise _invalid("invalid board element metadata.")
-            if metadata:
-                canonical["customData"] = {"board": metadata}
+        if board is not None and (metadata := _canonical_metadata(board)):
+            canonical["customData"] = {"board": metadata}
     points = sum(len(element.get("points", ())) for element in elements)
     text_points = sum(
-        len(element.get("text", "")) + len(element.get("name", ""))
+        len(element.get("text", "")) + len(element.get("name") or "")
         for element in elements
     )
     if points > MAX_POINTS or text_points > MAX_TEXT_CODEPOINTS:

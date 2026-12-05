@@ -14,6 +14,48 @@ from test_collaboration import bound
 DRIVER = Path(__file__).resolve().parents[1] / "check/release.py"
 
 
+ALL_KINDS = {
+    "format": "board/v1",
+    "items": [
+        {
+            "kind": "container",
+            "id": "system",
+            "label": "System",
+            "direction": "right",
+            "parent": "root",
+        },
+        {
+            "kind": "node",
+            "id": "start",
+            "label": "Input\nWide label\nMore data",
+            "shape": "ellipse",
+            "parent": "system",
+        },
+        {
+            "kind": "node",
+            "id": "end",
+            "label": "Output\nWide label\nMore data",
+            "shape": "box",
+            "parent": "system",
+        },
+        {
+            "kind": "group",
+            "id": "stages",
+            "label": "PRIVATE_GROUP café λ",
+            "members": ["start", "end"],
+        },
+        {
+            "kind": "connection",
+            "id": "relay",
+            "from": "start",
+            "to": "end",
+            "label": "sync",
+        },
+        {"kind": "text", "id": "caption", "text": "Report café λ", "parent": "system"},
+    ],
+}
+
+
 @pytest.fixture
 def source(v1):  # noqa: F811
     path = Path(os.environ["NM_DATA_DIR"]) / "board/board.db"
@@ -22,6 +64,11 @@ def source(v1):  # noqa: F811
         writer.execute("PRAGMA wal_autocheckpoint=0")
         writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         ident = old_board("testing", semantic=True, turn="active")
+        writer.execute(
+            "UPDATE boards SET structure_json=? WHERE id=?",
+            (json.dumps(ALL_KINDS), ident),
+        )
+        writer.commit()
         private = old_board(
             "PRIVATE_TITLE",
             [
@@ -54,8 +101,8 @@ def test_online_rehearsal_reconciles_wal_without_disclosing_contents(source, tmp
     path, writer, ids = source
     scratch = tmp_path / "scratch"
     scratch.mkdir(mode=0o700)
-    driver = runpy.run_path(str(DRIVER)) if DRIVER.is_file() else {}
-    report = driver["rehearse"](path, scratch) if driver else {}
+    driver = runpy.run_path(str(DRIVER))
+    report = driver["rehearse"](path, scratch)
     assert report.get("board_count") == 3, (
         "release rehearsal must count committed WAL-only boards"
     )
@@ -65,12 +112,12 @@ def test_online_rehearsal_reconciles_wal_without_disclosing_contents(source, tmp
         "table_count": 3,
         "board_count": 3,
         "human_element_count": 3,
-        "semantic_element_count": 2,
-        "relationship_edge_count": 4,
+        "semantic_element_count": 9,
+        "relationship_edge_count": 18,
         "operation_count": 13,
         "event_count": 11,
         "open_turn_count": 2,
-        "point_pair_count": 2,
+        "point_pair_count": 4,
         "pressure_value_count": 2,
         "rendered_board_count": 3,
         "render_warning_count": 0,
@@ -96,6 +143,158 @@ def test_online_rehearsal_reconciles_wal_without_disclosing_contents(source, tmp
     assert writer.execute("SELECT count(*) FROM boards").fetchone() == (3,)
     assert migration._schema(writer) == migration._known()[0]
     assert storage._board(writer, ids[0])[1] == "testing"
+
+
+def _mutate_composed_parts(result, loss):
+    parts = {element["id"]: element for element in result["elements"]}
+    match loss:
+        case "visible_text_changed":
+            parts["caption:text"]["text"] = "Different caption"
+        case "shape_changed":
+            parts["start:node"]["type"] = "rectangle"
+        case "parent_missing":
+            parts["caption:text"]["frameId"] = None
+        case "child_text_missing":
+            label = parts.pop("start:node-label")
+            result["elements"] = list(parts.values())
+            owner = parts["start:node"]
+            owner["boundElements"].remove({"id": label["id"], "type": "text"})
+
+
+@pytest.mark.parametrize(
+    ("loss", "check_name"),
+    [
+        ("label_missing", "semantic_elements"),
+        ("label_changed", "semantic_elements"),
+        ("endpoints_swapped", "semantic_relationships"),
+        ("group_missing", "semantic_relationships"),
+        ("parent_missing", "semantic_relationships"),
+        ("shape_changed", "semantic_elements"),
+        ("child_text_missing", "semantic_elements"),
+        ("group_label_changed", "semantic_elements"),
+        ("visible_text_changed", "semantic_elements"),
+    ],
+)
+def test_rehearsal_rejects_deterministic_semantic_loss(
+    source, tmp_path, monkeypatch, loss, check_name
+):
+    driver = runpy.run_path(str(DRIVER))
+    path, writer, _ = source
+    before = list(writer.iterdump())
+    scratch = tmp_path / "scratch"
+    scratch.mkdir(mode=0o700)
+    compose = migration.compose_cluster
+    convert = migration._convert
+
+    def lossy_convert(board):
+        elements, human_count = convert(board)
+        if loss == "group_label_changed":
+            for e in elements[human_count:]:
+                meta = e["customData"]["board"]
+                if "legacyGroups" in meta:
+                    meta["legacyGroups"]["stages"] = "Different label"
+        return elements, human_count
+
+    def lossy_compose(request, context):
+        # A deterministic converter defect, not a post-conversion inconsistency.
+        items = [dict(item) for item in request["items"]]
+        by_id = {item["id"]: item for item in items}
+        edge = by_id["relay"]
+        match loss:
+            case "label_missing":
+                edge.pop("label")
+            case "label_changed":
+                edge["label"] = "sink"
+            case "endpoints_swapped":
+                edge["from"], edge["to"] = edge["to"], edge["from"]
+            case "group_missing":
+                items.remove(by_id["stages"])
+        result = compose(dict(request, items=items), context)
+        _mutate_composed_parts(result, loss)
+        return result
+
+    monkeypatch.setattr(migration, "compose_cluster", lossy_compose)
+    monkeypatch.setattr(migration, "_convert", lossy_convert)
+    with pytest.raises(driver["CheckFailed"], match=f"^{check_name}$"):
+        driver["rehearse"](path, scratch)
+    assert list(writer.iterdump()) == before
+    assert not list(scratch.iterdir())
+
+
+def test_migration_stores_exact_group_label(v1):  # noqa: F811
+    ident = old_board("group fixture", semantic=True)
+    items = [dict(it, parent="root") for it in ALL_KINDS["items"][1:4]]
+    items[-1].pop("parent")
+    with storage._transaction(write=True) as db:
+        db.execute(
+            "UPDATE boards SET structure_json=? WHERE id=?",
+            (json.dumps({"format": "board/v1", "items": items}), ident),
+        )
+    migration.migrate()
+    with storage._transaction() as db:
+        elements = [
+            json.loads(row[0])
+            for row in db.execute("SELECT element_json FROM board_elements")
+        ]
+    labels = [
+        e["customData"]["board"]["legacyGroups"]
+        for e in elements
+        if "legacyGroups" in e["customData"]["board"]
+    ]
+    assert labels == [{"stages": "PRIVATE_GROUP café λ"}], (
+        "migration must store the exact v1 group label once"
+    )
+
+
+@pytest.mark.parametrize("error", [None, OSError, KeyboardInterrupt])
+def test_report_publishes_atomically(tmp_path, monkeypatch, error):
+    driver = runpy.run_path(str(DRIVER))
+    final = tmp_path / "rehearsal.json"
+    wire = '{"board_count": 3}\n'
+    (tmp_path / ".env").touch()
+    globals_ = driver["main"].__globals__
+    monkeypatch.setattr(
+        driver["sys"],
+        "argv",
+        [
+            str(DRIVER),
+            "rehearse",
+            "--config-root",
+            str(tmp_path),
+            "--scratch",
+            str(tmp_path),
+            "--revision",
+            "fixture",
+        ],
+    )
+    monkeypatch.setitem(globals_, "prove_revision", lambda _: None)
+    monkeypatch.setitem(globals_, "rehearse", lambda *_: {})
+    monkeypatch.setitem(globals_, "serialize", lambda _: wire)
+    replace = Path.replace
+    staged = []
+
+    def inspect_pending(path, target):
+        assert path.parent == tmp_path and target == final and not final.exists()
+        assert path.read_text() == wire and path.stat().st_mode & 0o777 == 0o600
+        staged.append(path)
+        if error:
+            raise error("PRIVATE_REPORT_ERROR")
+        return replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", inspect_pending)
+    if error:
+        expected = (
+            KeyboardInterrupt if error is KeyboardInterrupt else driver["CheckFailed"]
+        )
+        with pytest.raises(expected):
+            driver["main"]()
+        assert not final.exists(), "failed publication must not leave a final report"
+    else:
+        driver["main"]()
+        assert final.read_text() == wire
+    assert len(staged) == 1 and not staged[0].exists(), (
+        "publish via a private sibling, then clean it up"
+    )
 
 
 @pytest.mark.parametrize(

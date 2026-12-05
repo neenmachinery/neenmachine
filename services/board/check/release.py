@@ -192,9 +192,7 @@ def board_list(boards):
     ]
 
 
-def reconcile(legacy, migrated, counts):
-    before, events, turns = legacy
-    boards, elements, operations = migrated
+def _reconcile_inventory(before, events, turns, boards, operations):
     expected = [
         dict({key: b[key] for key in BOARD_FIELDS}, revision=b["version"])
         for b in before
@@ -208,86 +206,294 @@ def reconcile(legacy, migrated, counts):
         == imported_history(events, turns),
         "history_mapping",
     )
-    counts.update(
-        board_count=len(boards),
-        operation_count=len(operations),
-        event_count=len(events),
-        open_turn_count=len(turns),
+    return {
+        "board_count": len(boards),
+        "operation_count": len(operations),
+        "event_count": len(events),
+        "open_turn_count": len(turns),
+    }
+
+
+def _canonical_elements(board, records):
+    with check("canonical_elements"):
+        human, _ = scene.canonical_scene(json.loads(board["human_scene_json"]))
+        actual = [json.loads(row["element_json"]) for row in records]
+        canonical, _ = scene.canonical_scene(actual)
+        require(
+            actual == canonical and actual[: len(human)] == human, "complete_elements"
+        )
+    for i, (row, element) in enumerate(zip(records, actual, strict=True)):
+        require(
+            row["element_id"] == element["id"]
+            and row["revision"] == board["version"]
+            and row["actor_kind"] == ("human" if i < len(human) else "agent")
+            and (row["actor_name"], row["actor_login"], row["updated_at"])
+            == (board["updated_by"], board["updated_login"], board["updated_at"]),
+            "element_metadata",
+        )
+    return human, actual, actual[len(human) :]
+
+
+_PRIMARY_PART = {"node": "node", "container": "container", "text": "text"}
+
+
+def _source_parts(items):
+    # Only semantic facts, not a second layout or a generated expected scene.
+    for ident, item in items.items():
+        match item["kind"]:
+            case "node":
+                shape = {
+                    "box": "rectangle",
+                    "database": "rectangle",
+                    "ellipse": "ellipse",
+                    "diamond": "diamond",
+                }[item["shape"]]
+                yield (ident, "node"), (shape, "primary", None)
+                yield (ident, "node-label"), ("text", "primary", item["label"])
+            case "text":
+                yield (ident, "text"), ("text", "muted", item["text"])
+            case "container":
+                yield (ident, "container"), ("frame", "heading", None)
+                yield (ident, "title"), ("text", "heading", item["label"])
+            case "connection":
+                yield (ident, "connection"), ("arrow", "connection", None)
+                if item.get("label"):
+                    yield (ident, "connection-label"), ("text", "muted", item["label"])
+            case "group":
+                pass  # Membership is relational; the first member holds the label.
+            case _:
+                raise CheckFailed("semantic_elements")
+
+
+def _source_groups(items):
+    members, labels = defaultdict(set), defaultdict(dict)
+    for ident, item in items.items():
+        if item["kind"] == "group":
+            labels[item["members"][0]][ident] = item["label"]
+            for member in item["members"]:
+                require(
+                    items[member]["kind"] in _PRIMARY_PART, "semantic_relationships"
+                )
+                members[member].add(ident)
+    return members, labels
+
+
+def _visible_words(text):
+    # Soft wraps and runs of breakable spaces may differ; NBSP and glyphs may not.
+    trimmed = "\n".join(line.strip("\u00a0 ") for line in text.split("\n"))
+    return re.findall(
+        r"[^ \r\n\t\v\f\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]+",
+        trimmed,
     )
+
+
+def _migration_id(board_id, key, occupied):
+    ident, part = key
+    prefix = f"{board_id}\0m_{board_id}\0{ident}:{part}\0"
+    suffix = 0
+    while True:
+        name = "e_" + hashlib.sha256(f"{prefix}{suffix}".encode()).hexdigest()[:40]
+        if name not in occupied:
+            occupied.add(name)
+            return name
+        suffix += 1
+
+
+def _expected_metadata(board_id, item, part, role, pattern, labels):
+    ident = item["id"]
+    facts = {
+        "semanticId": ident,
+        "part": part,
+        "role": role,
+        "semanticType": item["kind"],
+        "pattern": pattern,
+        "layoutGroupId": f"m_{board_id}",
+    }
+    if part == "node":
+        facts["legacyShape"] = item["shape"]
+    if part == "container":
+        facts["legacyDirection"] = item["direction"]
+    if part == _PRIMARY_PART.get(item["kind"]) and labels[ident]:
+        facts["legacyGroups"] = labels[ident]
+    return facts
+
+
+def _element_facts(board_id, items, labels, human, generated):
+    expected = dict(_source_parts(items))
+    actual = {}
+    occupied = {e["id"] for e in human}
+    pattern = (
+        "flow" if any(i["kind"] == "connection" for i in items.values()) else "cluster"
+    )
+    for element in generated:
+        meta = element["customData"]["board"]
+        ident, part = key = (meta["semanticId"], meta["part"])
+        require(key in expected and key not in actual, "semantic_elements")
+        shape, role, text = expected[key]
+        item = items[ident]
+        facts = _expected_metadata(board_id, item, part, role, pattern, labels)
+        require(meta == facts, "semantic_elements")
+        require(
+            element["id"] == _migration_id(board_id, key, occupied), "semantic_elements"
+        )
+        require(element["type"] == shape and not element["locked"], "semantic_elements")
+        if text is not None:
+            require(
+                element["originalText"] == text
+                and _visible_words(element["text"]) == _visible_words(text),
+                "semantic_elements",
+            )
+        actual[key] = element
+    require(actual.keys() == expected.keys(), "semantic_elements")
+    return actual
+
+
+def _endpoint(items, ident):
+    return ident, _PRIMARY_PART[items[ident]["kind"]]
+
+
+def _source_parent(items, item, part):
+    if part == "title":
+        return item["id"]
+    if item["kind"] != "connection":
+        return item["parent"]
+    left, right = (items[item[key]]["parent"] for key in ("from", "to"))
+    return left if left == right else "root"
+
+
+def _edge_facts(items, parts):
+    bound = defaultdict(set)
+    for (ident, part), element in parts.items():
+        item = items[ident]
+        endpoints = []
+        if part == "connection":
+            endpoints = [
+                parts[_endpoint(items, item[key])]["id"] for key in ("from", "to")
+            ]
+            require(
+                [element[k]["elementId"] for k in ("startBinding", "endBinding")]
+                == endpoints,
+                "semantic_relationships",
+            )
+            require(
+                (element["startArrowhead"], element["endArrowhead"]) == (None, "arrow"),
+                "semantic_relationships",
+            )
+        for endpoint in endpoints:
+            bound[endpoint].add((element["id"], "arrow"))
+        owner = parts[(ident, "node")]["id"] if part == "node-label" else None
+        require(element.get("containerId") == owner, "semantic_relationships")
+        if owner is not None:
+            bound[owner].add((element["id"], "text"))
+    return bound
+
+
+def _semantic_relationships(board_id, items, groups, parts):
+    bound = _edge_facts(items, parts)
+    for (ident, part), element in parts.items():
+        parent = _source_parent(items, items[ident], part)
+        frame = parts[(parent, "container")]["id"] if parent != "root" else None
+        group_ids = {
+            "g_"
+            + hashlib.sha256(
+                f"{board_id}\0m_{board_id}\0m_{board_id}:{group}".encode()
+            ).hexdigest()[:40]
+            for group in groups[ident]
+        }
+        require(
+            element["frameId"] == frame and set(element["groupIds"]) == group_ids,
+            "semantic_relationships",
+        )
+        require(
+            {(r["id"], r["type"]) for r in element["boundElements"] or ()}
+            == bound[element["id"]],
+            "semantic_relationships",
+        )
+
+
+def _container_direction(items, parts):
+    children = defaultdict(list)
+    for ident, item in items.items():
+        if item["kind"] in _PRIMARY_PART:
+            children[item["parent"]].append(parts[_endpoint(items, ident)])
+    for ident, children_in_frame in children.items():
+        if ident == "root" or len(children_in_frame) < 2:
+            continue
+        a, b = children_in_frame[:2]
+        arranged = (
+            (b["x"] > a["x"] and b["y"] == a["y"])
+            if items[ident]["direction"] == "right"
+            else (b["x"] == a["x"] and b["y"] > a["y"])
+        )
+        require(arranged, "semantic_relationships")
+
+
+def _reconcile_semantics(board, human, generated):
+    with check("semantic_elements"):
+        document = json.loads(board["structure_json"])
+        require(document["format"] == "board/v1", "semantic_elements")
+        items = {item["id"]: item for item in document["items"]}
+        require(len(items) == len(document["items"]), "semantic_elements")
+        groups, labels = _source_groups(items)
+        parts = _element_facts(board["id"], items, labels, human, generated)
+    with check("semantic_relationships"):
+        _semantic_relationships(board["id"], items, groups, parts)
+        _container_direction(items, parts)
+
+
+def _reconcile_relationships(human, actual):
+    with check("relationships"):
+        by_id = {e["id"]: e for e in actual}
+        human_ids = {e["id"] for e in human}
+        for element in human:
+            require(
+                scene.relations(element) == scene.relations(by_id[element["id"]]),
+                "relationships",
+            )
+        for element in actual:
+            require(scene.relations(element) <= by_id.keys(), "relationships")
+        require(scene.closure(human_ids, by_id) == human_ids, "relationships")
+
+
+def _render_metrics(actual, generated, testing):
+    with check("production_render"):
+        png, warnings = render.render_png(actual)
+        require(png.startswith(b"\x89PNG\r\n\x1a\n"), "production_render")
+    if testing:
+        with check("candidate_metrics"):
+            ids = sorted(e["id"] for e in generated)
+            require(ids, "candidate_metrics")
+            layout.compose_cluster(
+                {"validate": ids, "existing": actual}, layout.compose_context(actual)
+            )
+            image, _ = render.render_png(actual, candidate_ids=ids)
+            require(image.startswith(b"\x89PNG\r\n\x1a\n"), "candidate_metrics")
+    return {
+        "rendered_board_count": 1,
+        "render_warning_count": len(warnings),
+        "relationship_edge_count": sum(len(scene.relations(e)) for e in actual),
+        "point_pair_count": sum(len(e.get("points", [])) for e in actual),
+        "pressure_value_count": sum(len(e.get("pressures", [])) for e in actual),
+    }
+
+
+def reconcile(legacy, migrated, counts):
+    before, events, turns = legacy
+    boards, elements, operations = migrated
+    counts.update(_reconcile_inventory(before, events, turns, boards, operations))
     testing = [b["id"] for b in boards if b["title"] == "testing"]
     require(len(testing) == 1, "testing_board")
     per_board = by_board(elements)
     for board in before:
-        records = per_board[board["id"]]
-        with check("canonical_elements"):
-            human, _ = scene.canonical_scene(json.loads(board["human_scene_json"]))
-            # Recompute using the same production compositor and deterministic ID allocator,
-            # then check semantic coverage independently against the original structure.
-            expected_scene, _ = migration._convert(board)
-            actual = [json.loads(row["element_json"]) for row in records]
-            canonical, _ = scene.canonical_scene(actual)
-            require(
-                actual == canonical == expected_scene and actual[: len(human)] == human,
-                "complete_elements",
-            )
-            generated = actual[len(human) :]
-            require(
-                {e["customData"]["board"]["semanticId"] for e in generated}
-                == {
-                    item["id"]
-                    for item in json.loads(board["structure_json"])["items"]
-                    if item["kind"] != "group"
-                },
-                "semantic_coverage",
-            )
-            for i, (row, element) in enumerate(zip(records, actual, strict=True)):
-                require(
-                    row["element_id"] == element["id"]
-                    and row["revision"] == board["version"]
-                    and row["actor_kind"] == ("human" if i < len(human) else "agent")
-                    and (row["actor_name"], row["actor_login"], row["updated_at"])
-                    == (
-                        board["updated_by"],
-                        board["updated_login"],
-                        board["updated_at"],
-                    ),
-                    "element_metadata",
-                )
-        by_id = {e["id"]: e for e in actual}
-        human_ids = {e["id"] for e in human}
-        with check("relationships"):
-            for element in human:
-                require(
-                    scene.relations(element) == scene.relations(by_id[element["id"]]),
-                    "relationships",
-                )
-            for element in actual:
-                require(scene.relations(element) <= by_id.keys(), "relationships")
-            require(scene.closure(human_ids, by_id) == human_ids, "relationships")
-        with check("production_render"):
-            png, warnings = render.render_png(actual)
-            require(png.startswith(b"\x89PNG\r\n\x1a\n"), "production_render")
-        if board["id"] == testing[0]:
-            with check("candidate_metrics"):
-                ids = sorted(e["id"] for e in generated)
-                require(ids, "candidate_metrics")
-                layout.compose_cluster(
-                    {"validate": ids, "existing": actual},
-                    layout.compose_context(actual),
-                )
-                image, _ = render.render_png(actual, candidate_ids=ids)
-                require(image.startswith(b"\x89PNG\r\n\x1a\n"), "candidate_metrics")
+        human, actual, generated = _canonical_elements(board, per_board[board["id"]])
+        _reconcile_semantics(board, human, generated)
+        _reconcile_relationships(human, actual)
         counts["human_element_count"] += len(human)
         counts["semantic_element_count"] += len(generated)
-        counts["relationship_edge_count"] += sum(
-            len(scene.relations(e)) for e in actual
-        )
-        counts["point_pair_count"] += sum(len(e.get("points", [])) for e in actual)
-        counts["pressure_value_count"] += sum(
-            len(e.get("pressures", [])) for e in actual
-        )
-        counts["rendered_board_count"] += 1
-        counts["render_warning_count"] += len(warnings)
+        for name, count in _render_metrics(
+            actual, generated, board["id"] == testing[0]
+        ).items():
+            counts[name] += count
 
 
 def rehearse(source, scratch):
@@ -371,6 +577,21 @@ def serialize(report):
     return wire
 
 
+def _publish_report(scratch, wire):
+    with (
+        check("private_report"),
+        tempfile.NamedTemporaryFile(mode="w", dir=scratch, delete=False) as file,
+    ):
+        pending = Path(file.name)
+        try:
+            file.write(wire)
+            file.flush()
+            os.fsync(file.fileno())
+            pending.replace(scratch / "rehearsal.json")
+        finally:
+            pending.unlink(missing_ok=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["rehearse"])
@@ -386,12 +607,7 @@ def main():
         root = config.data_dir(environ=config.read_env(env_file))
         require(root.is_absolute(), "source_config")
     wire = serialize(rehearse(root / "board/board.db", args.scratch))
-    with check("private_report"):
-        fd = os.open(
-            args.scratch / "rehearsal.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600
-        )
-        with os.fdopen(fd, "w") as file:
-            file.write(wire)
+    _publish_report(args.scratch, wire)
 
 
 def interrupted(*_):

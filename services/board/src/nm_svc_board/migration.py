@@ -3,6 +3,7 @@
 import json
 import re
 import sqlite3
+from collections import defaultdict
 from contextlib import closing
 from functools import lru_cache
 
@@ -152,9 +153,28 @@ def _failed(detail):
     return BoardError(503, "board_migration_failed", detail)
 
 
+def _retain_legacy_intent(elements, items):
+    # A group has no element of its own; keep its label once, on its first member.
+    groups = defaultdict(dict)
+    by_id = {item["id"]: item for item in items}
+    for item in items:
+        if item["kind"] == "group":
+            groups[item["members"][0]][item["id"]] = item["label"]
+    for element in elements:
+        metadata = element["customData"]["board"]
+        ident = metadata["semanticId"]
+        if ident in groups and metadata["part"] in ("node", "container", "text"):
+            metadata["legacyGroups"] = groups[ident]
+        if metadata["part"] == "node":
+            metadata["legacyShape"] = by_id[ident]["shape"]
+        if metadata["part"] == "container":
+            metadata["legacyDirection"] = by_id[ident]["direction"]
+
+
 def _convert(row):
     human, _ = canonical_scene(json.loads(row["human_scene_json"]))
-    items = _semantic(json.loads(row["structure_json"]))
+    document = json.loads(row["structure_json"])
+    items = _semantic(document)
     generated = []
     if items:
         anchor = json.loads(row["layout_json"]).get("anchor")
@@ -175,6 +195,7 @@ def _convert(row):
         generated = canonical_ids(
             result["elements"], row["id"], request, {e["id"] for e in human}
         )
+        _retain_legacy_intent(generated, document["items"])
     scene, _ = canonical_scene([*human, *generated])
     return scene, len(human)
 
