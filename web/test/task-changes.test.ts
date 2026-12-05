@@ -25,6 +25,8 @@ function server() {
   let pruned = 0, failing = false
   // The next request whose path and query contain this text fails once.
   let failOnce: string | null = null
+  // Requests whose path and query contain this text keep failing.
+  let broken: string | null = null
   const requests: string[] = []
   // A cursor keeps the queue position of the row it was made from, as the server's keyset cursor does.
   const cursors = new Map<string, Ticket>()
@@ -48,7 +50,7 @@ function server() {
     const url = new URL(input, 'http://localhost')
     const route = url.pathname.replace('/tasks/api', '')
     requests.push(`${init.method ?? 'GET'} ${route}${url.search}`)
-    if (failing) return Response.json({ detail: 'down' }, { status: 503 })
+    if (failing || (broken && `${route}${url.search}`.includes(broken))) return Response.json({ detail: 'down' }, { status: 503 })
     if (failOnce && `${route}${url.search}`.includes(failOnce)) {
       failOnce = null
       return Response.json({ detail: 'down' }, { status: 503 })
@@ -102,6 +104,7 @@ function server() {
     prune: () => { pruned = changes.length },
     fail: (value: boolean) => { failing = value },
     failOnce: (match: string) => { failOnce = match },
+    breaks: (match: string) => { broken = match },
   }
 }
 
@@ -395,6 +398,30 @@ test('a list whose refresh failed reads again on the next good poll, without a r
     await new Promise((ok) => setTimeout(ok, 20))
     expect(a.listStatus()).toBe('success')
   } finally { a.close() }
+})
+
+test('a first read that failed stays in its error state while good polls run', async () => {
+  const api = server()
+  api.write(make(1), 'create')
+  const a = await tab(1)
+  api.breaks('/tickets/NM-9')
+  const missing = new QueryObserver(a.client, ticketQuery(a.client, 'NM-9'))
+  const statuses: string[] = []
+  const off = missing.subscribe((result) => statuses.push(result.status))
+  try {
+    await until(() => missing.getCurrentResult().isError)
+    await until(() => a.timers.length >= 1)
+    statuses.length = 0
+    const reads = () => api.requests.filter((request) => request === 'GET /tickets/NM-9').length
+    const before = reads()
+    for (let n = 0; n < 3; n++) {
+      await a.tick()
+      await new Promise((ok) => setTimeout(ok, 20))
+      expect(missing.getCurrentResult().status).toBe('error')
+    }
+    expect(reads()).toBe(before)
+    expect(statuses.filter((status) => status !== 'error')).toEqual([])
+  } finally { off(); a.close() }
 })
 
 test('stop ends polling: no timer runs and focus or reconnecting polls nothing', async () => {

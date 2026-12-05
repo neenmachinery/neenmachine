@@ -127,6 +127,8 @@ test('a typed picker query lists the server matches first, so Enter picks the fi
   const zebra = { ...project, id: 'd'.repeat(32), key: 'ZEBRA', name: 'zebra crossing' }
   client.setQueryData(projectQuery('NM').queryKey, project)
   client.setQueryData(projectsQuery('zeb', false).queryKey, { pages: [{ items: [zebra], total: 1, limit: 50, offset: 0 }], pageParams: [0] })
+  const alpha = { ...project, id: 'e'.repeat(32), key: 'ALPHA', name: 'alpha' }
+  client.setQueryData(projectsQuery('al', false).queryKey, { pages: [{ items: [alpha], total: 1, limit: 50, offset: 0 }], pageParams: [0] })
   client.setQueryData(projectsQuery('all', false).queryKey, { pages: [{ items: [], total: 0, limit: 50, offset: 0 }], pageParams: [0] })
   client.setQueryData(arcsQuery('NM', 'zul').queryKey, { items: [{ ...arc, title: 'zulu arc late' }], total: 1, limit: 50, offset: 0 })
   // The option labels a picker hands its combobox, in order, after the reader types `typed`.
@@ -145,6 +147,8 @@ test('a typed picker query lists the server matches first, so Enter picks the fi
   expect(shown(ProjectPicker, { value: '', all: 'all active projects', placeholder: 'project', onValueChange }, 'zeb')).toEqual(['zebra crossing'])
   expect(shown(ProjectPicker, { value: 'NM', all: 'all active projects', placeholder: 'project', onValueChange }, 'zeb')).toEqual(['zebra crossing'])
   expect(shown(ProjectPicker, { value: 'NM', all: 'all active projects', placeholder: 'project', onValueChange }, 'all')).toEqual(['all active projects'])
+  // A fixed option and a server row both match: the server row comes first, so Enter picks it.
+  expect(shown(ProjectPicker, { value: '', all: 'all active projects', placeholder: 'project', onValueChange }, 'al')).toEqual(['alpha', 'all active projects'])
   const fixed = [{ value: '', label: 'all arcs' }, { value: 'none', label: 'unassigned' }]
   expect(shown(ArcPicker, { project: 'NM', value: '', fixed, onValueChange }, 'zul')).toEqual(['zulu arc late'])
 })
