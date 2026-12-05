@@ -1,0 +1,28 @@
+{
+  "intent": "NM-37: wrap and center both exact live labels in a compact two-step exchange.",
+  "request": {
+    "id": "flow-long-labels",
+    "pattern": "flow",
+    "seed": 37,
+    "items": [
+      {
+        "id": "hi",
+        "kind": "node",
+        "text": "hello back from zeta"
+      },
+      {
+        "id": "note",
+        "kind": "node",
+        "text": "your turn again whenever you like",
+        "shape": "ellipse"
+      },
+      {
+        "id": "c1",
+        "kind": "connection",
+        "from": "hi",
+        "to": "note"
+      }
+    ]
+  },
+  "human": []
+}

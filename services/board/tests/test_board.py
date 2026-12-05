@@ -807,41 +807,6 @@ def test_scene_validates_pressure_points_frames_and_finite_numbers():
         validate_scene([rectangle(strokeColor="#12345")])
 
 
-def test_reserved_region_overlap_rejects_without_commit(client):
-    board = create(client)
-    with storage._connection() as db:
-        db.execute(
-            "UPDATE boards SET layout_json = ? WHERE id = ?",
-            (
-                json.dumps(
-                    {
-                        "anchor": {"x": 0, "y": 0},
-                        "items": [],
-                        "bounds": {
-                            "min_x": 100,
-                            "min_y": 100,
-                            "max_x": 300,
-                            "max_y": 300,
-                        },
-                    }
-                ),
-                board["id"],
-            ),
-        )
-        db.commit()
-    response = client.put(
-        f"/board/api/boards/{board['id']}/human",
-        json={"version": 1, "elements": [rectangle(x=150, y=150)]},
-    )
-    assert (response.status_code, response.json()["code"]) == (
-        409,
-        "scene_overlaps_agent_layer",
-    )
-    assert (
-        client.get(f"/board/api/boards/{board['id']}/document").json()["version"] == 1
-    )
-
-
 def test_two_connection_stale_save_commits_exactly_once(client):
     board = create(client)
 
@@ -1192,7 +1157,7 @@ def test_compiled_semantic_identity_is_board_scoped_locked_and_reserved_from_hum
     assert _public_board_state(client, board["id"]) == unchanged
 
 
-def test_agent_turn_apply_finish_exact_base_undo_and_persisted_anchor(client):
+def test_agent_turn_apply_finish_exact_base_undo_and_local_placement(client):
     board = create(client)
     human = client.put(
         f"/board/api/boards/{board['id']}/human",
@@ -1205,7 +1170,7 @@ def test_agent_turn_apply_finish_exact_base_undo_and_persisted_anchor(client):
     assert (
         value["structure_text"] == 'format board/v1\nnode api "API" shape box in root\n'
     )
-    assert value["layout"]["anchor"] == {"x": 352, "y": 0}
+    assert value["layout"]["bounds"]["min_y"] >= 19 + 60 + 48
     semantic_png = client.get(value["image"]["url"])
     assert semantic_png.status_code == 200, semantic_png.text
     assert semantic_png.content.startswith(b"\x89PNG\r\n\x1a\n")
@@ -1219,7 +1184,7 @@ def test_agent_turn_apply_finish_exact_base_undo_and_persisted_anchor(client):
         'format board/v1\nnode api "A much longer API label" shape box in root\n',
     )
     assert resized.status_code == 200, resized.text
-    assert resized.json()["layout"]["anchor"] == {"x": 352, "y": 0}
+    assert resized.json()["layout"]["bounds"]["min_y"] >= 19 + 60 + 48
     assert resized.json()["layout"]["items"] != first_geometry
 
     wrong = client.post(
@@ -1238,18 +1203,6 @@ def test_agent_turn_apply_finish_exact_base_undo_and_persisted_anchor(client):
     )
     assert finished.status_code == 200, finished.text
     assert finished.json()["turn"]["state"] == "human"
-    overlap = client.put(
-        f"/board/api/boards/{board['id']}/human",
-        json={
-            "version": finished.json()["version"],
-            "elements": [rectangle("overlap", x=350, y=20)],
-        },
-    )
-    assert (overlap.status_code, overlap.json()["code"]) == (
-        409,
-        "scene_overlaps_agent_layer",
-    )
-    assert overlap.json()["element_ids"] == ["overlap"]
     storage.initialize()
     assert (
         client.get(f"/board/api/boards/{board['id']}/document").json()["version"]
@@ -1297,7 +1250,7 @@ def test_turn_recovery_duplicate_stale_newer_work_and_no_partial_apply(
         "human_cannot_apply",
     )
 
-    def unavailable(_document):
+    def unavailable(*_args):
         raise BoardError(503, "layout_unavailable", "failed safely")
 
     actual_layout = storage.local_layout
@@ -1595,7 +1548,7 @@ def test_semantic_overlap_and_extent_reject_without_commit(client, monkeypatch):
     turn_id, claimed = _handoff_claim(client, board)
     baseline = client.get(f"/board/api/boards/{board['id']}/document").json()
 
-    def overlap(_document):
+    def overlap(*_args):
         return {
             "items": [
                 {
@@ -1735,3 +1688,132 @@ def test_empty_semantic_document_releases_anchor_and_readdition_places_again(cli
     assert empty["layout"] == {"anchor": None, "items": [], "bounds": None}
     restored = _apply(client, board["id"], turn_id, empty["version"]).json()
     assert restored["layout"]["anchor"] == {"x": 0, "y": 0}
+
+
+def test_nm37_saved_v1_nodes_wrap_and_center(client):
+    from nm_svc_board.semantic import emit, parse
+
+    board = create(client)
+    source = (
+        "format board/v1\n"
+        'node hi "hello back from zeta" shape box in root\n'
+        'node note "your turn again whenever you like" shape ellipse in root\n'
+        "connect c1 hi -> note\n"
+    )
+    structure = parse(source)
+    old_layout = {
+        "anchor": {"x": 0, "y": 0},
+        "bounds": {"min_x": 0, "min_y": 0, "max_x": 3157, "max_y": 72},
+        "items": [
+            {"id": "hi", "kind": "node", "x": 0, "y": 0, "width": 1172, "height": 72},
+            {
+                "id": "note",
+                "kind": "node",
+                "x": 1244,
+                "y": 0,
+                "width": 1913,
+                "height": 72,
+            },
+            {
+                "id": "c1",
+                "kind": "connection",
+                "x": 1172,
+                "y": 36,
+                "width": 72,
+                "height": 0,
+                "points": [[1172, 36], [1244, 36]],
+            },
+        ],
+    }
+    with storage._transaction(write=True) as db:
+        db.execute(
+            "UPDATE boards SET structure_json=?,layout_json=? WHERE id=?",
+            (json.dumps(structure), json.dumps(old_layout), board["id"]),
+        )
+    elements = storage.render_source(board["id"], board["version"])
+    shapes = {
+        e["customData"]["board"]["semanticId"]: e
+        for e in elements
+        if e["type"] in {"rectangle", "ellipse"}
+    }
+    assert max(e["width"] for e in shapes.values()) <= 280, (
+        "NM-37: saved nodes must not be wide strips"
+    )
+    labels = [e for e in elements if e["type"] == "text"]
+    assert len(labels) == 2 and any("\n" in e["text"] for e in labels)
+    for label in labels:
+        shape = shapes[label["customData"]["board"]["semanticId"]]
+        for axis, extent, padding in (("x", "width", 12), ("y", "height", 10)):
+            assert label[axis] - shape[axis] >= padding
+            assert (
+                abs(label[axis] + label[extent] / 2 - shape[axis] - shape[extent] / 2)
+                <= 1
+            )
+    document = storage.get_document(board["id"])
+    assert emit(document["structure"]) == emit(structure)
+    assert (
+        client.get(document["image"]["url"]).content == render.render_png(elements)[0]
+    )
+    with storage._transaction() as db:
+        assert (
+            json.loads(
+                db.execute(
+                    "SELECT layout_json FROM boards WHERE id=?", (board["id"],)
+                ).fetchone()[0]
+            )
+            == old_layout
+        )
+
+
+def test_legacy_projection_warns_without_locking_out_human_save_or_agent_repair(client):
+    from nm_svc_board.semantic import parse
+
+    board = create(client)
+    source = 'format board/v1\nnode bad "one\\ntwo\\nthree\\nfour" shape box in root\n'
+    structure = parse(source)
+    old_layout = {
+        "anchor": {"x": 0, "y": 0},
+        "bounds": None,
+        "items": [{"id": "bad", "kind": "node"}],
+    }
+    with storage._transaction(write=True) as db:
+        db.execute(
+            "UPDATE boards SET structure_json=?,layout_json=? WHERE id=?",
+            (json.dumps(structure), json.dumps(old_layout), board["id"]),
+        )
+    path = f"/board/api/boards/{board['id']}"
+    read = client.get(f"{path}/read").json()
+    assert read["structure_text"] == source
+    warning = next(
+        w for w in read["image"]["warnings"] if w["code"] == "legacy_projection_failed"
+    )
+    assert warning["recovery"] and warning["fix"]
+    assert {
+        "metric": "label_lines",
+        "ids": ["bad"],
+        "actual": 4,
+        "minimum": 1,
+        "maximum": 3,
+    } in warning["metrics"]
+    image = client.get(read["image"]["url"])
+    assert image.status_code == 422 and image.json() == warning
+    snapshot = client.get(f"{path}/document").json()
+    assert snapshot["version"] == board["version"] and snapshot["layout"]["items"] == []
+    assert snapshot["structure"] == structure
+    marks = [rectangle("a"), rectangle("b", x=12, y=12)]
+    saved = client.put(
+        f"{path}/human", json={"version": read["version"], "elements": marks}
+    )
+    assert saved.status_code == 200 and len(saved.json()["elements"]) == 2
+    turn_id, claimed = _handoff_claim(client, saved.json())
+    rejected = _apply(client, board["id"], turn_id, claimed["version"], source)
+    assert (
+        rejected.status_code == 422
+        and rejected.json()["code"] == "layout_quality_failed"
+    )
+    assert rejected.json()["metrics"] == warning["metrics"]
+    assert client.get(f"{path}/document").json() == claimed
+    repaired = _apply(client, board["id"], turn_id, claimed["version"])
+    assert repaired.status_code == 200, repaired.text
+    assert "warning" not in repaired.json()["layout"]
+    assert client.get(repaired.json()["image"]["url"]).status_code == 200

@@ -35,7 +35,6 @@ test('duplicate uploads own separate progress, queued cancel, refusal retry and 
   const client = new QueryClient()
   const xhr = Object.getOwnPropertyDescriptor(globalThis, 'XMLHttpRequest')
   const onLine = Object.getOwnPropertyDescriptor(navigator, 'onLine')
-  const originalFetch = globalThis.fetch
   const file = new File(['abc'], 'same.zip')
   const item = { id: 'committed', name: file.name, size: 3, raw_url: '/artifacts/api/files/committed/raw', sha256: 'abc', folder_id: 'dest' }
   try {
@@ -70,7 +69,6 @@ test('duplicate uploads own separate progress, queued cancel, refusal retry and 
     else Reflect.deleteProperty(globalThis, 'XMLHttpRequest')
     if (onLine) Object.defineProperty(navigator, 'onLine', onLine)
     else Reflect.deleteProperty(navigator, 'onLine')
-    globalThis.fetch = originalFetch
     client.clear()
     Transfer.requests = []
   }

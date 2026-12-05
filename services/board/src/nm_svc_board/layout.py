@@ -1,7 +1,6 @@
-"""Bounded ELK subprocess and server-owned semantic placement."""
+"""Bounded bridge to the v1 adapter over the board compositor."""
 
 import json
-import math
 import os
 import shutil
 import subprocess
@@ -10,19 +9,49 @@ from pathlib import Path
 from typing import Any
 
 from .model import BoardError
-from .scene import Bounds, scene_bounds
+from .scene import element_bounds, validate_compiled_scene
 
 _MAX_OUTPUT = 4 * 1024 * 1024
 
 
-def local_layout(document: dict[str, Any]) -> dict[str, Any]:
+def local_layout(
+    board_id: str,
+    document: dict[str, Any],
+    human: list[dict],
+    previous: dict | None = None,
+) -> dict[str, Any]:
+    if not document["items"]:
+        return {"anchor": None, "items": [], "bounds": None}
+    neighbors = []
+    for element in human:
+        bounds = element_bounds(element)
+        neighbors.append(
+            {
+                **element,
+                "x": bounds.min_x,
+                "y": bounds.min_y,
+                "width": bounds.width,
+                "height": bounds.height,
+            }
+        )
     bun = shutil.which("bun")
     if bun is None:
         raise BoardError(
             503, "layout_unavailable", "board layout is unavailable; retry shortly."
         )
     repo = Path(__file__).resolve().parents[4]
-    payload = json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode()
+    payload = json.dumps(
+        {
+            "document": document,
+            "boardId": board_id,
+            "context": {
+                "neighbors": neighbors,
+                "previous": [previous["x"], previous["y"]] if previous else None,
+            },
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode()
     try:
         with (
             tempfile.TemporaryFile() as stdout_file,
@@ -57,7 +86,15 @@ def local_layout(document: dict[str, Any]) -> dict[str, Any]:
         )
     try:
         layout = json.loads(stdout)
+        if "quality" in layout:
+            raise BoardError(
+                422,
+                "layout_quality_failed",
+                "candidate did not meet the board visual-quality gate",
+                fields=layout["quality"],
+            )
         _validate_layout(document, layout)
+        validate_compiled_scene(human, layout["elements"])
     except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
         raise BoardError(
             503,
@@ -122,58 +159,3 @@ def _validate_layout(document: dict[str, Any], layout: dict[str, Any]) -> None:
     for item in items:
         _validate_layout_item(item)
     _validate_layout_bounds(layout["bounds"], items, empty=not expected)
-
-
-def place(
-    layout: dict[str, Any], human_elements: list[dict], prior_anchor: dict | None
-) -> dict[str, Any]:
-    if not layout["items"]:
-        return {"anchor": None, "items": [], "bounds": None}
-    human = scene_bounds(human_elements)
-    anchor = prior_anchor
-    if anchor is None:
-        anchor = (
-            {
-                "x": math.ceil((human.max_x + 256) / 32) * 32,
-                "y": math.floor(human.min_y / 32) * 32,
-            }
-            if human
-            else {"x": 0, "y": 0}
-        )
-    items = []
-    for item in layout["items"]:
-        placed = {
-            **item,
-            "local_x": item["x"],
-            "local_y": item["y"],
-            "x": item["x"] + anchor["x"],
-            "y": item["y"] + anchor["y"],
-        }
-        if "points" in item:
-            placed["local_points"] = item["points"]
-            placed["points"] = [
-                [x + anchor["x"], y + anchor["y"]] for x, y in item["points"]
-            ]
-        items.append(placed)
-    bounds = layout["bounds"]
-    final = {
-        "min_x": bounds["min_x"] + anchor["x"],
-        "min_y": bounds["min_y"] + anchor["y"],
-        "max_x": bounds["max_x"] + anchor["x"],
-        "max_y": bounds["max_y"] + anchor["y"],
-    }
-    return {
-        "anchor": anchor,
-        "local_bounds": bounds,
-        "items": items,
-        "bounds": final,
-    }
-
-
-def semantic_bounds(layout: dict[str, Any]) -> Bounds | None:
-    value = layout.get("bounds")
-    return (
-        Bounds(value["min_x"], value["min_y"], value["max_x"], value["max_y"])
-        if value
-        else None
-    )

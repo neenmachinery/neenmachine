@@ -4,21 +4,18 @@ import { layoutBoard, type LayoutItem, type SemanticDocument } from '../src/boar
 const nestedDocument: SemanticDocument = {
   format: 'board/v1',
   items: [
-    { kind: 'container', id: 'platform', label: 'platform', direction: 'down', parent: 'root' },
-    { kind: 'container', id: 'services', label: 'services', direction: 'right', parent: 'platform' },
-    { kind: 'container', id: 'backend', label: 'backend', direction: 'right', parent: 'services' },
-    { kind: 'node', id: 'web', label: 'web', shape: 'box', parent: 'backend' },
-    { kind: 'node', id: 'api', label: 'api', shape: 'box', parent: 'backend' },
-    { kind: 'text', id: 'note', text: 'tailnet only', parent: 'services' },
+    { kind: 'container', id: 'platform', label: 'Platform', direction: 'down', parent: 'root' },
+    { kind: 'node', id: 'web', label: 'Web', shape: 'box', parent: 'platform' },
+    { kind: 'node', id: 'api', label: 'API', shape: 'box', parent: 'platform' },
     { kind: 'group', id: 'request-path', label: 'request path', members: ['web', 'api'] },
-    { kind: 'connection', id: 'request', from: 'web', to: 'api', label: 'JSON' },
+    { kind: 'connection', id: 'request', from: 'web', to: 'api' },
   ],
 }
 
 const geometryById = (items: LayoutItem[]): Map<string, LayoutItem> => new Map(items.map(item => [item.id, item]))
 
 function expectOnBoundary(point: [number, number], node: LayoutItem): void {
-  // ELK returns fractional geometry; production rounds it to pixels, so one pixel is the maximum endpoint error.
+  // The compositor rounds endpoints to whole pixels.
   const tolerance = 1
   const [x, y] = point
   const insideSpan = x >= node.x - tolerance && x <= node.x + node.width + tolerance
@@ -53,7 +50,7 @@ function expectNestedInvariants(document: SemanticDocument, items: LayoutItem[])
   }
 }
 
-test('nested graph geometry uses one absolute root coordinate system', async () => {
+test('framed graph geometry uses one absolute root coordinate system', async () => {
   const first = await layoutBoard(nestedDocument)
   const second = await layoutBoard(nestedDocument)
 
@@ -64,13 +61,5 @@ test('nested graph geometry uses one absolute root coordinate system', async () 
 })
 
 test('empty document has no geometry', async () => {
-  expect(await layoutBoard({ format: 'board/v1', items: [] })).toEqual({ items: [], bounds: null })
-})
-
-test('text dimensions use pinned-font worst-case width and normalized tabs', async () => {
-  const result = await layoutBoard({
-    format: 'board/v1',
-    items: [{ kind: 'text', id: 'tab', text: '\t', parent: 'root' }],
-  })
-  expect(result.items[0].width).toBe(260)
+  expect(await layoutBoard({ format: 'board/v1', items: [] })).toEqual({ anchor: null, items: [], bounds: null })
 })

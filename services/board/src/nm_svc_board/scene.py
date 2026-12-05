@@ -405,6 +405,8 @@ def _validate_text(raw: dict[str, Any], identifier: str) -> None:
     _validate_canvas_text(text, f"element {identifier} text")
     _number(raw.get("fontSize"), f"element {identifier} fontSize", 1, 512)
     line_heights = {5: 1.25, 6: 1.35, 8: 1.15}
+    if is_reserved_agent_id(identifier):
+        line_heights[4] = 1.25
     if raw.get("fontFamily") not in line_heights:
         raise _invalid(
             f"element {identifier} fontFamily is not emitted by the canvas picker."
@@ -703,3 +705,14 @@ def validate_scene(raw: Any) -> tuple[list[dict[str, Any]], Bounds | None]:
     bounds = scene_bounds(elements)
     _validate_extent(bounds)
     return elements, bounds
+
+
+def validate_compiled_scene(human: list[dict], compiled: list[dict]) -> None:
+    elements = human + [
+        _canonical_element(
+            {key: value for key, value in element.items() if key != "customData"}, index
+        )
+        for index, element in enumerate(compiled)
+    ]
+    _references(elements)
+    _validate_extent(scene_bounds(elements))

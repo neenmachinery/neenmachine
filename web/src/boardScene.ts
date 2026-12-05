@@ -1,4 +1,4 @@
-import type { LayoutItem, SemanticDocument, SemanticItem } from './boardLayout'
+import type { SemanticItem } from './boardLayout'
 
 export const isHumanElementType = (type: unknown) => type === 'rectangle' || type === 'text' || type === 'freedraw'
 const CANONICAL_TYPES = new Set(['freedraw', 'text', 'rectangle', 'ellipse', 'diamond', 'line', 'arrow', 'frame'])
@@ -68,54 +68,6 @@ export const blockedProofInputs = [
   { id: 'bad-link', type: 'rectangle', link: 'https://example.invalid' },
   { id: 'bad-library', type: 'rectangle', customData: { libraryItem: true } },
 ]
-
-const hash = async (value: string) => {
-  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))
-  return [...new Uint8Array(bytes)].map(byte => byte.toString(16).padStart(2, '0')).join('').slice(0, 40)
-}
-
-async function common(boardId: string, semanticId: string, role: string, type: string, item: LayoutItem) {
-  return {
-    id: `${AGENT_ID_PREFIX}${await hash(`${boardId}\0${semanticId}\0${role}`)}`,
-    customData: { board: { owner: 'agent', semanticId, role } },
-    type, x: item.x, y: item.y, width: item.width, height: item.height, angle: 0,
-    strokeColor: '#1f2023', backgroundColor: 'transparent', fillStyle: 'solid', strokeWidth: 1,
-    strokeStyle: 'solid', roughness: 0, opacity: 100, seed: 1, groupIds: [], frameId: null,
-    roundness: null, boundElements: [], locked: true,
-  }
-}
-
-async function text(boardId: string, id: string, role: string, value: string, item: LayoutItem) {
-  return { ...await common(boardId, id, role, 'text', item), fontSize: 20, fontFamily: 5, text: value,
-    textAlign: 'left', verticalAlign: 'top', containerId: null, originalText: value, autoResize: true, lineHeight: 1.25 }
-}
-
-export async function compileAgentElements(boardId: string, document: SemanticDocument, layout: { items: LayoutItem[] }): Promise<Record<string, unknown>[]> {
-  const semantic = new Map(document.items.map(item => [item.id, item]))
-  const output: Record<string, unknown>[] = []
-  for (const geometry of layout.items) {
-    const item = semantic.get(geometry.id)
-    if (!item) continue
-    if (item.kind === 'connection') {
-      const points = geometry.points ?? []
-      if (!points.length) continue
-      const originX = Math.min(...points.map(point => point[0])); const originY = Math.min(...points.map(point => point[1]))
-      const lineGeometry = { ...geometry, x: originX, y: originY, width: Math.max(1, ...points.map(point => point[0] - originX)), height: Math.max(1, ...points.map(point => point[1] - originY)) }
-      output.push({ ...await common(boardId, item.id, 'connection', 'arrow', lineGeometry), points: points.map(([x, y]) => [x - originX, y - originY]), lastCommittedPoint: null, startBinding: null, endBinding: null, startArrowhead: null, endArrowhead: 'arrow', elbowed: false })
-      if (item.label) output.push(await text(boardId, item.id, 'connection-label', item.label, { ...geometry, width: Math.max(96, item.label.length * 14), height: 26 }))
-      continue
-    }
-    if (item.kind === 'text') { output.push(await text(boardId, item.id, 'text', item.text, geometry)); continue }
-    const type = item.kind === 'container' || item.kind === 'group' ? 'frame' : item.shape === 'ellipse' ? 'ellipse' : item.shape === 'diamond' ? 'diamond' : 'rectangle'
-    const shape = await common(boardId, item.id, item.kind, type, geometry)
-    if (type === 'frame') output.push({ ...shape, name: item.label, strokeColor: '#777777', strokeWidth: 2 })
-    else {
-      output.push(shape)
-      output.push(await text(boardId, item.id, 'node-label', item.label, { ...geometry, x: geometry.x + 12, y: geometry.y + 12, width: Math.max(72, geometry.width - 24), height: 30 }))
-    }
-  }
-  return output
-}
 
 export function semanticLabel(item: SemanticItem): string {
   if (item.kind === 'connection') return item.label ? `${item.from} to ${item.to}: ${item.label}` : `${item.from} to ${item.to}`
