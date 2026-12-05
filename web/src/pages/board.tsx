@@ -4,6 +4,7 @@ import type { ExcalidrawElement } from '@excalidraw/excalidraw/element/types'
 import '@excalidraw/excalidraw/index.css'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useParams } from 'react-router'
+import { shortcuts } from '../shortcuts'
 import { elbowNotice, imageNotice, layerNotice, linkNotice } from '../boardScene'
 import { Dialog, openDialog } from '../Dialog'
 import { renderPng, type Change } from './boardApi'
@@ -16,7 +17,7 @@ const font = new FontFace('Noto Sans', `url(${boardFont.href})`)
 document.fonts.add(font)
 const canvasActions = { loadScene: false, saveToActiveFile: false, export: false, saveAsImage: false, toggleTheme: false, hyperlink: false, toggleHyperlink: false, bringForward: false, bringToFront: false, sendBackward: false, sendToBack: false } as NonNullable<NonNullable<ExcalidrawProps['UIOptions']>['canvasActions']>
 const editorOptions = { tools: { image: false }, canvasActions } as const
-const restricted = new Set(['9', '0', 'o', 'e', 'q', '/'])
+const restricted = new Set(['0', 'o', 'e', 'q', '/'])
 
 // Excalidraw inserts pasted images and mixed HTML before calling onPaste.
 function unsupportedElements(elements: readonly unknown[]): string | undefined {
@@ -145,11 +146,12 @@ function BoardEditor({ id }: { id: string }) {
       if (event.target instanceof HTMLElement && event.target.closest('textarea, input:not([type="radio"]), [contenteditable="true"]')) return
       const key = event.key.toLowerCase()
       const mod = event.metaKey || event.ctrlKey
-      const notice = mod && (event.code === 'BracketLeft' || event.code === 'BracketRight') ? layerNotice : mod && key === 'k' ? linkNotice : !mod && key === '9' ? imageNotice : null
-      if (notice || (!mod && restricted.has(key)) || (mod && key === 's')) {
+      const save = mod && shortcuts.board.save.keys.includes(key)
+      const notice = mod && (event.code === 'BracketLeft' || event.code === 'BracketRight') ? layerNotice : mod && key === 'k' ? linkNotice : !mod && shortcuts.board.image.keys.includes(key) ? imageNotice : null
+      if (notice || (!mod && restricted.has(key)) || save) {
         event.preventDefault(); event.stopPropagation()
         if (notice) session.notice(notice)
-        else if (mod && key === 's') session.retry()
+        else if (save) session.retry()
       }
     }}>
       <Excalidraw excalidrawAPI={attach} initialData={initialData} onChange={changed} onPointerUpdate={({ button, pointer }) => { session.setGesture(button === 'down'); session.point({ x: pointer.x, y: pointer.y }) }} theme={dark ? 'dark' : 'light'} zenModeEnabled autoFocus UIOptions={editorOptions} validateEmbeddable={() => false}

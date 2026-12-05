@@ -38,6 +38,10 @@ export const shortcuts = {
   'pull request': {
     tabs: { keys: ['ArrowLeft', 'ArrowRight'], what: 'description or files, on the tabs' },
   },
+  board: {
+    save: { keys: ['s'], mod: true, what: 'retry saving canvas changes' },
+    image: { keys: ['9'], what: 'show why canvas images are unavailable' },
+  },
   tasks: {
     save: { keys: ['Enter'], mod: true, what: 'save the form' },
   },
