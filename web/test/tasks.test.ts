@@ -104,9 +104,10 @@ test('history inside and back into /tasks paints cached rows without waiting for
 
   // Entering the page again with a warm cache: the feed resumes where it stopped and the rows come from the cache.
   const requests: string[] = []
+  // Every read fails at once, so a loader that reads returns and the request list below names it.
   globalThis.fetch = (async (url: string) => {
     requests.push(String(url))
-    return new Promise<Response>(() => {})
+    return Response.json({ detail: 'down' }, { status: 503 })
   }) as unknown as typeof fetch
   taskChangeFeed(queryClient, 7, { dirty: () => false, atTop: () => true, onState: () => {}, schedule: () => () => {} }).stop()
   requests.length = 0
@@ -114,4 +115,36 @@ test('history inside and back into /tasks paints cached rows without waiting for
   const request = new Request('http://nm.test/tasks?view=projects')
   expect(await loader({ request, params: {}, context: undefined } as never)).toEqual({ cursor: 7 })
   expect(requests).toEqual([])
+})
+
+test('a typed picker query lists the server matches first, so Enter picks the first match; options that do not match leave', async () => {
+  const { createElement } = await import('react')
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query')
+  const { ArcPicker, ProjectPicker } = await import('../src/pages/tasksFilters')
+  const { arcsQuery, projectQuery, projectsQuery } = await import('../src/pages/tasksEntities')
+  const client = new QueryClient()
+  const zebra = { ...project, id: 'd'.repeat(32), key: 'ZEBRA', name: 'zebra crossing' }
+  client.setQueryData(projectQuery('NM').queryKey, project)
+  client.setQueryData(projectsQuery('zeb', false).queryKey, { pages: [{ items: [zebra], total: 1, limit: 50, offset: 0 }], pageParams: [0] })
+  client.setQueryData(projectsQuery('all', false).queryKey, { pages: [{ items: [], total: 0, limit: 50, offset: 0 }], pageParams: [0] })
+  client.setQueryData(arcsQuery('NM', 'zul').queryKey, { items: [{ ...arc, title: 'zulu arc late' }], total: 1, limit: 50, offset: 0 })
+  // The option labels a picker hands its combobox, in order, after the reader types `typed`.
+  const shown = (picker: (props: never) => any, props: object, typed: string) => {
+    let labels: string[] = []
+    function Typed() {
+      const { props: combobox } = picker(props as never)
+      if (combobox.query !== typed) combobox.onQueryChange(typed)
+      labels = combobox.options.map(({ label }: { label: string }) => label)
+      return null
+    }
+    renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(Typed)))
+    return labels
+  }
+  const onValueChange = () => {}
+  expect(shown(ProjectPicker, { value: '', all: 'all active projects', placeholder: 'project', onValueChange }, 'zeb')).toEqual(['zebra crossing'])
+  expect(shown(ProjectPicker, { value: 'NM', all: 'all active projects', placeholder: 'project', onValueChange }, 'zeb')).toEqual(['zebra crossing'])
+  expect(shown(ProjectPicker, { value: 'NM', all: 'all active projects', placeholder: 'project', onValueChange }, 'all')).toEqual(['all active projects'])
+  const fixed = [{ value: '', label: 'all arcs' }, { value: 'none', label: 'unassigned' }]
+  expect(shown(ArcPicker, { project: 'NM', value: '', fixed, onValueChange }, 'zul')).toEqual(['zulu arc late'])
 })

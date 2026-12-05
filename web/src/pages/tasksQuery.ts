@@ -420,6 +420,8 @@ export function taskChangeFeed(client: QueryClient, start: number | null, { dirt
     try {
       await drain()
       failures = 0
+      // The server answers again: a shown task read whose last refresh failed reads again, so its stale note clears.
+      void client.invalidateQueries({ predicate: (query) => ['tasks', 'tickets'].includes(query.queryKey[0] as string) && query.state.status === 'error' })
     } catch {
       failures++
     }

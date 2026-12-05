@@ -70,10 +70,10 @@ export function Projects({ filters, onCreated, onDeleted, onChanged }: { filters
         <Cell iso={project.updated_at} />
       </>}
       href={(project) => `/tasks?view=tickets&project=${encodeURIComponent(project.key)}`}
+      toolbar={<ReadStatus list={paging} />}
       panel={(id) => id === NEW
         ? <ProjectForm onSaved={onCreated} />
         : <ProjectPanel key={id} projectKey={id} item={paging.items.find(({ key }) => key === id)} onChanged={onChanged} onDeleted={() => onDeleted(id)} />}>
-      <ReadStatus list={paging} />
       {!paging.loading && !paging.error && rows.length === 0 && <p className="list-note muted">{filters.q ? 'no projects match.' : 'no projects yet. choose new project to start one.'}</p>}
       <More left={paging.total - paging.items.length} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>
@@ -141,13 +141,11 @@ export function Docs({ filters, project, onCreated, onDeleted, onChanged }: { fi
       href={() => null}
       panel={(id, row) => id === NEW
         ? project ? <DocForm project={project.key} onSaved={onCreated} /> : <p className="muted">choose a project first.</p>
-        : <DocPanel key={id} docId={id} item={row} onChanged={onChanged} onDeleted={(title) => onDeleted(title)} />}>
+        : <DocPanel key={id} docId={id} item={row} onChanged={onChanged} onDeleted={(title) => onDeleted(title)} />}
+      toolbar={filters.project && !paging.missing && <ReadStatus list={paging} />}>
       {!filters.project ? <p className="list-note muted">docs belong to a project. choose one above or <Link to="/tasks?view=projects">browse projects</Link>.</p>
         : paging.missing ? <p className="list-note muted">project {filters.project} does not exist. it was deleted, or the link is wrong.</p>
-        : <>
-          <ReadStatus list={paging} />
-          {!paging.loading && !paging.error && paging.items.length === 0 && <p className="list-note muted">{filters.q ? 'no docs match.' : `no docs in ${filters.project} yet. choose new doc to write one.`}</p>}
-        </>}
+        : !paging.loading && !paging.error && paging.items.length === 0 && <p className="list-note muted">{filters.q ? 'no docs match.' : `no docs in ${filters.project} yet. choose new doc to write one.`}</p>}
       <More left={paging.total - paging.items.length} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>
   )

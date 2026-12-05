@@ -102,9 +102,13 @@ function usePickerText(value: string, chosen?: string) {
   const text = typed.value === value ? typed.text : null
   return { query: text ?? chosen ?? '', setQuery: (text: string) => setTyped({ value, text }), q: text === null || text === chosen ? '' : text.trim() }
 }
-// Options in server order after the fixed ones; the chosen option stays listed, so the picker keeps showing it.
-const pickerOptions = (fixed: ChoiceOption[], found: ChoiceOption[], chosen?: ChoiceOption) =>
-  [...fixed, ...found, ...(chosen && ![...fixed, ...found].some(({ value }) => value === chosen.value) ? [chosen] : [])]
+// Unfiltered: the fixed options, the server's in its order, then the chosen one so the picker keeps showing it.
+// While the reader types, the server's matches come first (Enter picks the first), then fixed or chosen ones whose label matches.
+function pickerOptions(q: string, fixed: ChoiceOption[], found: ChoiceOption[], chosen?: ChoiceOption) {
+  const matches = ({ label }: ChoiceOption) => label.toLowerCase().includes(q.toLowerCase())
+  const extra = chosen && ![...fixed, ...found].some(({ value }) => value === chosen.value) ? [chosen] : []
+  return q ? [...found, ...[...fixed, ...extra].filter(matches)] : [...fixed, ...found, ...extra]
+}
 
 const projectOption = ({ key, name, archived }: Project): ChoiceOption => ({ value: key, label: archived ? `${name} (archived)` : name, hint: key })
 // Active projects, found by key or name as the reader types; a chosen archived project (a direct link) stays shown.
@@ -114,7 +118,7 @@ export function ProjectPicker({ value, all, placeholder, onValueChange }: { valu
   const text = usePickerText(value, chosen?.label)
   const found = useInfiniteQuery({ ...projectsQuery(text.q, false), placeholderData: keepPreviousData }).data?.pages[0]?.items ?? []
   return <Combobox label="project" value={value} placeholder={placeholder} onValueChange={onValueChange} query={text.query} onQueryChange={text.setQuery}
-    options={pickerOptions(all ? [{ value: '', label: all }] : [], found.map(projectOption), chosen)} />
+    options={pickerOptions(text.q, all ? [{ value: '', label: all }] : [], found.map(projectOption), chosen)} />
 }
 
 const arcOption = ({ id, title, status }: Pick<Arc, 'id' | 'title' | 'status'>): ChoiceOption => ({ value: id, label: title, hint: statusName(status) })
@@ -125,5 +129,5 @@ export function ArcPicker({ project, value, fixed, onValueChange }: { project: s
   const text = usePickerText(value, chosen?.label)
   const found = useQuery({ ...arcsQuery(project, text.q), placeholderData: keepPreviousData }).data?.items ?? []
   return <Combobox label="arc" value={value} placeholder="search arcs" onValueChange={onValueChange} query={text.query} onQueryChange={text.setQuery}
-    options={pickerOptions(fixed, found.map(arcOption), chosen)} />
+    options={pickerOptions(text.q, fixed, found.map(arcOption), chosen)} />
 }

@@ -131,7 +131,7 @@ async function tab(start: number | null, { atTop = () => true, dirty = (_key: st
     timers.at(-1)!.run()
     await until(() => timers.length > count)
   }
-  return { client, feed, timers, states, rows, labels, names, tick, refetch: () => list.refetch(), detail: () => detail.getCurrentResult().data,
+  return { client, feed, timers, states, rows, labels, names, tick, refetch: () => list.refetch(), listStatus: () => list.getCurrentResult().status, detail: () => detail.getCurrentResult().data,
     close: () => { feed.stop(); off.forEach((stop) => stop()); client.clear() } }
 }
 
@@ -377,6 +377,23 @@ test('failures back off to 30 s with a paused status; offline keeps stale rows a
     await until(() => a.states.at(-1)?.paused === null)
     expect(a.timers.at(-1)!.ms).toBe(2000)
     expect(a.rows()).toEqual(['NM-1 back online todo v2'])
+  } finally { a.close() }
+})
+
+test('a list whose refresh failed reads again on the next good poll, without a retry click', async () => {
+  const api = server()
+  api.write(make(1), 'create')
+  const a = await tab(1)
+  try {
+    await until(() => a.timers.length === 1)
+    api.fail(true)
+    await a.refetch()
+    expect(a.listStatus()).toBe('error')
+    // No change arrives: only the good poll itself makes the list read again.
+    api.fail(false)
+    await a.tick()
+    await new Promise((ok) => setTimeout(ok, 20))
+    expect(a.listStatus()).toBe('success')
   } finally { a.close() }
 })
 
