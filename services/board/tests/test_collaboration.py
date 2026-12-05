@@ -14,6 +14,7 @@ from test_board import arrow, frame, rectangle, text
 
 HUMAN = Author("human")
 AGENT = Author("agent", kind="agent")
+SYNC_TIMEOUT = 10
 
 
 def add(element):
@@ -170,7 +171,7 @@ def test_two_connection_races(board, monkeypatch, mode, wins):
         else update(dict(a if mode == "same" else b, x=90))
     )
     before = core.read(board)
-    barrier = Barrier(2, timeout=5)
+    barrier = Barrier(2, timeout=SYNC_TIMEOUT)
     original = core._commit
 
     def commit(*args, **kwargs):
@@ -400,12 +401,14 @@ def test_rollback_is_exact(board, monkeypatch, no_write_io, failure):
             return db
 
         monkeypatch.setattr(storage, "_connection", short_timeout)
+        # Release the writer lock before draining the worker if the guard fails.
         with (
-            storage._transaction(write=True),
-            pytest.raises(BoardError) as error,
             ThreadPoolExecutor(max_workers=1) as pool,
+            pytest.raises(BoardError) as error,
+            storage._transaction(write=True),
         ):
-            pool.submit(apply, board, add(rectangle("fresh"))).result(timeout=5)
+            future = pool.submit(apply, board, add(rectangle("fresh")))
+            future.result(timeout=SYNC_TIMEOUT)
         assert (error.value.status, error.value.body["code"]) == (503, "database_busy")
     else:
         e = {

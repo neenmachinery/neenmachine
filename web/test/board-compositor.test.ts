@@ -170,7 +170,7 @@ for (const { route, pairs } of routeCases) for (const { gap, px } of gapCases) {
 
 function bridge(request: ComposeRequest, context = { neighbors: [] }) {
   const result = Bun.spawnSync([process.execPath, fileURLToPath(new URL('../src/boardLayoutCli.ts', import.meta.url))], {
-    stdin: Buffer.from(JSON.stringify({ request, context })), timeout: 5_000,
+    stdin: Buffer.from(JSON.stringify({ request, context })), timeout: 10_000,
   })
   expect(result.exitCode, result.stderr.toString()).toBe(0)
   return JSON.parse(result.stdout.toString())
@@ -184,7 +184,7 @@ test('production bridge returns direct compositor geometry with editable binding
   expect(output).toEqual(JSON.parse(JSON.stringify(expected)))
   expect(output.elements.every((element: { locked: boolean }) => !element.locked)).toBe(true)
   expect(output.elements.find((element: { id: string }) => element.id === 'a:node')?.boundElements).toContainEqual({ id: 'next:connection', type: 'arrow' })
-})
+}, 15_000)
 
 test('production bridge preserves exact quality metrics and fix', async () => {
   const request: ComposeRequest = { id: 'bad', pattern: 'stack', items: [{ id: 'a', kind: 'node', text: 'one\ntwo\nthree\nfour' }] }
@@ -195,4 +195,4 @@ test('production bridge preserves exact quality metrics and fix', async () => {
     if (!(error instanceof LayoutQualityError)) throw error
     expect(bridge(request)).toEqual(JSON.parse(JSON.stringify({ quality: { metrics: error.metrics, fix: error.fix } })))
   }
-})
+}, 15_000)

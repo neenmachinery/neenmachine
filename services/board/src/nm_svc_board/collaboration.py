@@ -436,70 +436,68 @@ def _placement(op, scene, *, mandatory=False):
     return None
 
 
-def _cluster(op, scene):
-    if op.keys() - ({"op", "id", "pattern", "items"} | _SIDES):
-        raise _invalid("add_cluster accepts semantic items and relative placement only")
-    identifier = _identifier(op.get("id"))
-    pattern = _choice(op.get("pattern"), _PATTERNS)
-    if not isinstance(op.get("items"), list) or not 1 <= len(op["items"]) <= 128:
-        raise _invalid("expected 1–128 semantic items")
-    items = []
-    for index, item in enumerate(op["items"]):
-        if not isinstance(item, dict):
-            raise _invalid("invalid semantic item")
-        kind = _choice(
-            item.get("kind"),
-            ("node", "note", "heading", "text", "container", "connection"),
-        )
-        allowed = {"id", "kind"}
-        if kind == "connection":
-            allowed |= {"from", "to", "label"}
-            _identifier(item.get("from"))
-            _identifier(item.get("to"))
-            if "label" in item:
-                _text(item["label"])
+def _card_fields(item):
+    allowed = {"role", "shape", "lane"}
+    if "role" in item:
+        _choice(item["role"], _ROLES)
+    if "shape" in item:
+        _choice(item["shape"], ("rectangle", "ellipse", "diamond"))
+    if "lane" in item and (type(item["lane"]) is not int or item["lane"] not in (0, 1)):
+        raise _invalid("lane must be 0 or 1")
+    return allowed
+
+
+def _semantic_item(item, index):
+    if not isinstance(item, dict):
+        raise _invalid("invalid semantic item")
+    kind = _choice(
+        item.get("kind"),
+        ("node", "note", "heading", "text", "container", "connection"),
+    )
+    allowed = {"id", "kind"}
+    if kind == "connection":
+        allowed |= {"from", "to", "label"}
+        _identifier(item.get("from"))
+        _identifier(item.get("to"))
+        if "label" in item:
+            _text(item["label"])
+    else:
+        allowed |= {"text", "parent"}
+        _text(item.get("text"))
+        if "parent" in item:
+            _identifier(item["parent"])
+        if kind == "container":
+            allowed.add("pattern")
+            if "pattern" in item:
+                _choice(item["pattern"], _PATTERNS)
         else:
-            allowed |= {"text", "parent"}
-            _text(item.get("text"))
-            if "parent" in item:
-                _identifier(item["parent"])
-            if kind == "container":
-                allowed |= {"pattern"}
-                if "pattern" in item:
-                    _choice(item["pattern"], _PATTERNS)
-            else:
-                allowed |= {"role", "shape", "lane"}
-                if "role" in item:
-                    _choice(item["role"], _ROLES)
-                if "shape" in item:
-                    _choice(item["shape"], ("rectangle", "ellipse", "diamond"))
-                if "lane" in item and (
-                    type(item["lane"]) is not int or item["lane"] not in (0, 1)
-                ):
-                    raise _invalid("lane must be 0 or 1")
-        if item.keys() - allowed:
-            raise _invalid("raw geometry or unsupported semantic fields")
-        items.append(
-            {
-                **item,
-                "id": _identifier(
-                    item.get(
-                        "id", f"connection_{index}" if kind == "connection" else None
-                    )
-                ),
-            }
-        )
+            allowed |= _card_fields(item)
+    if item.keys() - allowed:
+        raise _invalid("raw geometry or unsupported semantic fields")
+    return {
+        **item,
+        "id": _identifier(
+            item.get("id", f"connection_{index}" if kind == "connection" else None)
+        ),
+    }
+
+
+def _check_semantic_parent(item, by_id):
+    parents = {item["id"]}
+    parent = item.get("parent")
+    while parent:
+        if parent in parents or by_id.get(parent, {}).get("kind") != "container":
+            raise _invalid("invalid semantic container relationship")
+        parents.add(parent)
+        parent = by_id[parent].get("parent")
+
+
+def _check_semantic_relationships(items):
     by_id = {item["id"]: item for item in items}
     if len(by_id) != len(items):
         raise _invalid("duplicate semantic IDs")
     for item in items:
-        parents = {item["id"]}
-        parent = item.get("parent")
-        while parent:
-            if parent in parents or by_id.get(parent, {}).get("kind") != "container":
-                raise _invalid("invalid semantic container relationship")
-            parents.add(parent)
-            parent = by_id[parent].get("parent")
+        _check_semantic_parent(item, by_id)
         if item["kind"] == "connection" and (
             item["from"] == item["to"]
             or any(
@@ -508,6 +506,17 @@ def _cluster(op, scene):
             )
         ):
             raise _invalid("invalid connection endpoints")
+
+
+def _cluster(op, scene):
+    if op.keys() - ({"op", "id", "pattern", "items"} | _SIDES):
+        raise _invalid("add_cluster accepts semantic items and relative placement only")
+    identifier = _identifier(op.get("id"))
+    pattern = _choice(op.get("pattern"), _PATTERNS)
+    if not isinstance(op.get("items"), list) or not 1 <= len(op["items"]) <= 128:
+        raise _invalid("expected 1–128 semantic items")
+    items = [_semantic_item(item, index) for index, item in enumerate(op["items"])]
+    _check_semantic_relationships(items)
     request = {"id": identifier, "pattern": pattern, "items": items}
     if placement := _placement(op, scene):
         request["placement"] = placement
@@ -529,6 +538,104 @@ def _geometry(scene, ids):
     return {i: [scene[i].get(key) for key in _GEOMETRY] for i in ids if i in scene}
 
 
+def _add_cluster_candidate(
+    snap: Snapshot, op: dict, scene: dict[str, dict], seeds: set[str]
+) -> tuple[dict[str, dict], set[str]]:
+    request = _cluster(op, scene)
+    result = compose_cluster(request, compose_context(scene.values()))
+    elements = canonical_ids(result["elements"], snap.board["id"], request, set())
+    edits = {e["id"]: e for e in elements}
+    for identifier in edits:
+        _explicit(snap, identifier, None, add=True)
+    if seeds & edits.keys():
+        raise _invalid("duplicate element in batch")
+    return _candidate(scene, edits), set(edits)
+
+
+def _transform_edit(kind: str, op: dict, scene: dict[str, dict]) -> tuple[dict, dict]:
+    ids = _ids(op.get("ids"))
+    revisions = op.get("if_revisions")
+    if not isinstance(revisions, dict) or set(ids) != revisions.keys():
+        raise _invalid("name a revision for every selected element")
+    allowed = (
+        {"op", "ids", "if_revisions", "pattern"}
+        if kind == "tidy"
+        else {"op", "ids", "if_revisions"} | _SIDES
+    )
+    if op.keys() - allowed:
+        raise _invalid("unexpected transform fields")
+    edit = {"op": kind, "ids": ids}
+    if kind == "tidy":
+        edit["pattern"] = _choice(op.get("pattern"), _PATTERNS)
+    else:
+        edit["placement"] = _placement(op, scene, mandatory=True)
+    return edit, revisions
+
+
+def _targeted_edit(kind: str, op: dict) -> tuple[dict, dict]:
+    identifier = _identifier(op.get("id"))
+    revisions = {identifier: op.get("if_revision")}
+    edit = {"op": kind, "id": identifier}
+    field = {"edit_text": "text", "restyle": "role"}.get(kind)
+    if field:
+        edit[field] = (
+            _text(op.get(field))
+            if kind == "edit_text"
+            else _choice(op.get(field), _ROLES)
+        )
+    if op.keys() != set(edit) | {"if_revision"}:
+        raise _invalid("unexpected edit fields")
+    return edit, revisions
+
+
+def _check_edit_revisions(snap, scene, seeds, revisions):
+    for identifier, revision in revisions.items():
+        _explicit(snap, identifier, revision)
+        if identifier not in scene or identifier in seeds:
+            raise _invalid("each batch target must be live and distinct")
+
+
+def _compose_edit(edit, scene):
+    result = compose_cluster(
+        {"edit": edit, "existing": list(scene.values())},
+        compose_context(scene.values()),
+    )
+    after = _candidate(scene, {e["id"]: e for e in result["elements"]})
+    return after, result
+
+
+def _text_geometry_changed(identifier, scene, after, result):
+    peers = closure({identifier}, scene, after)
+    return (
+        result.get("geometryChanged", True)
+        or _geometry(scene, peers) != _geometry(after, peers)
+        or _envelope(scene, scene, peers) != _envelope(after, after, peers)
+    )
+
+
+def _edit_candidate(
+    snap: Snapshot, kind: str, op: dict, scene: dict[str, dict], seeds: set[str]
+) -> tuple[dict[str, dict], set[str], bool]:
+    if kind in ("tidy", "move_relative"):
+        edit, revisions = _transform_edit(kind, op, scene)
+    else:
+        edit, revisions = _targeted_edit(kind, op)
+    _check_edit_revisions(snap, scene, seeds, revisions)
+    ids = set(revisions)
+    if kind == "delete":
+        return _candidate(scene, {edit["id"]: None}), ids, False
+    if kind == "edit_text":
+        identifier = edit["id"]
+        if scene[identifier]["type"] != "text" and not any(
+            e.get("containerId") == identifier for e in scene.values()
+        ):
+            raise _invalid("text edit requires a text element or its container")
+        after, result = _compose_edit(edit, scene)
+        return after, ids, _text_geometry_changed(identifier, scene, after, result)
+    after, _ = _compose_edit(edit, scene)
+    return after, ids, kind in ("tidy", "move_relative")
+
+
 def _agent(snap, operations):
     before = scene = snap.elements
     seeds = set()
@@ -540,80 +647,15 @@ def _agent(snap, operations):
             ("add_cluster", "edit_text", "restyle", "tidy", "move_relative", "delete"),
         )
         if kind == "add_cluster":
-            request = _cluster(op, scene)
-            result = compose_cluster(request, compose_context(scene.values()))
-            elements = canonical_ids(
-                result["elements"], snap.board["id"], request, set()
-            )
-            edits = {e["id"]: e for e in elements}
-            for identifier in edits:
-                _explicit(snap, identifier, None, add=True)
-            if seeds & edits.keys():
-                raise _invalid("duplicate element in batch")
-            created.update(edits)
-            seeds.update(edits)
-            scene = _candidate(scene, edits)
+            scene, targets = _add_cluster_candidate(snap, op, scene, seeds)
+            created.update(targets)
             composed = True
-            continue
-        if kind in ("tidy", "move_relative"):
-            ids = _ids(op.get("ids"))
-            revisions = op.get("if_revisions")
-            if not isinstance(revisions, dict) or set(ids) != revisions.keys():
-                raise _invalid("name a revision for every selected element")
-            allowed = (
-                {"op", "ids", "if_revisions", "pattern"}
-                if kind == "tidy"
-                else {"op", "ids", "if_revisions"} | _SIDES
-            )
-            if op.keys() - allowed:
-                raise _invalid("unexpected transform fields")
-            edit = {"op": kind, "ids": ids}
-            if kind == "tidy":
-                edit["pattern"] = _choice(op.get("pattern"), _PATTERNS)
-            else:
-                edit["placement"] = _placement(op, scene, mandatory=True)
         else:
-            identifier = _identifier(op.get("id"))
-            ids, revisions = [identifier], {identifier: op.get("if_revision")}
-            edit = {"op": kind, "id": identifier}
-            field = {"edit_text": "text", "restyle": "role"}.get(kind)
-            if field:
-                edit[field] = (
-                    _text(op.get(field))
-                    if kind == "edit_text"
-                    else _choice(op.get(field), _ROLES)
-                )
-            if op.keys() != set(edit) | {"if_revision"}:
-                raise _invalid("unexpected edit fields")
-        for identifier, revision in revisions.items():
-            _explicit(snap, identifier, revision)
-            if identifier not in scene or identifier in seeds:
-                raise _invalid("each batch target must be live and distinct")
-        seeds.update(ids)
-        if kind == "delete":
-            scene = _candidate(scene, {ids[0]: None})
-            continue
-        if (
-            kind == "edit_text"
-            and scene[ids[0]]["type"] != "text"
-            and not any(e.get("containerId") == ids[0] for e in scene.values())
-        ):
-            raise _invalid("text edit requires a text element or its container")
-        result = compose_cluster(
-            {"edit": edit, "existing": list(scene.values())},
-            compose_context(scene.values()),
-        )
-        after = _candidate(scene, {e["id"]: e for e in result["elements"]})
-        if kind == "edit_text":
-            peers = closure(set(ids), scene, after)
-            composed |= (
-                result.get("geometryChanged", True)
-                or _geometry(scene, peers) != _geometry(after, peers)
-                or _envelope(scene, scene, peers) != _envelope(after, after, peers)
+            scene, targets, geometry_changed = _edit_candidate(
+                snap, kind, op, scene, seeds
             )
-        else:
-            composed |= kind in ("tidy", "move_relative")
-        scene = after
+            composed |= geometry_changed
+        seeds.update(targets)
     modified = {
         i for i in before.keys() | scene.keys() if before.get(i) != scene.get(i)
     }

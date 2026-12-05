@@ -465,77 +465,107 @@ function bestRoute<T extends Rect & { type: string }>(a: T, b: T, blocks: T[], r
   return options[0]
 }
 
-function editExisting(edit: Edit, existing: Editable[], context: ComposeContext, advance: Awaited<ReturnType<typeof pinnedAdvances>>) {
-  const byId = new Map(existing.map(element => [element.id, element]))
-  const changes = new Map<string, Editable>()
-  let geometryChanged = false
-  if ('id' in edit) {
-    const target = byId.get(edit.id)!
-    if (edit.op === 'restyle') {
-      const fill = roleFill(edit.role)
-      const board = target.customData?.board
-      changes.set(target.id, { ...target, backgroundColor: target.type === 'text' ? 'transparent' : fill, customData: { board: { ...board, role: edit.role } } })
-    } else {
-      const label = target.type === 'text' ? target : existing.find(element => element.containerId === target.id)!
-      const owner = label.containerId ? byId.get(label.containerId) : undefined
-      const size = label.fontSize!, height = 1.25 * size
-      const widths = (lines: string[]) => lines.map(line => advance(line, size))
-      const before = label.text!.split('\n')
-      const limit = owner ? Math.max(owner.width - 32, 248) : Math.max(label.width, 248)
-      const lines = wrap(edit.text, limit, line => advance(line, size))
-      geometryChanged = label.fontFamily !== BOARD_FONT_FAMILY || before.length !== lines.length ||
-        before.some((line, i) => (i + 1 < lines.length && line.length !== lines[i].length) || widths([line])[0] !== widths([lines[i] ?? ''])[0])
-      const next = { ...label, text: lines.join('\n'), originalText: edit.text, fontFamily: BOARD_FONT_FAMILY, lineHeight: 1.25 }
-      if (geometryChanged) {
-        next.width = Math.max(1, ...widths(lines)); next.height = Math.ceil(height * lines.length)
-        if (owner) {
-          const resized = { ...owner, width: Math.max(owner.width, next.width + 32), height: Math.max(owner.height, next.height + 24) }
-          next.x = resized.x + (resized.width - next.width) / 2
-          next.y = resized.y + (resized.height - next.height) / 2
-          if (resized.width !== owner.width || resized.height !== owner.height) changes.set(owner.id, resized)
-        }
-      }
-      changes.set(label.id, next)
-    }
-  } else {
-    geometryChanged = true
-    const selected = new Set(edit.ids)
-    // Moving a container, group or frame moves its contents as a unit.
-    const related = (element: Editable, target: Editable) => element.containerId === target.id || element.frameId === target.id ||
-      element.groupIds.some(id => target.groupIds.includes(id)) || Boolean(element.customData?.board.layoutGroupId && element.customData.board.layoutGroupId === target.customData?.board.layoutGroupId)
-    const pending = [...selected]
-    while (pending.length) {
-      const target = byId.get(pending.pop()!)!
-      for (const element of existing) if (!selected.has(element.id) && related(element, target)) {
-        selected.add(element.id); pending.push(element.id)
-      }
-    }
-    const elements = existing.filter(element => selected.has(element.id))
-    const local = enclosing(elements)
-    if (edit.op === 'move_relative' && edit.placement) {
-      const anchors = edit.placement.anchors.map(id => context.neighbors.find(e => e.id === id)!)
-      const next = bestPlacement(local, { ...context, neighbors: context.neighbors.filter(e => !selected.has(e.id)) }, edit.placement, anchors)
-      const metrics: Metric[] = next.close.map(n => ({ metric: 'cluster_gap_px', ids: [...edit.ids, n.id], actual: gap(n, next.bounds), minimum: GAP }))
-      if (next.overflow) metrics.push({ metric: 'inside_overflow', ids: edit.ids, actual: next.overflow, maximum: 0 })
-      if (metrics.length) throw new LayoutQualityError(metrics, 'choose a different anchor or narrow the selected set')
-      for (const element of elements) changes.set(element.id, shift(element, next.x, next.y))
-    } else {
-      // Reflow independent selected units; preserve the geometry inside each unit.
-      let x = local.x, y = local.y, rowHeight = 0, count = 0
-      const columns = edit.pattern === 'stack' ? 1 : edit.pattern === 'compare' || edit.pattern === 'lanes' ? 2 : Math.min(3, Math.ceil(Math.sqrt(edit.ids.length)))
-      for (const id of [...edit.ids, ...selected]) {
-        if (changes.has(id)) continue
-        const unit = [byId.get(id)!]
-        for (let i = 0; i < unit.length; i++) for (const e of elements) {
-          if (!changes.has(e.id) && !unit.includes(e) && related(e, unit[i])) unit.push(e)
-        }
-        const bounds = enclosing(unit)
-        for (const element of unit) changes.set(element.id, shift(element, x - bounds.x, y - bounds.y))
-        x += bounds.width + GAP; rowHeight = Math.max(rowHeight, bounds.height)
-        if (++count % columns === 0) { x = local.x; y += rowHeight + GAP; rowHeight = 0 }
-      }
+function editText(edit: Extract<Edit, { op: 'edit_text' }>, target: Editable, existing: Editable[], byId: Map<string, Editable>, changes: Map<string, Editable>, advance: Awaited<ReturnType<typeof pinnedAdvances>>) {
+  const label = target.type === 'text' ? target : existing.find(element => element.containerId === target.id)!
+  const owner = label.containerId ? byId.get(label.containerId) : undefined
+  const size = label.fontSize!
+  const width = (line: string) => advance(line, size)
+  const before = label.text!.split('\n')
+  const limit = owner ? Math.max(owner.width - 32, 248) : Math.max(label.width, 248)
+  const lines = wrap(edit.text, limit, width)
+  const geometryChanged = label.fontFamily !== BOARD_FONT_FAMILY || before.length !== lines.length ||
+    before.some((line, i) => (i + 1 < lines.length && line.length !== lines[i].length) || width(line) !== width(lines[i] ?? ''))
+  const next = { ...label, text: lines.join('\n'), originalText: edit.text, fontFamily: BOARD_FONT_FAMILY, lineHeight: 1.25 }
+  if (geometryChanged) {
+    next.width = Math.max(1, ...lines.map(width))
+    next.height = Math.ceil(1.25 * size * lines.length)
+    if (owner) {
+      const resized = { ...owner, width: Math.max(owner.width, next.width + 32), height: Math.max(owner.height, next.height + 24) }
+      next.x = resized.x + (resized.width - next.width) / 2
+      next.y = resized.y + (resized.height - next.height) / 2
+      if (resized.width !== owner.width || resized.height !== owner.height) changes.set(owner.id, resized)
     }
   }
+  changes.set(label.id, next)
+  return geometryChanged
+}
+
+function movesWith(element: Editable, target: Editable) {
+  if (element.containerId === target.id || element.frameId === target.id || element.groupIds.some(id => target.groupIds.includes(id))) return true
+  const layoutGroup = element.customData?.board.layoutGroupId
+  return Boolean(layoutGroup && layoutGroup === target.customData?.board.layoutGroupId)
+}
+
+function selectionClosure(ids: string[], existing: Editable[], byId: Map<string, Editable>) {
+  const selected = new Set(ids)
+  // Moving a container, group or frame moves its contents as a unit.
+  const pending = [...selected]
+  while (pending.length) {
+    const target = byId.get(pending.pop()!)!
+    for (const element of existing) if (!selected.has(element.id) && movesWith(element, target)) {
+      selected.add(element.id)
+      pending.push(element.id)
+    }
+  }
+  return selected
+}
+
+function placeSelection(ids: string[], selected: Set<string>, elements: Editable[], local: Rect, context: ComposeContext, placement: NonNullable<NewCluster['placement']>, changes: Map<string, Editable>) {
+  const anchors = placement.anchors.map(id => context.neighbors.find(e => e.id === id)!)
+  const next = bestPlacement(local, { ...context, neighbors: context.neighbors.filter(e => !selected.has(e.id)) }, placement, anchors)
+  const metrics: Metric[] = next.close.map(n => ({ metric: 'cluster_gap_px', ids: [...ids, n.id], actual: gap(n, next.bounds), minimum: GAP }))
+  if (next.overflow) metrics.push({ metric: 'inside_overflow', ids, actual: next.overflow, maximum: 0 })
+  if (metrics.length) throw new LayoutQualityError(metrics, 'choose a different anchor or narrow the selected set')
+  for (const element of elements) changes.set(element.id, shift(element, next.x, next.y))
+}
+
+function tidyUnit(root: Editable, elements: Editable[], changes: Map<string, Editable>) {
+  const unit = [root]
+  for (let i = 0; i < unit.length; i++) for (const element of elements) {
+    if (!changes.has(element.id) && !unit.includes(element) && movesWith(element, unit[i])) unit.push(element)
+  }
+  return unit
+}
+
+function tidySelection(ids: string[], pattern: Pattern | undefined, selected: Set<string>, local: Rect, elements: Editable[], byId: Map<string, Editable>, changes: Map<string, Editable>) {
+  // Reflow independent selected units; preserve the geometry inside each unit.
+  let x = local.x, y = local.y, rowHeight = 0, count = 0
+  const columns = pattern === 'stack' ? 1 : pattern === 'compare' || pattern === 'lanes' ? 2 : Math.min(3, Math.ceil(Math.sqrt(ids.length)))
+  for (const id of [...ids, ...selected]) {
+    if (changes.has(id)) continue
+    const unit = tidyUnit(byId.get(id)!, elements, changes)
+    const bounds = enclosing(unit)
+    for (const element of unit) changes.set(element.id, shift(element, x - bounds.x, y - bounds.y))
+    x += bounds.width + GAP; rowHeight = Math.max(rowHeight, bounds.height)
+    if (++count % columns === 0) { x = local.x; y += rowHeight + GAP; rowHeight = 0 }
+  }
+}
+
+function transformSelection(edit: Extract<Edit, { ids: string[] }>, existing: Editable[], byId: Map<string, Editable>, context: ComposeContext, changes: Map<string, Editable>) {
+  const selected = selectionClosure(edit.ids, existing, byId)
+  const elements = existing.filter(element => selected.has(element.id))
+  const local = enclosing(elements)
+  if (edit.op === 'move_relative' && edit.placement) {
+    placeSelection(edit.ids, selected, elements, local, context, edit.placement, changes)
+  } else {
+    tidySelection(edit.ids, edit.pattern, selected, local, elements, byId, changes)
+  }
+}
+
+function reroutedPoints(element: Editable, route: Editable, start: Editable | undefined, end: Editable | undefined, existing: Editable[], changes: Map<string, Editable>) {
+  const points = route.points!.map(([x, y]): Point => [x + route.x, y + route.y])
+  if (start && end && !start.angle && !end.angle && !element.angle) {
+    const view = existing.map(e => changes.get(e.id) ?? e)
+    const blocks = view.filter(e => ![start.id, end.id].includes(e.id) && !['frame', 'arrow', 'line'].includes(e.type) && e.containerId !== start.id && e.containerId !== end.id)
+    const other = view.filter(e => e.id !== element.id && e.type === 'arrow' && e.points).map(e => e.points!.map(([x, y]): Point => [x + e.x, y + e.y]))
+    return bestRoute(start, end, blocks, other).points
+  }
+  if (start) points[0] = edge(start, start.type, end ? center(end) : points.at(-1)!)
+  if (end) points[points.length - 1] = edge(end, end.type, start ? center(start) : points[0])
+  return points
+}
+
+function rerouteBindings(existing: Editable[], byId: Map<string, Editable>, changes: Map<string, Editable>) {
   for (const element of existing) {
     const startId = element.startBinding?.elementId, endId = element.endBinding?.elementId
     if (!element.points || ![startId, endId].some(id => {
@@ -545,20 +575,29 @@ function editExisting(edit: Edit, existing: Editable[], context: ComposeContext,
     const route = changes.get(element.id) ?? element
     const start = startId ? changes.get(startId) ?? byId.get(startId) : undefined
     const end = endId ? changes.get(endId) ?? byId.get(endId) : undefined
-    let points = route.points!.map(([x, y]): Point => [x + route.x, y + route.y])
-    if (start && end && !start.angle && !end.angle && !element.angle) {
-      const view = existing.map(e => changes.get(e.id) ?? e)
-      const blocks = view.filter(e => ![start.id, end.id].includes(e.id) && !['frame', 'arrow', 'line'].includes(e.type) && e.containerId !== start.id && e.containerId !== end.id)
-      const other = view.filter(e => e.id !== element.id && e.type === 'arrow' && e.points).map(e => e.points!.map(([x, y]): Point => [x + e.x, y + e.y]))
-      points = bestRoute(start, end, blocks, other).points
-    } else {
-      if (start) points[0] = edge(start, start.type, end ? center(end) : points.at(-1)!)
-      if (end) points[points.length - 1] = edge(end, end.type, start ? center(start) : points[0])
-    }
+    const points = reroutedPoints(element, route, start, end, existing, changes)
     const bounds = enclosing(points.map(([x, y]) => ({ x, y, width: 0, height: 0 })))
     const [x, y] = points[0]
     changes.set(element.id, { ...route, ...bounds, x, y, points: points.map(([px, py]) => [px - x, py - y]) })
   }
+}
+
+function editExisting(edit: Edit, existing: Editable[], context: ComposeContext, advance: Awaited<ReturnType<typeof pinnedAdvances>>) {
+  const byId = new Map(existing.map(element => [element.id, element]))
+  const changes = new Map<string, Editable>()
+  let geometryChanged = false
+  if (edit.op === 'restyle') {
+    const target = byId.get(edit.id)!
+    const fill = roleFill(edit.role)
+    const board = target.customData?.board
+    changes.set(target.id, { ...target, backgroundColor: target.type === 'text' ? 'transparent' : fill, customData: { board: { ...board, role: edit.role } } })
+  } else if (edit.op === 'edit_text') {
+    geometryChanged = editText(edit, byId.get(edit.id)!, existing, byId, changes, advance)
+  } else {
+    transformSelection(edit, existing, byId, context, changes)
+    geometryChanged = true
+  }
+  rerouteBindings(existing, byId, changes)
   const elements = [...changes.values()]
   return { elements, bounds: elements.length ? expand(enclosing(elements), GAP) : null, geometryChanged }
 }
