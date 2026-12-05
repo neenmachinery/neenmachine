@@ -2,11 +2,9 @@ import gzip
 import json
 import os
 import runpy
-import signal
 import sqlite3
-import subprocess
 import sys
-from contextlib import ExitStack, closing, suppress
+from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
 
@@ -65,28 +63,19 @@ ALL_KINDS = {
 }
 
 
-@pytest.fixture
-def wal_writer():
-    with ExitStack() as stack:
-
-        def open_writer(path):
-            db = stack.enter_context(closing(sqlite3.connect(path)))
-            db.execute("PRAGMA journal_mode=WAL")
-            db.execute("PRAGMA wal_autocheckpoint=0")
-            # Make a WAL frame without changing any product row or schema.
-            db.execute("PRAGMA user_version=1")
-            return db
-
-        yield open_writer
+def publish(path, root):
+    published = root / "nm-backup-20261205T123456.123456Z"
+    published.mkdir(parents=True, exist_ok=True)
+    snapshot = published / "board.db"
+    snapshot.touch(mode=0o600)
+    backup._snapshot(path, snapshot)
+    return published
 
 
 @pytest.fixture
 def source(v1):  # noqa: F811
     path = Path(os.environ["NM_DATA_DIR"]) / "board/board.db"
     with closing(sqlite3.connect(path)) as writer:
-        writer.execute("PRAGMA journal_mode=WAL")
-        writer.execute("PRAGMA wal_autocheckpoint=0")
-        writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         ident = old_board("testing", semantic=True, turn="active")
         writer.execute(
             "UPDATE boards SET structure_json=? WHERE id=?",
@@ -114,161 +103,33 @@ def source(v1):  # noqa: F811
             "UPDATE board_events SET actor_login='PRIVATE_LOGIN', actor_name='PRIVATE_ACTOR'"
         )
         writer.commit()
-        with closing(
-            sqlite3.connect(path.absolute().as_uri() + "?immutable=1", uri=True)
-        ) as bare:
-            assert bare.execute("SELECT count(*) FROM boards").fetchone() == (0,)
         yield path, writer, (ident, private)
 
 
-@pytest.mark.parametrize("command", ["locate", "audit-report"])
-def test_release_cli_exposes_command(command):
-    result = subprocess.run(
-        [sys.executable, "-IB", str(DRIVER), command, "--help"],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=10,
-    )
-    assert result.returncode == 0, (
-        f"committed CLI must expose {command}: {result.stderr}"
-    )
-
-
-def test_source_acquisition_is_os_read_only(source, tmp_path):
-    path, writer, _ = source
-    # Publish a read mark at the latest commit while setup still has write access.
-    writer.execute("SELECT count(*) FROM boards").fetchone()
-    files = [path, path.with_suffix(".db-wal"), path.with_suffix(".db-shm")]
-    modes = {p: p.stat().st_mode & 0o777 for p in [*files, path.parent]}
-    for p in files:
-        p.chmod(0o400)
-    path.parent.chmod(0o500)
-    scratch = tmp_path / "scratch"
-    scratch.mkdir(mode=0o700)
-
-    def capture():
-        # Reads can change atime; fcntl lock state is not file content.
-        return [
-            (
-                p.read_bytes(),
-                p.stat().st_mtime_ns,
-                p.stat().st_ctime_ns,
-                p.stat().st_mode,
-                p.stat().st_ino,
-                p.stat().st_size,
-            )
-            for p in files
-        ]
-
-    try:
-        assert not any(os.access(p, os.W_OK) for p in modes)
-        before = capture()
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-IB",
-                "-c",
-                """
-import os, runpy, sqlite3, sys
-from pathlib import Path
-
-driver, source, dest = map(Path, sys.argv[1:])
-connect = sqlite3.connect
-seen = []
-class Source(sqlite3.Connection):
-    def backup(self, target, **kwargs):
-        query_only = self.execute('PRAGMA query_only').fetchone()[0]
-        try:
-            self.execute("ATTACH DATABASE ':memory:' AS forbidden")
-        except sqlite3.DatabaseError as exc:
-            denied = exc.sqlite_errorcode == sqlite3.SQLITE_AUTH
-        else:
-            self.execute('DETACH DATABASE forbidden')
-            denied = False
-        seen.append((query_only, denied))
-        return super().backup(target, **kwargs)
-
-def tracked(database, *args, **kwargs):
-    if str(database).startswith(source.as_uri()):
-        assert database == source.as_uri() + '?mode=ro&readonly_shm=1' and kwargs['uri'] is True
-        kwargs['factory'] = Source
-    return connect(database, *args, **kwargs)
-
-sqlite3.connect = tracked
-report = runpy.run_path(str(driver))['rehearse'](source, dest)
-assert report['board_count'] == 3, 'backup must include WAL-only boards'
-assert seen == [(1, True)], 'source backup must be query-only with a deny-write authorizer'
-""",
-                str(DRIVER),
-                str(path),
-                str(scratch),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=60,
-        )
-        assert capture() == before
-        assert set(path.parent.iterdir()) == set(files)
-        assert not list(scratch.iterdir())
-        assert result.returncode == 0, result.stderr
-    finally:
-        for p, mode in reversed(tuple(modes.items())):
-            p.chmod(mode)
-
-
-def test_online_rehearsal_reconciles_wal_without_disclosing_contents(source, tmp_path):
-    path, writer, ids = source
-    scratch = tmp_path / "scratch"
-    scratch.mkdir(mode=0o700)
+@pytest.fixture
+def rehearsal(tmp_path, monkeypatch):
     driver = runpy.run_path(str(DRIVER))
-    report = driver["rehearse"](path, scratch)
-    assert report.get("board_count") == 3, (
-        "release rehearsal must count committed WAL-only boards"
+    scratch = tmp_path / "scratch"
+    scratch.mkdir(mode=0o700)
+    monkeypatch.setitem(
+        driver["rehearse"].__globals__, "_sandbox_run", driver["_check_copy"]
     )
-    assert "snapshot_sha256" not in report, (
-        "durable report must not retain a snapshot checksum"
+    monkeypatch.setitem(
+        driver["rehearse"].__globals__, "_prove_sandbox", lambda _: None
     )
-    assert report == {
-        "board_count": 3,
-        "human_element_count": 3,
-        "semantic_element_count": 9,
-        "relationship_edge_count": 18,
-        "operation_count": 13,
-        "event_count": 11,
-        "open_turn_count": 2,
-        "point_pair_count": 4,
-        "pressure_value_count": 2,
-        "rendered_board_count": 3,
-        "render_warning_count": 0,
-        "board_list_urls_match": True,
-        "history_matches": True,
-        "candidate_gate_passed": True,
-        "idempotent": True,
-        "source_wal_mode_verified": True,
-        "candidate_thresholds": dict.fromkeys(driver["THRESHOLDS"], True),
-    }
-    report["revision"] = REVISION
-    wire = driver["serialize"](report, REVISION)
-    assert json.loads(wire) == report
-    for value in (
-        *ids,
-        "testing",
-        "PRIVATE_",
-        str(path),
-        "/board/",
-        "actor_login",
-        "element_json",
-    ):
-        assert value not in wire
-    assert list(scratch.iterdir()) == []
-    assert writer.execute("SELECT count(*) FROM boards").fetchone() == (3,)
-    assert migration._schema(writer) == migration._known()[0]
-    assert (
-        writer.execute("SELECT title FROM boards WHERE id=?", (ids[0],)).fetchone()[0]
-        == "testing"
-    )
+
+    def run(path):
+        published = publish(path, tmp_path / "backup")
+        try:
+            driver["rehearse"](published, scratch, REVISION)
+            report = scratch / "rehearsal.json"
+            value = json.loads(report.read_text())
+            report.unlink()
+            return value
+        finally:
+            assert not list(scratch.iterdir())
+
+    return driver, run
 
 
 def _mutate_composed_parts(result, loss):
@@ -301,13 +162,11 @@ def _mutate_composed_parts(result, loss):
     ],
 )
 def test_rehearsal_rejects_deterministic_semantic_loss(
-    source, tmp_path, monkeypatch, loss, check_name
+    source, rehearsal, monkeypatch, loss, check_name
 ):
-    driver = runpy.run_path(str(DRIVER))
+    driver, rehearse = rehearsal
     path, writer, _ = source
     before = list(writer.iterdump())
-    scratch = tmp_path / "scratch"
-    scratch.mkdir(mode=0o700)
     compose = migration.materialize_cluster
 
     def lossy_compose(request, context):
@@ -330,24 +189,20 @@ def test_rehearsal_rejects_deterministic_semantic_loss(
 
     monkeypatch.setattr(migration, "materialize_cluster", lossy_compose)
     with pytest.raises(driver["CheckFailed"], match=f"^{check_name}$"):
-        driver["rehearse"](path, scratch)
+        rehearse(path)
     assert list(writer.iterdump()) == before
-    assert not list(scratch.iterdir())
 
 
 @pytest.mark.parametrize("fault", ["namespace", "hash", "probe_order"])
 def test_rehearsal_rejects_allocator_contract_mutation(
-    tmp_path, monkeypatch, fault, wal_writer
+    tmp_path, monkeypatch, fault, rehearsal
 ):
     fixture = Path(__file__).with_name("fixtures") / "v1-cutover.db.gz"
     source = tmp_path / "data/board/board.db"
     source.parent.mkdir(parents=True)
     source.write_bytes(gzip.decompress(fixture.read_bytes()))
     source.chmod(0o600)
-    scratch = tmp_path / "scratch"
-    scratch.mkdir(mode=0o700)
-    driver = runpy.run_path(str(DRIVER))
-    wal_writer(source)
+    driver, rehearse = rehearsal
     allocate = layout.allocate_ids
     if fault == "namespace":
 
@@ -369,8 +224,7 @@ def test_rehearsal_rejects_allocator_contract_mutation(
 
         monkeypatch.setattr(layout, "_allocate", wrong_probe_order)
     with pytest.raises(driver["CheckFailed"], match="^semantic_elements$"):
-        driver["rehearse"](source, scratch)
-    assert not list(scratch.iterdir())
+        rehearse(source)
 
 
 @pytest.mark.parametrize(
@@ -384,11 +238,11 @@ def test_rehearsal_rejects_allocator_contract_mutation(
     ids=["missing", "changed", "extra", "noncanonical"],
 )
 def test_rehearsal_rejects_wrong_board_facts(
-    source, tmp_path, monkeypatch, wrong_facts
+    source, rehearsal, monkeypatch, wrong_facts
 ):
     path, writer, (board, _) = source
     before = list(writer.iterdump())
-    driver = runpy.run_path(str(DRIVER))
+    driver, rehearse = rehearsal
     stage = migration._stage
 
     def lossy_stage(db, boards, events, turns, scenes):
@@ -399,9 +253,8 @@ def test_rehearsal_rejects_wrong_board_facts(
 
     monkeypatch.setattr(migration, "_stage", lossy_stage)
     with pytest.raises(driver["CheckFailed"], match="^legacy_group_facts$"):
-        driver["rehearse"](path, tmp_path)
+        rehearse(path)
     assert list(writer.iterdump()) == before
-    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize("native", [False, True], ids=["migrated", "native"])
@@ -494,40 +347,11 @@ def test_public_edits_never_write_or_expose_group_archive(source, native):
         assert not any(row["element"]["groupIds"] for row in scene(client)["elements"])
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="requires macOS sandbox-exec")
-def test_macos_sandbox_preserves_wal_source():
-    driver = runpy.run_path(str(DRIVER))
-    driver["prove_imports"]()
-    driver["prove_wal_vfs"]()
-
-
 @pytest.mark.parametrize("error", [None, OSError, KeyboardInterrupt])
 def test_report_publishes_atomically(tmp_path, monkeypatch, error):
     driver = runpy.run_path(str(DRIVER))
     final = tmp_path / "rehearsal.json"
     wire = '{"board_count": 3}\n'
-    (tmp_path / ".env").touch()
-    globals_ = driver["main"].__globals__
-    monkeypatch.setattr(
-        driver["sys"],
-        "argv",
-        [
-            str(DRIVER),
-            "rehearse",
-            "--config-root",
-            str(tmp_path),
-            "--scratch",
-            str(tmp_path),
-            "--revision",
-            "fixture",
-        ],
-    )
-    monkeypatch.setitem(globals_, "prove_revision", lambda _: REVISION)
-    monkeypatch.setenv("_NM_BOARD_RELEASE_SANDBOX", "1")
-    monkeypatch.setitem(globals_, "_sandbox_verified", lambda _: True)
-    (tmp_path / ".env").chmod(0o600)
-    monkeypatch.setitem(globals_, "rehearse", lambda *_: {})
-    monkeypatch.setitem(globals_, "serialize", lambda *_: wire)
     replace = Path.replace
     staged = []
 
@@ -545,10 +369,10 @@ def test_report_publishes_atomically(tmp_path, monkeypatch, error):
             KeyboardInterrupt if error is KeyboardInterrupt else driver["CheckFailed"]
         )
         with pytest.raises(expected):
-            driver["main"]()
+            driver["_publish_report"](tmp_path, wire)
         assert not final.exists(), "failed publication must not leave a final report"
     else:
-        driver["main"]()
+        driver["_publish_report"](tmp_path, wire)
         assert final.read_text() == wire
     assert len(staged) == 1 and not staged[0].exists(), (
         "publish via a private sibling, then clean it up"
@@ -573,39 +397,35 @@ def test_report_publishes_atomically(tmp_path, monkeypatch, error):
         ("CREATE TABLE fourth_table(id)", "v2_schema"),
     ],
 )
-def test_rejects_cutover_drift(source, tmp_path, monkeypatch, sql, expected):
-    driver = runpy.run_path(str(DRIVER))
+def test_rejects_cutover_drift(source, rehearsal, monkeypatch, sql, expected):
+    driver, rehearse = rehearsal
     original = migration.migrate
 
-    def corrupt():
-        original()
-        with storage._transaction(write=True) as db:
+    def corrupt(*, database):
+        original(database=database)
+        with closing(storage._connection(database)) as db, db:
             db.execute(sql)
 
     monkeypatch.setattr(migration, "migrate", corrupt)
-    scratch = tmp_path / "scratch"
-    scratch.mkdir(mode=0o700)
     with pytest.raises(driver["CheckFailed"], match=f"^{expected}$"):
-        driver["rehearse"](source[0], scratch)
-    assert not list(scratch.iterdir())
+        rehearse(source[0])
     assert migration._schema(source[1]) == migration._known()[0]
 
 
-def test_rejects_second_migration_drift(source, tmp_path, monkeypatch):
-    driver = runpy.run_path(str(DRIVER))
+def test_rejects_second_migration_drift(source, rehearsal, monkeypatch):
+    driver, rehearse = rehearsal
     original = migration.migrate
 
-    def corrupt_on_rerun():
-        with closing(storage._connection()) as db:
+    def corrupt_on_rerun(*, database):
+        with closing(storage._connection(database)) as db:
             if migration._schema(db) == migration._known()[2]:
                 with db:
                     db.execute("DELETE FROM board_operations WHERE cursor = 1")
-        original()
+        original(database=database)
 
     monkeypatch.setattr(migration, "migrate", corrupt_on_rerun)
     with pytest.raises(driver["CheckFailed"], match="^idempotence$"):
-        driver["rehearse"](source[0], tmp_path)
-    assert not list(tmp_path.iterdir())
+        rehearse(source[0])
 
 
 def test_refuses_unsafe_paths_and_imports_before_acquisition(
@@ -613,34 +433,35 @@ def test_refuses_unsafe_paths_and_imports_before_acquisition(
 ):
     driver = runpy.run_path(str(DRIVER))
     path, _, _ = source
+    published = publish(path, tmp_path / "backup")
     scratch = tmp_path / "scratch"
     scratch.mkdir(mode=0o700)
     link = tmp_path / "link"
     link.symlink_to(scratch)
-    inside = path.parent / "scratch"
+    inside = published / "scratch"
     inside.mkdir(mode=0o700)
     (scratch / "nonempty").touch()
 
     def unexpected(*_):
         pytest.fail("unsafe rehearsal attempted acquisition")
 
-    monkeypatch.setitem(driver["rehearse"].__globals__, "_online_backup", unexpected)
+    monkeypatch.setitem(driver["rehearse"].__globals__, "_copy_board", unexpected)
     for dest in (path, link, inside, scratch):
         with pytest.raises(driver["CheckFailed"], match="^private_paths$"):
-            driver["rehearse"](path, dest)
+            driver["rehearse"](published, dest, REVISION)
     monkeypatch.setattr(migration, "__file__", str(tmp_path / "wrong.py"))
     with pytest.raises(driver["CheckFailed"], match="^candidate_imports$"):
-        driver["rehearse"](path, scratch)
+        driver["rehearse"](published, scratch, REVISION)
 
 
 @pytest.mark.parametrize(
     "failure", ["v1_schema", "migration", "production_render", "candidate_metrics"]
 )
-def test_redacts_errors_and_cleans_private_copy(source, tmp_path, monkeypatch, failure):
-    driver = runpy.run_path(str(DRIVER))
+def test_redacts_errors_and_cleans_private_copy(
+    source, rehearsal, monkeypatch, failure
+):
+    driver, rehearse = rehearsal
     path, writer, _ = source
-    scratch = tmp_path / "scratch"
-    scratch.mkdir(mode=0o700)
     render_calls = []
 
     def private_error(*_, **__):
@@ -664,14 +485,13 @@ def test_redacts_errors_and_cleans_private_copy(source, tmp_path, monkeypatch, f
         monkeypatch.setattr(driver["layout"], "compose_cluster", private_error)
     before = list(writer.iterdump())
     with pytest.raises(driver["CheckFailed"], match=f"^{failure}$"):
-        driver["rehearse"](path, scratch)
+        rehearse(path)
     if failure == "candidate_metrics":
         assert render_calls and any(e.get("customData") for e in render_calls[-1])
     assert list(writer.iterdump()) == before
-    assert not list(scratch.iterdir())
 
 
-def test_release_preserves_large_overlapping_group_facts(v1, tmp_path, wal_writer):  # noqa: F811
+def test_release_preserves_large_overlapping_group_facts(v1, tmp_path, rehearsal):  # noqa: F811
     members = [f"node{i}" for i in range(21)]
     facts = {f"group{i:02}": "🧪" * 500 for i in range(50)}
     document = {
@@ -698,10 +518,9 @@ def test_release_preserves_large_overlapping_group_facts(v1, tmp_path, wal_write
             (storage._json(document), board),
         )
     path = Path(os.environ["NM_DATA_DIR"]) / "board/board.db"
-    wal_writer(path)
-    driver = runpy.run_path(str(DRIVER))
+    driver, rehearse = rehearsal
     try:
-        report = driver["rehearse"](path, tmp_path)
+        report = rehearse(path)
     except driver["CheckFailed"] as exc:
         pytest.fail(f"valid v1 overlapping groups must migrate and render: {exc}")
     assert report["rendered_board_count"] == 1 and report["idempotent"]
@@ -718,19 +537,17 @@ def test_release_preserves_large_overlapping_group_facts(v1, tmp_path, wal_write
     assert all("🧪" not in row["element_json"] for row in elements)
 
 
-def test_exact_v1_persisted_domain_rehearses(tmp_path, monkeypatch, wal_writer):
+def test_exact_v1_persisted_domain_rehearses(tmp_path, monkeypatch, rehearsal):
     fixture = Path(__file__).with_name("fixtures") / "v1-cutover.db.gz"
     source = tmp_path / "data/board/board.db"
     source.parent.mkdir(parents=True)
     source.write_bytes(gzip.decompress(fixture.read_bytes()))
     source.chmod(0o600)
-    scratch = tmp_path / "scratch"
-    scratch.mkdir(mode=0o700)
-    driver = runpy.run_path(str(DRIVER))
-    writer = wal_writer(source)
-    ident, saved = writer.execute(
-        "SELECT id,human_scene_json FROM boards WHERE title='id collision combined'"
-    ).fetchone()
+    driver, rehearse = rehearsal
+    with closing(sqlite3.connect(source)) as db:
+        ident, saved = db.execute(
+            "SELECT id,human_scene_json FROM boards WHERE title='id collision combined'"
+        ).fetchone()
 
     def staged_ids(db):
         return {
@@ -756,7 +573,7 @@ def test_exact_v1_persisted_domain_rehearses(tmp_path, monkeypatch, wal_writer):
 
     monkeypatch.setattr(migration, "_install", capture_install)
     try:
-        report = driver["rehearse"](source, scratch)
+        report = rehearse(source)
     except driver["CheckFailed"] as exc:
         pytest.fail(f"boards written by exact v1 storage must pass cutover: {exc}")
     assert report["rendered_board_count"] == 20
@@ -778,8 +595,8 @@ def test_exact_v1_persisted_domain_rehearses(tmp_path, monkeypatch, wal_writer):
         assert (element_id if domain == "e" else memberships[0]) == expected
 
     # Change only the order of the exact persisted collision input on a test copy.
-    with writer:
-        writer.execute(
+    with closing(sqlite3.connect(source)) as db, db:
+        db.execute(
             "UPDATE boards SET human_scene_json=? WHERE id=?",
             (json.dumps(list(reversed(json.loads(saved)))), ident),
         )
@@ -794,63 +611,20 @@ def test_exact_v1_persisted_domain_rehearses(tmp_path, monkeypatch, wal_writer):
             raise sqlite3.OperationalError("forced install interruption")
         install(db)
 
-    def retry():
+    def retry(*, database):
         if not attempts:
             with pytest.raises(
                 sqlite3.OperationalError, match="forced install interruption"
             ):
-                migrate()
-        migrate()
+                migrate(database=database)
+        migrate(database=database)
 
     monkeypatch.setattr(migration, "_install", interrupted)
     monkeypatch.setattr(migration, "migrate", retry)
-    repeated = driver["rehearse"](source, scratch)
+    repeated = rehearse(source)
     assert repeated["idempotent"]
     assert len(attempts) == 2 and len(attempts[0]) == 9
     assert baseline[0] == attempts[0] == attempts[1]
-
-
-@pytest.mark.skipif(sys.platform != "darwin", reason="macOS release boundary")
-def test_wal_capability_proves_stable_source_and_disappearing_sidecars():
-    runpy.run_path(str(DRIVER))["prove_wal_vfs"]()
-
-
-@pytest.mark.parametrize("unsafe", ["missing", "symlink", "directory", "journal"])
-def test_unsafe_sidecar_stops_before_sqlite_or_destination(
-    source, tmp_path, monkeypatch, unsafe
-):
-    driver = runpy.run_path(str(DRIVER))
-    path, _, _ = source
-    shm = path.with_suffix(".db-shm")
-    with monkeypatch.context() as patch:
-        if unsafe == "journal":
-            path.with_suffix(".db-journal").touch()
-        else:
-            saved = shm.with_suffix(".saved")
-            shm.rename(saved)
-            if unsafe == "symlink":
-                shm.symlink_to(saved)
-            if unsafe == "directory":
-                shm.mkdir()
-
-        def unexpected(*_, **__):
-            pytest.fail("unsafe sidecar reached SQLite, scratch creation or migration")
-
-        patch.setattr(sqlite3, "connect", unexpected)
-        patch.setattr(driver["tempfile"], "TemporaryDirectory", unexpected)
-        patch.setattr(migration, "migrate", unexpected)
-        try:
-            with pytest.raises(driver["CheckFailed"], match="^source_files$"):
-                driver["rehearse"](path, tmp_path)
-        finally:
-            if unsafe == "journal":
-                path.with_suffix(".db-journal").unlink()
-            else:
-                if unsafe == "directory":
-                    shm.rmdir()
-                else:
-                    shm.unlink(missing_ok=True)
-                saved.rename(shm)
 
 
 @pytest.fixture
@@ -914,7 +688,7 @@ def test_audit_accepts_full_matrix_without_opening_capture_bytes(
         ("candidate_thresholds", {"PRIVATE_TEXT": True}),
         ("board_count", True),
         ("board_count", -1),
-        ("source_wal_mode_verified", False),
+        ("integrity", False),
         ("board_id", "PRIVATE_ID"),
     ],
 )
@@ -984,335 +758,198 @@ def test_audit_rejects_unsafe_evidence(synthetic_evidence, monkeypatch, fault):
         driver["audit_report"](report, evidence, REVISION)
 
 
-def _set_source_fault(fault, data, status, monkeypatch):
-    match status:
-        case "missing" | "symlink" | "not_regular":
-            fault.unlink()
-            if status == "symlink":
-                fault.symlink_to(data / "PRIVATE_DANGLING_TARGET")
-            if status == "not_regular":
-                fault.mkdir()
-        case "empty":
-            fault.write_bytes(b"")
-        case "multiple_links":
-            (data / "PRIVATE_ALIAS").hardlink_to(fault)
-        case "unreadable":
-            monkeypatch.setattr(os, "access", lambda path, _: path != fault)
-        case "unavailable":
-            lstat = Path.lstat
-
-            def inspect(path):
-                if path == fault:
-                    raise PermissionError(str(fault))
-                return lstat(path)
-
-            monkeypatch.setattr(Path, "lstat", inspect)
-        case "present":
-            fault.symlink_to(data / "PRIVATE_DANGLING_TARGET")
-
-
-@pytest.mark.parametrize("command", ["locate", "rehearse"])
-def test_release_accepts_checkpointed_source(
-    source, tmp_path, monkeypatch, capsys, command
-):
-    path, writer, _ = source
-    assert writer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone() == (0, 0, 0)
-    wal, shm = (Path(f"{path}-{suffix}") for suffix in ("wal", "shm"))
-    assert wal.stat().st_size == 0 < shm.stat().st_size
-    driver = runpy.run_path(str(DRIVER))
-    before = [driver["_file_state"](p) for p in (path, wal, shm)]
-    config = tmp_path / "PRIVATE_CONFIG"
-    config.mkdir()
-    env = config / ".env"
-    env.touch(mode=0o600)
-    env.write_text(f"NM_DATA_DIR={path.parent.parent}\n")
-    scratch = tmp_path / "PRIVATE_SCRATCH"
+@pytest.fixture
+def rehearsal_command(tmp_path, monkeypatch):
+    scratch = tmp_path / "scratch"
     scratch.mkdir(mode=0o700)
-    args = [str(DRIVER), command, "--config-root", str(config)]
-    if command == "rehearse":
-        args += ["--scratch", str(scratch), "--revision", REVISION]
-    monkeypatch.setattr(sys, "argv", args)
-    monkeypatch.delenv("_NM_BOARD_RELEASE_SANDBOX", raising=False)
-    globals_ = driver["main"].__globals__
-    monkeypatch.setitem(globals_, "prove_revision", lambda _: REVISION)
-    monkeypatch.setitem(globals_, "prove_wal_vfs", lambda: None)
-    monkeypatch.setitem(globals_, "_sandbox_verified", lambda _: True)
+    driver = runpy.run_path(str(DRIVER))
+    monkeypatch.setitem(
+        driver["main"].__globals__, "prove_revision", lambda _: REVISION
+    )
 
-    # Run the guarded command in-process. The macOS capability test exercises the sandbox.
-    def guarded_run(*_, **__):
-        with monkeypatch.context() as guard:
-            guard.setenv("_NM_BOARD_RELEASE_SANDBOX", "1")
-            assert driver["main"]() == 0
+    def run(published):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                str(DRIVER),
+                "rehearse",
+                "--backup-set",
+                str(published),
+                "--scratch",
+                str(scratch),
+                "--revision",
+                REVISION,
+            ],
+        )
+        return driver["main"]()
 
-    monkeypatch.setitem(globals_, "_sandbox_run", guarded_run)
-    code = None
-    with suppress(driver["CheckFailed"]):
-        code = driver["main"]()
-    out, err = capsys.readouterr()
-    assert [driver["_file_state"](p) for p in (path, wal, shm)] == before
-    assert not Path(f"{path}-journal").exists()
-    assert "PRIVATE_" not in out + err and str(path) not in out + err
-    assert not err
-    assert code == 0, f"{command} must accept a valid checkpointed WAL source"
-    if command == "locate":
-        assert json.loads(out) == {
-            "candidate_ready": True,
-            "source_wal_read_only": True,
-            "database_status": "ready",
-            "wal_status": "empty",
-            "shm_status": "ready",
-            "rollback_journal_status": "absent",
-        }
-        assert not list(scratch.iterdir())
-    else:
-        assert not out
-        report_path = scratch / "rehearsal.json"
-        assert list(scratch.iterdir()) == [report_path]
-        assert report_path.stat().st_mode & 0o777 == 0o600
-        raw = report_path.read_text()
-        assert "PRIVATE_" not in raw and str(path) not in raw
-        report = json.loads(raw)
-        assert report["board_count"] == report["rendered_board_count"] == 3
-        assert report["semantic_element_count"] > 0
-        assert report["operation_count"] > 0
-        assert report["source_wal_mode_verified"] is True
-        assert all(report[flag] is True for flag in driver["FLAGS"])
+    return driver, run, scratch
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="requires macOS sandbox-exec")
 @pytest.mark.parametrize(
-    ("fault", "expected"),
+    ("fault", "stage"),
     [
-        ("source_files", "source_files"),
-        ("source_read_only", "source_read_only"),
-        ("source_sandbox", "source_sandbox"),
-        ("private_paths", "private_paths"),
-        ("online_backup", "online_backup"),
-        ("migrate", "migration"),
-        ("_element_facts", "semantic_elements"),
-        ("_render_metrics", "reconciliation"),
-        ("_validate_report", "report_allowlist"),
-        ("history_mapping", "history_mapping"),
-        ("idempotence", "idempotence"),
-        ("private_report", "private_report"),
-        ("PRIVATE_UNKNOWN_CHECK", "unexpected_or_interrupted"),
-        ("status", "unexpected_or_interrupted"),
-        ("signal", "unexpected_or_interrupted"),
-        ("interrupt", "unexpected_or_interrupted"),
-        ("exception", "unexpected_or_interrupted"),
-        ("profile", "unexpected_or_interrupted"),
+        ("pending", "backup_set"),
+        ("malformed", "backup_set"),
+        ("set_link", "backup_set"),
+        ("missing", "backup_board"),
+        ("link", "backup_board"),
+        ("directory", "backup_board"),
+        ("fifo", "backup_board"),
+        ("hardlink", "backup_board"),
+        ("corrupt", "integrity"),
     ],
 )
-def test_rehearse_scrubs_guarded_child_status(
-    source, tmp_path, monkeypatch, capfd, fault, expected
+def test_backup_set_command_refuses_invalid_input(
+    source, rehearsal_command, tmp_path, monkeypatch, capsys, fault, stage
 ):
+    driver, run, scratch = rehearsal_command
     path, _, _ = source
-    config = tmp_path / "PRIVATE_CONFIG"
-    config.mkdir(mode=0o700)
-    env = config / ".env"
-    env.touch(mode=0o600)
-    env.write_text(f"NM_DATA_DIR={path.parent.parent}\n")
-    scratch = tmp_path / "PRIVATE_SCRATCH"
-    scratch.mkdir(mode=0o700)
-    monkeypatch.delenv("_NM_BOARD_RELEASE_SANDBOX", raising=False)
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            str(DRIVER),
-            "rehearse",
-            "--config-root",
-            str(config),
-            "--scratch",
-            str(scratch),
-            "--revision",
-            REVISION,
-        ],
-    )
-    driver = runpy.run_path(str(DRIVER))
-    monkeypatch.setattr(signal, "signal", lambda *_: None)
-    popen = subprocess.Popen
+    root = tmp_path / "PRIVATE_BACKUP_ROOT"
+    published = publish(path, root)
+    snapshot = published / "board.db"
+    original_set = published
+    match fault:
+        case "pending" | "malformed":
+            published = root / (
+                ".pending-PRIVATE"
+                if fault == "pending"
+                else "nm-backup-20260230T123456.123456Z"
+            )
+            original_set.rename(published)
+            snapshot = published / "board.db"
+        case "set_link":
+            moved = original_set.rename(root / "PRIVATE_REAL_SET")
+            original_set.symlink_to(moved, target_is_directory=True)
+        case "missing" | "link" | "directory" | "fifo":
+            snapshot.unlink()
+            if fault == "link":
+                snapshot.symlink_to(path)
+            if fault == "directory":
+                snapshot.mkdir()
+            if fault == "fifo":
+                os.mkfifo(snapshot)
+        case "hardlink":
+            (root / "PRIVATE_ALIAS").hardlink_to(snapshot)
+        case "corrupt":
+            snapshot.write_bytes(b"PRIVATE_CORRUPT_CONTENT")
 
-    def parent_trace(frame, event, _):
-        if event == "call" and frame.f_code.co_name == "_source_command":
-            frame.f_globals["prove_revision"] = lambda _: REVISION
-            frame.f_globals["prove_wal_vfs"] = lambda: None
+    def unexpected(*_):
+        pytest.fail("invalid backup reached migration")
 
-    def launch(command, **kwargs):
-        if fault == "profile":
-            Path(command[2]).write_text("(PRIVATE_INVALID_PROFILE)")
-        # Inject at the guarded command, after the real CLI has entered the child.
-        return popen(
-            [
-                *command[:5],
-                "-c",
-                """
-import os, runpy, signal, sys
-fault, private_path = sys.argv[1:3]
-phase_fault = fault in ('migrate', '_element_facts', '_render_metrics', '_validate_report')
-sys.argv = sys.argv[3:]
-def fail(frame, event, arg):
-    name = frame.f_code.co_name
-    if name == '_source_command':
-        frame.f_globals['prove_revision'] = lambda _: sys.argv[-1]
-    if name == '_guarded_command':
-        print(private_path, flush=True)
-        print('PRIVATE_CHILD_CONTENT', file=sys.stderr, flush=True)
-        if phase_fault:
-            return
-        sys.settrace(None)
-        if fault == 'status':
-            sys.exit(79)
-        if fault == 'signal':
-            os.kill(os.getpid(), signal.SIGKILL)
-        if fault == 'interrupt':
-            os.kill(os.getpid(), signal.SIGTERM)
-        if fault == 'exception':
-            raise RuntimeError(private_path)
-        if fault == 'source_sandbox':
-            frame.f_globals['_sandbox_verified'] = lambda _: False
-            return
-        raise frame.f_globals['CheckFailed'](fault)
-    if phase_fault and name == fault:
-        raise RuntimeError(f'{private_path}: PRIVATE_CHILD_CONTENT')
-sys.settrace(fail)
-runpy.run_path(sys.argv[0], run_name='__main__')
-""",
-                fault,
-                str(path),
-                *command[5:],
-            ],
-            **kwargs,
-        )
-
-    monkeypatch.setattr(subprocess, "Popen", launch)
-    paths = driver["_wal_paths"](path)
-    before = [driver["_file_state"](p) for p in paths]
-    trace = sys.gettrace()
-    sys.settrace(parent_trace)
-    try:
-        with pytest.raises(SystemExit) as exit_:
-            runpy.run_path(str(DRIVER), run_name="__main__")
-    finally:
-        sys.settrace(trace)
-    assert exit_.value.code == f"release check failed: {expected}"
-    assert capfd.readouterr() == ("", "")
-    assert [driver["_file_state"](p) for p in paths] == before
+    monkeypatch.setitem(driver["main"].__globals__, "_sandbox_run", unexpected)
+    with pytest.raises(driver["CheckFailed"], match=f"^{stage}$"):
+        run(published)
+    assert capsys.readouterr() == ("", "")
     assert not list(scratch.iterdir())
 
 
-@pytest.mark.parametrize(
-    ("suffix", "status"),
-    [
-        ("-wal", "missing"),
-        ("-wal", "symlink"),
-        ("-shm", "symlink"),
-        ("-shm", "not_regular"),
-        ("-shm", "empty"),
-        ("-shm", "multiple_links"),
-        ("-wal", "multiple_links"),
-        ("-wal", "unreadable"),
-        ("-wal", "unavailable"),
-        ("", "missing"),
-        ("", "empty"),
-        ("-wal", "empty"),
-        ("-journal", "present"),
-        ("-journal", "unavailable"),
-        ("", "ready"),
-    ],
-)
-def test_locate_source_readiness(tmp_path, monkeypatch, capsys, suffix, status):
-    driver = runpy.run_path(str(DRIVER))
-    config_root = tmp_path / "PRIVATE_CONFIG"
-    config_root.mkdir()
-    env = config_root / ".env"
-    env.touch(mode=0o600)
-    data = tmp_path / "PRIVATE_DATA"
-    env.write_text(f"NM_DATA_DIR={data}\nPRIVATE_KEY=PRIVATE_VALUE\n")
-    source = data / "board/board.db"
-    source.parent.mkdir(parents=True)
-    for ending in ("", "-wal", "-shm"):
-        Path(f"{source}{ending}").write_text("PRIVATE_BYTES")
-    fault = Path(f"{source}{suffix}")
-    if suffix == "-wal" and status in {"multiple_links", "unreadable"}:
-        fault.write_bytes(b"")
-    _set_source_fault(fault, data, status, monkeypatch)
-
-    phases = []
-    globals_ = driver["main"].__globals__
-    monkeypatch.delenv("_NM_BOARD_RELEASE_SANDBOX", raising=False)
-    monkeypatch.setitem(globals_, "prove_revision", lambda _: REVISION)
-    monkeypatch.setitem(globals_, "prove_wal_vfs", lambda: phases.append("vfs"))
-    monkeypatch.setitem(
-        globals_, "_sandbox_run", lambda *_, **__: phases.append("sandbox")
-    )
-    args = [str(DRIVER), "locate", "--config-root", str(config_root)]
-    monkeypatch.setattr(sys, "argv", args)
-    code = None
-    with suppress(driver["CheckFailed"]):
-        code = driver["main"]()
-    out, err = capsys.readouterr()
-    assert "PRIVATE_" not in out + err
-    assert not err
-    assert out, f"locate must emit scrubbed JSON for {suffix}: {status}"
-    keys = {
-        "": "database_status",
-        "-wal": "wal_status",
-        "-shm": "shm_status",
-        "-journal": "rollback_journal_status",
-    }
-    ready = status == "ready" or (suffix, status) == ("-wal", "empty")
-    expected = {
-        "candidate_ready": ready,
-        "source_wal_read_only": ready,
-        "database_status": "ready",
-        "wal_status": "ready",
-        "shm_status": "ready",
-        "rollback_journal_status": "absent",
-    }
-    expected[keys[suffix]] = status
-    assert json.loads(out) == expected
-    assert code == (0 if ready else 1)
-    assert phases == (["vfs", "sandbox"] if ready else [])
-    if not ready:
-        args[1] = "rehearse"
-        args.extend(
-            ["--scratch", str(tmp_path / "PRIVATE_SCRATCH"), "--revision", REVISION]
-        )
-        with pytest.raises(driver["CheckFailed"], match="^source_files$"):
-            driver["main"]()
-        assert not phases
-        assert capsys.readouterr() == ("", "")
-
-
-@pytest.mark.parametrize("fault", ["mode", "symlink", "relative", "malformed"])
-def test_locate_rejects_unsafe_config_without_disclosing_it(
-    tmp_path, monkeypatch, capsys, fault
+def test_backup_set_command(
+    source, rehearsal_command, synthetic_evidence, tmp_path, monkeypatch, capsys
 ):
-    driver = runpy.run_path(str(DRIVER))
-    env = tmp_path / ".env"
-    env.touch(mode=0o600)
-    env.write_text(
-        "NM_DATA_DIR=PRIVATE_PATH\n" if fault == "relative" else "PRIVATE_CONTENT\n"
-    )
-    if fault == "mode":
-        env.chmod(0o644)
-    if fault == "symlink":
-        env.symlink_to(env.rename(tmp_path / "actual.env"))
-    monkeypatch.setattr(
-        sys, "argv", [str(DRIVER), "locate", "--config-root", str(tmp_path)]
-    )
-    globals_ = driver["main"].__globals__
-    monkeypatch.setitem(globals_, "prove_revision", lambda _: REVISION)
-    monkeypatch.setitem(globals_, "prove_wal_vfs", lambda: None)
-    assert driver["main"]() == 1
-    out, err = capsys.readouterr()
-    assert not err
-    assert json.loads(out) == {
-        "candidate_ready": False,
-        "source_wal_read_only": False,
-        "database_status": "not_checked",
-        "wal_status": "not_checked",
-        "shm_status": "not_checked",
-        "rollback_journal_status": "not_checked",
+    driver, run, scratch = rehearsal_command
+    path, _, ids = source
+    published = publish(path, tmp_path / "PRIVATE_BACKUP_ROOT")
+    snapshot = published / "board.db"
+    with closing(sqlite3.connect(snapshot)) as db:
+        assert db.execute("PRAGMA journal_mode").fetchone() == ("delete",)
+    native = driver["_sandbox_run"]
+    migrated = []
+    sqlite_connect = sqlite3.connect
+    integrity_checks = []
+
+    class Traced(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if sql == "PRAGMA integrity_check":
+                integrity_checks.append(sql)
+            return super().execute(sql, *args)
+
+    def connect(database, *args, **kwargs):
+        assert database.startswith(scratch.as_uri() + "/"), (
+            "SQLite must only open the private copy"
+        )
+        return sqlite_connect(database, *args, **kwargs, factory=Traced)
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+
+    def inspect_copy(work, revision):
+        copy = work / "board.db"
+        assert copy.stat().st_mode & 0o777 == 0o600
+        assert copy.read_bytes() == original_bytes
+        profile = driver["_sandbox_profile"](work)
+        assert all(value not in profile for value in private)
+        path = json.dumps(str(work), ensure_ascii=False)
+        assert profile.splitlines() == [
+            "(version 1)",
+            "(allow default)",
+            "(deny file-write* (with no-log))",
+            f"(allow file-write* (subpath {path}))",
+            f"(deny file-write* (literal {path}) (with no-log))",
+            "(deny file-link (with no-log))",
+        ]
+        assert integrity_checks == ["PRAGMA integrity_check"]
+        migrated.append(work)
+        if sys.platform == "darwin":
+            native(work, revision)
+        else:
+            driver["_check_copy"](work, revision)
+
+    private = (*ids, "PRIVATE_", str(published), published.name)
+    original_bytes = snapshot.read_bytes()
+    info = snapshot.stat()
+    monkeypatch.setitem(driver["main"].__globals__, "_sandbox_run", inspect_copy)
+    if sys.platform != "darwin":
+        monkeypatch.setitem(
+            driver["main"].__globals__, "_prove_sandbox", lambda _: None
+        )
+    assert run(published) == 0
+    assert capsys.readouterr() == ("", "")
+    report = scratch / "rehearsal.json"
+    wire = report.read_text()
+    driver["audit_report"](report, synthetic_evidence[2], REVISION)
+    assert json.loads(wire) == {
+        "revision": REVISION,
+        "board_count": 3,
+        "human_element_count": 3,
+        "semantic_element_count": 9,
+        "relationship_edge_count": 18,
+        "operation_count": 13,
+        "event_count": 11,
+        "open_turn_count": 2,
+        "point_pair_count": 4,
+        "pressure_value_count": 2,
+        "rendered_board_count": 3,
+        "render_warning_count": 0,
+        "board_list_urls_match": True,
+        "history_matches": True,
+        "imported_undo_blocked": True,
+        "candidate_gate_passed": True,
+        "idempotent": True,
+        "candidate_thresholds": dict.fromkeys(driver["THRESHOLDS"], True),
     }
+    assert all(value not in wire for value in private)
+    assert len(migrated) == 1 and not migrated[0].exists()
+    after = snapshot.stat()
+    # The filesystem may advance access time on read; no metadata is written.
+    assert (
+        after.st_mode,
+        after.st_ino,
+        after.st_dev,
+        after.st_nlink,
+        after.st_uid,
+        after.st_gid,
+        after.st_size,
+    ) == (
+        info.st_mode,
+        info.st_ino,
+        info.st_dev,
+        info.st_nlink,
+        info.st_uid,
+        info.st_gid,
+        info.st_size,
+    )
+    assert after.st_mtime_ns == info.st_mtime_ns
+    assert after.st_ctime_ns == info.st_ctime_ns
+    assert snapshot.read_bytes() == original_bytes
+    assert list(published.iterdir()) == [snapshot]

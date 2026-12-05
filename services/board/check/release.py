@@ -1,18 +1,17 @@
-"""Locate a WAL source, rehearse the cutover, and audit final synthetic evidence.
+"""Rehearse the board cutover from a published platform backup set.
 
-Use the clean candidate worktree's Python with -I. Source commands require
-macOS sandbox-exec and a proven SQLite Unix VFS read-only WAL path. Rehearsal
-scratch must be empty, mode 0700 and disjoint from the source data root. Only
-rehearsal.json survives. Audit requires the final separate synthetic matrix;
-supply optional forbidden strings in NM_BOARD_RELEASE_FORBIDDEN (one per line).
+Use the clean candidate worktree's Python with -I and macOS sandbox-exec.
+Scratch must be private (0700) and empty. Only rehearsal.json survives.
+Audit checks the separate synthetic visual matrix; supply optional forbidden
+strings in NM_BOARD_RELEASE_FORBIDDEN (one per line).
 """
 
 import argparse
-import ctypes
 import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import sqlite3
 import stat
@@ -20,14 +19,15 @@ import subprocess
 import sys
 import tempfile
 from collections import defaultdict
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import closing, contextmanager
 from itertools import count, product
 from pathlib import Path
 from string import Template
 from types import MappingProxyType
 
-from nm_core import config
+from nm_core import backup
 from nm_svc_board import collaboration, layout, migration, render, scene, storage
+from nm_svc_board.model import BoardError
 
 ROOT = Path(__file__).resolve().parents[3]
 BOARD_FIELDS = (
@@ -56,9 +56,9 @@ COUNTS = (
 FLAGS = (
     "board_list_urls_match",
     "history_matches",
+    "imported_undo_blocked",
     "candidate_gate_passed",
     "idempotent",
-    "source_wal_mode_verified",
 )
 
 THRESHOLDS = (
@@ -85,14 +85,7 @@ class CheckFailed(Exception):
 # Reserve these statuses for fixed guarded-child checks, not launcher errors.
 _CHILD_CHECKS = MappingProxyType(
     {
-        80: "candidate_revision",
         81: "candidate_imports",
-        82: "source_config",
-        83: "source_sandbox",
-        84: "source_files",
-        85: "source_read_only",
-        86: "private_paths",
-        87: "online_backup",
         88: "v1_inventory",
         89: "v1_schema",
         90: "integrity",
@@ -113,8 +106,11 @@ _CHILD_CHECKS = MappingProxyType(
         105: "idempotence",
         106: "report_allowlist",
         107: "private_report",
-        108: "wal_vfs",
         109: "reconciliation",
+        110: "private_sandbox",
+        111: "v2_schema",
+        112: "foreign_keys",
+        113: "imported_undo",
     }
 )
 _UNEXPECTED = "unexpected_or_interrupted"
@@ -146,7 +142,7 @@ def check(name):
 
 def prove_imports():
     for module in (
-        config,
+        backup,
         collaboration,
         layout,
         migration,
@@ -185,12 +181,15 @@ def read_db(path):
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN")
-        require(
-            [tuple(r) for r in db.execute("PRAGMA integrity_check")] == [("ok",)],
-            "integrity",
-        )
-        require(not db.execute("PRAGMA foreign_key_check").fetchall(), "foreign_keys")
         yield db
+
+
+def verify_db(db):
+    require(
+        [tuple(r) for r in db.execute("PRAGMA integrity_check")] == [("ok",)],
+        "integrity",
+    )
+    require(not db.execute("PRAGMA foreign_key_check").fetchall(), "foreign_keys")
 
 
 def rows(db, query):
@@ -249,6 +248,7 @@ def imported_history(events, turns):
 
 def capture_v2(path):
     with read_db(path) as db:
+        verify_db(db)
         require(migration._schema(db) == migration._known()[2], "v2_schema")
         return (
             rows(db, "SELECT * FROM boards ORDER BY updated_at DESC,id"),
@@ -653,110 +653,6 @@ def _private_file(info):
     )
 
 
-def configured_source(config_root):
-    with check("source_config"):
-        env_file = _no_symlinks(config_root / ".env", "source_config")
-        require(_private_file(env_file.lstat()), "source_config")
-        root = config.data_dir(environ=config.read_env(env_file))
-        require(root.is_absolute(), "source_config")
-        return root / "board/board.db"
-
-
-def _wal_paths(source):
-    return source, Path(f"{source}-wal"), Path(f"{source}-shm")
-
-
-def _source_file_status(path):
-    try:
-        info = path.lstat()
-        if stat.S_ISLNK(info.st_mode):
-            return "symlink"
-        _no_symlinks(path, "source_files")
-        if not stat.S_ISREG(info.st_mode):
-            return "not_regular"
-        if info.st_nlink != 1:
-            return "multiple_links"
-        if not os.access(path, os.R_OK):
-            return "unreadable"
-        return "empty" if info.st_size == 0 else "ready"
-    except CheckFailed:
-        return "symlink"
-    except FileNotFoundError:
-        return "missing"
-    except (OSError, RuntimeError, ValueError):
-        return "unavailable"
-
-
-def _rollback_journal_status(source):
-    try:
-        Path(f"{source}-journal").lstat()
-    except FileNotFoundError:
-        return "absent"
-    except (OSError, ValueError):
-        return "unavailable"
-    return "present"
-
-
-def _source_readiness(source):
-    keys = ("database_status", "wal_status", "shm_status", "rollback_journal_status")
-    if source is None:
-        return dict.fromkeys(keys, "not_checked")
-    statuses = [
-        *map(_source_file_status, _wal_paths(source)),
-        _rollback_journal_status(source),
-    ]
-    return dict(zip(keys, statuses, strict=True))
-
-
-def _require_source_ready(readiness):
-    require(
-        readiness["database_status"] == "ready"
-        and readiness["wal_status"] in {"ready", "empty"}
-        and readiness["shm_status"] == "ready"
-        and readiness["rollback_journal_status"] == "absent",
-        "source_files",
-    )
-
-
-def _read_authorizer(action, argument, value, *_):
-    if action in {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ} or (
-        action == sqlite3.SQLITE_PRAGMA
-        and value is None
-        and argument in {"query_only", "journal_mode"}
-    ):
-        return sqlite3.SQLITE_OK
-    return sqlite3.SQLITE_DENY
-
-
-@contextmanager
-def _open_wal(source):
-    with (
-        check("source_read_only"),
-        closing(
-            sqlite3.connect(
-                source.absolute().as_uri() + "?mode=ro&readonly_shm=1", uri=True
-            )
-        ) as db,
-    ):
-        db.execute("PRAGMA query_only=ON")
-        # Pin a WAL read transaction before making the destination.
-        db.execute("BEGIN")
-        db.set_authorizer(_read_authorizer)
-        require(db.execute("PRAGMA query_only").fetchone() == (1,), "source_read_only")
-        require(
-            db.execute("PRAGMA journal_mode").fetchone() == ("wal",), "source_read_only"
-        )
-        db.execute("SELECT name FROM sqlite_schema LIMIT 1").fetchone()
-        yield db
-
-
-@contextmanager
-def _source_connection(source):
-    _require_source_ready(_source_readiness(source))
-    with _open_wal(source) as db:
-        yield db
-
-
 def _private_directory(path, name):
     path = _no_symlinks(path, name)
     info = path.lstat()
@@ -769,86 +665,85 @@ def _private_directory(path, name):
     return path
 
 
-def _scratch_path(source, scratch):
+def _scratch_path(backup_set, scratch):
     with check("private_paths"):
-        data_root = source.parent.parent.absolute()
         dest = _private_directory(scratch, "private_paths")
         require(
-            not dest.is_relative_to(data_root)
-            and not data_root.is_relative_to(dest)
+            not dest.is_relative_to(backup_set)
+            and not backup_set.is_relative_to(dest)
             and not any(dest.iterdir()),
             "private_paths",
         )
         return dest
 
 
-def _online_backup(db, target):
-    with check("online_backup"):
-        target.parent.mkdir(mode=0o700)
-        target.touch(mode=0o600, exist_ok=False)
-        with closing(sqlite3.connect(target.as_uri() + "?mode=rw", uri=True)) as copy:
-            db.backup(copy, pages=256)
-            require(
-                copy.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",),
-                "online_backup",
-            )
-
-
-def _sandbox_verified(source):
-    # sandbox_check uses a variadic path argument on arm64.
-    with check("source_sandbox"):
-        call = ctypes.CDLL("/usr/lib/libsandbox.1.dylib").sandbox_check
-        call.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int)
-        call.restype = ctypes.c_int
-        no_report = 0x40000000
-        if call(os.getpid(), b"file-link", no_report) != 1:
-            return False
-        return all(
-            call(
-                os.getpid(),
-                operation,
-                1 | no_report,
-                ctypes.c_char_p(os.fsencode(path)),
-            )
-            == 1
-            for path in _wal_paths(source)
-            for operation in (
-                b"file-write-data",
-                b"file-write-create",
-                b"file-write-unlink",
-            )
+def _copy_board(backup_set, target):
+    with check("backup_set"):
+        require(backup.set_timestamp(backup_set.name) is not None, "backup_set")
+        directory = os.open(
+            _no_symlinks(backup_set, "backup_set"),
+            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
         )
-
-
-def _sandbox_run(source, python_args, *, timeout):
-    with (
-        check(_UNEXPECTED),
-        tempfile.TemporaryDirectory(prefix="board-sandbox-") as work,
-    ):
-        profile = Path(work) / "source.sb"
-
-        def literals(paths):
-            return " ".join(
-                f"(literal {json.dumps(str(path), ensure_ascii=False)})"
-                for path in paths
+    try:
+        with check("backup_board"):
+            info = os.stat("board.db", dir_fd=directory, follow_symlinks=False)
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "backup_board")
+            fd = os.open(
+                "board.db",
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                dir_fd=directory,
             )
+            with os.fdopen(fd, "rb") as original:
+                opened = os.fstat(fd)
+                require(opened == info, "backup_board")
+                with (
+                    check("private_copy"),
+                    os.fdopen(
+                        os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
+                        "wb",
+                    ) as copy,
+                ):
+                    os.fchmod(copy.fileno(), 0o600)
+                    shutil.copyfileobj(original, copy)
+                finished = os.fstat(fd)
+                require(
+                    (finished.st_size, finished.st_mtime_ns, finished.st_ctime_ns)
+                    == (opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns),
+                    "backup_board",
+                )
+    finally:
+        os.close(directory)
 
-        with os.fdopen(
-            os.open(profile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w"
-        ) as file:
-            file.write(
-                "(version 1)\n(allow default)\n(deny file-link (with no-log))\n"
-                f"(deny file-write* {literals(_wal_paths(source))} (with no-log))\n"
-                # Keep the literals bound to the source if a directory could be renamed.
-                f"(deny file-write-unlink {literals(source.parents)} (with no-log))\n"
-            )
+
+def _sandbox_profile(work):
+    path = json.dumps(str(work), ensure_ascii=False)
+    return (
+        "(version 1)\n(allow default)\n"
+        "(deny file-write* (with no-log))\n"
+        f"(allow file-write* (subpath {path}))\n"
+        f"(deny file-write* (literal {path}) (with no-log))\n"
+        "(deny file-link (with no-log))\n"
+    )
+
+
+def _sandbox_run(work, revision):
+    with check("private_sandbox"):
+        # SQLite and renderer temporaries need a writable directory inside the profile.
+        tmp = work / "tmp"
+        tmp.mkdir(mode=0o700)
         command = [
             "/usr/bin/sandbox-exec",
-            "-f",
-            str(profile),
+            "-p",
+            _sandbox_profile(work),
             sys.executable,
-            "-IB",
-            *python_args,
+            "-IBc",
+            (
+                "import runpy, sys; from pathlib import Path; d = runpy.run_path(sys.argv[1]); "
+                'sys.exit(d["_guarded_exit"](d["_check_copy"], Path(sys.argv[2]), sys.argv[3]))'
+            ),
+            str(Path(__file__).resolve()),
+            str(work),
+            revision,
         ]
         with subprocess.Popen(
             command,
@@ -857,23 +752,17 @@ def _sandbox_run(source, python_args, *, timeout):
             stderr=subprocess.DEVNULL,
             close_fds=True,
             start_new_session=True,
-            env={**os.environ, "_NM_BOARD_RELEASE_SANDBOX": "1"},
+            cwd=work,
+            env={"PATH": os.environ.get("PATH", ""), "TMPDIR": str(tmp)},
         ) as child:
             try:
-                status = child.wait(timeout=timeout)
-            except (KeyboardInterrupt, subprocess.TimeoutExpired):
-                child.terminate()
+                status = child.wait()
+            except KeyboardInterrupt:
+                os.killpg(child.pid, signal.SIGKILL)
                 child.wait()
                 raise CheckFailed(_UNEXPECTED) from None
         if status:
             raise CheckFailed(_CHILD_CHECKS.get(status, _UNEXPECTED))
-
-
-def _synthetic_backup(source, target):
-    with _source_connection(source) as db:
-        _online_backup(db, target)
-    with closing(sqlite3.connect(target.as_uri() + "?mode=ro", uri=True)) as copy:
-        require(copy.execute("SELECT value FROM probe").fetchall() == [(1,)], "wal_vfs")
 
 
 @contextmanager
@@ -882,144 +771,65 @@ def _must_deny():
         yield
     except PermissionError:
         return
-    raise CheckFailed("source_sandbox")
+    raise CheckFailed("private_sandbox")
 
 
-def _synthetic_sandbox(source, target):
-    _synthetic_backup(source, target)
-    for path in _wal_paths(source):
-        alias = target.parent / path.name
+def _prove_sandbox(work):
+    # The launcher owns these disposable paths; neither is the backup.
+    with check("private_sandbox"):
+        outside = work.parent / "probe"
+        inside = work / "probe"
+        inside.touch(mode=0o600, exist_ok=False)
         with _must_deny():
-            os.link(path, alias)
+            outside.write_bytes(b"changed")
         with _must_deny():
-            path.rename(alias)
+            outside.with_suffix(".new").touch(exist_ok=False)
         with _must_deny():
-            path.unlink()
+            outside.chmod(0o644)
         with _must_deny():
-            path.chmod(0o400)
-        with _must_deny(), path.open("r+b", buffering=0) as file:
-            file.write(b"\0")
-    with _must_deny():
-        source.parent.rename(target.parent / "moved-source")
+            outside.rename(work / "outside")
+        with _must_deny():
+            inside.rename(outside.with_suffix(".new"))
+        with _must_deny():
+            outside.unlink()
+        with _must_deny():
+            (work / "alias").hardlink_to(outside)
+        with _must_deny():
+            (work / "alias").hardlink_to(inside)
+        with _must_deny():
+            work.chmod(0o755)
+        inside.unlink()
 
 
-def _synthetic_race(source):
-    # Start after the pre-open check: a writer can remove sidecars between that check and SELECT.
-    require(_sandbox_verified(source), "source_sandbox")
-    try:
-        with _open_wal(source):
-            pass
-    except CheckFailed:
-        require(
-            not Path(f"{source}-wal").exists() and not Path(f"{source}-shm").exists(),
-            "wal_vfs",
-        )
-    else:
-        raise CheckFailed("wal_vfs")
-
-
-def _file_state(path):
-    info = path.stat()
-    # Reading may update atime; kernel lock bookkeeping is not a file write.
-    return (
-        path.read_bytes(),
-        info.st_mode,
-        info.st_size,
-        info.st_dev,
-        info.st_ino,
-        info.st_nlink,
-        info.st_uid,
-        info.st_gid,
-        info.st_mtime_ns,
-        info.st_ctime_ns,
-    )
-
-
-def prove_wal_vfs():
-    """Test Unix VFS readonly_shm behavior on writable, uncheckpointed synthetic WAL."""
-    with (
-        check("wal_vfs"),
-        tempfile.TemporaryDirectory(prefix="board-wal-probe-") as work,
-    ):
-        root = Path(work).resolve()
-        source = root / "source/source.db"
-        source.parent.mkdir(mode=0o700)
-        target = root / "copy/sample.db"
-        with closing(sqlite3.connect(source)) as writer:
-            writer.execute("PRAGMA journal_mode=WAL")
-            writer.execute("PRAGMA wal_autocheckpoint=0")
-            writer.execute("CREATE TABLE probe(value)")
-            writer.execute("INSERT INTO probe VALUES (1)")
-            writer.commit()
-            paths = _wal_paths(source)
-            require(all(os.access(path, os.W_OK) for path in paths), "wal_vfs")
-            before = [_file_state(path) for path in paths]
-            # Separate process: SQLite can reuse a writer's writable SHM mapping in-process.
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    "-IB",
-                    *_probe_args("_synthetic_backup", source, target),
-                ],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=10,
-                check=False,
-            )
-            require(
-                result.returncode == 0
-                and before == [_file_state(path) for path in paths],
-                "wal_vfs",
-            )
-            target.unlink()
-            target.parent.rmdir()
-            _sandbox_run(
-                source, _probe_args("_synthetic_sandbox", source, target), timeout=10
-            )
-            require(
-                before == [_file_state(path) for path in paths]
-                and set(target.parent.iterdir()) == {target}
-                and target.is_file(),
-                "wal_vfs",
-            )
-        before = _file_state(source)
-        _sandbox_run(source, _probe_args("_synthetic_race", source), timeout=10)
-        require(
-            _file_state(source) == before and set(source.parent.iterdir()) == {source},
-            "wal_vfs",
-        )
-
-
-def _probe_args(function, *paths):
-    return [
-        "-c",
-        """
-import runpy, sys
-from pathlib import Path
-driver = runpy.run_path(sys.argv[1])
-sys.exit(driver["_guarded_exit"](driver[sys.argv[2]], *map(Path, sys.argv[3:])))
-""",
-        str(Path(__file__).resolve()),
-        function,
-        *map(str, paths),
-    ]
-
-
-def rehearse(source, scratch):
+def rehearse(backup_set, scratch, revision):
     prove_imports()
-    dest = _scratch_path(source, scratch)
-    with ExitStack() as stack:
-        with _source_connection(source) as db:
-            work = stack.enter_context(
-                tempfile.TemporaryDirectory(dir=dest, prefix="board-release-")
+    backup_set = backup_set.absolute()
+    dest = _scratch_path(backup_set, scratch)
+    with tempfile.TemporaryDirectory(dir=dest, prefix="board-release-") as staging:
+        work = Path(staging) / "private"
+        work.mkdir(mode=0o700)
+        target = work / "board.db"
+        _copy_board(backup_set, target)
+        with check("integrity"), read_db(target) as db:
+            verify_db(db)
+            require(
+                db.execute("PRAGMA journal_mode").fetchone()[0] == "delete", "integrity"
             )
-            target = Path(work) / "board/board.db"
-            _online_backup(db, target)
-        return _verify_snapshot(target, work)
+        (work.parent / "probe").touch(mode=0o600)
+        _sandbox_run(work, revision)
+        wire = _private_text(work / "rehearsal.json")
+    _publish_report(dest, wire)
 
 
-def _verify_snapshot(target, work):
+def _check_copy(work, revision):
+    _prove_sandbox(work)
+    prove_imports()
+    report = _verify_snapshot(work / "board.db")
+    _publish_report(work, serialize({**report, "revision": revision}, revision))
+    return 0
+
+
+def _verify_snapshot(target):
     with check("v1_inventory"), read_db(target) as db:
         require(migration._schema(db) == migration._known()[0], "v1_schema")
         legacy = (
@@ -1031,24 +841,28 @@ def _verify_snapshot(target, work):
                 JOIN boards b ON b.id=t.board_id WHERE t.state IN ('waiting','active') ORDER BY t.id""",
             ),
         )
-    previous = os.environ.get("NM_DATA_DIR")
-    try:
-        os.environ["NM_DATA_DIR"] = work
-        with check("migration"):
-            migration.migrate()
-        with check("v2_inventory"):
-            migrated = capture_v2(target)
-        with check("reconciliation"):
-            counts = dict.fromkeys(COUNTS, 0)
-            reconcile(legacy, migrated, counts)
-        with check("idempotence"):
-            migration.migrate()
-            require(migrated == capture_v2(target), "idempotence")
-    finally:
-        if previous is None:
-            os.environ.pop("NM_DATA_DIR", None)
-        else:
-            os.environ["NM_DATA_DIR"] = previous
+    with check("migration"):
+        migration.migrate(database=target)
+    with check("v2_inventory"):
+        migrated = capture_v2(target)
+    with check("reconciliation"):
+        counts = dict.fromkeys(COUNTS, 0)
+        reconcile(legacy, migrated, counts)
+    with check("imported_undo"), read_db(target) as db:
+        if migrated[2]:
+            op = migrated[2][0]
+            try:
+                collaboration._undo_fact(db, op["board_id"], op["id"])
+            except BoardError as exc:
+                require(
+                    exc.status == 409 and exc.body["code"] == "undo_conflict",
+                    "imported_undo",
+                )
+            else:
+                raise CheckFailed("imported_undo")
+    with check("idempotence"):
+        migration.migrate(database=target)
+        require(migrated == capture_v2(target), "idempotence")
     return {
         **counts,
         **dict.fromkeys(FLAGS, True),
@@ -1208,71 +1022,27 @@ class ReleaseParser(argparse.ArgumentParser):
 def main():
     parser = ReleaseParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    locate = commands.add_parser(
-        "locate", help="check candidate configuration and read-only WAL readiness"
-    )
     run = commands.add_parser(
         "rehearse",
-        help="verify a private WAL snapshot and retain only a scrubbed report",
+        help="migrate and verify a private copy of a published backup set",
     )
     audit = commands.add_parser(
         "audit-report",
         help="check the report and complete synthetic visual manifest, names and panels",
     )
-    for sub in (locate, run):
-        sub.add_argument("--config-root", type=Path, required=True, metavar="DEPLOY")
+    run.add_argument("--backup-set", type=Path, required=True, metavar="DIR")
     run.add_argument("--scratch", type=Path, required=True, metavar="ROOT")
     run.add_argument("--revision", required=True, metavar="FULL_SHA")
     audit.add_argument("--report", type=Path, required=True, metavar="FILE")
     audit.add_argument("--evidence", type=Path, required=True, metavar="DIR")
     args = parser.parse_args()
-    if args.command != "audit-report":
-        return _source_command(args)
+    if args.command == "rehearse":
+        rehearse(args.backup_set, args.scratch, prove_revision(args.revision))
+        return 0
     revision = prove_revision()
     prove_imports()
     audit_report(args.report, args.evidence, revision)
     return 0
-
-
-def _source_command(args):
-    guarded = os.environ.get("_NM_BOARD_RELEASE_SANDBOX") == "1"
-    locate = args.command == "locate" and not guarded
-    readiness = _source_readiness(None)
-    ready = False
-    try:
-        revision = prove_revision(getattr(args, "revision", None))
-        prove_imports()
-        if guarded:
-            _guarded_command(args, revision)
-        else:
-            source = configured_source(args.config_root)
-            readiness = _source_readiness(source)
-            _require_source_ready(readiness)
-            prove_wal_vfs()
-            _sandbox_run(
-                source, [str(Path(__file__).resolve()), *sys.argv[1:]], timeout=None
-            )
-        ready = True
-    except CheckFailed:
-        if not locate:
-            raise
-    if locate:
-        print(
-            json.dumps(
-                {"candidate_ready": ready, "source_wal_read_only": ready, **readiness}
-            )
-        )
-    return 0 if ready else 1
-
-
-def _guarded_command(args, revision):
-    source = configured_source(args.config_root)
-    require(_sandbox_verified(source), "source_sandbox")
-    if args.command == "locate":
-        with _source_connection(source):
-            return
-    report = {**rehearse(source, args.scratch), "revision": revision}
-    _publish_report(args.scratch, serialize(report, revision))
 
 
 def interrupted(*_):
@@ -1283,8 +1053,6 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGHUP, interrupted)
     try:
-        if os.environ.get("_NM_BOARD_RELEASE_SANDBOX") == "1":
-            sys.exit(_guarded_exit(main))
         sys.exit(main())
     except CheckFailed as exc:
         sys.exit(f"release check failed: {exc}")

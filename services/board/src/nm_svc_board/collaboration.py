@@ -597,20 +597,25 @@ def _require_author(actor):
         raise BoardError(403, "forbidden", "unknown board actor kind")
 
 
+def _undo_fact(db, board_id, operation_id):
+    row = db.execute(
+        "SELECT * FROM board_operations WHERE board_id=? AND id=?",
+        (board_id, operation_id),
+    ).fetchone()
+    if row is None:
+        raise BoardError(404, "operation_not_found", "operation was not found")
+    fact = _fact(row)
+    if fact["inverse"] is None:
+        raise _undo_conflict([])
+    return fact
+
+
 def undo(board_id: str, actor: Author, operation_id: str) -> dict:
     _require_author(actor)
     with storage._transaction() as db:
         snap = _snapshot(db, board_id)
-        row = db.execute(
-            "SELECT * FROM board_operations WHERE board_id=? AND id=?",
-            (board_id, operation_id),
-        ).fetchone()
-    if row is None:
-        raise BoardError(404, "operation_not_found", "operation was not found")
-    fact = _fact(row)
+        fact = _undo_fact(db, board_id, operation_id)
     inverse = fact["inverse"]
-    if inverse is None:
-        raise _undo_conflict([])
     if changed := _undo_changes(snap, fact):
         raise _undo_conflict(changed)
     for identifier, element in inverse.items():

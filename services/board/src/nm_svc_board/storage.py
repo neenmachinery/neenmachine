@@ -4,6 +4,7 @@ import json
 import sqlite3
 from contextlib import closing, contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from uuid import uuid4
 
 from nm_core.db import connect
@@ -14,8 +15,12 @@ from .scene import identity_claims
 BUSY_TIMEOUT_MS = 5000
 
 
-def _connection() -> sqlite3.Connection:
-    db = connect("board")
+def _connection(database: Path | None = None) -> sqlite3.Connection:
+    db = (
+        connect("board")
+        if database is None
+        else sqlite3.connect(database.as_uri() + "?mode=rw", uri=True)
+    )
     try:
         db.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
         db.execute("PRAGMA foreign_keys = ON")

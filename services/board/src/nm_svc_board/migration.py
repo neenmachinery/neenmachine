@@ -5,6 +5,7 @@ import re
 import sqlite3
 from contextlib import closing
 from functools import lru_cache
+from pathlib import Path
 
 from . import storage
 from .layout import canonical_ids, compose_context, materialize_cluster
@@ -316,10 +317,10 @@ def _validate_staged(db, scenes, history_count):
             raise _failed("staged board did not render a PNG")
 
 
-def migrate() -> None:
-    """Validate/install the canonical schema before serving requests."""
+def migrate(*, database: Path | None = None) -> None:
+    """Validate/install the canonical schema, optionally on an existing copy."""
     v1, staged, v2 = _known()
-    with closing(storage._connection()) as db:
+    with closing(storage._connection(database)) as db:
         with storage._transaction(connection=db):
             token = db.execute("PRAGMA data_version").fetchone()[0]
             schema = _schema(db)
