@@ -714,12 +714,14 @@ def _sandbox_verified(source):
         call = ctypes.CDLL("/usr/lib/libsandbox.1.dylib").sandbox_check
         call.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int)
         call.restype = ctypes.c_int
-        filter_path_no_report = 1 | 0x40000000
+        no_report = 0x40000000
+        if call(os.getpid(), b"file-link", no_report) != 1:
+            return False
         return all(
             call(
                 os.getpid(),
                 operation,
-                filter_path_no_report,
+                1 | no_report,
                 ctypes.c_char_p(os.fsencode(path)),
             )
             == 1
@@ -738,15 +740,21 @@ def _sandbox_run(source, python_args, *, timeout):
         tempfile.TemporaryDirectory(prefix="board-sandbox-") as work,
     ):
         profile = Path(work) / "source.sb"
-        literals = " ".join(
-            f"(literal {json.dumps(str(path), ensure_ascii=False)})"
-            for path in _wal_paths(source)
-        )
+
+        def literals(paths):
+            return " ".join(
+                f"(literal {json.dumps(str(path), ensure_ascii=False)})"
+                for path in paths
+            )
+
         with os.fdopen(
             os.open(profile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w"
         ) as file:
             file.write(
-                f"(version 1)\n(allow default)\n(deny file-write* {literals} (with no-log))\n"
+                "(version 1)\n(allow default)\n(deny file-link (with no-log))\n"
+                f"(deny file-write* {literals(_wal_paths(source))} (with no-log))\n"
+                # Keep the literals bound to the source if a directory could be renamed.
+                f"(deny file-write-unlink {literals(source.parents)} (with no-log))\n"
             )
         command = [
             "/usr/bin/sandbox-exec",
@@ -761,6 +769,7 @@ def _sandbox_run(source, python_args, *, timeout):
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            close_fds=True,
             start_new_session=True,
             env={**os.environ, "_NM_BOARD_RELEASE_SANDBOX": "1"},
         ) as child:
@@ -777,6 +786,33 @@ def _synthetic_backup(source, target):
         _online_backup(db, target)
     with closing(sqlite3.connect(target.as_uri() + "?mode=ro", uri=True)) as copy:
         require(copy.execute("SELECT value FROM probe").fetchall() == [(1,)], "wal_vfs")
+
+
+@contextmanager
+def _must_deny():
+    try:
+        yield
+    except PermissionError:
+        return
+    raise CheckFailed("source_sandbox")
+
+
+def _synthetic_sandbox(source, target):
+    _synthetic_backup(source, target)
+    for path in _wal_paths(source):
+        alias = target.parent / path.name
+        with _must_deny():
+            os.link(path, alias)
+        with _must_deny():
+            path.rename(alias)
+        with _must_deny():
+            path.unlink()
+        with _must_deny():
+            path.chmod(0o400)
+        with _must_deny(), path.open("r+b", buffering=0) as file:
+            file.write(b"\0")
+    with _must_deny():
+        source.parent.rename(target.parent / "moved-source")
 
 
 def _synthetic_race(source):
@@ -801,7 +837,11 @@ def _file_state(path):
         path.read_bytes(),
         info.st_mode,
         info.st_size,
+        info.st_dev,
         info.st_ino,
+        info.st_nlink,
+        info.st_uid,
+        info.st_gid,
         info.st_mtime_ns,
         info.st_ctime_ns,
     )
@@ -814,7 +854,8 @@ def prove_wal_vfs():
         tempfile.TemporaryDirectory(prefix="board-wal-probe-") as work,
     ):
         root = Path(work).resolve()
-        source = root / "source.db"
+        source = root / "source/source.db"
+        source.parent.mkdir(mode=0o700)
         target = root / "copy/sample.db"
         with closing(sqlite3.connect(source)) as writer:
             writer.execute("PRAGMA journal_mode=WAL")
@@ -846,17 +887,18 @@ def prove_wal_vfs():
             target.unlink()
             target.parent.rmdir()
             _sandbox_run(
-                source, _probe_args("_synthetic_backup", source, target), timeout=10
+                source, _probe_args("_synthetic_sandbox", source, target), timeout=10
             )
             require(
-                before == [_file_state(path) for path in paths] and target.is_file(),
+                before == [_file_state(path) for path in paths]
+                and set(target.parent.iterdir()) == {target}
+                and target.is_file(),
                 "wal_vfs",
             )
         before = _file_state(source)
         _sandbox_run(source, _probe_args("_synthetic_race", source), timeout=10)
         require(
-            _file_state(source) == before
-            and set(root.iterdir()) == {source, target.parent},
+            _file_state(source) == before and set(source.parent.iterdir()) == {source},
             "wal_vfs",
         )
 

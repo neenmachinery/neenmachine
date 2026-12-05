@@ -493,6 +493,13 @@ def test_public_edits_never_write_or_expose_group_archive(source, native):
         assert not any(row["element"]["groupIds"] for row in scene(client)["elements"])
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires macOS sandbox-exec")
+def test_macos_sandbox_preserves_wal_source():
+    driver = runpy.run_path(str(DRIVER))
+    driver["prove_imports"]()
+    driver["prove_wal_vfs"]()
+
+
 @pytest.mark.parametrize("error", [None, OSError, KeyboardInterrupt])
 def test_report_publishes_atomically(tmp_path, monkeypatch, error):
     driver = runpy.run_path(str(DRIVER))
