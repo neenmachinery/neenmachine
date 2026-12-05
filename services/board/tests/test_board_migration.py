@@ -215,6 +215,7 @@ def test_failure_leaves_v1_tables_and_resumes_deterministically(
     v1,
     monkeypatch,
     no_write_io,  # noqa: F811
+    capsys,
     failure,
 ):
     board_id = old_board("staged", turn="finished", semantic=True)
@@ -229,7 +230,7 @@ def test_failure_leaves_v1_tables_and_resumes_deterministically(
 
             def interrupted_install(db):
                 db.execute("DROP TABLE board_changes")
-                raise sqlite3.OperationalError("forced swap failure")
+                raise sqlite3.OperationalError(f"forced swap failure for {board_id}")
 
             patch.setattr(migration, "_install", interrupted_install)
         else:
@@ -243,16 +244,21 @@ def test_failure_leaves_v1_tables_and_resumes_deterministically(
                     )
 
             patch.setattr(migration, "_validate_staged", write_after_validation)
-        with pytest.raises((BoardError, sqlite3.OperationalError)) as error:
-            with TestClient(app):
-                pytest.fail("lifespan yielded after failed migration")
+        with (
+            pytest.raises(
+                (BoardError, RuntimeError, sqlite3.OperationalError)
+            ) as error,
+            TestClient(app),
+        ):
+            pytest.fail("lifespan yielded after failed migration")
     assert (
         "PNG"
         if failure == "validation"
-        else "swap"
+        else "board migration failed"
         if failure == "swap"
         else "changed during migration"
     ) in str(error.value)
+    assert board_id not in str(error.value) + capsys.readouterr().err
     after = contents(migration._V1_TABLES)
     if failure == "source_changed":
         assert after.pop("boards")[0]["title"] == "concurrent"
@@ -283,9 +289,11 @@ def test_unknown_and_mixed_schemas_fail_closed(v1, extra):
             )
         schema = migration._schema(db)
     before = contents(migration._V1_TABLES)
-    with pytest.raises(BoardError, match="^unrecognized board database schema$"):
-        with TestClient(app):
-            pytest.fail("lifespan yielded with an unrecognized schema")
+    with (
+        pytest.raises(BoardError, match="^unrecognized board database schema$"),
+        TestClient(app),
+    ):
+        pytest.fail("lifespan yielded with an unrecognized schema")
     assert contents(migration._V1_TABLES) == before
     with closing(storage._connection()) as db:
         assert migration._schema(db) == schema
@@ -426,9 +434,8 @@ def test_startup_rolls_back_cutover_on_verification_failure(
             )
 
     monkeypatch.setattr(migration, "_install", corrupt_install)
-    with pytest.raises(BoardError, match=f"^{failure}$"):
-        with TestClient(app):
-            pytest.fail("lifespan yielded after failed cutover verification")
+    with pytest.raises(BoardError, match=f"^{failure}$"), TestClient(app):
+        pytest.fail("lifespan yielded after failed cutover verification")
     assert capsys.readouterr() == ("", "")
     assert contents(migration._V1_TABLES) == before
     with closing(storage._connection()) as db:
@@ -448,9 +455,8 @@ def test_startup_refuses_invalid_v2(v1, capsys, failure):
         else:
             db.execute("PRAGMA foreign_keys = OFF")
             db.execute("UPDATE board_operations SET board_id=?", (ABSENT_BOARD,))
-    with pytest.raises(BoardError, match=f"^{failure}$"):
-        with TestClient(app):
-            pytest.fail("lifespan yielded with an invalid v2 database")
+    with pytest.raises(BoardError, match=f"^{failure}$"), TestClient(app):
+        pytest.fail("lifespan yielded with an invalid v2 database")
     assert capsys.readouterr() == ("", "")
 
 
@@ -551,3 +557,14 @@ def test_board_connection_fails_closed_when_fk_cannot_be_enabled(monkeypatch):
             db.execute("SELECT 1")
     finally:
         db.close()
+
+
+def test_empty_database_startup_installs_verified_v2(capsys):
+    with TestClient(app) as client:
+        with closing(storage._connection()) as db:
+            assert migration._schema(db) == migration._known()[2]
+        entry = json.loads(capsys.readouterr().err)
+        assert entry["message"] == (
+            "board startup ready: orphan_cleanup=0 schema=v2 integrity=ok foreign_keys=ok"
+        )
+        assert client.get("/board/healthz").status_code == 200

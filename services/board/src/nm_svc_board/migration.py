@@ -162,8 +162,12 @@ def _semantic(document):
     return items
 
 
+class MigrationError(BoardError):
+    """A startup failure with a fixed, data-free diagnostic."""
+
+
 def _failed(detail):
-    return BoardError(503, "board_migration_failed", detail)
+    return MigrationError(503, "board_migration_failed", detail)
 
 
 def _retain_legacy_intent(elements, items):

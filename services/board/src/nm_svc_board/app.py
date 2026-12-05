@@ -38,14 +38,19 @@ MAX_INTEGER_DIGITS = len(str(MAX_INTEGER))
 async def lifespan(app: FastAPI):
     configure_logging("board")
     await to_thread(font_manifest)
-    cleanup = await to_thread(migration.migrate)
+    try:
+        cleanup = await to_thread(migration.migrate)
+    except migration.MigrationError:
+        raise
+    except Exception:  # noqa: BLE001 - ASGI logs startup exceptions, including their causes.
+        raise RuntimeError("board migration failed") from None
+    loop = get_running_loop()
+    app.state.presence = Presence(loop.time, loop.call_later)
+    app.state.notifier = Notifier(app.state.presence)
     logger.info(
         "board startup ready: orphan_cleanup=%d schema=v2 integrity=ok foreign_keys=ok",
         len(cleanup),
     )
-    loop = get_running_loop()
-    app.state.presence = Presence(loop.time, loop.call_later)
-    app.state.notifier = Notifier(app.state.presence)
     try:
         yield
     finally:
