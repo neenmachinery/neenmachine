@@ -42,5 +42,8 @@
     "postcss-selector-parser": "7.1.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.0"
+  },
+  "patchedDependencies": {
+    "@excalidraw/excalidraw@0.18.1": "patches/@excalidraw%2Fexcalidraw@0.18.1.patch"
   }
 }

@@ -1,220 +1,276 @@
 import { expect, test } from 'bun:test'
-import { canonicalizeHumanElements } from '../src/boardScene'
-import type { BoardDocument, BoardFailure, BoardHistory } from '../src/pages/boardApi'
-import { createBoardSession, emptyBoardView } from '../src/pages/boardSession'
+import { mock } from 'node:test'
+import type { AppState } from '@excalidraw/excalidraw/types'
+import { classifyScene, closure, elbowNotice, imageNotice, invalidSceneNotice, linkNotice, parseElement } from '../src/boardScene'
+import { parseScene, parseWatchEvent, renderPng, type Delta } from '../src/pages/boardApi'
+import { advance, browserOperations, draftAgainst } from '../src/pages/boardSession'
 
-const deferred = <T>() => Promise.withResolvers<T>()
-const mark = (id: string, version = 1) => ({ id, type: 'rectangle', version })
-const snapshot = (version = 1, cursor = 5, elements: BoardDocument['elements'] = []): BoardDocument => ({
-  id: 'board', title: 'board', version, change_cursor: cursor, updated_at: '', elements,
-  turn: { state: 'human', turn_id: null, agent: null }, structure: { items: [] }, layout: { items: [], bounds: null },
-  image: { media_type: 'image/png', url: '', warnings: [] },
-})
-const failure = (status: number, code: string, body = {}): BoardFailure => Object.assign(new Error(code), { status, code, body })
-const history = (turns: BoardHistory['turns'] = [], next_before: number | null = null): BoardHistory => ({ items: [], turns, next_before })
-const review = (overrides: Partial<BoardHistory['turns'][number]> = {}): BoardHistory['turns'][number] => ({
-  turn_id: 'turn', state: 'finished', agent: 'zeta', base_version: 1, last_version: 3, finished_version: 3,
-  summary: 'done', created_at: '', claimed_at: '', finished_at: '', undone_at: null, can_take_back: false,
-  can_undo: true, apply_count: 2, changes: [{ id: 'api', status: 'added' }], undo_unavailable_reason: null, ...overrides,
+const mark = (id: string, x = 100) => parseElement({ id, type: 'rectangle', x, y: 100, width: 80, height: 60, angle: 0, strokeColor: '#1e1e1e', backgroundColor: 'transparent', fillStyle: 'solid', strokeWidth: 2, strokeStyle: 'solid', roughness: 0, opacity: 100, groupIds: [], frameId: null, roundness: null, seed: 145, boundElements: null, locked: false })
+const elements = (...items: ReturnType<typeof mark>[]) => new Map(items.map(e => [e.id, e]))
+const head = { id: 'board', title: 'test board', revision: 2, updated_at: '2026-12-02T00:00:00Z', cursor: 10, tombstones: [], elements: [{ element: mark('a'), revision: 2 }], presence: [] }
+const base = { cursor: 10, revision: 2, order: ['a', 'gone'], elements: elements(mark('a')), revisions: new Map([['a', 2], ['gone', 2]]) }
+const human = { kind: 'human', name: 'one', login: null }
+const delta = (overrides: Record<string, unknown> = {}, cursor = '20') => parseWatchEvent('delta', { board_revision: 3, operation_id: 'op', actor: human, summary: 'update', occurred_at: head.updated_at, elements: { a: mark('a', 120) }, element_revisions: { a: 3 }, created_ids: [], ...overrides }, cursor) as Delta
+
+const freehand = { ...mark('freehand'), type: 'freedraw', points: [[0, 0], [20, 10]], pressures: [0.3, 0.7], simulatePressure: false }
+const line = { points: [[0, 0], [20, 10]], lastCommittedPoint: null }
+
+for (const [name, item] of Object.entries({
+  rectangle: mark('rect'), diamond: { ...mark('diamond'), type: 'diamond' }, ellipse: { ...mark('ellipse'), type: 'ellipse' },
+  frame: { ...mark('frame'), type: 'frame', name: 'notes', strokeColor: '#bbb' },
+  text: { ...mark('text'), type: 'text', fontSize: 20, fontFamily: 5, lineHeight: 1.25, text: 'hello', originalText: 'hello', textAlign: 'left', verticalAlign: 'top', containerId: null, autoResize: true },
+  line: { ...mark('line'), ...line, type: 'line' }, arrow: { ...mark('arrow'), ...line, type: 'arrow', endArrowhead: 'arrow' },
+  'migrated freehand': freehand,
+})) test(`scene ingress projects ${name} without editor or copied agent metadata`, () => {
+  const result = classifyScene([{ ...item, version: 9, index: 'a0', link: null, customData: { board: { semanticId: 'fixture' } } }])
+  expect(result).toEqual({ elements: [parseElement(item)] })
 })
 
-class TestStream extends EventTarget {
-  closed = false
-  onopen: EventSource['onopen'] = null
-  onerror: EventSource['onerror'] = null
-  constructor(readonly cursor: string | null) { super() }
-  close() { this.closed = true }
-  emit(kind: 'board' | 'reset', body: object, lastEventId = '') {
-    this.dispatchEvent(new MessageEvent(kind, { data: JSON.stringify({ board_id: 'board', ...body }), lastEventId }))
+const rectangle = mark('rect')
+for (const [name, input, issue] of [
+  ['image overrides link', [{ ...rectangle, link: 'https://example.com' }, { ...rectangle, type: 'image' }], imageNotice],
+  ['linked rectangle', [{ ...rectangle, link: 'https://example.com' }], linkNotice],
+  ['iframe', [{ ...rectangle, type: 'iframe' }], linkNotice],
+  ['embeddable', [{ ...rectangle, type: 'embeddable' }], linkNotice],
+  ['elbow', [{ ...rectangle, type: 'arrow', ...line, elbowed: true }], elbowNotice],
+  ['magic frame', [{ ...rectangle, type: 'magicframe' }], invalidSceneNotice],
+  ['unknown type in mixed input', [rectangle, { ...rectangle, type: 'future-shape' }], invalidSceneNotice],
+  ['unsupported freehand variant', [{ ...freehand, type: 'draw' }], invalidSceneNotice],
+  ['malformed pressure', [{ ...freehand, pressures: [0.3] }], invalidSceneNotice],
+  ['unknown geometry field', [{ ...rectangle, geometry: {} }], invalidSceneNotice],
+  ['noncanonical stroke width', [{ ...rectangle, strokeWidth: 7 }], invalidSceneNotice],
+  ['missing required field', [{ ...rectangle, width: undefined }], invalidSceneNotice],
+  ['duplicate IDs', [rectangle, rectangle], invalidSceneNotice],
+  ['malformed element', [null], invalidSceneNotice],
+  ['malformed scene', { elements: [] }, invalidSceneNotice],
+  ['malformed nested binding', [{ ...rectangle, type: 'line', ...line, startBinding: undefined, endBinding: [] }], invalidSceneNotice],
+  ['throwing input', [{ get type() { throw new Error('unreadable') } }], invalidSceneNotice],
+] as const) test(`scene ingress rejects ${name} without throwing`, () => {
+  expect(classifyScene(input)).toEqual({ issue })
+})
+
+test('accepts migrated shape and direction intent', () => {
+  const shape = { ...mark('shape'), customData: { board: { legacyShape: 'database' } } }
+  const frame = { ...mark('frame'), type: 'frame', customData: { board: { legacyDirection: 'down' } } }
+  expect(parseElement(shape)).toEqual(shape)
+  expect(parseElement(frame)).toEqual(frame)
+})
+
+test('scene ingress preserves copied local relations and detaches relations outside the copy', () => {
+  const frame = { ...mark('frame'), type: 'frame', strokeColor: '#bbb' }
+  const child = { ...mark('child'), frameId: 'frame' }
+  expect(classifyScene([frame, child])).toEqual({ elements: [frame, child] })
+  expect(classifyScene([child])).toEqual({ elements: [mark('child')] })
+  expect(classifyScene([{ ...frame, frameId: 'inner' }, { ...frame, id: 'inner', frameId: 'frame' }])).toEqual({ issue: invalidSceneNotice })
+})
+
+test('wire rejects partial deltas and malformed canonical snapshots before integration', () => {
+  expect(() => parseScene({ ...head, elements: [{ element: { ...mark('a'), x: '100' }, revision: 2 }] }, 'board')).toThrow()
+  expect(() => delta({ element_revisions: {} })).toThrow()
+  expect(() => delta({ created_ids: ['a'] })).toThrow()
+  expect(() => delta({}, '9007199254740992')).toThrow()
+  expect(parseWatchEvent('snapshot', { cursor: 55, presence: [] }, '')).toEqual({ type: 'snapshot', cursor: 55, presence: [] })
+  const peers = ['one', 'two'].map(presence_id => ({ presence_id, actor: human, status: 'editing', connected: true, focus: [], target: null }))
+  expect(parseScene({ ...head, presence: peers }, 'board').presence.map(p => p.presence_id)).toEqual(['one', 'two'])
+})
+
+test('durable resume ignores valid replay, accepts global gaps, and refuses board or element gaps', () => {
+  const first = advance(base, delta())
+  expect(first.cursor).toBe(20)
+  expect(advance(first, delta())).toBe(first)
+  expect(() => advance(base, delta({ board_revision: 4 }))).toThrow('missed a board revision')
+  expect(() => advance(base, delta({ element_revisions: { a: 4 } }))).toThrow('invalid durable revision')
+  expect(base.cursor).toBe(10)
+  expect(base.elements.get('a')?.x).toBe(100)
+  const append = advance(first, delta({ board_revision: 4, elements: { 2: mark('2'), 10: mark('10'), gone: mark('gone') }, element_revisions: { 2: 1, 10: 1, gone: 3 }, created_ids: ['10', '2'] }, '91'))
+  expect([...append.elements.keys()]).toEqual(['a','gone','10','2'])
+})
+
+test('rebase preserves disjoint changes; same-ID conflicts preserve draft and require a choice', () => {
+  const related = parseElement({ ...mark('b'), groupIds: ['g'] })
+  const a = parseElement({ ...mark('a'), groupIds: ['g'] })
+  const before = { ...base, elements: elements(a, related) }
+  const after = { ...before, elements: elements(parseElement({ ...a, x: 120 }), related) }
+  expect(draftAgainst(before, after, before.elements).merged.get('a')?.x).toBe(120)
+  const draft = elements(a, parseElement({ ...related, y: 140 }))
+  const rebase = draftAgainst(before, after, draft)
+  expect(rebase.collisions).toEqual([])
+  expect(rebase.merged.get('b')?.y).toBe(140)
+  expect(rebase.merged.get('a')?.x).toBe(120)
+  const conflict = draftAgainst(before, after, elements(parseElement({ ...a, x: 40 }), related))
+  expect(conflict.collisions).toEqual(['a'])
+  expect(conflict.merged.get('a')?.x).toBe(40)
+})
+
+test('closure includes reciprocal endpoints, frames, and old and new transitive memberships', () => {
+  const a = parseElement({ ...mark('a'), frameId: 'frame', boundElements: [{ id: 'arrow', type: 'arrow' }] })
+  const arrow = parseElement({ ...mark('arrow'), type: 'arrow', points: [[0,0],[10,0]], startBinding: { elementId: 'a', focus: 0, gap: 1 } })
+  const frame = parseElement({ ...mark('frame'), type: 'frame', groupIds: ['old'] })
+  const old = parseElement({ ...mark('old'), groupIds: ['old'], customData: { board: { layoutGroupId: 'old-layout' } } })
+  const other = parseElement({ ...mark('other'), customData: { board: { layoutGroupId: 'old-layout' } } })
+  const next = parseElement({ ...frame, groupIds: ['new'] })
+  const newest = parseElement({ ...mark('new'), groupIds: ['new'] })
+  expect([...closure(['arrow'], elements(a, arrow, frame, old, other), elements(a, arrow, next, newest))].sort()).toEqual(['a','arrow','frame','new','old','other'])
+})
+
+test('human batches are structural only and carry complete freehand', () => {
+  const pen = parseElement({ ...mark('pen'), type: 'freedraw', points: [[0, 0],[10, 20]], pressures: [0.3,0.8], simulatePressure: false })
+  const operations = browserOperations(base, elements(mark('a', 120), mark('gone'), pen))
+  expect(operations.map(op => op.op)).toEqual(['update','restore','add'])
+  expect(operations.at(-1)).toEqual({ op: 'add', element: pen })
+})
+
+test('browser batches guard unchanged relationship partners with their exact revisions', () => {
+  const a = parseElement({ ...mark('a'), groupIds: ['g'] })
+  const b = parseElement({ ...mark('b'), groupIds: ['g'] })
+  expect(browserOperations({ ...base, elements: elements(a,b), revisions: new Map([['a',2],['b',4]]) }, elements({ ...a, x: 120 },b))).toEqual([
+    { op: 'update', id: 'a', if_revision: 2, element: { ...a, x: 120 } },
+    { op: 'update', id: 'b', if_revision: 4, element: b },
+  ])
+})
+
+test('PNG requires a revision-paired response before exposing the blob', async () => {
+  const fetchOriginal = globalThis.fetch
+  try {
+    globalThis.fetch = Object.assign(async () => new Response('image bytes', { headers: { 'Content-Type': 'image/png', ETag: '"board-2-png-v1"' } }), { preconnect: fetchOriginal.preconnect })
+    await expect(renderPng('board', 3, new AbortController().signal)).rejects.toThrow('stale')
+    expect((await renderPng('board', 2, new AbortController().signal)).board_revision).toBe(2)
+  } finally { globalThis.fetch = fetchOriginal }
+})
+
+test('attached scene absorbs a queued existing delta exactly once, then reconnect uses only the fully integrated cursor', async () => {
+  const { BoardSession } = await import('../src/pages/boardSession')
+  const originalFetch = globalThis.fetch
+  const session = new BoardSession('board', input => [...input ?? []])
+  const requests: string[] = []
+  const peer = { presence_id: 'me', actor: human, status: 'editing', connected: false, focus: [], target: null }
+  const frame = (cursor: number, boardRevision: number, x: number) => `id: ${cursor}\nevent: delta\ndata: ${JSON.stringify({ board_revision: boardRevision, operation_id: `op-${cursor}`, actor: human, summary: 'update', occurred_at: head.updated_at, elements: { a: mark('a', x) }, element_revisions: { a: boardRevision }, created_ids: [] })}\n\n`
+  const send = (controller: ReadableStreamDefaultController<Uint8Array>, text: string) => controller.enqueue(new TextEncoder().encode(text))
+  let attached!: ReadableStreamDefaultController<Uint8Array>
+  let reads = 0
+  let watches = 0
+  const renders: number[] = []
+  let displayed = session.getInitial()
+  session.attach({ getSceneElementsIncludingDeleted: () => displayed, replace: elements => { displayed = elements; if (elements[0]) renders.push(elements[0].x) } })
+  globalThis.fetch = Object.assign(async (url: string | URL | Request, options?: RequestInit) => {
+    const path = String(url).replace('/board/api/boards/board', '')
+    requests.push(`${options?.method ?? 'GET'} ${path}`)
+    if (path === '/presence') return Response.json({ cursor: 10, presence_id: 'me', presence: peer })
+    if (path === '/scene') {
+      reads++
+      send(attached, frame(20, 3, 120) + frame(30, 4, 130));
+      await Promise.resolve()
+      return Response.json({ ...head, cursor: 20, revision: 3, elements: [{ element: mark('a', 120), revision: 3 }] })
+    }
+    if (path.startsWith('/watch?')) {
+      watches++
+      return new Response(new ReadableStream({ start(controller) {
+        attached = controller
+        send(controller, `event: snapshot\ndata: {"cursor":${watches === 1 ? 10 : 30},"presence":[]}\n\n`)
+        if (watches > 1) send(controller, frame(30, 4, 130) + frame(90, 5, 140))
+      } }), { headers: { 'Content-Type': 'text/event-stream' } })
+    }
+    return Response.json({ ...peer, connected: true })
+  }, { preconnect: originalFetch.preconnect }) as typeof fetch
+  const reached = async (revision: number) => {
+    const deadline = Date.now() + 2000
+    while (session.getSnapshot().revision !== revision && Date.now() < deadline) await Bun.sleep(5)
+    expect(session.getSnapshot().revision).toBe(revision)
   }
-  board(cursor: number, version: number) { this.emit('board', { version, kind: 'save', turn: {} }, String(cursor)) }
-  reset(version = 1) { this.emit('reset', { current_version: version, current_cursor: 42, reason: 'cursor_pruned' }) }
-}
-
-function setup() {
-  const streams: TestStream[] = [], timers = new Map<() => void, number>()
-  const reads: (ReturnType<typeof deferred<BoardDocument>> & { signal: AbortSignal | undefined })[] = []
-  const writes: (typeof reads[number] & { version: number; ids: unknown[] })[] = []
-  const handoffs: (typeof reads[number] & { version: number })[] = []
-  const histories: (ReturnType<typeof deferred<BoardHistory>> & { before: number | undefined })[] = []
-  const takeBacks: (typeof reads[number] & { turnId: string; version: number })[] = []
-  const undos: (typeof reads[number] & { turnId: string; version: number })[] = []
-  let view = emptyBoardView
-  let online = true
-  const session = createBoardSession('board', next => { view = next }, {
-    getBoard: (_, signal) => { const request = { ...deferred<BoardDocument>(), signal }; reads.push(request); return request.promise },
-    saveBoard: (_, version, elements, signal) => { const request = { ...deferred<BoardDocument>(), version, ids: elements.map(e => e.id), signal }; writes.push(request); return request.promise },
-    handoffBoard: (_, version, signal) => { const request = { ...deferred<BoardDocument>(), version, signal }; handoffs.push(request); return request.promise },
-    getBoardHistory: (_, _limit, before) => { const request = { ...deferred<BoardHistory>(), before }; histories.push(request); return request.promise },
-    takeBackBoard: (_, turnId, version, signal) => { const request = { ...deferred<BoardDocument>(), turnId, version, signal }; takeBacks.push(request); return request.promise },
-    undoBoard: (_, turnId, version, signal) => { const request = { ...deferred<BoardDocument>(), turnId, version, signal }; undos.push(request); return request.promise },
-    online: () => online,
-    stream: url => { const stream = new TestStream(new URL(url, 'https://example.invalid').searchParams.get('after')); streams.push(stream); return stream },
-    delay: (fn, ms) => { timers.set(fn, ms); return () => { timers.delete(fn) } },
-  })
-  const settle = async () => { for (let i = 0; i < 12; i++) await Promise.resolve() }
-  async function tick() { const fn = timers.keys().next().value!; expect(fn).toBeDefined(); timers.delete(fn); fn(); await settle() }
-  async function start(turns: BoardHistory['turns'] = []) { reads[0].resolve(snapshot()); await settle(); histories[0].resolve(history(turns)); await settle() }
-  return { session, reads, writes, handoffs, histories, takeBacks, undos, streams, timers, start, tick, settle, get view() { return view }, offline() { online = false; session.reconnect() }, online() { online = true } }
-}
-
-test('one write at a time; only the last local revision clears unsaved', async () => {
-  const h = setup(); await h.start()
-  h.session.edit([mark('one')]); void h.session.save()
-  h.session.edit([mark('two')]); void h.session.save(); await h.tick()
-  expect(h.writes.map(w => w.ids)).toEqual([['one']])
-  h.writes[0].resolve(snapshot(2)); await h.settle()
-  expect(h.view.save).toBe('unsaved')
-  expect(h.view.draft.map(e => e.id)).toEqual(['two'])
-  await h.tick(); expect(h.writes.map(w => [w.version, w.ids])).toEqual([[1, ['one']], [2, ['two']]])
-  h.writes[1].resolve(snapshot(3)); await h.settle()
-  expect(h.view.save).toBe('saved')
-  expect(h.streams.filter(s => !s.closed)).toHaveLength(1)
-  h.session.dispose()
-})
-
-test('cursor gaps are valid, duplicate or older IDs and non-newer versions do not replace', async () => {
-  const h = setup(); await h.start(); const first = h.streams[0]
-  first.board(50, 1); first.board(50, 5); first.board(49, 5); first.board(51, 0)
-  expect(h.reads).toHaveLength(1)
-  first.board(70, 2); expect(h.reads).toHaveLength(2)
-  h.reads[1].resolve(snapshot(2, 71, [mark('new')])); await h.settle()
-  expect(h.view.scene.map(e => e.id)).toEqual(['new']); expect(h.streams[1].cursor).toBe('71')
-  first.board(99, 6); expect(h.reads).toHaveLength(2)
-  h.streams[1].reset(2); h.reads[2].resolve(snapshot(2, 4, [mark('same-version')])); await h.settle()
-  expect(h.view.scene.map(e => e.id)).toEqual(['new']); expect(h.streams[2].cursor).toBe('4')
-  h.session.edit([mark('local')]); void h.session.save(); h.writes[0].resolve(snapshot(2)); await h.settle()
-  expect(h.view.save).toBe('unsaved')
-  h.session.dispose()
-})
-
-test('reset fetch failure retries the snapshot once, then owns one live stream', async () => {
-  const h = setup(); await h.start(); const first = h.streams[0]
-  first.reset(3); first.reset(3); first.onerror?.call(first as never, new Event('error'))
-  h.session.reconnect(); expect(h.reads).toHaveLength(2)
-  expect(first.closed).toBe(true)
-  h.reads[1].reject(failure(503, 'database_busy')); await h.settle()
-  expect([...h.timers.values()]).toEqual([1000]); expect(h.streams).toHaveLength(1)
-  await h.tick(); expect(h.reads).toHaveLength(3)
-  h.reads[2].resolve(snapshot(3, 17)); await h.settle()
-  h.session.reconnect(); h.session.reconnect()
-  expect(h.streams.map(s => s.cursor)).toEqual(['5', '17'])
-  expect(h.timers.size).toBe(0)
-  h.streams[1].onerror?.call(h.streams[1] as never, new Event('error'))
-  h.streams[1].onerror?.call(h.streams[1] as never, new Event('error'))
-  expect(h.timers.size).toBe(1)
-  h.offline(); expect(h.timers.size).toBe(0)
-  h.session.dispose()
-})
-
-test('editing during reset preserves the dirty draft without save or reconnect', async () => {
-  const h = setup(); await h.start(); h.streams[0].reset(2)
-  h.session.edit([mark('keep')]); expect(h.view.save).toBe('conflict')
-  h.reads[1].resolve(snapshot(2, 23, [mark('remote')])); await h.settle()
-  h.session.reconnect(); expect(h.timers.size).toBe(0); expect(h.streams).toHaveLength(1)
-  expect(h.view.draft.map(e => e.id)).toEqual(['keep']); expect(h.view.document?.version).toBe(1)
-  await h.session.reload()
-  expect(h.view.scene.map(e => e.id)).toEqual(['remote']); expect(h.streams[1].cursor).toBe('23')
-  h.session.dispose()
-})
-
-test('overlap retains IDs and allows corrected save; stale 409/412 remain terminal', async () => {
-  const h = setup(); await h.start(); h.session.edit([mark('keep'), mark('move')]); void h.session.save()
-  h.writes[0].reject(failure(409, 'scene_overlaps_agent_layer', { element_ids: ['move'] })); await h.settle()
-  expect(h.view.overlap).toEqual(['move']); expect(h.view.save).toBe('unsaved')
-  h.session.edit([mark('keep'), mark('move', 2)]); await h.tick()
-  expect(h.writes[1].ids).toEqual(['keep', 'move']); h.writes[1].resolve(snapshot(2)); await h.settle()
-  expect(h.view.save).toBe('saved')
-  for (const status of [409, 412]) {
-    h.session.edit([mark('keep', status)]); void h.session.save()
-    h.writes.at(-1)!.reject(failure(status, status === 409 ? 'stale_version' : 'request_failed')); await h.settle()
-    expect(h.view.save).toBe('conflict'); expect(h.view.overlap).toBeNull()
-    h.session.edit([mark('keep', status + 100)]); expect(await h.session.save()).toBe(false); expect(h.timers.size).toBe(0)
-    void h.session.reload(); h.reads.at(-1)!.resolve(snapshot(status)); await h.settle()
+  try {
+    session.start()
+    await reached(4)
+    expect(requests.slice(0, 3)).toEqual(['POST /presence', 'GET /watch?after=10&presence_id=me', 'GET /scene'])
+    expect(renders).toEqual([130])
+    send(attached, ': heartbeat\n\n' + `event: presence\ndata: ${JSON.stringify({ kind: 'upsert', generation: 1, presence: { ...peer, presence_id: 'other' } })}\n\n`)
+    attached.close()
+    await reached(5)
+    expect(reads).toBe(1)
+    expect(requests).toContain('GET /watch?after=30&presence_id=me')
+    expect(renders).toEqual([130, 140])
+  } finally {
+    session.stop()
+    try { attached?.close() } catch { /* already closed by reader */ }
+    globalThis.fetch = originalFetch
   }
-  h.session.dispose()
 })
 
-test('503 retains a draft and retries the current revision; handoff flushes before posting', async () => {
-  const h = setup(); await h.start(); h.session.edit([mark('one')]); void h.session.save()
-  h.writes[0].reject(failure(503, 'database_busy')); await h.settle()
-  expect(h.view.save).toBe('unsaved'); expect(h.view.draft.map(e => e.id)).toEqual(['one']); expect([...h.timers.values()]).toEqual([2000])
-  await h.tick(); expect(h.writes[1].ids).toEqual(['one']); expect(h.writes[1].version).toBe(1)
-  h.session.edit([mark('newer')]); void h.session.handoff(); expect(h.handoffs).toHaveLength(0)
-  h.writes[1].resolve(snapshot(2)); await h.settle(); expect(h.writes[2].ids).toEqual(['newer']); expect(h.handoffs).toHaveLength(0)
-  h.writes[2].resolve(snapshot(3)); await h.settle(); expect(h.handoffs.map(w => w.version)).toEqual([3])
-  const next = snapshot(4); next.turn.state = 'agent_waiting'; h.handoffs[0].resolve(next); await h.settle()
-  expect(h.view.document?.turn.state).toBe('agent_waiting'); expect(h.timers.size).toBe(0)
-  h.session.dispose()
-})
-
-test('dispose aborts reads and writes and rejects late completions without reopening', async () => {
-  const a = setup(); a.session.dispose(); expect(a.reads[0].signal?.aborted).toBe(true)
-  a.reads[0].resolve(snapshot()); await a.settle(); expect(a.streams).toHaveLength(0)
-  const h = setup(); await h.start(); h.session.edit([mark('first')]); void h.session.save(); h.session.edit([mark('second')])
-  h.session.dispose(); expect(h.writes[0].signal?.aborted).toBe(true); expect(h.timers.size).toBe(0)
-  h.writes[0].resolve(snapshot(2)); await h.settle(); expect(h.view.document?.version).toBe(1); expect(h.streams.every(s => s.closed)).toBe(true)
-})
-
-test('late history cannot replace a dirty draft or start another transport', async () => {
-  const h = setup(); await h.start()
-  void h.session.refreshHistory(); expect(h.histories).toHaveLength(2)
-  h.session.edit([mark('local', 2)])
-  h.histories[1].resolve(history([review()])); await h.settle()
-  expect(h.view.draft.map(element => element.id)).toEqual(['local'])
-  expect(h.view.save).toBe('unsaved')
-  expect(h.streams.filter(stream => !stream.closed)).toHaveLength(0)
-  h.session.dispose()
-})
-
-test('take-back and undo install only canonical responses and ignore duplicate submits', async () => {
-  const take = setup(); await take.start([review({ state: 'active', can_take_back: true, can_undo: false, finished_version: null })])
-  void take.session.takeBack('turn'); void take.session.takeBack('turn')
-  expect(take.takeBacks).toHaveLength(1); expect(take.view.document?.version).toBe(1)
-  const restored = snapshot(2, 18)
-  restored.layout = { anchor: { x: 44, y: 55 }, items: [], bounds: { min_x: 44, min_y: 55, max_x: 124, max_y: 85 } }
-  take.takeBacks[0].resolve(restored); await take.settle()
-  expect(take.view.document?.layout).toEqual(restored.layout); expect(take.view.notice).toBe('agent turn taken back.')
-  expect(take.histories).toHaveLength(2); take.histories[1].resolve(history()); await take.settle()
-  expect(take.streams.at(-1)?.cursor).toBe('18'); take.session.dispose()
-
-  const undo = setup(); await undo.start([review()])
-  void undo.session.undo('turn'); void undo.session.undo('turn')
-  expect(undo.undos).toHaveLength(1); expect(undo.view.document?.version).toBe(1)
-  const undone = snapshot(2, 19, [mark('human')]); undo.undos[0].resolve(undone); await undo.settle()
-  expect(undo.view.scene.map(element => element.id)).toEqual(['human']); expect(undo.view.notice).toBe('agent turn undone.')
-  undo.histories[1].resolve(history()); await undo.settle(); expect(undo.streams.at(-1)?.cursor).toBe('19')
-  undo.session.dispose()
-})
-
-test('stale undo keeps the scene and persists its explanation while canonical state refreshes', async () => {
-  const h = setup(); await h.start([review()]); const original = h.view.scene
-  void h.session.undo('turn'); h.undos[0].reject(failure(409, 'undo_unavailable')); await h.settle()
-  expect(h.view.scene).toBe(original); expect(h.view.history?.turns[0].can_undo).toBe(false)
-  expect(h.view.history?.turns[0].undo_unavailable_reason).toBe('newer work exists; this turn can no longer be undone.')
-  expect(h.histories).toHaveLength(2); expect(h.reads).toHaveLength(2)
-  h.histories[1].resolve(history([review({ can_undo: false, changes: null, undo_unavailable_reason: 'newer work exists; this turn can no longer be undone.' })]))
-  h.reads[1].resolve(snapshot(2, 20, [mark('remote')])); await h.settle()
-  expect(h.view.scene.map(element => element.id)).toEqual(['remote'])
-  h.session.dispose()
-})
-
-test('retry now cancels the retry timer and leaves one live transport owner', async () => {
-  const h = setup(); await h.start(); const first = h.streams[0]
-  first.onerror?.call(first as never, new Event('error'))
-  expect(h.timers.size).toBe(1)
-  h.session.retryNow(); expect(h.timers.size).toBe(0)
-  expect(h.streams.filter(stream => !stream.closed)).toHaveLength(1)
-  const second = h.streams.at(-1)!; h.session.retryNow()
-  expect(second.closed).toBe(true); expect(h.streams.filter(stream => !stream.closed)).toHaveLength(1)
-  expect(h.timers.size).toBe(0)
-  h.session.dispose()
-})
-
-test('human canonical save rejects live unsupported elements, not deleted marks', () => {
-  for (const type of ['arrow', 'diamond', 'ellipse', 'line', 'frame', 'image']) {
-    const mark = { id: 'unsupported', type }
-    expect(() => canonicalizeHumanElements([mark])).toThrow(/unsupported/)
-    expect(canonicalizeHumanElements([{ ...mark, isDeleted: true }])).toEqual([])
+test('watch activity renews the deadline; a silent stream aborts once and a new presence rebases the draft', async () => {
+  const { BoardSession } = await import('../src/pages/boardSession')
+  const originalFetch = globalThis.fetch
+  const session = new BoardSession('board', input => [...input ?? []])
+  const requests: string[] = []
+  const peer = { actor: human, status: 'editing', connected: false, focus: [], target: null }
+  const watches: AbortSignal[] = []
+  let aborts = 0
+  let cancels = 0
+  let attached!: ReadableStreamDefaultController<Uint8Array>
+  let displayed = session.getInitial()
+  const settle = () => new Promise<void>(resolve => setImmediate(resolve))
+  const tick = async (ms: number) => { mock.timers.tick(ms); await settle() }
+  const send = (text: string) => attached.enqueue(new TextEncoder().encode(text))
+  mock.timers.enable({ apis: ['setTimeout'] })
+  globalThis.fetch = Object.assign(async (url: string | URL | Request, options?: RequestInit) => {
+    const path = String(url).replace('/board/api/boards/board', '')
+    requests.push(`${options?.method ?? 'GET'} ${path}`)
+    const id = watches.length < 2 ? 'before' : 'after'
+    if (path === '/presence') return Response.json({ cursor: id === 'before' ? 10 : 20, presence_id: id, presence: { ...peer, presence_id: id } })
+    if (path === '/scene') return Response.json({ ...head, ...(id === 'after' && { cursor: 20, revision: 3 }), elements: [...head.elements, { element: mark('b', id === 'before' ? 400 : 450), revision: id === 'before' ? 1 : 2 }] })
+    if (path.startsWith('/watch?')) {
+      const signal = options!.signal!
+      watches.push(signal)
+      signal.addEventListener('abort', () => { aborts++ }, { once: true })
+      if (watches.length === 2) return Response.json({ code: 'presence_expired' }, { status: 404 })
+      return new Response(new ReadableStream({
+        start(controller) {
+          attached = controller
+          send(`event: snapshot\ndata: {"cursor":${id === 'before' ? 10 : 20},"presence":[]}\n\n`)
+        },
+        cancel() { cancels++ },
+      }), { headers: { 'Content-Type': 'text/event-stream' } })
+    }
+    return Response.json({ ...peer, presence_id: id })
+  }, { preconnect: originalFetch.preconnect }) as typeof fetch
+  try {
+    session.start()
+    await settle()
+    expect(session.getSnapshot().transport).toBe('live')
+    session.attach({ getSceneElementsIncludingDeleted: () => displayed, replace: elements => { displayed = elements } })
+    for (let i = 0; i < 3; i++) {
+      await tick(15_000)
+      send(': heartbeat\n\n')
+      await settle()
+    }
+    expect(watches).toHaveLength(1)
+    expect(aborts).toBe(0)
+    await tick(34_999)
+    expect(watches[0].aborted).toBe(false)
+    session.changed(displayed.map(e => e.id === 'a' ? { ...e, x: 140 } : e), { selectedElementIds: {} } as AppState)
+    await tick(1)
+    expect(watches[0].aborted).toBe(true)
+    expect(aborts).toBe(1)
+    expect(cancels).toBe(1)
+    expect(session.getSnapshot().transport).toBe('reconnecting')
+    await tick(200)
+    expect(requests).toContain('GET /watch?after=10&presence_id=before')
+    expect(requests.filter(r => r === 'GET /watch?after=10&presence_id=before')).toHaveLength(2)
+    await tick(400)
+    expect(watches).toHaveLength(3)
+    expect(requests.slice(-3)).toEqual(['POST /presence', 'GET /watch?after=20&presence_id=after', 'GET /scene'])
+    expect(session.getSnapshot()).toMatchObject({ transport: 'live', revision: 3, dirty: true, conflict: [] })
+    expect(displayed.map(e => [e.id, e.x])).toEqual([['a', 140], ['b', 450]])
+    session.stop()
+    await settle()
+    expect(aborts).toBe(3) // the timed-out watch, the 404 watch, and the replacement on stop
+    expect(cancels).toBe(2)
+    const stopped = requests.length
+    await tick(70_000)
+    expect(aborts).toBe(3)
+    expect(cancels).toBe(2)
+    expect(requests).toHaveLength(stopped)
+  } finally {
+    session.stop()
+    mock.timers.reset()
+    globalThis.fetch = originalFetch
   }
 })

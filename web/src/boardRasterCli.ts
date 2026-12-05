@@ -180,7 +180,7 @@ function replaceUnsupportedSvgText(svg: string, ranges: [number, number][]): { s
   const unique = [...new Set(unsupported)].sort((a, b) => a - b)
   const warning: Warning = {
     code: 'unsupported_glyphs',
-    detail: `image replaced ${replacementCount} unsupported ${replacementCount === 1 ? 'character' : 'characters'}; read exact text in structure_text and human_summary.text_content`,
+    detail: `image replaced ${replacementCount} unsupported ${replacementCount === 1 ? 'character' : 'characters'}; read exact text in the board element manifest`,
     code_points: unique.slice(0, 32).map(value => `U+${value.toString(16).toUpperCase().padStart(4, '0')}`),
     replacement_count: replacementCount,
   }
@@ -216,7 +216,7 @@ function validateRasterOutput(png: Uint8Array, width: number, height: number): v
   if (png.byteLength > MAX_OUTPUT_BYTES || ![137, 80, 78, 71, 13, 10, 26, 10].every((byte, index) => png[index] === byte)) throw new Error('renderer output is not a bounded PNG')
 }
 
-export async function renderBoard(inputBytes: Uint8Array, checkCandidate = false): Promise<{ png: Uint8Array; warnings: Warning[]; pixels: Uint8Array; width: number; height: number; svg: string }> {
+export async function renderBoard(inputBytes: Uint8Array, checkCandidate: boolean | string[] = false): Promise<{ png: Uint8Array; warnings: Warning[]; pixels: Uint8Array; width: number; height: number; svg: string }> {
   const input = parseInput(inputBytes)
   const manifest = await loadManifest(input.font_path)
   const excalidraw = await import('@excalidraw/excalidraw')
@@ -243,7 +243,7 @@ export async function renderBoard(inputBytes: Uint8Array, checkCandidate = false
     logLevel: 'off' as const,
   }
   if (checkCandidate) {
-    const labels = input.elements.filter(e => e.type === 'text' && e.fontFamily === BOARD_FONT_FAMILY && e.containerId)
+    const labels = input.elements.filter(e => (checkCandidate === true || checkCandidate.includes(String(e.id))) && e.type === 'text' && e.fontFamily === BOARD_FONT_FAMILY && e.containerId)
     const metrics = []
     for (const label of labels) {
       const owner = input.elements.find(e => e.id === label.containerId)!
@@ -278,7 +278,7 @@ async function main(): Promise<void> {
       writable: false,
       configurable: false,
     })
-    const result = await renderBoard(new Uint8Array(await Bun.stdin.arrayBuffer()), process.argv[2] === 'check-candidate')
+    const result = await renderBoard(new Uint8Array(await Bun.stdin.arrayBuffer()), process.argv[2] === 'check-candidate' ? (process.argv[3] ? JSON.parse(process.argv[3]) as string[] : true) : false)
     console.error(JSON.stringify({ warnings: result.warnings, width: result.width, height: result.height }))
     process.stdout.write(result.png)
   } catch (error) {

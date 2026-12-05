@@ -1,8 +1,7 @@
 import { expect, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
-import { composeCluster, CONNECTION_LABEL_MAX_DISTANCE_PX, LayoutQualityError, type ComposeRequest, type Rect } from '../src/boardCompositor'
+import { composeCluster, materializeCluster, CONNECTION_LABEL_MAX_DISTANCE_PX, LayoutQualityError, type ComposeRequest, type Rect } from '../src/boardCompositor'
 import { boardFont } from '../src/boardFont'
-import { layoutBoard, type SemanticDocument } from '../src/boardLayout'
 import { renderBoard } from '../src/boardRasterCli'
 import { loadBoardVisualFixture } from '../check/board-visual-fixture'
 
@@ -51,20 +50,6 @@ for (const name of names) test(`${name}: candidate geometry and exact production
   const { png: actual } = await renderBoard(new TextEncoder().encode(JSON.stringify({ elements: [...human, ...elements], font_path: fileURLToPath(boardFont), scale: 2 })), true)
   if (process.env.UPDATE_BOARD_GOLDENS === '1') await Bun.write(png, actual)
   else expect(Buffer.from(actual).equals(Buffer.from(await Bun.file(png).arrayBuffer()))).toBe(true)
-})
-
-test('v1 adapter and direct compositor use identical element geometry', async () => {
-  const { request, human } = await Bun.file(new URL('flow-long-labels.json', folder)).json()
-  const document: SemanticDocument = { format: 'board/v1', items: [
-    { id: 'hi', kind: 'node', parent: 'root', label: 'hello back from zeta', shape: 'box' },
-    { id: 'note', kind: 'node', parent: 'root', label: 'your turn again whenever you like', shape: 'ellipse' },
-    { id: 'c1', kind: 'connection', from: 'hi', to: 'note' },
-  ] }
-  const context = { neighbors: human }
-  const geometry = (element: Record<string, unknown>) => [element.type, element.x, element.y, element.width, element.height, element.points, element.text]
-  const direct = await composeCluster(request, context)
-  const adapted = await layoutBoard(document, context)
-  expect(adapted.elements!.map(geometry)).toEqual(direct.elements.map(geometry))
 })
 
 test('exact quality metrics reject long labels and blocked placement, not irregular human context', async () => {
@@ -167,3 +152,47 @@ for (const { route, pairs } of routeCases) for (const { gap, px } of gapCases) {
     })
   }
 }
+
+function bridge(request: ComposeRequest, context = { neighbors: [] }) {
+  const result = Bun.spawnSync([process.execPath, fileURLToPath(new URL('../src/boardLayoutCli.ts', import.meta.url))], {
+    stdin: Buffer.from(JSON.stringify({ request, context })), timeout: 10_000,
+  })
+  expect(result.exitCode, result.stderr.toString()).toBe(0)
+  return JSON.parse(result.stdout.toString())
+}
+
+test('production bridge returns direct compositor geometry with editable bindings and metadata', async () => {
+  const request: ComposeRequest = { id: 'direct', pattern: 'stack', items: [{ id: 'a', kind: 'node', text: 'ready' }, { id: 'b', kind: 'node', text: 'done' }, { id: 'next', kind: 'connection', from: 'a', to: 'b' }] }
+  const context = { neighbors: [] }
+  const expected = await composeCluster(request, context)
+  const output = bridge(request, context)
+  expect(output).toEqual(JSON.parse(JSON.stringify(expected)))
+  expect(output.elements.every((element: { locked: boolean }) => !element.locked)).toBe(true)
+  expect(output.elements.find((element: { id: string }) => element.id === 'a:node')?.boundElements).toContainEqual({ id: 'next:connection', type: 'arrow' })
+}, 15_000)
+
+test('production bridge preserves exact quality metrics and fix', async () => {
+  const request: ComposeRequest = { id: 'bad', pattern: 'stack', items: [{ id: 'a', kind: 'node', text: 'one\ntwo\nthree\nfour' }] }
+  try {
+    await composeCluster(request, { neighbors: [] })
+    throw new Error('quality gate accepted a four-line card')
+  } catch (error) {
+    if (!(error instanceof LayoutQualityError)) throw error
+    expect(bridge(request)).toEqual(JSON.parse(JSON.stringify({ quality: { metrics: error.metrics, fix: error.fix } })))
+  }
+}, 15_000)
+
+
+test('stored connection text survives when it cannot fit an agent label slot', async () => {
+  const label = 'word '.repeat(38).trim()
+  const request = { id: 'saved', pattern: 'flow', items: [
+    { kind: 'node', id: 'a', text: 'a' },
+    { kind: 'node', id: 'b', text: 'b' },
+    { kind: 'connection', id: 'edge', from: 'a', to: 'b', label },
+  ] } as const
+  const input = { ...request, items: [...request.items] }
+  const context = { neighbors: [] }
+  await expect(composeCluster(input, context)).rejects.toBeInstanceOf(LayoutQualityError)
+  const scene = await materializeCluster(input, context)
+  expect(scene.elements.find(e => e.id === 'edge:connection-label')?.originalText).toBe(label)
+})

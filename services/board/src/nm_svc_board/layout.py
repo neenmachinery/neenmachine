@@ -1,29 +1,23 @@
-"""Bounded bridge to the v1 adapter over the board compositor."""
+"""Bounded subprocess bridge to the board compositor."""
 
 import json
 import os
 import shutil
 import subprocess
 import tempfile
+from hashlib import sha256
+from itertools import chain
 from pathlib import Path
-from typing import Any
 
 from .model import BoardError
-from .scene import element_bounds, validate_compiled_scene
+from .scene import element_bounds, identity_claims
 
 _MAX_OUTPUT = 4 * 1024 * 1024
 
 
-def local_layout(
-    board_id: str,
-    document: dict[str, Any],
-    human: list[dict],
-    previous: dict | None = None,
-) -> dict[str, Any]:
-    if not document["items"]:
-        return {"anchor": None, "items": [], "bounds": None}
+def compose_context(elements, previous=None):
     neighbors = []
-    for element in human:
+    for element in elements:
         bounds = element_bounds(element)
         neighbors.append(
             {
@@ -34,31 +28,44 @@ def local_layout(
                 "height": bounds.height,
             }
         )
+    return {"neighbors": neighbors, "previous": previous}
+
+
+def compose_cluster(request, context):
+    return _invoke("boardLayoutCli", {"request": request, "context": context})
+
+
+def materialize_cluster(request, context):
+    return _invoke("boardLayoutCli", {"materialize": request, "context": context})
+
+
+def _invalid_output():
+    return BoardError(
+        503,
+        "layout_unavailable",
+        "board layout returned invalid geometry; retry shortly.",
+    )
+
+
+def _invoke(entry, value):
     bun = shutil.which("bun")
     if bun is None:
         raise BoardError(
             503, "layout_unavailable", "board layout is unavailable; retry shortly."
         )
     repo = Path(__file__).resolve().parents[4]
-    payload = json.dumps(
-        {
-            "document": document,
-            "boardId": board_id,
-            "context": {
-                "neighbors": neighbors,
-                "previous": [previous["x"], previous["y"]] if previous else None,
-            },
-        },
-        ensure_ascii=False,
-        separators=(",", ":"),
-    ).encode()
+    payload = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
+    if len(payload) > _MAX_OUTPUT:
+        raise BoardError(
+            413, "board_too_large", "board layout input exceeds the 4 MiB limit."
+        )
     try:
         with (
             tempfile.TemporaryFile() as stdout_file,
             tempfile.TemporaryFile() as stderr_file,
         ):
             process = subprocess.Popen(
-                [bun, "web/src/boardLayoutCli.ts"],
+                [bun, f"web/src/{entry}.ts"],
                 cwd=repo,
                 env={"PATH": os.environ.get("PATH", "")},
                 stdin=subprocess.PIPE,
@@ -93,69 +100,87 @@ def local_layout(
                 "candidate did not meet the board visual-quality gate",
                 fields=layout["quality"],
             )
-        _validate_layout(document, layout)
-        validate_compiled_scene(human, layout["elements"])
-    except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
-        raise BoardError(
-            503,
-            "layout_unavailable",
-            "board layout returned invalid geometry; retry shortly.",
-        ) from exc
+        if not isinstance(layout, dict):
+            raise TypeError("expected layout result")
+    except (ValueError, KeyError, TypeError) as exc:
+        raise _invalid_output() from exc
     return layout
 
 
-def _integer(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
+def _allocate(keys, occupied, candidate):
+    names = {}
+    for key in sorted(set(keys)):
+        probe = 0
+        while (name := candidate(key, probe)) in occupied:
+            probe += 1
+        names[key] = name
+        occupied.add(name)
+    return names
 
 
-def _validate_layout_item(item: dict[str, Any]) -> None:
-    if any(not _integer(item[key]) for key in ("x", "y", "width", "height")):
-        raise ValueError("layout number")
-    if item["width"] < 0 or item["height"] < 0:
-        raise ValueError("negative layout size")
-    if "points" in item and any(
-        not isinstance(point, list)
-        or len(point) != 2
-        or any(not _integer(value) for value in point)
-        for point in item["points"]
+def allocate_ids(board_id, namespace, elements, groups, existing, reserved=()):
+    """Pure board ID spec: sorted local keys, first free probe per identity domain.
+
+    Elements use semanticId:part; native groups use namespace:semanticId.
+    Layout membership uses the request namespace, not a semantic item ID.
+    """
+    element_ids, group_ids, layouts = set(), set(), set()
+    for ids, groups_for_element, layouts_for_element in chain(
+        map(identity_claims, existing), reserved
     ):
-        raise ValueError("layout points")
+        element_ids.update(ids)
+        group_ids.update(groups_for_element)
+        layouts.update(layouts_for_element)
+
+    def hashed(kind, key, probe):
+        suffix = f"\0{probe}" if kind == "e" or probe else ""
+        value = sha256(f"{board_id}\0{namespace}\0{key}{suffix}".encode()).hexdigest()
+        return f"{kind}_{value[:40]}"
+
+    names = _allocate(elements, element_ids, lambda key, i: hashed("e", key, i))
+    memberships = _allocate(groups, group_ids, lambda key, i: hashed("g", key, i))
+    layout = _allocate(
+        [namespace], layouts, lambda key, i: hashed("l", key, i) if i else key
+    )[namespace]
+    return names, memberships, layout
 
 
-def _geometry_bounds(items: list[dict[str, Any]]) -> dict[str, int]:
-    return {
-        "min_x": min(item["x"] for item in items),
-        "min_y": min(item["y"] for item in items),
-        "max_x": max(item["x"] + item["width"] for item in items),
-        "max_y": max(item["y"] + item["height"] for item in items),
-    }
-
-
-def _validate_layout_bounds(
-    bounds: Any, items: list[dict[str, Any]], *, empty: bool
-) -> None:
-    if empty:
-        if bounds is not None:
-            raise ValueError("empty layout bounds")
-        return
-    if not isinstance(bounds, dict) or set(bounds) != {
-        "min_x",
-        "min_y",
-        "max_x",
-        "max_y",
-    }:
-        raise ValueError("layout bounds")
-    if any(not _integer(value) for value in bounds.values()):
-        raise ValueError("layout bounds numbers")
-    if bounds != _geometry_bounds(items):
-        raise ValueError("layout bounds differ from item geometry")
-
-
-def _validate_layout(document: dict[str, Any], layout: dict[str, Any]) -> None:
-    expected = [(item["id"], item["kind"]) for item in document["items"]]
-    items = layout["items"]
-    if [(item["id"], item["kind"]) for item in items] != expected:
-        raise ValueError("layout items differ")
-    for item in items:
-        _validate_layout_item(item)
-    _validate_layout_bounds(layout["bounds"], items, empty=not expected)
+def canonical_ids(elements, board_id: str, request: dict, existing, *, reserved=()):
+    """Translate compositor-local IDs and all references before persistence."""
+    kinds = {item["id"]: item["kind"] for item in request["items"]}
+    names, groups, layout = allocate_ids(
+        board_id,
+        request["id"],
+        (e["id"] for e in elements),
+        (group for e in elements for group in e["groupIds"]),
+        existing,
+        reserved,
+    )
+    if len(names) != len(elements):
+        raise _invalid_output()
+    out = []
+    for element in elements:
+        element = dict(element, id=names[element["id"]], locked=False)
+        metadata = element["customData"]["board"]
+        element["customData"] = {
+            "board": {
+                **metadata,
+                "semanticType": kinds[metadata["semanticId"]],
+                "pattern": request["pattern"],
+                "layoutGroupId": layout,
+            }
+        }
+        element["groupIds"] = [groups[group] for group in element["groupIds"]]
+        element["boundElements"] = [
+            dict(ref, id=names[ref["id"]]) for ref in element["boundElements"] or ()
+        ]
+        for key in ("frameId", "containerId"):
+            if element.get(key):
+                element[key] = names[element[key]]
+        for key in ("startBinding", "endBinding"):
+            if element.get(key):
+                element[key] = dict(
+                    element[key], elementId=names[element[key]["elementId"]]
+                )
+        out.append(element)
+    return out

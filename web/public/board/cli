@@ -4,11 +4,13 @@
 import argparse
 import http.client
 import json
+import math
 import os
-import shlex
+import re
 import struct
 import sys
 import tempfile
+import time
 import zlib
 from pathlib import Path
 from urllib.error import HTTPError
@@ -16,7 +18,7 @@ from urllib.parse import quote as urlquote
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-MAX_STRUCTURE_BYTES = 256 * 1024
+MAX_REQUEST_BYTES = 2 * 1024 * 1024
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_JSON_BYTES = 6 * 1024 * 1024
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -24,10 +26,12 @@ COMMANDS = """commands:
   configure SERVER_URL
   list [--limit N] [--offset N]
   read ID [--image PATH]
-  claim ID --version N --turn TURN_ID
-  apply ID --version N --turn TURN_ID --file PATH --summary TEXT [--image PATH]
-  finish ID --version N --turn TURN_ID --summary TEXT
-  history ID [--limit N] [--before CURSOR]"""
+  work ID [--presence ID] --status TEXT [--focus ID ...] [--target X,Y]
+  watch ID --presence ID --after CURSOR
+  apply ID --presence ID --file PATH --summary TEXT [--image PATH]
+  history ID [--limit N] [--before CURSOR]
+  undo ID --presence ID --operation OPERATION_ID
+  done ID --presence ID"""
 
 
 class Failure(Exception):
@@ -57,33 +61,39 @@ def parser():
     root.add_argument(
         "--as", dest="author", metavar="NAME", help="override BOARD_AUTHOR"
     )
-    root.add_argument("--json", action="store_true", help="write one JSON value")
+    root.add_argument(
+        "--json", action="store_true", help="write JSON (one object per watch event)"
+    )
     commands = root.add_subparsers(dest="command", required=True)
     commands.add_parser("configure").add_argument("origin", metavar="SERVER_URL")
-    listing = commands.add_parser("list")
+    listing = commands.add_parser("list", allow_abbrev=False)
     listing.add_argument("--limit", type=int)
     listing.add_argument("--offset", type=int)
-    read = commands.add_parser("read")
+    read = commands.add_parser("read", allow_abbrev=False)
     read.add_argument("identifier", metavar="ID")
     read.add_argument("--image", metavar="PATH")
-    for name in ("claim", "finish"):
-        command = commands.add_parser(name)
+    work = commands.add_parser("work", allow_abbrev=False)
+    work.add_argument("identifier", metavar="ID")
+    work.add_argument("--presence")
+    work.add_argument("--status", required=True)
+    work.add_argument("--focus", action="append", default=[])
+    work.add_argument("--target", type=coordinate_arg)
+    for name in ("watch", "apply", "undo", "done"):
+        command = commands.add_parser(name, allow_abbrev=False)
         command.add_argument("identifier", metavar="ID")
-        command.add_argument("--version", type=int, required=True)
-        command.add_argument("--turn", required=True, metavar="TURN_ID")
-        if name == "finish":
+        command.add_argument("--presence", required=True)
+        if name == "watch":
+            command.add_argument("--after", type=cursor_arg, required=True)
+        elif name == "apply":
+            command.add_argument("--file", required=True, metavar="PATH")
             command.add_argument("--summary", required=True)
-    apply = commands.add_parser("apply")
-    apply.add_argument("identifier", metavar="ID")
-    apply.add_argument("--version", type=int, required=True)
-    apply.add_argument("--turn", required=True, metavar="TURN_ID")
-    apply.add_argument("--file", required=True, metavar="PATH")
-    apply.add_argument("--summary", required=True)
-    apply.add_argument("--image", metavar="PATH")
-    history = commands.add_parser("history")
+            command.add_argument("--image", metavar="PATH")
+        elif name == "undo":
+            command.add_argument("--operation", required=True)
+    history = commands.add_parser("history", allow_abbrev=False)
     history.add_argument("identifier", metavar="ID")
     history.add_argument("--limit", type=int)
-    history.add_argument("--before", type=int)
+    history.add_argument("--before", type=cursor_arg)
     return root
 
 
@@ -118,10 +128,11 @@ def origin(value):
 
 def config_values(config):
     try:
-        values = json.loads(config.read_text(encoding="utf-8"))
+        with config.open("rb") as stream:
+            values = json_object(stream.read(MAX_JSON_BYTES + 1))
     except FileNotFoundError:
         return {}
-    except (OSError, UnicodeError, ValueError):
+    except (Failure, OSError, UnicodeError, ValueError):
         raise Failure(
             2,
             "invalid_config",
@@ -201,6 +212,13 @@ def validate_json_strings(value):
     if isinstance(value, str):
         if any(0xD800 <= ord(character) <= 0xDFFF for character in value):
             raise ValueError
+    elif (
+        type(value) is float
+        and not math.isfinite(value)
+        or type(value) is int
+        and abs(value) >= 2**63
+    ):
+        raise ValueError
     elif isinstance(value, list):
         for item in value:
             validate_json_strings(item)
@@ -219,41 +237,64 @@ def json_object(raw, status=None):
     if len(raw) > MAX_JSON_BYTES:
         raise invalid_response(status, "board JSON response exceeds the 6 MiB limit.")
     try:
-        result = json.loads(raw)
+        result = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_keys)
         validate_json_strings(result)
-    except (UnicodeError, ValueError):
+    except (UnicodeError, ValueError, RecursionError):
         raise invalid_response(status) from None
     if not isinstance(result, dict):
         raise invalid_response(status)
     return result
 
 
+def unique_keys(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError
+    return result
+
+
+FIX_PRESENCE = "create a new presence with work, start watch, then read the board again before retrying."
+FIX_CURSOR = "read the board again and restart watch with the returned cursor."
+
+
 def api_error(response):
     status = response.code
+    try:
+        body = json_object(response.read(MAX_JSON_BYTES + 1), status)
+    except Failure as failure:
+        return failure
+    code, detail = body.get("code"), body.get("detail")
+    if not isinstance(code, str):
+        code = "http_error"
     exit_code, fix = {
-        403: (5, "check your agent name and current board turn."),
-        404: (3, "check the board and turn identifiers."),
-        409: (4, "read the board again, then retry with its current version and turn."),
+        403: (5, "check your tailnet login and author name."),
+        404: (3, "check the board, operation, and presence identifiers."),
+        409: (4, "read the board again and retry only if the edit still applies."),
     }.get(status, (1, "correct the reported fields and retry."))
     if status >= 500:
         exit_code, fix = (
             6,
             "check the board service and verify current state before retrying.",
         )
-    try:
-        body = json_object(response.read(MAX_JSON_BYTES + 1), status)
-    except Failure as failure:
-        return failure
-    code = body.get("code")
-    detail = body.get("detail")
-    extra = {key: body[key] for key in ("current", "location") if key in body}
+    fix = {
+        "presence_expired": FIX_PRESENCE,
+        "cursor_ahead": FIX_CURSOR,
+        "cursor_pruned": FIX_CURSOR,
+        "presence_attached": "stop the existing watch before reconnecting with its last validated cursor.",
+        "undo_conflict": "read the board again; undo cannot overwrite later edits.",
+        "database_busy": "wait at least one second, then retry.",
+    }.get(code, fix)
     return Failure(
         exit_code,
-        code if isinstance(code, str) else "http_error",
+        code,
         detail if isinstance(detail, str) else f"board returned HTTP {status}.",
         fix,
         status=status,
-        extra=extra,
+        extra={
+            k: v
+            for k, v in body.items()
+            if k not in {"ok", "status", "code", "detail", "fix"}
+        },
     )
 
 
@@ -268,7 +309,9 @@ class Board:
         self.author = author
         self.opener = build_opener(NoRedirect())
 
-    def open(self, method, path, *, payload=None, accept="application/json"):
+    def open(
+        self, method, path, *, payload=None, accept="application/json", timeout=15
+    ):
         headers = {"Accept": accept}
         if self.author:
             headers["X-Neenmachine-Author"] = self.author
@@ -283,7 +326,7 @@ class Board:
             method=method,
         )
         try:
-            return self.opener.open(request, timeout=15)
+            return self.opener.open(request, timeout=timeout)
         except HTTPError as exc:
             with exc:
                 raise api_error(exc) from None
@@ -302,41 +345,9 @@ class Board:
             return json_object(response.read(MAX_JSON_BYTES + 1), response.status)
 
 
-def canonical_string(value):
-    if not isinstance(value, str):
-        raise TypeError
-    output = ['"']
-    escapes = {
-        34: '\\"',
-        92: "\\\\",
-        10: "\\n",
-        13: "\\r",
-        9: "\\t",
-        8: "\\b",
-        12: "\\f",
-    }
-    bidi = {*range(0x202A, 0x202F), *range(0x2066, 0x206A), 0x200E, 0x200F}
-    for character in value:
-        scalar = ord(character)
-        if 0xD800 <= scalar <= 0xDFFF:
-            raise ValueError
-        if scalar in escapes:
-            output.append(escapes[scalar])
-        elif scalar < 32:
-            output.append(f"\\u{scalar:04x}")
-        elif scalar in bidi:
-            output.append(f"\\u{scalar:04X}")
-        else:
-            output.append(character)
-    output.append('"')
-    return "".join(output)
-
-
-def author(args, values):
+def author(args):
     value = args.author if args.author is not None else os.environ.get("BOARD_AUTHOR")
-    if value is None:
-        value = values.get("author")
-    if args.command in {"claim", "apply", "finish"} and not value:
+    if args.command in {"work", "watch", "apply", "undo", "done"} and not value:
         raise Failure(
             2,
             "missing_author",
@@ -358,51 +369,243 @@ def author(args, values):
     return value
 
 
-def structure_file(path):
+def decimal(value):
+    if not re.fullmatch(r"[0-9]+", value):
+        raise ValueError
+    digits = value.lstrip("0") or "0"
+    if len(digits) > 19 or int(digits) > 2**63 - 1:
+        raise ValueError
+    return int(digits)
+
+
+def cursor_arg(value):
     try:
-        if path == "-":
-            raw = sys.stdin.buffer.read(MAX_STRUCTURE_BYTES + 1)
-        else:
-            with Path(path).open("rb") as stream:
-                raw = stream.read(MAX_STRUCTURE_BYTES + 1)
-    except OSError:
-        raise Failure(
-            2,
-            "invalid_structure_file",
-            "cannot read the structure file.",
-            "check the --file path and permissions.",
+        return decimal(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            "expected a non-negative SQLite cursor"
         ) from None
-    if len(raw) > MAX_STRUCTURE_BYTES:
+
+
+def operation_file(path):
+    try:
+        with Path(path).expanduser().open("rb") as stream:
+            raw = stream.read(MAX_REQUEST_BYTES + 1)
+        if len(raw) > MAX_REQUEST_BYTES:
+            raise ValueError
+        body = json_object(raw)
+        ops = body.get("operations")
+        if (
+            set(body) != {"operations"}
+            or not isinstance(ops, list)
+            or not ops
+            or not all(isinstance(op, dict) for op in ops)
+        ):
+            raise ValueError
+    except (Failure, OSError, ValueError):
         raise Failure(
             2,
-            "structure_too_large",
-            "structure file exceeds the 256 KiB limit.",
-            "reduce the structure file and retry.",
+            "invalid_file",
+            "expected a bounded UTF-8 JSON operation file.",
+            'use --file with a JSON object containing only {"operations":[...]}.',
+        ) from None
+    return ops
+
+
+def coordinate_arg(value):
+    try:
+        x, y = map(float, value.split(","))
+        if not all(map(math.isfinite, (x, y))):
+            raise ValueError
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected finite X,Y coordinates") from None
+    return {"x": x, "y": y}
+
+
+def is_cursor(value):
+    return type(value) is int and 0 <= value <= 2**63 - 1
+
+
+def actor_record(value):
+    return (
+        isinstance(value, dict)
+        and value.get("kind") in ("human", "agent")
+        and isinstance(value.get("name"), str)
+        and "login" in value
+        and (value["login"] is None or isinstance(value["login"], str))
+    )
+
+
+def presence_record(value):
+    return (
+        isinstance(value, dict)
+        and isinstance(value.get("presence_id"), str)
+        and isinstance(value.get("status"), str)
+        and type(value.get("connected")) is bool
+        and actor_record(value.get("actor"))
+        and isinstance(value.get("focus"), list)
+        and all(isinstance(i, str) for i in value["focus"])
+        and "target" in value
+        and (
+            value["target"] is None
+            or isinstance(value["target"], dict)
+            and set(value["target"]) == {"x", "y"}
+            and all(type(v) in (int, float) for v in value["target"].values())
         )
-    try:
-        return raw.decode("utf-8")
-    except UnicodeDecodeError:
-        raise Failure(
-            2,
-            "invalid_structure_file",
-            "structure file is not valid UTF-8.",
-            "save the file as UTF-8 and retry.",
-        ) from None
+    )
+
+
+def sse_event(event, identifier, data, after):
+    if event == "snapshot" and identifier is None:
+        valid = (
+            is_cursor(data.get("cursor"))
+            and data["cursor"] >= after
+            and isinstance(data.get("presence"), list)
+            and all(map(presence_record, data["presence"]))
+        )
+    elif event == "presence" and identifier is None:
+        valid = (
+            is_cursor(data.get("generation"))
+            and data.get("kind") in ("upsert", "remove")
+            and presence_record(data.get("presence"))
+        )
+    elif event == "delta" and identifier is not None and identifier > after:
+        elements, revisions = data.get("elements"), data.get("element_revisions")
+        valid = (
+            isinstance(data.get("operation_id"), str)
+            and is_cursor(data.get("board_revision"))
+            and actor_record(data.get("actor"))
+            and isinstance(data.get("summary"), str)
+            and isinstance(data.get("occurred_at"), str)
+            and isinstance(elements, dict)
+            and isinstance(revisions, dict)
+            and elements.keys() == revisions.keys()
+            and all(is_cursor(v) and v > 0 for v in revisions.values())
+            and all(
+                v is None or isinstance(v, dict) and v.get("id") == i
+                for i, v in elements.items()
+            )
+        )
+    else:
+        valid = False
+    if not valid:
+        raise invalid_response(detail="board returned an invalid watch event.")
+    return {
+        "event": event,
+        **({"id": identifier} if identifier is not None else {}),
+        "data": data,
+    }
+
+
+def frames(response, after):
+    fields, data, size, snapshot = {}, [], 0, False
+    while raw := response.readline(MAX_JSON_BYTES + 1):
+        size += len(raw)
+        if size > MAX_JSON_BYTES:
+            raise invalid_response(detail="board watch frame exceeds the 6 MiB limit.")
+        if not raw.endswith(b"\n"):
+            return  # EOF without a blank terminator never dispatches an event.
+        line = raw.removesuffix(b"\n").removesuffix(b"\r")
+        if line.startswith(b":"):
+            continue
+        if line:
+            name, separator, value = line.partition(b":")
+            value = value.removeprefix(b" ")
+            if separator and name == b"data":
+                data.append(value)
+            elif separator and name in (b"event", b"id") and name not in fields:
+                fields[name] = value
+            else:
+                raise invalid_response(detail="board returned a malformed watch frame.")
+            continue
+        if fields or data:
+            try:
+                event = fields[b"event"].decode("ascii")
+                identifier = (
+                    decimal(fields[b"id"].decode("ascii")) if b"id" in fields else None
+                )
+                if snapshot == (event == "snapshot"):
+                    raise ValueError
+            except (KeyError, ValueError):
+                raise invalid_response(
+                    detail="board returned a malformed watch frame."
+                ) from None
+            result = sse_event(event, identifier, json_object(b"\n".join(data)), after)
+            snapshot = True
+            if identifier is not None:
+                after = identifier
+            yield result
+        fields, data, size = {}, [], 0
+
+
+RECONNECT_BUDGET = 40
+
+
+def watch(client, path, identifier, after, emit):
+    delay, deadline = 0.25, None
+    while True:
+        established_at = None
+        try:
+            with client.open(
+                "GET",
+                path + "?" + urlencode({"after": after, "presence_id": identifier}),
+                accept="text/event-stream",
+                timeout=17
+                if deadline is None
+                else min(17, max(0.01, deadline - time.monotonic())),
+            ) as response:
+                if response.headers.get_content_type() != "text/event-stream":
+                    raise invalid_response(
+                        detail="board watch response is not text/event-stream."
+                    )
+                for frame in frames(response, after):
+                    emit(frame)
+                    if frame["event"] == "snapshot":
+                        established_at = time.monotonic()
+                    elif frame["event"] == "delta":
+                        after = frame["id"]
+                        delay, deadline = 0.25, None
+                    elif (
+                        frame["data"]["kind"] == "remove"
+                        and frame["data"]["presence"]["presence_id"] == identifier
+                    ):
+                        return
+        except Failure as exc:
+            if exc.error["code"] not in {
+                "unreachable",
+                "invalid_response",
+                "database_busy",
+            }:
+                raise
+        except (OSError, http.client.HTTPException):
+            pass
+        now = time.monotonic()
+        if established_at is not None and now - established_at >= 15:
+            delay, deadline = 0.25, None
+        if deadline is None:
+            deadline = now + RECONNECT_BUDGET
+        if now + delay >= deadline:
+            raise Failure(
+                6,
+                "watch_unavailable",
+                "watch reconnect budget exhausted.",
+                FIX_PRESENCE,
+            )
+        time.sleep(delay)
+        delay = min(delay * 2, 4)
 
 
 def image_contract(result, identifier):
     try:
-        version = result["version"]
-        descriptor = result["image"]
-        image_url = descriptor["url"]
-        warnings = descriptor["warnings"]
+        version = result["revision"]
+        image_url = result["render_url"]
+        warnings = result["warnings"]
         if (
             result["id"] != identifier
             or len(identifier) != 32
             or any(character not in "0123456789abcdef" for character in identifier)
             or type(version) is not int
-            or version < 1
-            or descriptor["media_type"] != "image/png"
+            or not is_cursor(version)
             or not isinstance(warnings, list)
             or not all(isinstance(warning, dict) for warning in warnings)
             or not isinstance(image_url, str)
@@ -535,177 +738,124 @@ def download_image(client, result, identifier, selected):
     return destination, warnings
 
 
+def with_image(client, result, snapshot, args):
+    path, warnings = download_image(client, snapshot, args.identifier, args.image)
+    return {
+        **result,
+        "image_path": str(path),
+        "image_media_type": "image/png",
+        "image_warnings": warnings,
+    }
+
+
 def execute(args, config):
-    if args.command == "configure":
+    command = args.command
+    if command == "configure":
         return configure(config, args.origin)
     values = config_values(config)
-    actor = author(args, values)
-    args.author = actor
+    actor = author(args)
     client = Board(server(args.server, values), actor)
-    identifier = getattr(args, "identifier", None)
-    item = (
-        f"/board/api/boards/{urlquote(identifier, safe='')}"
-        if identifier is not None
-        else None
-    )
-    values = {key: value for key, value in vars(args).items() if value is not None}
-    if args.command == "list":
-        query = [(key, values[key]) for key in ("limit", "offset") if key in values]
-        return client.request("GET", "/board/api/boards", query=query)
-    if args.command == "history":
-        query = [(key, values[key]) for key in ("limit", "before") if key in values]
-        return client.request("GET", f"{item}/history", query=query)
-    if args.command == "read":
-        result = client.request("GET", f"{item}/read")
-        image_path, warnings = download_image(client, result, identifier, args.image)
-        result.update(
-            image_path=str(image_path),
-            image_media_type="image/png",
-            image_warnings=warnings,
-        )
-        return result
-    payload = {"version": args.version}
-    if args.command == "claim":
+    if command == "list":
         return client.request(
-            "POST",
-            f"{item}/turns/{urlquote(args.turn, safe='')}/claim",
-            payload=payload,
+            "GET", "/board/api/boards", query=query_args(args, "limit", "offset")
         )
-    if args.command == "finish":
-        payload["summary"] = args.summary
+    item = "/board/api/boards/" + urlquote(args.identifier, safe="")
+    if command == "history":
         return client.request(
-            "POST",
-            f"{item}/turns/{urlquote(args.turn, safe='')}/finish",
-            payload=payload,
+            "GET", item + "/history", query=query_args(args, "limit", "before")
         )
-    structure_text = structure_file(args.file)
-    payload.update(
-        turn_id=args.turn, structure_text=structure_text, summary=args.summary
-    )
-    result = client.request("PUT", f"{item}/structure", payload=payload)
-    image_path, warnings = download_image(client, result, identifier, args.image)
-    result.update(
-        image_path=str(image_path),
-        image_media_type="image/png",
-        image_warnings=warnings,
-    )
+    if command == "read":
+        result = client.request("GET", item + "/read")
+        return with_image(client, result, result, args)
+    if command == "watch":
+        return watch(
+            client,
+            item + "/watch",
+            args.presence,
+            args.after,
+            lambda frame: emit(frame, args.json),
+        )
+    if command == "work":
+        path = item + "/presence"
+        payload = {"status": args.status, "focus": args.focus, "target": args.target}
+        if args.presence is None:
+            return client.request("POST", path, payload=payload)
+        return client.request(
+            "PATCH", path + "/" + urlquote(args.presence, safe=""), payload=payload
+        )
+    if command == "done":
+        return client.request(
+            "DELETE", item + "/presence/" + urlquote(args.presence, safe="")
+        )
+    payload = {"presence_id": args.presence}
+    if command == "undo":
+        path = item + "/operations/" + urlquote(args.operation, safe="") + "/undo"
+        return client.request("POST", path, payload=payload)
+    payload.update(operations=operation_file(args.file), summary=args.summary)
+    if len(json.dumps(payload, ensure_ascii=False).encode()) > MAX_REQUEST_BYTES:
+        raise Failure(
+            2,
+            "invalid_file",
+            "apply request exceeds the 2 MiB limit.",
+            "reduce the operation batch.",
+        )
+    result = client.request("POST", item + "/apply", payload=payload)
+    if args.image is not None:
+        snapshot = client.request("GET", item + "/read")
+        if snapshot.get("revision") != result.get("board_revision"):
+            raise Failure(
+                4,
+                "stale_version",
+                "the edit committed, but the board changed before its image could be read.",
+                "read the board again; do not resend the committed edit.",
+                extra={"committed": result},
+            )
+        return with_image(client, result, snapshot, args)
     return result
 
 
-def warning_lines(result):
-    for warning in result.get("image_warnings", []):
+def query_args(args, *keys):
+    return {key: getattr(args, key) for key in keys if getattr(args, key) is not None}
+
+
+def emit(result, json_mode):
+    if json_mode:
+        sys.stdout.buffer.write(json_line(result))
+        sys.stdout.buffer.flush()
+    elif "event" in result:
         print(
-            "board: image warning "
-            + json.dumps(warning, ensure_ascii=False, separators=(",", ":")),
-            file=sys.stderr,
+            result["event"], json.dumps(result["data"], ensure_ascii=False), flush=True
         )
-
-
-def human(args, result):
-    command = args.command
-    if command == "configure":
-        return f"configured {result['configured']}"
-    if command == "list":
-        return "\n".join(
-            f"{item['id']} · v{item['version']} · {canonical_string(item['title'])} · {item['turn']['state']}"
-            for item in result["items"]
-        )
-    if command == "history":
-        lines = []
-        for item in result["items"]:
-            fields = [
-                str(item["id"]),
-                f"v{item['version']}",
-                canonical_string(item["kind"]),
-            ]
-            if item["actor_name"] is not None:
-                fields.append(canonical_string(item["actor_name"]))
-            if item["summary"] is not None:
-                fields.append(canonical_string(item["summary"]))
-            lines.append(" · ".join(fields))
-        return "\n".join(lines)
-    if command == "read":
-        turn = result["turn"]
-        human_text = (
-            "["
-            + ",".join(
-                canonical_string(value)
-                for value in result["human_summary"]["text_content"]
-            )
-            + "]"
-        )
-        lines = [
-            f"# board {canonical_string(result['id'])}",
-            f"# title {canonical_string(result['title'])}",
-            f"# version {result['version']}",
-            f"# turn {canonical_string(turn['state'])}",
-        ]
-        if turn["agent"] is not None:
-            lines.append(f"# agent {canonical_string(turn['agent'])}")
-        lines.extend(
-            (
-                f"# human-text {human_text}",
-                result["structure_text"].rstrip("\n"),
-                f"# image {canonical_string(result['image_path'])}",
-            )
-        )
-        return "\n".join(lines)
-    if command == "apply":
-        items = result["structure"]["items"]
-        connections = sum(item["kind"] == "connect" for item in items)
-        nodes = len(items) - connections
-        return "\n".join(
-            (
-                f"applied version {result['version']} · {nodes} nodes · {connections} connections",
-                f"image: {result['image_path']}",
-                f"next: board --as {shlex.quote(args.author or os.environ['BOARD_AUTHOR'])} finish {shlex.quote(args.identifier)} --version {result['version']} --turn {shlex.quote(args.turn)} --summary TEXT",
-            )
-        )
-    if command == "claim":
-        return (
-            f"claimed version {result['version']} · turn {canonical_string(args.turn)}"
-        )
-    return f"finished version {result['version']} · turn {canonical_string(args.turn)}"
+    else:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 def main():
     json_mode = "--json" in sys.argv[1:]
     try:
         args = parser().parse_args()
-        json_mode = args.json
         result = execute(args, Path.home() / ".config/board/config.json")
-        try:
-            if args.json:
-                sys.stdout.buffer.write(json_line(result))
-            else:
-                if args.command in {"read", "apply"}:
-                    warning_lines(result)
-                print(human(args, result))
-        except (KeyError, TypeError, UnicodeError, ValueError):
-            raise invalid_response(200) from None
+        if args.command != "watch":
+            emit(result, args.json)
+    except (OSError, http.client.HTTPException):
+        return report(invalid_response(), json_mode)
+    except (KeyError, TypeError, UnicodeError, ValueError):
+        return report(invalid_response(), json_mode)
     except Failure as exc:
-        if json_mode:
-            try:
-                line = json_line(exc.error)
-            except (UnicodeError, ValueError):
-                exc = invalid_response(exc.error.get("status"))
-                line = json_line(exc.error)
-            sys.stdout.buffer.write(line)
-        else:
-            location = exc.error.get("location")
-            if isinstance(location, dict) and all(
-                key in location for key in ("line", "column", "byte_offset")
-            ):
-                print(
-                    f"board: line {location['line']}, column {location['column']} (byte {location['byte_offset']}): {exc.error['detail']}",
-                    file=sys.stderr,
-                )
-            else:
-                print(f"board: {exc.error['detail']} fix: {exc.fix}", file=sys.stderr)
-        return exc.exit_code
+        return report(exc, json_mode)
     except KeyboardInterrupt:
-        return 130
+        return 0
     return 0
+
+
+def report(exc, json_mode):
+    if json_mode:
+        sys.stderr.buffer.write(json_line(exc.error))
+        sys.stderr.buffer.flush()
+    else:
+        print(json.dumps(exc.error, ensure_ascii=False), file=sys.stderr)
+    print(f"board: {exc.error['detail']} fix: {exc.fix}", file=sys.stderr)
+    return exc.exit_code
 
 
 if __name__ == "__main__":

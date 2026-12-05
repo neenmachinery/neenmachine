@@ -111,7 +111,7 @@ def image_warnings(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
     count = len(unsupported)
     warning: dict[str, Any] = {
         "code": "unsupported_glyphs",
-        "detail": f"image replaced {count} unsupported {'character' if count == 1 else 'characters'}; read exact text in structure_text and human_summary.text_content",
+        "detail": f"image replaced {count} unsupported {'character' if count == 1 else 'characters'}; read exact text in the board element manifest",
         "code_points": [f"U+{value:04X}" for value in unique[:32]],
         "replacement_count": count,
     }
@@ -143,7 +143,9 @@ def render_png(
     *,
     scale: float | None = None,
     check_candidate: bool = False,
+    candidate_ids: list[str] | None = None,
 ) -> tuple[bytes, list[dict[str, Any]]]:
+    check_candidate = check_candidate or bool(candidate_ids)
     export_scale = _render_scale(elements, scale)
     bun = shutil.which("bun")
     if bun is None:
@@ -157,6 +159,7 @@ def render_png(
             "font_path": str(_assets() / "NotoSans-Regular-v2.015.ttf"),
             "scale": export_scale,
         },
+        ensure_ascii=False,
         separators=(",", ":"),
     ).encode()
     if len(payload) > _MAX_INPUT:
@@ -173,6 +176,7 @@ def render_png(
                     bun,
                     "web/src/boardRasterCli.ts",
                     *(["check-candidate"] if check_candidate else []),
+                    *([json.dumps(candidate_ids)] if candidate_ids else []),
                 ],
                 cwd=repo,
                 env={"PATH": os.environ.get("PATH", "")},
