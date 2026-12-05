@@ -38,6 +38,11 @@ const binding = (v: unknown) => {
   const b = record(v)
   return isId(b.elementId) && number(b.focus) && number(b.gap) && (b.fixedPoint === undefined || b.fixedPoint === null || point(b.fixedPoint)) && Object.keys(b).every(k => ['elementId', 'focus', 'gap', 'fixedPoint'].includes(k))
 }
+function validBoardMetadata(field: string, value: unknown): boolean {
+  if (field === 'legacyShape') return enumOf(value, 'box', 'ellipse', 'diamond', 'database')
+  if (field === 'legacyDirection') return enumOf(value, 'right', 'down')
+  return ['semanticId','part','role','semanticType','pattern','layoutGroupId'].includes(field) && isId(value)
+}
 export function parseElement(value: unknown): CanonicalElement {
   const e = record(value)
   if (!isId(e.id) || !types.includes(e.type as Kind)) return error()
@@ -48,7 +53,7 @@ export function parseElement(value: unknown): CanonicalElement {
   if (e.boundElements !== null && (!Array.isArray(e.boundElements) || !e.boundElements.every(v => { const b = record(v); return isId(b.id) && enumOf(b.type, 'text', 'arrow') && Object.keys(b).length === 2 }))) return error()
   if (e.customData !== undefined) {
     const data = record(e.customData); const board = record(data.board)
-    if (Object.keys(data).length !== 1 || Object.entries(board).some(([k,v]) => !['semanticId','part','role','semanticType','pattern','layoutGroupId'].includes(k) || !isId(v))) return error()
+    if (Object.keys(data).length !== 1 || Object.entries(board).some(([k,v]) => !validBoardMetadata(k, v))) return error()
   }
   if (type === 'line' || type === 'arrow' || type === 'freedraw') {
     if (!Array.isArray(e.points) || !e.points.length || !e.points.every(point) || (e.lastCommittedPoint !== undefined && e.lastCommittedPoint !== null && !point(e.lastCommittedPoint))) return error()

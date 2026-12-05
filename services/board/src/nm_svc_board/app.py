@@ -27,7 +27,7 @@ from .model import (
 )
 from .presence import Presence
 from .render import font_manifest, render_png
-from .scene import MAX_SCENE_BYTES
+from .scene import MAX_REQUEST_BYTES
 from .stream import Notifier
 
 logger = logging.getLogger("nm_core.board")
@@ -156,7 +156,7 @@ async def _mutation_payload[PayloadModel: BaseModel](
 ) -> PayloadModel:
     raw = bytearray()
     async for chunk in request.stream():
-        if len(raw) + len(chunk) > MAX_SCENE_BYTES:
+        if len(raw) + len(chunk) > MAX_REQUEST_BYTES:
             raise BoardError(
                 413, "board_too_large", "board request exceeds the 2 MiB limit."
             )

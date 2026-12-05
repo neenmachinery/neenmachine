@@ -49,6 +49,13 @@ for (const [name, input, issue] of [
   expect(classifyScene(input)).toEqual({ issue })
 })
 
+test('accepts migrated shape and direction intent', () => {
+  const shape = { ...mark('shape'), customData: { board: { legacyShape: 'database' } } }
+  const frame = { ...mark('frame'), type: 'frame', customData: { board: { legacyDirection: 'down' } } }
+  expect(parseElement(shape)).toEqual(shape)
+  expect(parseElement(frame)).toEqual(frame)
+})
+
 test('scene ingress preserves copied local relations and detaches relations outside the copy', () => {
   const frame = { ...mark('frame'), type: 'frame', strokeColor: '#bbb' }
   const child = { ...mark('child'), frameId: 'frame' }

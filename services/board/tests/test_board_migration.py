@@ -1,5 +1,7 @@
+import os
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -95,8 +97,7 @@ def contents(tables):
     with closing(storage._connection()) as db:
         return {
             table: [
-                tuple(row)
-                for row in db.execute(f"SELECT * FROM {table} ORDER BY rowid")
+                dict(row) for row in db.execute(f"SELECT * FROM {table} ORDER BY rowid")
             ]
             for table in tables
         }
@@ -139,7 +140,10 @@ def test_migration_matrix_preserves_elements_urls_history_and_renders(v1, monkey
     }
     before = contents(migration._V1_TABLES)
     composes, pngs = [], []
-    original_compose, original_render = migration.compose_cluster, migration.render_png
+    original_compose, original_render = (
+        migration.materialize_cluster,
+        migration.render_png,
+    )
 
     def compose(request, context):
         composes.append(request["id"])
@@ -150,7 +154,7 @@ def test_migration_matrix_preserves_elements_urls_history_and_renders(v1, monkey
         pngs.append(png)
         return png, warnings
 
-    monkeypatch.setattr(migration, "compose_cluster", compose)
+    monkeypatch.setattr(migration, "materialize_cluster", compose)
     monkeypatch.setattr(migration, "render_png", render)
     with TestClient(app) as client:
         assert client.get("/board/healthz").status_code == 200
@@ -178,7 +182,9 @@ def test_migration_matrix_preserves_elements_urls_history_and_renders(v1, monkey
             assert any(e.get("text") == "café λ" for e in generated)
         facts = collaboration.operations_after(board_id, 0, 100)
         assert {fact["id"] for fact in facts if fact["id"].startswith("v1_event_")} == {
-            f"v1_event_{event[0]}" for event in old_events if event[1] == board_id
+            f"v1_event_{event['id']}"
+            for event in old_events
+            if event["board_id"] == board_id
         }
         assert sum(
             fact["summary"] == "collaboration model upgraded" for fact in facts
@@ -247,7 +253,7 @@ def test_failure_leaves_v1_tables_and_resumes_deterministically(
     ) in str(error.value)
     after = contents(migration._V1_TABLES)
     if failure == "source_changed":
-        assert after.pop("boards")[0][1] == "concurrent"
+        assert after.pop("boards")[0]["title"] == "concurrent"
         before.pop("boards")
     assert after == before
     staged = contents([migration._STAGE + "board_elements"])
@@ -285,6 +291,179 @@ def test_v1_initializes_only_v1_and_v2_schema_is_noop(v1):
         assert migration._schema(db) == migration._known()[0]
     migration.migrate()
     with closing(storage._connection()) as observer:
+        columns = {
+            row["name"]: row for row in observer.execute("PRAGMA table_info(boards)")
+        }
+        column = columns["legacy_group_facts_json"]
+        assert (column["type"], column["notnull"], column["dflt_value"]) == (
+            "TEXT",
+            1,
+            "'{}'",
+        )
         token = observer.execute("PRAGMA data_version").fetchone()[0]
         migration.migrate()
         assert observer.execute("PRAGMA data_version").fetchone()[0] == token
+
+
+ABSENT_BOARD = "f" * 32
+
+
+def orphan_history(db, count):
+    entries = []
+    for i in range(count):
+        table = "board_events" if i % 2 else "board_changes"
+        values = {
+            "id": 28 + i,
+            "board_id": ABSENT_BOARD,
+            "version": i + 1,
+            "kind": "board_created",
+            "actor_kind": "human",
+            "actor_name": "PRIVATE_ORPHAN_ACTOR",
+            "summary": "PRIVATE_ORPHAN_TEXT",
+            "occurred_at": "2026-01-01T00:00:00Z",
+        }
+        if table == "board_changes":
+            values["turn_state"] = "human"
+        storage._insert(db, table, values)
+        entries.append(
+            {key: values[key] for key in ("id", "board_id")} | {"table": table}
+        )
+    return sorted(entries, key=lambda entry: (entry["table"], entry["id"]))
+
+
+def seed_orphans(count):
+    # Model the legacy FK-off writer only on the isolated fixture.
+    with (
+        closing(
+            sqlite3.connect(Path(os.environ["NM_DATA_DIR"]) / "board/board.db")
+        ) as db,
+        db,
+    ):
+        db.execute("PRAGMA foreign_keys = OFF")
+        return orphan_history(db, count)
+
+
+@pytest.mark.parametrize("count", (2, 50, 51))
+def test_preexisting_orphan_history(v1, count, capsys, monkeypatch):
+    board_id = old_board()
+    expected = seed_orphans(count)
+    before = contents(migration._V1_TABLES)
+    if count == 51:
+        connect = storage._connection
+        statements = []
+
+        def trace(*args, **kwargs):
+            db = connect(*args, **kwargs)
+            db.set_trace_callback(statements.append)
+            return db
+
+        with monkeypatch.context() as patch:
+            patch.setattr(storage, "_connection", trace)
+            with pytest.raises(BoardError, match="^orphan_history_limit$"):
+                migration.migrate()
+        assert not any(
+            sql.lstrip()
+            .upper()
+            .startswith(("DELETE", "INSERT", "UPDATE", "CREATE", "DROP", "ALTER"))
+            for sql in statements
+        ), "reject over the aggregate cap before any write"
+        assert contents(migration._V1_TABLES) == before
+        with closing(storage._connection()) as db:
+            assert migration._schema(db) == migration._known()[0]
+        assert capsys.readouterr() == ("", "")
+        return
+    try:
+        cleanup = migration.migrate()
+    except sqlite3.IntegrityError:
+        pytest.fail(
+            "pre-existing orphan history must not block v2 cutover", pytrace=False
+        )
+    assert cleanup == expected
+    after = contents(storage.ELEMENT_TABLES)
+    assert [(op["board_id"], op["summary"]) for op in after["board_operations"]] == [
+        (board_id, "board created"),
+    ]
+    with closing(storage._connection()) as db:
+        assert migration._schema(db) == migration._known()[2]
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
+    assert migration.migrate() == []
+    assert contents(storage.ELEMENT_TABLES) == after
+
+
+def test_orphan_cleanup_rolls_back_after_v2_fk_check(v1, monkeypatch):
+    board = old_board()
+    seed_orphans(2)
+    before = contents(migration._V1_TABLES)
+    install = migration._install
+
+    def corrupt_install(db):
+        assert db.in_transaction
+        assert not db.execute("PRAGMA foreign_key_check").fetchall(), (
+            "cleanup must precede installation"
+        )
+        install(db)
+        db.execute("PRAGMA defer_foreign_keys = ON")
+        db.execute(
+            "UPDATE board_operations SET board_id=? WHERE board_id=?",
+            (ABSENT_BOARD, board),
+        )
+
+    monkeypatch.setattr(migration, "_install", corrupt_install)
+    with pytest.raises(BoardError, match="^foreign_keys$"):
+        migration.migrate()
+    assert contents(migration._V1_TABLES) == before
+    with closing(storage._connection()) as db:
+        assert db.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        assert len(db.execute("PRAGMA foreign_key_check").fetchall()) == 2
+
+
+def test_board_connections_enforce_foreign_keys(v1):
+    board = old_board()
+    with storage._transaction(write=True) as db:
+        assert db.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        for op in (
+            (
+                "INSERT INTO board_changes (board_id,version,kind,turn_state,actor_kind,actor_name,occurred_at) "
+                "VALUES (?,1,'board_created','human','human','synthetic','2026-01-01T00:00:00Z')"
+            ),
+            (
+                "INSERT INTO board_events (board_id,version,kind,actor_kind,actor_name,occurred_at) "
+                "VALUES (?,2,'human_saved','human','synthetic','2026-01-01T00:00:00Z')"
+            ),
+        ):
+            with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
+                db.execute(op, (ABSENT_BOARD,))
+            db.execute(op, (board,))
+    migration.migrate()
+    path = Path(os.environ["NM_DATA_DIR"]) / "board/board.db"
+    for database in (None, path):
+        with closing(storage._connection(database)) as db, db:
+            assert db.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+            for op in (
+                (
+                    "INSERT INTO board_elements (board_id,element_id,revision,element_json,actor_kind,actor_name,updated_at) "
+                    "VALUES (?,'new',1,'{}','human','synthetic','2026-01-01T00:00:00Z')"
+                ),
+                (
+                    "INSERT INTO board_operations (board_id,id,board_revision,actor_kind,actor_name,summary,forward_json,revisions_json,closure_json,occurred_at) "
+                    "VALUES (?,lower(hex(randomblob(16))),1,'human','synthetic','','{}','{}','{}','2026-01-01T00:00:00Z')"
+                ),
+            ):
+                with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
+                    db.execute(op, (ABSENT_BOARD,))
+                db.execute(op, (board,))
+            db.execute("DELETE FROM board_elements WHERE element_id='new'")
+
+
+def test_board_connection_fails_closed_when_fk_cannot_be_enabled(monkeypatch):
+    db = sqlite3.connect(":memory:")
+    db.execute("PRAGMA foreign_keys = OFF")
+    db.execute("BEGIN")  # SQLite ignores a change to foreign_keys in a transaction.
+    monkeypatch.setattr(storage, "connect", lambda _: db)
+    try:
+        with pytest.raises(BoardError, match="^foreign_keys$"):
+            storage._connection()
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            db.execute("SELECT 1")
+    finally:
+        db.close()

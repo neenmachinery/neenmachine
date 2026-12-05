@@ -4,6 +4,7 @@ import sqlite3
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from hashlib import sha256
 from threading import Barrier, local
 
 import pytest
@@ -81,7 +82,7 @@ def no_write_io(monkeypatch):
     monkeypatch.setattr(storage, "_transaction", transaction)
     for owner, names in (
         (core, ["compose_cluster", "render_png"]),
-        (migration, ["compose_cluster", "render_png"]),
+        (migration, ["materialize_cluster", "render_png"]),
         (subprocess, ["Popen"]),
         (builtins, ["open"]),
         (socket, ["create_connection"]),
@@ -202,6 +203,156 @@ CLUSTER = {
     "pattern": "stack",
     "items": [{"id": "note", "kind": "node", "text": "ready"}],
 }
+
+
+@pytest.mark.parametrize("occupied", ["element", "tombstone", "layout"])
+def test_agent_cluster_avoids_existing_browser_identities(board, occupied):
+    seed = f"{board}\0cluster\0note:node\x000"
+    candidate = "e_" + sha256(seed.encode()).hexdigest()[:40]
+    browser_id = candidate if occupied != "layout" else "browser-card"
+    human = rectangle(browser_id)
+    if occupied == "layout":
+        human["customData"] = {"board": {"layoutGroupId": "cluster"}}
+    apply(board, add(human))
+    if occupied == "tombstone":
+        apply(board, delete(browser_id))
+
+    result = apply(board, CLUSTER, actor=AGENT)
+    scene = {
+        row["element"]["id"]: row["element"] for row in core.read(board)["elements"]
+    }
+    generated = set(result["created_ids"])
+    assert len(generated) == 2 and browser_id not in generated
+    assert core.closure(generated, scene) == generated, (
+        "agent joined a browser layout group"
+    )
+    if occupied != "tombstone":
+        assert scene[browser_id] == human
+
+
+@pytest.mark.parametrize("retry", ["sequential", "overlap", "tombstoned"])
+def test_agent_cluster_identity_conflicts(board, monkeypatch, retry):
+    # Human layout membership is not caller ownership, even if the names match.
+    human = rectangle("human", customData={"board": {"layoutGroupId": "cluster"}})
+    apply(board, add(human))
+
+    def submit():
+        try:
+            return apply(board, CLUSTER, actor=AGENT)
+        except BoardError as exc:
+            assert exc.status == 409
+            return exc.body
+
+    if retry == "overlap":
+        barrier = Barrier(2, timeout=SYNC_TIMEOUT)
+        compose = core.compose_cluster
+
+        def together(request, context):
+            if request.get("id") == "cluster" and not getattr(
+                worker, "composed", False
+            ):
+                worker.composed = True
+                barrier.wait()
+            return compose(request, context)
+
+        worker = local()
+        monkeypatch.setattr(core, "compose_cluster", together)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: submit(), range(2)))
+        assert sum("created_ids" in result for result in results) == 1, (
+            "overlapping same-identity adds must create exactly one cluster"
+        )
+        winner, conflict = sorted(results, key=lambda result: "code" in result)
+        assert core.scene(board)["revision"] == winner["board_revision"]
+    else:
+        winner = submit()
+        if retry == "tombstoned":
+            core.undo(board, AGENT, winner["operation_id"])
+            migration.migrate()
+        before = core.scene(board)
+        conflict = submit()
+        assert "created_ids" not in conflict, (
+            "accepted cluster identity must not be reused"
+        )
+        assert core.scene(board) == before
+    assert conflict["code"] == "element_conflict"
+    assert conflict["retryable"] is True
+    assert conflict["conflicts"] == [
+        {
+            "id": "cluster",
+            "current": None,
+            "expected_revision": None,
+            "current_revision": 2 if retry == "tombstoned" else 1,
+        }
+    ]
+
+
+@pytest.mark.parametrize("recover", ["undo", "restore"])
+@pytest.mark.parametrize("domain", ["native", "layout"])
+def test_cluster_reserves_deleted_membership(board, monkeypatch, domain, recover):
+    native_group = (
+        "g_" + sha256(f"{board}\0cluster\0cluster:pair".encode()).hexdigest()[:40]
+    )
+    original = rectangle("browser", x=1000)
+    if domain == "native":
+        original["groupIds"] = [native_group]
+        compose = core.compose_cluster
+
+        def with_native_group(request, context):
+            # Native groups are compositor output in migration, but not agent input.
+            if request.get("id") == "cluster":
+                request = dict(
+                    request,
+                    items=[
+                        *request["items"],
+                        {
+                            "id": "pair",
+                            "kind": "group",
+                            "members": ["note"],
+                        },
+                    ],
+                )
+            return compose(request, context)
+
+        monkeypatch.setattr(core, "compose_cluster", with_native_group)
+    else:
+        original["customData"] = {"board": {"layoutGroupId": "cluster"}}
+    apply(board, add(original))
+    deleted = apply(board, delete("browser"))
+    assert not snapshot(board)
+    migration.migrate()
+    result = apply(board, CLUSTER, actor=AGENT)
+    if domain == "native":
+        members = [
+            snapshot(board)[i]["element"]["groupIds"] for i in result["created_ids"]
+        ]
+        assert all(ids and native_group not in ids for ids in members), (
+            "native tombstone claim was reused"
+        )
+    else:
+        assert all(
+            snapshot(board)[i]["element"]["customData"]["board"]["layoutGroupId"]
+            != "cluster"
+            for i in result["created_ids"]
+        ), "layout tombstone claim was reused"
+    migration.migrate()
+    restore = dict(update(original, 2), op="restore")
+    before = core.scene(board)
+    with pytest.raises(BoardError) as stale:
+        apply(board, dict(restore, if_revision=1))
+    assert stale.value.body["code"] == "element_conflict"
+    assert core.scene(board) == before
+    if recover == "undo":
+        restored = core.undo(board, HUMAN, deleted["operation_id"])
+    else:
+        restored = apply(board, restore)
+    assert restored["element_revisions"] == {"browser": 3}
+    assert snapshot(board)["browser"]["element"] == original
+    before = core.scene(board)
+    with pytest.raises(BoardError) as duplicate:
+        apply(board, restore)
+    assert duplicate.value.body["code"] == "element_conflict"
+    assert core.scene(board) == before
 
 
 @pytest.mark.parametrize("interruptions", [1, 2])

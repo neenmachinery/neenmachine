@@ -5,9 +5,11 @@ import re
 import sqlite3
 from contextlib import closing
 from functools import lru_cache
+from pathlib import Path
+from typing import Literal, TypedDict
 
 from . import storage
-from .layout import canonical_ids, compose_cluster, compose_context
+from .layout import canonical_ids, compose_context, materialize_cluster
 from .model import BoardError
 from .render import render_png
 from .scene import canonical_scene
@@ -84,6 +86,18 @@ _STAGE_SCHEMA = re.sub(
     storage.ELEMENT_SCHEMA,
 )
 
+ORPHAN_HISTORY_TABLES: tuple[Literal["board_changes", "board_events"], ...] = (
+    "board_changes",
+    "board_events",
+)
+ORPHAN_HISTORY_LIMIT = 50
+
+
+class OrphanHistory(TypedDict):
+    table: Literal["board_changes", "board_events"]
+    id: int
+    board_id: str
+
 
 def _run(db, schema):
     for statement in schema.split(";"):
@@ -152,9 +166,21 @@ def _failed(detail):
     return BoardError(503, "board_migration_failed", detail)
 
 
+def _retain_legacy_intent(elements, items):
+    by_id = {item["id"]: item for item in items}
+    for element in elements:
+        metadata = element["customData"]["board"]
+        ident = metadata["semanticId"]
+        if metadata["part"] == "node":
+            metadata["legacyShape"] = by_id[ident]["shape"]
+        if metadata["part"] == "container":
+            metadata["legacyDirection"] = by_id[ident]["direction"]
+
+
 def _convert(row):
     human, _ = canonical_scene(json.loads(row["human_scene_json"]))
-    items = _semantic(json.loads(row["structure_json"]))
+    document = json.loads(row["structure_json"])
+    items = _semantic(document)
     generated = []
     if items:
         anchor = json.loads(row["layout_json"]).get("anchor")
@@ -165,18 +191,25 @@ def _convert(row):
             if any(i["kind"] == "connection" for i in items)
             else "cluster",
         }
-        result = compose_cluster(
-            request,
-            compose_context(human, [anchor["x"], anchor["y"]] if anchor else None),
-        )
+        context = compose_context(human)
+        if anchor:
+            # Later human saves need not leave a collision-free space beside the last shape.
+            context["origin"] = [anchor["x"], anchor["y"]]
+        result = materialize_cluster(request, context)
         ids = {e["customData"]["board"]["semanticId"] for e in result["elements"]}
         if ids != {item["id"] for item in items if item["kind"] != "group"}:
             raise _failed("compositor lost semantic content")
-        generated = canonical_ids(
-            result["elements"], row["id"], request, {e["id"] for e in human}
-        )
+        generated = canonical_ids(result["elements"], row["id"], request, human)
+        _retain_legacy_intent(generated, document["items"])
     scene, _ = canonical_scene([*human, *generated])
-    return scene, len(human)
+    # Even at 6 JSON bytes per scalar, the v1 limits (50 groups, 48-byte IDs,
+    # 500-scalar labels) fit the 256 KiB structure budget: 1 + 50*(48+6+500*6).
+    facts = {
+        item["id"]: item["label"]
+        for item in document["items"]
+        if item["kind"] == "group"
+    }
+    return scene, len(human), storage._json(dict(sorted(facts.items())))
 
 
 def _stage(db, boards, events, open_turns, scenes):
@@ -185,6 +218,7 @@ def _stage(db, boards, events, open_turns, scenes):
     _run(db, _STAGE_SCHEMA)
     for row in boards:
         board_id = row["id"]
+        elements, human_count, facts = scenes[board_id]
         storage._insert(
             db,
             _STAGE + "boards",
@@ -203,9 +237,9 @@ def _stage(db, boards, events, open_turns, scenes):
                     )
                 },
                 "revision": row["version"],
+                "legacy_group_facts_json": facts,
             },
         )
-        elements, human_count = scenes[board_id]
         for index, element in enumerate(elements):
             storage._insert(
                 db,
@@ -215,6 +249,7 @@ def _stage(db, boards, events, open_turns, scenes):
                     "element_id": element["id"],
                     "revision": row["version"],
                     "element_json": storage._json(element),
+                    "cluster_id": None if index < human_count else f"m_{board_id}",
                     "actor_kind": "human" if index < human_count else "agent",
                     "actor_name": row["updated_by"],
                     "actor_login": row["updated_login"],
@@ -266,9 +301,19 @@ def _validate_staged(db, scenes, history_count):
         db.execute(f"SELECT count(*) FROM {_STAGE}{table}").fetchone()[0]
         for table in storage.ELEMENT_TABLES
     ]
-    if counts != [len(scenes), sum(len(s) for s, _ in scenes.values()), history_count]:
+    if counts != [
+        len(scenes),
+        sum(len(s) for s, _, _ in scenes.values()),
+        history_count,
+    ]:
         raise _failed("staged row counts do not match")
-    for board_id, (expected, human_count) in scenes.items():
+    for board_id, (expected, _, facts) in scenes.items():
+        stored = db.execute(
+            f"SELECT legacy_group_facts_json FROM {_STAGE}boards WHERE id=?",
+            (board_id,),
+        ).fetchone()
+        if stored["legacy_group_facts_json"] != facts:
+            raise _failed("staged legacy group facts do not match")
         scene, _ = canonical_scene(
             [
                 json.loads(row[0])
@@ -280,25 +325,49 @@ def _validate_staged(db, scenes, history_count):
         )
         if scene != expected:
             raise _failed("staged elements do not match")
-        png, _ = render_png(scene, candidate_ids=[e["id"] for e in scene[human_count:]])
+        png, _ = render_png(scene)
         if not png.startswith(b"\x89PNG\r\n\x1a\n"):
             raise _failed("staged board did not render a PNG")
 
 
-def migrate() -> None:
-    """Validate/install the canonical schema before serving requests."""
+def _orphan_history(db) -> list[OrphanHistory]:
+    # Both legacy tables declare a public INTEGER PRIMARY KEY named id.
+    cleanup: list[OrphanHistory] = []
+    for table in ORPHAN_HISTORY_TABLES:
+        for ident, board_id in db.execute(
+            f"""SELECT h.id,h.board_id FROM {table} h
+            WHERE NOT EXISTS (SELECT 1 FROM boards b WHERE b.id=h.board_id)
+            ORDER BY h.id LIMIT ?""",
+            (ORPHAN_HISTORY_LIMIT + 1 - len(cleanup),),
+        ):
+            cleanup.append({"table": table, "id": ident, "board_id": board_id})
+        if len(cleanup) > ORPHAN_HISTORY_LIMIT:
+            raise _failed("orphan_history_limit")
+    return cleanup
+
+
+def _check_foreign_keys(db):
+    if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
+        raise _failed("foreign_keys")
+
+
+def migrate(*, database: Path | None = None) -> list[OrphanHistory]:
+    """Install the canonical schema and return the orphan keys removed by this run."""
     v1, staged, v2 = _known()
-    with closing(storage._connection()) as db:
+    with closing(storage._connection(database)) as db:
         with storage._transaction(connection=db):
             token = db.execute("PRAGMA data_version").fetchone()[0]
             schema = _schema(db)
             if schema == v2:
-                return
+                return []
             if schema not in (set(), v1, staged):
                 raise _failed("unrecognized board database schema")
             if schema:
+                # Reject the cap before writing even the separately committed staging tables.
+                _orphan_history(db)
                 boards = db.execute("SELECT * FROM boards ORDER BY id").fetchall()
-                events = db.execute("SELECT * FROM board_events ORDER BY id").fetchall()
+                events = db.execute("""SELECT e.* FROM board_events e
+                    JOIN boards b ON b.id=e.board_id ORDER BY e.id""").fetchall()
                 turns = db.execute("""SELECT t.id,t.board_id,b.version,b.updated_at FROM board_turns t
                     JOIN boards b ON b.id=t.board_id WHERE t.state IN ('waiting','active') ORDER BY t.id""").fetchall()
 
@@ -310,7 +379,7 @@ def migrate() -> None:
             with storage._transaction(write=True, connection=db):
                 recheck()
                 _run(db, storage.ELEMENT_SCHEMA)
-            return
+            return []
         scenes = {row["id"]: _convert(row) for row in boards}
         with storage._transaction(write=True, connection=db):
             recheck()
@@ -318,6 +387,13 @@ def migrate() -> None:
         _validate_staged(db, scenes, len(events) + len(turns))
         with storage._transaction(write=True, connection=db):
             recheck()
+            cleanup = _orphan_history(db)
+            for entry in cleanup:
+                db.execute(f"DELETE FROM {entry['table']} WHERE id=?", (entry["id"],))
+            # Check remaining legacy relationships before dropping any legacy table.
+            _check_foreign_keys(db)
             _install(db)
             if _schema(db) != v2:
                 raise _failed("installed schema did not match v2")
+            _check_foreign_keys(db)
+        return cleanup
