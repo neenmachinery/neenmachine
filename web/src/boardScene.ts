@@ -17,7 +17,6 @@ export type CanonicalElement = Record<string, unknown> & {
   customData?: { board: { layoutGroupId?: string } }
 }
 export type Elements = Map<string, CanonicalElement>
-export const layerNotice = 'layer order is fixed in this release'
 export const linkNotice = 'links are not supported on this board'
 export const imageNotice = 'images are not supported on this board'
 export const invalidSceneNotice = 'this scene contains unsupported or invalid board elements'

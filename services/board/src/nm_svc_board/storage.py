@@ -149,6 +149,38 @@ def element_rows(db: sqlite3.Connection, board_id: str) -> dict[str, sqlite3.Row
     }
 
 
+def _rowid_space(db, count):
+    maximum = db.execute(
+        "SELECT coalesce(max(rowid), 0) FROM board_elements"
+    ).fetchone()[0]
+    if maximum + count > 2**63 - 1:
+        # Snapshot the keys before changing rowids; each temporary key is unused.
+        rows = db.execute(
+            "SELECT rowid FROM board_elements ORDER BY board_id, rowid"
+        ).fetchall()
+        db.executemany(
+            "UPDATE board_elements SET rowid=? WHERE rowid=?",
+            ((-i, row[0]) for i, row in enumerate(rows, 1)),
+        )
+        db.execute("UPDATE board_elements SET rowid=-rowid")
+        maximum = len(rows)
+    return maximum
+
+
+def persist_element_order(db, board_id, ids):
+    if len(ids) != len(set(ids)) or set(ids) != element_rows(db, board_id).keys():
+        raise ValueError("order must cover every board row exactly once")
+    maximum = _rowid_space(db, len(ids))
+    db.executemany(
+        "UPDATE board_elements SET rowid=? WHERE board_id=? AND element_id=?",
+        ((i, board_id, identifier) for i, identifier in enumerate(ids, maximum + 1)),
+    )
+
+
+def operation_fact(elements, moves):
+    return {"elements": elements, "moves": moves}
+
+
 def operation_rows(db: sqlite3.Connection, board_id: str, after: int, limit: int):
     return db.execute(
         "SELECT * FROM board_operations WHERE board_id = ? AND cursor > ? ORDER BY cursor LIMIT ?",
@@ -157,7 +189,17 @@ def operation_rows(db: sqlite3.Connection, board_id: str, after: int, limit: int
 
 
 def append_operation(
-    db, board, actor, summary, forward, inverse, revisions, closure_ids, clusters
+    db,
+    board,
+    actor,
+    summary,
+    forward,
+    inverse,
+    revisions,
+    closure_ids,
+    clusters,
+    moves,
+    inverse_moves,
 ):
     board_id = board["id"]
     revision, now, operation_id = (
@@ -165,6 +207,9 @@ def append_operation(
         _now(board["updated_at"]),
         uuid4().hex,
     )
+    additions = revisions.values()
+    if 1 in additions:
+        _rowid_space(db, sum(rev == 1 for rev in additions))
     for identifier, element in forward.items():
         db.execute(
             """INSERT INTO board_elements (board_id, element_id, revision, element_json,
@@ -201,8 +246,8 @@ def append_operation(
             "actor_name": actor.name,
             "actor_login": actor.login,
             "summary": summary,
-            "forward_json": _json(forward),
-            "inverse_json": _json(inverse),
+            "forward_json": _json(operation_fact(forward, moves)),
+            "inverse_json": _json(operation_fact(inverse, inverse_moves)),
             "revisions_json": _json(revisions),
             "closure_json": _json(closure_ids),
             "occurred_at": now,

@@ -54,12 +54,6 @@ export const shortcuts = {
 export const boardBlockedChords: readonly {
   key: string; code: string; mod?: true; shift?: boolean; alt?: true; action: string; feedback: string
 }[] = [
-  { key: '[', code: 'BracketLeft', mod: true, shift: false, action: 'send backward', feedback: 'layer order is fixed in this release' },
-  { key: ']', code: 'BracketRight', mod: true, shift: false, action: 'bring forward', feedback: 'layer order is fixed in this release' },
-  { key: '[', code: 'BracketLeft', mod: true, shift: true, action: 'send to back', feedback: 'layer order is fixed in this release' },
-  { key: ']', code: 'BracketRight', mod: true, shift: true, action: 'bring to front', feedback: 'layer order is fixed in this release' },
-  { key: '[', code: 'BracketLeft', mod: true, alt: true, action: 'send to back (Mac)', feedback: 'layer order is fixed in this release' },
-  { key: ']', code: 'BracketRight', mod: true, alt: true, action: 'bring to front (Mac)', feedback: 'layer order is fixed in this release' },
   { key: '9', code: 'Digit9', action: 'insert image', feedback: 'images are not supported on this board' },
   { key: 'Delete', code: 'Delete', mod: true, action: 'reset canvas', feedback: 'resetting the canvas is not supported on this board' },
   { key: 'Backspace', code: 'Backspace', mod: true, action: 'reset canvas', feedback: 'resetting the canvas is not supported on this board' },

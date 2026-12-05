@@ -219,7 +219,10 @@ Actor = Annotated[Author, Depends(_author)]
 JsonOnly = Annotated[None, Depends(_json_only)]
 Limit = Annotated[int, Query(ge=1, le=50)]
 Offset = Annotated[int, Query(ge=0, le=MAX_INTEGER)]
-Version = Annotated[int, Query(ge=0, le=MAX_INTEGER)]
+
+
+class RenderQuery(BaseModel, extra="forbid"):
+    revision: Annotated[int, Query(ge=0, le=MAX_INTEGER)]
 
 
 @app.get("/board/healthz")
@@ -295,14 +298,15 @@ def history(
 
 
 @board.get("/render.png", dependencies=[Depends(_single_query)])
-def render(board_id: str, version: Version):
-    elements = collaboration.render_source(board_id, version)
+def render(board_id: str, query: Annotated[RenderQuery, Query()]):
+    revision = query.revision
+    elements = collaboration.render_source(board_id, revision)
     png, _ = render_png(elements)
     return Response(
         png,
         media_type="image/png",
         headers={
-            "ETag": f'"board-{version}-png-v1"',
+            "ETag": f'"board-revision-{revision}-png-v1"',
             "X-Content-Type-Options": "nosniff",
         },
     )

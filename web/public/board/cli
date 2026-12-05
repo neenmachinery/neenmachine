@@ -31,7 +31,11 @@ COMMANDS = """commands:
   apply ID --presence ID --file PATH --summary TEXT [--image PATH]
   history ID [--limit N] [--before CURSOR]
   undo ID --presence ID --operation OPERATION_ID
-  done ID --presence ID"""
+  done ID --presence ID
+
+images use the board's render.png?revision= URL and revision ETag.
+apply can move a live element with op=move, its id and if_revision, and
+before/after references (id and if_revision, or null at either edge)."""
 
 
 class Failure(Exception):
@@ -597,15 +601,15 @@ def watch(client, path, identifier, after, emit):
 
 def image_contract(result, identifier):
     try:
-        version = result["revision"]
+        revision = result["revision"]
         image_url = result["render_url"]
         warnings = result["warnings"]
         if (
             result["id"] != identifier
             or len(identifier) != 32
             or any(character not in "0123456789abcdef" for character in identifier)
-            or type(version) is not int
-            or not is_cursor(version)
+            or type(revision) is not int
+            or not is_cursor(revision)
             or not isinstance(warnings, list)
             or not all(isinstance(warning, dict) for warning in warnings)
             or not isinstance(image_url, str)
@@ -617,15 +621,15 @@ def image_contract(result, identifier):
             parsed.scheme
             or parsed.netloc
             or parsed.path != expected_path
-            or parsed.query != f"version={version}"
+            or parsed.query != f"revision={revision}"
             or parsed.fragment
         ):
             raise ValueError
     except (KeyError, TypeError, ValueError):
         raise invalid_response(
-            detail="board returned an invalid versioned image descriptor."
+            detail="board returned an invalid image revision descriptor."
         ) from None
-    return image_url, version, warnings
+    return image_url, revision, warnings
 
 
 def png_dimensions(raw):
@@ -683,12 +687,12 @@ def png_dimensions(raw):
 
 
 def download_image(client, result, identifier, selected):
-    image_url, version, warnings = image_contract(result, identifier)
+    image_url, revision, warnings = image_contract(result, identifier)
     destination = (
         Path(selected).expanduser()
         if selected is not None
         else Path(tempfile.gettempdir())
-        / f"neenmachine-board-{identifier}-v{version}.png"
+        / f"neenmachine-board-{identifier}-r{revision}.png"
     ).resolve()
     try:
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -702,10 +706,13 @@ def download_image(client, result, identifier, selected):
                         raise invalid_response(
                             response.status, "board image response is not image/png."
                         )
-                    if response.headers.get("ETag") != f'"board-{version}-png-v1"':
+                    if (
+                        response.headers.get("ETag")
+                        != f'"board-revision-{revision}-png-v1"'
+                    ):
                         raise invalid_response(
                             response.status,
-                            "board image response does not match the requested version.",
+                            "board image response does not match the requested revision.",
                         )
                     raw = response.read(MAX_IMAGE_BYTES + 1)
                 if len(raw) > MAX_IMAGE_BYTES:
@@ -805,7 +812,7 @@ def execute(args, config):
         if snapshot.get("revision") != result.get("board_revision"):
             raise Failure(
                 4,
-                "stale_version",
+                "stale_revision",
                 "the edit committed, but the board changed before its image could be read.",
                 "read the board again; do not resend the committed edit.",
                 extra={"committed": result},

@@ -5,10 +5,13 @@ export type BoardSummary = { id: string; title: string; revision: number; update
 export type Actor = { kind: 'human' | 'agent'; name: string; login: string | null }
 export type Presence = { presence_id: string; actor: Actor; connected: boolean; status: string; focus: string[]; target: { x: number; y: number } | null }
 export type Scene = BoardSummary & { cursor: number; elements: { element: CanonicalElement; revision: number }[]; tombstones: { id: string; revision: number; position: number }[]; presence: Presence[] }
-export type Operation = { op: 'add'; element: CanonicalElement } | { op: 'update' | 'restore'; id: string; if_revision: number; element: CanonicalElement } | { op: 'delete'; id: string; if_revision: number }
+type MoveRef = { id: string; if_revision: number }
+export type MoveIntent = { op: 'move'; id: string; if_revision: number; after: MoveRef | null; before: MoveRef | null }
+export type Move = { id: string; after: string | null; before: string | null }
+export type Operation = MoveIntent | { op: 'add'; element: CanonicalElement } | { op: 'update' | 'restore'; id: string; if_revision: number; element: CanonicalElement } | { op: 'delete'; id: string; if_revision: number }
 export type Change = { id: string; expected_revision: number | null; current_revision: number | null }
 export type HistoryItem = { operation_id: string; cursor: number; board_revision: number; actor: Actor; summary: string; occurred_at: string; touched_ids: string[]; can_undo: boolean }
-export type Delta = { type: 'delta'; cursor: number; board_revision: number; operation_id: string; elements: Map<string, CanonicalElement | null>; revisions: Map<string, number>; created_ids: string[] }
+export type Delta = { type: 'delta'; cursor: number; board_revision: number; operation_id: string; elements: Map<string, CanonicalElement | null>; revisions: Map<string, number>; created_ids: string[]; moves: Move[] }
 export type WatchEvent = Delta | { type: 'snapshot'; cursor: number; presence: Presence[] } | { type: 'presence'; remove: boolean; generation: number; presence: Presence }
 
 const invalid = (): never => { throw new Error('board returned an invalid response') }
@@ -62,10 +65,18 @@ export function parseWatchEvent(type: string, raw: unknown, rawId: string): Watc
   const created_ids = ids(r.created_ids)
   const additions = [...elements].filter(([key, value]) => value && revisions.get(key) === 1)
   if (elements.size !== revisions.size || [...elements].some(([key, value]) => !revisions.has(key) || (value !== null && value.id !== key)) || additions.length !== created_ids.length || created_ids.some(key => revisions.get(key) !== 1 || !elements.get(key))) return invalid()
+  const moves = array(r.moves, value => {
+    const m = obj(value)
+    const target = id(m.id), after = nullable(m.after, id), before = nullable(m.before, id)
+    if (Object.keys(m).length !== 3 || !elements.get(target) || revisions.get(target) === 1) return invalid()
+    unique([target, ...[after, before].filter(i => i !== null)])
+    return { id: target, after, before }
+  })
+  unique(moves.map(m => m.id))
   actor(r.actor)
   str(r.summary)
   str(r.occurred_at)
-  return { type, cursor: revision(Number(rawId)), board_revision: revision(r.board_revision), operation_id: id(r.operation_id), elements, revisions, created_ids }
+  return { type, cursor: revision(Number(rawId)), board_revision: revision(r.board_revision), operation_id: id(r.operation_id), elements, revisions, created_ids, moves }
 }
 
 export class BoardFailure extends Error {
@@ -157,10 +168,10 @@ export async function watch(board: string, p: string, after: number, link: Abort
     }
   } finally { clearTimeout(idle) }
 }
-export async function renderPng(board: string, version: number, signal: AbortSignal) {
-  const response = await checked(await fetch(`${boardUrl(board)}/render.png?version=${version}`, { signal }))
-  const match = /^"board-(\d+)-png-v1"$/.exec(response.headers.get('ETag') ?? '')
+export async function renderPng(board: string, revision: number, signal: AbortSignal) {
+  const response = await checked(await fetch(`${boardUrl(board)}/render.png?revision=${revision}`, { signal }))
+  const match = /^"board-revision-(\d+)-png-v1"$/.exec(response.headers.get('ETag') ?? '')
   const board_revision = match ? integer(Number(match[1])) : invalid()
-  if (board_revision !== version || response.headers.get('Content-Type') !== 'image/png') throw new Error('board image is stale')
+  if (board_revision !== revision || response.headers.get('Content-Type') !== 'image/png') throw new Error('board image is stale')
   return { board_revision, blob: await response.blob() }
 }

@@ -243,7 +243,7 @@ def imported_history(events, turns):
     return [
         dict(
             fact,
-            forward_json="{}",
+            forward_json=storage._json(storage.operation_fact({}, [])),
             inverse_json=None,
             revisions_json="{}",
             closure_json="{}",
@@ -1527,7 +1527,7 @@ async def _live_verify(client, since):
                 "render_png",
                 f"{path}/render.png",
                 png=True,
-                params={"version": revision},
+                params={"revision": revision},
             )
         require(await _live_inventory(client) == boards, "board_inventory_changed")
     await _live_presence(client, probe, boards[probe], before)
