@@ -1,7 +1,7 @@
 // Every keyboard shortcut the app binds, in one table: the `?` help, the key hints (sidebar tips, palette foot,
 // search box) and aria-keyshortcuts all read it, and the single-key hotkeys match against it. `keys` are
 // `KeyboardEvent.key` values, each one alone a way to do `what`; `mod` adds ⌘ on a Mac, ctrl elsewhere; `meta` always uses the Meta key.
-// web/test/shell.test.ts checks that every key a keydown handler compares is in this table.
+// web/test/shell.test.ts checks that bound keys have one owner: help or the blocked canvas list.
 export type Shortcut = { keys: string[]; what: string; mod?: true | 'meta' }
 
 export const shortcuts = {
@@ -40,7 +40,6 @@ export const shortcuts = {
   },
   board: {
     save: { keys: ['s'], mod: true, what: 'retry saving canvas changes' },
-    image: { keys: ['9'], what: 'show why canvas images are unavailable' },
   },
   tasks: {
     save: { keys: ['Enter'], mod: true, what: 'save the form' },
@@ -51,6 +50,26 @@ export const shortcuts = {
     close: { keys: ['Escape'], what: 'close' },
   },
 } satisfies Record<string, Record<string, Shortcut>>
+
+export const boardBlockedChords: readonly {
+  key: string; code: string; mod?: true; shift?: boolean; alt?: true; action: string; feedback: string
+}[] = [
+  { key: '[', code: 'BracketLeft', mod: true, shift: false, action: 'send backward', feedback: 'layer order is fixed in this release' },
+  { key: ']', code: 'BracketRight', mod: true, shift: false, action: 'bring forward', feedback: 'layer order is fixed in this release' },
+  { key: '[', code: 'BracketLeft', mod: true, shift: true, action: 'send to back', feedback: 'layer order is fixed in this release' },
+  { key: ']', code: 'BracketRight', mod: true, shift: true, action: 'bring to front', feedback: 'layer order is fixed in this release' },
+  { key: '[', code: 'BracketLeft', mod: true, alt: true, action: 'send to back (Mac)', feedback: 'layer order is fixed in this release' },
+  { key: ']', code: 'BracketRight', mod: true, alt: true, action: 'bring to front (Mac)', feedback: 'layer order is fixed in this release' },
+  { key: '9', code: 'Digit9', action: 'insert image', feedback: 'images are not supported on this board' },
+  { key: 'Delete', code: 'Delete', mod: true, action: 'reset canvas', feedback: 'resetting the canvas is not supported on this board' },
+  { key: 'Backspace', code: 'Backspace', mod: true, action: 'reset canvas', feedback: 'resetting the canvas is not supported on this board' },
+  { key: '0', code: 'Digit0', action: 'select eraser', feedback: 'use the canvas toolbar to select the eraser' },
+  { key: 'e', code: 'KeyE', action: 'select eraser', feedback: 'use the canvas toolbar to select the eraser' },
+  { key: 'o', code: 'KeyO', action: 'select ellipse', feedback: 'use the canvas toolbar to select the ellipse tool' },
+  { key: 'q', code: 'KeyQ', action: 'toggle tool lock', feedback: 'use the canvas toolbar to lock the active tool' },
+  // Bare slash is reserved for page search elsewhere, not an Excalidraw command on this canvas.
+  { key: '/', code: 'Slash', action: 'suppress page search on canvas', feedback: 'use Find on canvas to search this board' },
+]
 
 export const mac = () => /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '')
 

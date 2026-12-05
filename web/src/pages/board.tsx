@@ -4,8 +4,8 @@ import type { ExcalidrawElement } from '@excalidraw/excalidraw/element/types'
 import '@excalidraw/excalidraw/index.css'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useParams } from 'react-router'
-import { shortcuts } from '../shortcuts'
-import { elbowNotice, imageNotice, layerNotice, linkNotice } from '../boardScene'
+import { boardBlockedChords, shortcuts } from '../shortcuts'
+import { elbowNotice, imageNotice, linkNotice } from '../boardScene'
 import { Dialog, openDialog } from '../Dialog'
 import { renderPng, type Change } from './boardApi'
 import { BoardSession } from './boardSession'
@@ -15,14 +15,13 @@ import './board.css'
 Object.assign(FONT_FAMILY, { 'Noto Sans': BOARD_FONT_FAMILY })
 const font = new FontFace('Noto Sans', `url(${boardFont.href})`)
 document.fonts.add(font)
-const canvasActions = { loadScene: false, saveToActiveFile: false, export: false, saveAsImage: false, toggleTheme: false, toggleHyperlink: false, bringForward: false, bringToFront: false, sendBackward: false, sendToBack: false } as NonNullable<NonNullable<ExcalidrawProps['UIOptions']>['canvasActions']>
+const canvasActions = { changeViewBackgroundColor: false, clearCanvas: false, loadScene: false, saveToActiveFile: false, export: false, saveAsImage: false, toggleTheme: false, toggleHyperlink: false, bringForward: false, bringToFront: false, sendBackward: false, sendToBack: false } as NonNullable<NonNullable<ExcalidrawProps['UIOptions']>['canvasActions']>
 const editorOptions = { tools: { image: false }, canvasActions } as const
-const restricted = new Set(['0', 'o', 'e', 'q', '/'])
 const spreadsheetNotice = 'spreadsheet paste is not supported on this board'
-const blockedNotices = new Set([layerNotice, linkNotice, imageNotice, elbowNotice, spreadsheetNotice])
+const blockedNotices = new Set([linkNotice, imageNotice, elbowNotice, spreadsheetNotice, ...boardBlockedChords.map(chord => chord.feedback)])
 const blockedNoticeDuration = 6000
 
-// Excalidraw inserts pasted images and mixed HTML before calling onPaste.
+// The pinned editor calls onPaste before any clipboard or drop insertion.
 function unsupportedElements(elements: readonly unknown[]): string | undefined {
   let issue: string | undefined
   for (const element of elements) {
@@ -34,11 +33,12 @@ function unsupportedElements(elements: readonly unknown[]): string | undefined {
   return issue
 }
 
-function transferIssue(data: DataTransfer) {
+function transferIssue(data: DataTransfer | null | undefined) {
+  if (!data) return
   if (data.files.length || [...data.items].some(item => item.kind === 'file') || data.types.some(type => type.startsWith('image/'))) return imageNotice
   const text = data.getData('text/plain').trim()
   if (/^<svg\b/i.test(text)) return imageNotice
-  if (/^(?:https?:\/\/|mailto:|www\.)\S+$/i.test(text)) return linkNotice
+  if (data.getData('text/uri-list').split(/\r?\n/).some(line => line.trim() && !line.trimStart().startsWith('#'))) return linkNotice
   const html = data.getData('text/html')
   if (html) {
     const template = document.createElement('template')
@@ -46,11 +46,6 @@ function transferIssue(data: DataTransfer) {
     if (template.content.querySelector('img[src], svg, picture')) return imageNotice
     if (template.content.querySelector('a[href]')) return linkNotice
   }
-  if (!text.startsWith('{')) return
-  try {
-    const clipboard = JSON.parse(text)
-    if (['excalidraw', 'excalidraw/clipboard', 'excalidraw-api/clipboard'].includes(clipboard?.type) && Array.isArray(clipboard.elements)) return unsupportedElements(clipboard.elements)
-  } catch { /* ordinary text is handled by the editor */ }
 }
 
 export function Component() {
@@ -158,16 +153,7 @@ function BoardEditor({ id }: { id: string }) {
         <button className="button" disabled={view.saving} title="discard unsaved board changes" onClick={() => session.recover('reload')}>reload and discard draft</button>
       </div>
     </section> : (view.issue || view.transport === 'resync' || view.transport === 'disconnected') && <section className="board-recovery"><p role="alert">{view.issue ?? 'live updates disconnected; draft stays here'}</p><div className="board-actions">{view.transport === 'resync' || view.transport === 'disconnected' ? <button className="button" onClick={session.reconnect}>reconnect</button> : view.dirty ? <button className="button" onClick={session.retry}>retry</button> : <button className="button" ref={blockedNotice ? dismissButton : undefined} tabIndex={blockedNotice ? 0 : undefined} onClick={blockedNotice ? dismissBlockedNotice : session.dismiss}>dismiss</button>}</div></section>}
-    <section className="board-canvas" aria-label="board canvas" onPointerUpCapture={() => session.setGesture(false)} onPointerCancelCapture={() => session.setGesture(false)} onPointerLeave={() => session.point(null)} onDropCapture={event => {
-      event.preventDefault(); event.stopPropagation()
-      session.notice(transferIssue(event.dataTransfer) ?? linkNotice)
-    }} onPasteCapture={event => {
-      if (event.target instanceof HTMLElement && event.target.closest('textarea, input:not([type="radio"]), [contenteditable="true"]')) return
-      const issue = transferIssue(event.clipboardData)
-      if (issue) {
-        event.preventDefault(); event.stopPropagation(); session.notice(issue)
-      }
-    }} onClickCapture={event => {
+    <section className="board-canvas" aria-label="board canvas" onPointerUpCapture={() => session.setGesture(false)} onPointerCancelCapture={() => session.setGesture(false)} onPointerLeave={() => session.point(null)} onClickCapture={event => {
       if (!(event.target instanceof Element)) return
       // Excalidraw 0.18.1 does not offer a public action veto for these controls.
       const linkMenu = event.target.closest('.context-menu [data-testid="hyperlink"]')
@@ -185,16 +171,19 @@ function BoardEditor({ id }: { id: string }) {
       const key = event.key.toLowerCase()
       const mod = event.metaKey || event.ctrlKey
       const save = mod && shortcuts.board.save.keys.includes(key)
-      const notice = mod && (event.code === 'BracketLeft' || event.code === 'BracketRight') ? layerNotice : !mod && shortcuts.board.image.keys.includes(key) ? imageNotice : null
-      if (notice || (!mod && restricted.has(key)) || save) {
+      const blocked = boardBlockedChords.find(chord => Boolean(chord.mod) === mod &&
+        (chord.alt || chord.shift !== undefined
+          ? event.code === chord.code && event.altKey === Boolean(chord.alt) && (chord.shift === undefined || event.shiftKey === chord.shift)
+          : key === chord.key.toLowerCase()))
+      if (blocked || save) {
         event.preventDefault(); event.stopPropagation()
-        if (notice) session.notice(notice)
-        else if (save) session.retry()
+        if (blocked) session.notice(blocked.feedback)
+        else session.retry()
       }
     }}>
       <Excalidraw excalidrawAPI={attach} initialData={initialData} onChange={changed} onPointerUpdate={({ button, pointer }) => { session.setGesture(button === 'down'); session.point({ x: pointer.x, y: pointer.y }) }} theme={dark ? 'dark' : 'light'} zenModeEnabled autoFocus UIOptions={editorOptions} validateEmbeddable={() => false}
-        onPaste={data => {
-          const issue = unsupportedElements(data.elements ?? []) ?? (data.spreadsheet ? spreadsheetNotice : undefined)
+        onPaste={(data, event) => {
+          const issue = transferIssue(event?.clipboardData) ?? unsupportedElements(data.elements ?? []) ?? (data.spreadsheet ? spreadsheetNotice : undefined)
           if (issue) session.notice(issue)
           return !issue
         }} />

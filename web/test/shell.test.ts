@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import { paletteOptions } from '../src/AppShell'
-import { shortcuts } from '../src/shortcuts'
+import { boardBlockedChords, shortcuts, type Shortcut } from '../src/shortcuts'
 import { shellQuote } from '../src/pages/artifactCommands'
 
 test('shellQuote makes any filename one inert shell word', () => {
@@ -29,7 +29,7 @@ test('palette searches hand the exact trimmed text to activity and artifacts eve
   expect([...artifacts.searchParams]).toEqual([['q', 'a&b #1 ü+?'], ['everywhere', '1']])
 })
 
-// Every key a keydown handler compares, in the help table, so the `?` help cannot drift from the bound keys.
+// Every compared key has an owner; blocked canvas chords are not advertised as help.
 // Tab, Home, End and Space are the standard keys of menus, tabs and the resize handle; `=` is `+` without shift.
 test('every bound key is in the shortcut table', () => {
   const { readdirSync, readFileSync } = require('node:fs') as typeof import('node:fs')
@@ -54,5 +54,19 @@ test('every bound key is in the shortcut table', () => {
   // The scan still finds the handlers it guards.
   for (const key of ['j', 'Escape', 'Enter', 'ArrowLeft', '+', '0']) expect(bound).toContain(key)
   const documented = new Set([...Object.values(shortcuts).flatMap((group) => Object.values(group).flatMap((shortcut) => shortcut.keys)), 'Tab', 'Home', 'End', ' ', '='])
+  const blocked = new Set(boardBlockedChords.map(chord => chord.key.toLowerCase()))
+  // Raw comparisons must use the help table. A blocked key may only be read through the chord list,
+  // not a separate literal in a canvas handler; the rest of the app can use the same key in another scope.
   expect([...bound].filter((key) => !documented.has(key))).toEqual([])
+  const boardSource = readFileSync(`${dir}pages/board.tsx`, 'utf8')
+  expect([...boardSource.matchAll(/\bkey\s*[!=]=?=\s*(['"])(.+?)\1/g)]
+    .map(([, , key]) => key).filter(key => blocked.has(key.toLowerCase()))).toEqual([])
+  // SearchField owns bare slash only on pages that mount that field, not on Board's canvas.
+  const { search: _pageSearch, ...global } = shortcuts.everywhere
+  const canvasHelp: Shortcut[] = [...Object.values(global), ...Object.values(shortcuts.board)]
+  const chords = boardBlockedChords.map(({ key, mod, shift, alt }) => `${Boolean(mod)}:${Boolean(alt)}:${shift ?? '*'}:${key.toLowerCase()}`)
+  expect(new Set(chords).size).toBe(chords.length)
+  expect(boardBlockedChords.filter(chord => canvasHelp.some(help =>
+    Boolean(help.mod) === Boolean(chord.mod) && !chord.alt && chord.shift !== true &&
+    help.keys.some(key => key.toLowerCase() === chord.key.toLowerCase())))).toEqual([])
 })

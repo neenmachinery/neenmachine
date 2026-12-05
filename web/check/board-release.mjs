@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { chromium, webkit } from 'playwright'
+import { boardBlockedChords } from '../src/shortcuts.ts'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
 const dist = join(root, 'web/dist')
@@ -49,7 +50,6 @@ const rect = {
 const imageNotice = 'images are not supported on this board'
 const linkNotice = 'links are not supported on this board'
 const elbowNotice = 'elbow arrows cannot be created or reshaped on this board'
-const layerNotice = 'layer order is fixed in this release'
 const canvas = page => page.locator('.excalidraw canvas.interactive').first()
 const revision = (page, n) => page.locator('.board-title').getByText(`revision ${n}`, { exact: true }).waitFor()
 const feedback = (page, text) => page.getByRole('alert').getByText(text, { exact: true })
@@ -75,7 +75,7 @@ async function fixture(origin, elements) {
     const { presence: _presence, ...scene } = await request(`/${id}/scene`)
     return scene
   }
-  await apply(elements.map(element => ({ op: 'add', element })))
+  if (elements.length) await apply(elements.map(element => ({ op: 'add', element })))
   return { url: `${origin}/board/${id}`, id, apply, stored }
 }
 
@@ -93,6 +93,8 @@ async function checkBoard(browser, origin, elements, mobile, test) {
     if (text === 'Permissions policy violation: unload is not allowed in this document.' || text === 'board check: unload registered') warnings.push(text)
   })
   await page.addInitScript(() => {
+    // Force the native file-input route before the editor detects picker support.
+    delete window.showOpenFilePicker
     const add = window.addEventListener
     window.addEventListener = function (type, ...args) {
       if (type === 'unload') console.info('board check: unload registered')
@@ -102,8 +104,9 @@ async function checkBoard(browser, origin, elements, mobile, test) {
   try {
     await page.goto(board.url)
     await canvas(page).waitFor()
-    await revision(page, 1)
-    await rendered(page)
+    await revision(page, elements.length ? 1 : 0)
+    if (elements.length) await rendered(page)
+    else await page.getByText('empty canvas · choose a tool to start', { exact: true }).waitFor()
     assert.deepEqual(warnings, [], 'board registered a deprecated unload listener or emitted its policy warning')
     await test(page, board)
     assert.deepEqual(warnings, [])
@@ -141,13 +144,82 @@ async function unchanged(page, stored, action, text, close = () => dismiss(page)
   }
 }
 
-async function transfer(page, { text, html, file, type = 'paste' }) {
-  const { observed, prevented } = await canvas(page).evaluate((target, { text, html, file, type }) => {
+async function namedControls(page, state) {
+  // Base UI exposes dialog-edge sentinels as buttons to trap VoiceOver focus on WebKit/macOS: /tasks?view=tickets&id=NM-45.
+  const guard = '[data-base-ui-focus-guard]'
+  const invalid = await page.locator(guard).evaluateAll((nodes, selector) => nodes.filter(node => {
+    const sentinel = `span${selector}[data-type="inside"][tabindex="0"]`
+    const dialog = '.dialog[role="dialog"][aria-modal="true"][data-base-ui-focusable]'
+    const before = node.previousElementSibling
+    const after = node.nextElementSibling
+    return !node.matches(sentinel) || node.hasChildNodes() ||
+      !(after?.matches(dialog) && after.nextElementSibling?.matches(sentinel) ||
+        before?.matches(dialog) && before.previousElementSibling?.matches(sentinel))
+  }).map(node => node.outerHTML), guard)
+  assert.deepEqual(invalid, [], `${state}: only paired Base UI guards immediately flanking a dialog may be excluded`)
+  for (const role of ['button', 'link', 'option', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'radio', 'checkbox', 'switch', 'textbox', 'combobox', 'slider', 'spinbutton', 'tab']) {
+    const controls = page.getByRole(role).and(page.locator(`:visible:not(${guard})`))
+    const named = page.getByRole(role, { name: /\S/ })
+    assert.equal(await controls.and(named).count(), await controls.count(), `${state}: every exposed ${role} needs an accessible name`)
+  }
+}
+
+async function imageSurface(page) {
+  await page.getByRole('button', { name: 'view board image', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'board image', exact: true })
+  await dialog.waitFor()
+  await namedControls(page, 'board image open')
+  await dialog.getByRole('link', { name: /download/i }).waitFor()
+  await namedControls(page, 'board image ready')
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'hidden' })
+}
+
+async function menuMatrix(page, { stored }) {
+  const trigger = page.getByTestId('main-menu-trigger')
+  assert.equal(await trigger.isVisible(), false, 'Board zen CSS must keep the editor menu out of the user flow')
+  assert.equal(await trigger.and(page.getByRole('button', { name: 'main menu', exact: true, includeHidden: true })).count(), 1,
+    'main menu button must have an accessible name')
+  await namedControls(page, 'board canvas')
+  // Dispatch only to audit the otherwise hidden fallback; no product route opens it.
+  const open = () => trigger.dispatchEvent('click')
+  const menu = page.locator('.excalidraw .dropdown-menu')
+  await unchanged(page, stored, async () => {
+    await open()
+    await menu.getByRole('button', { name: 'Find on canvas', exact: true }).waitFor()
+    assert.equal(await menu.getByRole('button').count(), 2, 'only Find and Help are allowed in the editor menu')
+    assert.equal(await menu.getByRole('link').count(), 3)
+    for (const [name, href] of [['GitHub', 'https://github.com/excalidraw/excalidraw'], ['X', 'https://x.com/excalidraw'], ['Discord', 'https://discord.gg/UexuTaE']]) {
+      assert.equal(await menu.getByRole('link', { name, exact: true }).getAttribute('href'), href)
+    }
+    await namedControls(page, 'editor menu')
+    await menu.getByRole('button', { name: 'Help', exact: true }).click()
+    const help = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Help', exact: true }) })
+    await help.waitFor()
+    await namedControls(page, 'editor help')
+    if (await help.getByRole('button', { name: 'Close', exact: true }).count()) await help.getByRole('button', { name: 'Close', exact: true }).click()
+    else await page.keyboard.press('Escape')
+    await help.waitFor({ state: 'hidden' })
+    await open()
+    await menu.getByRole('button', { name: 'Find on canvas', exact: true }).click()
+    const search = page.getByRole('textbox', { name: 'Find text on canvas...', exact: true })
+    await search.fill('no match')
+    await namedControls(page, 'editor search')
+    await search.press('Escape')
+    await search.waitFor({ state: 'hidden' })
+  }, undefined, async () => {})
+  console.log('  editor fallback: only Find, Help and external links; unchanged; controls named')
+}
+
+async function transfer(page, { text, html, uri, file, type = 'paste' }) {
+  const { observed, prevented } = await canvas(page).evaluate((target, { text, html, uri, file, type }) => {
     const data = new DataTransfer()
     if (text) data.setData('text/plain', text)
     if (html) data.setData('text/html', html)
+    if (uri) data.setData('text/uri-list', uri)
     if (file) data.items.add(new File(['image fixture'], 'fixture.png', { type: 'image/png' }))
-    const options = { bubbles: true, cancelable: true, composed: true }
+    const box = target.getBoundingClientRect()
+    const options = { bubbles: true, cancelable: true, composed: true, clientX: box.x + box.width / 2 + 230, clientY: box.y + box.height / 2 }
     const event = type === 'paste'
       ? new ClipboardEvent('paste', { ...options, clipboardData: data })
       : new DragEvent('drop', { ...options, dataTransfer: data })
@@ -155,23 +227,196 @@ async function transfer(page, { text, html, file, type = 'paste' }) {
     document.addEventListener(type, e => { observed = e === event }, { capture: true, once: true })
     target.dispatchEvent(event)
     return { observed, prevented: event.defaultPrevented }
-  }, { text, html, file, type })
-  assert(observed && prevented, `${type} did not reach the board capture handler`)
+  }, { text, html, uri, file, type })
+  assert(observed && prevented, `${type} did not reach the board transfer handler`)
+}
+
+const clip = (...elements) => JSON.stringify({ type: 'excalidraw/clipboard', elements, files: {} })
+const pasteURL = 'https://www.youtube.com/watch?v=board-proof'
+
+async function transferAt(page, route, data) {
+  const box = await canvas(page).boundingBox()
+  const x = box.x + box.width / 2 + 230
+  const y = box.y + box.height / 2
+  if (route !== 'context menu') {
+    await page.mouse.click(x, y)
+    await transfer(page, { ...data, type: route === 'drop' ? 'drop' : 'paste' })
+    return
+  }
+  // Substitute clipboard contents only; real clicks exercise the asynchronous read action.
+  await page.evaluate(data => {
+    window.boardClipboardReads = 0
+    const parts = Object.entries({ 'text/plain': data.text, 'text/html': data.html, 'text/uri-list': data.uri, 'image/png': data.file ? 'fixture' : undefined }).filter(([, value]) => value)
+    Object.defineProperty(navigator.clipboard, 'read', { configurable: true, value: async () => {
+      window.boardClipboardReads++
+      return [{ types: parts.map(([mime]) => mime), getType: async mime => new Blob([parts.find(([key]) => key === mime)[1]], { type: mime }) }]
+    } })
+  }, data)
+  await page.mouse.click(x, y, { button: 'right' })
+  const menu = page.locator('.context-menu')
+  const paste = menu.getByRole('button', { name: /^Paste (?:Cmd|Ctrl)\+V$/ })
+  await paste.waitFor()
+  await namedControls(page, 'canvas context menu')
+  await paste.click()
+  assert.equal(await page.evaluate(() => window.boardClipboardReads), 1)
+}
+
+async function targetedAdd(page, { id, stored }, action, checkPaint) {
+  const before = await stored()
+  const beforePixels = await pixels(page)
+  const applies = []
+  const record = request => { if (request.url().endsWith(`/${id}/apply`)) applies.push(request.postDataJSON()) }
+  page.on('request', record)
+  try {
+    await action()
+    await revision(page, before.revision + 1)
+    const after = await stored()
+    assert.equal(after.revision, before.revision + 1)
+    assert.equal(after.elements.length, before.elements.length + 1)
+    const { element, revision: elementRevision } = after.elements.at(-1)
+    assert.equal(elementRevision, 1)
+    assert.deepEqual(after.elements.slice(0, -1), before.elements)
+    assert.equal(applies.length, 1)
+    assert.deepEqual(applies[0].operations, [{ op: 'add', element }])
+    assert(!('link' in element) && !('customData' in element))
+    await checkPaint?.(element)
+    assert.notDeepEqual(await pixels(page), beforePixels)
+    const history = await page.request.get(`${new URL(page.url()).origin}/board/api/boards/${id}/history`)
+    assert(history.ok())
+    const { items: [latest] } = await history.json()
+    assert.equal(latest.board_revision, after.revision)
+    assert.deepEqual(latest.touched_ids, [element.id])
+    assert.equal(latest.can_undo, true)
+    await page.reload()
+    await revision(page, after.revision)
+    await rendered(page)
+    assert.deepEqual(await stored(), after)
+    assert.equal(applies.length, 1)
+    return element
+  } finally {
+    page.off('request', record)
+  }
+}
+
+async function pasteRoutes(browser, origin) {
+  let canonical
+  for (const route of ['context menu', 'keyboard', 'drop']) {
+    await checkBoard(browser, origin, [rect], false, async (page, board) => {
+      const { id: _id, x: _x, y: _y, ...element } = await targetedAdd(page, board, () => transferAt(page, route, { text: pasteURL }))
+      assert.equal(element.type, 'text')
+      assert.equal(element.text, pasteURL)
+      assert.equal(element.originalText, pasteURL)
+      canonical ??= element
+      assert.deepEqual(element, canonical, `${route}: all canonical fields match except id and position`)
+      for (const [name, data, notice] of [
+        ['HTML anchor', { text: pasteURL, html: `<a href="${pasteURL}">video</a>` }, linkNotice],
+        ['URI list', { text: pasteURL, uri: `# address\r\n${pasteURL}` }, linkNotice],
+        ['linked mark', { text: clip({ ...rect, link: pasteURL }) }, linkNotice],
+        ['embeddable', { text: clip({ ...rect, type: 'embeddable' }) }, linkNotice],
+        ['image file', { file: true }, imageNotice],
+        ['mixed HTML image', { text: 'text', html: '<p>text<img src="data:image/png;base64,aA=="></p>' }, imageNotice],
+        ['elbow', { text: clip({ ...rect, type: 'arrow', elbowed: true, points: [[0, 0], [15, 15]] }) }, elbowNotice],
+      ]) {
+        await unchanged(page, board.stored, () => transferAt(page, route, data), notice)
+        console.log(`  ${route} ${name}: exact unsupported feedback; unchanged`)
+      }
+      console.log(`  ${route} plain URL: same canonical text as context menu; one targeted add, history, revision, reload`)
+    })
+  }
+}
+
+async function libraryAdd(page, board) {
+  await page.keyboard.press('Meta+f')
+  const search = page.getByRole('textbox', { name: 'Find text on canvas...', exact: true })
+  await search.waitFor()
+  await namedControls(page, 'keyboard Search')
+  await page.getByRole('tab', { name: 'Library', exact: true }).click()
+  const panel = page.getByRole('tabpanel')
+  await panel.waitFor()
+  const libraryMenu = panel.getByRole('button', { name: 'Library: Menu', exact: true })
+  assert.equal(await libraryMenu.and(panel.getByTestId('dropdown-menu-button')).count(), 1, 'empty Library menu trigger needs its localized name')
+  await namedControls(page, 'empty Library')
+  await libraryMenu.click()
+  await namedControls(page, 'Library menu')
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByTestId('lib-dropdown--load').click(),
+  ])
+  const source = { ...rect, customData: { board: { semanticId: 'fixture', part: 'body' } } }
+  await chooser.setFiles({ name: 'fixture.excalidrawlib', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({
+    type: 'excalidrawlib', version: 2, libraryItems: [{ id: 'fixture', status: 'unpublished', created: 1, elements: [source] }],
+  })) })
+  const item = page.locator('.library-unit__active .library-unit__dragger').first()
+  await item.waitFor()
+  assert.equal(await libraryMenu.count(), 1, 'populated Library menu trigger keeps its name')
+  await namedControls(page, 'populated Library')
+  const bounds = ({ x, y, width, height, strokeWidth }) => ({
+    left: x - strokeWidth / 2, right: x + width + strokeWidth / 2,
+    top: y - strokeWidth / 2, bottom: y + height + strokeWidth / 2,
+  })
+  const occupied = (await board.stored()).elements.map(({ element }) => bounds(element))
+  // Library clicks insert at the viewport center; initial fit centers the occupied scene.
+  const centerX = (Math.min(...occupied.map(b => b.left)) + Math.max(...occupied.map(b => b.right))) / 2
+  const centerY = (Math.min(...occupied.map(b => b.top)) + Math.max(...occupied.map(b => b.bottom))) / 2
+  const expected = bounds({ ...source, x: centerX - source.width / 2, y: centerY - source.height / 2 })
+  assert(occupied.every(b => expected.right < b.left || expected.left > b.right || expected.bottom < b.top || expected.top > b.bottom),
+    `Library insertion must clear all occupied bounds: ${JSON.stringify({ expected, occupied })}`)
+
+  const zoom = parseInt(await page.getByRole('button', { name: 'reset zoom', exact: true }).innerText(), 10) / 100
+  const sample = after => page.locator('.board-canvas canvas.static').evaluate(async (c, { w, h, colors, after }) => {
+    // The first callback lets any queued canvas render run; the second is after a paint opportunity.
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    const box = c.getBoundingClientRect()
+    const left = (box.width - w) / 2
+    const top = (box.height - h) / 2
+    if (left <= 0 || top <= 0 || box.left + left < 0 || box.top + top < 0 ||
+        box.left + left + w > innerWidth || box.top + top + h > innerHeight) {
+      throw new Error(`Library paint region must fit inside the canvas and viewport (${after ? 'after' : 'before'} add)`)
+    }
+    const xScale = c.width / box.width
+    const yScale = c.height / box.height
+    const data = c.getContext('2d').getImageData(Math.floor(left * xScale), Math.floor(top * yScale),
+      Math.ceil(w * xScale), Math.ceil(h * yScale)).data
+    const counts = [0, 0]
+    let background = 0
+    for (let i = 0; i < data.length; i += 4) {
+      const rgb = (data[i] << 16) | (data[i + 1] << 8) | data[i + 2]
+      if (rgb === 0xffffff) background++
+      for (const [index, color] of colors.entries()) if (rgb === color) counts[index]++
+    }
+    return { counts, background, area: data.length / 4 }
+  }, {
+    // Include antialiased edges despite the zoom control rounding to an integer percent.
+    w: (expected.right - expected.left) * zoom + 4, h: (expected.bottom - expected.top) * zoom + 4,
+    colors: [source.backgroundColor, source.strokeColor].map(color => parseInt(color.slice(1), 16)), after,
+  })
+  const before = await sample(false)
+  assert.equal(before.background, before.area, 'Library insert region must be clear white background before add')
+  const element = await targetedAdd(page, board, () => item.click(), async inserted => {
+    assert.deepEqual(bounds(inserted), expected, 'Library tile must land in the measured clear region')
+    const after = await sample(true)
+    assert.notDeepEqual(after, before, 'Library insert region must visibly change after add')
+    assert(after.counts.every(count => count > 0), `Library region needs expected fill and stroke pixels: ${JSON.stringify(after)}`)
+    console.log(`  Library paint: ${JSON.stringify({ occupied, inserted: expected, before, after })}`)
+  })
+  assert.equal(element.type, source.type)
+  assert.notEqual(element.id, source.id)
+  console.log('  Library tile: one canonical targeted add without copied metadata; history and reload verified')
 }
 
 const canvasFocus = page => page.locator('.board-canvas :focus').elementHandle({ timeout })
 
-async function pressAtBoard(page, key, code, { meta = false, shift = false } = {}) {
+async function pressAtBoard(page, key, code, { meta = false, ctrl = false, shift = false, alt = false } = {}) {
   const active = await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 160))
   assert(await page.locator('.board-canvas :focus').count(), `${key}: focus outside canvas: ${active}`)
   await page.evaluate(() => { window.boardReleaseKeys.length = 0 })
   await page.keyboard.press(key)
-  const events = await page.evaluate(() => window.boardReleaseKeys.filter(({ code }) => !['MetaLeft', 'ShiftLeft'].includes(code)))
+  const events = await page.evaluate(() => window.boardReleaseKeys.filter(({ code }) => !['MetaLeft', 'ControlLeft', 'ShiftLeft', 'AltLeft'].includes(code)))
   console.log(`  ${key} native capture: ${JSON.stringify(events)}`)
   const { target, ...event } = events[0] ?? {}
   assert.equal(events.length, 1, `${key}: expected exactly one non-modifier keydown at board capture`)
   assert.equal(target, active, `${key}: native key target must be the focused board element`)
-  assert.deepEqual(event, { code, meta, shift, ctrl: false, alt: false, trusted: true })
+  assert.deepEqual(event, { code, meta, shift, ctrl, alt, trusted: true })
 }
 
 async function blockedMatrix(page, { stored }) {
@@ -193,13 +438,14 @@ async function blockedMatrix(page, { stored }) {
         meta: event.metaKey, shift: event.shiftKey, ctrl: event.ctrlKey, alt: event.altKey, trusted: event.isTrusted })
     }, true)
   })
-  for (const [key, code, text, modifiers, route] of [
-    ['Meta+BracketLeft', 'BracketLeft', layerNotice, { meta: true }, 'button'],
-    ['Meta+BracketRight', 'BracketRight', layerNotice, { meta: true }, 'Escape'],
-    ['Meta+Shift+BracketLeft', 'BracketLeft', layerNotice, { meta: true, shift: true }, 'button'],
-    ['Meta+Shift+BracketRight', 'BracketRight', layerNotice, { meta: true, shift: true }, 'button'],
-    ['9', 'Digit9', imageNotice, {}, 'timeout'],
-  ]) {
+  const chords = boardBlockedChords.flatMap(({ key, code, mod, shift, alt, action, feedback }) =>
+    (mod ? ['Meta', 'Control'] : ['']).flatMap(modifier =>
+      (mod && shift === undefined ? [false, true] : [Boolean(shift)]).map(shiftKey => ({
+        key: [modifier, alt && 'Alt', shiftKey && 'Shift', alt || shift !== undefined ? code : key].filter(Boolean).join('+'), code,
+        action, feedback, modifiers: { meta: modifier === 'Meta', ctrl: modifier === 'Control', shift: shiftKey, alt: Boolean(alt) },
+        route: modifier === 'Meta' && action === 'bring forward' ? 'Escape' : !mod && action === 'insert image' ? 'timeout' : 'button',
+      }))))
+  for (const { key, code, action, feedback: text, modifiers, route } of chords) {
     const close = async () => {
       if (route === 'Escape') {
         await page.getByRole('button', { name: 'dismiss', exact: true }).focus()
@@ -211,9 +457,12 @@ async function blockedMatrix(page, { stored }) {
         assert(await page.getByRole('button', { name: 'dismiss', exact: true }).evaluate(button => button === document.activeElement), 'timeout must remove a focused dismiss button')
       }
     }
-    await unchanged(page, stored, () => pressAtBoard(page, key, code, modifiers), text, close)
+    await unchanged(page, stored, async () => {
+      await pressAtBoard(page, key, code, modifiers)
+      assert(await origin.evaluate(target => target === document.activeElement), `${key}: blocked chord must retain exact canvas focus`)
+    }, text, close)
     assert(await origin.evaluate(target => target === document.activeElement), `${key}: ${route} must return exact canvas focus`)
-    console.log(`  ${key}: ${text}; ${route} returns exact focus; unchanged`)
+    console.log(`  ${key}: ${action}; ${text}; ${route} returns exact focus; unchanged`)
   }
   const palette = page.getByRole('dialog', { name: 'go to a page or search' })
   const openPalette = async () => {
@@ -228,6 +477,7 @@ async function blockedMatrix(page, { stored }) {
     console.log(`  Cmd+K capture: ${JSON.stringify(recipients)}`)
     assert.deepEqual(recipients, { shell: [{ trusted: true, meta: true, prevented: true, stopped: true, focusedTarget: true }], board: [] })
     await palette.waitFor()
+    await namedControls(page, 'page palette')
     assert.equal(await page.locator('.excalidraw-hyperlinkContainer').count(), 0)
     assert.equal(await feedback(page, linkNotice).count(), 0)
   }
@@ -245,15 +495,16 @@ async function blockedMatrix(page, { stored }) {
   }
   await unchanged(page, stored, async () => {
     await page.mouse.click(box.x + box.width / 2 + 70, box.y + box.height / 2, { button: 'right' })
-    await page.locator('.context-menu [data-testid="hyperlink"] button').click()
+    const link = page.locator('.context-menu [data-testid="hyperlink"] button')
+    await link.waitFor()
+    await namedControls(page, 'element context menu')
+    await link.click()
     assert.equal(await page.locator('.excalidraw-hyperlinkContainer').count(), 0)
   }, linkNotice)
   console.log('  element context menu Add link: rejected; unchanged')
-  const clip = (...elements) => JSON.stringify({ type: 'excalidraw/clipboard', elements, files: {} })
   const linked = { ...rect, link: 'https://example.invalid/' }
   const elbow = { ...rect, type: 'arrow', elbowed: true, points: [[0, 0], [15, 15]] }
   for (const [name, data, text] of [
-    ['URL paste', { text: linked.link }, linkNotice],
     ['HTML link paste', { text: 'link', html: `<a href="${linked.link}">link</a>` }, linkNotice],
     ['linked clipboard', { text: clip(linked) }, linkNotice],
     ['embedded clipboard', { text: clip({ ...rect, type: 'embeddable' }) }, linkNotice],
@@ -315,6 +566,8 @@ async function elbowConversion(page, { stored }, mobile) {
   }
   await page.locator('.excalidraw button:is([title="Edit"],[aria-label="Edit"])').click()
   const propertiesLink = page.getByRole('button', { name: 'Add link', exact: true })
+  await propertiesLink.waitFor()
+  await namedControls(page, 'phone Edit')
   await unchanged(page, stored, async () => {
     await propertiesLink.click()
     assert.equal(await page.locator('.excalidraw-hyperlinkContainer').count(), 0)
@@ -350,6 +603,13 @@ async function selectiveUndo(page, { id, apply, stored }) {
   await page.mouse.up()
   const editAlert = page.getByRole('alert').filter({ hasText: 'changes overlap. your draft is kept.' })
   await editAlert.getByText('changes overlap. your draft is kept.', { exact: true }).waitFor()
+  await namedControls(page, 'edit conflict')
+  const names = ['Stroke width: Thin', 'Stroke width: Bold', 'Stroke width: Extra bold',
+    'Stroke style: Solid', 'Stroke style: Dashed', 'Stroke style: Dotted',
+    'Sloppiness: Architect', 'Sloppiness: Artist', 'Sloppiness: Cartoonist', 'Edges: Sharp', 'Edges: Round',
+    'Selection', 'Rectangle', 'Diamond', 'Ellipse', 'Arrow', 'Line', 'Draw', 'Text', 'Eraser']
+  assert.equal(await page.getByRole('radio').and(page.locator(':visible')).count(), names.length)
+  for (const name of names) assert.equal(await page.getByRole('radio', { name, exact: true }).count(), 1, `edit conflict: ${name}`)
   assert.equal(await editAlert.locator('.board-revisions li').innerText(), 'mark · revision 2 → 3')
   assert.equal(peerEdit.revision, 5)
   assert.deepEqual(await stored(), peerEdit)
@@ -379,6 +639,8 @@ async function selectiveUndo(page, { id, apply, stored }) {
   await revision(page, 6)
   await page.getByRole('button', { name: 'history', exact: true }).click()
   const target = page.locator('.board-history > li').filter({ hasText: ' · revision 6 · ' })
+  await target.waitFor()
+  await namedControls(page, 'board history')
   const undoPath = `**/boards/${id}/operations/*/undo`
   let beforeUndo
   await page.route(undoPath, async route => {
@@ -415,6 +677,7 @@ async function selectiveUndo(page, { id, apply, stored }) {
   assert.equal(items.find(item => item.board_revision === 6).can_undo, false)
   const unavailable = target.getByRole('button', { name: 'undo unavailable' })
   await unavailable.waitFor()
+  await namedControls(page, 'history conflict')
   assert(await unavailable.isDisabled())
   await page.keyboard.press('Escape')
   await page.getByRole('dialog', { name: 'board history' }).waitFor({ state: 'hidden' })
@@ -468,6 +731,12 @@ ${origin} {
     console.log(engine.name())
     const browser = await engine.launch({ timeout })
     try {
+      await pasteRoutes(browser, origin)
+      await checkBoard(browser, origin, [rect, { ...rect, id: 'far-mark', x: rect.x + 5 * rect.width, y: rect.y + 4 * rect.height }], false, libraryAdd)
+      await checkBoard(browser, origin, [rect], false, imageSurface)
+      await checkBoard(browser, origin, [rect], false, menuMatrix)
+      await checkBoard(browser, origin, [rect], true, menuMatrix)
+      await checkBoard(browser, origin, [], false, async page => namedControls(page, 'empty canvas'))
       await checkBoard(browser, origin, [rect, { ...rect, id: 'overlap', x: 180, backgroundColor: '#ffc9c9' }], false, blockedMatrix)
       await checkBoard(browser, origin, [rect], false, feedbackNoSteal)
       await checkBoard(browser, origin, [rect], false, (page, board) => elbowConversion(page, board, false))
