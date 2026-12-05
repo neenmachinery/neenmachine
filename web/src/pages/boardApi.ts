@@ -1,4 +1,4 @@
-import type { LayoutItem, SemanticDocument } from '../boardLayout'
+import type { LocalLayout, SemanticDocument } from '../boardLayout'
 
 export type Turn = { state: 'human' | 'agent_waiting' | 'agent_active'; turn_id: string | null; agent: string | null }
 export type BoardSummary = { id: string; title: string; version: number; updated_at: string; turn: Turn }
@@ -11,11 +11,7 @@ export type BoardDocument = {
   turn: Turn
   elements: Record<string, unknown>[]
   structure: SemanticDocument
-  layout: {
-    anchor?: { x: number; y: number } | null
-    items: LayoutItem[]
-    bounds: { min_x: number; min_y: number; max_x: number; max_y: number } | null
-  }
+  layout: LocalLayout
   change_cursor: number
   image: { media_type: 'image/png'; url: string; warnings: unknown[] }
 }

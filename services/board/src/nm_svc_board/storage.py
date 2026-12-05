@@ -5,13 +5,14 @@ import math
 import sqlite3
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from uuid import uuid4
 
 from nm_core.db import connect
 
-from .layout import local_layout, place
+from .layout import local_layout
 from .model import Author, BoardError
-from .render import image_warnings, semantic_elements
+from .render import image_warnings, render_png
 from .scene import Bounds, element_bounds, validate_scene
 from .semantic import emit, parse
 
@@ -190,14 +191,66 @@ def _summary(row: sqlite3.Row, turn: sqlite3.Row | None) -> dict:
     }
 
 
+@lru_cache(maxsize=8)
+def _legacy_projection(
+    board_id: str, version: int, structure: str, human: str, layout: str
+) -> str:
+    try:
+        return _json(
+            local_layout(
+                board_id,
+                json.loads(structure),
+                json.loads(human),
+                json.loads(layout).get("anchor"),
+            )
+        )
+    except BoardError as exc:
+        if exc.body["code"] not in {
+            "layout_quality_failed",
+            "board_too_large",
+            "invalid_scene",
+        }:
+            raise
+        return _json(
+            {
+                **_EMPTY_LAYOUT,
+                "warning": {
+                    **exc.body,
+                    "code": "legacy_projection_failed",
+                    "cause": exc.body["code"],
+                    "recovery": "Hand the board to an agent to apply a smaller or simplified outline.",
+                },
+            }
+        )
+
+
+def _project_document(snapshot: dict) -> dict:
+    layout = snapshot["layout"]
+    if layout["items"] and "elements" not in layout:
+        layout = json.loads(
+            _legacy_projection(
+                snapshot["id"],
+                snapshot["version"],
+                _json(snapshot["structure"]),
+                _json(snapshot["elements"]),
+                _json(layout),
+            )
+        )
+        snapshot["layout"] = layout
+        snapshot["image"]["warnings"] = image_warnings(
+            snapshot["elements"] + layout.get("elements", [])
+        )
+        if "warning" in layout:
+            snapshot["image"]["warnings"].append(layout["warning"])
+    return snapshot
+
+
 def _document(db: sqlite3.Connection, row: sqlite3.Row) -> dict:
     turn = _open_turn(db, row["id"])
     elements = json.loads(row["human_scene_json"])
     structure = json.loads(row["structure_json"])
     layout = json.loads(row["layout_json"])
-    warnings = image_warnings(
-        elements + semantic_elements(row["id"], structure, layout)
-    )
+    warnings = image_warnings(elements + layout.get("elements", []))
     return {
         **_summary(row, turn),
         "elements": elements,
@@ -332,7 +385,8 @@ def create_board(title: str, author: Author) -> dict:
             },
         )
         _record(db, board_id, 1, "board_created", author, now)
-        return _document(db, _board(db, board_id))
+        snapshot = _document(db, _board(db, board_id))
+    return _project_document(snapshot)
 
 
 def list_boards(limit: int, offset: int) -> dict:
@@ -352,10 +406,11 @@ def list_boards(limit: int, offset: int) -> dict:
 
 def get_document(board_id: str) -> dict:
     with _transaction() as db:
-        return _document(db, _board(db, board_id))
+        snapshot = _document(db, _board(db, board_id))
+    return _project_document(snapshot)
 
 
-def _overlap(elements: list[dict], layout: dict) -> None:
+def _combined_extent(elements: list[dict], layout: dict) -> None:
     semantic = layout.get("bounds")
     if not semantic:
         return
@@ -381,29 +436,6 @@ def _overlap(elements: list[dict], layout: dict) -> None:
             413,
             "board_too_large",
             f"combined board measures {math.ceil(combined.width + 96)} × {math.ceil(combined.height + 96)} CSS pixels including padding; the limit is 4096 × 4096.",
-        )
-    reserved = Bounds(
-        semantic_bounds.min_x - 64,
-        semantic_bounds.min_y - 64,
-        semantic_bounds.max_x + 64,
-        semantic_bounds.max_y + 64,
-    )
-    conflicts = []
-    for element in elements:
-        bounds = element_bounds(element)
-        if (
-            bounds.min_x < reserved.max_x
-            and bounds.max_x > reserved.min_x
-            and bounds.min_y < reserved.max_y
-            and bounds.max_y > reserved.min_y
-        ):
-            conflicts.append(element["id"])
-    if conflicts:
-        raise BoardError(
-            409,
-            "scene_overlaps_agent_layer",
-            "human elements overlap the reserved agent region; move or undo those marks, then retry.",
-            fields={"element_ids": conflicts},
         )
 
 
@@ -433,7 +465,9 @@ def save_human(board_id: str, version: int, raw_elements, author: Author) -> dic
                 "the agent owns this board turn; wait, take it back, or undo before editing.",
                 current,
             )
-        _overlap(elements, json.loads(row["layout_json"]))
+        layout = json.loads(row["layout_json"])
+        if "elements" in layout:
+            _combined_extent(elements, layout)
         next_version, now = version + 1, _now(row["updated_at"])
         result = db.execute(
             "UPDATE boards SET version = ?, human_scene_json = ?, updated_at = ?, updated_by = ?, updated_login = ? WHERE id = ? AND version = ?",
@@ -456,7 +490,8 @@ def save_human(board_id: str, version: int, raw_elements, author: Author) -> dic
                 _summary(latest, _open_turn(db, board_id)),
             )
         _record(db, board_id, next_version, "human_saved", author, now)
-        return _document(db, _board(db, board_id))
+        snapshot = _document(db, _board(db, board_id))
+    return _project_document(snapshot)
 
 
 def render_source(board_id: str, version: int) -> list[dict]:
@@ -469,57 +504,48 @@ def render_source(board_id: str, version: int) -> list[dict]:
                 f"board changed since version {version}; read version {row['version']} before retrying.",
                 _summary(row, _open_turn(db, board_id)),
             )
-        elements = json.loads(row["human_scene_json"])
-        structure = json.loads(row["structure_json"])
-        layout = json.loads(row["layout_json"])
-        return elements + semantic_elements(board_id, structure, layout)
+        snapshot = _document(db, row)
+    snapshot = _project_document(snapshot)
+    warning = snapshot["layout"].get("warning")
+    if warning:
+        raise BoardError(
+            422,
+            warning["code"],
+            warning["detail"],
+            fields={
+                key: value
+                for key, value in warning.items()
+                if key not in {"code", "detail"}
+            },
+        )
+    return snapshot["elements"] + snapshot["layout"].get("elements", [])
 
 
 def read_board(board_id: str) -> dict:
-    with _transaction() as db:
-        row = _board(db, board_id)
-        elements = json.loads(row["human_scene_json"])
-        kinds = {
-            kind: sum(element["type"] == kind for element in elements)
-            for kind in ("freedraw", "text", "frame")
-        }
-        shapes = sum(
-            element["type"] in {"rectangle", "ellipse", "diamond", "line", "arrow"}
-            for element in elements
-        )
-        return {
-            "id": row["id"],
-            "title": row["title"],
-            "version": row["version"],
-            "change_cursor": _cursor(db),
-            "turn": _turn(_open_turn(db, board_id)),
-            "human_summary": {
-                "freedraw": kinds["freedraw"],
-                "text": kinds["text"],
-                "shapes": shapes,
-                "frames": kinds["frame"],
-                "text_content": [
-                    element["text"] if element["type"] == "text" else element["name"]
-                    for element in elements
-                    if element["type"] == "text"
-                    or element["type"] == "frame"
-                    and element.get("name")
-                ],
+    snapshot = get_document(board_id)
+    elements = snapshot["elements"]
+    return {
+        **{
+            key: snapshot[key]
+            for key in ("id", "title", "version", "change_cursor", "turn", "image")
+        },
+        "human_summary": {
+            **{
+                kind: sum(e["type"] == kind for e in elements)
+                for kind in ("freedraw", "text", "frame")
             },
-            "structure_text": emit(json.loads(row["structure_json"])),
-            "image": {
-                "media_type": "image/png",
-                "url": f"/board/api/boards/{board_id}/render.png?version={row['version']}",
-                "warnings": image_warnings(
-                    elements
-                    + semantic_elements(
-                        board_id,
-                        json.loads(row["structure_json"]),
-                        json.loads(row["layout_json"]),
-                    )
-                ),
-            },
-        }
+            "shapes": sum(
+                e["type"] in {"rectangle", "ellipse", "diamond", "line", "arrow"}
+                for e in elements
+            ),
+            "text_content": [
+                e["text"] if e["type"] == "text" else e["name"]
+                for e in elements
+                if e["type"] == "text" or e["type"] == "frame" and e.get("name")
+            ],
+        },
+        "structure_text": emit(snapshot["structure"]),
+    }
 
 
 def _require_version(db: sqlite3.Connection, row: sqlite3.Row, version: int) -> None:
@@ -594,7 +620,8 @@ def handoff(board_id: str, version: int, author: Author) -> dict:
             (next_version, now, author.name, author.login, board_id),
         )
         _record(db, board_id, next_version, "agent_handoff", author, now)
-        return _document(db, _board(db, board_id))
+        snapshot = _document(db, _board(db, board_id))
+    return _project_document(snapshot)
 
 
 def _named_turn(db: sqlite3.Connection, board_id: str, turn_id: str) -> sqlite3.Row:
@@ -632,7 +659,8 @@ def claim(board_id: str, turn_id: str, version: int, author: Author) -> dict:
             (next_version, now, author.name, author.login, board_id),
         )
         _record(db, board_id, next_version, "agent_claimed", author, now)
-        return _document(db, _board(db, board_id))
+        snapshot = _document(db, _board(db, board_id))
+    return _project_document(snapshot)
 
 
 def apply_structure(
@@ -656,7 +684,12 @@ def apply_structure(
             )
         _agent(initial_turn, author)
     document = parse(structure_text)
-    local = local_layout(document)
+    elements = json.loads(initial["human_scene_json"])
+    prior = json.loads(initial["layout_json"]).get("anchor")
+    layout = local_layout(board_id, document, elements, prior)
+    _combined_extent(elements, layout)
+    if layout["items"]:
+        render_png(elements + layout["elements"], check_candidate=True)
     with _transaction(write=True) as db:
         row = _board(db, board_id)
         _require_version(db, row, version)
@@ -669,10 +702,6 @@ def apply_structure(
                 _summary(row, _open_turn(db, board_id)),
             )
         _agent(turn, author)
-        elements = json.loads(row["human_scene_json"])
-        prior = json.loads(row["layout_json"]).get("anchor")
-        layout = place(local, elements, prior)
-        _overlap(elements, layout)
         next_version, now = version + 1, _now(row["updated_at"])
         db.execute(
             "UPDATE boards SET version=?,structure_json=?,layout_json=?,updated_at=?,updated_by=?,updated_login=? WHERE id=? AND version=?",
@@ -739,7 +768,8 @@ def finish(
             event_turn_id=turn_id,
             summary=summary,
         )
-        return _document(db, _board(db, board_id))
+        snapshot = _document(db, _board(db, board_id))
+    return _project_document(snapshot)
 
 
 def take_back(board_id: str, turn_id: str, version: int, author: Author) -> dict:
@@ -781,7 +811,8 @@ def take_back(board_id: str, turn_id: str, version: int, author: Author) -> dict
             now,
             event_turn_id=turn_id,
         )
-        return _document(db, _board(db, board_id))
+        snapshot = _document(db, _board(db, board_id))
+    return _project_document(snapshot)
 
 
 def undo(board_id: str, turn_id: str, version: int, author: Author) -> dict:
@@ -832,7 +863,8 @@ def undo(board_id: str, turn_id: str, version: int, author: Author) -> dict:
             now,
             event_turn_id=turn_id,
         )
-        return _document(db, _board(db, board_id))
+        snapshot = _document(db, _board(db, board_id))
+    return _project_document(snapshot)
 
 
 def _semantic_changes(base: dict, current: dict) -> list[dict[str, str]]:

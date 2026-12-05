@@ -1,4 +1,4 @@
-import { CaptureUpdateAction, Excalidraw, restoreElements } from '@excalidraw/excalidraw'
+import { CaptureUpdateAction, Excalidraw, FONT_FAMILY, restoreElements } from '@excalidraw/excalidraw'
 import type { ExcalidrawImperativeAPI, ExcalidrawProps } from '@excalidraw/excalidraw/types'
 import '@excalidraw/excalidraw/index.css'
 import { type MouseEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -7,14 +7,19 @@ import { isHumanElementType, semanticLabel, AGENT_ID_PREFIX } from '../boardScen
 import { Dialog, openDialog } from '../Dialog'
 import type { BoardDocument, BoardTurnHistory, HistoryEvent, ReviewChange } from './boardApi'
 import { type BoardView, createBoardSession, emptyBoardView } from './boardSession'
+import { boardFont, BOARD_FONT_FAMILY } from '../boardFont'
 import './board.css'
+
+// The v1 picker stays unchanged; only compiled text uses the pinned face.
+Object.assign(FONT_FAMILY, { 'Noto Sans': BOARD_FONT_FAMILY })
+const compiledFont = new FontFace('Noto Sans', `url(${boardFont.href})`)
+globalThis.document.fonts.add(compiledFont)
 
 type BoardModal = 'history' | 'handoff' | 'take-back' | 'undo' | null
 type BoardTab = 'change' | 'outline' | 'history'
 const DISABLED_CANVAS_KEYS = new Set(['3', '4', '5', '6', '9', '0', 'd', 'o', 'a', 'l', 'e', 'f', 'k', 'h', 'q', '/'])
 // Excalidraw's action registry accepts action names here, though 0.18.1 omits hyperlink from its CanvasActions type.
 const CANVAS_ACTIONS = { loadScene: false, saveToActiveFile: false, export: false, saveAsImage: false, toggleTheme: false, hyperlink: false } as NonNullable<NonNullable<ExcalidrawProps['UIOptions']>['canvasActions']>
-const systemTheme = () => window.matchMedia('(prefers-color-scheme: dark)')
 const activeToolAllowed = (type: string) => type === 'selection' || isHumanElementType(type)
 const agent = (element: Record<string, unknown>) => String(element.id).startsWith(AGENT_ID_PREFIX)
 
@@ -33,13 +38,15 @@ function BoardEditor({ id }: { id: string }) {
   const [focusedChanges, setFocusedChanges] = useState<string[]>([])
   const [selected, setSelected] = useState<string[]>([])
   const [zoom, setZoom] = useState(1)
-  const [theme, setTheme] = useState(() => systemTheme().matches ? 'dark' as const : 'light' as const)
   const api = useRef<ExcalidrawImperativeAPI>(null)
   const historyButton = useRef<HTMLButtonElement>(null)
   const [viewport, setViewport] = useState({ x: 0, y: 0, zoom: 1 })
   const activeScene = useRef<BoardView['scene'] | null>(null)
   const canvasSignature = useRef('')
   const appliedScene = useRef(scene)
+  const fitted = useRef(false)
+  const [fontReady, setFontReady] = useState(false)
+  useEffect(() => { void compiledFont.load().then(() => setFontReady(true), () => setFontReady(true)) }, [])
   const minimap = [...draft, ...scene.filter(agent)]
   const review = history?.turns.find(turn => turn.state === 'waiting' || turn.state === 'active' || (turn.state === 'finished' && (turn.changes !== null || turn.undo_unavailable_reason !== null)))
   const reviewChanges = review?.changes ?? []
@@ -49,15 +56,10 @@ function BoardEditor({ id }: { id: string }) {
     const owner = createBoardSession(id, setView)
     session.current = owner
     const visible = () => { if (globalThis.document.visibilityState === 'visible') owner.reconnect() }
-    const media = systemTheme()
-    const syncTheme = () => setTheme(media.matches ? 'dark' : 'light')
-    syncTheme()
-    media.addEventListener('change', syncTheme)
     window.addEventListener('online', owner.reconnect); window.addEventListener('offline', owner.reconnect)
     globalThis.document.addEventListener('visibilitychange', visible)
     return () => {
       owner.dispose(); session.current = null
-      media.removeEventListener('change', syncTheme)
       window.removeEventListener('online', owner.reconnect); window.removeEventListener('offline', owner.reconnect)
       globalThis.document.removeEventListener('visibilitychange', visible)
     }
@@ -71,14 +73,23 @@ function BoardEditor({ id }: { id: string }) {
   const locked = useMemo(() => initialData.elements.filter(agent).map(element => ({ ...element })), [initialData])
   const captureApi = useCallback((next: ExcalidrawImperativeAPI) => { api.current = next }, [])
   useLayoutEffect(() => {
-    if (appliedScene.current === scene || !api.current) return
+    if (appliedScene.current === scene || !api.current || !fontReady) return
     appliedScene.current = scene
     activeScene.current = null
     api.current.updateScene({ elements: initialData.elements, captureUpdate: CaptureUpdateAction.NEVER })
     api.current.history.clear()
-  }, [initialData, scene])
+
+  }, [initialData, scene, fontReady])
 
   const onCanvasChange: NonNullable<ExcalidrawProps['onChange']> = (elements, state) => {
+    if (!fitted.current && fontReady && elements.length && state.width && state.height) {
+      fitted.current = true
+      const mobile = state.width <= 700
+      api.current?.scrollToContent(elements.filter(e => !e.isDeleted), {
+        fitToViewport: true, maxZoom: 1, viewportZoomFactor: .94, animate: false,
+        canvasOffsets: mobile ? { top: 38, bottom: 110, left: 8, right: 8 } : { top: 64, bottom: 48, left: 48, right: 48 },
+      })
+    }
     if (!activeToolAllowed(state.activeTool.type)) api.current?.setActiveTool({ type: 'selection' })
     const admissible = (e: (typeof elements)[number]) => e.isDeleted || canonicalIds.has(e.id) || (isHumanElementType(e.type) && e.link == null && e.customData == null)
     const liveAgent = elements.filter(agent)
@@ -136,6 +147,7 @@ function BoardEditor({ id }: { id: string }) {
         <button ref={historyButton} className="button ghost" onClick={event => openHistory(event, 'history')}>history</button>
       </div>
     </header>
+    {document.layout.warning && <p className="board-recovery" role="status">{document.layout.warning.detail} {document.layout.warning.recovery}</p>}
     {review && <section className="board-review" aria-label="latest agent review">
       {review.state === 'finished' ? <>
         <p><strong>{review.agent ?? 'agent'}</strong>{review.changes === null ? ' item diff unavailable' : <> changed {reviewChanges.length} {reviewChanges.length === 1 ? 'item' : 'items'} in {review.apply_count} {review.apply_count === 1 ? 'update' : 'updates'}</>}{review.summary ? <> · {review.summary}</> : null}</p>
@@ -171,7 +183,7 @@ function BoardEditor({ id }: { id: string }) {
         onPaste={data => !data.spreadsheet && !data.elements?.some(e => !isHumanElementType(e.type) || ('link' in e && e.link != null) || ('customData' in e && e.customData != null))}
         onPointerUpdate={({ button }) => session.current?.pointer(button === 'down')}
         autoFocus
-        theme={theme}
+        theme="light"
         viewModeEnabled={readOnly || handingOff}
         zenModeEnabled
         UIOptions={{ tools: { image: false }, canvasActions: CANVAS_ACTIONS }}

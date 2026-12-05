@@ -1,0 +1,37 @@
+{
+  "intent": "Compare the update and handoff paths in aligned columns while preserving accents and explicit line breaks.",
+  "request": {
+    "id": "compare-unicode",
+    "pattern": "compare",
+    "seed": 37,
+    "items": [
+      {
+        "id": "a",
+        "kind": "node",
+        "text": "Entrée rapide\nMode guidé",
+        "lane": 0,
+        "role": "note"
+      },
+      {
+        "id": "b",
+        "kind": "node",
+        "text": "Révision manuelle",
+        "lane": 1,
+        "role": "note"
+      },
+      {
+        "id": "c",
+        "kind": "node",
+        "text": "Équipe déjà prête",
+        "lane": 0
+      },
+      {
+        "id": "d",
+        "kind": "node",
+        "text": "Équipe à prévenir",
+        "lane": 1
+      }
+    ]
+  },
+  "human": []
+}

@@ -1,0 +1,55 @@
+{
+  "intent": "Follow two parallel handoff paths with edge bindings and a readable labeled handoff.",
+  "request": {
+    "id": "lanes-connections",
+    "pattern": "lanes",
+    "seed": 37,
+    "items": [
+      {
+        "id": "heading",
+        "kind": "heading",
+        "text": "Two ways to ship"
+      },
+      {
+        "id": "a",
+        "kind": "node",
+        "text": "Author changes",
+        "lane": 0
+      },
+      {
+        "id": "b",
+        "kind": "node",
+        "text": "File a hotfix",
+        "lane": 1,
+        "role": "risk"
+      },
+      {
+        "id": "c",
+        "kind": "node",
+        "text": "Review changes",
+        "lane": 0
+      },
+      {
+        "id": "d",
+        "kind": "node",
+        "text": "Verify the fix",
+        "lane": 1,
+        "role": "risk"
+      },
+      {
+        "id": "e1",
+        "kind": "connection",
+        "from": "a",
+        "to": "c",
+        "label": "queue"
+      },
+      {
+        "id": "e2",
+        "kind": "connection",
+        "from": "b",
+        "to": "d"
+      }
+    ]
+  },
+  "human": []
+}

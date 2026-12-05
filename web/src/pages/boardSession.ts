@@ -1,4 +1,4 @@
-import { AGENT_ID_PREFIX, canonicalizeHumanElements, compileAgentElements } from '../boardScene'
+import { AGENT_ID_PREFIX, canonicalizeHumanElements } from '../boardScene'
 import {
   type BoardDocument, type BoardFailure, type BoardHistory, getBoard, getBoardHistory,
   handoffBoard, isBoardEvent, isResetEvent, saveBoard, takeBackBoard, undoBoard,
@@ -88,7 +88,7 @@ export function createBoardSession(id: string, render: (view: BoardView) => void
   async function install(next: BoardDocument, replace = false, announce = '') {
     if (next.version < version()) throw new Error('the server returned an older board.')
     if (!replace && next.version === version()) return false
-    const scene = [...next.elements, ...await compileAgentElements(id, next.structure, next.layout)]
+    const scene = [...next.elements, ...(next.layout.elements ?? [])]
     if (signal.aborted) return false
     if (!replace && dirty()) { replacement = next; conflict(); return false }
     saved = revision; replacement = undefined; lastSignature = signature(next.elements)

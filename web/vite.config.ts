@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 
 export default defineConfig({
+  server: { fs: { allow: ['.', '../services/board/src/nm_svc_board/assets/fonts'] } },
   plugins: [react()],
   build: {
     // The entry is a <script>, which Vite's preload check does not see: it would add a modulepreload for the
