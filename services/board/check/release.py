@@ -24,6 +24,7 @@ from contextlib import ExitStack, closing, contextmanager
 from itertools import count, product
 from pathlib import Path
 from string import Template
+from types import MappingProxyType
 
 from nm_core import config
 from nm_svc_board import collaboration, layout, migration, render, scene, storage
@@ -79,6 +80,52 @@ THRESHOLDS = (
 
 class CheckFailed(Exception):
     pass
+
+
+# Reserve these statuses for fixed guarded-child checks, not launcher errors.
+_CHILD_CHECKS = MappingProxyType(
+    {
+        80: "candidate_revision",
+        81: "candidate_imports",
+        82: "source_config",
+        83: "source_sandbox",
+        84: "source_files",
+        85: "source_read_only",
+        86: "private_paths",
+        87: "online_backup",
+        88: "v1_inventory",
+        89: "v1_schema",
+        90: "integrity",
+        91: "migration",
+        92: "v2_inventory",
+        93: "board_list_urls",
+        94: "history_mapping",
+        95: "testing_board",
+        96: "canonical_elements",
+        97: "complete_elements",
+        98: "element_metadata",
+        99: "semantic_elements",
+        100: "legacy_group_facts",
+        101: "semantic_relationships",
+        102: "relationships",
+        103: "production_render",
+        104: "candidate_metrics",
+        105: "idempotence",
+        106: "report_allowlist",
+        107: "private_report",
+        108: "wal_vfs",
+    }
+)
+_UNEXPECTED = "unexpected_or_interrupted"
+
+
+def _guarded_exit(command, *args):
+    try:
+        return command(*args)
+    except CheckFailed as exc:
+        return next(
+            (code for code, name in _CHILD_CHECKS.items() if exc.args == (name,)), 1
+        )
 
 
 def require(condition, check):
@@ -774,7 +821,7 @@ def _sandbox_verified(source):
 
 def _sandbox_run(source, python_args, *, timeout):
     with (
-        check("source_sandbox"),
+        check(_UNEXPECTED),
         tempfile.TemporaryDirectory(prefix="board-sandbox-") as work,
     ):
         profile = Path(work) / "source.sb"
@@ -812,11 +859,13 @@ def _sandbox_run(source, python_args, *, timeout):
             env={**os.environ, "_NM_BOARD_RELEASE_SANDBOX": "1"},
         ) as child:
             try:
-                require(child.wait(timeout=timeout) == 0, "source_sandbox")
+                status = child.wait(timeout=timeout)
             except (KeyboardInterrupt, subprocess.TimeoutExpired):
                 child.terminate()
                 child.wait()
-                raise
+                raise CheckFailed(_UNEXPECTED) from None
+        if status:
+            raise CheckFailed(_CHILD_CHECKS.get(status, _UNEXPECTED))
 
 
 def _synthetic_backup(source, target):
@@ -947,7 +996,8 @@ def _probe_args(function, *paths):
         """
 import runpy, sys
 from pathlib import Path
-runpy.run_path(sys.argv[1])[sys.argv[2]](*map(Path, sys.argv[3:]))
+driver = runpy.run_path(sys.argv[1])
+sys.exit(driver["_guarded_exit"](driver[sys.argv[2]], *map(Path, sys.argv[3:])))
 """,
         str(Path(__file__).resolve()),
         function,
@@ -1230,8 +1280,10 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGHUP, interrupted)
     try:
+        if os.environ.get("_NM_BOARD_RELEASE_SANDBOX") == "1":
+            sys.exit(_guarded_exit(main))
         sys.exit(main())
     except CheckFailed as exc:
         sys.exit(f"release check failed: {exc}")
     except (Exception, KeyboardInterrupt):  # noqa: BLE001 - Fail closed without private diagnostics.
-        sys.exit("release check failed: unexpected_or_interrupted")
+        sys.exit(f"release check failed: {_UNEXPECTED}")

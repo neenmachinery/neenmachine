@@ -1078,6 +1078,111 @@ def test_release_accepts_checkpointed_source(
         assert all(report[flag] is True for flag in driver["FLAGS"])
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires macOS sandbox-exec")
+@pytest.mark.parametrize(
+    ("fault", "expected"),
+    [
+        ("source_files", "source_files"),
+        ("source_read_only", "source_read_only"),
+        ("source_sandbox", "source_sandbox"),
+        ("private_paths", "private_paths"),
+        ("online_backup", "online_backup"),
+        ("migration", "migration"),
+        ("production_render", "production_render"),
+        ("history_mapping", "history_mapping"),
+        ("idempotence", "idempotence"),
+        ("private_report", "private_report"),
+        ("PRIVATE_UNKNOWN_CHECK", "unexpected_or_interrupted"),
+        ("status", "unexpected_or_interrupted"),
+        ("signal", "unexpected_or_interrupted"),
+        ("interrupt", "unexpected_or_interrupted"),
+        ("exception", "unexpected_or_interrupted"),
+        ("profile", "unexpected_or_interrupted"),
+    ],
+)
+def test_rehearse_scrubs_guarded_child_status(
+    source, tmp_path, monkeypatch, capfd, fault, expected
+):
+    path, _, _ = source
+    config = tmp_path / "PRIVATE_CONFIG"
+    config.mkdir(mode=0o700)
+    env = config / ".env"
+    env.touch(mode=0o600)
+    env.write_text(f"NM_DATA_DIR={path.parent.parent}\n")
+    scratch = tmp_path / "PRIVATE_SCRATCH"
+    scratch.mkdir(mode=0o700)
+    monkeypatch.delenv("_NM_BOARD_RELEASE_SANDBOX", raising=False)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(DRIVER),
+            "rehearse",
+            "--config-root",
+            str(config),
+            "--scratch",
+            str(scratch),
+            "--revision",
+            REVISION,
+        ],
+    )
+    driver = runpy.run_path(str(DRIVER))
+    globals_ = driver["main"].__globals__
+    monkeypatch.setitem(globals_, "prove_revision", lambda _: REVISION)
+    monkeypatch.setitem(globals_, "prove_wal_vfs", lambda: None)
+    popen = subprocess.Popen
+
+    def launch(command, **kwargs):
+        if fault == "profile":
+            Path(command[2]).write_text("(PRIVATE_INVALID_PROFILE)")
+        # Inject at the guarded command, after the real CLI has entered the child.
+        return popen(
+            [
+                *command[:5],
+                "-c",
+                """
+import os, runpy, signal, sys
+fault, private_path = sys.argv[1:3]
+sys.argv = sys.argv[3:]
+def fail(frame, event, arg):
+    if frame.f_code.co_name == '_source_command':
+        frame.f_globals['prove_revision'] = lambda _: sys.argv[-1]
+    if frame.f_code.co_name == '_guarded_command':
+        sys.settrace(None)
+        print(private_path, flush=True)
+        print('PRIVATE_CHILD_CONTENT', file=sys.stderr, flush=True)
+        if fault == 'status':
+            sys.exit(79)
+        if fault == 'signal':
+            os.kill(os.getpid(), signal.SIGKILL)
+        if fault == 'interrupt':
+            os.kill(os.getpid(), signal.SIGTERM)
+        if fault == 'exception':
+            raise RuntimeError(private_path)
+        if fault == 'source_sandbox':
+            frame.f_globals['_sandbox_verified'] = lambda _: False
+            return
+        raise frame.f_globals['CheckFailed'](fault)
+sys.settrace(fail)
+runpy.run_path(sys.argv[0], run_name='__main__')
+""",
+                fault,
+                str(path),
+                *command[5:],
+            ],
+            **kwargs,
+        )
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    paths = driver["_wal_paths"](path)
+    before = [driver["_file_state"](p) for p in paths]
+    with pytest.raises(driver["CheckFailed"], match=f"^{expected}$"):
+        driver["main"]()
+    assert capfd.readouterr() == ("", "")
+    assert [driver["_file_state"](p) for p in paths] == before
+    assert not list(scratch.iterdir())
+
+
 @pytest.mark.parametrize(
     ("suffix", "status"),
     [
