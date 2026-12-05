@@ -1,0 +1,259 @@
+"""One-time stopped-service cutover. The integration head never calls migrate at startup."""
+
+import json
+import re
+import sqlite3
+from contextlib import closing
+from functools import lru_cache
+
+from . import storage
+from .layout import canonical_ids, compose_cluster, compose_context
+from .model import BoardError
+from .render import render_png
+from .scene import canonical_scene
+
+_STAGE = "v2_stage_"
+_V1_TABLES = ("boards", "board_turns", "board_events", "board_changes")
+_STAGE_SCHEMA = re.sub(
+    r"\b(?:boards|board_elements|board_operations)\b",
+    lambda m: _STAGE + m[0],
+    storage.ELEMENT_SCHEMA,
+)
+
+
+def _run(db, schema):
+    for statement in schema.split(";"):
+        if statement.strip():
+            db.execute(statement)
+
+
+def _schema(db):
+    return {
+        (kind, name, table, re.sub(r'"(\w+)"', r"\1", sql) if sql else None)
+        for kind, name, table, sql in db.execute(
+            "SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'"
+        )
+    }
+
+
+@lru_cache(maxsize=1)
+def _known():
+    with closing(sqlite3.connect(":memory:")) as db:
+        _run(db, storage._SCHEMA)
+        v1 = _schema(db)
+        _run(db, _STAGE_SCHEMA)
+        staging = _schema(db)
+    with closing(sqlite3.connect(":memory:")) as db:
+        _run(db, storage.ELEMENT_SCHEMA)
+        return v1, staging, _schema(db)
+
+
+def _install(db):
+    for table in reversed(_V1_TABLES):
+        db.execute(f"DROP TABLE {table}")
+    for table in storage.ELEMENT_TABLES:
+        db.execute(f"ALTER TABLE {_STAGE}{table} RENAME TO {table}")
+
+
+def _semantic(document):
+    if document["format"] != "board/v1":
+        raise _failed("unknown stored semantic format")
+    items = []
+    for item in document["items"]:
+        kind = item["kind"]
+        if kind in ("group", "connection"):
+            items.append(item)
+            continue
+        result = {
+            "kind": kind,
+            "id": item["id"],
+            "text": item["text"] if kind == "text" else item["label"],
+        }
+        if item["parent"] != "root":
+            result["parent"] = item["parent"]
+        if kind == "container":
+            result.update(
+                pattern="flow" if item["direction"] == "right" else "stack",
+                horizontal=item["direction"] == "right",
+            )
+        elif kind == "node":
+            result["shape"] = {"box": "rectangle", "database": "rectangle"}.get(
+                item["shape"], item["shape"]
+            )
+        items.append(result)
+    return items
+
+
+def _failed(detail):
+    return BoardError(503, "board_migration_failed", detail)
+
+
+def _convert(row):
+    human, _ = canonical_scene(json.loads(row["human_scene_json"]))
+    items = _semantic(json.loads(row["structure_json"]))
+    generated = []
+    if items:
+        anchor = json.loads(row["layout_json"]).get("anchor")
+        request = {
+            "id": f"m_{row['id']}",
+            "items": items,
+            "pattern": "flow"
+            if any(i["kind"] == "connection" for i in items)
+            else "cluster",
+        }
+        result = compose_cluster(
+            request,
+            compose_context(human, [anchor["x"], anchor["y"]] if anchor else None),
+        )
+        ids = {e["customData"]["board"]["semanticId"] for e in result["elements"]}
+        if ids != {item["id"] for item in items if item["kind"] != "group"}:
+            raise _failed("compositor lost semantic content")
+        generated = canonical_ids(
+            result["elements"], row["id"], request, {e["id"] for e in human}
+        )
+    scene, _ = canonical_scene([*human, *generated])
+    return scene, len(human)
+
+
+def _stage(db, boards, events, open_turns, scenes):
+    for table in reversed(storage.ELEMENT_TABLES):
+        db.execute(f"DROP TABLE IF EXISTS {_STAGE}{table}")
+    _run(db, _STAGE_SCHEMA)
+    for row in boards:
+        board_id = row["id"]
+        storage._insert(
+            db,
+            _STAGE + "boards",
+            {
+                **{
+                    key: row[key]
+                    for key in (
+                        "id",
+                        "title",
+                        "created_at",
+                        "updated_at",
+                        "created_by",
+                        "created_login",
+                        "updated_by",
+                        "updated_login",
+                    )
+                },
+                "revision": row["version"],
+            },
+        )
+        elements, human_count = scenes[board_id]
+        for index, element in enumerate(elements):
+            storage._insert(
+                db,
+                _STAGE + "board_elements",
+                {
+                    "board_id": board_id,
+                    "element_id": element["id"],
+                    "revision": row["version"],
+                    "element_json": storage._json(element),
+                    "actor_kind": "human" if index < human_count else "agent",
+                    "actor_name": row["updated_by"],
+                    "actor_login": row["updated_login"],
+                    "updated_at": row["updated_at"],
+                },
+            )
+    for event in events:
+        storage._insert(
+            db,
+            _STAGE + "board_operations",
+            {
+                "id": f"v1_event_{event['id']}",
+                "board_id": event["board_id"],
+                "board_revision": event["version"],
+                "actor_kind": event["actor_kind"],
+                "actor_name": event["actor_name"],
+                "actor_login": event["actor_login"],
+                "summary": event["summary"] or event["kind"].replace("_", " "),
+                "occurred_at": event["occurred_at"],
+                "forward_json": "{}",
+                "inverse_json": None,
+                "revisions_json": "{}",
+                "closure_json": "{}",
+            },
+        )
+    for turn in open_turns:
+        storage._insert(
+            db,
+            _STAGE + "board_operations",
+            {
+                "id": f"v1_upgrade_{turn['id']}",
+                "board_id": turn["board_id"],
+                "board_revision": turn["version"],
+                "actor_kind": "system",
+                "actor_name": "board migration",
+                "actor_login": None,
+                "summary": "collaboration model upgraded",
+                "occurred_at": turn["updated_at"],
+                "forward_json": "{}",
+                "inverse_json": None,
+                "revisions_json": "{}",
+                "closure_json": "{}",
+            },
+        )
+
+
+def _validate_staged(db, scenes, history_count):
+    counts = [
+        db.execute(f"SELECT count(*) FROM {_STAGE}{table}").fetchone()[0]
+        for table in storage.ELEMENT_TABLES
+    ]
+    if counts != [len(scenes), sum(len(s) for s, _ in scenes.values()), history_count]:
+        raise _failed("staged row counts do not match")
+    for board_id, (expected, human_count) in scenes.items():
+        scene, _ = canonical_scene(
+            [
+                json.loads(row[0])
+                for row in db.execute(
+                    f"SELECT element_json FROM {_STAGE}board_elements WHERE board_id=? ORDER BY rowid",
+                    (board_id,),
+                )
+            ]
+        )
+        if scene != expected:
+            raise _failed("staged elements do not match")
+        png, _ = render_png(scene, candidate_ids=[e["id"] for e in scene[human_count:]])
+        if not png.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise _failed("staged board did not render a PNG")
+
+
+def migrate() -> None:
+    """Explicit startup seam for slice 3. Nobody may write the source during cutover."""
+    v1, staged, v2 = _known()
+    with closing(storage._connection()) as db:
+        with storage._transaction(connection=db):
+            token = db.execute("PRAGMA data_version").fetchone()[0]
+            schema = _schema(db)
+            if schema == v2:
+                return
+            if schema not in (set(), v1, staged):
+                raise _failed("unrecognized board database schema")
+            if schema:
+                boards = db.execute("SELECT * FROM boards ORDER BY id").fetchall()
+                events = db.execute("SELECT * FROM board_events ORDER BY id").fetchall()
+                turns = db.execute("""SELECT t.id,t.board_id,b.version,b.updated_at FROM board_turns t
+                    JOIN boards b ON b.id=t.board_id WHERE t.state IN ('waiting','active') ORDER BY t.id""").fetchall()
+
+        def recheck():
+            if db.execute("PRAGMA data_version").fetchone()[0] != token:
+                raise _failed("board database changed during migration")
+
+        if not schema:
+            with storage._transaction(write=True, connection=db):
+                recheck()
+                _run(db, storage.ELEMENT_SCHEMA)
+            return
+        scenes = {row["id"]: _convert(row) for row in boards}
+        with storage._transaction(write=True, connection=db):
+            recheck()
+            _stage(db, boards, events, turns, scenes)
+        _validate_staged(db, scenes, len(events) + len(turns))
+        with storage._transaction(write=True, connection=db):
+            recheck()
+            _install(db)
+            if _schema(db) != v2:
+                raise _failed("installed schema did not match v2")

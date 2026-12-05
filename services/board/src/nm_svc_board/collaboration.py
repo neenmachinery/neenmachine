@@ -1,0 +1,692 @@
+"""Targeted apply and selective undo over the canonical board."""
+
+import json
+import re
+from dataclasses import dataclass
+from uuid import uuid4
+
+from . import storage
+from .layout import canonical_ids, compose_cluster, compose_context
+from .model import Author, BoardError
+from .render import render_png
+from .scene import (
+    Bounds,
+    canonical_scene,
+    closure,
+    element_bounds,
+    relations,
+    scene_bounds,
+    unlink_deleted,
+)
+
+
+@dataclass
+class Snapshot:
+    board: dict
+    elements: dict[str, dict]
+    revisions: dict[str, int]
+    cursor: int
+
+
+def _snapshot(db, board_id: str) -> Snapshot:
+    board = dict(storage._board(db, board_id))
+    rows = storage.element_rows(db, board_id)
+    cursor = db.execute(
+        "SELECT coalesce(max(cursor),0) FROM board_operations WHERE board_id=?",
+        (board_id,),
+    ).fetchone()[0]
+    return Snapshot(
+        board,
+        {
+            i: json.loads(row["element_json"])
+            for i, row in rows.items()
+            if row["element_json"] is not None
+        },
+        {i: row["revision"] for i, row in rows.items()},
+        cursor,
+    )
+
+
+def _load(board_id):
+    with storage._transaction() as db:
+        return _snapshot(db, board_id)
+
+
+def create(title: str, actor: Author) -> dict:
+    identifier, now = uuid4().hex, storage._now()
+    with storage._transaction(write=True) as db:
+        storage._insert(
+            db,
+            "boards",
+            {
+                "id": identifier,
+                "title": title,
+                "revision": 0,
+                "created_at": now,
+                "updated_at": now,
+                "created_by": actor.name,
+                "created_login": actor.login,
+                "updated_by": actor.name,
+                "updated_login": actor.login,
+            },
+        )
+    return read(identifier)
+
+
+def read(board_id: str) -> dict:
+    snap = _load(board_id)
+    bounds = scene_bounds(list(snap.elements.values()))
+    return {
+        **snap.board,
+        "cursor": snap.cursor,
+        "bounds": _rect(bounds),
+        "elements": [
+            {
+                "element": element,
+                "revision": snap.revisions[i],
+                "relations": sorted(relations(element)),
+            }
+            for i, element in snap.elements.items()
+        ],
+        "render_url": f"/board/api/boards/{board_id}/render.png?version={snap.board['revision']}",
+    }
+
+
+def _fact(row):
+    fact = dict(row)
+    for field in ("forward", "inverse", "revisions", "closure"):
+        value = fact.pop(f"{field}_json")
+        fact[field] = json.loads(value) if value is not None else None
+    return fact
+
+
+def operations_after(board_id: str, after: int, limit: int) -> list[dict]:
+    with storage._transaction() as db:
+        storage._board(db, board_id)
+        return [
+            _fact(row) for row in storage.operation_rows(db, board_id, after, limit)
+        ]
+
+
+def _invalid(detail):
+    return BoardError(422, "invalid_operation", detail)
+
+
+def _rect(bounds):
+    if bounds is None:
+        return None
+    return {
+        "x": bounds.min_x,
+        "y": bounds.min_y,
+        "width": bounds.width,
+        "height": bounds.height,
+    }
+
+
+def _diff(expected, current):
+    return [
+        {
+            "id": i,
+            "expected_revision": expected.get(i),
+            "current_revision": current.get(i),
+        }
+        for i in sorted(expected.keys() | current.keys())
+        if (i in expected) != (i in current) or expected.get(i) != current.get(i)
+    ]
+
+
+def _element_conflict(changed, snap):
+    for conflict in changed:
+        element = snap.elements.get(conflict["id"])
+        conflict["current"] = (
+            {
+                "type": element["type"],
+                "bounds": _rect(element_bounds(element)),
+                **({"text": element["text"]} if element["type"] == "text" else {}),
+            }
+            if element
+            else None
+        )
+    return BoardError(
+        409,
+        "element_conflict",
+        "one or more elements changed",
+        fields={"conflicts": changed, "retryable": True},
+    )
+
+
+def _explicit(snap, identifier, revision, *, add=False):
+    if not isinstance(identifier, str) or not identifier or len(identifier) > 64:
+        raise _invalid("expected an element ID")
+    if not add and (type(revision) is not int or revision < 1):
+        raise _invalid("expected a positive element revision")
+    current = snap.revisions.get(identifier)
+    if current != revision or (not add and identifier not in snap.elements):
+        raise _element_conflict(
+            [
+                {
+                    "id": identifier,
+                    "expected_revision": revision,
+                    "current_revision": current,
+                }
+            ],
+            snap,
+        )
+
+
+def _browser(snap, operations):
+    edits = {}
+    for op in operations:
+        kind = op["op"]
+        keys = {
+            "add": {"op", "element"},
+            "update": {"op", "id", "if_revision", "element"},
+            "delete": {"op", "id", "if_revision"},
+        }
+        if kind not in keys or set(op) != keys[kind]:
+            raise _invalid(
+                "browser operations must be element adds, updates or deletes"
+            )
+        element = op.get("element")
+        if kind != "delete" and not isinstance(element, dict):
+            raise _invalid("expected an element object")
+        identifier = element.get("id") if kind == "add" else op["id"]
+        _explicit(snap, identifier, op.get("if_revision"), add=kind == "add")
+        if identifier in edits or (
+            element is not None and element.get("id") != identifier
+        ):
+            raise _invalid("each operation must target one distinct element ID")
+        edits[identifier] = element
+    return edits
+
+
+def _candidate(before, edits):
+    deleted = {i for i, value in edits.items() if value is None}
+    elements = {**before, **edits}
+    try:
+        scene, _ = canonical_scene(
+            [
+                unlink_deleted(value, deleted) if deleted else value
+                for value in elements.values()
+                if value is not None
+            ]
+        )
+    except (TypeError, KeyError, ValueError, AttributeError) as exc:
+        raise _invalid("invalid element or relationship fields") from exc
+    return {e["id"]: e for e in scene}
+
+
+def _intersects(element, envelope):
+    area = element_bounds(element)
+    return not (
+        area.max_x < envelope.min_x
+        or area.min_x > envelope.max_x
+        or area.max_y < envelope.min_y
+        or area.min_y > envelope.max_y
+    )
+
+
+@dataclass
+class Candidate:
+    after: dict[str, dict]
+    seeds: set[str]
+    envelope: Bounds | None = None
+    # The compositor samples the full list to choose anchors, style and placement.
+    composed: bool = False
+
+
+def _context(snap, candidate, after):
+    ids = closure(candidate.seeds, snap.elements, after)
+    if candidate.composed:
+        ids.update(snap.elements)
+    elif candidate.envelope is not None:
+        neighbors = {
+            i
+            for i, element in snap.elements.items()
+            if _intersects(element, candidate.envelope)
+        }
+        ids.update(closure(neighbors, snap.elements))
+    return {i: snap.revisions.get(i) for i in ids}
+
+
+def _merge(before, edits):
+    return {i: value for i, value in {**before, **edits}.items() if value is not None}
+
+
+def _commit(snap, candidate, actor, summary, *, undoing=False):
+    forward = {
+        i: candidate.after.get(i)
+        for i in dict.fromkeys([*snap.elements, *candidate.after])
+        if candidate.after.get(i) != snap.elements.get(i)
+    }
+    if not forward:
+        raise _invalid("operation changes no elements")
+    inverse = {i: snap.elements.get(i) for i in forward}
+    expected = _context(snap, candidate, candidate.after)
+    with storage._transaction(write=True) as db:
+        current = _snapshot(db, snap.board["id"])
+        merged = _merge(current.elements, forward)
+        changed = _diff(expected, _context(current, candidate, merged))
+        if changed:
+            if undoing:
+                raise _undo_conflict(changed)
+            if candidate.composed:
+                raise BoardError(
+                    409,
+                    "placement_conflict",
+                    "placement context changed twice",
+                    fields={
+                        "changed": changed,
+                        "candidate_envelope": _rect(candidate.envelope),
+                        "retryable": True,
+                    },
+                )
+            raise _element_conflict(changed, current)
+        if current.board["revision"] != snap.board["revision"]:
+            canonical_scene(list(merged.values()))
+        revisions = {i: (current.revisions.get(i) or 0) + 1 for i in forward}
+        post = {
+            i: revisions.get(i, current.revisions.get(i))
+            for i in closure(set(forward), current.elements, merged)
+        }
+        result = storage.append_operation(
+            db, current.board, actor, summary, forward, inverse, revisions, post
+        )
+    return {**result, "created_ids": [i for i in forward if i not in snap.revisions]}
+
+
+def apply(board_id: str, actor: Author, operations: list[dict], summary: str) -> dict:
+    if (
+        not isinstance(operations, list)
+        or not 1 <= len(operations) <= 1000
+        or any(
+            not isinstance(op, dict) or not isinstance(op.get("op"), str)
+            for op in operations
+        )
+    ):
+        raise _invalid("expected a nonempty targeted operation batch")
+    if not isinstance(summary, str) or not summary.strip() or len(summary) > 500:
+        raise _invalid("expected an operation summary of 1–500 characters")
+    try:
+        summary.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise _invalid("summary must be valid Unicode") from exc
+    _require_author(actor)
+    for attempt in range(2):
+        snap = _load(board_id)
+        if actor.kind == "human":
+            edits = _browser(snap, operations)
+            candidate = Candidate(_candidate(snap.elements, edits), set(edits))
+        else:
+            candidate = _agent(snap, operations)
+        try:
+            return _commit(snap, candidate, actor, summary)
+        except BoardError as exc:
+            if exc.body["code"] != "placement_conflict" or attempt:
+                raise
+    raise AssertionError("placement retry exhausted")
+
+
+def _undo_conflict(changed):
+    return BoardError(
+        409,
+        "undo_conflict",
+        "operation elements or relationships changed",
+        fields={"changed": changed, "retryable": False},
+    )
+
+
+def _require_author(actor):
+    if actor.kind not in {"human", "agent"}:
+        raise BoardError(403, "forbidden", "unknown board actor kind")
+
+
+def undo(board_id: str, actor: Author, operation_id: str) -> dict:
+    _require_author(actor)
+    with storage._transaction() as db:
+        snap = _snapshot(db, board_id)
+        row = db.execute(
+            "SELECT * FROM board_operations WHERE board_id=? AND id=?",
+            (board_id, operation_id),
+        ).fetchone()
+    if row is None:
+        raise BoardError(404, "operation_not_found", "operation was not found")
+    fact = _fact(row)
+    inverse = fact["inverse"]
+    if inverse is None:
+        raise _undo_conflict([])
+    expected = fact["closure"]
+    actual = {
+        i: snap.revisions.get(i)
+        for i in closure(set(inverse), snap.elements, _merge(snap.elements, inverse))
+    }
+    if changed := _diff(expected, actual):
+        raise _undo_conflict(changed)
+    after = _candidate(snap.elements, inverse)
+    envelope = (
+        _check_agent_candidate(snap.elements, after, set())
+        if actor.kind == "agent"
+        else None
+    )
+    candidate = Candidate(after, set(inverse), envelope)
+    return _commit(
+        snap, candidate, actor, f"undo: {fact['summary']}"[:500], undoing=True
+    )
+
+
+_PATTERNS = frozenset(("flow", "stack", "cluster", "compare", "lanes"))
+_ROLES = frozenset(("heading", "primary", "note", "decision", "risk", "muted"))
+_SIDES = frozenset(("near", "inside", "after", "below"))
+_ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
+_GEOMETRY = (
+    "x",
+    "y",
+    "width",
+    "height",
+    "angle",
+    "points",
+    "startBinding",
+    "endBinding",
+    "containerId",
+    "frameId",
+)
+
+
+def _identifier(value):
+    if not isinstance(value, str) or not _ID.fullmatch(value):
+        raise _invalid("invalid semantic or element ID")
+    return value
+
+
+def _choice(value, choices):
+    if not isinstance(value, str) or value not in choices:
+        raise _invalid(f"expected one of {', '.join(sorted(choices))}")
+    return value
+
+
+def _text(value):
+    if not isinstance(value, str) or len(value) > 2000:
+        raise _invalid("expected text of at most 2000 characters")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise _invalid("expected valid Unicode text") from exc
+    return value
+
+
+def _ids(values):
+    if not isinstance(values, list) or not 1 <= len(values) <= 1000:
+        raise _invalid("expected a nonempty list of element IDs")
+    ids = [_identifier(value) for value in values]
+    if len(ids) != len(set(ids)):
+        raise _invalid("IDs may not repeat")
+    return ids
+
+
+def _placement(op, scene, *, mandatory=False):
+    sides = op.keys() & _SIDES
+    if len(sides) != (1 if mandatory or sides else 0):
+        raise _invalid("name one relative placement and its anchors")
+    if sides:
+        side = next(iter(sides))
+        anchors = _ids(op[side])
+        if not all(i in scene for i in anchors):
+            raise _invalid("placement anchor does not exist")
+        return {"side": side, "anchors": anchors}
+    return None
+
+
+def _card_fields(item):
+    allowed = {"role", "shape", "lane"}
+    if "role" in item:
+        _choice(item["role"], _ROLES)
+    if "shape" in item:
+        _choice(item["shape"], ("rectangle", "ellipse", "diamond"))
+    if "lane" in item and (type(item["lane"]) is not int or item["lane"] not in (0, 1)):
+        raise _invalid("lane must be 0 or 1")
+    return allowed
+
+
+def _semantic_item(item, index):
+    if not isinstance(item, dict):
+        raise _invalid("invalid semantic item")
+    kind = _choice(
+        item.get("kind"),
+        ("node", "note", "heading", "text", "container", "connection"),
+    )
+    allowed = {"id", "kind"}
+    if kind == "connection":
+        allowed |= {"from", "to", "label"}
+        _identifier(item.get("from"))
+        _identifier(item.get("to"))
+        if "label" in item:
+            _text(item["label"])
+    else:
+        allowed |= {"text", "parent"}
+        _text(item.get("text"))
+        if "parent" in item:
+            _identifier(item["parent"])
+        if kind == "container":
+            allowed.add("pattern")
+            if "pattern" in item:
+                _choice(item["pattern"], _PATTERNS)
+        else:
+            allowed |= _card_fields(item)
+    if item.keys() - allowed:
+        raise _invalid("raw geometry or unsupported semantic fields")
+    return {
+        **item,
+        "id": _identifier(
+            item.get("id", f"connection_{index}" if kind == "connection" else None)
+        ),
+    }
+
+
+def _check_semantic_parent(item, by_id):
+    parents = {item["id"]}
+    parent = item.get("parent")
+    while parent:
+        if parent in parents or by_id.get(parent, {}).get("kind") != "container":
+            raise _invalid("invalid semantic container relationship")
+        parents.add(parent)
+        parent = by_id[parent].get("parent")
+
+
+def _check_semantic_relationships(items):
+    by_id = {item["id"]: item for item in items}
+    if len(by_id) != len(items):
+        raise _invalid("duplicate semantic IDs")
+    for item in items:
+        _check_semantic_parent(item, by_id)
+        if item["kind"] == "connection" and (
+            item["from"] == item["to"]
+            or any(
+                by_id.get(item[key], {}).get("kind") in (None, "connection")
+                for key in ("from", "to")
+            )
+        ):
+            raise _invalid("invalid connection endpoints")
+
+
+def _cluster(op, scene):
+    if op.keys() - ({"op", "id", "pattern", "items"} | _SIDES):
+        raise _invalid("add_cluster accepts semantic items and relative placement only")
+    identifier = _identifier(op.get("id"))
+    pattern = _choice(op.get("pattern"), _PATTERNS)
+    if not isinstance(op.get("items"), list) or not 1 <= len(op["items"]) <= 128:
+        raise _invalid("expected 1–128 semantic items")
+    items = [_semantic_item(item, index) for index, item in enumerate(op["items"])]
+    _check_semantic_relationships(items)
+    request = {"id": identifier, "pattern": pattern, "items": items}
+    if placement := _placement(op, scene):
+        request["placement"] = placement
+    return request
+
+
+def _envelope(before, after, identifiers):
+    bounds = scene_bounds(
+        [scene[i] for scene in (before, after) for i in identifiers if i in scene]
+    )
+    if bounds:
+        return Bounds(
+            bounds.min_x - 48, bounds.min_y - 48, bounds.max_x + 48, bounds.max_y + 48
+        )
+    return None
+
+
+def _geometry(scene, ids):
+    return {i: [scene[i].get(key) for key in _GEOMETRY] for i in ids if i in scene}
+
+
+def _add_cluster_candidate(
+    snap: Snapshot, op: dict, scene: dict[str, dict], seeds: set[str]
+) -> tuple[dict[str, dict], set[str]]:
+    request = _cluster(op, scene)
+    result = compose_cluster(request, compose_context(scene.values()))
+    elements = canonical_ids(result["elements"], snap.board["id"], request, set())
+    edits = {e["id"]: e for e in elements}
+    for identifier in edits:
+        _explicit(snap, identifier, None, add=True)
+    if seeds & edits.keys():
+        raise _invalid("duplicate element in batch")
+    return _candidate(scene, edits), set(edits)
+
+
+def _transform_edit(kind: str, op: dict, scene: dict[str, dict]) -> tuple[dict, dict]:
+    ids = _ids(op.get("ids"))
+    revisions = op.get("if_revisions")
+    if not isinstance(revisions, dict) or set(ids) != revisions.keys():
+        raise _invalid("name a revision for every selected element")
+    allowed = (
+        {"op", "ids", "if_revisions", "pattern"}
+        if kind == "tidy"
+        else {"op", "ids", "if_revisions"} | _SIDES
+    )
+    if op.keys() - allowed:
+        raise _invalid("unexpected transform fields")
+    edit = {"op": kind, "ids": ids}
+    if kind == "tidy":
+        edit["pattern"] = _choice(op.get("pattern"), _PATTERNS)
+    else:
+        edit["placement"] = _placement(op, scene, mandatory=True)
+    return edit, revisions
+
+
+def _targeted_edit(kind: str, op: dict) -> tuple[dict, dict]:
+    identifier = _identifier(op.get("id"))
+    revisions = {identifier: op.get("if_revision")}
+    edit = {"op": kind, "id": identifier}
+    field = {"edit_text": "text", "restyle": "role"}.get(kind)
+    if field:
+        edit[field] = (
+            _text(op.get(field))
+            if kind == "edit_text"
+            else _choice(op.get(field), _ROLES)
+        )
+    if op.keys() != set(edit) | {"if_revision"}:
+        raise _invalid("unexpected edit fields")
+    return edit, revisions
+
+
+def _check_edit_revisions(snap, scene, seeds, revisions):
+    for identifier, revision in revisions.items():
+        _explicit(snap, identifier, revision)
+        if identifier not in scene or identifier in seeds:
+            raise _invalid("each batch target must be live and distinct")
+
+
+def _compose_edit(edit, scene):
+    result = compose_cluster(
+        {"edit": edit, "existing": list(scene.values())},
+        compose_context(scene.values()),
+    )
+    after = _candidate(scene, {e["id"]: e for e in result["elements"]})
+    return after, result
+
+
+def _text_geometry_changed(identifier, scene, after, result):
+    peers = closure({identifier}, scene, after)
+    return (
+        result.get("geometryChanged", True)
+        or _geometry(scene, peers) != _geometry(after, peers)
+        or _envelope(scene, scene, peers) != _envelope(after, after, peers)
+    )
+
+
+def _edit_candidate(
+    snap: Snapshot, kind: str, op: dict, scene: dict[str, dict], seeds: set[str]
+) -> tuple[dict[str, dict], set[str], bool]:
+    if kind in ("tidy", "move_relative"):
+        edit, revisions = _transform_edit(kind, op, scene)
+    else:
+        edit, revisions = _targeted_edit(kind, op)
+    _check_edit_revisions(snap, scene, seeds, revisions)
+    ids = set(revisions)
+    if kind == "delete":
+        return _candidate(scene, {edit["id"]: None}), ids, False
+    if kind == "edit_text":
+        identifier = edit["id"]
+        if scene[identifier]["type"] != "text" and not any(
+            e.get("containerId") == identifier for e in scene.values()
+        ):
+            raise _invalid("text edit requires a text element or its container")
+        after, result = _compose_edit(edit, scene)
+        return after, ids, _text_geometry_changed(identifier, scene, after, result)
+    after, _ = _compose_edit(edit, scene)
+    return after, ids, kind in ("tidy", "move_relative")
+
+
+def _agent(snap, operations):
+    before = scene = snap.elements
+    seeds = set()
+    created = set()
+    composed = False
+    for op in operations:
+        kind = _choice(
+            op["op"],
+            ("add_cluster", "edit_text", "restyle", "tidy", "move_relative", "delete"),
+        )
+        if kind == "add_cluster":
+            scene, targets = _add_cluster_candidate(snap, op, scene, seeds)
+            created.update(targets)
+            composed = True
+        else:
+            scene, targets, geometry_changed = _edit_candidate(
+                snap, kind, op, scene, seeds
+            )
+            composed |= geometry_changed
+        seeds.update(targets)
+    modified = {
+        i for i in before.keys() | scene.keys() if before.get(i) != scene.get(i)
+    }
+    envelope = _check_agent_candidate(before, scene, created)
+    return Candidate(scene, seeds | modified, envelope, composed)
+
+
+def _check_agent_candidate(before, scene, created):
+    modified = {
+        i for i in before.keys() | scene.keys() if before.get(i) != scene.get(i)
+    }
+    groups = {
+        element.get("customData", {}).get("board", {}).get("layoutGroupId")
+        for view in (before, scene)
+        for i in modified
+        if (element := view.get(i))
+    }
+    groups.discard(None)
+    candidate_ids = {
+        i
+        for i, e in scene.items()
+        if i in modified
+        or e.get("customData", {}).get("board", {}).get("layoutGroupId") in groups
+    }
+    # Fresh clusters were already gated by composeCluster. Check existing edits
+    # (and their interactions with new clusters) through its existing-scene gate.
+    if validate := candidate_ids - created:
+        compose_cluster(
+            {"validate": sorted(validate), "existing": list(scene.values())},
+            compose_context(scene.values()),
+        )
+    if modified:
+        render_png(list(scene.values()), candidate_ids=sorted(candidate_ids))
+    return _envelope(before, scene, modified | (candidate_ids - created))

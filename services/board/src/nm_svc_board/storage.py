@@ -3,7 +3,7 @@
 import json
 import math
 import sqlite3
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from uuid import uuid4
@@ -101,6 +101,15 @@ def initialize() -> None:
     with closing(_connection()) as db:
         db.execute("BEGIN IMMEDIATE")
         try:
+            # Slice 3 removes this initializer. Never bootstrap v1 over a v2 board.
+            if db.execute(
+                "SELECT 1 FROM pragma_table_info('boards') WHERE name='revision'"
+            ).fetchone():
+                raise BoardError(
+                    503,
+                    "board_schema_mismatch",
+                    "this integration head cannot serve migrated boards",
+                )
             for statement in _SCHEMA.split(";"):
                 if statement.strip():
                     db.execute(statement)
@@ -112,9 +121,11 @@ def initialize() -> None:
 
 
 @contextmanager
-def _transaction(*, write: bool = False):
+def _transaction(*, write: bool = False, connection=None):
     try:
-        with closing(_connection()) as db:
+        with (
+            closing(_connection()) if connection is None else nullcontext(connection)
+        ) as db:
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             try:
                 yield db
@@ -960,3 +971,124 @@ def history(board_id: str, limit: int, before: int | None) -> dict:
             "turns": turns,
             "next_before": rows[-1]["id"] if len(rows) == limit else None,
         }
+
+
+# V2 is entered only by collaboration and explicit migration. Slice 3 removes
+# the v1 repositories above, not these shared transaction primitives.
+ELEMENT_SCHEMA = """
+CREATE TABLE boards (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  revision INTEGER NOT NULL CHECK (revision >= 0),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  created_login TEXT,
+  updated_by TEXT NOT NULL,
+  updated_login TEXT
+);
+CREATE TABLE board_elements (
+  board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+  element_id TEXT NOT NULL,
+  revision INTEGER NOT NULL CHECK (revision > 0),
+  element_json TEXT,
+  actor_kind TEXT NOT NULL,
+  actor_name TEXT NOT NULL,
+  actor_login TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (board_id, element_id)
+);
+CREATE TABLE board_operations (
+  cursor INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+  board_revision INTEGER NOT NULL,
+  actor_kind TEXT NOT NULL,
+  actor_name TEXT NOT NULL,
+  actor_login TEXT,
+  summary TEXT NOT NULL,
+  forward_json TEXT NOT NULL,
+  inverse_json TEXT,
+  revisions_json TEXT NOT NULL,
+  closure_json TEXT NOT NULL,
+  occurred_at TEXT NOT NULL
+);
+CREATE INDEX board_operations_board_cursor ON board_operations(board_id, cursor);
+"""
+ELEMENT_TABLES = ("boards", "board_elements", "board_operations")
+
+
+def element_rows(db: sqlite3.Connection, board_id: str) -> dict[str, sqlite3.Row]:
+    return {
+        row["element_id"]: row
+        for row in db.execute(
+            "SELECT * FROM board_elements WHERE board_id = ? ORDER BY rowid",
+            (board_id,),
+        )
+    }
+
+
+def operation_rows(db: sqlite3.Connection, board_id: str, after: int, limit: int):
+    return db.execute(
+        "SELECT * FROM board_operations WHERE board_id = ? AND cursor > ? ORDER BY cursor LIMIT ?",
+        (board_id, after, limit),
+    ).fetchall()
+
+
+def append_operation(
+    db, board, actor, summary, forward, inverse, revisions, closure_ids
+):
+    board_id = board["id"]
+    revision, now, operation_id = (
+        board["revision"] + 1,
+        _now(board["updated_at"]),
+        uuid4().hex,
+    )
+    for identifier, element in forward.items():
+        db.execute(
+            """INSERT INTO board_elements (board_id, element_id, revision, element_json,
+                   actor_kind, actor_name, actor_login, updated_at) VALUES (?,?,?,?,?,?,?,?)
+               ON CONFLICT(board_id, element_id) DO UPDATE SET revision=excluded.revision,
+                   element_json=excluded.element_json, actor_kind=excluded.actor_kind,
+                   actor_name=excluded.actor_name, actor_login=excluded.actor_login,
+                   updated_at=excluded.updated_at""",
+            (
+                board_id,
+                identifier,
+                revisions[identifier],
+                _json(element) if element is not None else None,
+                actor.kind,
+                actor.name,
+                actor.login,
+                now,
+            ),
+        )
+    cursor = _insert(
+        db,
+        "board_operations",
+        {
+            "id": operation_id,
+            "board_id": board_id,
+            "board_revision": revision,
+            "actor_kind": actor.kind,
+            "actor_name": actor.name,
+            "actor_login": actor.login,
+            "summary": summary,
+            "forward_json": _json(forward),
+            "inverse_json": _json(inverse),
+            "revisions_json": _json(revisions),
+            "closure_json": _json(closure_ids),
+            "occurred_at": now,
+        },
+    ).lastrowid
+    db.execute(
+        "UPDATE boards SET revision=?, updated_at=?, updated_by=?, updated_login=? WHERE id=?",
+        (revision, now, actor.name, actor.login, board_id),
+    )
+    return {
+        "board_revision": revision,
+        "cursor": cursor,
+        "operation_id": operation_id,
+        "element_revisions": revisions,
+        "elements": forward,
+    }

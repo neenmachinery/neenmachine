@@ -1,10 +1,11 @@
-"""Bounded bridge to the v1 adapter over the board compositor."""
+"""Bounded subprocess bridge to the board compositor."""
 
 import json
 import os
 import shutil
 import subprocess
 import tempfile
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -22,8 +23,27 @@ def local_layout(
 ) -> dict[str, Any]:
     if not document["items"]:
         return {"anchor": None, "items": [], "bounds": None}
+    result = _invoke(
+        "boardV1LayoutCli",
+        {
+            "document": document,
+            "boardId": board_id,
+            "context": compose_context(
+                human, [previous["x"], previous["y"]] if previous else None
+            ),
+        },
+    )
+    try:
+        _validate_layout(document, result)
+        validate_compiled_scene(human, result["elements"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise _invalid_output() from exc
+    return result
+
+
+def compose_context(elements, previous=None):
     neighbors = []
-    for element in human:
+    for element in elements:
         bounds = element_bounds(element)
         neighbors.append(
             {
@@ -34,31 +54,40 @@ def local_layout(
                 "height": bounds.height,
             }
         )
+    return {"neighbors": neighbors, "previous": previous}
+
+
+def compose_cluster(request, context):
+    return _invoke("boardLayoutCli", {"request": request, "context": context})
+
+
+def _invalid_output():
+    return BoardError(
+        503,
+        "layout_unavailable",
+        "board layout returned invalid geometry; retry shortly.",
+    )
+
+
+def _invoke(entry, value):
     bun = shutil.which("bun")
     if bun is None:
         raise BoardError(
             503, "layout_unavailable", "board layout is unavailable; retry shortly."
         )
     repo = Path(__file__).resolve().parents[4]
-    payload = json.dumps(
-        {
-            "document": document,
-            "boardId": board_id,
-            "context": {
-                "neighbors": neighbors,
-                "previous": [previous["x"], previous["y"]] if previous else None,
-            },
-        },
-        ensure_ascii=False,
-        separators=(",", ":"),
-    ).encode()
+    payload = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
+    if len(payload) > _MAX_OUTPUT:
+        raise BoardError(
+            413, "board_too_large", "board layout input exceeds the 4 MiB limit."
+        )
     try:
         with (
             tempfile.TemporaryFile() as stdout_file,
             tempfile.TemporaryFile() as stderr_file,
         ):
             process = subprocess.Popen(
-                [bun, "web/src/boardLayoutCli.ts"],
+                [bun, f"web/src/{entry}.ts"],
                 cwd=repo,
                 env={"PATH": os.environ.get("PATH", "")},
                 stdin=subprocess.PIPE,
@@ -93,14 +122,10 @@ def local_layout(
                 "candidate did not meet the board visual-quality gate",
                 fields=layout["quality"],
             )
-        _validate_layout(document, layout)
-        validate_compiled_scene(human, layout["elements"])
-    except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
-        raise BoardError(
-            503,
-            "layout_unavailable",
-            "board layout returned invalid geometry; retry shortly.",
-        ) from exc
+        if not isinstance(layout, dict):
+            raise TypeError("expected layout result")
+    except (ValueError, KeyError, TypeError) as exc:
+        raise _invalid_output() from exc
     return layout
 
 
@@ -159,3 +184,51 @@ def _validate_layout(document: dict[str, Any], layout: dict[str, Any]) -> None:
     for item in items:
         _validate_layout_item(item)
     _validate_layout_bounds(layout["bounds"], items, empty=not expected)
+
+
+def canonical_ids(elements, board_id: str, request: dict, occupied: set[str]):
+    """Translate compositor-local IDs, including every canonical reference."""
+    namespace = request["id"]
+    kinds = {item["id"]: item["kind"] for item in request["items"]}
+    names = {}
+    for element in elements:
+        local = element["id"]
+        suffix = 0
+        while True:
+            value = sha256(
+                f"{board_id}\0{namespace}\0{local}\0{suffix}".encode()
+            ).hexdigest()[:40]
+            identifier = f"e_{value}"
+            if identifier not in occupied:
+                break
+            suffix += 1
+        names[local] = identifier
+        occupied.add(identifier)
+    out = []
+    for element in elements:
+        element = dict(element, id=names[element["id"]], locked=False)
+        metadata = element["customData"]["board"]
+        element["customData"] = {
+            "board": {
+                **metadata,
+                "semanticType": kinds[metadata["semanticId"]],
+                "pattern": request["pattern"],
+            }
+        }
+        element["groupIds"] = [
+            "g_" + sha256(f"{board_id}\0{namespace}\0{g}".encode()).hexdigest()[:40]
+            for g in element["groupIds"]
+        ]
+        element["boundElements"] = [
+            dict(ref, id=names[ref["id"]]) for ref in element["boundElements"] or ()
+        ]
+        for key in ("frameId", "containerId"):
+            if element.get(key):
+                element[key] = names[element[key]]
+        for key in ("startBinding", "endBinding"):
+            if element.get(key):
+                element[key] = dict(
+                    element[key], elementId=names[element[key]["elementId"]]
+                )
+        out.append(element)
+    return out

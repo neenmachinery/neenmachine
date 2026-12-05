@@ -1,0 +1,495 @@
+import builtins
+import socket
+import sqlite3
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from threading import Barrier, local
+
+import pytest
+from nm_svc_board import collaboration as core
+from nm_svc_board import migration, storage
+from nm_svc_board.model import Author, BoardError
+from test_board import arrow, frame, rectangle, text
+
+HUMAN = Author("human")
+AGENT = Author("agent", kind="agent")
+SYNC_TIMEOUT = 10
+
+
+def add(element):
+    return {"op": "add", "element": element}
+
+
+def update(element, revision=1):
+    return {
+        "op": "update",
+        "id": element["id"],
+        "if_revision": revision,
+        "element": element,
+    }
+
+
+def delete(identifier, revision=1):
+    return {"op": "delete", "id": identifier, "if_revision": revision}
+
+
+@pytest.fixture
+def board():
+    migration.migrate()
+    return core.create("v2", HUMAN)["id"]
+
+
+def apply(board, *ops, actor=HUMAN):
+    return core.apply(board, actor, list(ops), "edit board")
+
+
+def state(board):
+    with storage._transaction() as db:
+        return (
+            dict(storage._board(db, board)),
+            [dict(r) for r in storage.element_rows(db, board).values()],
+            core.operations_after(board, 0, 100),
+        )
+
+
+def snapshot(board):
+    return {r["element"]["id"]: r for r in core.read(board)["elements"]}
+
+
+@pytest.fixture
+def no_write_io(monkeypatch):
+    txn = storage._transaction
+    status = local()
+
+    @contextmanager
+    def transaction(*, write=False, **kwargs):
+        with txn(write=write, **kwargs) as db:
+            status.write = write
+            try:
+                yield db
+            finally:
+                status.write = False
+
+    def probe(function):
+        def run(*args, **kwargs):
+            assert not getattr(status, "write", False), function
+            return function(*args, **kwargs)
+
+        return run
+
+    monkeypatch.setattr(storage, "_transaction", transaction)
+    for owner, names in (
+        (core, ["compose_cluster", "render_png"]),
+        (migration, ["compose_cluster", "render_png"]),
+        (subprocess, ["Popen"]),
+        (builtins, ["open"]),
+        (socket, ["create_connection"]),
+    ):
+        for name in names:
+            monkeypatch.setattr(owner, name, probe(getattr(owner, name)))
+
+
+def binding(identifier):
+    return {"elementId": identifier, "focus": 0, "gap": 1, "fixedPoint": None}
+
+
+def bound(identifier, kind):
+    return {"id": identifier, "type": kind}
+
+
+def layout(element):
+    return dict(
+        element, customData={"board": {"layoutGroupId": "cluster", "owner": "agent"}}
+    )
+
+
+@pytest.mark.parametrize(
+    ("elements", "target", "expected"),
+    [
+        (
+            [
+                rectangle("card", boundElements=[bound("label", "text")]),
+                text("label", containerId="card"),
+            ],
+            "card",
+            {"card", "label"},
+        ),
+        (
+            [
+                rectangle("a", boundElements=[bound("link", "arrow")]),
+                rectangle("b", x=220, boundElements=[bound("link", "arrow")]),
+                arrow("link", startBinding=binding("a"), endBinding=binding("b")),
+            ],
+            "link",
+            {"a", "b", "link"},
+        ),
+        (
+            [frame("frame"), rectangle("child", frameId="frame")],
+            "frame",
+            {"frame", "child"},
+        ),
+        (
+            [rectangle("a", groupIds=["group"]), rectangle("b", groupIds=["group"])],
+            "a",
+            {"a", "b"},
+        ),
+        ([layout(rectangle("a")), layout(rectangle("b"))], "a", {"a", "b"}),
+    ],
+)
+def test_fixed_point_closure_and_delete(board, elements, target, expected):
+    result = apply(board, *(add(element) for element in elements))
+    assert set(core.operations_after(board, 0, 10)[0]["closure"]) == expected
+    changed = apply(board, delete(target))
+    assert changed["element_revisions"][target] == 2
+    after = snapshot(board)
+    assert target not in after
+    assert set(after) == expected - {target}
+    assert all(target not in element["relations"] for element in after.values())
+    assert all(
+        r["element"].get("customData", {}).get("board", {}).get("owner") is None
+        for r in after.values()
+    )
+    undo = core.undo(board, HUMAN, changed["operation_id"])
+    assert undo["element_revisions"][target] == 3
+    assert set(snapshot(board)) == expected
+    assert result["board_revision"] == 1
+
+
+@pytest.mark.parametrize(
+    ("mode", "wins"), [("disjoint", 2), ("same", 1), ("duplicate", 1), ("closure", 1)]
+)
+def test_two_connection_races(board, monkeypatch, mode, wins):
+    a = rectangle("a", groupIds=["peer"] if mode == "closure" else [])
+    b = rectangle("b", groupIds=a["groupIds"])
+    if mode != "duplicate":
+        apply(board, add(a), add(b))
+    first = add(a) if mode == "duplicate" else update(dict(a, x=50))
+    second = (
+        add(a)
+        if mode == "duplicate"
+        else update(dict(a if mode == "same" else b, x=90))
+    )
+    before = core.read(board)
+    barrier = Barrier(2, timeout=SYNC_TIMEOUT)
+    original = core._commit
+
+    def commit(*args, **kwargs):
+        barrier.wait()
+        return original(*args, **kwargs)
+
+    def run(op):
+        try:
+            return apply(board, op)["cursor"]
+        except BoardError as exc:
+            return exc.body["code"]
+
+    monkeypatch.setattr(core, "_commit", commit)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(run, (first, second)))
+    after = core.read(board)
+    assert results.count("element_conflict") == 2 - wins
+    assert after["revision"] == before["revision"] + wins
+    assert after["cursor"] == before["cursor"] + wins
+    assert len(core.operations_after(board, before["cursor"], 10)) == wins
+    if mode == "disjoint":
+        assert [r["element"]["x"] for r in after["elements"]] == [50, 90]
+
+
+CLUSTER = {
+    "op": "add_cluster",
+    "id": "cluster",
+    "pattern": "stack",
+    "items": [{"id": "note", "kind": "node", "text": "ready"}],
+}
+
+
+@pytest.mark.parametrize("interruptions", [1, 2])
+def test_placement_recomposes_once_or_reports_exact_context(
+    board, monkeypatch, no_write_io, interruptions
+):
+    original = core.compose_cluster
+    calls = []
+
+    def compose(request, context):
+        result = original(request, context)
+        if "items" in request:
+            calls.append(result)
+            if len(calls) <= interruptions:
+                bounds = result["bounds"]
+                apply(
+                    board,
+                    add(rectangle(f"race{len(calls)}", x=bounds["x"], y=bounds["y"])),
+                )
+        return result
+
+    monkeypatch.setattr(core, "compose_cluster", compose)
+    if interruptions == 1:
+        assert apply(board, CLUSTER, actor=AGENT)["board_revision"] == 2
+    else:
+        with pytest.raises(BoardError) as fail:
+            apply(board, CLUSTER, actor=AGENT)
+        assert fail.value.body == {
+            "code": "placement_conflict",
+            "detail": "placement context changed twice",
+            "retryable": True,
+            "changed": [
+                {"id": "race2", "expected_revision": None, "current_revision": 1}
+            ],
+            "candidate_envelope": core._rect(
+                core._envelope(
+                    {},
+                    {e["id"]: e for e in calls[1]["elements"]},
+                    {e["id"] for e in calls[1]["elements"]},
+                )
+            ),
+        }
+        assert set(snapshot(board)) == {"race1", "race2"}
+        assert core.read(board)["revision"] == core.read(board)["cursor"] == 2
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    ("case", "composed"),
+    [
+        ("neutral", False),
+        ("wrap", True),
+        ("container", True),
+        ("endpoint", True),
+        ("reroute", True),
+        ("envelope", True),
+    ],
+)
+def test_text_route_checks_complete_geometry(board, monkeypatch, case, composed):
+    label = text("label", value="a", containerId="card")
+    card = rectangle(
+        "card", boundElements=[bound("label", "text"), bound("link", "arrow")]
+    )
+    shaft = arrow("link", startBinding=binding("card"))
+    apply(board, add(card), add(label), add(shaft))
+    edits = {
+        "neutral": [dict(label, text="b")],
+        "wrap": [dict(label, text="b\nc")],
+        "container": [dict(label, text="b"), dict(card, width=180)],
+        "endpoint": [
+            dict(label, text="b"),
+            dict(shaft, startBinding=dict(binding("card"), gap=2)),
+        ],
+        "reroute": [
+            dict(label, text="b"),
+            dict(shaft, points=[[0, 0], [40, 30], [100, 60]]),
+        ],
+        "envelope": [dict(label, text="b", x=180)],
+    }[case]
+    monkeypatch.setattr(
+        core,
+        "compose_cluster",
+        lambda request, context: (
+            {"elements": edits, "geometryChanged": case == "wrap"}
+            if "edit" in request
+            else {}
+        ),
+    )
+    monkeypatch.setattr(core, "render_png", lambda *args, **kwargs: None)
+    original = core._commit
+    routes = []
+
+    def commit(snap, candidate, *args, **kwargs):
+        routes.append(candidate.composed)
+        return original(snap, candidate, *args, **kwargs)
+
+    monkeypatch.setattr(core, "_commit", commit)
+    apply(
+        board,
+        {"op": "edit_text", "id": "label", "if_revision": 1, "text": "b"},
+        actor=AGENT,
+    )
+    assert routes == [composed]
+
+
+def test_browser_policy_is_structural_and_agent_cannot_bypass(board, no_write_io):
+    wide = rectangle("wide", width=500, height=50)
+    apply(
+        board, add(wide), add(rectangle("overlap", x=30)), add(arrow("partial", x=220))
+    )
+    before = state(board)
+    with pytest.raises(BoardError, match="browser|semantic|expected") as bypass:
+        apply(board, update(dict(wide, x=20)), actor=AGENT)
+    assert bypass.value.body["code"] == "invalid_operation"
+    with pytest.raises(BoardError) as quality:
+        apply(
+            board,
+            {"op": "restyle", "id": "wide", "if_revision": 1, "role": "note"},
+            actor=AGENT,
+        )
+    assert quality.value.body["code"] == "layout_quality_failed"
+    assert {
+        "metric": "node_aspect",
+        "ids": ["wide"],
+        "actual": 10,
+        "minimum": 1,
+        "maximum": 4,
+    } in quality.value.body["metrics"]
+    assert state(board) == before
+
+
+def test_inverse_facts_and_unrelated_undo(board):
+    first = apply(board, add(rectangle("a")))
+    apply(board, add(rectangle("b")))
+    result = core.undo(board, HUMAN, first["operation_id"])
+    assert set(snapshot(board)) == {"b"}
+    fact = core.operations_after(board, first["cursor"] + 1, 10)[0]
+    assert fact["revisions"] == fact["closure"] == {"a": 2}
+    assert fact["forward"] == {"a": None}
+    assert fact["inverse"]["a"]["id"] == "a"
+    core.undo(board, HUMAN, result["operation_id"])
+    assert snapshot(board)["a"]["revision"] == 3
+
+
+@pytest.mark.parametrize("kind", ["touched", "closure", "tombstone"])
+def test_undo_conflict_does_not_write(board, kind):
+    a = rectangle("a", groupIds=["group"])
+    first = apply(board, add(a))
+    if kind == "touched":
+        apply(board, update(dict(a, x=70)))
+    elif kind == "closure":
+        apply(board, add(rectangle("b", groupIds=["group"])))
+    else:
+        first = apply(board, delete("a"))
+        restored = core.undo(board, HUMAN, first["operation_id"])
+        apply(board, delete("a", restored["element_revisions"]["a"]))
+    before = state(board)
+    with pytest.raises(BoardError) as error:
+        core.undo(board, HUMAN, first["operation_id"])
+    assert error.value.body["code"] == "undo_conflict"
+    assert error.value.body["changed"][0]["id"] == ("b" if kind == "closure" else "a")
+    assert state(board) == before
+
+
+@pytest.mark.parametrize(
+    "failure", ["extent", "closure", "render", "database", "busy", "tombstone"]
+)
+def test_rollback_is_exact(board, monkeypatch, no_write_io, failure):
+    apply(board, add(rectangle("old")), add(rectangle("a")))
+    apply(board, delete("old"))
+    before = state(board)
+    if failure == "database":
+        original = storage.append_operation
+
+        def fail(*args, **kwargs):
+            original(*args, **kwargs)
+            raise sqlite3.IntegrityError("forced rollback after all writes")
+
+        monkeypatch.setattr(storage, "append_operation", fail)
+        with pytest.raises(sqlite3.IntegrityError):
+            apply(board, add(rectangle("fresh")))
+    elif failure == "render":
+
+        def fail(*args, **kwargs):
+            raise BoardError(503, "render_unavailable", "forced render failure")
+
+        monkeypatch.setattr(core, "render_png", fail)
+        with pytest.raises(BoardError, match="forced render failure"):
+            apply(board, CLUSTER, actor=AGENT)
+    elif failure == "busy":
+        connection = storage._connection
+
+        def short_timeout():
+            db = connection()
+            assert db.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
+            db.execute("PRAGMA busy_timeout=5")
+            return db
+
+        monkeypatch.setattr(storage, "_connection", short_timeout)
+        # Release the writer lock before draining the worker if the guard fails.
+        with (
+            ThreadPoolExecutor(max_workers=1) as pool,
+            pytest.raises(BoardError) as error,
+            storage._transaction(write=True),
+        ):
+            future = pool.submit(apply, board, add(rectangle("fresh")))
+            future.result(timeout=SYNC_TIMEOUT)
+        assert (error.value.status, error.value.body["code"]) == (503, "database_busy")
+    else:
+        e = {
+            "extent": rectangle("distant", x=4050),
+            "closure": text("dangling", containerId="missing"),
+            "tombstone": rectangle("old"),
+        }[failure]
+        with pytest.raises(BoardError) as error:
+            apply(board, add(e))
+        assert (
+            error.value.body["code"]
+            == {
+                "extent": "board_too_large",
+                "closure": "invalid_scene",
+                "tombstone": "element_conflict",
+            }[failure]
+        )
+    assert state(board) == before
+
+
+@pytest.mark.parametrize(
+    "value, composed", [("ba", False), ("a longer card label\nwith two lines", True)]
+)
+def test_production_font_proves_neutral_or_reflows(
+    board, monkeypatch, no_write_io, value, composed
+):
+    cluster = {**CLUSTER, "items": [{"id": "note", "kind": "node", "text": "ab"}]}
+    apply(board, cluster, actor=AGENT)
+    original = core._commit
+    routes = []
+
+    def record(snap, candidate, *args, **kwargs):
+        routes.append(candidate.composed)
+        return original(snap, candidate, *args, **kwargs)
+
+    monkeypatch.setattr(core, "_commit", record)
+    label = next(r for r in snapshot(board).values() if r["element"]["type"] == "text")
+    apply(
+        board,
+        {
+            "op": "edit_text",
+            "id": label["element"]["id"],
+            "if_revision": label["revision"],
+            "text": value,
+        },
+        actor=AGENT,
+    )
+    assert routes == [composed]
+
+
+def test_frame_membership_checks_both_closures(board, monkeypatch):
+    apply(
+        board,
+        add(frame("old")),
+        add(frame("new", x=300)),
+        add(rectangle("child", frameId="old")),
+    )
+    first = core._commit
+
+    def race(snap, candidate, actor, summary, **kwargs):
+        monkeypatch.setattr(core, "_commit", first)
+        apply(board, update(frame("new", x=301)))
+        return first(snap, candidate, actor, summary, **kwargs)
+
+    monkeypatch.setattr(core, "_commit", race)
+    with pytest.raises(BoardError) as rejected:
+        apply(board, update(rectangle("child", x=320, frameId="new")))
+    assert rejected.value.body["conflicts"][0]["id"] == "new"
+    assert snapshot(board)["child"]["element"]["frameId"] == "old"
+    assert core.read(board)["cursor"] == 2
+
+
+def test_deleted_group_member_cannot_undo_after_surviving_peer_changes(board):
+    a = rectangle("a", groupIds=["group"])
+    b = rectangle("b", groupIds=["group"])
+    apply(board, add(a), add(b))
+    deleted = apply(board, delete("a"))
+    assert core.operations_after(board, 1, 10)[0]["closure"] == {"a": 2, "b": 1}
+    apply(board, update(dict(b, x=40)))
+    before = state(board)
+    with pytest.raises(BoardError) as rejected:
+        core.undo(board, HUMAN, deleted["operation_id"])
+    assert rejected.value.body["changed"][0]["id"] == "b"
+    assert state(board) == before
