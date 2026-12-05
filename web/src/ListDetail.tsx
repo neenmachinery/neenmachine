@@ -1,5 +1,6 @@
 import { type FocusEvent, memo, type MouseEvent, type ReactNode, type Ref, type RefObject, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { type IndexLocationWithAlign, type ListProps, type StateSnapshot, Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
+import { flushSync } from 'react-dom'
 import { useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router'
 import { intentPrefetch, useIntent } from './intentPrefetch'
 import { ResizeHandle } from './AppShell'
@@ -205,6 +206,8 @@ export function ListDetail<T extends { id: string }>({ ref, items: input, title,
   // column is the tab stop while the tabbable row is outside the window.
   const label = useRef<HTMLDivElement>(null)
   const [heading, setHeading] = useState<string>()
+  const [push, setPush] = useState(0)
+  const shift = useRef(0)
   const [columnTab, setColumnTab] = useState(false)
   const live = useRef({ items, groupOf, tabbable: undefined as string | undefined })
   const frame = useRef(0)
@@ -215,9 +218,19 @@ export function ListDetail<T extends { id: string }>({ ref, items: input, title,
       if (!column) return
       const { groupOf, tabbable } = live.current
       setColumnTab(!!tabbable && !column.querySelector(`[data-id="${CSS.escape(tabbable)}"]`))
-      const line = (label.current ?? column).getBoundingClientRect()[label.current ? 'bottom' : 'top']
-      inView.current = [...column.querySelectorAll<HTMLElement>('.rows [data-id]')].find((node) => node.getBoundingClientRect().bottom > line)?.dataset.id
-      setHeading(inView.current && groupOf.get(inView.current))
+      // The label's place without its push (the transform moves its box).
+      const box = (label.current ?? column).getBoundingClientRect()
+      const labelTop = box.top - shift.current, line = label.current ? box.bottom - shift.current : box.top
+      inView.current = [...column.querySelectorAll<HTMLElement>('.rows [data-id]')].find((node) => node.getBoundingClientRect().top >= line - 1)?.dataset.id
+      if (!label.current) return
+      // As CSS sticky: the label names the group at its top edge, and the next heading pushes it up.
+      const lines = [...column.querySelectorAll<HTMLElement>('.rows .row, .rows h2.group-label')]
+      const at = lines.find((node) => node.getBoundingClientRect().bottom > labelTop + 0.5)
+      const next = lines.find((node) => node.tagName === 'H2' && node.getBoundingClientRect().top > labelTop + 0.5)
+      flushSync(() => {
+        setHeading(at?.tagName === 'H2' ? at.textContent! : at && groupOf.get(at.querySelector<HTMLElement>('[data-id]')!.dataset.id!))
+        setPush(shift.current = next ? Math.min(0, next.getBoundingClientRect().top - (labelTop + box.height)) : 0)
+      })
     })
   }, [])
   useEffect(() => () => cancelAnimationFrame(frame.current), [])
@@ -390,7 +403,7 @@ export function ListDetail<T extends { id: string }>({ ref, items: input, title,
         {toolbar}
         {bulk.bar}
         {/* The heading lines scroll with the rows; this one label stays at the top, over them, for the group in view. */}
-        {group && ready && <div ref={label} className="group-label" aria-hidden="true" style={{ marginBottom: 'calc(-1 * var(--group-label-height))' }}>{heading}</div>}
+        {group && ready && <div ref={label} className="group-label" aria-hidden="true" style={{ marginBottom: 'calc(-1 * var(--group-label-height))', transform: push ? `translateY(${push}px)` : undefined }}>{heading}</div>}
         {ready && <Virtuoso ref={virtuoso} customScrollParent={scroller} data={lines} firstItemIndex={front.index} components={components}
           {...start.current} increaseViewportBy={240}
           computeItemKey={(_, line) => 'item' in line ? line.item.id : line.key}

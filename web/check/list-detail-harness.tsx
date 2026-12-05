@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createBrowserRouter, Link, useSearchParams } from 'react-router'
 import { RouterProvider } from 'react-router/dom'
-import { ListDetail } from '../src/ListDetail'
+import { ListDetail, type ListDetailHandle } from '../src/ListDetail'
 import '../src/style.css'
 import '../src/primitives.css'
 
@@ -12,7 +12,8 @@ type Item = { id: string; group?: string }
 const rows = (first: number, count: number): Item[] => Array.from({ length: count }, (_, index) => ({ id: String(first + index) }))
 // 97 rows a group, as in the slice 7 fixture; rows put in front get groups below 0.
 const day = ({ id, group }: Item) => group ?? `day ${Math.floor((Number(id) - 1) / 97)}`
-const declared = window as unknown as { prepend: (count: number) => void; edit: (change: (items: Item[]) => Item[]) => void }
+const declared = window as unknown as { prepend: (count: number) => void; edit: (change: (items: Item[]) => Item[]) => void
+  list: ListDetailHandle | null }
 
 function Harness() {
   const [params] = useSearchParams()
@@ -21,7 +22,7 @@ function Harness() {
   declared.edit = setItems
   if (params.has('away')) return <main><h1>away from row {params.get('away')}</h1><Link to="/check/list-detail-harness.html">list</Link></main>
   return <div className="harness">
-    <ListDetail items={items} group={day} backLabel="back to list" meta={() => null} panel={(id) => <h2>detail {id}</h2>}
+    <ListDetail ref={(handle) => { declared.list = handle }} items={items} group={day} backLabel="back to list" meta={() => null} panel={(id) => <h2>detail {id}</h2>}
       href={({ id }) => `/check/list-detail-harness.html?away=${id}`}
       title={({ id }) => <span className="row-title">row {id}{Number(id) % 2 ? null : <><br />a second line makes this row taller</>}</span>} />
   </div>

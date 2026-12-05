@@ -257,6 +257,8 @@ dd { margin: 0; }
   position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; box-sizing: border-box; height: var(--group-label-height); margin: 0;
   padding: 0 var(--gutter); border-bottom: 1px solid var(--line-soft); background: var(--bg-group); font-size: 12px; font-weight: 600;
 }
+/* The one sticky label paints over the heading lines that scroll under it. */
+.list-column > .group-label { z-index: 3; }
 .rows { margin: 0; padding: 0; list-style: none; }
 .row {
   position: relative; display: grid; grid-auto-flow: column; grid-template-columns: minmax(0, 1fr); align-items: center;

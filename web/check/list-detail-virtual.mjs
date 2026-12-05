@@ -146,6 +146,71 @@ async function run(engine) {
     }))
     assert.deepEqual(errors, [])
 
+    // The row in view (`N updates` focuses it) is the first row fully below the label: focusing it after a change
+    // above the view does not scroll. Here the row before it sits 8 px under the label.
+    await open('?id=25001')
+    await settle(page, 'deep link before row in view', (f) => f.middle === '25001')
+    await page.evaluate(() => {
+      const column = document.querySelector('.list-column')
+      const line = column.querySelector(':scope > .group-label').getBoundingClientRect().bottom
+      const row = [...column.querySelectorAll('.rows .row')].find((node) => node.getBoundingClientRect().top >= line)
+      column.scrollTop += row.getBoundingClientRect().top - line + 8
+    })
+    await page.waitForTimeout(300)
+    await page.evaluate(() => window.edit((items) => [...items.slice(0, 100), { id: '100.5' }, ...items.slice(100)]))
+    await page.waitForTimeout(300)
+    const view = await page.evaluate(() => {
+      const id = window.list.rowInView()
+      const was = document.querySelector(`a[data-id="${id}"]`).getBoundingClientRect().top
+      window.list.focusRow(id)
+      return { id, was }
+    })
+    await page.waitForTimeout(300)
+    const moved = await page.evaluate(({ id, was }) => document.querySelector(`a[data-id="${id}"]`).getBoundingClientRect().top - was, view)
+    assert.ok(Math.abs(moved) <= 1, `focusing the row in view (${view.id}) after a change above moved it ${moved} px`)
+    say(`row in view: ${view.id} keeps its place when focused after a change above (${moved} px)`)
+
+    // The sticky label at group boundaries, as CSS sticky: the next heading pushes it up, its text changes only when that
+    // heading reaches its top, and it paints over the heading lines. Steps of 4 px from 40 px before to 40 px after.
+    for (const first of [98, 195, 292, 24930]) {
+      await open(`?id=${first}`)
+      await settle(page, `deep link ${first}`, (f) => f.selected === String(first))
+      const heading = `day ${(first - 1) / 97}`
+      const span = await page.evaluate((heading) => {
+        const column = document.querySelector('.list-column')
+        const label = column.querySelector(':scope > .group-label')
+        const bottom = label.getBoundingClientRect().bottom - new DOMMatrix(getComputedStyle(label).transform).m42
+        const h2 = [...column.querySelectorAll('.rows h2.group-label')].find((node) => node.textContent === heading)
+        column.scrollTop += h2.getBoundingClientRect().top - bottom - 40
+        return 40 + label.offsetHeight + 40
+      }, heading)
+      for (let step = 0; step <= span; step += 4) {
+        const bad = await page.evaluate(async () => {
+          await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+          const column = document.querySelector('.list-column')
+          const label = column.querySelector(':scope > .group-label')
+          const box = label.getBoundingClientRect(), area = column.getBoundingClientRect()
+          const top = box.top - new DOMMatrix(getComputedStyle(label).transform).m42
+          const at = (y) => document.elementFromPoint(box.left + box.width / 2, y)?.closest('.group-label')
+          const problems = []
+          const shown = Math.max(box.top, area.top)
+          if (box.bottom - shown > 2 && at((shown + box.bottom) / 2) !== label) problems.push('the label is not topmost at its center')
+          for (const h2 of column.querySelectorAll('.rows h2.group-label')) {
+            const r = h2.getBoundingClientRect()
+            const overlap = Math.min(r.bottom, box.bottom) - Math.max(r.top, box.top, area.top)
+            if (h2.textContent === label.textContent && r.top > top + 1) problems.push(`label ${label.textContent} shows while its heading is still below it (${r.top} > ${top})`)
+            if (overlap > 1 && h2.textContent !== label.textContent) problems.push(`heading ${h2.textContent} overlaps label ${label.textContent} by ${overlap} px`)
+            if (overlap > 1 && at(Math.max(r.top, box.top, area.top) + overlap / 2) !== label) problems.push(`heading ${h2.textContent} paints over the label`)
+          }
+          return problems.length ? `${problems.join('; ')} (scrollTop ${column.scrollTop})` : null
+        })
+        assert.equal(bad, null, `label at the day boundary before row ${first}, step ${step}`)
+        await page.evaluate(() => { document.querySelector('.list-column').scrollTop += 4 })
+      }
+      say(`label: one label at the ${heading} boundary through ${span} px in 4 px steps`)
+    }
+    assert.deepEqual(errors, [])
+
     // Phone: a deep link opens the sheet with focus; back to the list focuses the row, in view.
     const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: engine !== webkit })
     await phone.goto(`${harness}?id=25001`)
