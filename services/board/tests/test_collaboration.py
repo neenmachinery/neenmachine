@@ -493,3 +493,47 @@ def test_deleted_group_member_cannot_undo_after_surviving_peer_changes(board):
         core.undo(board, HUMAN, deleted["operation_id"])
     assert rejected.value.body["changed"][0]["id"] == "b"
     assert state(board) == before
+
+
+def test_restore_matches_selective_undo_and_retains_row_order(board):
+    original = rectangle("a")
+    other = core.create("other", HUMAN)["id"]
+    for identifier in (board, other):
+        apply(identifier, add(original), add(rectangle("b", x=300)))
+    apply(board, delete("a"))
+    removed = apply(other, {"op": "delete", "id": "a", "if_revision": 1}, actor=AGENT)
+    request = dict(update(original, 2), op="restore")
+    assert core.scene(board)["tombstones"] == [
+        {"id": "a", "revision": 2, "position": 0}
+    ]
+    apply(board, request)
+    core.undo(other, AGENT, removed["operation_id"])
+    for identifier in (board, other):
+        assert list(snapshot(identifier)) == ["a", "b"]
+        assert snapshot(identifier)["a"]["revision"] == 3
+    assert [r["element"] for r in snapshot(board).values()] == [
+        r["element"] for r in snapshot(other).values()
+    ]
+    apply(
+        board,
+        {"op": "restyle", "id": "a", "if_revision": 3, "role": "note"},
+        actor=AGENT,
+    )
+    before = state(board)
+    with pytest.raises(BoardError) as error:
+        apply(board, request)
+    assert error.value.status == 409
+    assert error.value.body["fix"]
+    assert error.value.body["conflicts"][0]["current_revision"] == 4
+    assert state(board) == before
+
+
+def test_scene_retains_freehand_and_compact_read_uses_same_cursor(board):
+    from test_board import freedraw
+
+    apply(board, add(freedraw(pressures=[0.3, 0.8], simulatePressure=False)))
+    scene = core.scene(board)
+    stroke = scene["elements"][0]["element"]
+    assert stroke["points"] and "pressures" in stroke
+    assert core.read(board) == core.compact(scene)
+    assert "points" not in core.read(board)["elements"][0]["element"]
