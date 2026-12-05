@@ -16,7 +16,7 @@ from nm_core import backup
 from nm_svc_board import layout, migration, storage
 from nm_svc_board.app import app
 from test_board import API, create, freedraw, rectangle, text
-from test_board_migration import old_board, v1  # noqa: F401
+from test_board_migration import old_board, orphan_history, v1  # noqa: F401
 from test_collaboration import add, bound, delete, update
 
 DRIVER = Path(__file__).resolve().parents[1] / "check/release.py"
@@ -410,9 +410,10 @@ def test_rejects_cutover_drift(source, rehearsal, monkeypatch, sql, expected):
     original = migration.migrate
 
     def corrupt(*, database):
-        original(database=database)
+        cleanup = original(database=database)
         with closing(storage._connection(database)) as db, db:
             db.execute(sql)
+        return cleanup
 
     monkeypatch.setattr(migration, "migrate", corrupt)
     with pytest.raises(driver["CheckFailed"], match=f"^{expected}$"):
@@ -429,7 +430,7 @@ def test_rejects_second_migration_drift(source, rehearsal, monkeypatch):
             if migration._schema(db) == migration._known()[2]:
                 with db:
                     db.execute("DELETE FROM board_operations WHERE cursor = 1")
-        original(database=database)
+        return original(database=database)
 
     monkeypatch.setattr(migration, "migrate", corrupt_on_rerun)
     with pytest.raises(driver["CheckFailed"], match="^idempotence$"):
@@ -625,7 +626,7 @@ def test_exact_v1_persisted_domain_rehearses(tmp_path, monkeypatch, rehearsal):
                 sqlite3.OperationalError, match="forced install interruption"
             ):
                 migrate(database=database)
-        migrate(database=database)
+        return migrate(database=database)
 
     monkeypatch.setattr(migration, "_install", interrupted)
     monkeypatch.setattr(migration, "migrate", retry)
@@ -646,6 +647,8 @@ def synthetic_evidence(tmp_path):
                 **dict.fromkeys(driver["COUNTS"], 1),
                 **dict.fromkeys(driver["FLAGS"], True),
                 "revision": REVISION,
+                "orphan_cleanup": [],
+                "orphan_cleanup_count": 0,
                 "candidate_thresholds": dict.fromkeys(driver["THRESHOLDS"], True),
             },
             REVISION,
@@ -897,7 +900,9 @@ def test_backup_set_command(
     source, rehearsal_command, synthetic_evidence, tmp_path, monkeypatch, capsys
 ):
     driver, run, scratch = rehearsal_command
-    path, _, ids = source
+    path, writer, ids = source
+    with writer:
+        cleanup = orphan_history(writer, 2)
     published = publish(path, tmp_path / "PRIVATE_BACKUP_ROOT")
     snapshot = published / "board.db"
     with closing(sqlite3.connect(snapshot)) as db:
@@ -954,6 +959,8 @@ def test_backup_set_command(
     driver["audit_report"](report, synthetic_evidence[2], REVISION)
     assert json.loads(wire) == {
         "revision": REVISION,
+        "orphan_cleanup": cleanup,
+        "orphan_cleanup_count": 2,
         "board_count": 3,
         "human_element_count": 3,
         "semantic_element_count": 9,
@@ -1181,3 +1188,64 @@ def test_launcher_refuses_replaced_staging_directory(
     assert len(observed) == 1 and capsys.readouterr() == ("", "")
     assert not list(detached.iterdir())
     assert {p.name for p in observed[0].iterdir()} == {"sentinel"}
+
+
+def test_rehearsal_reports_only_preexisting_orphan_keys(source, rehearsal, capsys):
+    driver, rehearse = rehearsal
+    path, writer, _ = source
+    with writer:
+        expected = orphan_history(writer, 2)
+    try:
+        report = rehearse(path)
+    except driver["CheckFailed"] as exc:
+        pytest.fail(
+            f"pre-existing orphan history must be rehearsable: {exc}", pytrace=False
+        )
+    assert report["orphan_cleanup"] == expected
+    assert report["orphan_cleanup_count"] == 2
+    assert report["event_count"] == 11
+    assert "PRIVATE_ORPHAN" not in json.dumps(report)
+    assert capsys.readouterr() == ("", "")
+    with driver["read_db"](path) as reader:
+        assert reader.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        assert len(reader.execute("PRAGMA foreign_key_check").fetchall()) == 2
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ("count", "extra", "table", "id", "board_id", "order", "duplicate", "missing"),
+)
+def test_audit_rejects_orphan_cleanup_schema_mutation(synthetic_evidence, fault):
+    driver, report, evidence = synthetic_evidence
+    payload = json.loads(report.read_text())
+    entries = [
+        {"table": table, "id": 28, "board_id": "f" * 32}
+        for table in ("board_changes", "board_events")
+    ]
+    payload.update(orphan_cleanup=entries, orphan_cleanup_count=2)
+    report.write_text(json.dumps(payload))
+    try:
+        driver["audit_report"](report, evidence, REVISION)
+    except driver["CheckFailed"]:
+        pytest.fail(
+            "audit must allow the exact private orphan cleanup schema", pytrace=False
+        )
+    if fault == "count":
+        payload["orphan_cleanup_count"] = 1
+    elif fault == "order":
+        entries.reverse()
+    elif fault == "duplicate":
+        entries[1] = {**entries[0], "board_id": "e" * 32}
+    elif fault == "missing":
+        del payload["orphan_cleanup_count"]
+    else:
+        key, value = {
+            "extra": ("summary", "PRIVATE_ORPHAN_TEXT"),
+            "table": ("table", "boards"),
+            "id": ("id", True),
+            "board_id": ("board_id", "PRIVATE_ORPHAN_TEXT"),
+        }[fault]
+        entries[0][key] = value
+    report.write_text(json.dumps(payload))
+    with pytest.raises(driver["CheckFailed"], match="^report_allowlist$"):
+        driver["audit_report"](report, evidence, REVISION)

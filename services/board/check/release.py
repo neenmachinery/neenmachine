@@ -3,7 +3,8 @@
 Use the clean candidate worktree's Python with -I and macOS sandbox-exec.
 Scratch must be private (0700) and empty. Only rehearsal.json survives.
 Audit checks the separate synthetic visual matrix; supply optional forbidden
-strings in NM_BOARD_RELEASE_FORBIDDEN (one per line).
+strings in NM_BOARD_RELEASE_FORBIDDEN (one per line). The private report may
+include exact orphan history keys; do not publish it.
 """
 
 import argparse
@@ -16,7 +17,6 @@ import re
 import secrets
 import shutil
 import signal
-import sqlite3
 import stat
 import subprocess
 import sys
@@ -182,18 +182,16 @@ def prove_revision(revision=None):
 
 @contextmanager
 def read_db(path):
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-        db.row_factory = sqlite3.Row
+    with closing(storage._connection(path, read_only=True)) as db:
         db.execute("BEGIN")
         yield db
 
 
-def verify_db(db):
+def verify_integrity(db):
     require(
         [tuple(r) for r in db.execute("PRAGMA integrity_check")] == [("ok",)],
         "integrity",
     )
-    require(not db.execute("PRAGMA foreign_key_check").fetchall(), "foreign_keys")
 
 
 def rows(db, query):
@@ -252,8 +250,11 @@ def imported_history(events, turns):
 
 def capture_v2(path):
     with read_db(path) as db:
-        verify_db(db)
+        verify_integrity(db)
         require(migration._schema(db) == migration._known()[2], "v2_schema")
+        require(
+            db.execute("PRAGMA foreign_key_check").fetchone() is None, "foreign_keys"
+        )
         return (
             rows(db, "SELECT * FROM boards ORDER BY updated_at DESC,id"),
             rows(db, "SELECT * FROM board_elements ORDER BY rowid"),
@@ -1046,7 +1047,7 @@ def _check_copy(work, revision, _fd=None):
     prove_imports()
     target = work / "board.db"
     with check("integrity"), read_db(target) as db:
-        verify_db(db)
+        verify_integrity(db)
         require(
             db.execute("PRAGMA journal_mode").fetchone()[0] == "delete", "integrity"
         )
@@ -1063,7 +1064,10 @@ def _verify_snapshot(target):
         require(migration._schema(db) == migration._known()[0], "v1_schema")
         legacy = (
             rows(db, "SELECT * FROM boards ORDER BY updated_at DESC,id"),
-            rows(db, "SELECT * FROM board_events ORDER BY id"),
+            rows(
+                db,
+                "SELECT e.* FROM board_events e JOIN boards b ON b.id=e.board_id ORDER BY e.id",
+            ),
             rows(
                 db,
                 """SELECT t.id,t.board_id,b.version,b.updated_at FROM board_turns t
@@ -1071,7 +1075,7 @@ def _verify_snapshot(target):
             ),
         )
     with check("migration"):
-        migration.migrate(database=target)
+        cleanup = migration.migrate(database=target)
     with check("v2_inventory"):
         migrated = capture_v2(target)
     with check("reconciliation"):
@@ -1090,10 +1094,12 @@ def _verify_snapshot(target):
             else:
                 raise CheckFailed("imported_undo")
     with check("idempotence"):
-        migration.migrate(database=target)
+        require(migration.migrate(database=target) == [], "idempotence")
         require(migrated == capture_v2(target), "idempotence")
     return {
         **counts,
+        "orphan_cleanup": cleanup,
+        "orphan_cleanup_count": len(cleanup),
         **dict.fromkeys(FLAGS, True),
         "candidate_thresholds": dict.fromkeys(THRESHOLDS, True),
     }
@@ -1101,7 +1107,15 @@ def _verify_snapshot(target):
 
 def _validate_report(report, revision):
     require(
-        set(report) == {*COUNTS, *FLAGS, "revision", "candidate_thresholds"},
+        set(report)
+        == {
+            *COUNTS,
+            *FLAGS,
+            "revision",
+            "candidate_thresholds",
+            "orphan_cleanup",
+            "orphan_cleanup_count",
+        },
         "report_allowlist",
     )
     require(
@@ -1124,6 +1138,30 @@ def _validate_report(report, revision):
         re.fullmatch(r"[0-9a-f]{40}", revision) and report["revision"] == revision,
         "report_allowlist",
     )
+
+    entries, count = report["orphan_cleanup"], report["orphan_cleanup_count"]
+    require(
+        type(entries) is list
+        and type(count) is int
+        and count == len(entries) <= migration.ORPHAN_HISTORY_LIMIT,
+        "report_allowlist",
+    )
+    previous = None
+    # V1 public board IDs came from uuid4().hex; free-form text is not reportable.
+    for entry in entries:
+        require(
+            type(entry) is dict
+            and set(entry) == {"table", "id", "board_id"}
+            and entry["table"] in migration.ORPHAN_HISTORY_TABLES
+            and type(entry["id"]) is int
+            and -(2**63) <= entry["id"] < 2**63
+            and type(entry["board_id"]) is str
+            and re.fullmatch(r"[0-9a-f]{32}", entry["board_id"]) is not None,
+            "report_allowlist",
+        )
+        key = (entry["table"], entry["id"])
+        require(previous is None or previous < key, "report_allowlist")
+        previous = key
 
 
 def serialize(report, revision):

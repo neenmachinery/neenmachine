@@ -6,6 +6,7 @@ import sqlite3
 from contextlib import closing
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal, TypedDict
 
 from . import storage
 from .layout import canonical_ids, compose_context, materialize_cluster
@@ -84,6 +85,18 @@ _STAGE_SCHEMA = re.sub(
     lambda m: _STAGE + m[0],
     storage.ELEMENT_SCHEMA,
 )
+
+ORPHAN_HISTORY_TABLES: tuple[Literal["board_changes", "board_events"], ...] = (
+    "board_changes",
+    "board_events",
+)
+ORPHAN_HISTORY_LIMIT = 50
+
+
+class OrphanHistory(TypedDict):
+    table: Literal["board_changes", "board_events"]
+    id: int
+    board_id: str
 
 
 def _run(db, schema):
@@ -317,20 +330,44 @@ def _validate_staged(db, scenes, history_count):
             raise _failed("staged board did not render a PNG")
 
 
-def migrate(*, database: Path | None = None) -> None:
-    """Validate/install the canonical schema, optionally on an existing copy."""
+def _orphan_history(db) -> list[OrphanHistory]:
+    # Both legacy tables declare a public INTEGER PRIMARY KEY named id.
+    cleanup: list[OrphanHistory] = []
+    for table in ORPHAN_HISTORY_TABLES:
+        for ident, board_id in db.execute(
+            f"""SELECT h.id,h.board_id FROM {table} h
+            WHERE NOT EXISTS (SELECT 1 FROM boards b WHERE b.id=h.board_id)
+            ORDER BY h.id LIMIT ?""",
+            (ORPHAN_HISTORY_LIMIT + 1 - len(cleanup),),
+        ):
+            cleanup.append({"table": table, "id": ident, "board_id": board_id})
+        if len(cleanup) > ORPHAN_HISTORY_LIMIT:
+            raise _failed("orphan_history_limit")
+    return cleanup
+
+
+def _check_foreign_keys(db):
+    if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
+        raise _failed("foreign_keys")
+
+
+def migrate(*, database: Path | None = None) -> list[OrphanHistory]:
+    """Install the canonical schema and return the orphan keys removed by this run."""
     v1, staged, v2 = _known()
     with closing(storage._connection(database)) as db:
         with storage._transaction(connection=db):
             token = db.execute("PRAGMA data_version").fetchone()[0]
             schema = _schema(db)
             if schema == v2:
-                return
+                return []
             if schema not in (set(), v1, staged):
                 raise _failed("unrecognized board database schema")
             if schema:
+                # Reject the cap before writing even the separately committed staging tables.
+                _orphan_history(db)
                 boards = db.execute("SELECT * FROM boards ORDER BY id").fetchall()
-                events = db.execute("SELECT * FROM board_events ORDER BY id").fetchall()
+                events = db.execute("""SELECT e.* FROM board_events e
+                    JOIN boards b ON b.id=e.board_id ORDER BY e.id""").fetchall()
                 turns = db.execute("""SELECT t.id,t.board_id,b.version,b.updated_at FROM board_turns t
                     JOIN boards b ON b.id=t.board_id WHERE t.state IN ('waiting','active') ORDER BY t.id""").fetchall()
 
@@ -342,7 +379,7 @@ def migrate(*, database: Path | None = None) -> None:
             with storage._transaction(write=True, connection=db):
                 recheck()
                 _run(db, storage.ELEMENT_SCHEMA)
-            return
+            return []
         scenes = {row["id"]: _convert(row) for row in boards}
         with storage._transaction(write=True, connection=db):
             recheck()
@@ -350,6 +387,13 @@ def migrate(*, database: Path | None = None) -> None:
         _validate_staged(db, scenes, len(events) + len(turns))
         with storage._transaction(write=True, connection=db):
             recheck()
+            cleanup = _orphan_history(db)
+            for entry in cleanup:
+                db.execute(f"DELETE FROM {entry['table']} WHERE id=?", (entry["id"],))
+            # Check remaining legacy relationships before dropping any legacy table.
+            _check_foreign_keys(db)
             _install(db)
             if _schema(db) != v2:
                 raise _failed("installed schema did not match v2")
+            _check_foreign_keys(db)
+        return cleanup
