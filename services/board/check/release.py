@@ -7,17 +7,20 @@ strings in NM_BOARD_RELEASE_FORBIDDEN (one per line).
 """
 
 import argparse
+import fcntl
 import hashlib
+import importlib.metadata
 import json
 import os
 import re
+import secrets
 import shutil
 import signal
 import sqlite3
 import stat
 import subprocess
 import sys
-import tempfile
+import sysconfig
 from collections import defaultdict
 from contextlib import closing, contextmanager
 from itertools import count, product
@@ -25,7 +28,7 @@ from pathlib import Path
 from string import Template
 from types import MappingProxyType
 
-from nm_core import backup
+from nm_core import backup, manifest
 from nm_svc_board import collaboration, layout, migration, render, scene, storage
 from nm_svc_board.model import BoardError
 
@@ -111,6 +114,7 @@ _CHILD_CHECKS = MappingProxyType(
         111: "v2_schema",
         112: "foreign_keys",
         113: "imported_undo",
+        121: "private_paths",
     }
 )
 _UNEXPECTED = "unexpected_or_interrupted"
@@ -665,86 +669,249 @@ def _private_directory(path, name):
     return path
 
 
-def _scratch_path(backup_set, scratch):
-    with check("private_paths"):
-        dest = _private_directory(scratch, "private_paths")
+_DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def _absolute_parts(path):
+    raw = os.fspath(path)
+    if not raw.startswith("/"):
+        raw = f"{os.getcwd()}/{raw}"
+    parts = raw.split("/")[1:]
+    if any(part in {"", ".", ".."} for part in parts):
+        raise ValueError("invalid directory components")
+    return parts
+
+
+@contextmanager
+def _closing_fd(fd):
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def _directory(path):
+    parts = _absolute_parts(path)
+    fd = os.open("/", _DIRECTORY)
+    try:
+        for part in parts:
+            expected = os.stat(part, dir_fd=fd, follow_symlinks=False)
+            child = os.open(part, _DIRECTORY, dir_fd=fd)
+            os.close(fd)
+            fd = child
+            if _identity(expected) != _identity(os.fstat(fd)):
+                raise OSError("directory changed during acquisition")
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _identity(info):
+    return info.st_dev, info.st_ino
+
+
+def _bound(path, fd, stage):
+    with _directory(path) as current:
+        require(_identity(os.fstat(current)) == _identity(os.fstat(fd)), stage)
+
+
+def _owner_directory(fd, stage):
+    info = os.fstat(fd)
+    require(stat.S_IMODE(info.st_mode) == 0o700 and info.st_uid == os.getuid(), stage)
+    return info
+
+
+def _signature(info):
+    return (
+        _identity(info),
+        info.st_mode,
+        info.st_uid,
+        info.st_gid,
+        info.st_nlink,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+    )
+
+
+def _create(fd, name, mode):
+    return os.fdopen(
+        os.open(
+            name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd
+        ),
+        mode,
+    )
+
+
+def _set_entries(directory, allowed):
+    entries = {}
+    for name in os.listdir(directory):
+        require(name in allowed and name not in entries, "backup_set")
+        info = os.stat(name, dir_fd=directory, follow_symlinks=False)
         require(
-            not dest.is_relative_to(backup_set)
-            and not backup_set.is_relative_to(dest)
-            and not any(dest.iterdir()),
-            "private_paths",
+            _private_file(info), "backup_board" if name == "board.db" else "backup_set"
         )
-        return dest
+        entries[name] = _signature(info)
+    require("board.db" in entries, "backup_board")
+    return entries
 
 
 def _copy_board(backup_set, target):
-    with check("backup_set"):
-        require(backup.set_timestamp(backup_set.name) is not None, "backup_set")
-        directory = os.open(
-            _no_symlinks(backup_set, "backup_set"),
-            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-        )
-    try:
+    with check("backup_set"), _directory(backup_set) as directory:
+        require(backup.set_timestamp(Path(backup_set).name) is not None, "backup_set")
+        directory_state = _signature(_owner_directory(directory, "backup_set"))
+        allowed = {f"{item.name}.db" for item in manifest.discover(ROOT)}
+        entries = _set_entries(directory, allowed)
+        _bound(backup_set, directory, "backup_set")
         with check("backup_board"):
-            info = os.stat("board.db", dir_fd=directory, follow_symlinks=False)
-            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "backup_board")
             fd = os.open(
                 "board.db",
                 os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
                 dir_fd=directory,
             )
             with os.fdopen(fd, "rb") as original:
-                opened = os.fstat(fd)
-                require(opened == info, "backup_board")
-                with (
-                    check("private_copy"),
-                    os.fdopen(
-                        os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
-                        "wb",
-                    ) as copy,
-                ):
+                require(_signature(os.fstat(fd)) == entries["board.db"], "backup_board")
+                with check("private_copy"), _create(target, "board.db", "wb") as copy:
                     os.fchmod(copy.fileno(), 0o600)
                     shutil.copyfileobj(original, copy)
-                finished = os.fstat(fd)
-                require(
-                    (finished.st_size, finished.st_mtime_ns, finished.st_ctime_ns)
-                    == (opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns),
-                    "backup_board",
-                )
-    finally:
-        os.close(directory)
+                require(_signature(os.fstat(fd)) == entries["board.db"], "backup_board")
+        _bound(backup_set, directory, "backup_set")
+        require(_set_entries(directory, allowed) == entries, "backup_set")
+        require(_signature(os.fstat(directory)) == directory_state, "backup_set")
+
+
+def _runtime_files():
+    site = Path(sysconfig.get_path("purelib"))
+    files = {site / "typing_extensions.py", site / "six.py"}
+    for name in (
+        "annotated-types",
+        "croniter",
+        "python-dateutil",
+        "pydantic",
+        "pydantic-core",
+        "typing-inspection",
+    ):
+        files.update(
+            site / file
+            for file in importlib.metadata.files(name)
+            if file.suffix in {".py", ".so"} and ".." not in file.parts
+        )
+    code = [Path(backup.__file__).parent, Path(migration.__file__).parent]
+    tracked = subprocess.check_output(
+        ["git", "ls-files", "-z", "--", *(str(p.relative_to(ROOT)) for p in code)],
+        cwd=ROOT,
+        stderr=subprocess.DEVNULL,
+    ).split(b"\0")
+    files.update(ROOT / os.fsdecode(p) for p in tracked if p.endswith(b".py"))
+    modules = ROOT / "web/node_modules"
+    arch = {"arm64": "arm64", "x86_64": "x64"}[os.uname().machine]
+    for line in (
+        Path(__file__).with_name("rehearsal-bun-inputs.txt").read_text().splitlines()
+    ):
+        if line and not line.startswith("#"):
+            files.add(modules / line.format(arch=arch))
+    return files
 
 
 def _sandbox_profile(work):
-    path = json.dumps(str(work), ensure_ascii=False)
+    bun = Path(shutil.which("bun")).resolve(strict=True)
+    python = Path(sys.executable)
+    files = _runtime_files() | {
+        Path("/dev/null"),
+        Path("/dev/urandom"),
+        python,
+        python.resolve(),
+        bun,
+        Path(sys.prefix) / "pyvenv.cfg",
+        Path(__file__).resolve(),
+        Path(sys.base_prefix) / "lib" / sysconfig.get_config_var("LDLIBRARY"),
+        ROOT / "web/package.json",
+        ROOT / "web/tsconfig.json",
+    }
+    files.update(
+        ROOT / "web/src" / f"{name}.ts"
+        for name in (
+            "boardCompositor",
+            "boardFont",
+            "boardLayoutCli",
+            "boardRasterCli",
+        )
+    )
+    fonts = Path(render.__file__).parent / "assets/fonts"
+    files.update(
+        fonts / name
+        for name in (
+            "NotoSans-Regular-v2.015.ttf",
+            "OFL.txt",
+            "NotoSans-Regular-v2.015.metrics.json",
+        )
+    )
+    system = [Path("/System/Library"), Path("/usr/lib")]
+    stdlib = Path(sysconfig.get_path("stdlib")).resolve()
+    # Python needs to list interpreter directories, not arbitrary files alongside its library.
+    stdlib_pattern = str(stdlib).replace(".", "[.]")
+    require(re.fullmatch(r"[a-zA-Z0-9_./ -]+", str(stdlib)), "private_sandbox")
+    ancestors = {
+        parent for entry in (*files, *system, stdlib, work) for parent in entry.parents
+    }
+    directories = {p for p in ancestors if p.is_relative_to(ROOT)} | {Path("/")}
+
+    def filters(kind, paths):
+        return " ".join(
+            f"({kind} {json.dumps(str(p), ensure_ascii=False)})" for p in sorted(paths)
+        )
+
+    path = filters("literal", [work])
     return (
-        "(version 1)\n(allow default)\n"
-        "(deny file-write* (with no-log))\n"
-        f"(allow file-write* (subpath {path}))\n"
-        f"(deny file-write* (literal {path}) (with no-log))\n"
+        "(version 1)\n(deny default (with no-log))\n"
+        "(allow process-fork sysctl-read)\n"
+        f"(allow process-exec {filters('literal', [python.resolve(), bun])})\n"
+        f"(allow file-read* file-map-executable {filters('literal', files)} {filters('subpath', system)})\n"
+        f"(allow file-read* (subpath {json.dumps(str(work), ensure_ascii=False)}))\n"
+        f'(allow file-read* file-map-executable (regex #"^{stdlib_pattern}/.*[.](py|so|pyc)$"))\n'
+        f"(allow file-read-metadata {filters('literal', ancestors)})\n"
+        f"(allow file-read* (require-all (vnode-type DIRECTORY) (require-any {filters('literal', directories)} "
+        f"{filters('subpath', [stdlib])})))\n"
+        f"(allow file-write* {filters('subpath', [work])})\n"
+        f"(deny file-write* {path} (with no-log))\n"
         "(deny file-link (with no-log))\n"
     )
 
 
-def _sandbox_run(work, revision):
+def _sandbox_run(work, revision, fd):
     with check("private_sandbox"):
         # SQLite and renderer temporaries need a writable directory inside the profile.
         tmp = work / "tmp"
-        tmp.mkdir(mode=0o700)
+        os.mkdir("tmp", mode=0o700, dir_fd=fd)
         command = [
             "/usr/bin/sandbox-exec",
             "-p",
             _sandbox_profile(work),
-            sys.executable,
-            "-IBc",
+            str(Path(sys.executable).resolve()),
+            "-ISBc",
             (
-                "import runpy, sys; from pathlib import Path; d = runpy.run_path(sys.argv[1]); "
+                "import os, runpy, sys; from pathlib import Path; "
+                "os.umask(0o077); i = os.stat('.'); "
+                "sys.exit(121) if (str(i.st_dev), str(i.st_ino)) != tuple(sys.argv[4:6]) else None; "
+                "sys.path[:0] = sys.argv[6:]; d = runpy.run_path(sys.argv[1]); "
                 'sys.exit(d["_guarded_exit"](d["_check_copy"], Path(sys.argv[2]), sys.argv[3]))'
             ),
             str(Path(__file__).resolve()),
             str(work),
             revision,
+            *map(str, _identity(os.fstat(fd))),
+            str(Path(backup.__file__).parent.parent),
+            str(Path(migration.__file__).parent.parent),
+            sysconfig.get_path("purelib"),
         ]
+        env = {
+            "PATH": str(Path(shutil.which("bun")).parent),
+            "TMPDIR": str(tmp),
+            "BUN_CONFIG_NO_DOTENV": "1",
+        }
+        with check("private_paths"):
+            _bound(work, fd, "private_paths")
         with subprocess.Popen(
             command,
             stdin=subprocess.DEVNULL,
@@ -753,7 +920,7 @@ def _sandbox_run(work, revision):
             close_fds=True,
             start_new_session=True,
             cwd=work,
-            env={"PATH": os.environ.get("PATH", ""), "TMPDIR": str(tmp)},
+            env=env,
         ) as child:
             try:
                 status = child.wait()
@@ -781,6 +948,8 @@ def _prove_sandbox(work):
         inside = work / "probe"
         inside.touch(mode=0o600, exist_ok=False)
         with _must_deny():
+            outside.read_bytes()
+        with _must_deny():
             outside.write_bytes(b"changed")
         with _must_deny():
             outside.with_suffix(".new").touch(exist_ok=False)
@@ -803,29 +972,89 @@ def _prove_sandbox(work):
 
 def rehearse(backup_set, scratch, revision):
     prove_imports()
-    backup_set = backup_set.absolute()
-    dest = _scratch_path(backup_set, scratch)
-    with tempfile.TemporaryDirectory(dir=dest, prefix="board-release-") as staging:
-        work = Path(staging) / "private"
-        work.mkdir(mode=0o700)
-        target = work / "board.db"
-        _copy_board(backup_set, target)
-        with check("integrity"), read_db(target) as db:
-            verify_db(db)
-            require(
-                db.execute("PRAGMA journal_mode").fetchone()[0] == "delete", "integrity"
-            )
-        (work.parent / "probe").touch(mode=0o600)
-        _sandbox_run(work, revision)
-        wire = _private_text(work / "rehearsal.json")
-    _publish_report(dest, wire)
+    with check("private_paths"), _directory(scratch) as dest:
+        _owner_directory(dest, "private_paths")
+        require(not os.listdir(dest), "private_paths")
+        source, root = Path(backup_set).absolute(), Path(scratch).absolute()
+        require(
+            not root.is_relative_to(source) and not source.is_relative_to(root),
+            "private_paths",
+        )
+        _bound(root, dest, "private_paths")
+        with _staging(root, dest) as (work, fd):
+            _copy_board(backup_set, fd)
+            _bound(root, dest, "private_paths")
+            with _create(dest, "probe", "wb"):
+                pass
+            try:
+                _sandbox_run(work, revision, fd)
+            finally:
+                os.unlink("probe", dir_fd=dest)
+            with (
+                check("private_report"),
+                os.fdopen(
+                    os.open(
+                        "rehearsal.json",
+                        os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                        dir_fd=fd,
+                    )
+                ) as file,
+            ):
+                require(_private_file(os.fstat(file.fileno())), "private_report")
+                wire = serialize(
+                    json.load(file, object_pairs_hook=_unique_object), revision
+                )
+        _bound(root, dest, "private_paths")
+        _publish_report(dest, wire)
 
 
-def _check_copy(work, revision):
+def _clean_stage(dest, name, fd):
+    for entry in os.listdir(fd):
+        if stat.S_ISDIR(os.stat(entry, dir_fd=fd, follow_symlinks=False).st_mode):
+            shutil.rmtree(entry, dir_fd=fd)
+        else:
+            os.unlink(entry, dir_fd=fd)
+    try:
+        current = os.stat(name, dir_fd=dest, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    if _identity(current) == _identity(os.fstat(fd)):
+        os.rmdir(name, dir_fd=dest)
+
+
+@contextmanager
+def _staging(root, dest):
+    name = "board-release-" + secrets.token_hex(16)
+    os.mkdir(name, 0o700, dir_fd=dest)
+    with _closing_fd(os.open(name, _DIRECTORY, dir_fd=dest)) as fd:
+        try:
+            _owner_directory(fd, "private_paths")
+            work = root / name
+            if sys.platform == "darwin":
+                raw = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024))
+                canonical = Path(os.fsdecode(raw.split(b"\0", 1)[0]))
+                require(canonical == work, "private_paths")
+                work = canonical
+            _bound(work, fd, "private_paths")
+            yield work, fd
+        finally:
+            _clean_stage(dest, name, fd)
+
+
+def _check_copy(work, revision, _fd=None):
     _prove_sandbox(work)
     prove_imports()
-    report = _verify_snapshot(work / "board.db")
-    _publish_report(work, serialize({**report, "revision": revision}, revision))
+    target = work / "board.db"
+    with check("integrity"), read_db(target) as db:
+        verify_db(db)
+        require(
+            db.execute("PRAGMA journal_mode").fetchone()[0] == "delete", "integrity"
+        )
+    report = _verify_snapshot(target)
+    with _closing_fd(os.open(work, _DIRECTORY)) as directory:
+        _publish_report(
+            directory, serialize({**report, "revision": revision}, revision)
+        )
     return 0
 
 
@@ -903,19 +1132,26 @@ def serialize(report, revision):
         return json.dumps(report, sort_keys=True) + "\n"
 
 
-def _publish_report(scratch, wire):
-    with (
-        check("private_report"),
-        tempfile.NamedTemporaryFile(mode="w", dir=scratch, delete=False) as file,
-    ):
-        pending = Path(file.name)
-        try:
-            file.write(wire)
-            file.flush()
-            os.fsync(file.fileno())
-            pending.replace(scratch / "rehearsal.json")
-        finally:
-            pending.unlink(missing_ok=True)
+def _publish_report(directory, wire):
+    with check("private_report"):
+        pending = ".report-" + secrets.token_hex(16)
+        with _create(directory, pending, "w") as file:
+            try:
+                os.fchmod(file.fileno(), 0o600)
+                file.write(wire)
+                file.flush()
+                os.fsync(file.fileno())
+                os.replace(
+                    pending,
+                    "rehearsal.json",
+                    src_dir_fd=directory,
+                    dst_dir_fd=directory,
+                )
+            finally:
+                try:
+                    os.unlink(pending, dir_fd=directory)
+                except FileNotFoundError:
+                    pass
 
 
 def _unique_object(pairs):
@@ -1030,8 +1266,8 @@ def main():
         "audit-report",
         help="check the report and complete synthetic visual manifest, names and panels",
     )
-    run.add_argument("--backup-set", type=Path, required=True, metavar="DIR")
-    run.add_argument("--scratch", type=Path, required=True, metavar="ROOT")
+    run.add_argument("--backup-set", required=True, metavar="DIR")
+    run.add_argument("--scratch", required=True, metavar="ROOT")
     run.add_argument("--revision", required=True, metavar="FULL_SHA")
     audit.add_argument("--report", type=Path, required=True, metavar="FILE")
     audit.add_argument("--evidence", type=Path, required=True, metavar="DIR")

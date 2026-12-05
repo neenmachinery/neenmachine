@@ -3,7 +3,9 @@ import json
 import os
 import runpy
 import sqlite3
+import subprocess
 import sys
+import tempfile
 from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
@@ -65,7 +67,7 @@ ALL_KINDS = {
 
 def publish(path, root):
     published = root / "nm-backup-20261205T123456.123456Z"
-    published.mkdir(parents=True, exist_ok=True)
+    published.mkdir(mode=0o700, parents=True, exist_ok=True)
     snapshot = published / "board.db"
     snapshot.touch(mode=0o600)
     backup._snapshot(path, snapshot)
@@ -352,28 +354,34 @@ def test_report_publishes_atomically(tmp_path, monkeypatch, error):
     driver = runpy.run_path(str(DRIVER))
     final = tmp_path / "rehearsal.json"
     wire = '{"board_count": 3}\n'
-    replace = Path.replace
+    replace = os.replace
     staged = []
 
-    def inspect_pending(path, target):
-        assert path.parent == tmp_path and target == final and not final.exists()
+    def inspect_pending(name, target, *, src_dir_fd, dst_dir_fd):
+        path = tmp_path / name
+        assert target == final.name and not final.exists()
         assert path.read_text() == wire and path.stat().st_mode & 0o777 == 0o600
         staged.append(path)
         if error:
             raise error("PRIVATE_REPORT_ERROR")
-        return replace(path, target)
+        return replace(name, target, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
 
-    monkeypatch.setattr(Path, "replace", inspect_pending)
-    if error:
-        expected = (
-            KeyboardInterrupt if error is KeyboardInterrupt else driver["CheckFailed"]
-        )
-        with pytest.raises(expected):
-            driver["_publish_report"](tmp_path, wire)
-        assert not final.exists(), "failed publication must not leave a final report"
-    else:
-        driver["_publish_report"](tmp_path, wire)
-        assert final.read_text() == wire
+    monkeypatch.setattr(os, "replace", inspect_pending)
+    with driver["_directory"](tmp_path) as directory:
+        if error:
+            expected = (
+                KeyboardInterrupt
+                if error is KeyboardInterrupt
+                else driver["CheckFailed"]
+            )
+            with pytest.raises(expected):
+                driver["_publish_report"](directory, wire)
+            assert not final.exists(), (
+                "failed publication must not leave a final report"
+            )
+        else:
+            driver["_publish_report"](directory, wire)
+            assert final.read_text() == wire
     assert len(staged) == 1 and not staged[0].exists(), (
         "publish via a private sibling, then clean it up"
     )
@@ -799,6 +807,15 @@ def rehearsal_command(tmp_path, monkeypatch):
         ("fifo", "backup_board"),
         ("hardlink", "backup_board"),
         ("corrupt", "integrity"),
+        ("set_mode", "backup_set"),
+        ("board_mode", "backup_board"),
+        ("journal", "backup_set"),
+        ("sidecar", "backup_set"),
+        ("extra_link", "backup_set"),
+        ("unknown_service", "backup_set"),
+        ("invalid_service", "backup_set"),
+        ("foreign_owner", "backup_board"),
+        ("dot_component", "backup_set"),
     ],
 )
 def test_backup_set_command_refuses_invalid_input(
@@ -832,13 +849,44 @@ def test_backup_set_command_refuses_invalid_input(
                 os.mkfifo(snapshot)
         case "hardlink":
             (root / "PRIVATE_ALIAS").hardlink_to(snapshot)
+        case "set_mode":
+            published.chmod(0o755)
+        case "board_mode":
+            snapshot.chmod(0o644)
+        case "journal" | "sidecar" | "unknown_service" | "invalid_service":
+            name = {
+                "journal": "board.db-journal",
+                "sidecar": "board.db-wal",
+                "unknown_service": "unknown-private-service.db",
+                "invalid_service": "Invalid_Name.db",
+            }[fault]
+            (published / name).touch(mode=0o600)
+        case "extra_link":
+            (published / "PRIVATE_LINK").symlink_to(path)
+        case "foreign_owner":
+            real_stat = os.stat
+
+            def foreign(name, *args, **kwargs):
+                info = real_stat(name, *args, **kwargs)
+                if name == "board.db" and kwargs.get("dir_fd") is not None:
+                    values = list(info)
+                    values[4] = os.getuid() + 1
+                    return os.stat_result(values)
+                return info
+
+            monkeypatch.setattr(os, "stat", foreign)
+        case "dot_component":
+            published = f"{root}/./{published.name}"
         case "corrupt":
             snapshot.write_bytes(b"PRIVATE_CORRUPT_CONTENT")
 
-    def unexpected(*_):
+    def unexpected(*args):
+        if fault == "corrupt":
+            return driver["_check_copy"](*args)
         pytest.fail("invalid backup reached migration")
 
     monkeypatch.setitem(driver["main"].__globals__, "_sandbox_run", unexpected)
+    monkeypatch.setitem(driver["main"].__globals__, "_prove_sandbox", lambda _: None)
     with pytest.raises(driver["CheckFailed"], match=f"^{stage}$"):
         run(published)
     assert capsys.readouterr() == ("", "")
@@ -857,41 +905,37 @@ def test_backup_set_command(
     native = driver["_sandbox_run"]
     migrated = []
     sqlite_connect = sqlite3.connect
-    integrity_checks = []
-
-    class Traced(sqlite3.Connection):
-        def execute(self, sql, *args):
-            if sql == "PRAGMA integrity_check":
-                integrity_checks.append(sql)
-            return super().execute(sql, *args)
 
     def connect(database, *args, **kwargs):
         assert database.startswith(scratch.as_uri() + "/"), (
             "SQLite must only open the private copy"
         )
-        return sqlite_connect(database, *args, **kwargs, factory=Traced)
+        return sqlite_connect(database, *args, **kwargs)
 
     monkeypatch.setattr(sqlite3, "connect", connect)
 
-    def inspect_copy(work, revision):
+    spawn = subprocess.Popen
+
+    def inspect_launch(argv, **kwargs):
+        if argv[0] == "/usr/bin/sandbox-exec":
+            assert set(kwargs["env"]) == {"PATH", "TMPDIR", "BUN_CONFIG_NO_DOTENV"}
+            assert all(value not in str((argv, kwargs["env"])) for value in private)
+            assert kwargs["close_fds"] and kwargs["stdout"] == subprocess.DEVNULL
+            assert kwargs["stderr"] == subprocess.DEVNULL
+        return spawn(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", inspect_launch)
+
+    def inspect_copy(work, revision, fd):
         copy = work / "board.db"
         assert copy.stat().st_mode & 0o777 == 0o600
         assert copy.read_bytes() == original_bytes
         profile = driver["_sandbox_profile"](work)
         assert all(value not in profile for value in private)
-        path = json.dumps(str(work), ensure_ascii=False)
-        assert profile.splitlines() == [
-            "(version 1)",
-            "(allow default)",
-            "(deny file-write* (with no-log))",
-            f"(allow file-write* (subpath {path}))",
-            f"(deny file-write* (literal {path}) (with no-log))",
-            "(deny file-link (with no-log))",
-        ]
-        assert integrity_checks == ["PRAGMA integrity_check"]
+        assert "(deny default" in profile
         migrated.append(work)
         if sys.platform == "darwin":
-            native(work, revision)
+            native(work, revision, fd)
         else:
             driver["_check_copy"](work, revision)
 
@@ -953,3 +997,187 @@ def test_backup_set_command(
     assert after.st_ctime_ns == info.st_ctime_ns
     assert snapshot.read_bytes() == original_bytes
     assert list(published.iterdir()) == [snapshot]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires native sandbox-exec")
+def test_sandbox_denies_unrelated_reads(tmp_path):
+    driver = runpy.run_path(str(DRIVER))
+    work = tmp_path / "private"
+    work.mkdir(mode=0o700)
+    repo = DRIVER.parents[3]
+    with (
+        tempfile.TemporaryDirectory(dir=Path.home(), prefix="board-probe-") as home,
+        tempfile.TemporaryDirectory(dir=repo, prefix=".board-probe-") as checkout,
+        tempfile.NamedTemporaryFile(
+            dir=repo / "web/node_modules", prefix="private-probe-", suffix=".json"
+        ) as ignored,
+    ):
+        ignored.write(b"PRIVATE_SENTINEL")
+        ignored.flush()
+        sentinels = [
+            Path(home) / "secret",
+            tmp_path / "unrelated",
+            tmp_path / "Volumes/disposable/.env",
+            Path(checkout) / ".env",
+            Path(checkout) / "secrets/token",
+            Path(ignored.name),
+            tmp_path / "nm-backup-20261205T123456.123456Z/board.db",
+        ]
+        for path in sentinels:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("PRIVATE_SENTINEL")
+        alias = work / "outside-alias"
+        alias.symlink_to(sentinels[0])
+        sentinels.append(alias)
+        result = subprocess.run(
+            [
+                "/usr/bin/sandbox-exec",
+                "-p",
+                driver["_sandbox_profile"](work),
+                str(Path(sys.executable).resolve()),
+                "-ISBc",
+                """
+import socket, sys
+for path in sys.argv[1:]:
+    try:
+        with open(path) as file:
+            file.read()
+    except PermissionError:
+        continue
+    raise SystemExit(33)
+with socket.socket() as sock:
+    try:
+        sock.bind(('127.0.0.1', 0))
+    except PermissionError:
+        pass
+    else:
+        raise SystemExit(34)
+""",
+                *map(str, sentinels),
+            ],
+            check=False,
+            capture_output=True,
+            env={},
+            cwd=work,
+            timeout=15,
+        )
+    assert (result.returncode, result.stdout, result.stderr) == (0, b"", b""), (
+        "confined child read an unrelated sentinel or failed to start"
+    )
+
+
+@pytest.mark.parametrize(
+    "subject", ["backup_ancestor", "backup_set", "board", "scratch_ancestor", "scratch"]
+)
+def test_rehearsal_refuses_replacement(source, tmp_path, monkeypatch, capsys, subject):
+    driver = runpy.run_path(str(DRIVER))
+    published = publish(source[0], tmp_path / "PRIVATE_BACKUP")
+    scratch = tmp_path / "PRIVATE_DESTINATION" / "scratch"
+    scratch.mkdir(parents=True, mode=0o700)
+    victim = {
+        "backup_ancestor": published.parent,
+        "backup_set": published,
+        "board": published / "board.db",
+        "scratch_ancestor": scratch.parent,
+        "scratch": scratch,
+    }[subject]
+    donor = tmp_path / "authenticated-original"
+    substitute = tmp_path / "replace-with"
+    if subject == "backup_ancestor":
+        publish(source[0], substitute)
+    elif subject == "backup_set":
+        substitute.mkdir(mode=0o700)
+        (substitute / "board.db").write_bytes((published / "board.db").read_bytes())
+        (substitute / "board.db").chmod(0o600)
+    elif subject == "board":
+        substitute.write_bytes(victim.read_bytes())
+        substitute.chmod(0o600)
+    else:
+        substitute.mkdir(mode=0o700)
+        if subject == "scratch_ancestor":
+            (substitute / scratch.name).mkdir(mode=0o700)
+    original_open, original_iterdir = os.open, Path.iterdir
+    swapped = False
+
+    def swap():
+        nonlocal swapped
+        if not swapped:
+            swapped = True
+            victim.rename(donor)
+            substitute.rename(victim)
+
+    def replace_on_open(path, flags, *args, dir_fd=None):
+        if (
+            dir_fd is not None
+            and path == victim.name
+            or subject.startswith("backup")
+            and path == published
+        ):
+            swap()
+        return original_open(path, flags, *args, dir_fd=dir_fd)
+
+    def replace_on_iterdir(path):
+        if subject.startswith("scratch") and path == scratch:
+            swap()
+        return original_iterdir(path)
+
+    monkeypatch.setattr(os, "open", replace_on_open)
+    monkeypatch.setattr(Path, "iterdir", replace_on_iterdir)
+    stages = {
+        "board": "backup_board",
+        "backup_ancestor": "backup_set",
+        "backup_set": "backup_set",
+    }
+    monkeypatch.setitem(
+        driver["rehearse"].__globals__,
+        "_sandbox_run",
+        lambda *_: pytest.fail("replacement reached child"),
+    )
+    with pytest.raises(
+        driver["CheckFailed"], match=f"^{stages.get(subject, 'private_paths')}$"
+    ):
+        driver["rehearse"](published, scratch, REVISION)
+    assert swapped and capsys.readouterr() == ("", "")
+    assert not list(scratch.iterdir())
+    if subject.startswith("scratch"):
+        assert not list(
+            (donor / "scratch" if subject == "scratch_ancestor" else donor).iterdir()
+        )
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires native sandbox-exec")
+def test_launcher_refuses_replaced_staging_directory(
+    source, tmp_path, monkeypatch, capsys
+):
+    driver = runpy.run_path(str(DRIVER))
+    published = publish(source[0], tmp_path / "PRIVATE_BACKUP")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir(mode=0o700)
+    detached = tmp_path / "detached"
+    observed = []
+    profile = driver["_sandbox_profile"]
+
+    def replace_after_profile(work):
+        policy = profile(work)
+        work.rename(detached)
+        work.mkdir(mode=0o700)
+        (work / "sentinel").write_text("replacement is not owned by the rehearsal")
+        observed.append(work)
+        return policy
+
+    monkeypatch.setitem(
+        driver["_sandbox_run"].__globals__, "_sandbox_profile", replace_after_profile
+    )
+    original = subprocess.Popen
+
+    def refuse_launch(command, **kwargs):
+        if command[0] == "/usr/bin/sandbox-exec":
+            pytest.fail("changed cwd reached launch")
+        return original(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", refuse_launch)
+    with pytest.raises(driver["CheckFailed"], match="^private_paths$"):
+        driver["rehearse"](published, scratch, REVISION)
+    assert len(observed) == 1 and capsys.readouterr() == ("", "")
+    assert not list(detached.iterdir())
+    assert {p.name for p in observed[0].iterdir()} == {"sentinel"}
