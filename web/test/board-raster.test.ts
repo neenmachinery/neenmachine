@@ -56,7 +56,16 @@ describe('authoritative board export', () => {
       new MiniNode(document, 'script'),
     ]
     for (const node of unsafe) expect(() => sanitizeExport(node)).toThrow('unsafe export')
-    expect(() => fetch('https://example.invalid')).toThrow('network is disabled')
+  })
+
+  test('importing the renderer leaves the caller fetch alone', () => {
+    const child = Bun.spawnSync([process.execPath, '-e', `
+      import assert from 'node:assert/strict'
+      const originalFetch = globalThis.fetch
+      await import('./src/boardRasterCli.ts')
+      assert.equal(globalThis.fetch, originalFetch, 'renderer import must not replace caller fetch')
+    `], { cwd: root, env: {} })
+    expect(child.exitCode, child.stderr.toString()).toBe(0)
   })
 
   test('rejects malformed, oversized, and out-of-range transport input', async () => {
@@ -85,15 +94,38 @@ describe('authoritative board export', () => {
     await expect(renderBoard(input(corruptFont))).rejects.toThrow('pinned font asset checksum mismatch')
   })
 
-  test('the fixed short-lived CLI writes only PNG to stdout and diagnostics to stderr', async () => {
-    const child = Bun.spawn([process.execPath, 'src/boardRasterCli.ts'], { cwd: root, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', env: {} })
+  test('the short-lived CLI owns network denial before reading input and writes only PNG to stdout', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'nm-board-network-'))
+    temporary.push(directory)
+    const probe = join(directory, 'probe.mjs')
+    await writeFile(probe, `
+      import assert from 'node:assert/strict'
+      const ambientFetch = () => { throw new Error('ambient fetch reached') }
+      globalThis.fetch = ambientFetch
+      const read = Bun.stdin.arrayBuffer.bind(Bun.stdin)
+      Bun.stdin.arrayBuffer = () => {
+        assert.equal(Reflect.set(globalThis, 'fetch', ambientFetch), false, 'CLI must own fetch denial')
+        assert.throws(() => fetch('https://example.invalid'), /network is disabled/)
+        return read()
+      }
+    `)
+    const command = [process.execPath, '--preload', probe, 'src/boardRasterCli.ts']
+    const child = Bun.spawn(command, { cwd: root, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', env: {} })
     child.stdin.write(input())
     child.stdin.end()
     const [exitCode, png, diagnostics] = await Promise.all([
       child.exited, new Response(child.stdout).arrayBuffer(), new Response(child.stderr).text(),
     ])
-    expect(exitCode).toBe(0)
+    expect(exitCode, diagnostics).toBe(0)
     expect(new Uint8Array(png).slice(0, 8)).toEqual(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]))
     expect(JSON.parse(diagnostics)).toEqual(expect.objectContaining({ warnings: expect.any(Array), width: expect.any(Number), height: expect.any(Number) }))
+
+    const externalFill = 'url(https://example.invalid/fill)'
+    const hostile = Bun.spawnSync(command, { cwd: root, env: {}, stdin: input(fontPath, {
+      elements: [shape('external', 'rectangle', 0, 0, 50, 50, { backgroundColor: externalFill })],
+    }) })
+    expect(hostile.exitCode).toBe(1)
+    expect(hostile.stdout.byteLength).toBe(0)
+    expect(JSON.parse(hostile.stderr.toString())).toEqual({ error: 'render_unavailable', detail: `unsafe export URL: ${externalFill}` })
   })
 })

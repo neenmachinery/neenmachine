@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'bun:test'
+import { expect, test } from 'bun:test'
 import { ApiError, get, invalidField, isArc, isArcRef, isPage, isProject, isTicket, isTicketPage, isTicketSummary, parseLabels, parseLinks, query, request } from '../src/pages/tasksApi'
 import { readFilters } from '../src/pages/tasksFilters'
 
@@ -14,10 +14,6 @@ const summary = {
 }
 const ticket = { ...summary, ...audit, body: '', links: [{ url: 'https://example.com', title: '' }] }
 
-const realFetch = globalThis.fetch
-afterEach(() => {
-  globalThis.fetch = realFetch
-})
 const respond = (status: number, body?: unknown) => {
   globalThis.fetch = (async () => new Response(body === undefined ? null : JSON.stringify(body), { status })) as unknown as typeof fetch
 }

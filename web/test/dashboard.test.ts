@@ -13,20 +13,15 @@ test('storageText shows one shared volume, two separate ones, or unknown', () =>
 })
 
 test('dashboard query shows storage unknown when storage is missing or malformed', async () => {
-  const realFetch = globalThis.fetch
   const services = { checked_at: '2026-12-01T00:00:00Z', error: null, services: [], revision: 'abc' }
-  try {
-    for (const storage of [undefined, null, 'full', { data: 'x', artifacts: { total: '1', free: null }, shared: 'yes' }]) {
-      globalThis.fetch = (async () => Response.json({ ...services, storage })) as unknown as typeof fetch
-      const client = new QueryClient()
-      try {
-        const snapshot = await client.fetchQuery(dashboardQuery)
-        expect(storageText(snapshot.storage)).toBe('storage unknown')
-      } finally {
-        client.clear()
-      }
+  for (const storage of [undefined, null, 'full', { data: 'x', artifacts: { total: '1', free: null }, shared: 'yes' }]) {
+    globalThis.fetch = (async () => Response.json({ ...services, storage })) as unknown as typeof fetch
+    const client = new QueryClient()
+    try {
+      const snapshot = await client.fetchQuery(dashboardQuery)
+      expect(storageText(snapshot.storage)).toBe('storage unknown')
+    } finally {
+      client.clear()
     }
-  } finally {
-    globalThis.fetch = realFetch
   }
 })

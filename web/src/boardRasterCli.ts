@@ -80,7 +80,6 @@ globalObject.SVGElement = MiniNode
 globalObject.HTMLCanvasElement = MiniCanvas
 globalObject.FontFace = class { family: string; constructor(family: string) { this.family = family } load() { return Promise.resolve(this) } }
 globalObject.Path2D = class { constructor(_path?: string) {} }
-globalObject.fetch = () => { throw new Error('network is disabled in the board renderer') }
 
 const allowedTags = new Set(['svg', 'defs', 'clipPath', 'mask', 'g', 'rect', 'ellipse', 'path', 'text'])
 const allowedAttributes = new Set([
@@ -273,6 +272,12 @@ export async function renderBoard(inputBytes: Uint8Array, checkCandidate = false
 
 async function main(): Promise<void> {
   try {
+    // Only the dedicated renderer process owns this guard.
+    Object.defineProperty(globalThis, 'fetch', {
+      value: () => { throw new Error('network is disabled in the board renderer') },
+      writable: false,
+      configurable: false,
+    })
     const result = await renderBoard(new Uint8Array(await Bun.stdin.arrayBuffer()), process.argv[2] === 'check-candidate')
     console.error(JSON.stringify({ warnings: result.warnings, width: result.width, height: result.height }))
     process.stdout.write(result.png)

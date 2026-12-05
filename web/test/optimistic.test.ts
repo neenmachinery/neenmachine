@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'bun:test'
+import { expect, test } from 'bun:test'
 import { InfiniteQueryObserver, MutationObserver, QueryClient, QueryObserver } from '@tanstack/react-query'
 import { UnknownWrite } from '../src/api'
 import { artifactChange, artifactQuery, listingQuery, trashQuery, uploadLimits } from '../src/pages/artifactsQuery'
@@ -6,7 +6,6 @@ import { ticketListQuery, ticketQuery, ticketStatusChange } from '../src/pages/t
 import type { Artifact, Folder } from '../src/pages/artifactsApi'
 import type { Ticket } from '../src/pages/tasksApi'
 
-const original = globalThis.fetch
 const time = '2026-12-02T00:00:00Z'
 const author = { name: 'test', login: null }
 const ticket: Ticket = {
@@ -35,7 +34,6 @@ function gate<T>() {
 function transport(handler: (url: URL, init: RequestInit) => Promise<Response> | Response) {
   globalThis.fetch = ((url: string, init: RequestInit = {}) => Promise.resolve(handler(new URL(url, 'http://localhost'), init))) as typeof fetch
 }
-afterEach(() => { globalThis.fetch = original })
 
 for (const order of ['older first', 'newer first']) test(`same file, ${order}: newer intent holds through the other settle read; final shows last commit`, async () => {
   const cache = client()

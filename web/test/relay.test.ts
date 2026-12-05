@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'bun:test'
+import { expect, test } from 'bun:test'
 import { mergeMessages, type Message } from '../src/pages/relayConversations'
 import { denied, issueToken, readPage, revokeCredential } from '../src/pages/relayApi'
 import { UnknownWrite } from '../src/api'
@@ -32,8 +32,6 @@ test('out-of-order deltas and duplicate pages preserve stable pair and unaffecte
   expect(mergeMessages(next, [], false, 1000).pairs).toEqual([])
 })
 
-const fetchBefore = globalThis.fetch
-afterEach(() => { globalThis.fetch = fetchBefore })
 function respond(body: unknown, status = 200, check?: (path: string, init: RequestInit) => void) {
   globalThis.fetch = (async (path: string, init: RequestInit) => {
     check?.(path, init)
