@@ -130,21 +130,6 @@ for (const [engine, browserType] of Object.entries(engines)) {
         await page.waitForURL(`${base}/`)
         assert.deepEqual(pageErrors, [])
 
-        await page.goto(`${base}/artifacts?folder=target`)
-        await page.getByRole('button', { name: 'target folder folder actions' }).click()
-        await page.getByRole('button', { name: 'rename', exact: true }).click()
-        const rename = page.getByRole('dialog', { name: 'rename target folder' })
-        const name = rename.getByRole('textbox', { name: 'folder name' })
-        await name.fill('draft name')
-        renameResponse = gate()
-        await rename.getByRole('button', { name: 'save' }).click()
-        await page.locator('.crumbs [aria-current=page]').getByText('draft name').waitFor({ timeout: 1000 })
-        renameResponse.resolve({ status: 400, json: { detail: 'rename refused' } })
-        await rename.getByText('rename refused').waitFor()
-        assert.equal(await name.inputValue(), 'draft name')
-        await page.locator('.crumbs [aria-current=page]').getByText('target folder').waitFor()
-        await page.keyboard.press('Escape')
-
         if (width === 1440) {
           await page.goto(`${base}/artifacts?folder=target`)
           const source = page.getByRole('listbox', { name: 'artifacts', exact: true })
@@ -167,8 +152,11 @@ for (const [engine, browserType] of Object.entries(engines)) {
         }
 
         await page.goto(`${base}/artifacts/file`)
-        const move = page.getByRole('button', { name: 'move to', exact: true })
-        await move.click()
+        const move = async () => {
+          await page.getByRole('button', { name: 'file actions' }).click()
+          await page.getByRole('button', { name: 'move to folder', exact: true }).click()
+        }
+        await move()
         await page.getByRole('button', { name: 'target folder' }).click()
         moveResponse = gate()
         await page.getByRole('button', { name: 'move to target folder' }).click()
@@ -186,7 +174,7 @@ for (const [engine, browserType] of Object.entries(engines)) {
         await page.waitForFunction(() => document.querySelectorAll('[data-sonner-toast]').length === 3)
         assert.equal(await page.locator('[data-sonner-toast]:visible').count(), 2)
         // A second move of this file uses the same domain id, not another undo row.
-        await move.click()
+        await move()
         await page.getByRole('button', { name: 'up one folder' }).click()
         await page.getByRole('button', { name: 'move to artifacts' }).click()
         await page.getByText('moved sample.txt to artifacts.').waitFor({ state: 'attached' })
@@ -204,6 +192,21 @@ for (const [engine, browserType] of Object.entries(engines)) {
         assert.equal(await undo.isVisible(), true, 'keyboard focus pauses undo after pointer exit')
         await undo.click()
         await page.locator('.crumbs').getByText('target folder', { exact: true }).waitFor()
+
+        await page.goto(`${base}/artifacts?folder=target`)
+        await page.getByRole('button', { name: 'target folder folder actions' }).click()
+        await page.getByRole('button', { name: 'rename', exact: true }).click()
+        const rename = page.getByRole('dialog', { name: 'rename target folder' })
+        const name = rename.getByRole('textbox', { name: 'folder name' })
+        await name.fill('draft name')
+        renameResponse = gate()
+        await rename.getByRole('button', { name: 'save' }).click()
+        await page.locator('.crumbs [aria-current=page]').getByText('draft name').waitFor({ timeout: 1000 })
+        renameResponse.resolve({ status: 400, json: { detail: 'rename refused' } })
+        await rename.getByText('rename refused').waitFor()
+        assert.equal(await name.inputValue(), 'draft name')
+        await page.locator('.crumbs [aria-current=page]').getByText('target folder').waitFor()
+        await page.keyboard.press('Escape')
         assert.deepEqual(pageErrors, [])
         console.log(`${engine} ${width} ${colorScheme}: ${elapsed.toFixed(1)} ms optimistic; focus/visibility, 409, draft history, rename rollback, move/undo pass`)
       } finally {
