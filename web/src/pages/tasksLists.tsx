@@ -1,4 +1,4 @@
-import { useTicketPages } from './tasksQuery'
+import { usePendingTaskCreates, taskEntity, useTaskWriteRevision, useTicketPages } from './tasksQuery'
 import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { ListDetail } from '../ListDetail'
@@ -67,12 +67,18 @@ function Cell({ iso }: { iso: string }) {
   return <span className="cell time"><Ago iso={iso} /></span>
 }
 
+function PendingCreates({ kind, project }: { kind: 'project' | 'ticket' | 'doc'; project?: string }) {
+  const pending = usePendingTaskCreates(kind, project)
+  return pending.map(({ id, title }) => <p key={id} className="list-note muted" role="status">creating {title}…</p>)
+}
+
 type Callbacks<T> = { onCreated: (item: T) => void; onDeleted: (name: string) => void; onChanged: () => void }
 
 export function Projects({ data, path, q, onCreated, onDeleted, onChanged }: { data: Page<Project>; path: string; q: string } & Callbacks<Project>) {
   const paging = usePaging(data, path, isProject)
+  const client = useTaskWriteRevision()
   // Projects are selected by key, so a link names the project.
-  const rows = useMemo(() => paging.items.map((project) => ({ ...project, id: project.key })), [paging.items])
+  const rows = paging.items.map((project) => ({ ...taskEntity(client, project), id: project.key }))
   return (
     <ListDetail items={rows}
       title={(project) => <><span className="tasks-key">{project.key}</span><span className="row-title">{project.name}</span></>}
@@ -82,9 +88,10 @@ export function Projects({ data, path, q, onCreated, onDeleted, onChanged }: { d
         <Cell iso={project.updated_at} />
       </>}
       href={(project) => `/tasks?view=tickets&project=${encodeURIComponent(project.key)}`}
-      panel={(id, row) => id === NEW
+      panel={(id) => id === NEW
         ? <ProjectForm onSaved={onCreated} />
-        : <ProjectPanel key={id} projectKey={id} item={row} onChanged={onChanged} onDeleted={() => onDeleted(id)} />}>
+        : <ProjectPanel key={id} projectKey={id} item={paging.items.find(({ key }) => key === id)} onChanged={onChanged} onDeleted={() => onDeleted(id)} />}>
+      <PendingCreates kind="project" />
       {rows.length === 0 && <p className="list-note muted">{q ? 'no projects match.' : 'no projects yet. choose new project to start one.'}</p>}
       <More left={paging.total - paging.items.length} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>
@@ -128,6 +135,7 @@ export function Tickets({ path, filters, projects, arcs, anchor, onCreated, onDe
         ? <TicketForm projects={projects} project={filters.project} arcs={arcs} arc={filters.arc} onSaved={onCreated} />
         : <TicketPanel key={id} ticketKey={id} onChanged={onChanged} onDeleted={() => onDeleted(id)} />}>
       <p className="sr-only" aria-live="polite">{plural(rows.length, 'ticket')}{paging.hasMore ? ' shown, more available' : ''}</p>
+      <PendingCreates kind="ticket" project={filters.project} />
       {paging.error ? <p className="alert" role="alert">{failure(paging.error)}</p>
         : paging.loading ? <p className="list-note muted" role="status">loading…</p>
         : paging.missing ? <p className="list-note muted">{filters.arc && filters.arc !== 'none' ? <>arc unavailable. <Link to={`/tasks?view=tickets&project=${encodeURIComponent(filters.project)}`}>choose another arc</Link>.</> : <>project {filters.project} does not exist. it was deleted, or the link is wrong. <Link to="/tasks">all tickets</Link></>}</p>
@@ -145,14 +153,16 @@ export function Tickets({ path, filters, projects, arcs, anchor, onCreated, onDe
 export function Docs({ data, path, filters, project, missing, onCreated, onDeleted, onChanged }:
   { data: Page<Doc> | null; path: string; filters: Filters; project?: Project; missing: boolean } & Callbacks<Doc>) {
   const paging = usePaging(data, path, isDoc)
+  const client = useTaskWriteRevision()
   return (
-    <ListDetail items={paging.items}
+    <ListDetail items={paging.items.map((item) => taskEntity(client, item))}
       title={(doc) => <><Glyph name="text" /><span className="row-title">{doc.title}</span></>}
       meta={(doc) => <Cell iso={doc.updated_at} />}
       href={() => null}
-      panel={(id, row) => id === NEW
+      panel={(id) => id === NEW
         ? project ? <DocForm project={project.key} onSaved={onCreated} /> : <p className="muted">choose a project first.</p>
-        : <DocPanel key={id} docId={id} item={row} onChanged={onChanged} onDeleted={(title) => onDeleted(title)} />}>
+        : <DocPanel key={id} docId={id} item={paging.items.find((item) => item.id === id)} onChanged={onChanged} onDeleted={(title) => onDeleted(title)} />}>
+      <PendingCreates kind="doc" project={filters.project} />
       {!filters.project ? <p className="list-note muted">docs belong to a project. choose one above or <Link to="/tasks?view=projects">browse projects</Link>.</p>
         : missing ? <p className="list-note muted">project {filters.project} does not exist. it was deleted, or the link is wrong.</p>
         : paging.items.length === 0 && <p className="list-note muted">{filters.q ? 'no docs match.' : `no docs in ${filters.project} yet. choose new doc to write one.`}</p>}

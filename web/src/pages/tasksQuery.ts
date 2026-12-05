@@ -1,15 +1,25 @@
 import { isWriteRefusal, UnknownWrite } from '../api'
-import { focusManager, type InfiniteData, infiniteQueryOptions, mutationOptions, onlineManager, type Query, queryOptions, type QueryClient, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { focusManager, type InfiniteData, infiniteQueryOptions, keepPreviousData, mutationOptions, onlineManager, type Query, queryOptions, type QueryClient, useInfiniteQuery, useMutation, useMutationState, useQueryClient } from '@tanstack/react-query'
+import { useRevalidator } from 'react-router'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { FieldPatches } from '../fieldPatches'
-import { ApiError, type Arc, arcPath, type ChangePage, failure, get, isArc, isChangePage, isProject, isTicket, isTicketPage, type Project, projectPath, request, type Status, type TaskChange, type Ticket, type TicketPage, type TicketSummary, ticketPath } from './tasksApi'
+import { ApiError, type Arc, arcPath, type ChangePage, type Comment, type Doc, docPath, failure, get, isArc, isChangePage, isComment, isCommentAdded, isDoc, isPage, isProject, isTicket, isTicketPage, type Page, type Project, projectPath, request, type TaskChange, taskReadFence, type Ticket, type TicketPage, type TicketSummary, ticketPath } from './tasksApi'
 
 const root = ['tickets'] as const
-const ledgers = new WeakMap<QueryClient, FieldPatches>()
-function patches(client: QueryClient) {
-  if (!ledgers.has(client)) ledgers.set(client, new FieldPatches())
-  return ledgers.get(client)!
+const stores = new WeakMap<QueryClient, ReturnType<typeof makeWriteStore>>()
+function makeWriteStore() {
+  const listeners = new Set<() => void>()
+  return {
+    ledger: new FieldPatches(), local: new Map<string, { value: Local; fence: number }>(), revision: 0,
+    subscribe(listener: () => void) { listeners.add(listener); return () => void listeners.delete(listener) },
+    publish() { this.revision++; for (const listener of listeners) listener() },
+  }
 }
+function writeStore(client: QueryClient) {
+  if (!stores.has(client)) stores.set(client, makeWriteStore())
+  return stores.get(client)!
+}
+const patches = (client: QueryClient) => writeStore(client).ledger
 
 type Payload = { kind: 'list'; value: TicketPage | null } | { kind: 'ticket'; value: Ticket | null }
 type Read<P = Payload> = { raw: P; shown: P; fence: number }
@@ -82,33 +92,114 @@ export function useTicketPages(path: string) {
 
 export const refreshTickets = (client: QueryClient) => client.invalidateQueries({ queryKey: root })
 
-type Change = { ticket: Ticket; fields: { status: Status } & Partial<Pick<Ticket, 'title' | 'body' | 'priority' | 'labels' | 'links'> & { arc_id: string | null }>; signal?: AbortSignal }
+type TicketFields = Partial<Pick<Ticket, 'status' | 'title' | 'body' | 'priority' | 'labels' | 'links'>> & { arc_id?: string | null }
+type Entities = { ticket: Ticket; project: Project; arc: Arc; doc: Doc }
+type Fields = { ticket: TicketFields; project: Partial<Pick<Project, 'name' | 'description' | 'archived'>>;
+  arc: Partial<Pick<Arc, 'title' | 'description' | 'status'>>; doc: Pick<Doc, 'title' | 'body'> }
+type Kind = keyof Entities
+type AddedComment = { comment: Comment; ticket_version: number }
+type TaskWrites = { [K in Kind]: { kind: K; entity: Entities[K]; fields: Fields[K]; arcs?: Arc[] } |
+  { kind: K; project: string; fields: Fields[K] & { key?: string } } } & { comment: { kind: 'comment'; ticket: Ticket; fields: { body: string } } }
+type Write<K extends keyof TaskWrites> = TaskWrites[K] & { signal?: AbortSignal }
+type Saved<K extends keyof TaskWrites> = (Entities & { comment: AddedComment })[K]
+type Local = Project | Arc | Doc
+const check = { ticket: isTicket, project: isProject, arc: isArc, doc: isDoc, comment: isCommentAdded }
+const detailPath = (item: Entities[Kind]) => 'number' in item ? ticketPath(item.key) : 'key' in item ? projectPath(item.key)
+  : 'progress' in item ? arcPath(item.id) : docPath(item.id)
+const commentKey = (key: string) => ['task-write', 'comments', key] as const
+const commentsPath = (key: string) => `${ticketPath(key)}/comments`
+// shortcut: read the first 500 comments, oldest first; page them when a ticket has more.
+const commentPage = async (key: string, signal?: AbortSignal) => {
+  const page = await get<Page<Comment>>(`${commentsPath(key)}?limit=500`, isPage(isComment), signal)
+  return { page, fence: taskReadFence(page) }
+}
+const sameResource = (value: Local | Ticket, base: Local | Ticket) => value.id === base.id
+const atLeast = (value: Local | TicketSummary, base: Local | TicketSummary) => 'version' in value && 'version' in base
+  ? value.version >= base.version : value.updated_at >= base.updated_at
 
-export function ticketStatusChange(client: QueryClient) {
-  const ledger = patches(client)
-  const match = ({ ticket }: Change) => ({ queryKey: root, predicate: (query: { queryKey: readonly unknown[] }) => {
+function installLocal(client: QueryClient, value: Local, fence: number) {
+  const reads = writeStore(client).local
+  const current = reads.get(value.id)
+  if (!current || atLeast(value, current.value) && (fence >= current.fence || !atLeast(current.value, value))) reads.set(value.id, { value, fence })
+}
+
+export function taskEntity<T extends Local>(client: QueryClient, raw: T): T {
+  const latest = writeStore(client).local.get(raw.id)
+  const fence = taskReadFence(raw)
+  const useLatest = latest && atLeast(latest.value, raw) && (latest.fence >= fence || !atLeast(raw, latest.value))
+  const source = useLatest ? latest.value as T : raw
+  const readAt = useLatest ? latest.fence : fence
+  return patches(client).overlay(raw.id, source, readAt)
+}
+
+// Local panels and loader lists keep their reads. Subscribe only to changes from the write owner.
+export function useTaskWriteRevision() {
+  const client = useQueryClient()
+  const store = writeStore(client)
+  useSyncExternalStore(store.subscribe, () => store.revision)
+  return client
+}
+
+export function taskCommentsQuery(key: string, version: number) {
+  return queryOptions({ queryKey: [...commentKey(key), version], queryFn: ({ signal }) => commentPage(key, signal), select: ({ page }) => page, placeholderData: keepPreviousData, retry: false })
+}
+
+export function pendingTaskComments(client: QueryClient, key: string) {
+  return Object.entries(patches(client).overlay<Record<string, string>>(`comments:${key}`, {}, -Infinity))
+}
+
+export function taskWrite<K extends keyof TaskWrites>(client: QueryClient, kind: K) {
+  const store = writeStore(client)
+  const ledger = store.ledger
+  const describe = (change: Write<K>) => {
+    const entity = 'entity' in change ? change.entity : undefined
+    const ticket = change.kind === 'comment' ? change.ticket : change.kind === 'ticket' && 'entity' in change ? change.entity : undefined
+    const project = ticket?.project.key ?? ('project' in change ? change.project : entity && ('project' in entity ? entity.project.key : entity.key))
+    const projectKey = change.kind === 'project' && 'project' in change ? change.fields.key : undefined
+    const path = entity ? detailPath(entity) : change.kind === 'comment' ? commentsPath(change.ticket.key)
+      : change.kind === 'project' ? '/projects' : `${projectPath(project!)}/${change.kind}s`
+    return { entity, ticket, project, projectKey, path }
+  }
+  const match = (ticket: Ticket | undefined, project: string | undefined) => ({ queryKey: root, predicate: (query: { queryKey: readonly unknown[] }) => {
     const [, kind, key] = query.queryKey
-    if (kind === 'ticket') return key === ticket.key
-    // A status change may add a row to a filtered list in the same project that did not previously contain it.
-    const project = new URLSearchParams(String(key).split('?')[1]).get('project')
-    return !project || project === ticket.project.key
+    if (kind === 'ticket') return key === ticket?.key
+    const scope = new URLSearchParams(String(key).split('?')[1]).get('project')
+    return !scope || !project || scope === project
   } })
+  const redraw = (filter: ReturnType<typeof match>) => client.setQueriesData<Cached>(filter, (data) => remap(data, (read) =>
+    ({ ...read, shown: project(client, read.raw, read.fence) })))
 
   return mutationOptions({
+    mutationKey: ['task-write', kind],
     networkMode: 'always',
-    onMutate: async (change: Change) => {
-      const canceled = client.cancelQueries(match(change), { silent: true, revert: true })
-      const patch = ledger.begin(change.ticket.id, { status: { before: change.ticket.status, optimistic: change.fields.status } })
-      client.setQueriesData<Cached>(match(change), (data) => remap(data, (read) => ({ ...read, shown: project(client, read.raw, read.fence) })))
+    onMutate: async (change: Write<K>) => {
+      const { entity, ticket, project } = describe(change)
+      const filter = match(ticket, project)
+      const canceled = change.kind === 'ticket' && entity ? client.cancelQueries(filter, { silent: true, revert: true }) : undefined
+      const fields = { ...change.fields } as Record<string, unknown>
+      if (change.kind === 'ticket' && 'entity' in change && 'arc_id' in fields) {
+        fields.arc = fields.arc_id === null ? null : change.arcs?.find(({ id }) => id === fields.arc_id) ?? ticket?.arc
+        delete fields.arc_id
+      }
+      const patch = entity ? ledger.begin(entity.id, Object.fromEntries(Object.entries(fields).map(([name, optimistic]) =>
+        [name, { before: entity[name as keyof typeof entity], optimistic }])))
+        : change.kind === 'comment' ? ledger.begin(`comments:${change.ticket.key}`, { [crypto.randomUUID()]: { before: undefined, optimistic: change.fields.body } }) : undefined
+      if (entity && change.kind === 'ticket') redraw(filter)
+      store.publish()
       await canceled
-      return { patch }
+      return { patch, reconciled: false }
     },
-    mutationFn: async ({ ticket, fields, signal }: Change) => {
-      signal?.throwIfAborted()
-      const timeout = AbortSignal.timeout(15_000)
+    mutationFn: async (change: Write<K>) => {
+      const { entity, path, project, projectKey } = describe(change)
+      change.signal?.throwIfAborted()
       try {
-        const saved = await request<Ticket>('PATCH', ticketPath(ticket.key), (body) => isTicket(body) && body.id === ticket.id,
-          { ...fields, version: ticket.version }, signal ? AbortSignal.any([signal, timeout]) : timeout)
+        const timeout = AbortSignal.timeout(15_000)
+        const signal = change.signal ? AbortSignal.any([change.signal, timeout]) : timeout
+        const saved = await request<Saved<K>>(entity ? 'PATCH' : 'POST', path, (value) => check[kind](value) &&
+          (!entity || sameResource(value, entity)) &&
+          (change.kind === 'comment' || (change.kind === 'project' ? !!entity || value.key === projectKey : value.project.key === project)),
+        { ...change.fields, ...(entity && ('version' in entity ? { version: entity.version } : { updated_at: entity.updated_at })) }, signal)
+        signal.throwIfAborted()
         if (!saved) throw new Error('the tasks service sent a response this page cannot read.')
         return saved
       } catch (error) {
@@ -116,47 +207,101 @@ export function ticketStatusChange(client: QueryClient) {
         throw new UnknownWrite(error)
       }
     },
-    onSettled: async (_data, error, change, context) => {
-      if (!context) return
+    onSettled: async (saved, error, change, context) => {
+      if (!context || context.reconciled) return
+      context.reconciled = true
       const { patch } = context
-      const current = error instanceof ApiError && error.status === 409 && isTicket(error.current) && (error.current as Ticket).id === change.ticket.id
-        ? error.current as Ticket : undefined
-      if (!error || error instanceof UnknownWrite) ledger.confirm(patch)
-      else ledger.reject(patch)
-      const filter = match(change)
-      await client.cancelQueries(filter, { silent: true, revert: true })
-      client.setQueriesData<Cached>(filter, (data) => remap(data, (read) => {
-        const { fence } = read
-        let { raw } = read
-        if (current && raw.value) {
-          if (raw.kind === 'ticket' && current.version >= raw.value.version) raw = { ...raw, value: current }
-          else if (raw.kind === 'list') raw = { ...raw, value: { ...raw.value, items: raw.value.items.map((row) =>
-            row.id === current.id && current.version >= row.version ? current : row) } }
-        }
-        return { raw, fence, shown: project(client, raw, fence) }
-      }))
-      if (current && !client.getQueryData(ticketQuery(client, current.key).queryKey)) {
-        const raw = { kind: 'ticket', value: current } as const
-        client.setQueryData(ticketQuery(client, current.key).queryKey, { raw, shown: project(client, raw, -Infinity), fence: -Infinity })
+      const { entity, ticket, project, projectKey } = describe(change)
+      let refreshed = false
+      const uncertain = error instanceof UnknownWrite
+      const refused = !!error && !uncertain
+      const current = entity && error instanceof ApiError && error.status === 409 && check[kind](error.current) &&
+        sameResource(error.current as Entities[Kind], entity) ? error.current as Entities[Kind] : undefined
+      if (patch && change.kind !== 'comment') {
+        if (refused) ledger.reject(patch)
+        else ledger.confirm(patch)
       }
-      const queries = client.getQueryCache().findAll(filter)
+      const filter = match(ticket ?? (change.kind === 'ticket' && saved ? saved as Ticket : undefined), project)
       const started = performance.now()
-      await client.invalidateQueries({ ...filter, refetchType: 'all' })
-      // A route can unsubscribe from an already-running reconciliation. Reissue
-      // canceled reads independently of it; failed reads wait for focus/retry.
-      await client.refetchQueries({ ...filter, predicate: (query) => filter.predicate(query) &&
-        query.state.fetchStatus === 'idle' && query.state.status !== 'error' &&
-        oldest(query.state.data as Cached | undefined) < started }, { cancelRefetch: false })
-      const fence = Math.min(...queries.map((query) => oldest(query.state.data as Cached | undefined)))
-      const authoritative = client.getQueryData(ticketQuery(client, change.ticket.key).queryKey)?.fence ?? -Infinity
-      if (error instanceof UnknownWrite && authoritative >= started) error.refreshed()
-      ledger.overlay(patch.entityKey, {}, Infinity, fence)
+      if (current && change.kind !== 'ticket') installLocal(client, current as Local, started)
+      if (entity && change.kind === 'ticket') {
+        await client.cancelQueries(filter, { silent: true, revert: true })
+        if (current && 'number' in current) mapRows(client, (row) => row.id === current.id && atLeast(current, row) ? { ...row, ...current } : row)
+        redraw(filter)
+      }
+      if (change.kind === 'comment' && refused && patch) ledger.reject(patch)
+      store.publish()
+
+      if (change.kind === 'comment') {
+        const key = change.ticket.key
+        // The POST allocates the id. The pending row and draft are separate from the server page.
+        await client.cancelQueries({ queryKey: commentKey(key) })
+        const read = await commentPage(key, AbortSignal.timeout(15_000)).catch(() => undefined)
+        if (read) {
+          client.setQueriesData<Awaited<ReturnType<typeof commentPage>>>({ queryKey: commentKey(key) }, (old) =>
+            old && old.fence > read.fence ? old : read)
+          refreshed = true
+        } else if (saved) {
+          const { comment } = saved as AddedComment
+          client.setQueriesData<Awaited<ReturnType<typeof commentPage>>>({ queryKey: commentKey(key) }, (old) => {
+            const page = old?.page
+            return page && !page.items.some(({ id }) => id === comment.id)
+              ? { fence: Math.max(started, old.fence), page: { ...page, total: page.total + 1, items: [...page.items, comment] } } : old
+          })
+        }
+        if (patch) ledger.reject(patch)
+        store.publish()
+      } else if (change.kind !== 'ticket') {
+        const base = entity ?? saved as Local | undefined
+        const target = base ? detailPath(base) : projectKey ? projectPath(projectKey) : undefined
+        if (saved) installLocal(client, saved as Local, -Infinity)
+        if (target) {
+          const fresh = await get<Local>(target, check[kind], AbortSignal.timeout(15_000)).catch(() => undefined)
+          if (fresh && (base ? sameResource(fresh, base) : (fresh as Project).key === projectKey)) {
+            installLocal(client, fresh, taskReadFence(fresh))
+            if (patch) ledger.overlay(patch.entityKey, {}, Infinity, taskReadFence(fresh))
+            refreshed = true
+          }
+        }
+        store.publish()
+      }
+
+      if (change.kind !== 'doc') {
+        await client.invalidateQueries({ ...filter, refetchType: 'all' }, { cancelRefetch: false })
+        // Reissue reads canceled by route unmount, without interrupting another write's read.
+        await client.refetchQueries({ ...filter, predicate: (query) => filter.predicate(query) &&
+          query.state.fetchStatus === 'idle' && query.state.status !== 'error' &&
+          oldest(query.state.data as Cached | undefined) < started }, { cancelRefetch: false })
+        if (ticket && change.kind === 'ticket') refreshed = (client.getQueryData(ticketQuery(client, ticket.key).queryKey)?.fence ?? -Infinity) >= started
+        if (patch && change.kind === 'ticket') {
+          const fence = Math.min(...client.getQueryCache().findAll(filter).map((query) => oldest(query.state.data as Cached | undefined)))
+          ledger.overlay(patch.entityKey, {}, Infinity, fence)
+        }
+      }
+      if (uncertain && refreshed) error.refreshed()
+      // Canceling the write does not cancel the independent authoritative read.
+      if (!error && change.signal?.aborted) {
+        const canceled = new UnknownWrite(change.signal.reason)
+        if (refreshed) canceled.refreshed()
+        throw canceled
+      }
     },
   })
 }
 
-export function useTicketStatusChange() {
-  return useMutation(ticketStatusChange(useQueryClient()))
+export function useTaskWrite<K extends keyof TaskWrites>(kind: K) {
+  const revalidator = useRevalidator()
+  return useMutation({ ...taskWrite(useQueryClient(), kind), onError: (error, change) => {
+    if (error instanceof UnknownWrite && 'project' in change) void revalidator.revalidate()
+  } })
+}
+
+export function usePendingTaskCreates(kind: Kind, project?: string) {
+  return useMutationState({ filters: { mutationKey: ['task-write', kind], status: 'pending' }, select: ({ state, mutationId }) => {
+    const change = state.variables as Write<Kind>
+    if (!('project' in change) || (project && change.project !== project)) return null
+    return { id: mutationId, title: 'name' in change.fields ? change.fields.name : 'title' in change.fields ? change.fields.title : '' }
+  } }).filter((item) => item !== null)
 }
 
 // ---- the /tasks change feed: cursor polling merged through the overlay above ----
