@@ -209,9 +209,10 @@ export async function composeCluster(request: ComposeRequest, context: ComposeCo
     } else for (let i = 0; i < body.length; i += Math.max(1, count)) rows.push(body.slice(i, i + count))
     const widths = Array.from({ length: Math.max(1, count) }, (_, c) => Math.max(0, ...rows.filter(r => !headings.includes(r[0])).map(r => r[c]?.width ?? 0)))
     const heights = rows.map(row => Math.max(...row.filter(Boolean).map(b => b.height)))
+    const rowGap = mode === 'lanes' ? 64 : style.gap
     const breakGap = mode === 'lanes' || mode === 'flow' && horizontal ? 64 : style.gap
     const w = Math.max(0, ...headings.map(b => b.width), widths.reduce((a, b) => a + b, 0) + Math.max(0, widths.filter(Boolean).length - 1) * breakGap)
-    return { width: w, height: heights.reduce((a, b) => a + b, 0) + Math.max(0, rows.length - 1) * style.gap, draw(x: number, y: number) {
+    return { width: w, height: heights.reduce((a, b) => a + b, 0) + Math.max(0, rows.length - 1) * rowGap, draw(x: number, y: number) {
       rows.forEach((row, r) => {
         let left = x
         row.forEach((b, c) => { if (b) b.draw(left, y, b.width, b.height); left += widths[c] + breakGap })
@@ -227,7 +228,7 @@ export async function composeCluster(request: ComposeRequest, context: ComposeCo
           record('peer_column_alignment_px', [a.id, b.id], Math.abs(first.x - second.x), undefined, 2)
           record('peer_gap_px', [a.id, b.id], second.y - bottom(first), 32, 64)
         })
-        y += heights[r] + style.gap
+        y += heights[r] + rowGap
       })
     } }
   }
@@ -267,13 +268,15 @@ export async function composeCluster(request: ComposeRequest, context: ComposeCo
     Object.assign(arrow, { points: route.points.map(([px, py]) => [px - x, py - y]), startBinding: binding(a), endBinding: binding(b), startArrowhead: null, endArrowhead: 'arrow', lastCommittedPoint: null, elbowed: false })
     for (const node of [a, b]) node.boundElements.push({ id: arrow.id, type: 'arrow' })
     if (item.label) {
-      const label = measure(item.id, item.label, 16, 144, 2)
+      const label = measure(item.id, item.label, pattern === 'lanes' ? 12 : 16, 144, 2)
       const frame = elements.find(e => e.id === arrow.frameId)
       const spots = segments(route.points).flatMap(([p, q]) => {
         const x = (p[0] + q[0] - label.width) / 2, y = (p[1] + q[1] - label.height) / 2
         const vertical = [[Math.max(p[0], q[0], right(a), right(b)) + 24, y], [Math.min(p[0], q[0], a.x, b.x) - label.width - 24, y]]
         const horizontal = [[x, Math.min(p[1], q[1]) - label.height - 12], [x, Math.max(p[1], q[1], bottom(a), bottom(b)) + 24]]
-        return Math.abs(p[0] - q[0]) > Math.abs(p[1] - q[1]) ? [...horizontal, ...vertical] : [...vertical, ...horizontal]
+        const near = p[0] === q[0] ? [[p[0] + 8, y], [p[0] - label.width - 8, y]]
+          : p[1] === q[1] ? [[x, p[1] - label.height - 8], [x, p[1] + 8]] : []
+        return [...near, ...(Math.abs(p[0] - q[0]) > Math.abs(p[1] - q[1]) ? [...horizontal, ...vertical] : [...vertical, ...horizontal])]
       }).map(([x, y]) => ({ x: Math.round(x), y: Math.round(y), width: label.width, height: label.height }))
       const spot = spots.find(spot => (!frame || within(spot, frame)) && !elements.some(e => e.type !== 'frame' && e.type !== 'arrow' && overlap(expand(spot, 12), expand(e, 12))) && !routes.some(route => segments(route).some(([p, q]) => hits(p, q, expand(spot, 4)))))
       record('connection_label_slots', [item.id], Number(Boolean(spot)), 1)
@@ -291,8 +294,11 @@ export async function composeCluster(request: ComposeRequest, context: ComposeCo
   const local = enclosing([...elements.filter(e => e.type !== 'arrow'), ...routes.flat().map(([x, y]) => ({ x, y, width: 0, height: 0 }))])
   // The layout envelope includes its intentional white-space margin; no invisible elements are emitted.
   const envelope = expand(local, MARGIN)
-  record('cluster_aspect', [request.id], envelope.width / envelope.height, 0.6, pattern === 'lanes' || pattern === 'flow' && request.horizontal ? 3 : 2)
-  if (visible.length) record('cluster_density', [request.id], visible.reduce((sum, e) => sum + e.width * e.height, 0) / (envelope.width * envelope.height), 0.28, 0.68)
+  // A single unboxed text block has typography, not cluster proportions.
+  if (elements.length !== 1 || elements[0].type !== 'text') {
+    record('cluster_aspect', [request.id], envelope.width / envelope.height, 0.6, pattern === 'lanes' || pattern === 'flow' && request.horizontal ? 3 : 2)
+    if (visible.length) record('cluster_density', [request.id], visible.reduce((sum, e) => sum + e.width * e.height, 0) / (envelope.width * envelope.height), 0.28, 0.68)
+  }
   reject('choose stack or split the items into smaller layout groups')
 
   const inside = placement?.side === 'inside'

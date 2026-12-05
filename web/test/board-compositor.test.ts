@@ -29,6 +29,12 @@ for (const name of names) test(`${name}: candidate geometry and exact production
       expect(elements.find(e => e.id === elementId)?.boundElements).toContainEqual({ id: element.id, type: 'arrow' })
     }
   }
+  if (name === 'lanes-connections') {
+    const arrow = elements.find(e => e.id === 'e1:connection')!
+    const label = elements.find(e => e.id === 'e1:connection-label')!
+    expect(Math.min(Math.abs(arrow.x - label.x - label.width), Math.abs(arrow.x - label.x))).toBeLessThanOrEqual(8)
+    expect(Math.abs(label.y + label.height / 2 - arrow.y - arrow.height / 2)).toBeLessThanOrEqual(1)
+  }
   if (name === 'stack-mixed-human') expect(elements.every(e => e.strokeColor === '#24425a' && e.roughness === 1)).toBe(true)
   if (name === 'cluster-dense-neighbors') expect(bounds!.y).toBeGreaterThanOrEqual(148)
   if (name === 'compare-unicode') expect(elements.some(e => e.text === 'Entrée rapide\nMode guidé')).toBe(true)
