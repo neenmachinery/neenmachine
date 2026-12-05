@@ -25,8 +25,6 @@ function server() {
   let pruned = 0, failing = false
   // The next request whose path and query contain this text fails once.
   let failOnce: string | null = null
-  // Requests whose path and query contain this text keep failing.
-  let broken: string | null = null
   const requests: string[] = []
   // A cursor keeps the queue position of the row it was made from, as the server's keyset cursor does.
   const cursors = new Map<string, Ticket>()
@@ -50,7 +48,7 @@ function server() {
     const url = new URL(input, 'http://localhost')
     const route = url.pathname.replace('/tasks/api', '')
     requests.push(`${init.method ?? 'GET'} ${route}${url.search}`)
-    if (failing || (broken && `${route}${url.search}`.includes(broken))) return Response.json({ detail: 'down' }, { status: 503 })
+    if (failing) return Response.json({ detail: 'down' }, { status: 503 })
     if (failOnce && `${route}${url.search}`.includes(failOnce)) {
       failOnce = null
       return Response.json({ detail: 'down' }, { status: 503 })
@@ -104,7 +102,6 @@ function server() {
     prune: () => { pruned = changes.length },
     fail: (value: boolean) => { failing = value },
     failOnce: (match: string) => { failOnce = match },
-    breaks: (match: string) => { broken = match },
   }
 }
 
@@ -134,7 +131,7 @@ async function tab(start: number | null, { atTop = () => true, dirty = (_key: st
     timers.at(-1)!.run()
     await until(() => timers.length > count)
   }
-  return { client, feed, timers, states, rows, labels, names, tick, refetch: () => list.refetch(), listStatus: () => list.getCurrentResult().status, detail: () => detail.getCurrentResult().data,
+  return { client, feed, timers, states, rows, labels, names, tick, refetch: () => list.refetch(), more: () => list.fetchNextPage(), list: () => list.getCurrentResult(), listStatus: () => list.getCurrentResult().status, detail: () => detail.getCurrentResult().data,
     close: () => { feed.stop(); off.forEach((stop) => stop()); client.clear() } }
 }
 
@@ -383,45 +380,22 @@ test('failures back off to 30 s with a paused status; offline keeps stale rows a
   } finally { a.close() }
 })
 
-test('a list whose refresh failed reads again on the next good poll, without a retry click', async () => {
+test('a failed next page keeps its error and retry across good polls', async () => {
   const api = server()
-  api.write(make(1), 'create')
-  const a = await tab(1)
+  for (let n = 1; n <= 51; n++) api.write(make(n), 'create')
+  const a = await tab(51)
   try {
     await until(() => a.timers.length === 1)
-    api.fail(true)
-    await a.refetch()
-    expect(a.listStatus()).toBe('error')
-    // No change arrives: only the good poll itself makes the list read again.
-    api.fail(false)
-    await a.tick()
-    await new Promise((ok) => setTimeout(ok, 20))
-    expect(a.listStatus()).toBe('success')
-  } finally { a.close() }
-})
-
-test('a first read that failed stays in its error state while good polls run', async () => {
-  const api = server()
-  api.write(make(1), 'create')
-  const a = await tab(1)
-  api.breaks('/tickets/NM-9')
-  const missing = new QueryObserver(a.client, ticketQuery(a.client, 'NM-9'))
-  const statuses: string[] = []
-  const off = missing.subscribe((result) => statuses.push(result.status))
-  try {
-    await until(() => missing.getCurrentResult().isError)
-    await until(() => a.timers.length >= 1)
-    statuses.length = 0
-    const reads = () => api.requests.filter((request) => request === 'GET /tickets/NM-9').length
-    const before = reads()
+    api.failOnce('cursor=')
+    await a.more()
+    expect(a.list().isFetchNextPageError).toBe(true)
     for (let n = 0; n < 3; n++) {
       await a.tick()
       await new Promise((ok) => setTimeout(ok, 20))
-      expect(missing.getCurrentResult().status).toBe('error')
+      expect(a.list().isFetchNextPageError).toBe(true)
     }
-    expect(reads()).toBe(before)
-    expect(statuses.filter((status) => status !== 'error')).toEqual([])
-  } finally { off(); a.close() }
+    expect(a.rows()).toHaveLength(50)
+  } finally { a.close() }
 })
 
 test('stop ends polling: no timer runs and focus or reconnecting polls nothing', async () => {

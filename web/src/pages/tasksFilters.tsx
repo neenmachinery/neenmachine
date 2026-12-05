@@ -100,7 +100,9 @@ export function Choices({ label, all, value, onChange }: { label: string; all: O
 function usePickerText(value: string, chosen?: string) {
   const [typed, setTyped] = useState<{ value: string; text: string | null }>({ value, text: null })
   const text = typed.value === value ? typed.text : null
-  return { query: text ?? chosen ?? '', setQuery: (text: string) => setTyped({ value, text }), q: text === null || text === chosen ? '' : text.trim() }
+  // Closing with no option chosen (Enter on no match, Escape, blur) clears the input: show the chosen label again.
+  const setQuery = (text: string, { reason }: { reason: string }) => setTyped({ value, text: reason === 'input-clear' ? null : text })
+  return { query: text ?? chosen ?? '', setQuery, q: text === null || text === chosen ? '' : text.trim() }
 }
 // Unfiltered: the fixed options, the server's in its order, then the chosen one so the picker keeps showing it.
 // While the reader types, the server's matches come first (Enter picks the first), then fixed or chosen ones whose label matches.

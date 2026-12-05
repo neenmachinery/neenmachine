@@ -144,7 +144,7 @@ export function ticketStatusChange(client: QueryClient) {
       const started = performance.now()
       await client.invalidateQueries({ ...filter, refetchType: 'all' })
       // A route can unsubscribe from an already-running reconciliation. Reissue
-      // canceled reads independently of it; failed reads wait for retry, focus or the next good feed poll.
+      // canceled reads independently of it; failed reads wait for focus/retry.
       await client.refetchQueries({ ...filter, predicate: (query) => filter.predicate(query) &&
         query.state.fetchStatus === 'idle' && query.state.status !== 'error' &&
         oldest(query.state.data as Cached | undefined) < started }, { cancelRefetch: false })
@@ -420,10 +420,6 @@ export function taskChangeFeed(client: QueryClient, start: number | null, { dirt
     try {
       await drain()
       failures = 0
-      // The server answers again: a shown task read whose last refresh failed reads again, so its stale note clears.
-      // A first read that failed (no data) keeps its error and retry button until retry or focus.
-      void client.invalidateQueries({ predicate: (query) => ['tasks', 'tickets'].includes(query.queryKey[0] as string) &&
-        query.state.status === 'error' && query.state.data !== undefined })
     } catch {
       failures++
     }
