@@ -9,7 +9,7 @@ from threading import Barrier, local
 
 import pytest
 from nm_svc_board import collaboration as core
-from nm_svc_board import migration, storage
+from nm_svc_board import migration, ordering, storage
 from nm_svc_board.model import Author, BoardError
 from test_board import arrow, frame, rectangle, text
 
@@ -197,12 +197,121 @@ def test_two_connection_races(board, monkeypatch, mode, wins):
         assert [r["element"]["x"] for r in after["elements"]] == [50, 90]
 
 
+def move(identifier, after, before, revision=1):
+    return {
+        "op": "move",
+        "id": identifier,
+        "if_revision": revision,
+        "after": {"id": after, "if_revision": 1} if after else None,
+        "before": {"id": before, "if_revision": 1} if before else None,
+    }
+
+
+@pytest.mark.parametrize("same", [False, True])
+def test_move_race(board, monkeypatch, same):
+    apply(board, *(add(rectangle(i)) for i in ("a", "b", "x", "y")))
+    barrier = Barrier(2, timeout=SYNC_TIMEOUT)
+    original = core._commit
+
+    def commit(*args, **kwargs):
+        barrier.wait()
+        return original(*args, **kwargs)
+
+    def run(identifier):
+        try:
+            return apply(board, move(identifier, "a", "b"))["element_revisions"]
+        except BoardError as exc:
+            return exc.body["code"]
+
+    monkeypatch.setattr(core, "_commit", commit)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(run, ("x", "x" if same else "y")))
+    assert results.count({"x": 2}) == 1, results
+    assert ({"y": 2} if not same else "element_conflict") in results
+    ids = list(snapshot(board))
+    if same:
+        assert ids == ["a", "x", "b", "y"]
+    else:
+        assert (ids[0], set(ids[1:-1]), ids[-1]) == ("a", {"x", "y"}, "b")
+    assert [e["element"]["id"] for e in core.scene(board)["elements"]] == ids
+
+
 CLUSTER = {
     "op": "add_cluster",
     "id": "cluster",
     "pattern": "stack",
     "items": [{"id": "note", "kind": "node", "text": "ready"}],
 }
+
+
+def test_move_facts_undo_and_append(board, no_write_io):
+    initial = ["a", "x", "b", "y"]
+    start = apply(board, *(add(rectangle(i)) for i in initial))
+    with storage._transaction(write=True) as db:
+        # Exercise the shipped map-only format, including selective undo.
+        db.execute(
+            "UPDATE board_operations SET forward_json=json_extract(forward_json,'$.elements'), inverse_json=json_extract(inverse_json,'$.elements') WHERE id=?",
+            (start["operation_id"],),
+        )
+    assert core.operations_after(board, 0, 1)[0]["forward"]["moves"] == []
+    result = apply(board, update(rectangle("x", x=30)), move("x", "y", None))
+    assert result["element_revisions"] == {"x": 2}
+    (fact,) = core.operations_after(board, start["cursor"], 10)
+    assert core.delta(fact)["moves"] == [{"id": "x", "after": "y", "before": None}]
+    assert (
+        ordering.replay(initial, core.delta(fact)["moves"])
+        == list(snapshot(board))
+        == ["a", "b", "y", "x"]
+    )
+    history = core.history(board, 1, None)["items"][0]
+    assert (
+        history["touched_ids"] == ["x"]
+        and history["can_undo"]
+        and "moves" not in history
+    )
+    core.undo(board, HUMAN, result["operation_id"])
+    assert list(snapshot(board)) == initial
+    assert snapshot(board)["x"]["element"]["x"] == rectangle("x")["x"]
+    again = apply(board, move("x", "y", None, 3), actor=AGENT)
+    apply(board, update(rectangle("b", x=45)))
+    with pytest.raises(BoardError) as error:
+        core.undo(board, HUMAN, again["operation_id"])
+    assert error.value.body["code"] == "undo_conflict"
+    added = apply(board, CLUSTER, actor=AGENT)["created_ids"]
+    assert added and list(snapshot(board)) == ["a", "b", "y", "x", *added]
+    (legacy,) = core.operations_after(board, 0, 1)
+    assert legacy["inverse"]["elements"] == dict.fromkeys(initial)
+
+
+def test_move_batch_publishes_final_neighbors_and_replays_undo(board):
+    initial = ["a", "b", "x", "y"]
+    start = apply(board, *(add(rectangle(i)) for i in initial))
+    moved = apply(board, move("a", "y", None), move("b", "y", None))
+    (fact,) = core.operations_after(board, start["cursor"], 10)
+    moves = core.delta(fact)["moves"]
+    assert moves == [
+        {"id": "b", "after": "y", "before": "a"},
+        {"id": "a", "after": "b", "before": None},
+    ]
+    assert (
+        ordering.replay(initial, moves) == list(snapshot(board)) == ["x", "y", "b", "a"]
+    )
+    core.undo(board, HUMAN, moved["operation_id"])
+    assert list(snapshot(board)) == initial
+
+
+def test_move_compacts_global_rowids(board):
+    other = core.create("other", HUMAN)["id"]
+    apply(other, add(rectangle("first")), add(rectangle("second")))
+    apply(board, add(rectangle("a")), add(rectangle("b")))
+    with storage._transaction(write=True) as db:
+        db.execute(
+            "UPDATE board_elements SET rowid=? WHERE board_id=? AND element_id='second'",
+            (2**63 - 1, other),
+        )
+    apply(board, move("b", None, "a"))
+    assert list(snapshot(board)) == ["b", "a"]
+    assert list(snapshot(other)) == ["first", "second"]
 
 
 @pytest.mark.parametrize("occupied", ["element", "tombstone", "layout"])
@@ -491,8 +600,8 @@ def test_inverse_facts_and_unrelated_undo(board):
     assert set(snapshot(board)) == {"b"}
     fact = core.operations_after(board, first["cursor"] + 1, 10)[0]
     assert fact["revisions"] == fact["closure"] == {"a": 2}
-    assert fact["forward"] == {"a": None}
-    assert fact["inverse"]["a"]["id"] == "a"
+    assert fact["forward"] == {"elements": {"a": None}, "moves": []}
+    assert fact["inverse"]["elements"]["a"]["id"] == "a"
     core.undo(board, HUMAN, result["operation_id"])
     assert snapshot(board)["a"]["revision"] == 3
 

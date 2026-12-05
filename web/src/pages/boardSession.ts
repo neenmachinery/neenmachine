@@ -2,7 +2,7 @@ import type { restoreElements } from '@excalidraw/excalidraw'
 import type { AppState, ExcalidrawImperativeAPI } from '@excalidraw/excalidraw/types'
 import type { ExcalidrawElement } from '@excalidraw/excalidraw/element/types'
 import * as api from './boardApi'
-import { changedIds, closure, equal, hydrate, layerNotice, projectScene, validateRelationships, type Elements } from '../boardScene'
+import { changedIds, closure, equal, hydrate, projectScene, validateRelationships, type Elements } from '../boardScene'
 
 type Baseline = { cursor: number; revision: number; order: string[]; elements: Elements; revisions: Map<string, number> }
 type Transport = 'loading' | 'live' | 'reconnecting' | 'disconnected' | 'resync' | 'error'
@@ -32,6 +32,59 @@ function ordered(order: string[], elements: Elements): Elements {
   for (const [id, element] of elements) if (!result.has(id)) result.set(id, element)
   return result
 }
+function dirty(before: Elements, after: Elements) {
+  return !equal([...before.keys()], [...after.keys()]) || changedIds(before, after).length > 0
+}
+
+function applyMoves(order: string[], moves: api.Move[]) {
+  const result = [...order]
+  for (const { id, after, before } of moves) {
+    result.splice(result.indexOf(id), 1)
+    result.splice(before !== null ? result.indexOf(before) : after !== null ? result.indexOf(after) + 1 : result.length, 0, id)
+  }
+  return result
+}
+
+function moveIntents(base: Baseline, draft: Elements, preferred: string[]): api.MoveIntent[] {
+  const old = [...base.elements.keys()].filter(id => draft.has(id))
+  const desired = [...draft.keys()].filter(id => base.elements.has(id))
+  if (equal(old, desired)) return []
+  const rank = new Map(old.map((id, i) => [id, i]))
+  const selected = new Set(preferred)
+  // Keep a longest increasing subsequence, favoring unselected IDs on ties.
+  const scores: number[] = [], parents: number[] = []
+  let best = -1
+  for (const [i, id] of desired.entries()) {
+    let parent = -1
+    for (let j = 0; j < i; j++) {
+      if (rank.get(desired[j])! < rank.get(id)! && (parent < 0 || scores[j] > scores[parent])) parent = j
+    }
+    parents[i] = parent
+    scores[i] = (scores[parent] ?? 0) + desired.length + (selected.has(id) ? 0 : 1)
+    if (best < 0 || scores[i] > scores[best]) best = i
+  }
+  const kept = new Set<string>()
+  for (let i = best; i >= 0; i = parents[i]) kept.add(desired[i])
+  const ref = (id: string | undefined) => id === undefined ? null : { id, if_revision: base.revisions.get(id)! }
+  return desired.flatMap((id, i) => {
+    if (kept.has(id)) return []
+    const right = desired.slice(i + 1).find(id => kept.has(id))
+    const left = desired[i - 1]
+    const after = right && left && rank.get(left)! > rank.get(right)! ? null : ref(left)
+    return [{ op: 'move', id, if_revision: base.revisions.get(id)!, after, before: ref(right) }]
+  })
+}
+
+function rebaseOrder(base: Baseline, elements: Elements, intents: api.MoveIntent[]) {
+  const order = [...base.order, ...[...elements.keys()].filter(id => !base.revisions.has(id))]
+  const moves = intents.filter(m => elements.has(m.id)).flatMap(m => {
+    const after = m.after && elements.has(m.after.id) ? m.after.id : null
+    const before = m.before && elements.has(m.before.id) ? m.before.id : null
+    return after || before ? [{ id: m.id, after, before }] : []
+  })
+  return ordered(applyMoves(order, moves), elements)
+}
+
 export function advance(base: Baseline, delta: api.Delta): Baseline {
   if (delta.cursor <= base.cursor) {
     if (delta.board_revision > base.revision) throw new Error('watch cursor went backwards')
@@ -49,17 +102,42 @@ export function advance(base: Baseline, delta: api.Delta): Baseline {
     else elements.delete(id)
     revisions.set(id, revision)
   }
-  const order = [...base.order, ...delta.created_ids]
+  const targets = new Set(delta.moves.map(m => m.id))
+  const order = [...base.order, ...delta.created_ids].filter(id => !targets.has(id))
+  let run: string[] = []
+  let left: string | null = null
+  for (const move of delta.moves) {
+    if (!base.elements.has(move.id) || [move.after, move.before].some(i => i !== null && !elements.has(i))) throw new Error('invalid durable move')
+    if (!run.length) left = move.after
+    run.push(move.id)
+    if (move.before !== null && targets.has(move.before)) continue
+    const anchor = move.before ?? left
+    const slot = anchor === null ? order.length : order.indexOf(anchor)
+    if (slot < 0) throw new Error('invalid durable move anchor')
+    order.splice(slot + (move.before === null && left !== null ? 1 : 0), 0, ...run)
+    run = []
+  }
+  if (run.length) throw new Error('invalid durable move run')
+  const live = order.filter(id => elements.has(id))
+  for (const { id, after, before } of delta.moves) {
+    const at = live.indexOf(id)
+    if (at < 0 || (live[at - 1] ?? null) !== after || (live[at + 1] ?? null) !== before) throw new Error('invalid durable move neighbors')
+  }
   validateRelationships(elements)
   return { cursor: delta.cursor, revision: delta.board_revision, order, elements: ordered(order, elements), revisions }
 }
-export function draftAgainst(before: Baseline, after: Baseline, draft: Elements) {
+export function draftAgainst(before: Baseline, after: Baseline, draft: Elements, preferred: string[] = [], remoteMoves?: api.Move[]) {
+  const moves = moveIntents(before, draft, preferred)
+  const moved = new Set(moves.map(m => m.id))
   const local = changedIds(before.elements, draft)
-  const remote = changedIds(before.elements, after.elements)
+  const remoteOrder = remoteMoves ?? moveIntents(before, after.elements, [...after.revisions].filter(([id, rev]) => before.revisions.get(id) !== rev).map(([id]) => id))
+  const remotelyMoved = new Set(remoteOrder.map(m => m.id))
+  const revisedTargets = remoteMoves === undefined ? [...moved].filter(id => before.revisions.get(id) !== after.revisions.get(id)) : []
+  const remote = [...new Set([...changedIds(before.elements, after.elements), ...remotelyMoved, ...revisedTargets])]
   const related = closure(local, before.elements, after.elements, draft)
   const theirClosure = closure(remote, before.elements, after.elements, draft)
   const localIds = new Set(local)
-  let collisions = remote.filter(id => localIds.has(id) && !equal(draft.get(id), after.elements.get(id)))
+  let collisions = remote.filter(id => moved.has(id) || (localIds.has(id) && (remotelyMoved.has(id) || !equal(draft.get(id), after.elements.get(id)))))
   const merged = new Map(after.elements)
   for (const id of local) {
     const mark = draft.get(id)
@@ -68,7 +146,7 @@ export function draftAgainst(before: Baseline, after: Baseline, draft: Elements)
   }
   try { validateRelationships(merged) }
   catch (error) {
-    collisions = remote.filter(id => related.has(id) && theirClosure.has(id))
+    collisions = [...new Set([...collisions, ...remote.filter(id => related.has(id) && theirClosure.has(id))])]
     if (!collisions.length) throw error
   }
   // Preserve the local side of each conflicting closure until the user chooses.
@@ -77,19 +155,19 @@ export function draftAgainst(before: Baseline, after: Baseline, draft: Elements)
     if (mark) merged.set(id, mark)
     else merged.delete(id)
   }
-  return { merged: ordered(after.order, merged), collisions }
+  return { merged: rebaseOrder(after, merged, moves), collisions }
 }
-export function browserOperations(base: Baseline, draft: Elements): api.Operation[] {
+export function browserOperations(base: Baseline, draft: Elements, preferred: string[] = []): api.Operation[] {
   validateRelationships(draft)
   const changed = changedIds(base.elements, draft)
-  if (!changed.length) return []
-  return [...closure(changed, base.elements, draft)].flatMap<api.Operation>(id => {
+  const edits = [...closure(changed, base.elements, draft)].flatMap<api.Operation>(id => {
     const element = draft.get(id)
     const if_revision = base.revisions.get(id)
     if (!element) return base.elements.has(id) && if_revision ? [{ op: 'delete', id, if_revision }] : []
     if (!if_revision) return [{ op: 'add', element }]
     return [{ op: base.elements.has(id) ? 'update' : 'restore', id, if_revision, element }]
   })
+  return [...edits, ...moveIntents(base, draft, preferred)]
 }
 
 export class BoardSession {
@@ -109,9 +187,10 @@ export class BoardSession {
   private busy = false
   private reading = false
   private deferred = false
-  private localWrite?: { desired: Elements; operation?: string; cursor?: number; waiting: boolean }
+  private localWrite?: { desired: Elements; targets: string[]; operation?: string; cursor?: number; waiting: boolean }
   private presenceTimer?: ReturnType<typeof setTimeout>
   private focus: string[] = []
+  private layerTargets: string[] = []
   private target: api.Presence['target'] = null
   private sentPresence = ''
   private saveTimer?: ReturnType<typeof setTimeout>
@@ -243,27 +322,29 @@ export class BoardSession {
     while (this.queued.length) {
       const delta = this.queued[0]
       const old = this.received.get(delta.cursor)
-      const identity = JSON.stringify([delta.operation_id, delta.board_revision, [...delta.elements], [...delta.revisions], delta.created_ids])
+      const identity = JSON.stringify([delta.operation_id, delta.board_revision, [...delta.elements], [...delta.revisions], delta.created_ids, delta.moves])
       if (old && old !== identity) throw new Error('watch replay changed a durable event')
       const next = advance(this.base, delta)
       if (next !== this.base) {
-        this.integrate(next, delta.operation_id)
+        this.integrate(next, delta.operation_id, delta.moves)
         this.received.set(delta.cursor, identity)
         if (this.received.size > 64) this.received.delete(this.received.keys().next().value!)
       }
       this.queued.shift()
     }
   }
-  private integrate(next: Baseline, operation?: string) {
+  private integrate(next: Baseline, operation?: string, remoteMoves?: api.Move[]) {
     const before = this.base!
     let comparison = before
     if (operation && operation === this.localWrite?.operation) {
       comparison = { ...before, elements: this.localWrite.desired }
+      remoteMoves = []
       this.localWrite = undefined
       this.publish({ saving: false })
     }
     const draft = this.draft ?? before.elements
-    const result = draftAgainst(comparison, next, draft)
+    const result = draftAgainst(comparison, next, draft, this.layerTargets, remoteMoves)
+    if (this.localWrite) this.localWrite.desired = draftAgainst(before, next, this.localWrite.desired, this.localWrite.targets, remoteMoves).merged
     const additions = result.collisions.map(id => ({ id, expected_revision: before.revisions.get(id) ?? null, current_revision: next.revisions.get(id) ?? null }))
     const conflicts = new Map(this.state.conflict.map(change => [change.id, { ...change, current_revision: next.revisions.get(change.id) ?? null }]))
     for (const change of additions) if (!conflicts.has(change.id)) conflicts.set(change.id, change)
@@ -274,7 +355,7 @@ export class BoardSession {
       const deletedConflict = [...conflicts.keys()].find(id => !next.elements.has(id) && this.draft?.has(id) && next.revisions.has(id))
       this.publish({ deletedConflict, conflict: [...conflicts.values()], dirty: true, revision: next.revision })
     } else {
-      this.publish({ revision: next.revision, empty: !this.draft.size, dirty: changedIds(next.elements, this.draft).length > 0 })
+      this.publish({ revision: next.revision, empty: !this.draft.size, dirty: dirty(next.elements, this.draft) })
       this.schedule()
     }
     if (this.historyOpen) void this.loadHistory()
@@ -292,15 +373,12 @@ export class BoardSession {
     if (this.busy || this.gesture) return
     try {
       const draft = projectScene(elements, this.draft ?? this.base.elements, new Set(this.base.revisions.keys()))
-      const canonical = ordered(this.base.order, draft)
-      const orderChanged = !equal([...draft.keys()], [...canonical.keys()])
-      const unchanged = !changedIds(this.draft ?? this.base.elements, canonical).length
-      this.draft = canonical
-      if (orderChanged) {
-        if (unchanged) this.publish({ issue: layerNotice })
-        this.paint()
+      const previous = this.draft ?? this.base.elements
+      if (!equal([...previous.keys()].filter(id => draft.has(id)), [...draft.keys()].filter(id => previous.has(id)))) {
+        this.layerTargets = [...new Set([...focus, ...this.layerTargets])]
       }
-      this.publish({ dirty: changedIds(this.base.elements, canonical).length > 0, empty: !draft.size })
+      this.draft = draft
+      this.publish({ dirty: dirty(this.base.elements, draft), empty: !draft.size })
     } catch (e) {
       this.publish({ issue: message(e) }); this.paint()
     }
@@ -334,12 +412,13 @@ export class BoardSession {
     if (this.gesture || this.busy || this.deferred || this.state.transport !== 'live' || !this.base || !this.draft || this.state.conflict.length || this.localWrite || !this.state.dirty || !this.life) return
     const desired = this.draft
     let operations: api.Operation[]
-    try { operations = browserOperations(this.base, desired) } catch (e) { this.deferred = true; this.notice(message(e)); return }
+    try { operations = browserOperations(this.base, desired, this.layerTargets) } catch (e) { this.deferred = true; this.notice(message(e)); return }
     if (operations.length) await this.submit(signal => api.apply(this.board, operations, signal), desired)
+    else { this.draft = ordered(this.base.order, desired); this.paint(); this.publish({ dirty: false }) }
   }
   private async submit(write: (signal: AbortSignal) => ReturnType<typeof api.apply>, desired: Elements, undo?: string) {
     const signal = this.life!.signal
-    const pending: NonNullable<BoardSession['localWrite']> = { desired, waiting: true }
+    const pending: NonNullable<BoardSession['localWrite']> = { desired, targets: this.layerTargets, waiting: true }
     this.localWrite = pending
     this.publish({ saving: true, issue: undefined, undoFailure: undefined })
     try {
@@ -378,11 +457,13 @@ export class BoardSession {
         if (current) merged.set(id, current)
         else merged.delete(id)
       }
-      this.draft = ordered(this.base.order, merged)
+      const rejected = new Set(this.state.conflict.map(c => c.id))
+      const moves = moveIntents(this.base, this.draft, this.layerTargets).filter(m => !rejected.has(m.id) && !rejected.has(m.after?.id ?? '') && !rejected.has(m.before?.id ?? ''))
+      this.draft = rebaseOrder(this.base, merged, moves)
     } else {
       this.draft = this.base.elements
     }
-    this.publish({ conflict: [], deletedConflict: undefined, issue: undefined, dirty: changedIds(this.base.elements, this.draft).length > 0, undoFailure: undefined })
+    this.publish({ conflict: [], deletedConflict: undefined, issue: undefined, dirty: dirty(this.base.elements, this.draft), undoFailure: undefined })
     this.paint()
     if (action === 'reload') { this.stop(); this.lastError = undefined; this.deferred = false; this.publish({ transport: 'reconnecting' }); this.start(true) }
     else this.retry()

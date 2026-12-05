@@ -576,10 +576,55 @@ def test_bounds_bindings_groups_frames_and_z_order_render_together(client):
     board = create(client, "combined parity")
     saved = client.post(f"/board/api/boards/{board['id']}/apply", json=batch(scene))
     assert saved.status_code == 200, saved.text
-    png = client.get(f"/board/api/boards/{board['id']}/render.png?version=1")
+    png = client.get(f"/board/api/boards/{board['id']}/render.png?revision=1")
     assert png.status_code == 200
     for element in scene:
         _assert_paint_in_element(png.content, element, elements=scene)
+
+
+def test_move_changes_overlap_pixel_and_revision_contract(client):
+    board = create(client, "overlap")
+    path = f"{API}/{board['id']}"
+    back = rectangle("back", backgroundColor="#ff0000")
+    front = rectangle("front", backgroundColor="#0000ff")
+    assert client.post(path + "/apply", json=batch([back, front])).status_code == 200
+
+    def overlap(revision, expected):
+        response = client.get(path + f"/render.png?revision={revision}")
+        assert response.status_code == 200
+        assert response.headers["etag"] == f'"board-revision-{revision}-png-v1"'
+        _, _, rows = _decoded_png(response.content)
+        row = rows[len(rows) // 2]
+        x = len(row) // 8 * 4
+        assert row[x : x + 4] == expected
+
+    overlap(1, b"\x00\x00\xff\xff")
+    for query in ("version=1", "revision=1&version=1"):
+        assert client.get(path + "/render.png?" + query).status_code == 422
+    assert (
+        client.post(
+            path + "/apply",
+            json={
+                "summary": "bring to front",
+                "operations": [
+                    {
+                        "op": "move",
+                        "id": "back",
+                        "if_revision": 1,
+                        "after": {"id": "front", "if_revision": 1},
+                        "before": None,
+                    }
+                ],
+            },
+        ).status_code
+        == 200
+    )
+    overlap(2, b"\xff\x00\x00\xff")
+    for projection in ("scene", "read"):
+        assert [
+            row["element"]["id"]
+            for row in client.get(f"{path}/{projection}").json()["elements"]
+        ] == ["front", "back"]
 
 
 def test_scene_validates_pressure_points_frames_and_finite_numbers():
@@ -721,7 +766,7 @@ def test_canonical_surface_and_schema(client, monkeypatch):
         "created_ids",
         "element_revisions",
     }
-    assert client.get(board["render_url"]).json()["code"] == "stale_version"
+    assert client.get(board["render_url"]).json()["code"] == "stale_revision"
     assert client.get(path + "/history").json()["items"][0]["can_undo"]
     assert (
         client.post(

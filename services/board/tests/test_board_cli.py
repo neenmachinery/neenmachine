@@ -181,7 +181,7 @@ def test_commands(fake, args, method, suffix, payload):
     assert requests == [(method, suffix, "worker" if options else None, payload)]
 
 
-def test_configure_read_versioned_image_and_apply(fake, tmp_path):
+def test_configure_read_revision_image_and_apply(fake, tmp_path):
     from test_board import render
 
     origin, requests, reply, run = fake
@@ -194,14 +194,27 @@ def test_configure_read_versioned_image_and_apply(fake, tmp_path):
     read = {
         "id": BID,
         "revision": 1,
-        "render_url": PATH + "/render.png?version=1",
+        "render_url": PATH + "/render.png?revision=1",
         "warnings": [],
     }
     reply(read)
-    reply(raw, media="image/png", ETag='"board-1-png-v1"')
+    reply(raw, media="image/png", ETag='"board-revision-1-png-v1"')
     assert run("read", BID, "--image", str(image), configured=True).returncode == 0
     assert image.read_bytes() == raw
-    ops = [{"op": "delete", "id": "a", "if_revision": 1}]
+    reply({**read, "render_url": PATH + "/render.png?version=1"})
+    assert run("read", BID, "--image", str(image), configured=True).returncode != 0
+    reply(read)
+    reply(raw, media="image/png", ETag='"board-1-png-v1"')
+    assert run("read", BID, "--image", str(image), configured=True).returncode != 0
+    ops = [
+        {
+            "op": "move",
+            "id": "a",
+            "if_revision": 1,
+            "after": None,
+            "before": {"id": "b", "if_revision": 1},
+        }
+    ]
     file = tmp_path / "ops.json"
     file.write_text(json.dumps({"operations": ops}))
     reply({"board_revision": 2, "cursor": 2})

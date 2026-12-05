@@ -272,7 +272,7 @@ def test_live_verify_http_contract_and_presence_cleanup(live_log, failure, monke
                 },
             )
         if endpoint == "render.png":
-            assert params["version"] == "3"
+            assert params["revision"] == "3"
             return Response(
                 200,
                 headers={"Content-Type": "image/png"},

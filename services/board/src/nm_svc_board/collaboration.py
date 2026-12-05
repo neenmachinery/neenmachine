@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from itertools import chain
 from uuid import uuid4
 
-from . import storage
+from . import ordering, storage
 from .layout import canonical_ids, compose_cluster, compose_context
 from .model import Author, BoardError
 from .render import image_warnings, render_png
@@ -198,7 +198,7 @@ def scene(board_id: str, presence=()) -> dict:
         ],
         "presence": list(presence),
         "warnings": image_warnings(scene),
-        "render_url": f"/board/api/boards/{board_id}/render.png?version={snap.board['revision']}",
+        "render_url": f"/board/api/boards/{board_id}/render.png?revision={snap.board['revision']}",
     }
 
 
@@ -225,15 +225,15 @@ def read(board_id: str, presence=()) -> dict:
     return compact(scene(board_id, presence))
 
 
-def render_source(board_id: str, version: int) -> list[dict]:
+def render_source(board_id: str, revision: int) -> list[dict]:
     snap = _load(board_id)
-    revision = snap.board["revision"]
-    if revision != version:
+    current = snap.board["revision"]
+    if current != revision:
         raise BoardError(
             409,
-            "stale_version",
-            f"board changed since version {version}; read version {revision} before retrying.",
-            {"id": board_id, "revision": revision},
+            "stale_revision",
+            f"board changed since revision {revision}; read revision {current} before retrying.",
+            {"id": board_id, "revision": current},
         )
     return list(snap.elements.values())
 
@@ -243,6 +243,10 @@ def _fact(row):
     for key in ("forward", "inverse", "revisions", "closure"):
         value = fact.pop(f"{key}_json")
         fact[key] = json.loads(value) if value is not None else None
+    for key in ("forward", "inverse"):
+        value = fact[key]
+        if value is not None and not isinstance(value.get("moves"), list):
+            fact[key] = storage.operation_fact(value, [])
     return fact
 
 
@@ -260,17 +264,19 @@ def delta(fact):
         "board_revision": fact["board_revision"],
         "actor": _actor(fact),
         "summary": fact["summary"],
-        "elements": fact["forward"],
+        "elements": fact["forward"]["elements"],
+        "moves": fact["forward"]["moves"],
         "element_revisions": fact["revisions"],
         "occurred_at": fact["occurred_at"],
     }
 
 
 def _undo_changes(snap, fact):
-    inverse = fact["inverse"]
+    inverse = fact["inverse"]["elements"]
     actual = {
         i: snap.revisions.get(i)
         for i in closure(set(inverse), snap.elements, _merge(snap.elements, inverse))
+        | _anchors(fact["inverse"]["moves"])
     }
     return _diff(fact["closure"], actual)
 
@@ -287,6 +293,7 @@ def history(board_id: str, limit: int, before: int | None) -> dict:
     for row in rows[:limit]:
         fact = _fact(row)
         item = delta(fact)
+        del item["moves"]
         item["touched_ids"] = sorted(item.pop("elements"))
         item["cursor"] = fact["cursor"]
         item["can_undo"] = fact["inverse"] is not None and not _undo_changes(snap, fact)
@@ -404,6 +411,49 @@ def _restore(snap, identifier, revision):
         raise error
 
 
+def _split_moves(operations):
+    edits, moves = [], []
+    targets = set()
+    for op in operations:
+        if op["op"] != "move":
+            edits.append(op)
+            continue
+        if set(op) != {"op", "id", "if_revision", "after", "before"}:
+            raise _invalid("move requires target revision and before/after references")
+        refs = [op]
+        for key in ("after", "before"):
+            ref = op[key]
+            if ref is not None:
+                if not isinstance(ref, dict) or set(ref) != {"id", "if_revision"}:
+                    raise _invalid("move anchors require an ID and revision")
+                refs.append(ref)
+        for ref in refs:
+            if not isinstance(ref["id"], str) or not 1 <= len(ref["id"]) <= 64:
+                raise _invalid("expected an element ID")
+            if type(ref["if_revision"]) is not int or ref["if_revision"] < 1:
+                raise _invalid("expected a positive element revision")
+        if (
+            len(refs) < 2
+            or len({ref["id"] for ref in refs}) != len(refs)
+            or op["id"] in targets
+        ):
+            raise _invalid(
+                "moves require distinct targets and at least one distinct anchor"
+            )
+        targets.add(op["id"])
+        moves.append(op)
+    return edits, moves
+
+
+def _anchors(moves):
+    return {
+        move[key]
+        for move in moves
+        for key in ("after", "before")
+        if move[key] is not None
+    }
+
+
 def _browser(snap, operations):
     edits = {}
     for op in operations:
@@ -468,6 +518,7 @@ class Candidate:
     # The compositor samples the full list to choose anchors, style and placement.
     composed: bool = False
     clusters: dict[str, str] = field(default_factory=dict)
+    moves: list[dict] = field(default_factory=list)
 
 
 def _context(snap, candidate, after):
@@ -491,13 +542,14 @@ def _merge(before, edits):
     return {i: value for i, value in {**before, **edits}.items() if value is not None}
 
 
-def _commit(snap, candidate, actor, summary, *, undoing=False):
+def _commit(snap, candidate, actor, summary, *, undoing=None):
+    moved = {move["id"] for move in candidate.moves}
     forward = {
         i: candidate.after.get(i)
         for i in dict.fromkeys([*snap.elements, *candidate.after])
-        if candidate.after.get(i) != snap.elements.get(i)
+        if i in moved or candidate.after.get(i) != snap.elements.get(i)
     }
-    if not forward:
+    if not forward and not moved:
         raise _invalid("operation changes no elements")
     inverse = {i: snap.elements.get(i) for i in forward}
     expected = _context(snap, candidate, candidate.after)
@@ -530,12 +582,43 @@ def _commit(snap, candidate, actor, summary, *, undoing=False):
                 ):
                     _restore(current, identifier, snap.revisions[identifier])
             raise _element_conflict(changed, current)
+        order, moves, inverse_moves = [], [], []
+        if candidate.moves:
+            requested = candidate.moves
+            if undoing:
+                changed = _undo_changes(current, undoing)
+                if changed:
+                    raise _undo_conflict(changed)
+            else:
+                requested = []
+                for move in candidate.moves:
+                    _explicit(current, move["id"], move["if_revision"])
+                    normalized = {"id": move["id"]}
+                    for key in ("after", "before"):
+                        ref = move[key]
+                        if ref is not None:
+                            _explicit(current, ref["id"], ref["if_revision"])
+                        normalized[key] = ref["id"] if ref is not None else None
+                    requested.append(normalized)
+                if (
+                    moved - forward.keys()
+                    or (moved | _anchors(requested)) - merged.keys()
+                ):
+                    raise _invalid("move targets and anchors must remain live")
+            order, moves, inverse_moves = ordering.plan(
+                list(dict.fromkeys([*current.revisions, *forward])),
+                current.elements,
+                merged,
+                requested,
+                undoing=undoing is not None,
+            )
         if current.board["revision"] != snap.board["revision"]:
             canonical_scene(list(merged.values()))
         revisions = {i: (current.revisions.get(i) or 0) + 1 for i in forward}
         post = {
             i: revisions.get(i, current.revisions.get(i))
             for i in closure(set(forward), current.elements, merged)
+            | _anchors(inverse_moves)
         }
         result = storage.append_operation(
             db,
@@ -547,7 +630,11 @@ def _commit(snap, candidate, actor, summary, *, undoing=False):
             revisions,
             post,
             candidate.clusters,
+            moves,
+            inverse_moves,
         )
+        if moves:
+            storage.persist_element_order(db, current.board["id"], order)
     return {**result, "created_ids": [i for i in forward if i not in snap.revisions]}
 
 
@@ -568,13 +655,19 @@ def apply(board_id: str, actor: Author, operations: list[dict], summary: str) ->
     except UnicodeEncodeError as exc:
         raise _invalid("summary must be valid Unicode") from exc
     _require_author(actor)
+    edits_and_clusters, moves = _split_moves(operations)
     for attempt in range(2):
         snap = _load(board_id)
         if actor.kind == "human":
-            edits = _browser(snap, operations)
+            edits = _browser(snap, edits_and_clusters)
             candidate = Candidate(_candidate(snap.elements, edits), set(edits))
         else:
-            candidate = _agent(snap, operations)
+            candidate = (
+                _agent(snap, edits_and_clusters)
+                if edits_and_clusters
+                else Candidate(snap.elements, set())
+            )
+        candidate.moves = moves
         try:
             return _commit(snap, candidate, actor, summary)
         except BoardError as exc:
@@ -615,11 +708,11 @@ def undo(board_id: str, actor: Author, operation_id: str) -> dict:
     with storage._transaction() as db:
         snap = _snapshot(db, board_id)
         fact = _undo_fact(db, board_id, operation_id)
-    inverse = fact["inverse"]
+    inverse = fact["inverse"]["elements"]
     if changed := _undo_changes(snap, fact):
         raise _undo_conflict(changed)
     for identifier, element in inverse.items():
-        if element is not None and fact["forward"][identifier] is None:
+        if element is not None and fact["forward"]["elements"][identifier] is None:
             _restore(snap, identifier, fact["revisions"][identifier])
     after = _candidate(snap.elements, inverse)
     envelope = (
@@ -627,9 +720,9 @@ def undo(board_id: str, actor: Author, operation_id: str) -> dict:
         if actor.kind == "agent"
         else None
     )
-    candidate = Candidate(after, set(inverse), envelope)
+    candidate = Candidate(after, set(inverse), envelope, moves=fact["inverse"]["moves"])
     return _commit(
-        snap, candidate, actor, f"undo: {fact['summary']}"[:500], undoing=True
+        snap, candidate, actor, f"undo: {fact['summary']}"[:500], undoing=fact
     )
 
 

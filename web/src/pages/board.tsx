@@ -15,7 +15,7 @@ import './board.css'
 Object.assign(FONT_FAMILY, { 'Noto Sans': BOARD_FONT_FAMILY })
 const font = new FontFace('Noto Sans', `url(${boardFont.href})`)
 document.fonts.add(font)
-const canvasActions = { changeViewBackgroundColor: false, clearCanvas: false, loadScene: false, saveToActiveFile: false, export: false, saveAsImage: false, toggleTheme: false, toggleHyperlink: false, bringForward: false, bringToFront: false, sendBackward: false, sendToBack: false } as NonNullable<NonNullable<ExcalidrawProps['UIOptions']>['canvasActions']>
+const canvasActions = { changeViewBackgroundColor: false, clearCanvas: false, loadScene: false, saveToActiveFile: false, export: false, saveAsImage: false, toggleTheme: false, toggleHyperlink: false } as NonNullable<NonNullable<ExcalidrawProps['UIOptions']>['canvasActions']>
 const editorOptions = { tools: { image: false }, canvasActions } as const
 const sceneDropNotice = 'drop text to add it; paste scenes or use the Library instead'
 const spreadsheetNotice = 'spreadsheet paste is not supported on this board'

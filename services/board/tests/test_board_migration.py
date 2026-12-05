@@ -169,7 +169,7 @@ def test_migration_matrix_preserves_elements_urls_history_and_renders(v1, monkey
     for board_id, (human_elements, semantic, upgraded) in boards.items():
         board = collaboration.read(board_id)
         assert board["render_url"].startswith(
-            f"/board/api/boards/{board_id}/render.png?version="
+            f"/board/api/boards/{board_id}/render.png?revision="
         )
         scene = [r["element"] for r in board["elements"]]
         assert scene[: len(human_elements)] == human_elements
@@ -208,6 +208,35 @@ def test_migration_matrix_preserves_elements_urls_history_and_renders(v1, monkey
     assert len(composes) == 2 and len(pngs) == len(boards)
     with TestClient(app):
         assert contents(storage.ELEMENT_TABLES) == after
+
+    for board_id in boards:
+        marks = collaboration.scene(board_id)["elements"]
+        if len(marks) > 1:
+            first, last = marks[0], marks[-1]
+            collaboration.apply(
+                board_id,
+                HUMAN,
+                [
+                    {
+                        "op": "move",
+                        "id": first["element"]["id"],
+                        "if_revision": first["revision"],
+                        "after": {
+                            "id": last["element"]["id"],
+                            "if_revision": last["revision"],
+                        },
+                        "before": None,
+                    }
+                ],
+                "move migrated mark",
+            )
+            migration.migrate()
+            assert [
+                row["element"] for row in collaboration.scene(board_id)["elements"]
+            ] == [row["element"] for row in [*marks[1:], first]]
+            break
+    else:
+        pytest.fail("expected multiple migrated elements")
 
 
 @pytest.mark.parametrize("failure", ("validation", "swap", "source_changed"))

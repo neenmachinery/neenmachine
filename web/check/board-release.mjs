@@ -472,6 +472,37 @@ async function pressAtBoard(page, key, code, { meta = false, ctrl = false, shift
   assert.deepEqual(event, { code, meta, shift, ctrl, alt, trusted: true })
 }
 
+async function layerOrder(page, { id, stored, url }) {
+  const peer = await page.context().browser().newPage({ serviceWorkers: 'block', colorScheme: 'light', viewport: page.viewportSize() })
+  const waitForFront = (client, rgb) => client.waitForFunction(color => {
+    const canvas = document.querySelector('.board-canvas canvas.static')
+    if (!canvas) return false
+    const pixel = canvas.getContext('2d').getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data
+    return color.every((value, i) => pixel[i] === value)
+  }, rgb, { timeout })
+  try {
+    await peer.goto(url)
+    await revision(peer, 1)
+    await waitForFront(peer, [255, 201, 201])
+    const box = await canvas(page).boundingBox()
+    const sent = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith(`/boards/${id}/apply`))
+    await page.mouse.click(box.x + box.width / 2 - 65, box.y + box.height / 2, { button: 'right' })
+    await page.locator('.context-menu').getByRole('button', { name: /^Bring to front/ }).click()
+    const { operations } = (await sent).postDataJSON()
+    assert.deepEqual(operations, [{ op: 'move', id: 'mark', if_revision: 1, after: { id: 'overlap', if_revision: 1 }, before: null }])
+    await revision(page, 2)
+    await revision(peer, 2)
+    await waitForFront(page, [165, 216, 255])
+    await waitForFront(peer, [165, 216, 255])
+    await page.reload()
+    await revision(page, 2)
+    await waitForFront(page, [165, 216, 255])
+    assert.deepEqual((await stored()).elements.map(row => row.element.id), ['overlap', 'mark'])
+  } finally {
+    await peer.close()
+  }
+}
+
 async function blockedMatrix(page, { stored }) {
   const box = await canvas(page).boundingBox()
   await page.mouse.click(box.x + box.width / 2 + 70, box.y + box.height / 2)
@@ -496,15 +527,11 @@ async function blockedMatrix(page, { stored }) {
       (mod && shift === undefined ? [false, true] : [Boolean(shift)]).map(shiftKey => ({
         key: [modifier, alt && 'Alt', shiftKey && 'Shift', alt || shift !== undefined ? code : key].filter(Boolean).join('+'), code,
         action, feedback, modifiers: { meta: modifier === 'Meta', ctrl: modifier === 'Control', shift: shiftKey, alt: Boolean(alt) },
-        route: modifier === 'Meta' && action === 'bring forward' ? 'Escape' : !mod && action === 'insert image' ? 'timeout' : 'button',
+        route: !mod && action === 'insert image' ? 'timeout' : 'button',
       }))))
   for (const { key, code, action, feedback: text, modifiers, route } of chords) {
     const close = async () => {
-      if (route === 'Escape') {
-        await page.getByRole('button', { name: 'dismiss', exact: true }).focus()
-        await page.keyboard.press('Escape')
-      }
-      else if (route === 'button') await dismiss(page)
+      if (route === 'button') await dismiss(page)
       else {
         await pressAtBoard(page, 'Shift+Tab', 'Tab', { shift: true })
         assert(await page.getByRole('button', { name: 'dismiss', exact: true }).evaluate(button => button === document.activeElement), 'timeout must remove a focused dismiss button')
@@ -952,6 +979,7 @@ for module in (db, migration, storage, scene, render, layout):
       await checkBoard(browser, origin, [rect], true, menuMatrix)
       await checkBoard(browser, origin, [], false, async page => namedControls(page, 'empty canvas'))
       await checkBoard(browser, origin, [rect, { ...rect, id: 'overlap', x: 180, backgroundColor: '#ffc9c9' }], false, blockedMatrix)
+      await checkBoard(browser, origin, [rect, { ...rect, id: 'overlap', x: 180, backgroundColor: '#ffc9c9' }], false, layerOrder)
       await checkBoard(browser, origin, [rect], false, feedbackNoSteal)
       await checkBoard(browser, origin, [rect], false, (page, board) => elbowConversion(page, board, false))
       await checkBoard(browser, origin, [rect], true, (page, board) => elbowConversion(page, board, true))

@@ -113,7 +113,7 @@ class Notifier:
             delta = collaboration.delta(fact)
             delta["created_ids"] = [
                 identifier
-                for identifier, element in fact["forward"].items()
+                for identifier, element in fact["forward"]["elements"].items()
                 if element is not None and fact["revisions"][identifier] == 1
             ]
             yield cursor, _frame("delta", delta, cursor)

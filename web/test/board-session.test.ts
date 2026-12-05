@@ -10,7 +10,7 @@ const elements = (...items: ReturnType<typeof mark>[]) => new Map(items.map(e =>
 const head = { id: 'board', title: 'test board', revision: 2, updated_at: '2026-12-02T00:00:00Z', cursor: 10, tombstones: [], elements: [{ element: mark('a'), revision: 2 }], presence: [] }
 const base = { cursor: 10, revision: 2, order: ['a', 'gone'], elements: elements(mark('a')), revisions: new Map([['a', 2], ['gone', 2]]) }
 const human = { kind: 'human', name: 'one', login: null }
-const delta = (overrides: Record<string, unknown> = {}, cursor = '20') => parseWatchEvent('delta', { board_revision: 3, operation_id: 'op', actor: human, summary: 'update', occurred_at: head.updated_at, elements: { a: mark('a', 120) }, element_revisions: { a: 3 }, created_ids: [], ...overrides }, cursor) as Delta
+const delta = (overrides: Record<string, unknown> = {}, cursor = '20') => parseWatchEvent('delta', { board_revision: 3, operation_id: 'op', actor: human, summary: 'update', occurred_at: head.updated_at, elements: { a: mark('a', 120) }, element_revisions: { a: 3 }, created_ids: [], moves: [], ...overrides }, cursor) as Delta
 
 const freehand = { ...mark('freehand'), type: 'freedraw', points: [[0, 0], [20, 10]], pressures: [0.3, 0.7], simulatePressure: false }
 const line = { points: [[0, 0], [20, 10]], lastCommittedPoint: null }
@@ -74,6 +74,35 @@ test('wire rejects partial deltas and malformed canonical snapshots before integ
   expect(parseScene({ ...head, presence: peers }, 'board').presence.map(p => p.presence_id)).toEqual(['one', 'two'])
 })
 
+test('layer actions target the selected element and replay authoritative order', () => {
+  const order = ['a', 'x', 'y', 'b']
+  const marks = (order: string[]) => elements(...order.map(id => mark(id)))
+  const before = { ...base, order, elements: marks(order), revisions: new Map(order.map(id => [id, 2])) }
+  for (const [id, desired, left, right] of [
+    ['x', ['a', 'y', 'x', 'b'], 'y', 'b'], // forward
+    ['x', ['a', 'y', 'b', 'x'], 'b', null], // front
+    ['y', ['a', 'y', 'x', 'b'], 'a', 'x'], // backward
+    ['y', ['y', 'a', 'x', 'b'], null, 'a'], // back
+  ] as const) {
+    const ref = (id: string | null) => id && { id, if_revision: 2 }
+    expect(browserOperations(before, marks([...desired]), [id])).toEqual([{ op: 'move', id, if_revision: 2, after: ref(left), before: ref(right) }])
+    const moved = delta({ elements: { [id]: mark(id) }, element_revisions: { [id]: 3 }, moves: [{ id, after: left, before: right }] })
+    expect(advance(before, moved).order).toEqual([...desired])
+  }
+  const pair = delta({ elements: { a: mark('a'), b: mark('b') }, element_revisions: { a: 3, b: 3 }, moves: [{ id: 'b', after: 'y', before: 'a' }, { id: 'a', after: 'b', before: null }] })
+  expect(advance(before, pair).order).toEqual(['x', 'y', 'b', 'a'])
+  const local = marks(['a', 'x', 'b', 'y'])
+  const remote = delta({ elements: { x: mark('x') }, element_revisions: { x: 3 }, moves: [{ id: 'x', after: 'b', before: null }] })
+  const advanced = advance(before, remote)
+  const disjoint = draftAgainst(before, advanced, local, ['y'], remote.moves)
+  expect(disjoint.collisions).toEqual([])
+  expect([...disjoint.merged.keys()]).toEqual(['a', 'b', 'y', 'x'])
+  const conflict = draftAgainst(before, advanced, marks(['x', 'a', 'y', 'b']), ['x'], remote.moves)
+  expect(conflict.collisions).toEqual(['x'])
+  expect([...conflict.merged.keys()]).toEqual(['x', 'a', 'y', 'b'])
+  expect(() => delta({ moves: [{ id: 'a', before: 'a', after: null }] })).toThrow()
+})
+
 test('durable resume ignores valid replay, accepts global gaps, and refuses board or element gaps', () => {
   const first = advance(base, delta())
   expect(first.cursor).toBe(20)
@@ -132,9 +161,15 @@ test('browser batches guard unchanged relationship partners with their exact rev
 test('PNG requires a revision-paired response before exposing the blob', async () => {
   const fetchOriginal = globalThis.fetch
   try {
-    globalThis.fetch = Object.assign(async () => new Response('image bytes', { headers: { 'Content-Type': 'image/png', ETag: '"board-2-png-v1"' } }), { preconnect: fetchOriginal.preconnect })
+    let tag = '"board-revision-2-png-v1"'
+    globalThis.fetch = Object.assign(async (url: string) => {
+      expect(url).toMatch(/render\.png\?revision=[23]$/)
+      return new Response('image bytes', { headers: { 'Content-Type': 'image/png', ETag: tag } })
+    }, { preconnect: fetchOriginal.preconnect }) as typeof fetch
     await expect(renderPng('board', 3, new AbortController().signal)).rejects.toThrow('stale')
     expect((await renderPng('board', 2, new AbortController().signal)).board_revision).toBe(2)
+    tag = '"board-2-png-v1"'
+    await expect(renderPng('board', 2, new AbortController().signal)).rejects.toThrow()
   } finally { globalThis.fetch = fetchOriginal }
 })
 
@@ -144,7 +179,7 @@ test('attached scene absorbs a queued existing delta exactly once, then reconnec
   const session = new BoardSession('board', input => [...input ?? []])
   const requests: string[] = []
   const peer = { presence_id: 'me', actor: human, status: 'editing', connected: false, focus: [], target: null }
-  const frame = (cursor: number, boardRevision: number, x: number) => `id: ${cursor}\nevent: delta\ndata: ${JSON.stringify({ board_revision: boardRevision, operation_id: `op-${cursor}`, actor: human, summary: 'update', occurred_at: head.updated_at, elements: { a: mark('a', x) }, element_revisions: { a: boardRevision }, created_ids: [] })}\n\n`
+  const frame = (cursor: number, boardRevision: number, x: number) => `id: ${cursor}\nevent: delta\ndata: ${JSON.stringify({ board_revision: boardRevision, operation_id: `op-${cursor}`, actor: human, summary: 'update', occurred_at: head.updated_at, elements: { a: mark('a', x) }, element_revisions: { a: boardRevision }, created_ids: [], moves: [] })}\n\n`
   const send = (controller: ReadableStreamDefaultController<Uint8Array>, text: string) => controller.enqueue(new TextEncoder().encode(text))
   let attached!: ReadableStreamDefaultController<Uint8Array>
   let reads = 0
