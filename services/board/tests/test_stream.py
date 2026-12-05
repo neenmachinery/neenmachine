@@ -3,12 +3,15 @@ import io
 import json
 from contextlib import asynccontextmanager
 from threading import Event
+from urllib.parse import urlencode
 
 import httpx2
 import pytest
-from nm_svc_board import storage
+from nm_svc_board import collaboration
 from nm_svc_board import stream as transport
 from nm_svc_board.app import app
+from nm_svc_board.model import BoardError
+from test_board import AGENT, batch, rectangle
 
 pytestmark = pytest.mark.anyio
 API = "/board/api"
@@ -38,19 +41,19 @@ async def create(client, title="stream board"):
 
 
 @asynccontextmanager
-async def sse(board_id, after):
+async def sse(board_id, after, presence):
     incoming = asyncio.Queue()
     outgoing = asyncio.Queue()
     incoming.put_nowait({"type": "http.request", "body": b""})
     scope = {
         "type": "http",
-        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "asgi": {"version": "3.0", "spec_version": "2.4"},
         "http_version": "1.1",
         "method": "GET",
         "scheme": "http",
-        "path": API + "/stream",
-        "query_string": f"board_id={board_id}&after={after}".encode(),
-        "headers": [],
+        "path": f"{API}/boards/{board_id}/watch",
+        "query_string": urlencode({"after": after, "presence_id": presence}).encode(),
+        "headers": [(b"x-neenmachine-author", b"crawler")],
         "root_path": "",
     }
     task = asyncio.create_task(app(scope, incoming.get, outgoing.put))
@@ -86,228 +89,250 @@ def parse_frame(frame):
     return fields
 
 
-async def board_frame(frame):
-    for _ in range(20):
-        chunk = await frame()
-        if chunk != ": heartbeat\n\n":
-            parsed = parse_frame(chunk)
-            assert parsed["event"] == "board"
-            return int(parsed["id"]), parsed["data"]
-    pytest.fail("expected a board frame, got only heartbeats")
+async def work(client, path):
+    response = await client.post(
+        path + "/presence", json={"status": "working"}, headers=AGENT
+    )
+    assert response.status_code == 201
+    return response.json()["presence_id"]
 
 
-async def test_projection_replay_duplicates_and_restart_match_committed_turn():
+async def test_gap_replay_registration_race_and_reconnect(monkeypatch):
     async with server() as client:
-        board = await create(client)
-        handed = (
-            await client.post(
-                f"{API}/boards/{board['id']}/handoff", json={"version": 1}
-            )
+        board = (await create(client))["id"]
+        other = (await create(client))["id"]
+        path = f"{API}/boards/{board}"
+        a = await work(client, path)
+        b = await work(client, path)
+        one = (await client.post(path + "/apply", json=batch([rectangle("a")]))).json()
+        gap = (
+            await client.post(f"{API}/boards/{other}/apply", json=batch([rectangle()]))
+        ).json()["cursor"]
+        two = (
+            await client.post(path + "/apply", json=batch([rectangle("b", x=300)]))
         ).json()
-        turn_id = handed["turn"]["turn_id"]
-        claimed = (
-            await client.post(
-                f"{API}/boards/{board['id']}/turns/{turn_id}/claim",
-                json={"version": 2},
-                headers={"X-Neenmachine-Author": "zeta-board"},
+        for value, code in (
+            (gap, "cursor_pruned"),
+            (two["cursor"] + 1, "cursor_ahead"),
+        ):
+            error = await client.get(
+                f"{path}/watch?presence_id={a}&after={value}", headers=AGENT
             )
-        ).json()
-        async with sse(board["id"], 0) as frame:
-            events = [await board_frame(frame) for _ in range(3)]
-        assert [event[1]["kind"] for event in events] == [
-            "board_created",
-            "agent_handoff",
-            "agent_claimed",
-        ]
-        assert (
-            events[-1][1]["turn"]
-            == claimed["turn"]
-            == {
-                "state": "agent_active",
-                "turn_id": turn_id,
-                "agent": "zeta-board",
+            assert error.status_code == 409 and error.json()["code"] == code
+            assert (
+                error.json()["current_cursor"] == two["cursor"]
+                and error.json()["retryable"] is False
+            )
+        async with sse(board, 0, a) as take:
+            snapshot = parse_frame(await take())
+            assert "id" not in snapshot and snapshot["event"] == "snapshot"
+            assert snapshot["data"]["cursor"] == two["cursor"]
+            assert [p["presence_id"] for p in snapshot["data"]["presence"]] == [a, b]
+            collision = await client.get(
+                f"{path}/watch?presence_id={a}&after=0", headers=AGENT
+            )
+            assert collision.json() == {
+                "code": "presence_attached",
+                "detail": "presence already has an attached watch.",
+                "retryable": False,
             }
-        )
-        with storage._connection() as db:
-            committed = db.execute(
-                "SELECT state,agent_name FROM board_turns WHERE id=?", (turn_id,)
-            ).fetchone()
-        assert (committed["state"], committed["agent_name"]) == (
-            "active",
-            "zeta-board",
-        )
-        first_cursor = events[0][0]
-        async with sse(board["id"], first_cursor) as frame:
-            replay = [await board_frame(frame) for _ in range(2)]
-        assert replay == events[1:]
-        async with sse(board["id"], 0) as frame:
-            duplicate = await board_frame(frame)
-        assert duplicate == events[0]
-
-    async with server(), sse(board["id"], first_cursor) as frame:
-        restarted = [await board_frame(frame) for _ in range(2)]
-    assert restarted == events[1:]
-
-
-async def test_pruned_and_future_cursors_reset_once_and_are_actionable(monkeypatch):
-    monkeypatch.setattr(storage, "CHANGE_RETENTION", 2)
-    async with server() as client:
-        board = await create(client)
-        old_cursor = board["change_cursor"]
-        await create(client, "second")
-        await create(client, "third")
-        await create(client, "fourth")
-
-        async with sse(board["id"], old_cursor) as frame:
-            reset = parse_frame(await frame())
-            assert await frame() == ""
-        assert reset == {
-            "event": "reset",
-            "data": {
-                "board_id": board["id"],
-                "reason": "cursor_pruned",
-                "current_cursor": 4,
-                "current_version": 1,
-            },
-        }
-
-        snapshot = (await client.get(f"{API}/boards/{board['id']}/document")).json()
-        assert snapshot["change_cursor"] == reset["data"]["current_cursor"]
-        async with sse(board["id"], snapshot["change_cursor"]) as frame:
-            app.state.notifier.close()
-            assert await frame() == ""
-
-    async with server() as client:
-        document = (await client.get(f"{API}/boards/{board['id']}/document")).json()
-        async with sse(board["id"], document["change_cursor"] + 1) as frame:
-            reset = parse_frame(await frame())
-            assert await frame() == ""
-        assert reset["event"] == "reset"
-        assert reset["data"] == {
-            "board_id": board["id"],
-            "reason": "cursor_ahead",
-            "current_cursor": document["change_cursor"],
-            "current_version": document["version"],
-        }
+            updated = await client.patch(
+                path + "/presence/" + b,
+                json={
+                    "status": "observing",
+                    "focus": ["a"],
+                    "target": {"x": 10, "y": 2},
+                },
+                headers=AGENT,
+            )
+            assert updated.status_code == 200, updated.text
+            edits = await asyncio.wait_for(
+                asyncio.gather(
+                    *[
+                        client.post(path + "/apply", json=batch([rectangle(name, x=x)]))
+                        for name, x in (("c", 500), ("d", 700))
+                    ]
+                ),
+                5,
+            )
+            assert all(res.status_code == 200 for res in edits)
+            deltas, presence_events = [], []
+            while len(deltas) < 4 or not presence_events:
+                data = parse_frame(await take())
+                if data["event"] == "delta":
+                    deltas.append(data)
+                else:
+                    presence_events.append(data)
+            assert [int(f["id"]) for f in deltas] == sorted(
+                [one["cursor"], two["cursor"], *(res.json()["cursor"] for res in edits)]
+            )
+            assert deltas[0]["data"]["operation_id"] == one["operation_id"]
+            assert deltas[0]["data"]["elements"]["a"]["id"] == "a"
+            assert len(presence_events) == 1 and "id" not in presence_events[0]
+            assert presence_events[0]["data"]["presence"]["status"] == "observing"
+        assert app.state.notifier.waiters == {}
+        monkeypatch.setattr(transport, "HEARTBEAT", 0.02)
+        async with sse(board, int(deltas[-1]["id"]), a) as take:
+            assert parse_frame(await take())["event"] == "snapshot"
+            assert await take() == ": heartbeat\n\n"
+            undone = await client.post(
+                f"{path}/operations/{one['operation_id']}/undo", json={}
+            )
+            assert undone.status_code == 200
+            delta = parse_frame(await take())
+            if "event" not in delta:
+                delta = parse_frame(await take())
+            assert delta["data"]["elements"] == {"a": None}
+            assert delta["data"]["summary"] == "undo: seed"
+            done = await client.delete(path + "/presence/" + a, headers=AGENT)
+            assert done.json() == {"presence_id": a, "done": True}
+            while (frame := await take()) == ": heartbeat\n\n":
+                pass
+            assert parse_frame(frame)["data"]["kind"] == "remove"
+            assert await take() == ""
+        assert app.state.notifier.waiters == {}
 
 
 @pytest.mark.parametrize(
     "query",
     [
         "",
-        "&after=",
-        "&after=-1",
-        "&after=1.0",
-        "&after=9223372036854775808",
-        "&after=" + "9" * 5_000,
-        "&after=1&after=2",
+        "after=",
+        "after=0&after=1",
+        "after=-1",
+        "after=%2B1",
+        "after=١",
+        "after=9223372036854775808",
+        "after=1.0",
+        "after=%200",
     ],
 )
-async def test_malformed_cursor_is_400(query):
+async def test_bad_cursor(query):
     async with server() as client:
-        board = await create(client)
-        response = await client.get(f"{API}/stream?board_id={board['id']}{query}")
-        assert (response.status_code, response.json()["code"]) == (400, "bad_cursor")
+        result = await client.get(f"{API}/boards/id/watch?{query}", headers=AGENT)
+        assert result.status_code == 400
+        assert result.json() == {
+            "code": "bad_cursor",
+            "detail": "watch after must be one non-negative decimal SQLite integer.",
+        }
 
 
-async def test_heartbeat_missed_wake_disconnect_and_close_cleanup(monkeypatch):
-    monkeypatch.setattr(transport, "HEARTBEAT", 0.03)
+async def test_database_busy_poll_recovers_and_disconnect_during_query_cleans(
+    monkeypatch,
+):
+    monkeypatch.setattr(transport, "HEARTBEAT", 0.02)
     async with server() as client:
-        board = await create(client)
-        async with sse(board["id"], board["change_cursor"]) as frame:
-            assert await frame() == ": heartbeat\n\n"
-            monkeypatch.setattr(app.state.notifier, "notify", lambda board_id: None)
-            saved = await client.put(
-                f"{API}/boards/{board['id']}/human",
-                json={"version": 1, "elements": []},
-            )
-            assert saved.status_code == 200
-            assert await frame() == ": heartbeat\n\n"
-            _, event = await board_frame(frame)
-            assert (event["kind"], event["version"]) == ("human_saved", 2)
-        assert not app.state.notifier.waiters
+        board = (await create(client))["id"]
+        path = f"{API}/boards/{board}"
+        presence = await work(client, path)
+        entered, release = Event(), Event()
+        original = collaboration.operations_after
+        attempt = 0
 
-        async with sse(board["id"], saved.json()["change_cursor"]) as frame:
-            app.state.notifier.close()
-            assert await frame() == ""
-        assert not app.state.notifier.waiters
+        def blocked(*args):
+            nonlocal attempt
+            attempt += 1
+            if attempt == 1:
+                raise BoardError(503, "database_busy", "busy")
+            entered.set()
+            assert release.wait(5)
+            return original(*args)
 
-
-async def test_concurrent_commits_have_durable_global_cursors():
-    async with server() as client:
-        boards = await asyncio.gather(*(create(client, f"board {i}") for i in range(6)))
-        responses = await asyncio.gather(
-            *(
-                client.put(
-                    f"{API}/boards/{board['id']}/human",
-                    json={"version": 1, "elements": []},
-                )
-                for board in boards
-            )
-        )
-        assert all(response.status_code == 200 for response in responses)
-        cursors = []
-        for board in boards:
-            async with sse(board["id"], 0) as frame:
-                created, saved = await board_frame(frame), await board_frame(frame)
-            assert [created[1]["version"], saved[1]["version"]] == [1, 2]
-            cursors.extend((created[0], saved[0]))
-        assert len(cursors) == len(set(cursors))
-
-
-async def test_disconnect_drains_inflight_read_and_removes_waiter(monkeypatch):
-    started, release, drained = Event(), Event(), Event()
-    async with server() as client:
-        board = await create(client)
-        original = storage.stream_batch
-        calls = 0
-
-        def blocked_read(*args):
-            nonlocal calls
-            calls += 1
-            if calls == 1:
-                return original(*args)
-            started.set()
-            try:
-                assert release.wait(3)
-                return original(*args)
-            finally:
-                drained.set()
-
-        monkeypatch.setattr(storage, "stream_batch", blocked_read)
-
-        async def connect_then_disconnect():
-            async with sse(board["id"], board["change_cursor"]):
-                assert await asyncio.to_thread(started.wait, 2)
-
-        task = asyncio.create_task(connect_then_disconnect())
+        monkeypatch.setattr(collaboration, "operations_after", blocked)
         try:
-            assert await asyncio.to_thread(started.wait, 2)
-            async with asyncio.timeout(2):
-                while app.state.notifier.waiters:
-                    await asyncio.sleep(0)
-            assert not task.done() and not drained.is_set()
+            async with sse(board, 0, presence) as take:
+                assert parse_frame(await take())["event"] == "snapshot"
+                assert await take() == ": heartbeat\n\n"
+                assert await asyncio.to_thread(entered.wait, 3)
+            assert not app.state.notifier.waiters
+            assert not (await client.get(path + "/read")).json()["presence"][0][
+                "connected"
+            ]
         finally:
             release.set()
-            await asyncio.wait_for(task, 5)
-        assert drained.is_set() and calls == 2
 
 
-async def test_cancelled_write_still_wakes_after_commit():
-    notifier = transport.Notifier()
-    started, release = Event(), Event()
+async def test_cancelled_write_wakes_only_after_commit(monkeypatch):
+    async with server() as client:
+        from nm_svc_board.model import Author
 
-    def write():
-        started.set()
-        assert release.wait(3)
-        return {"id": "board-id"}
+        board = (await create(client))["id"]
+        path = f"{API}/boards/{board}"
+        presence = await work(client, path)
+        entered, release = Event(), Event()
+        notifier = app.state.notifier
+        wake = asyncio.Event()
+        original = notifier._wake
 
-    wake = asyncio.Event()
-    notifier.waiters["board-id"] = {wake}
-    task = asyncio.create_task(notifier.write(write))
-    assert await asyncio.to_thread(started.wait, 2)
-    task.cancel()
-    release.set()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    await asyncio.wait_for(wake.wait(), 2)
+        def observe(board_id):
+            assert (
+                collaboration.operations_after(board_id, 0, 1)[0]["summary"] == "commit"
+            )
+            original(board_id)
+            wake.set()
+
+        monkeypatch.setattr(notifier, "_wake", observe)
+
+        def write():
+            entered.set()
+            assert release.wait(5)
+            return collaboration.apply(
+                board, Author("human"), batch([rectangle()])["operations"], "commit"
+            )
+
+        async with sse(board, 0, presence) as take:
+            await take()
+            task = asyncio.create_task(notifier.write(board, write))
+            try:
+                assert await asyncio.to_thread(entered.wait, 3)
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(task, 3)
+                assert not wake.is_set()
+            finally:
+                release.set()
+            await asyncio.wait_for(wake.wait(), 3)
+            assert parse_frame(await take())["data"]["summary"] == "commit"
+
+
+async def test_commit_and_presence_update_between_registration_and_first_replay(
+    monkeypatch,
+):
+    async with server() as client:
+        board = (await create(client))["id"]
+        path = f"{API}/boards/{board}"
+        watcher = await work(client, path)
+        peer = await work(client, path)
+        registered = app.state.presence.snapshot
+        original = collaboration.operations_after
+        entered, release = Event(), Event()
+
+        def snapshot(board_id):
+            assert app.state.notifier.waiters[board_id]
+            return registered(board_id)
+
+        def query(*args):
+            entered.set()
+            assert release.wait(5)
+            return original(*args)
+
+        monkeypatch.setattr(app.state.presence, "snapshot", snapshot)
+        monkeypatch.setattr(collaboration, "operations_after", query)
+        try:
+            async with sse(board, 0, watcher) as take:
+                assert parse_frame(await take())["data"]["cursor"] == 0
+                assert await asyncio.to_thread(entered.wait, 3)
+                updated = await client.patch(
+                    path + "/presence/" + peer, json={"status": "new"}, headers=AGENT
+                )
+                assert updated.status_code == 200
+                accepted = await client.post(path + "/apply", json=batch([rectangle()]))
+                assert accepted.status_code == 200
+                release.set()
+                delta, ephemeral = parse_frame(await take()), parse_frame(await take())
+                assert int(delta["id"]) == accepted.json()["cursor"]
+                assert ephemeral["event"] == "presence" and "id" not in ephemeral
+                assert ephemeral["data"]["presence"]["status"] == "new"
+        finally:
+            release.set()
+        assert app.state.notifier.waiters == {}

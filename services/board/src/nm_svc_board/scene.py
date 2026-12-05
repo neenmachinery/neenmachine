@@ -7,7 +7,6 @@ import sys
 from dataclasses import dataclass
 from typing import Any
 
-from .identity import is_reserved_agent_id
 from .model import BoardError
 
 MAX_SCENE_BYTES = 2 * 1024 * 1024
@@ -663,18 +662,7 @@ def _validate_extent(bounds: Bounds | None) -> None:
         )
 
 
-def validate_scene(raw: Any) -> tuple[list[dict[str, Any]], Bounds | None]:
-    # Slice 3 removes the v1 whole-scene caller and its namespace guard.
-    return _validate_scene(raw, legacy=True)
-
-
 def canonical_scene(raw: Any) -> tuple[list[dict[str, Any]], Bounds | None]:
-    return _validate_scene(raw, legacy=False)
-
-
-def _validate_scene(
-    raw: Any, *, legacy: bool
-) -> tuple[list[dict[str, Any]], Bounds | None]:
     if not isinstance(raw, list) or len(raw) > MAX_ELEMENTS:
         raise _invalid(f"elements must be a list with at most {MAX_ELEMENTS} entries.")
     try:
@@ -687,13 +675,6 @@ def _validate_scene(
     for index, element in enumerate(raw):
         if not isinstance(element, dict):
             raise _invalid(f"element {index} must be an object.")
-        if legacy:
-            if is_reserved_agent_id(element.get("id")):
-                raise _invalid(f"element {index} uses the reserved agent namespace.")
-            if element.get("fontFamily") == 4 and element.get("type") == "text":
-                raise _invalid(
-                    f"element {element.get('id')} fontFamily is not emitted by the canvas picker."
-                )
         for key in ("version", "versionNonce", "updated"):
             if key in element and (
                 isinstance(element[key], bool) or not isinstance(element[key], int)
@@ -704,45 +685,41 @@ def _validate_scene(
         if "isDeleted" in element and not isinstance(element["isDeleted"], bool):
             raise _invalid(f"element {index} isDeleted must be boolean.")
         if element.get("isDeleted") is True:
-            if not legacy:
-                raise _invalid("use an explicit revision-checked delete.")
+            raise _invalid("use an explicit revision-checked delete.")
         else:
             active.append((index, element))
     elements = [
         _canonical_element(
-            element
-            if legacy
-            else {k: v for k, v in element.items() if k != "customData"},
+            {k: v for k, v in element.items() if k != "customData"},
             index,
         )
         for index, element in active
     ]
-    if not legacy:
-        for canonical, (_, raw_element) in zip(elements, active, strict=True):
-            board = raw_element.get("customData")
-            board = board.get("board") if isinstance(board, dict) else None
-            if board is not None:
-                if not isinstance(board, dict):
-                    raise _invalid("customData.board must be an object.")
-                metadata = {
-                    key: board[key]
-                    for key in (
-                        "semanticId",
-                        "part",
-                        "role",
-                        "semanticType",
-                        "pattern",
-                        "layoutGroupId",
-                    )
-                    if key in board
-                }
-                if any(
-                    not isinstance(value, str) or not _ID.fullmatch(value)
-                    for value in metadata.values()
-                ):
-                    raise _invalid("invalid board element metadata.")
-                if metadata:
-                    canonical["customData"] = {"board": metadata}
+    for canonical, (_, raw_element) in zip(elements, active, strict=True):
+        board = raw_element.get("customData")
+        board = board.get("board") if isinstance(board, dict) else None
+        if board is not None:
+            if not isinstance(board, dict):
+                raise _invalid("customData.board must be an object.")
+            metadata = {
+                key: board[key]
+                for key in (
+                    "semanticId",
+                    "part",
+                    "role",
+                    "semanticType",
+                    "pattern",
+                    "layoutGroupId",
+                )
+                if key in board
+            }
+            if any(
+                not isinstance(value, str) or not _ID.fullmatch(value)
+                for value in metadata.values()
+            ):
+                raise _invalid("invalid board element metadata.")
+            if metadata:
+                canonical["customData"] = {"board": metadata}
     points = sum(len(element.get("points", ())) for element in elements)
     text_points = sum(
         len(element.get("text", "")) + len(element.get("name", ""))
@@ -756,17 +733,6 @@ def _validate_scene(
     bounds = scene_bounds(elements)
     _validate_extent(bounds)
     return elements, bounds
-
-
-def validate_compiled_scene(human: list[dict], compiled: list[dict]) -> None:
-    elements = human + [
-        _canonical_element(
-            {key: value for key, value in element.items() if key != "customData"}, index
-        )
-        for index, element in enumerate(compiled)
-    ]
-    _references(elements)
-    _validate_extent(scene_bounds(elements))
 
 
 def relations(element: dict) -> set[str]:

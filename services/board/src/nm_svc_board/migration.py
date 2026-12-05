@@ -1,4 +1,4 @@
-"""One-time stopped-service cutover. The integration head never calls migrate at startup."""
+"""Staged startup cutover from the exact legacy board schema."""
 
 import json
 import re
@@ -11,6 +11,70 @@ from .layout import canonical_ids, compose_cluster, compose_context
 from .model import BoardError
 from .render import render_png
 from .scene import canonical_scene
+
+_V1_SCHEMA = """
+CREATE TABLE IF NOT EXISTS boards (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  version INTEGER NOT NULL CHECK (version > 0),
+  human_scene_json TEXT NOT NULL,
+  structure_json TEXT NOT NULL,
+  layout_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  created_login TEXT,
+  updated_by TEXT NOT NULL,
+  updated_login TEXT
+);
+CREATE TABLE IF NOT EXISTS board_turns (
+  id TEXT PRIMARY KEY,
+  board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+  state TEXT NOT NULL CHECK (state IN ('waiting','active','finished','taken_back','undone')),
+  agent_name TEXT,
+  base_version INTEGER NOT NULL,
+  base_structure_json TEXT NOT NULL,
+  base_layout_json TEXT NOT NULL,
+  last_version INTEGER NOT NULL,
+  finished_version INTEGER,
+  summary TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  claimed_at TEXT,
+  finished_at TEXT,
+  undone_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS board_turns_one_open ON board_turns(board_id) WHERE state IN ('waiting','active');
+CREATE INDEX IF NOT EXISTS board_turns_board_created ON board_turns(board_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS board_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('board_created','human_saved','agent_handoff','agent_claimed','agent_applied','agent_finished','agent_taken_back','agent_undone')),
+  turn_id TEXT REFERENCES board_turns(id),
+  actor_kind TEXT NOT NULL CHECK (actor_kind IN ('human','agent')),
+  actor_name TEXT NOT NULL,
+  actor_login TEXT,
+  summary TEXT NOT NULL DEFAULT '',
+  occurred_at TEXT NOT NULL,
+  UNIQUE(board_id, version)
+);
+CREATE INDEX IF NOT EXISTS board_events_board_history ON board_events(board_id, id DESC);
+CREATE TABLE IF NOT EXISTS board_changes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  turn_state TEXT NOT NULL CHECK (turn_state IN ('human','agent_waiting','agent_active')),
+  turn_id TEXT,
+  agent_name TEXT,
+  actor_kind TEXT NOT NULL,
+  actor_name TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  occurred_at TEXT NOT NULL,
+  UNIQUE(board_id, version)
+);
+CREATE INDEX IF NOT EXISTS board_changes_board_cursor ON board_changes(board_id, id);
+"""
 
 _STAGE = "v2_stage_"
 _V1_TABLES = ("boards", "board_turns", "board_events", "board_changes")
@@ -39,7 +103,7 @@ def _schema(db):
 @lru_cache(maxsize=1)
 def _known():
     with closing(sqlite3.connect(":memory:")) as db:
-        _run(db, storage._SCHEMA)
+        _run(db, _V1_SCHEMA)
         v1 = _schema(db)
         _run(db, _STAGE_SCHEMA)
         staging = _schema(db)
@@ -222,7 +286,7 @@ def _validate_staged(db, scenes, history_count):
 
 
 def migrate() -> None:
-    """Explicit startup seam for slice 3. Nobody may write the source during cutover."""
+    """Validate/install the canonical schema before serving requests."""
     v1, staged, v2 = _known()
     with closing(storage._connection()) as db:
         with storage._transaction(connection=db):
