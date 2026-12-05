@@ -1,101 +1,133 @@
-"""Durable board-change replay with in-process wake hints."""
+"""One board-scoped stream: durable replay plus ordered in-process presence."""
 
 import asyncio
 import json
-from contextlib import aclosing, suppress
+from contextlib import aclosing
 
-from anyio import CancelScope
+from anyio import create_task_group
 from starlette.responses import StreamingResponse
 
-from . import storage
+from . import collaboration
 from .model import BoardError
+from .presence import Watch
 
 HEARTBEAT = 15
 
 
+def _frame(event, data, cursor=None):
+    identifier = f"id: {cursor}\n" if cursor is not None else ""
+    return (
+        f"{identifier}event: {event}\ndata: "
+        + json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+        + "\n\n"
+    )
+
+
 class EventStream(StreamingResponse):
-    async def stream_response(self, send):
-        # A disconnect can arrive in send() while the generator is suspended at yield.
-        async with aclosing(self.body_iterator):
-            await super().stream_response(send)
+    def __init__(self, events, release):
+        super().__init__(events, media_type="text/event-stream")
+        self.release = release
+
+    async def __call__(self, scope, receive, send):
+        # Observe disconnect even when the socket is idle between frames.
+        try:
+            async with aclosing(self.body_iterator), create_task_group() as tasks:
+
+                async def send_events():
+                    try:
+                        await self.stream_response(send)
+                    except OSError:
+                        pass
+                    finally:
+                        tasks.cancel_scope.cancel()
+
+                tasks.start_soon(send_events)
+                await self.listen_for_disconnect(receive)
+                tasks.cancel_scope.cancel()
+        finally:
+            self.release()
 
 
 class Notifier:
-    def __init__(self):
+    def __init__(self, presence):
+        self.presence = presence
         self.loop = asyncio.get_running_loop()
-        self.waiters: dict[str, set[asyncio.Event]] = {}
+        self.waiters: dict[str, set[Watch]] = {}
         self.closing = False
 
-    async def write(self, write, *args):
+    async def write(self, board_id, write, *args):
         async def commit_and_wake():
             result = await asyncio.to_thread(write, *args)
-            self.notify(result["id"])
+            self._wake(board_id)
             return result
 
         # A request cancellation must not hide a write that committed in its worker.
         return await asyncio.shield(commit_and_wake())
 
-    def notify(self, board_id: str) -> None:
-        self.loop.call_soon_threadsafe(self._wake, board_id)
+    def _wake(self, board_id):
+        for watch in self.waiters.get(board_id, ()):
+            watch.wake.set()
 
-    def _wake(self, board_id: str) -> None:
-        for wake in self.waiters.get(board_id, ()):
-            wake.set()
-
-    def close(self) -> None:
+    def close(self):
         self.closing = True
-        for board_id in list(self.waiters):
+        for board_id in self.waiters:
             self._wake(board_id)
 
-    async def events(self, board_id: str, after: int, initial: dict):
-        if self.closing:
-            return
-        wake = asyncio.Event()
-        self.waiters.setdefault(board_id, set()).add(wake)
-        batch = initial
-        query = None
+    def connect(self, board_id, identifier, author, after, current):
+        watch = Watch(asyncio.Event())
+        # No await between attach, registration, and snapshot on the single event loop.
+        self.presence.attach(board_id, identifier, author, watch)
+        group = self.waiters.setdefault(board_id, set())
+        group.add(watch)
+
+        def release():
+            group.discard(watch)
+            if not group:
+                self.waiters.pop(board_id, None)
+            self.presence.detach(identifier, watch)
+
         try:
-            while not self.closing:
-                reset = batch["reset"]
-                if reset is not None:
-                    yield (
-                        "event: reset\ndata: "
-                        + json.dumps(reset, ensure_ascii=False, separators=(",", ":"))
-                        + "\n\n"
-                    )
-                    return
-                for event in batch["events"]:
-                    after = event.pop("cursor")
-                    yield (
-                        f"id: {after}\nevent: board\ndata: "
-                        + json.dumps(event, ensure_ascii=False, separators=(",", ":"))
-                        + "\n\n"
-                    )
-                wake.clear()
-                query = asyncio.create_task(
-                    asyncio.to_thread(storage.stream_batch, board_id, after)
-                )
+            initial = {"cursor": current, "presence": self.presence.snapshot(board_id)}
+            return EventStream(self._events(board_id, after, watch, initial), release)
+        except BaseException:
+            release()
+            raise
+
+    async def _events(self, board_id, after, watch, initial):
+        yield _frame("snapshot", initial)
+        heartbeat_at = self.loop.time() + HEARTBEAT
+        while not self.closing:
+            wake = watch.wake
+            wake.clear()
+            if not watch.done:
                 try:
-                    batch = await asyncio.shield(query)
+                    batch = await asyncio.to_thread(
+                        collaboration.operations_after, board_id, after, 50
+                    )
                 except BoardError as exc:
-                    if exc.code != "database_busy":
+                    if exc.body["code"] != "database_busy":
                         return
-                    batch = {"reset": None, "events": []}
-                if query.done():
-                    query = None
-                if batch["reset"] is not None or batch["events"]:
-                    continue
-                try:
-                    await asyncio.wait_for(wake.wait(), timeout=HEARTBEAT)
-                except TimeoutError:
-                    if not self.closing:
-                        yield ": heartbeat\n\n"
-        finally:
-            group = self.waiters.get(board_id)
-            if group is not None:
-                group.discard(wake)
-                if not group:
-                    del self.waiters[board_id]
-            if query is not None:
-                with CancelScope(shield=True), suppress(Exception):
-                    await asyncio.shield(query)
+                    batch = []
+                for fact in batch:
+                    if watch.done or self.closing:
+                        break
+                    after = fact["cursor"]
+                    yield _frame("delta", collaboration.delta(fact), after)
+            while watch.events:
+                yield _frame("presence", watch.events.popleft())
+            if watch.done or self.closing:
+                return
+            remaining = heartbeat_at - self.loop.time()
+            if remaining <= 0:
+                yield ": heartbeat\n\n"
+                heartbeat_at = self.loop.time() + HEARTBEAT
+            if batch:
+                continue
+            try:
+                await asyncio.wait_for(
+                    wake.wait(), max(0, heartbeat_at - self.loop.time())
+                )
+            except TimeoutError:
+                if not watch.done and not self.closing:
+                    yield ": heartbeat\n\n"
+                    heartbeat_at = self.loop.time() + HEARTBEAT

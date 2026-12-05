@@ -111,7 +111,7 @@ def image_warnings(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
     count = len(unsupported)
     warning: dict[str, Any] = {
         "code": "unsupported_glyphs",
-        "detail": f"image replaced {count} unsupported {'character' if count == 1 else 'characters'}; read exact text in structure_text and human_summary.text_content",
+        "detail": f"image replaced {count} unsupported {'character' if count == 1 else 'characters'}; read exact text in the board element manifest",
         "code_points": [f"U+{value:04X}" for value in unique[:32]],
         "replacement_count": count,
     }

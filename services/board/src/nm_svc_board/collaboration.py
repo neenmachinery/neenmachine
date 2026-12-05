@@ -8,8 +8,9 @@ from uuid import uuid4
 from . import storage
 from .layout import canonical_ids, compose_cluster, compose_context
 from .model import Author, BoardError
-from .render import render_png
+from .render import image_warnings, render_png
 from .scene import (
+    MAX_EXTENT,
     Bounds,
     canonical_scene,
     closure,
@@ -26,15 +27,70 @@ class Snapshot:
     elements: dict[str, dict]
     revisions: dict[str, int]
     cursor: int
+    actors: dict[str, dict]
+
+
+def _cursor(db, board_id):
+    return db.execute(
+        "SELECT coalesce(max(cursor),0) FROM board_operations WHERE board_id=?",
+        (board_id,),
+    ).fetchone()[0]
+
+
+def watch_cursor(board_id: str, after: int) -> int:
+    with storage._transaction() as db:
+        storage._board(db, board_id)
+        current = _cursor(db, board_id)
+        fields = {"current_cursor": current, "retryable": False}
+        if after > current:
+            raise BoardError(
+                409,
+                "cursor_ahead",
+                "watch cursor is ahead of this board.",
+                fields=fields,
+            )
+        if (
+            after
+            and db.execute(
+                "SELECT 1 FROM board_operations WHERE board_id=? AND cursor=?",
+                (board_id, after),
+            ).fetchone()
+            is None
+        ):
+            raise BoardError(
+                409,
+                "cursor_pruned",
+                "watch cursor is no longer available; read the board again.",
+                fields=fields,
+            )
+        return current
+
+
+def presence_context(board_id: str, focus: list[str], target: dict | None) -> int:
+    with storage._transaction() as db:
+        storage._board(db, board_id)
+        rows = storage.element_rows(db, board_id) if focus else {}
+        if len(set(focus)) != len(focus) or any(
+            i not in rows or rows[i]["element_json"] is None for i in focus
+        ):
+            raise BoardError(
+                422, "invalid_request", "focus must contain unique live element IDs."
+            )
+        if target is not None and any(
+            not -MAX_EXTENT <= coordinate <= MAX_EXTENT
+            for coordinate in target.values()
+        ):
+            raise BoardError(
+                422,
+                "invalid_request",
+                "target coordinates must be inside the board extent.",
+            )
+        return _cursor(db, board_id)
 
 
 def _snapshot(db, board_id: str) -> Snapshot:
     board = dict(storage._board(db, board_id))
     rows = storage.element_rows(db, board_id)
-    cursor = db.execute(
-        "SELECT coalesce(max(cursor),0) FROM board_operations WHERE board_id=?",
-        (board_id,),
-    ).fetchone()[0]
     return Snapshot(
         board,
         {
@@ -43,7 +99,8 @@ def _snapshot(db, board_id: str) -> Snapshot:
             if row["element_json"] is not None
         },
         {i: row["revision"] for i, row in rows.items()},
-        cursor,
+        _cursor(db, board_id),
+        {i: _actor(row) for i, row in rows.items()},
     )
 
 
@@ -73,23 +130,75 @@ def create(title: str, actor: Author) -> dict:
     return read(identifier)
 
 
-def read(board_id: str) -> dict:
+def list_boards(limit: int, offset: int) -> dict:
+    with storage._transaction() as db:
+        total = db.execute("SELECT count(*) FROM boards").fetchone()[0]
+        rows = db.execute(
+            "SELECT id,title,revision,updated_at FROM boards ORDER BY updated_at DESC,id LIMIT ? OFFSET ?",
+            (limit, offset),
+        ).fetchall()
+    return {
+        "items": [dict(row) for row in rows],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+def _actor(row):
+    return {key: row[f"actor_{key}"] for key in ("kind", "name", "login")}
+
+
+def read(board_id: str, presence=()) -> dict:
     snap = _load(board_id)
-    bounds = scene_bounds(list(snap.elements.values()))
+    scene = list(snap.elements.values())
+    regions = {}
+    manifest = []
+    for i, element in snap.elements.items():
+        group = element.get("customData", {}).get("board", {}).get("layoutGroupId")
+        if group:
+            regions.setdefault(group, []).append(element)
+        if element["type"] == "frame" and element.get("name"):
+            regions.setdefault(element["name"], []).append(element)
+        manifest.append(
+            {
+                "element": {
+                    k: v
+                    for k, v in element.items()
+                    if element["type"] != "freedraw" or k not in {"points", "pressures"}
+                },
+                "bounds": _rect(element_bounds(element)),
+                "revision": snap.revisions[i],
+                "relations": sorted(relations(element)),
+                "last_actor": snap.actors[i],
+            }
+        )
     return {
         **snap.board,
         "cursor": snap.cursor,
-        "bounds": _rect(bounds),
-        "elements": [
-            {
-                "element": element,
-                "revision": snap.revisions[i],
-                "relations": sorted(relations(element)),
-            }
-            for i, element in snap.elements.items()
+        "bounds": _rect(scene_bounds(scene)),
+        "regions": [
+            {"name": name, "bounds": _rect(scene_bounds(elements))}
+            for name, elements in regions.items()
         ],
+        "elements": manifest,
+        "presence": list(presence),
+        "warnings": image_warnings(scene),
         "render_url": f"/board/api/boards/{board_id}/render.png?version={snap.board['revision']}",
     }
+
+
+def render_source(board_id: str, version: int) -> list[dict]:
+    snap = _load(board_id)
+    revision = snap.board["revision"]
+    if revision != version:
+        raise BoardError(
+            409,
+            "stale_version",
+            f"board changed since version {version}; read version {revision} before retrying.",
+            {"id": board_id, "revision": revision},
+        )
+    return list(snap.elements.values())
 
 
 def _fact(row):
@@ -106,6 +215,49 @@ def operations_after(board_id: str, after: int, limit: int) -> list[dict]:
         return [
             _fact(row) for row in storage.operation_rows(db, board_id, after, limit)
         ]
+
+
+def delta(fact):
+    return {
+        "operation_id": fact["id"],
+        "board_revision": fact["board_revision"],
+        "actor": _actor(fact),
+        "summary": fact["summary"],
+        "elements": fact["forward"],
+        "element_revisions": fact["revisions"],
+        "occurred_at": fact["occurred_at"],
+    }
+
+
+def _undo_changes(snap, fact):
+    inverse = fact["inverse"]
+    actual = {
+        i: snap.revisions.get(i)
+        for i in closure(set(inverse), snap.elements, _merge(snap.elements, inverse))
+    }
+    return _diff(fact["closure"], actual)
+
+
+def history(board_id: str, limit: int, before: int | None) -> dict:
+    with storage._transaction() as db:
+        snap = _snapshot(db, board_id)
+        rows = db.execute(
+            "SELECT * FROM board_operations WHERE board_id=? AND (? IS NULL OR cursor<?) "
+            "ORDER BY cursor DESC LIMIT ?",
+            (board_id, before, before, limit + 1),
+        ).fetchall()
+    items = []
+    for row in rows[:limit]:
+        fact = _fact(row)
+        item = delta(fact)
+        item["touched_ids"] = sorted(item.pop("elements"))
+        item["cursor"] = fact["cursor"]
+        item["can_undo"] = fact["inverse"] is not None and not _undo_changes(snap, fact)
+        items.append(item)
+    return {
+        "items": items,
+        "next_before": items[-1]["cursor"] if len(rows) > limit else None,
+    }
 
 
 def _invalid(detail):
@@ -355,12 +507,7 @@ def undo(board_id: str, actor: Author, operation_id: str) -> dict:
     inverse = fact["inverse"]
     if inverse is None:
         raise _undo_conflict([])
-    expected = fact["closure"]
-    actual = {
-        i: snap.revisions.get(i)
-        for i in closure(set(inverse), snap.elements, _merge(snap.elements, inverse))
-    }
-    if changed := _diff(expected, actual):
+    if changed := _undo_changes(snap, fact):
         raise _undo_conflict(changed)
     after = _candidate(snap.elements, inverse)
     envelope = (

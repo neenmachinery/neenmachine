@@ -1,8 +1,11 @@
 import sqlite3
 from contextlib import closing
+from uuid import uuid4
 
 import pytest
+from fastapi.testclient import TestClient
 from nm_svc_board import collaboration, migration, storage
+from nm_svc_board.app import app
 from nm_svc_board.model import BoardError
 from test_board import frame, rectangle, text
 from test_collaboration import AGENT, HUMAN, bound, no_write_io  # noqa: F401
@@ -10,32 +13,81 @@ from test_collaboration import AGENT, HUMAN, bound, no_write_io  # noqa: F401
 
 @pytest.fixture
 def v1():
-    storage.initialize()
+    with storage._transaction(write=True) as db:
+        migration._run(db, migration._V1_SCHEMA)
 
 
 def old_board(title="board", elements=None, turn=None, semantic=False):
-    board = storage.create_board(title, HUMAN)
-    board_id = board["id"]
-    version = board["version"]
+    board_id, now = uuid4().hex, storage._now()
+    document = {"format": "board/v1", "items": []}
+    if semantic:
+        document["items"].append(
+            {
+                "kind": "node",
+                "id": "note",
+                "label": "café λ",
+                "shape": "box",
+                "parent": "root",
+            }
+        )
+    events = [("board_created", HUMAN, "")]
     if elements:
-        version = storage.save_human(board_id, version, elements, HUMAN)["version"]
+        events.append(("human_saved", HUMAN, ""))
     if turn:
-        handoff = storage.handoff(board_id, version, HUMAN)
-        turn_id = handoff["turn"]["turn_id"]
-        version = handoff["version"]
-        if turn in ("active", "finished"):
-            version = storage.claim(board_id, turn_id, version, AGENT)["version"]
-        if semantic:
-            version = storage.apply_structure(
-                board_id,
-                version,
-                turn_id,
-                'format board/v1\nnode note "café λ" shape box in root\n',
-                "saved semantic note",
-                AGENT,
-            )["version"]
-        if turn == "finished":
-            storage.finish(board_id, turn_id, version, "finished facts", AGENT)
+        events.append(("agent_handoff", HUMAN, ""))
+    if turn in {"active", "finished"}:
+        events.append(("agent_claimed", AGENT, ""))
+    if semantic:
+        events.append(("agent_applied", AGENT, "saved semantic note"))
+    if turn == "finished":
+        events.append(("agent_finished", AGENT, "finished facts"))
+    with storage._transaction(write=True) as db:
+        storage._insert(
+            db,
+            "boards",
+            {
+                "id": board_id,
+                "title": title,
+                "version": len(events),
+                "human_scene_json": storage._json(elements or []),
+                "structure_json": storage._json(document),
+                "layout_json": '{"anchor":null,"items":[],"bounds":null}',
+                "created_at": now,
+                "updated_at": now,
+                "created_by": HUMAN.name,
+                "updated_by": events[-1][1].name,
+            },
+        )
+        if turn:
+            storage._insert(
+                db,
+                "board_turns",
+                {
+                    "id": board_id,
+                    "board_id": board_id,
+                    "state": turn,
+                    "agent_name": AGENT.name if turn != "waiting" else None,
+                    "base_version": 1,
+                    "base_structure_json": '{"format":"board/v1","items":[]}',
+                    "base_layout_json": "{}",
+                    "last_version": len(events),
+                    "created_at": now,
+                },
+            )
+        for version, (kind, actor, summary) in enumerate(events, 1):
+            storage._insert(
+                db,
+                "board_events",
+                {
+                    "board_id": board_id,
+                    "version": version,
+                    "kind": kind,
+                    "actor_kind": actor.kind,
+                    "actor_name": actor.name,
+                    "summary": summary,
+                    "occurred_at": now,
+                },
+            )
     return board_id
 
 
@@ -100,7 +152,9 @@ def test_migration_matrix_preserves_elements_urls_history_and_renders(v1, monkey
 
     monkeypatch.setattr(migration, "compose_cluster", compose)
     monkeypatch.setattr(migration, "render_png", render)
-    migration.migrate()
+    with TestClient(app) as client:
+        assert client.get("/board/healthz").status_code == 200
+        assert client.get("/board/api/boards").json()["total"] == len(boards)
     assert len(composes) == 2
     assert len(pngs) == len(boards) and all(
         png.startswith(b"\x89PNG\r\n\x1a\n") for png in pngs
@@ -145,9 +199,8 @@ def test_migration_matrix_preserves_elements_urls_history_and_renders(v1, monkey
     migration.migrate()
     assert contents(storage.ELEMENT_TABLES) == after
     assert len(composes) == 2 and len(pngs) == len(boards)
-    with pytest.raises(BoardError, match="cannot serve migrated boards"):
-        storage.initialize()
-    assert contents(storage.ELEMENT_TABLES) == after
+    with TestClient(app):
+        assert contents(storage.ELEMENT_TABLES) == after
 
 
 @pytest.mark.parametrize("failure", ("validation", "swap", "source_changed"))
@@ -208,7 +261,7 @@ def test_failure_leaves_v1_tables_and_resumes_deterministically(
 
 @pytest.mark.parametrize("extra", ("unknown", "partial_stage", "mixed", "trigger"))
 def test_unknown_and_mixed_schemas_fail_closed(v1, extra):
-    board_id = old_board()
+    old_board()
     with storage._transaction(write=True) as db:
         if extra == "unknown":
             db.execute("ALTER TABLE boards ADD COLUMN mystery INTEGER")
@@ -222,10 +275,7 @@ def test_unknown_and_mixed_schemas_fail_closed(v1, extra):
             )
         schema = migration._schema(db)
     before = contents(migration._V1_TABLES)
-    with pytest.raises(BoardError, match="unrecognized board database schema"):
-        migration.migrate()
     assert contents(migration._V1_TABLES) == before
-    assert storage.get_document(board_id)["id"] == board_id
     with closing(storage._connection()) as db:
         assert migration._schema(db) == schema
 

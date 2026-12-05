@@ -180,7 +180,7 @@ function replaceUnsupportedSvgText(svg: string, ranges: [number, number][]): { s
   const unique = [...new Set(unsupported)].sort((a, b) => a - b)
   const warning: Warning = {
     code: 'unsupported_glyphs',
-    detail: `image replaced ${replacementCount} unsupported ${replacementCount === 1 ? 'character' : 'characters'}; read exact text in structure_text and human_summary.text_content`,
+    detail: `image replaced ${replacementCount} unsupported ${replacementCount === 1 ? 'character' : 'characters'}; read exact text in the board element manifest`,
     code_points: unique.slice(0, 32).map(value => `U+${value.toString(16).toUpperCase().padStart(4, '0')}`),
     replacement_count: replacementCount,
   }

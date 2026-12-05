@@ -38,7 +38,7 @@ describe('authoritative board export', () => {
     expect(first.pixels.some((value, index) => index % 4 !== 3 && value !== 255)).toBe(true)
     expect(first.warnings).toEqual([{
       code: 'unsupported_glyphs',
-      detail: 'image replaced 1 unsupported character; read exact text in structure_text and human_summary.text_content',
+      detail: 'image replaced 1 unsupported character; read exact text in the board element manifest',
       code_points: ['U+1F600'],
       replacement_count: 1,
     }])
