@@ -6,10 +6,13 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 from nm_svc_board import migration, storage
+from nm_svc_board.app import app
+from nm_svc_board.model import BoardError
 from test_board import freedraw, rectangle, text
 from test_board_migration import old_board, v1  # noqa: F401
-from test_collaboration import bound
+from test_collaboration import add, apply, bound, delete, snapshot, update
 
 DRIVER = Path(__file__).resolve().parents[1] / "check/release.py"
 
@@ -171,7 +174,9 @@ def _mutate_composed_parts(result, loss):
         ("parent_missing", "semantic_relationships"),
         ("shape_changed", "semantic_elements"),
         ("child_text_missing", "semantic_elements"),
+        ("group_label_missing", "semantic_elements"),
         ("group_label_changed", "semantic_elements"),
+        ("group_label_extra", "semantic_elements"),
         ("visible_text_changed", "semantic_elements"),
     ],
 )
@@ -188,11 +193,15 @@ def test_rehearsal_rejects_deterministic_semantic_loss(
 
     def lossy_convert(board):
         elements, human_count = convert(board)
-        if loss == "group_label_changed":
-            for e in elements[human_count:]:
-                meta = e["customData"]["board"]
-                if "legacyGroups" in meta:
+        for e in elements[human_count:]:
+            meta = e["customData"]["board"]
+            match (loss, *_part(e)):
+                case ("group_label_missing", "end", "node"):
+                    meta.pop("legacyGroups")
+                case ("group_label_changed", "end", "node"):
                     meta["legacyGroups"]["stages"] = "Different label"
+                case ("group_label_extra", "end", "node-label"):
+                    meta["legacyGroups"] = {"stages": "PRIVATE_GROUP café λ"}
         return elements, human_count
 
     def lossy_compose(request, context):
@@ -221,29 +230,163 @@ def test_rehearsal_rejects_deterministic_semantic_loss(
     assert not list(scratch.iterdir())
 
 
-def test_migration_stores_exact_group_label(v1):  # noqa: F811
+@pytest.fixture
+def migrated_groups(v1):  # noqa: F811
     ident = old_board("group fixture", semantic=True)
-    items = [dict(it, parent="root") for it in ALL_KINDS["items"][1:4]]
-    items[-1].pop("parent")
+    items = [
+        dict(item, members=["start", "end", "third"])
+        if item["id"] == "stages"
+        else item
+        for item in ALL_KINDS["items"]
+    ]
+    items += [
+        {
+            "kind": "node",
+            "id": "third",
+            "label": "Extra",
+            "shape": "box",
+            "parent": "system",
+        },
+        {
+            "kind": "group",
+            "id": "notes",
+            "label": "Side notes",
+            "members": ["end", "third"],
+        },
+    ]
     with storage._transaction(write=True) as db:
         db.execute(
             "UPDATE boards SET structure_json=? WHERE id=?",
             (json.dumps({"format": "board/v1", "items": items}), ident),
         )
     migration.migrate()
-    with storage._transaction() as db:
-        elements = [
-            json.loads(row[0])
-            for row in db.execute("SELECT element_json FROM board_elements")
-        ]
-    labels = [
-        e["customData"]["board"]["legacyGroups"]
-        for e in elements
-        if "legacyGroups" in e["customData"]["board"]
-    ]
-    assert labels == [{"stages": "PRIVATE_GROUP café λ"}], (
-        "migration must store the exact v1 group label once"
+    return ident
+
+
+_GROUP_FACTS = {
+    ("start", "node"): {"stages": "PRIVATE_GROUP café λ"},
+    ("end", "node"): {"stages": "PRIVATE_GROUP café λ", "notes": "Side notes"},
+    ("third", "node"): {"stages": "PRIVATE_GROUP café λ", "notes": "Side notes"},
+}
+
+
+def _part(element):
+    meta = element["customData"]["board"]
+    return meta["semanticId"], meta["part"]
+
+
+def _group_facts(rows):
+    return {
+        _part(row["element"]): meta["legacyGroups"]
+        for row in rows.values()
+        if "legacyGroups"
+        in (meta := row["element"].get("customData", {}).get("board", {}))
+    }
+
+
+@pytest.mark.parametrize(
+    "member",
+    [
+        pytest.param(("start", "node"), id="first"),
+        pytest.param(("end", "node"), id="middle"),
+        pytest.param(("third", "node"), id="last"),
+    ],
+)
+def test_migrated_group_metadata_survives_member_delete(migrated_groups, member):
+    board = migrated_groups
+    before = snapshot(board)
+    removed = next(
+        ident for ident, row in before.items() if _part(row["element"]) == member
     )
+    apply(board, delete(removed, before[removed]["revision"]))
+    after = snapshot(board)
+    assert removed not in after
+    for ident, row in after.items():
+        assert row["element"]["groupIds"] == before[ident]["element"]["groupIds"]
+    assert _group_facts(after) == {
+        key: facts for key, facts in _GROUP_FACTS.items() if key != member
+    }, "deleting a primary member must preserve exact legacy group facts on survivors"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        pytest.param({"opacity": 80}, id="update"),
+        pytest.param({"x": 1}, id="move"),
+        pytest.param({"groupIds": []}, id="ungroup"),
+    ],
+)
+def test_migrated_group_metadata_survives_update(migrated_groups, changes):
+    board = migrated_groups
+    row = next(
+        row
+        for row in snapshot(board).values()
+        if _part(row["element"]) == ("third", "node")
+    )
+    element = row["element"]
+    if "x" in changes:
+        changes = {"x": element["x"] + changes["x"]}
+    apply(board, update(dict(element, **changes), row["revision"]))
+    with TestClient(app):  # Run the normal startup on the edited v2 database.
+        after = snapshot(board)
+    assert {key: after[element["id"]]["element"][key] for key in changes} == changes
+    assert _group_facts(after) == _GROUP_FACTS
+
+
+@pytest.mark.parametrize(
+    ("rejected", "status"), [("stale", 409), ("duplicate", 422), ("malformed", 422)]
+)
+def test_failed_group_edits_leave_committed_state_unchanged(
+    migrated_groups, rejected, status
+):
+    board = migrated_groups
+    before = snapshot(board)
+    rows = {_part(row["element"]): row for row in before.values()}
+    first, middle = rows["start", "node"], rows["end", "node"]
+    valid = update(dict(first["element"], opacity=80), first["revision"])
+    match rejected:
+        case "stale":
+            failure = delete(middle["element"]["id"], middle["revision"] + 1)
+        case "duplicate":
+            failure = valid
+        case "malformed":
+            bad = dict(
+                middle["element"], customData={"board": {"legacyGroups": {"stages": 7}}}
+            )
+            failure = update(bad, middle["revision"])
+    with pytest.raises(BoardError) as error:
+        apply(board, valid, failure)
+    assert error.value.status == status
+    after = snapshot(board)
+    assert after == before
+    assert _group_facts(after) == _GROUP_FACTS
+
+
+def test_migrated_group_metadata_ends_with_last_member(migrated_groups):
+    board = migrated_groups
+    before = snapshot(board)
+    for members, survivor in [
+        ({"start", "end"}, {("third", "node"): _GROUP_FACTS["third", "node"]}),
+        ({"third"}, {}),
+    ]:
+        apply(
+            board,
+            *(
+                delete(ident, row["revision"])
+                for ident, row in before.items()
+                if _part(row["element"])[0] in members
+            ),
+        )
+        before = snapshot(board)
+        assert _group_facts(before) == survivor
+    fresh = [rectangle(ident, groupIds=["new_group"]) for ident in ("new-a", "new-b")]
+    apply(board, *(add(e) for e in fresh))
+    after = snapshot(board)
+    assert [after[e["id"]]["element"]["groupIds"] for e in fresh] == [
+        ["new_group"],
+        ["new_group"],
+    ]
+    assert not _group_facts(after)
 
 
 @pytest.mark.parametrize("error", [None, OSError, KeyboardInterrupt])

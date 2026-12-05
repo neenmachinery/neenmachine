@@ -154,12 +154,12 @@ def _failed(detail):
 
 
 def _retain_legacy_intent(elements, items):
-    # A group has no element of its own; keep its label once, on its first member.
+    # Every primary member keeps the label so deleting a peer cannot lose it.
     groups = defaultdict(dict)
     by_id = {item["id"]: item for item in items}
-    for item in items:
-        if item["kind"] == "group":
-            groups[item["members"][0]][item["id"]] = item["label"]
+    for group in (item for item in items if item["kind"] == "group"):
+        for member in group["members"]:
+            groups[member][group["id"]] = group["label"]
     for element in elements:
         metadata = element["customData"]["board"]
         ident = metadata["semanticId"]

@@ -260,22 +260,21 @@ def _source_parts(items):
                 if item.get("label"):
                     yield (ident, "connection-label"), ("text", "muted", item["label"])
             case "group":
-                pass  # Membership is relational; the first member holds the label.
+                pass  # A group has no element of its own.
             case _:
                 raise CheckFailed("semantic_elements")
 
 
 def _source_groups(items):
-    members, labels = defaultdict(set), defaultdict(dict)
+    labels = defaultdict(dict)
     for ident, item in items.items():
         if item["kind"] == "group":
-            labels[item["members"][0]][ident] = item["label"]
             for member in item["members"]:
                 require(
                     items[member]["kind"] in _PRIMARY_PART, "semantic_relationships"
                 )
-                members[member].add(ident)
-    return members, labels
+                labels[member][ident] = item["label"]
+    return labels
 
 
 def _visible_words(text):
@@ -434,10 +433,10 @@ def _reconcile_semantics(board, human, generated):
         require(document["format"] == "board/v1", "semantic_elements")
         items = {item["id"]: item for item in document["items"]}
         require(len(items) == len(document["items"]), "semantic_elements")
-        groups, labels = _source_groups(items)
+        labels = _source_groups(items)
         parts = _element_facts(board["id"], items, labels, human, generated)
     with check("semantic_relationships"):
-        _semantic_relationships(board["id"], items, groups, parts)
+        _semantic_relationships(board["id"], items, labels, parts)
         _container_direction(items, parts)
 
 
