@@ -4,6 +4,7 @@ import sqlite3
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from hashlib import sha256
 from threading import Barrier, local
 
 import pytest
@@ -202,6 +203,31 @@ CLUSTER = {
     "pattern": "stack",
     "items": [{"id": "note", "kind": "node", "text": "ready"}],
 }
+
+
+@pytest.mark.parametrize("occupied", ["element", "tombstone", "layout"])
+def test_agent_cluster_avoids_existing_browser_identities(board, occupied):
+    seed = f"{board}\0cluster\0note:node\x000"
+    candidate = "e_" + sha256(seed.encode()).hexdigest()[:40]
+    browser_id = candidate if occupied != "layout" else "browser-card"
+    human = rectangle(browser_id)
+    if occupied == "layout":
+        human["customData"] = {"board": {"layoutGroupId": "cluster"}}
+    apply(board, add(human))
+    if occupied == "tombstone":
+        apply(board, delete(browser_id))
+
+    result = apply(board, CLUSTER, actor=AGENT)
+    scene = {
+        row["element"]["id"]: row["element"] for row in core.read(board)["elements"]
+    }
+    generated = set(result["created_ids"])
+    assert len(generated) == 2 and browser_id not in generated
+    assert core.closure(generated, scene) == generated, (
+        "agent joined a browser layout group"
+    )
+    if occupied != "tombstone":
+        assert scene[browser_id] == human
 
 
 @pytest.mark.parametrize("interruptions", [1, 2])

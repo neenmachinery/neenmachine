@@ -185,9 +185,7 @@ def _convert(row):
         ids = {e["customData"]["board"]["semanticId"] for e in result["elements"]}
         if ids != {item["id"] for item in items if item["kind"] != "group"}:
             raise _failed("compositor lost semantic content")
-        generated = canonical_ids(
-            result["elements"], row["id"], request, {e["id"] for e in human}
-        )
+        generated = canonical_ids(result["elements"], row["id"], request, human)
         _retain_legacy_intent(generated, document["items"])
     scene, _ = canonical_scene([*human, *generated])
     # Even at 6 JSON bytes per scalar, the v1 limits (50 groups, 48-byte IDs,

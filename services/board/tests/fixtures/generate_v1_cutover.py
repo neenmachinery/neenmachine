@@ -10,12 +10,13 @@ import sqlite3
 import subprocess
 import sys
 from contextlib import closing
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from nm_svc_board import semantic, storage
 from nm_svc_board.model import Author, BoardError
-from test_board import freedraw, rectangle, text
+from test_board import arrow, frame, freedraw, rectangle, text
 
 HEADER = "format board/v1\n"
 NOTE = 'node n "works" shape box in root\n'
@@ -101,6 +102,96 @@ def generate():
         human_style(16),
     )
     storage.save_human(ident, version, human_style(24), HUMAN)
+
+    generate_collisions()
+
+
+COLLISION_PARTS = (
+    "left:node",
+    "left:node-label",
+    "area:container",
+    "area:title",
+    "wire:connection",
+    "wire:connection-label",
+    "standalone:text",
+)
+
+
+def generate_collisions():
+    source = HEADER + (
+        'container area "Area" direction down in root\n'
+        'node left "Longer wide label for density" shape box in area\n'
+        'node right "Longer wide label for density" shape box in area\n'
+        'text standalone "Caption" in area\n'
+        'group pair "Pair" members left,right\n'
+        'connect wire left -> right label "sync"\n'
+    )
+    for case in (*COLLISION_PARTS, "group", "combined"):
+        ident, version = apply(f"id collision {case}", source)
+        namespace = f"m_{ident}"
+        seed = f"{ident}\0{namespace}\0"
+        group = "g_" + sha256(f"{seed}{namespace}:pair".encode()).hexdigest()[:40]
+        if case in COLLISION_PARTS:
+            occupied = "e_" + sha256(f"{seed}{case}\x000".encode()).hexdigest()[:40]
+            human = [rectangle(occupied)]
+        elif case == "group":
+            human = [rectangle("human", groupIds=[group])]
+        else:
+            human = collision_scene(seed, namespace, group)
+        storage.save_human(ident, version, human, HUMAN)
+
+
+def collision_scene(seed, namespace, group):
+    def eid(part, probe=0):
+        return "e_" + sha256(f"{seed}{part}\0{probe}".encode()).hexdigest()[:40]
+
+    owner, label, parent, link = map(eid, COLLISION_PARTS[:3] + ("wire:connection",))
+    endpoint = eid("right:node")
+    group_probe = (
+        "g_" + sha256(f"{seed}{namespace}:pair\x001".encode()).hexdigest()[:40]
+    )
+    return [
+        frame(parent, x=900, width=520, height=260),
+        rectangle(
+            owner,
+            x=920,
+            frameId=parent,
+            groupIds=[group],
+            boundElements=[
+                {"id": label, "type": "text"},
+                {"id": link, "type": "arrow"},
+            ],
+        ),
+        text(label, "Human", x=920, frameId=parent, containerId=owner),
+        rectangle(
+            endpoint,
+            x=1250,
+            y=70,
+            frameId=parent,
+            groupIds=[group],
+            boundElements=[{"id": link, "type": "arrow"}],
+        ),
+        arrow(
+            link,
+            x=1020,
+            y=40,
+            width=230,
+            points=[[0, 0], [230, 60]],
+            frameId=parent,
+            startBinding={"elementId": owner, "focus": 0, "gap": 1, "fixedPoint": None},
+            endBinding={
+                "elementId": endpoint,
+                "focus": 0,
+                "gap": 1,
+                "fixedPoint": None,
+            },
+        ),
+        # The same string as the human group ID is legal as an element ID.
+        rectangle(group, x=1460, groupIds=[group_probe]),
+        # Occupied only in the opposite domain: do not needlessly move these IDs.
+        rectangle(eid("left:node", 1), x=1590, groupIds=[eid("area:title")]),
+        rectangle(eid("wire:connection-label"), x=1720),
+    ]
 
 
 def human_style(size):

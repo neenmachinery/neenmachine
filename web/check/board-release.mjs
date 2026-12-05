@@ -760,14 +760,13 @@ async function visualBoards(origin, env) {
 import json
 import sys
 from nm_svc_board.layout import canonical_ids
-name, requests, human_ids, generated = json.load(sys.stdin)
-occupied = set(human_ids)
+name, requests, human, generated = json.load(sys.stdin)
 result = []
 for request in requests:
     subset = [e for e in generated if e['customData']['board']['layoutGroupId'] == request['id']]
-    result.extend(canonical_ids(subset, name, request, occupied))
+    result.extend(canonical_ids(subset, name, request, [*human, *result]))
 print(json.dumps(result))
-`], { input: JSON.stringify([name, [request, ...(companion ? [companion] : [])], human.map(e => e.id), generated]), cwd: scratch, env, timeout }))
+`], { input: JSON.stringify([name, [request, ...(companion ? [companion] : [])], human, generated]), cwd: scratch, env, timeout }))
     assert.equal(elements.length, generated.length)
     const board = await fixture(origin, [...human, ...elements], name)
     const stored = await board.stored()

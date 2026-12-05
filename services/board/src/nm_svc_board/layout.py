@@ -9,7 +9,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from .model import BoardError
-from .scene import element_bounds
+from .scene import element_bounds, relations
 
 _MAX_OUTPUT = 4 * 1024 * 1024
 
@@ -106,24 +106,58 @@ def _invoke(entry, value):
     return layout
 
 
-def canonical_ids(elements, board_id: str, request: dict, occupied: set[str]):
-    """Translate compositor-local IDs, including every canonical reference."""
-    namespace = request["id"]
-    kinds = {item["id"]: item["kind"] for item in request["items"]}
+def _allocate(keys, occupied, candidate):
     names = {}
-    for element in elements:
-        local = element["id"]
-        suffix = 0
-        while True:
-            value = sha256(
-                f"{board_id}\0{namespace}\0{local}\0{suffix}".encode()
-            ).hexdigest()[:40]
-            identifier = f"e_{value}"
-            if identifier not in occupied:
-                break
-            suffix += 1
-        names[local] = identifier
-        occupied.add(identifier)
+    for key in sorted(set(keys)):
+        probe = 0
+        while (name := candidate(key, probe)) in occupied:
+            probe += 1
+        names[key] = name
+        occupied.add(name)
+    return names
+
+
+def allocate_ids(board_id, namespace, elements, groups, existing, reserved=()):
+    """Pure board ID spec: sorted local keys, first free probe per identity domain.
+
+    Elements use semanticId:part; native groups use namespace:semanticId.
+    Layout membership uses the request namespace, not a semantic item ID.
+    """
+    element_ids = set(reserved)
+    group_ids = set()
+    layouts = set()
+    for element in existing:
+        element_ids.add(element["id"])
+        element_ids.update(relations(element))
+        group_ids.update(element["groupIds"])
+        layouts.add(element.get("customData", {}).get("board", {}).get("layoutGroupId"))
+
+    def hashed(kind, key, probe):
+        suffix = f"\0{probe}" if kind == "e" or probe else ""
+        value = sha256(f"{board_id}\0{namespace}\0{key}{suffix}".encode()).hexdigest()
+        return f"{kind}_{value[:40]}"
+
+    names = _allocate(elements, element_ids, lambda key, i: hashed("e", key, i))
+    memberships = _allocate(groups, group_ids, lambda key, i: hashed("g", key, i))
+    layout = _allocate(
+        [namespace], layouts, lambda key, i: hashed("l", key, i) if i else key
+    )[namespace]
+    return names, memberships, layout
+
+
+def canonical_ids(elements, board_id: str, request: dict, existing, *, reserved=()):
+    """Translate compositor-local IDs and all references before persistence."""
+    kinds = {item["id"]: item["kind"] for item in request["items"]}
+    names, groups, layout = allocate_ids(
+        board_id,
+        request["id"],
+        (e["id"] for e in elements),
+        (group for e in elements for group in e["groupIds"]),
+        existing,
+        reserved,
+    )
+    if len(names) != len(elements):
+        raise _invalid_output()
     out = []
     for element in elements:
         element = dict(element, id=names[element["id"]], locked=False)
@@ -133,12 +167,10 @@ def canonical_ids(elements, board_id: str, request: dict, occupied: set[str]):
                 **metadata,
                 "semanticType": kinds[metadata["semanticId"]],
                 "pattern": request["pattern"],
+                "layoutGroupId": layout,
             }
         }
-        element["groupIds"] = [
-            "g_" + sha256(f"{board_id}\0{namespace}\0{g}".encode()).hexdigest()[:40]
-            for g in element["groupIds"]
-        ]
+        element["groupIds"] = [groups[group] for group in element["groupIds"]]
         element["boundElements"] = [
             dict(ref, id=names[ref["id"]]) for ref in element["boundElements"] or ()
         ]

@@ -748,16 +748,18 @@ def _geometry(scene, ids):
 
 
 def _add_cluster_candidate(
-    snap: Snapshot, op: dict, scene: dict[str, dict], seeds: set[str]
+    snap: Snapshot, op: dict, scene: dict[str, dict]
 ) -> tuple[dict[str, dict], set[str]]:
     request = _cluster(op, scene)
     result = compose_cluster(request, compose_context(scene.values()))
-    elements = canonical_ids(result["elements"], snap.board["id"], request, set())
+    elements = canonical_ids(
+        result["elements"],
+        snap.board["id"],
+        request,
+        scene.values(),
+        reserved=snap.revisions,
+    )
     edits = {e["id"]: e for e in elements}
-    for identifier in edits:
-        _explicit(snap, identifier, None, add=True)
-    if seeds & edits.keys():
-        raise _invalid("duplicate element in batch")
     return _candidate(scene, edits), set(edits)
 
 
@@ -856,7 +858,7 @@ def _agent(snap, operations):
             ("add_cluster", "edit_text", "restyle", "tidy", "move_relative", "delete"),
         )
         if kind == "add_cluster":
-            scene, targets = _add_cluster_candidate(snap, op, scene, seeds)
+            scene, targets = _add_cluster_candidate(snap, op, scene)
             created.update(targets)
             composed = True
         else:

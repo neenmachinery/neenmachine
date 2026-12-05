@@ -4,6 +4,7 @@ import os
 import runpy
 import sqlite3
 from contextlib import closing
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -550,7 +551,7 @@ def test_release_preserves_large_overlapping_group_facts(v1, tmp_path):  # noqa:
     assert all("🧪" not in row["element_json"] for row in elements)
 
 
-def test_exact_v1_persisted_domain_rehearses(tmp_path):
+def test_exact_v1_persisted_domain_rehearses(tmp_path, monkeypatch):
     fixture = Path(__file__).with_name("fixtures") / "v1-cutover.db.gz"
     source = tmp_path / "data/board/board.db"
     source.parent.mkdir(parents=True)
@@ -559,12 +560,84 @@ def test_exact_v1_persisted_domain_rehearses(tmp_path):
     scratch = tmp_path / "scratch"
     scratch.mkdir(mode=0o700)
     driver = runpy.run_path(str(DRIVER))
+    with closing(sqlite3.connect(source)) as db:
+        ident, saved = db.execute(
+            "SELECT id,human_scene_json FROM boards WHERE title='id collision combined'"
+        ).fetchone()
+
+    def staged_ids(db):
+        return {
+            (part["semanticId"], part["part"]): (
+                e["id"],
+                e["groupIds"],
+                part["layoutGroupId"],
+            )
+            for (raw,) in db.execute(
+                "SELECT element_json FROM v2_stage_board_elements WHERE board_id=? AND actor_kind='agent'",
+                (ident,),
+            )
+            for e in [json.loads(raw)]
+            for part in [e["customData"]["board"]]
+        }
+
+    install = migration._install
+    baseline = []
+
+    def capture_install(db):
+        baseline.append(staged_ids(db))
+        install(db)
+
+    monkeypatch.setattr(migration, "_install", capture_install)
     try:
         report = driver["rehearse"](source, scratch)
     except driver["CheckFailed"] as exc:
         pytest.fail(f"boards written by exact v1 storage must pass cutover: {exc}")
-    assert report["rendered_board_count"] == 11
-    assert report["human_element_count"] == 1944
+    assert report["rendered_board_count"] == 20
+    assert report["human_element_count"] == 1960
     assert report["pressure_value_count"] == 2
     assert report["point_pair_count"] > 100_000
     assert report["idempotent"]
+
+    prefix = f"{ident}\0m_{ident}\0"
+    # Two probes are occupied in each domain. The title's probe zero is
+    # occupied only as a human group ID, so the generated title keeps it.
+    for key, domain, local in (
+        (("left", "node"), "e", "left:node\x002"),
+        (("left", "node"), "g", f"m_{ident}:pair\x002"),
+        (("area", "title"), "e", "area:title\x000"),
+    ):
+        expected = f"{domain}_" + sha256(f"{prefix}{local}".encode()).hexdigest()[:40]
+        element_id, memberships, _ = baseline[0][key]
+        assert (element_id if domain == "e" else memberships[0]) == expected
+
+    # Change only the order of the exact persisted collision input on a test copy.
+    with closing(sqlite3.connect(source)) as db, db:
+        db.execute(
+            "UPDATE boards SET human_scene_json=? WHERE id=?",
+            (json.dumps(list(reversed(json.loads(saved)))), ident),
+        )
+
+    # A failed install leaves staging behind. The next migrate opens the DB afresh.
+    migrate = migration.migrate
+    attempts = []
+
+    def interrupted(db):
+        attempts.append(staged_ids(db))
+        if len(attempts) == 1:
+            raise sqlite3.OperationalError("forced install interruption")
+        install(db)
+
+    def retry():
+        if not attempts:
+            with pytest.raises(
+                sqlite3.OperationalError, match="forced install interruption"
+            ):
+                migrate()
+        migrate()
+
+    monkeypatch.setattr(migration, "_install", interrupted)
+    monkeypatch.setattr(migration, "migrate", retry)
+    repeated = driver["rehearse"](source, scratch)
+    assert repeated["idempotent"]
+    assert len(attempts) == 2 and len(attempts[0]) == 9
+    assert baseline[0] == attempts[0] == attempts[1]

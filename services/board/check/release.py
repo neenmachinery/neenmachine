@@ -288,19 +288,7 @@ def _visible_words(text):
     )
 
 
-def _migration_id(board_id, key, occupied):
-    ident, part = key
-    prefix = f"{board_id}\0m_{board_id}\0{ident}:{part}\0"
-    suffix = 0
-    while True:
-        name = "e_" + hashlib.sha256(f"{prefix}{suffix}".encode()).hexdigest()[:40]
-        if name not in occupied:
-            occupied.add(name)
-            return name
-        suffix += 1
-
-
-def _expected_metadata(board_id, item, part, role, pattern):
+def _expected_metadata(layout_id, item, part, role, pattern):
     ident = item["id"]
     facts = {
         "semanticId": ident,
@@ -308,7 +296,7 @@ def _expected_metadata(board_id, item, part, role, pattern):
         "role": role,
         "semanticType": item["kind"],
         "pattern": pattern,
-        "layoutGroupId": f"m_{board_id}",
+        "layoutGroupId": layout_id,
     }
     if part == "node":
         facts["legacyShape"] = item["shape"]
@@ -317,10 +305,8 @@ def _expected_metadata(board_id, item, part, role, pattern):
     return facts
 
 
-def _element_facts(board_id, items, human, generated):
-    expected = dict(_source_parts(items))
+def _element_facts(items, generated, expected, names, layout_id):
     actual = {}
-    occupied = {e["id"] for e in human}
     pattern = (
         "flow" if any(i["kind"] == "connection" for i in items.values()) else "cluster"
     )
@@ -330,11 +316,9 @@ def _element_facts(board_id, items, human, generated):
         require(key in expected and key not in actual, "semantic_elements")
         shape, role, text = expected[key]
         item = items[ident]
-        facts = _expected_metadata(board_id, item, part, role, pattern)
+        facts = _expected_metadata(layout_id, item, part, role, pattern)
         require(meta == facts, "semantic_elements")
-        require(
-            element["id"] == _migration_id(board_id, key, occupied), "semantic_elements"
-        )
+        require(element["id"] == names[f"{ident}:{part}"], "semantic_elements")
         require(element["type"] == shape and not element["locked"], "semantic_elements")
         if text is not None:
             require(
@@ -387,20 +371,13 @@ def _edge_facts(items, parts):
     return bound
 
 
-def _semantic_relationships(board_id, items, groups, parts):
+def _semantic_relationships(items, groups, parts):
     bound = _edge_facts(items, parts)
     for (ident, part), element in parts.items():
         parent = _source_parent(items, items[ident], part)
         frame = parts[(parent, "container")]["id"] if parent != "root" else None
-        group_ids = {
-            "g_"
-            + hashlib.sha256(
-                f"{board_id}\0m_{board_id}\0m_{board_id}:{group}".encode()
-            ).hexdigest()[:40]
-            for group in groups[ident]
-        }
         require(
-            element["frameId"] == frame and set(element["groupIds"]) == group_ids,
+            element["frameId"] == frame and set(element["groupIds"]) == groups[ident],
             "semantic_relationships",
         )
         require(
@@ -433,7 +410,20 @@ def _reconcile_semantics(board, facts, human, generated):
         require(document["format"] == "board/v1", "semantic_elements")
         items = {item["id"]: item for item in document["items"]}
         require(len(items) == len(document["items"]), "semantic_elements")
-        parts = _element_facts(board["id"], items, human, generated)
+        expected = dict(_source_parts(items))
+        namespace = f"m_{board['id']}"
+        names, group_ids, layout_id = layout.allocate_ids(
+            board["id"],
+            namespace,
+            (f"{ident}:{part}" for ident, part in expected),
+            (
+                f"{namespace}:{ident}"
+                for ident, item in items.items()
+                if item["kind"] == "group"
+            ),
+            human,
+        )
+        parts = _element_facts(items, generated, expected, names, layout_id)
     with check("legacy_group_facts"):
         expected = {
             ident: item["label"]
@@ -448,7 +438,17 @@ def _reconcile_semantics(board, facts, human, generated):
             "legacy_group_facts",
         )
     with check("semantic_relationships"):
-        _semantic_relationships(board["id"], items, _source_groups(items), parts)
+        groups = defaultdict(
+            set,
+            {
+                ident: {group_ids[f"{namespace}:{group}"] for group in memberships}
+                for ident, memberships in _source_groups(items).items()
+            },
+        )
+        require(
+            len(set(group_ids.values())) == len(group_ids), "semantic_relationships"
+        )
+        _semantic_relationships(items, groups, parts)
         _container_direction(items, parts)
 
 
@@ -461,8 +461,12 @@ def _reconcile_relationships(human, actual):
                 scene.relations(element) == scene.relations(by_id[element["id"]]),
                 "relationships",
             )
-        for element in actual:
-            require(scene.relations(element) <= by_id.keys(), "relationships")
+        generated_ids = by_id.keys() - human_ids
+        for domain in (human_ids, generated_ids):
+            require(
+                all(scene.relations(by_id[i]) <= domain for i in domain),
+                "relationships",
+            )
         require(scene.closure(human_ids, by_id) == human_ids, "relationships")
 
 
