@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { access, lstat, mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { access, chmod, lstat, mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -834,6 +834,7 @@ async function capture(browser, origin, engine, board, viewport, theme) {
     assert.equal(before.shell, theme === 'dark' ? '#191a1d' : '#fff', file)
     assert.equal(before.peers, 0, file)
     const png = await page.screenshot({ path: join(evidence, file), animations: 'disabled', caret: 'hide' })
+    await chmod(join(evidence, file), 0o600)
     assert.equal(png.readUInt32BE(16), viewport.width, file)
     assert.equal(png.readUInt32BE(20), viewport.height, file)
     assert.deepEqual(await state(), before, `${file}: viewport, canvas or presence changed during capture`)
@@ -852,6 +853,7 @@ async function writeMatrix(captures) {
   assert.equal(pending.size, 40, 'duplicate capture')
   assert.deepEqual((await readdir(evidence)).sort(), [...pending.keys()].sort())
   const panels = []
+  const template = (await readFile(new URL('./board-release-panel.html', import.meta.url), 'utf8')).trimEnd()
   for (const fixture of fixtures) for (const { width, height } of viewports) for (const theme of themes) {
     const viewport = `${width}x${height}`
     const key = `${fixture}-${viewport}-${theme}`
@@ -866,16 +868,13 @@ async function writeMatrix(captures) {
     const panel = `${key}.html`
     const label = `${fixture} · ${viewport} · ${theme}`
     const review = theme === 'dark' ? 'pending canvas theme decision' : 'pending fresh visual review'
-    await writeFile(join(evidence, panel), `<!doctype html><html lang="en"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>${label}</title>
-<style>body{font:1rem system-ui;color:#1f2023;background:#fff;margin:1rem}main{display:flex;gap:1rem;flex-wrap:wrap}figure{margin:0;min-width:0;flex:0 1 48%;}img{display:block;max-width:100%;height:auto;border:1px solid #888}</style>
-<h1>${label}</h1><p><code>${sha}</code> · ${review}</p><main>${pair.map(({ engine, file }) =>
-    `<figure><figcaption><a href="${file}">${engine} · full size</a></figcaption><img src="${file}" width="${width}" height="${height}" alt="${engine}: ${label}"></figure>`).join('')}</main></html>`, { flag: 'wx' })
+    const values = { label, revision: sha, review, width, height, chromium: pair[0].file, webkit: pair[1].file }
+    await writeFile(join(evidence, panel), template.replace(/\$\{(\w+)\}/g, (_, key) => values[key]), { flag: 'wx', mode: 0o600 })
     panels.push({ fixture, viewport, theme, panel, review, captures: pair })
   }
   assert.equal(pending.size, 0, 'unexpected capture')
   assert.equal(new Set(panels.map(pair => pair.panel)).size, 20)
-  await writeFile(join(evidence, 'manifest.json'), JSON.stringify({ revision: sha, panels }, null, 2) + '\n', { flag: 'wx' })
+  await writeFile(join(evidence, 'manifest.json'), JSON.stringify({ revision: sha, panels }, null, 2) + '\n', { flag: 'wx', mode: 0o600 })
   console.log('visual gate: 40 raw captures, 20 paired review panels, hard metrics and browser audits passed')
 }
 

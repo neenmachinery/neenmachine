@@ -1,10 +1,14 @@
-"""Rehearse board v1 cutover offline; only rehearsal.json survives in --scratch.
+"""Locate a WAL source, rehearse the cutover, and audit final synthetic evidence.
 
-Use the candidate worktree's Python with -I. The existing scratch directory
-must be empty, mode 0700, and outside the configured data root.
+Use the clean candidate worktree's Python with -I. Source commands require
+macOS sandbox-exec and a proven SQLite Unix VFS read-only WAL path. Rehearsal
+scratch must be empty, mode 0700 and disjoint from the source data root. Only
+rehearsal.json survives. Audit requires the final separate synthetic matrix;
+supply optional forbidden strings in NM_BOARD_RELEASE_FORBIDDEN (one per line).
 """
 
 import argparse
+import ctypes
 import hashlib
 import json
 import os
@@ -16,11 +20,12 @@ import subprocess
 import sys
 import tempfile
 from collections import defaultdict
-from contextlib import closing, contextmanager
-from itertools import count
+from contextlib import ExitStack, closing, contextmanager
+from itertools import count, product
 from pathlib import Path
+from string import Template
 
-from nm_core import backup, config
+from nm_core import config
 from nm_svc_board import collaboration, layout, migration, render, scene, storage
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -54,6 +59,22 @@ FLAGS = (
     "idempotent",
 )
 
+THRESHOLDS = (
+    "node_aspect",
+    "text_padding_x_px",
+    "text_padding_y_px",
+    "label_lines",
+    "outside_frame",
+    "expanded_overlap_px2",
+    "connection_obstacles",
+    "connection_crossings",
+    "cluster_aspect",
+    "cluster_density",
+    "peer_row_alignment_px",
+    "peer_column_alignment_px",
+    "peer_gap_px",
+)
+
 
 class CheckFailed(Exception):
     pass
@@ -76,7 +97,6 @@ def check(name):
 
 def prove_imports():
     for module in (
-        backup,
         config,
         collaboration,
         layout,
@@ -90,7 +110,7 @@ def prove_imports():
         )
 
 
-def prove_revision(revision):
+def prove_revision(revision=None):
     def git(*args):
         return (
             subprocess.check_output(["git", *args], cwd=ROOT, stderr=subprocess.DEVNULL)
@@ -100,13 +120,15 @@ def prove_revision(revision):
 
     path = str(Path(__file__).resolve().relative_to(ROOT))
     with check("candidate_revision"):
-        require(revision == git("rev-parse", "HEAD"), "candidate_revision")
+        head = git("rev-parse", "HEAD")
+        require(revision is None or revision == head, "candidate_revision")
         git("cat-file", "-e", f"HEAD:{path}")
         require(
             not git("status", "--porcelain", "--untracked-files=all"),
             "candidate_revision",
         )
         git("merge-base", "--is-ancestor", "origin/main", "HEAD")
+        return head
 
 
 @contextmanager
@@ -567,85 +589,373 @@ def reconcile(legacy, migrated, counts):
             counts[name] += value
 
 
-def rehearse(source, scratch):
-    prove_imports()
-    with check("private_paths"):
-        data_root = source.parent.parent.resolve(strict=True)
-        resolved = source.resolve(strict=True)
+def _no_symlinks(path, name):
+    path = path.absolute()
+    require(path.resolve(strict=True) == path, name)
+    return path
+
+
+def _private_file(info):
+    return (
+        stat.S_ISREG(info.st_mode)
+        and stat.S_IMODE(info.st_mode) == 0o600
+        and info.st_uid == os.getuid()
+        and info.st_nlink == 1
+    )
+
+
+def configured_source(config_root):
+    with check("source_config"):
+        env_file = _no_symlinks(config_root / ".env", "source_config")
+        require(_private_file(env_file.lstat()), "source_config")
+        root = config.data_dir(environ=config.read_env(env_file))
+        require(root.is_absolute(), "source_config")
+        return root / "board/board.db"
+
+
+def _wal_paths(source):
+    return source, Path(f"{source}-wal"), Path(f"{source}-shm")
+
+
+def _source_files(source):
+    with check("source_files"):
+        for path in _wal_paths(source):
+            path = _no_symlinks(path, "source_files")
+            info = path.lstat()
+            require(
+                stat.S_ISREG(info.st_mode)
+                and info.st_size > 0
+                and info.st_nlink == 1
+                and os.access(path, os.R_OK),
+                "source_files",
+            )
+        require(not os.path.lexists(f"{source}-journal"), "source_files")
+
+
+def _read_authorizer(action, argument, value, *_):
+    if action in {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ} or (
+        action == sqlite3.SQLITE_PRAGMA
+        and value is None
+        and argument in {"query_only", "journal_mode"}
+    ):
+        return sqlite3.SQLITE_OK
+    return sqlite3.SQLITE_DENY
+
+
+@contextmanager
+def _open_wal(source):
+    with (
+        check("source_read_only"),
+        closing(
+            sqlite3.connect(
+                source.absolute().as_uri() + "?mode=ro&readonly_shm=1", uri=True
+            )
+        ) as db,
+    ):
+        db.execute("PRAGMA query_only=ON")
+        # Pin a WAL read transaction before making the destination.
+        db.execute("BEGIN")
+        db.set_authorizer(_read_authorizer)
+        require(db.execute("PRAGMA query_only").fetchone() == (1,), "source_read_only")
         require(
-            resolved == data_root / "board/board.db" and source.is_file(),
-            "private_paths",
+            db.execute("PRAGMA journal_mode").fetchone() == ("wal",), "source_read_only"
         )
-        dest = scratch.resolve(strict=True)
-        info = dest.stat()
+        db.execute("SELECT name FROM sqlite_schema LIMIT 1").fetchone()
+        yield db
+
+
+@contextmanager
+def _source_connection(source):
+    _source_files(source)
+    with _open_wal(source) as db:
+        yield db
+
+
+def _private_directory(path, name):
+    path = _no_symlinks(path, name)
+    info = path.lstat()
+    require(
+        stat.S_ISDIR(info.st_mode)
+        and stat.S_IMODE(info.st_mode) == 0o700
+        and info.st_uid == os.getuid(),
+        name,
+    )
+    return path
+
+
+def _scratch_path(source, scratch):
+    with check("private_paths"):
+        data_root = source.parent.parent.absolute()
+        dest = _private_directory(scratch, "private_paths")
         require(
-            not scratch.is_symlink()
-            and stat.S_ISDIR(info.st_mode)
-            and stat.S_IMODE(info.st_mode) == 0o700
-            and info.st_uid == os.getuid()
-            and not dest.is_relative_to(data_root)
+            not dest.is_relative_to(data_root)
             and not data_root.is_relative_to(dest)
             and not any(dest.iterdir()),
             "private_paths",
         )
-    with tempfile.TemporaryDirectory(dir=dest, prefix="board-release-") as work:
-        target = Path(work) / "board/board.db"
-        with check("online_backup"):
-            target.parent.mkdir(mode=0o700)
-            target.touch(mode=0o600, exist_ok=False)
-            backup._snapshot(resolved, target)
-            with target.open("rb") as file:
-                digest = hashlib.file_digest(file, "sha256").hexdigest()
-        with check("v1_inventory"), read_db(target) as db:
-            require(migration._schema(db) == migration._known()[0], "v1_schema")
-            legacy = (
-                rows(db, "SELECT * FROM boards ORDER BY updated_at DESC,id"),
-                rows(db, "SELECT * FROM board_events ORDER BY id"),
-                rows(
-                    db,
-                    """SELECT t.id,t.board_id,b.version,b.updated_at FROM board_turns t
-                    JOIN boards b ON b.id=t.board_id WHERE t.state IN ('waiting','active') ORDER BY t.id""",
-                ),
+        return dest
+
+
+def _online_backup(db, target):
+    with check("online_backup"):
+        target.parent.mkdir(mode=0o700)
+        target.touch(mode=0o600, exist_ok=False)
+        with closing(sqlite3.connect(target.as_uri() + "?mode=rw", uri=True)) as copy:
+            db.backup(copy, pages=256)
+            require(
+                copy.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",),
+                "online_backup",
             )
-        previous = os.environ.get("NM_DATA_DIR")
-        try:
-            os.environ["NM_DATA_DIR"] = work
-            with check("migration"):
-                migration.migrate()
-            with check("v2_inventory"):
-                migrated = capture_v2(target)
-            counts = dict.fromkeys(COUNTS, 0)
-            reconcile(legacy, migrated, counts)
-            with check("idempotence"):
-                migration.migrate()
-                require(migrated == capture_v2(target), "idempotence")
-        finally:
-            if previous is None:
-                os.environ.pop("NM_DATA_DIR", None)
-            else:
-                os.environ["NM_DATA_DIR"] = previous
+
+
+def _sandbox_verified(source):
+    # sandbox_check uses a variadic path argument on arm64.
+    with check("source_sandbox"):
+        call = ctypes.CDLL("/usr/lib/libsandbox.1.dylib").sandbox_check
+        call.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int)
+        call.restype = ctypes.c_int
+        filter_path_no_report = 1 | 0x40000000
+        return all(
+            call(
+                os.getpid(),
+                operation,
+                filter_path_no_report,
+                ctypes.c_char_p(os.fsencode(path)),
+            )
+            == 1
+            for path in _wal_paths(source)
+            for operation in (
+                b"file-write-data",
+                b"file-write-create",
+                b"file-write-unlink",
+            )
+        )
+
+
+def _sandbox_run(source, python_args, *, timeout):
+    with (
+        check("source_sandbox"),
+        tempfile.TemporaryDirectory(prefix="board-sandbox-") as work,
+    ):
+        profile = Path(work) / "source.sb"
+        literals = " ".join(
+            f"(literal {json.dumps(str(path), ensure_ascii=False)})"
+            for path in _wal_paths(source)
+        )
+        with os.fdopen(
+            os.open(profile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w"
+        ) as file:
+            file.write(
+                f"(version 1)\n(allow default)\n(deny file-write* {literals} (with no-log))\n"
+            )
+        command = [
+            "/usr/bin/sandbox-exec",
+            "-f",
+            str(profile),
+            sys.executable,
+            "-IB",
+            *python_args,
+        ]
+        with subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            env={**os.environ, "_NM_BOARD_RELEASE_SANDBOX": "1"},
+        ) as child:
+            try:
+                require(child.wait(timeout=timeout) == 0, "source_sandbox")
+            except (KeyboardInterrupt, subprocess.TimeoutExpired):
+                child.terminate()
+                child.wait()
+                raise
+
+
+def _synthetic_backup(source, target):
+    with _source_connection(source) as db:
+        _online_backup(db, target)
+    with closing(sqlite3.connect(target.as_uri() + "?mode=ro", uri=True)) as copy:
+        require(copy.execute("SELECT value FROM probe").fetchall() == [(1,)], "wal_vfs")
+
+
+def _synthetic_race(source):
+    # Start after the pre-open check: a writer can remove sidecars between that check and SELECT.
+    require(_sandbox_verified(source), "source_sandbox")
+    try:
+        with _open_wal(source):
+            pass
+    except CheckFailed:
+        require(
+            not Path(f"{source}-wal").exists() and not Path(f"{source}-shm").exists(),
+            "wal_vfs",
+        )
+    else:
+        raise CheckFailed("wal_vfs")
+
+
+def _file_state(path):
+    info = path.stat()
+    # Reading may update atime; kernel lock bookkeeping is not a file write.
+    return (
+        path.read_bytes(),
+        info.st_mode,
+        info.st_size,
+        info.st_ino,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+    )
+
+
+def prove_wal_vfs():
+    """Test Unix VFS readonly_shm behavior on writable, uncheckpointed synthetic WAL."""
+    with (
+        check("wal_vfs"),
+        tempfile.TemporaryDirectory(prefix="board-wal-probe-") as work,
+    ):
+        root = Path(work).resolve()
+        source = root / "source.db"
+        target = root / "copy/sample.db"
+        with closing(sqlite3.connect(source)) as writer:
+            writer.execute("PRAGMA journal_mode=WAL")
+            writer.execute("PRAGMA wal_autocheckpoint=0")
+            writer.execute("CREATE TABLE probe(value)")
+            writer.execute("INSERT INTO probe VALUES (1)")
+            writer.commit()
+            paths = _wal_paths(source)
+            require(all(os.access(path, os.W_OK) for path in paths), "wal_vfs")
+            before = [_file_state(path) for path in paths]
+            # Separate process: SQLite can reuse a writer's writable SHM mapping in-process.
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-IB",
+                    *_probe_args("_synthetic_backup", source, target),
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                check=False,
+            )
+            require(
+                result.returncode == 0
+                and before == [_file_state(path) for path in paths],
+                "wal_vfs",
+            )
+            target.unlink()
+            target.parent.rmdir()
+            _sandbox_run(
+                source, _probe_args("_synthetic_backup", source, target), timeout=10
+            )
+            require(
+                before == [_file_state(path) for path in paths] and target.is_file(),
+                "wal_vfs",
+            )
+        before = _file_state(source)
+        _sandbox_run(source, _probe_args("_synthetic_race", source), timeout=10)
+        require(
+            _file_state(source) == before
+            and set(root.iterdir()) == {source, target.parent},
+            "wal_vfs",
+        )
+
+
+def _probe_args(function, *paths):
+    return [
+        "-c",
+        """
+import runpy, sys
+from pathlib import Path
+runpy.run_path(sys.argv[1])[sys.argv[2]](*map(Path, sys.argv[3:]))
+""",
+        str(Path(__file__).resolve()),
+        function,
+        *map(str, paths),
+    ]
+
+
+def rehearse(source, scratch):
+    prove_imports()
+    dest = _scratch_path(source, scratch)
+    with ExitStack() as stack:
+        with _source_connection(source) as db:
+            work = stack.enter_context(
+                tempfile.TemporaryDirectory(dir=dest, prefix="board-release-")
+            )
+            target = Path(work) / "board/board.db"
+            _online_backup(db, target)
+        return _verify_snapshot(target, work)
+
+
+def _verify_snapshot(target, work):
+    with check("v1_inventory"), read_db(target) as db:
+        require(migration._schema(db) == migration._known()[0], "v1_schema")
+        legacy = (
+            rows(db, "SELECT * FROM boards ORDER BY updated_at DESC,id"),
+            rows(db, "SELECT * FROM board_events ORDER BY id"),
+            rows(
+                db,
+                """SELECT t.id,t.board_id,b.version,b.updated_at FROM board_turns t
+                JOIN boards b ON b.id=t.board_id WHERE t.state IN ('waiting','active') ORDER BY t.id""",
+            ),
+        )
+    previous = os.environ.get("NM_DATA_DIR")
+    try:
+        os.environ["NM_DATA_DIR"] = work
+        with check("migration"):
+            migration.migrate()
+        with check("v2_inventory"):
+            migrated = capture_v2(target)
+        counts = dict.fromkeys(COUNTS, 0)
+        reconcile(legacy, migrated, counts)
+        with check("idempotence"):
+            migration.migrate()
+            require(migrated == capture_v2(target), "idempotence")
+    finally:
+        if previous is None:
+            os.environ.pop("NM_DATA_DIR", None)
+        else:
+            os.environ["NM_DATA_DIR"] = previous
     return {
-        "report_version": 1,
-        "schema_version": 2,
-        "table_count": 3,
         **counts,
         **dict.fromkeys(FLAGS, True),
-        "snapshot_sha256": digest,
+        "source_wal_used": True,
+        "candidate_thresholds": dict.fromkeys(THRESHOLDS, True),
     }
 
 
-def serialize(report):
-    wire = json.dumps(report, sort_keys=True) + "\n"
-    value = json.loads(wire)
-    integers = (*COUNTS, "report_version", "schema_version", "table_count")
-    require(set(value) == {*integers, *FLAGS, "snapshot_sha256"}, "report_allowlist")
+def _validate_report(report, revision):
     require(
-        all(type(value[key]) is int and value[key] >= 0 for key in integers),
+        set(report)
+        == {*COUNTS, *FLAGS, "revision", "source_wal_used", "candidate_thresholds"},
         "report_allowlist",
     )
-    require(all(value[key] is True for key in FLAGS), "report_allowlist")
-    require(re.fullmatch(r"[0-9a-f]{64}", value["snapshot_sha256"]), "report_allowlist")
-    return wire
+    require(
+        all(
+            type(report[key]) is int and 0 <= report[key] <= 2**63 - 1 for key in COUNTS
+        ),
+        "report_allowlist",
+    )
+    require(
+        all(report[key] is True for key in (*FLAGS, "source_wal_used")),
+        "report_allowlist",
+    )
+    thresholds = report["candidate_thresholds"]
+    require(
+        set(thresholds) == set(THRESHOLDS)
+        and all(thresholds[key] is True for key in THRESHOLDS),
+        "report_allowlist",
+    )
+    require(
+        re.fullmatch(r"[0-9a-f]{40}", revision) and report["revision"] == revision,
+        "report_allowlist",
+    )
+
+
+def serialize(report, revision):
+    _validate_report(report, revision)
+    return json.dumps(report, sort_keys=True) + "\n"
 
 
 def _publish_report(scratch, wire):
@@ -663,22 +973,156 @@ def _publish_report(scratch, wire):
             pending.unlink(missing_ok=True)
 
 
+def _unique_object(pairs):
+    value = dict(pairs)
+    require(len(value) == len(pairs), "audit_content")
+    return value
+
+
+def _private_text(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as file:
+        require(_private_file(os.fstat(file.fileno())), "audit_paths")
+        blob = file.read(65537)
+    require(len(blob) <= 65536, "audit_content")
+    text = blob.decode("utf-8")
+    forbidden = os.environ.get("NM_BOARD_RELEASE_FORBIDDEN", "").splitlines()
+    require(not any(value and value in text for value in forbidden), "audit_content")
+    return text
+
+
+def _evidence_panels(revision):
+    fixtures = sorted(
+        p.stem for p in (ROOT / "services/board/tests/fixtures/visual").glob("*.json")
+    )
+    require(len(fixtures) == 5, "evidence_matrix")
+    for fixture, viewport, theme in product(
+        fixtures, ("1440x900", "320x568"), ("light", "dark")
+    ):
+        key = f"{fixture}-{viewport}-{theme}"
+        yield {
+            "fixture": fixture,
+            "viewport": viewport,
+            "theme": theme,
+            "panel": f"{key}.html",
+            "review": "pending canvas theme decision"
+            if theme == "dark"
+            else "pending fresh visual review",
+            "captures": [
+                {"engine": engine, "file": f"{key}-{engine}.png"}
+                for engine in ("chromium", "webkit")
+            ],
+        }
+
+
+def _panel_text(template, revision, panel):
+    width, height = panel["viewport"].split("x")
+    label = " · ".join(panel[key] for key in ("fixture", "viewport", "theme"))
+    return template.substitute(
+        label=label,
+        revision=revision,
+        width=width,
+        height=height,
+        review=panel["review"],
+        **{c["engine"]: c["file"] for c in panel["captures"]},
+    )
+
+
+def audit_report(report, evidence, revision):
+    with check("audit_content"):
+        report = _no_symlinks(report, "audit_paths")
+        require(report.name == "rehearsal.json", "audit_paths")
+        value = json.loads(_private_text(report), object_pairs_hook=_unique_object)
+        _validate_report(value, revision)
+        evidence = _private_directory(evidence, "audit_paths")
+        panels = list(_evidence_panels(revision))
+        names = {
+            "manifest.json",
+            *(p["panel"] for p in panels),
+            *(c["file"] for p in panels for c in p["captures"]),
+        }
+        require({p.name for p in evidence.iterdir()} == names, "evidence_matrix")
+        require(
+            all(_private_file((evidence / name).lstat()) for name in names),
+            "audit_paths",
+        )
+        manifest = json.loads(
+            _private_text(evidence / "manifest.json"), object_pairs_hook=_unique_object
+        )
+        manifest["panels"].sort(key=lambda panel: panel["panel"])
+        require(
+            manifest
+            == {
+                "revision": revision,
+                "panels": sorted(panels, key=lambda panel: panel["panel"]),
+            },
+            "evidence_matrix",
+        )
+        template = Template(
+            (ROOT / "web/check/board-release-panel.html").read_text().rstrip()
+        )
+        for panel in panels:
+            require(
+                _private_text(evidence / panel["panel"])
+                == _panel_text(template, revision, panel),
+                "evidence_matrix",
+            )
+
+
+class ReleaseParser(argparse.ArgumentParser):
+    def error(self, _message):
+        self.exit(2, "release check failed: command_arguments (see --help)\n")
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["rehearse"])
-    parser.add_argument("--config-root", type=Path, required=True)
-    parser.add_argument("--scratch", type=Path, required=True)
-    parser.add_argument("--revision", required=True)
+    parser = ReleaseParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    locate = commands.add_parser(
+        "locate", help="check candidate configuration and read-only WAL readiness"
+    )
+    run = commands.add_parser(
+        "rehearse",
+        help="verify a private WAL snapshot and retain only a scrubbed report",
+    )
+    audit = commands.add_parser(
+        "audit-report",
+        help="check the report and complete synthetic visual manifest, names and panels",
+    )
+    for sub in (locate, run):
+        sub.add_argument("--config-root", type=Path, required=True, metavar="DEPLOY")
+    run.add_argument("--scratch", type=Path, required=True, metavar="ROOT")
+    run.add_argument("--revision", required=True, metavar="FULL_SHA")
+    audit.add_argument("--report", type=Path, required=True, metavar="FILE")
+    audit.add_argument("--evidence", type=Path, required=True, metavar="DIR")
     args = parser.parse_args()
-    prove_revision(args.revision)
+    revision = prove_revision(getattr(args, "revision", None))
     prove_imports()
-    with check("source_config"):
-        env_file = args.config_root / ".env"
-        require(env_file.is_file(), "source_config")
-        root = config.data_dir(environ=config.read_env(env_file))
-        require(root.is_absolute(), "source_config")
-    wire = serialize(rehearse(root / "board/board.db", args.scratch))
-    _publish_report(args.scratch, wire)
+    if args.command == "audit-report":
+        audit_report(args.report, args.evidence, revision)
+    else:
+        _source_command(args, revision)
+
+
+def _source_command(args, revision):
+    if os.environ.get("_NM_BOARD_RELEASE_SANDBOX") == "1":
+        _guarded_command(args, revision)
+        return
+    prove_wal_vfs()
+    source = configured_source(args.config_root)
+    _source_files(source)
+    _sandbox_run(source, [str(Path(__file__).resolve()), *sys.argv[1:]], timeout=None)
+    if args.command == "locate":
+        print('{"candidate_ready": true, "source_wal_read_only": true}')
+
+
+def _guarded_command(args, revision):
+    source = configured_source(args.config_root)
+    require(_sandbox_verified(source), "source_sandbox")
+    if args.command == "locate":
+        with _source_connection(source):
+            return
+    report = {**rehearse(source, args.scratch), "revision": revision}
+    _publish_report(args.scratch, serialize(report, revision))
 
 
 def interrupted(*_):

@@ -3,7 +3,9 @@ import json
 import os
 import runpy
 import sqlite3
-from contextlib import closing
+import subprocess
+import sys
+from contextlib import ExitStack, closing
 from hashlib import sha256
 from pathlib import Path
 
@@ -17,6 +19,7 @@ from test_board_migration import old_board, v1  # noqa: F401
 from test_collaboration import add, bound, delete, update
 
 DRIVER = Path(__file__).resolve().parents[1] / "check/release.py"
+REVISION = "0123456789abcdef0123456789abcdef01234567"
 
 
 ALL_KINDS = {
@@ -62,6 +65,21 @@ ALL_KINDS = {
 
 
 @pytest.fixture
+def wal_writer():
+    with ExitStack() as stack:
+
+        def open_writer(path):
+            db = stack.enter_context(closing(sqlite3.connect(path)))
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA wal_autocheckpoint=0")
+            # Make a WAL frame without changing any product row or schema.
+            db.execute("PRAGMA user_version=1")
+            return db
+
+        yield open_writer
+
+
+@pytest.fixture
 def source(v1):  # noqa: F811
     path = Path(os.environ["NM_DATA_DIR"]) / "board/board.db"
     with closing(sqlite3.connect(path)) as writer:
@@ -102,6 +120,103 @@ def source(v1):  # noqa: F811
         yield path, writer, (ident, private)
 
 
+@pytest.mark.parametrize("command", ["locate", "audit-report"])
+def test_release_cli_exposes_command(command):
+    result = subprocess.run(
+        [sys.executable, "-IB", str(DRIVER), command, "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 0, (
+        f"committed CLI must expose {command}: {result.stderr}"
+    )
+
+
+def test_source_acquisition_is_os_read_only(source, tmp_path):
+    path, writer, _ = source
+    # Publish a read mark at the latest commit while setup still has write access.
+    writer.execute("SELECT count(*) FROM boards").fetchone()
+    files = [path, path.with_suffix(".db-wal"), path.with_suffix(".db-shm")]
+    modes = {p: p.stat().st_mode & 0o777 for p in [*files, path.parent]}
+    for p in files:
+        p.chmod(0o400)
+    path.parent.chmod(0o500)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir(mode=0o700)
+
+    def capture():
+        # Reads can change atime; fcntl lock state is not file content.
+        return [
+            (
+                p.read_bytes(),
+                p.stat().st_mtime_ns,
+                p.stat().st_ctime_ns,
+                p.stat().st_mode,
+                p.stat().st_ino,
+                p.stat().st_size,
+            )
+            for p in files
+        ]
+
+    try:
+        assert not any(os.access(p, os.W_OK) for p in modes)
+        before = capture()
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-IB",
+                "-c",
+                """
+import os, runpy, sqlite3, sys
+from pathlib import Path
+
+driver, source, dest = map(Path, sys.argv[1:])
+connect = sqlite3.connect
+seen = []
+class Source(sqlite3.Connection):
+    def backup(self, target, **kwargs):
+        query_only = self.execute('PRAGMA query_only').fetchone()[0]
+        try:
+            self.execute("ATTACH DATABASE ':memory:' AS forbidden")
+        except sqlite3.DatabaseError as exc:
+            denied = exc.sqlite_errorcode == sqlite3.SQLITE_AUTH
+        else:
+            self.execute('DETACH DATABASE forbidden')
+            denied = False
+        seen.append((query_only, denied))
+        return super().backup(target, **kwargs)
+
+def tracked(database, *args, **kwargs):
+    if str(database).startswith(source.as_uri()):
+        assert database == source.as_uri() + '?mode=ro&readonly_shm=1' and kwargs['uri'] is True
+        kwargs['factory'] = Source
+    return connect(database, *args, **kwargs)
+
+sqlite3.connect = tracked
+report = runpy.run_path(str(driver))['rehearse'](source, dest)
+assert report['board_count'] == 3, 'backup must include WAL-only boards'
+assert seen == [(1, True)], 'source backup must be query-only with a deny-write authorizer'
+""",
+                str(DRIVER),
+                str(path),
+                str(scratch),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert capture() == before
+        assert set(path.parent.iterdir()) == set(files)
+        assert not list(scratch.iterdir())
+        assert result.returncode == 0, result.stderr
+    finally:
+        for p, mode in reversed(tuple(modes.items())):
+            p.chmod(mode)
+
+
 def test_online_rehearsal_reconciles_wal_without_disclosing_contents(source, tmp_path):
     path, writer, ids = source
     scratch = tmp_path / "scratch"
@@ -111,10 +226,10 @@ def test_online_rehearsal_reconciles_wal_without_disclosing_contents(source, tmp
     assert report.get("board_count") == 3, (
         "release rehearsal must count committed WAL-only boards"
     )
+    assert "snapshot_sha256" not in report, (
+        "durable report must not retain a snapshot checksum"
+    )
     assert report == {
-        "report_version": 1,
-        "schema_version": 2,
-        "table_count": 3,
         "board_count": 3,
         "human_element_count": 3,
         "semantic_element_count": 9,
@@ -130,9 +245,11 @@ def test_online_rehearsal_reconciles_wal_without_disclosing_contents(source, tmp
         "history_matches": True,
         "candidate_gate_passed": True,
         "idempotent": True,
-        "snapshot_sha256": report["snapshot_sha256"],
+        "source_wal_used": True,
+        "candidate_thresholds": dict.fromkeys(driver["THRESHOLDS"], True),
     }
-    wire = driver["serialize"](report)
+    report["revision"] = REVISION
+    wire = driver["serialize"](report, REVISION)
     assert json.loads(wire) == report
     for value in (
         *ids,
@@ -218,7 +335,9 @@ def test_rehearsal_rejects_deterministic_semantic_loss(
 
 
 @pytest.mark.parametrize("fault", ["namespace", "hash", "probe_order"])
-def test_rehearsal_rejects_allocator_contract_mutation(tmp_path, monkeypatch, fault):
+def test_rehearsal_rejects_allocator_contract_mutation(
+    tmp_path, monkeypatch, fault, wal_writer
+):
     fixture = Path(__file__).with_name("fixtures") / "v1-cutover.db.gz"
     source = tmp_path / "data/board/board.db"
     source.parent.mkdir(parents=True)
@@ -227,6 +346,7 @@ def test_rehearsal_rejects_allocator_contract_mutation(tmp_path, monkeypatch, fa
     scratch = tmp_path / "scratch"
     scratch.mkdir(mode=0o700)
     driver = runpy.run_path(str(DRIVER))
+    wal_writer(source)
     allocate = layout.allocate_ids
     if fault == "namespace":
 
@@ -394,9 +514,12 @@ def test_report_publishes_atomically(tmp_path, monkeypatch, error):
             "fixture",
         ],
     )
-    monkeypatch.setitem(globals_, "prove_revision", lambda _: None)
+    monkeypatch.setitem(globals_, "prove_revision", lambda _: REVISION)
+    monkeypatch.setenv("_NM_BOARD_RELEASE_SANDBOX", "1")
+    monkeypatch.setitem(globals_, "_sandbox_verified", lambda _: True)
+    (tmp_path / ".env").chmod(0o600)
     monkeypatch.setitem(globals_, "rehearse", lambda *_: {})
-    monkeypatch.setitem(globals_, "serialize", lambda _: wire)
+    monkeypatch.setitem(globals_, "serialize", lambda *_: wire)
     replace = Path.replace
     staged = []
 
@@ -493,7 +616,7 @@ def test_refuses_unsafe_paths_and_imports_before_acquisition(
     def unexpected(*_):
         pytest.fail("unsafe rehearsal attempted acquisition")
 
-    monkeypatch.setattr(driver["backup"], "_snapshot", unexpected)
+    monkeypatch.setitem(driver["rehearse"].__globals__, "_online_backup", unexpected)
     for dest in (path, link, inside, scratch):
         with pytest.raises(driver["CheckFailed"], match="^private_paths$"):
             driver["rehearse"](path, dest)
@@ -540,7 +663,7 @@ def test_redacts_errors_and_cleans_private_copy(source, tmp_path, monkeypatch, f
     assert not list(scratch.iterdir())
 
 
-def test_release_preserves_large_overlapping_group_facts(v1, tmp_path):  # noqa: F811
+def test_release_preserves_large_overlapping_group_facts(v1, tmp_path, wal_writer):  # noqa: F811
     members = [f"node{i}" for i in range(21)]
     facts = {f"group{i:02}": "🧪" * 500 for i in range(50)}
     document = {
@@ -567,6 +690,7 @@ def test_release_preserves_large_overlapping_group_facts(v1, tmp_path):  # noqa:
             (storage._json(document), board),
         )
     path = Path(os.environ["NM_DATA_DIR"]) / "board/board.db"
+    wal_writer(path)
     driver = runpy.run_path(str(DRIVER))
     try:
         report = driver["rehearse"](path, tmp_path)
@@ -586,7 +710,7 @@ def test_release_preserves_large_overlapping_group_facts(v1, tmp_path):  # noqa:
     assert all("🧪" not in row["element_json"] for row in elements)
 
 
-def test_exact_v1_persisted_domain_rehearses(tmp_path, monkeypatch):
+def test_exact_v1_persisted_domain_rehearses(tmp_path, monkeypatch, wal_writer):
     fixture = Path(__file__).with_name("fixtures") / "v1-cutover.db.gz"
     source = tmp_path / "data/board/board.db"
     source.parent.mkdir(parents=True)
@@ -595,10 +719,10 @@ def test_exact_v1_persisted_domain_rehearses(tmp_path, monkeypatch):
     scratch = tmp_path / "scratch"
     scratch.mkdir(mode=0o700)
     driver = runpy.run_path(str(DRIVER))
-    with closing(sqlite3.connect(source)) as db:
-        ident, saved = db.execute(
-            "SELECT id,human_scene_json FROM boards WHERE title='id collision combined'"
-        ).fetchone()
+    writer = wal_writer(source)
+    ident, saved = writer.execute(
+        "SELECT id,human_scene_json FROM boards WHERE title='id collision combined'"
+    ).fetchone()
 
     def staged_ids(db):
         return {
@@ -646,8 +770,8 @@ def test_exact_v1_persisted_domain_rehearses(tmp_path, monkeypatch):
         assert (element_id if domain == "e" else memberships[0]) == expected
 
     # Change only the order of the exact persisted collision input on a test copy.
-    with closing(sqlite3.connect(source)) as db, db:
-        db.execute(
+    with writer:
+        writer.execute(
             "UPDATE boards SET human_scene_json=? WHERE id=?",
             (json.dumps(list(reversed(json.loads(saved)))), ident),
         )
@@ -676,3 +800,203 @@ def test_exact_v1_persisted_domain_rehearses(tmp_path, monkeypatch):
     assert repeated["idempotent"]
     assert len(attempts) == 2 and len(attempts[0]) == 9
     assert baseline[0] == attempts[0] == attempts[1]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS release boundary")
+def test_wal_capability_proves_stable_source_and_disappearing_sidecars():
+    runpy.run_path(str(DRIVER))["prove_wal_vfs"]()
+
+
+@pytest.mark.parametrize("unsafe", ["missing", "symlink", "directory", "journal"])
+def test_unsafe_sidecar_stops_before_sqlite_or_destination(
+    source, tmp_path, monkeypatch, unsafe
+):
+    driver = runpy.run_path(str(DRIVER))
+    path, _, _ = source
+    shm = path.with_suffix(".db-shm")
+    with monkeypatch.context() as patch:
+        if unsafe == "journal":
+            path.with_suffix(".db-journal").touch()
+        else:
+            saved = shm.with_suffix(".saved")
+            shm.rename(saved)
+            if unsafe == "symlink":
+                shm.symlink_to(saved)
+            if unsafe == "directory":
+                shm.mkdir()
+
+        def unexpected(*_, **__):
+            pytest.fail("unsafe sidecar reached SQLite, scratch creation or migration")
+
+        patch.setattr(sqlite3, "connect", unexpected)
+        patch.setattr(driver["tempfile"], "TemporaryDirectory", unexpected)
+        patch.setattr(migration, "migrate", unexpected)
+        try:
+            with pytest.raises(driver["CheckFailed"], match="^source_files$"):
+                driver["rehearse"](path, tmp_path)
+        finally:
+            if unsafe == "journal":
+                path.with_suffix(".db-journal").unlink()
+            else:
+                if unsafe == "directory":
+                    shm.rmdir()
+                else:
+                    shm.unlink(missing_ok=True)
+                saved.rename(shm)
+
+
+@pytest.fixture
+def synthetic_evidence(tmp_path):
+    driver = runpy.run_path(str(DRIVER))
+    report = tmp_path / "rehearsal.json"
+    report.touch(mode=0o600)
+    report.write_text(
+        driver["serialize"](
+            {
+                **dict.fromkeys(driver["COUNTS"], 1),
+                **dict.fromkeys(driver["FLAGS"], True),
+                "revision": REVISION,
+                "source_wal_used": True,
+                "candidate_thresholds": dict.fromkeys(driver["THRESHOLDS"], True),
+            },
+            REVISION,
+        )
+    )
+    evidence = tmp_path / "browser"
+    evidence.mkdir(mode=0o700)
+    panels = list(reversed(list(driver["_evidence_panels"](REVISION))))
+    template = driver["Template"](
+        (driver["ROOT"] / "web/check/board-release-panel.html").read_text().rstrip()
+    )
+    manifest = evidence / "manifest.json"
+    manifest.touch(mode=0o600)
+    manifest.write_text(json.dumps({"revision": REVISION, "panels": panels}))
+    for panel in panels:
+        html = evidence / panel["panel"]
+        html.touch(mode=0o600)
+        html.write_text(driver["_panel_text"](template, REVISION, panel))
+        for capture in panel["captures"]:
+            (evidence / capture["file"]).touch(mode=0o600)
+    return driver, report, evidence
+
+
+def test_audit_accepts_full_matrix_without_opening_capture_bytes(
+    synthetic_evidence, monkeypatch
+):
+    driver, report, evidence = synthetic_evidence
+    open_fd = os.open
+
+    def text_only(path, *args, **kwargs):
+        assert not str(path).endswith((".db", ".png")), (
+            "audit must not read captures or databases"
+        )
+        return open_fd(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", text_only)
+    driver["audit_report"](report, evidence, REVISION)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("snapshot_sha256", "a" * 64),
+        ("board_count", "/private/board.db"),
+        ("board_count", "https://private.invalid/board/opaque-id"),
+        ("board_count", '{"actor":"PRIVATE_ACTOR"}'),
+        ("revision", "b" * 40),
+        ("candidate_thresholds", {"PRIVATE_TEXT": True}),
+        ("board_count", True),
+        ("board_count", -1),
+        ("source_wal_used", False),
+        ("board_id", "PRIVATE_ID"),
+    ],
+)
+def test_audit_rejects_non_allowlisted_report(synthetic_evidence, key, value):
+    driver, report, evidence = synthetic_evidence
+    payload = json.loads(report.read_text())
+    report.write_text(json.dumps({**payload, key: value}))
+    with pytest.raises(driver["CheckFailed"], match="^report_allowlist$"):
+        driver["audit_report"](report, evidence, REVISION)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "secret",
+        "html",
+        "mode",
+        "link",
+        "report-link",
+        "directory-mode",
+        "count",
+        "manifest-count",
+        "manifest-path",
+        "extra-db",
+        "missing-evidence",
+    ],
+)
+def test_audit_rejects_unsafe_evidence(synthetic_evidence, monkeypatch, fault):
+    driver, report, evidence = synthetic_evidence
+    png = next(evidence.glob("*.png"))
+    manifest = evidence / "manifest.json"
+    match fault:
+        case "secret":
+            # A valid token in an otherwise allowed artifact must still block.
+            monkeypatch.setenv(
+                "NM_BOARD_RELEASE_FORBIDDEN", f"synthetic-not-present\n{REVISION}"
+            )
+        case "html":
+            panel = next(evidence.glob("*.html"))
+            panel.write_text(panel.read_text() + '<img src="file:///private/board.db">')
+        case "mode":
+            png.chmod(0o644)
+        case "link":
+            png.unlink()
+            png.symlink_to(report)
+        case "report-link":
+            old = report.rename(report.with_name("actual.json"))
+            report.symlink_to(old)
+        case "directory-mode":
+            evidence.chmod(0o755)
+        case "count":
+            png.unlink()
+        case "manifest-count" | "manifest-path":
+            payload = json.loads(manifest.read_text())
+            if fault == "manifest-count":
+                payload["panels"].pop()
+            else:
+                payload["panels"][0]["captures"][0]["file"] = "../PRIVATE_ID.png"
+            manifest.write_text(json.dumps(payload))
+        case "extra-db":
+            (evidence / "board.db").touch(mode=0o600)
+        case "missing-evidence":
+            evidence = evidence / "missing"
+    with pytest.raises(
+        driver["CheckFailed"], match="^(audit_content|audit_paths|evidence_matrix)$"
+    ):
+        driver["audit_report"](report, evidence, REVISION)
+
+
+@pytest.mark.parametrize("fault", ["mode", "symlink", "relative", "malformed"])
+def test_locate_rejects_unsafe_config_without_disclosing_it(
+    tmp_path, monkeypatch, capsys, fault
+):
+    driver = runpy.run_path(str(DRIVER))
+    env = tmp_path / ".env"
+    env.touch(mode=0o600)
+    env.write_text(
+        "NM_DATA_DIR=PRIVATE_PATH\n" if fault == "relative" else "PRIVATE_CONTENT\n"
+    )
+    if fault == "mode":
+        env.chmod(0o644)
+    if fault == "symlink":
+        env.symlink_to(env.rename(tmp_path / "actual.env"))
+    monkeypatch.setattr(
+        sys, "argv", [str(DRIVER), "locate", "--config-root", str(tmp_path)]
+    )
+    globals_ = driver["main"].__globals__
+    monkeypatch.setitem(globals_, "prove_revision", lambda _: REVISION)
+    monkeypatch.setitem(globals_, "prove_wal_vfs", lambda: None)
+    with pytest.raises(driver["CheckFailed"], match="^source_config$"):
+        driver["main"]()
+    assert capsys.readouterr() == ("", "")
