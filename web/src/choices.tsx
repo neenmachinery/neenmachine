@@ -109,7 +109,7 @@ function ComboField({ label, placeholder, inline, listRef }: {
 
 type ComboProps = {
   label: string; options: ChoiceOption[]; virtualizeAfter?: number; disabled?: boolean
-  query?: string; onQueryChange?: (query: string, details: { reason: string }) => void
+  query?: string; onQueryChange?: (query: string) => void
 }
 
 function useCombo({ options, virtualizeAfter = 100, query, onQueryChange, disabled }: ComboProps) {
