@@ -404,9 +404,7 @@ def _validate_text(raw: dict[str, Any], identifier: str) -> None:
     text = raw.get("text")
     _validate_canvas_text(text, f"element {identifier} text")
     _number(raw.get("fontSize"), f"element {identifier} fontSize", 1, 512)
-    line_heights = {5: 1.25, 6: 1.35, 8: 1.15}
-    if is_reserved_agent_id(identifier):
-        line_heights[4] = 1.25
+    line_heights = {4: 1.25, 5: 1.25, 6: 1.35, 8: 1.15}
     if raw.get("fontFamily") not in line_heights:
         raise _invalid(
             f"element {identifier} fontFamily is not emitted by the canvas picker."
@@ -472,7 +470,7 @@ def _canonical_element(raw: Any, index: int) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise _invalid(f"element {index} must be an object.")
     kind = raw.get("type")
-    if kind not in _TYPES:
+    if not isinstance(kind, str) or kind not in _TYPES:
         raise _invalid(f"element {index} has an unsupported type.")
     identifier = _validate_common(raw, index, kind)
     _TYPE_VALIDATORS[kind](raw, identifier)
@@ -666,20 +664,36 @@ def _validate_extent(bounds: Bounds | None) -> None:
 
 
 def validate_scene(raw: Any) -> tuple[list[dict[str, Any]], Bounds | None]:
+    # Slice 3 removes the v1 whole-scene caller and its namespace guard.
+    return _validate_scene(raw, legacy=True)
+
+
+def canonical_scene(raw: Any) -> tuple[list[dict[str, Any]], Bounds | None]:
+    return _validate_scene(raw, legacy=False)
+
+
+def _validate_scene(
+    raw: Any, *, legacy: bool
+) -> tuple[list[dict[str, Any]], Bounds | None]:
     if not isinstance(raw, list) or len(raw) > MAX_ELEMENTS:
         raise _invalid(f"elements must be a list with at most {MAX_ELEMENTS} entries.")
     try:
         submitted = json.dumps(raw, ensure_ascii=False, separators=(",", ":")).encode()
-    except UnicodeEncodeError as exc:
-        raise _invalid("human scene must be valid Unicode.") from exc
+    except (UnicodeEncodeError, TypeError, ValueError, RecursionError) as exc:
+        raise _invalid("scene must be valid Unicode JSON.") from exc
     if len(submitted) > MAX_SCENE_BYTES:
         raise BoardError(413, "board_too_large", "human scene exceeds the 2 MiB limit.")
     active = []
     for index, element in enumerate(raw):
         if not isinstance(element, dict):
             raise _invalid(f"element {index} must be an object.")
-        if is_reserved_agent_id(element.get("id")):
-            raise _invalid(f"element {index} uses the reserved agent namespace.")
+        if legacy:
+            if is_reserved_agent_id(element.get("id")):
+                raise _invalid(f"element {index} uses the reserved agent namespace.")
+            if element.get("fontFamily") == 4 and element.get("type") == "text":
+                raise _invalid(
+                    f"element {element.get('id')} fontFamily is not emitted by the canvas picker."
+                )
         for key in ("version", "versionNonce", "updated"):
             if key in element and (
                 isinstance(element[key], bool) or not isinstance(element[key], int)
@@ -689,9 +703,46 @@ def validate_scene(raw: Any) -> tuple[list[dict[str, Any]], Bounds | None]:
             raise _invalid(f"element {index} index must be a string.")
         if "isDeleted" in element and not isinstance(element["isDeleted"], bool):
             raise _invalid(f"element {index} isDeleted must be boolean.")
-        if element.get("isDeleted") is not True:
+        if element.get("isDeleted") is True:
+            if not legacy:
+                raise _invalid("use an explicit revision-checked delete.")
+        else:
             active.append((index, element))
-    elements = [_canonical_element(element, index) for index, element in active]
+    elements = [
+        _canonical_element(
+            element
+            if legacy
+            else {k: v for k, v in element.items() if k != "customData"},
+            index,
+        )
+        for index, element in active
+    ]
+    if not legacy:
+        for canonical, (_, raw_element) in zip(elements, active, strict=True):
+            board = raw_element.get("customData")
+            board = board.get("board") if isinstance(board, dict) else None
+            if board is not None:
+                if not isinstance(board, dict):
+                    raise _invalid("customData.board must be an object.")
+                metadata = {
+                    key: board[key]
+                    for key in (
+                        "semanticId",
+                        "part",
+                        "role",
+                        "semanticType",
+                        "pattern",
+                        "layoutGroupId",
+                    )
+                    if key in board
+                }
+                if any(
+                    not isinstance(value, str) or not _ID.fullmatch(value)
+                    for value in metadata.values()
+                ):
+                    raise _invalid("invalid board element metadata.")
+                if metadata:
+                    canonical["customData"] = {"board": metadata}
     points = sum(len(element.get("points", ())) for element in elements)
     text_points = sum(
         len(element.get("text", "")) + len(element.get("name", ""))
@@ -716,3 +767,65 @@ def validate_compiled_scene(human: list[dict], compiled: list[dict]) -> None:
     ]
     _references(elements)
     _validate_extent(scene_bounds(elements))
+
+
+def relations(element: dict) -> set[str]:
+    ids = {ref["id"] for ref in element.get("boundElements") or ()}
+    ids.update(element[key] for key in ("frameId", "containerId") if element.get(key))
+    ids.update(
+        element[key]["elementId"]
+        for key in ("startBinding", "endBinding")
+        if element.get(key)
+    )
+    return ids
+
+
+def closure(seeds: set[str], *scenes: dict[str, dict]) -> set[str]:
+    """Follow references in both directions, including old and new membership."""
+    edges: dict[str, set[str]] = {}
+    memberships: dict[tuple[str, str], set[str]] = {}
+    for scene in scenes:
+        for identifier, element in scene.items():
+            for peer in relations(element):
+                edges.setdefault(identifier, set()).add(peer)
+                edges.setdefault(peer, set()).add(identifier)
+            group = element.get("customData", {}).get("board", {}).get("layoutGroupId")
+            for key in [("group", value) for value in element.get("groupIds", ())] + (
+                [("layout", group)] if group else []
+            ):
+                memberships.setdefault(key, set()).add(identifier)
+    by_element: dict[str, list[set[str]]] = {}
+    for members in memberships.values():
+        for identifier in members:
+            by_element.setdefault(identifier, []).append(members)
+    found = set(seeds)
+    pending = list(seeds)
+    visited = set()
+    while pending:
+        identifier = pending.pop()
+        peers = set(edges.get(identifier, ()))
+        for members in by_element.get(identifier, ()):
+            if id(members) not in visited:
+                peers.update(members)
+                visited.add(id(members))
+        new = peers - found
+        found.update(new)
+        pending.extend(new)
+    return found
+
+
+def unlink_deleted(element: dict, deleted: set[str]) -> dict:
+    if not relations(element) & deleted:
+        return element
+    result = dict(element)
+    if result.get("boundElements"):
+        result["boundElements"] = [
+            ref for ref in result["boundElements"] if ref["id"] not in deleted
+        ]
+    for key in ("frameId", "containerId"):
+        if result.get(key) in deleted:
+            result[key] = None
+    for key in ("startBinding", "endBinding"):
+        if result.get(key) and result[key]["elementId"] in deleted:
+            result[key] = None
+    return result

@@ -143,7 +143,9 @@ def render_png(
     *,
     scale: float | None = None,
     check_candidate: bool = False,
+    candidate_ids: list[str] | None = None,
 ) -> tuple[bytes, list[dict[str, Any]]]:
+    check_candidate = check_candidate or bool(candidate_ids)
     export_scale = _render_scale(elements, scale)
     bun = shutil.which("bun")
     if bun is None:
@@ -173,6 +175,7 @@ def render_png(
                     bun,
                     "web/src/boardRasterCli.ts",
                     *(["check-candidate"] if check_candidate else []),
+                    *([json.dumps(candidate_ids)] if candidate_ids else []),
                 ],
                 cwd=repo,
                 env={"PATH": os.environ.get("PATH", "")},

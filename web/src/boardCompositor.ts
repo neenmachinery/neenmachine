@@ -4,15 +4,29 @@ type Point = [number, number]
 export type Rect = { x: number; y: number; width: number; height: number }
 export type Pattern = 'flow' | 'stack' | 'cluster' | 'compare' | 'lanes'
 type Role = 'heading' | 'primary' | 'note' | 'decision' | 'risk' | 'muted'
+const roleFill = (role: string) => role === 'note' || role === 'decision' ? '#eef5fc' : role === 'risk' ? '#fff2d8' : 'transparent'
+
 type Shape = 'rectangle' | 'ellipse' | 'diamond'
 type Card = { id: string; kind: 'node' | 'note' | 'heading' | 'text'; text: string; role?: Role; shape?: Shape; parent?: string; lane?: number }
 type Container = { id: string; kind: 'container'; text: string; pattern?: Pattern; parent?: string; horizontal?: boolean }
 type Connection = { id: string; kind: 'connection'; from: string; to: string; label?: string }
 export type Item = Card | Container | Connection | { id: string; kind: 'group'; members: string[] }
-export type ComposeRequest = {
+type NewCluster = {
   id: string; pattern: Pattern; items: Item[]; horizontal?: boolean; seed?: number
   placement?: { side: 'near' | 'inside' | 'after' | 'below' | 'right' | 'left' | 'above'; anchors: string[] }
 }
+type Edit =
+  | { op: 'edit_text'; id: string; text: string }
+  | { op: 'restyle'; id: string; role: Role }
+  | { op: 'tidy' | 'move_relative'; ids: string[]; pattern?: Pattern; placement?: NewCluster['placement'] }
+type Editable = Rect & {
+  id: string; type: string; angle: number; strokeColor: string; backgroundColor: string;
+  text?: string; originalText?: string; fontFamily?: number; fontSize?: number; lineHeight?: number;
+  textAlign?: string; verticalAlign?: string; containerId?: string | null; frameId?: string | null;
+  groupIds: string[]; points?: Point[]; startBinding?: { elementId: string } | null; endBinding?: { elementId: string } | null;
+  customData?: { board: { layoutGroupId?: string; role?: string; part?: string; semanticId?: string; pattern?: Pattern } };
+}
+export type ComposeRequest = NewCluster | { edit: Edit; existing: Editable[] } | { validate: string[]; existing: Editable[] }
 type Neighbor = Rect & { id: string; type?: string; strokeColor?: string; backgroundColor?: string; roughness?: number; fontSize?: number; fontFamily?: number; fillStyle?: string }
 export type ComposeContext = { neighbors: Neighbor[]; previous?: Point; viewport?: Rect }
 type Element = Rect & { id: string; type: string; boundElements: { id: string; type: 'text' | 'arrow' }[]; frameId: string | null; groupIds: string[]; customData: { board: { semanticId: string; part: string; role: string; layoutGroupId: string } } } & Record<string, unknown>
@@ -180,8 +194,12 @@ function attachConnectionLabel(link: RoutedConnection, size: number, advance: (s
 }
 
 /** Compiles one semantic layout group. Context is read-only; a rejected candidate has no effects. */
-export async function composeCluster(request: ComposeRequest, context: ComposeContext) {
+export function composeCluster(request: NewCluster, context: ComposeContext): Promise<{ elements: Element[]; bounds: Rect | null }>
+export function composeCluster(request: ComposeRequest, context: ComposeContext): Promise<{ elements: Editable[]; bounds: Rect | null; geometryChanged?: boolean }>
+export async function composeCluster(request: ComposeRequest, context: ComposeContext): Promise<{ elements: (Element | Editable)[]; bounds: Rect | null; geometryChanged?: boolean }> {
+  if ('validate' in request) return validateExisting(request.existing, request.validate)
   const advance = await pinnedAdvances()
+  if ('edit' in request) return editExisting(request.edit, request.existing, context, advance)
   const result = compose(request, context, advance, 0, 0)
   if (!result.failures) return result
   // Reflow within the approved peer-gap bounds; each attempt checks all arrows and labels again.
@@ -199,7 +217,7 @@ export async function composeCluster(request: ComposeRequest, context: ComposeCo
   throw new LayoutQualityError(result.failures, 'shorten the connection label or split the layout into groups with clearer routes')
 }
 
-function compose(request: ComposeRequest, context: ComposeContext, advance: Awaited<ReturnType<typeof pinnedAdvances>>, rowMinimum: number, columnMinimum: number) {
+function compose(request: NewCluster, context: ComposeContext, advance: Awaited<ReturnType<typeof pinnedAdvances>>, rowMinimum: number, columnMinimum: number) {
   const { items, placement } = request
   const ids = new Set(items.map(i => i.id))
   if (ids.size !== items.length) throw new Error('duplicate semantic ID')
@@ -280,7 +298,7 @@ function compose(request: ComposeRequest, context: ComposeContext, advance: Awai
     if (card) record('card_height_px', [item.id], height, 56, 144)
     return { id: item.id, width, height, card, role, lines: measured.lines.length, lane: item.lane, draw(x, y, w, h) {
       if (!card) { text(item, item.kind, role, measured, x, y); return }
-      const fill = style.fill ?? (role === 'note' || role === 'decision' ? '#eef5fc' : role === 'risk' ? '#fff2d8' : 'transparent')
+      const fill = style.fill ?? roleFill(role)
       const owner = element(item.id, 'node', role, shape, { x, y, width: w, height: h }, fill)
       const px = centered ? Math.floor((w - measured.width) / 2) : Math.ceil(w * (1 - padFactor) / 2) + 16, py = Math.floor((h - measured.height) / 2)
       text(item, 'node-label', role, measured, x + px, y + py, owner, centered)
@@ -346,20 +364,7 @@ function compose(request: ComposeRequest, context: ComposeContext, advance: Awai
     const a = index.get(item.from), b = index.get(item.to)
     if (!a || !b || a === b) throw new Error(`invalid endpoints for ${item.id}`)
     const blocks = elements.filter(e => e !== a && e !== b && e.type !== 'frame' && e.type !== 'arrow' && e.containerId !== a.id && e.containerId !== b.id)
-    const [ax, ay] = center(a), [bx, by] = center(b)
-    const bends: Point[][] = [[], [[ax, by]], [[bx, ay]]]
-    for (const obstacle of blocks.filter(e => hits([ax, ay], [bx, by], expand(e, 8)))) {
-      for (const x of [obstacle.x - 12, right(obstacle) + 12]) bends.push([[x, ay], [x, by]])
-      for (const y of [obstacle.y - 12, bottom(obstacle) + 12]) bends.push([[ax, y], [bx, y]])
-    }
-    const options = bends.map(via => {
-      const points = [edge(a, a.type, via[0] ?? [bx, by]), ...via, edge(b, b.type, via.at(-1) ?? [ax, ay])]
-      const lines = segments(points)
-      const collisions = blocks.filter(e => lines.some(([p, q]) => hits(p, q, expand(e, 4))))
-      const crossings = routes.filter(route => segments(route).some(line => lines.some(other => crosses(line, other)))).length
-      return { points, collisions, crossings, cost: lines.reduce((length, [p, q]) => length + distance(p, q), 0) + via.length * 16 }
-    }).sort((a, b) => a.collisions.length - b.collisions.length || a.crossings - b.crossings || a.cost - b.cost)
-    const route = options[0]
+    const route = bestRoute(a, b, blocks, routes)
     record('connection_obstacles', [item.id, ...route.collisions.map(e => e.id)], route.collisions.length, undefined, 0)
     record('connection_crossings', [item.id], route.crossings, undefined, 0)
     routes.push(route.points)
@@ -404,8 +409,18 @@ function compose(request: ComposeRequest, context: ComposeContext, advance: Awai
   }
   reject('choose stack or split the items into smaller layout groups')
 
+  const best = bestPlacement(local, context, placement, anchors)
+  record('inside_overflow', [request.id], best.overflow, undefined, 0)
+  for (const n of best.close) record('cluster_gap_px', [request.id, n.id], gap(n, best.bounds), 48)
+  reject('choose a different anchor or narrow the selected set')
+  return { elements: elements.map(e => shift(e, best.x, best.y)).sort((a, b) => Number(b.type === 'arrow') - Number(a.type === 'arrow')), bounds: best.bounds }
+}
+
+function bestPlacement(local: Rect, context: ComposeContext, placement: NewCluster['placement'], anchors: Neighbor[]) {
+  const focus = anchors.length ? enclosing(anchors) : null
+  const anchor = focus ? center(focus) : context.previous ?? [0, 0]
   const inside = placement?.side === 'inside'
-  const obstacles = neighbors.filter(e => !inside || !anchors.includes(e))
+  const obstacles = context.neighbors.filter(e => !inside || !anchors.includes(e))
   const side = placement?.side === 'after' ? 'right' : placement?.side
   const sides = [...new Set([side, 'below', 'right', 'left', 'above'])]
   const translations: Point[] = []
@@ -430,9 +445,204 @@ function compose(request: ComposeRequest, context: ComposeContext, advance: Awai
       + (context.viewport && !within(bounds, context.viewport) ? 96 : 0) + order * 4 + (side && side !== 'near' && order >= 28 ? 256 : 0)
     return { x: x - local.x, y: y - local.y, close, overflow, score, bounds }
   }).sort((a, b) => a.overflow - b.overflow || a.close.length - b.close.length || a.score - b.score)
-  const best = candidates[0]
-  record('inside_overflow', [request.id], best.overflow, undefined, 0)
-  for (const n of best.close) record('cluster_gap_px', [request.id, n.id], gap(n, best.bounds), 48)
-  reject('choose a different anchor or narrow the selected set')
-  return { elements: elements.map(e => shift(e, best.x, best.y)).sort((a, b) => Number(b.type === 'arrow') - Number(a.type === 'arrow')), bounds: best.bounds }
+  return candidates[0]
+}
+
+function bestRoute<T extends Rect & { type: string }>(a: T, b: T, blocks: T[], routes: Point[][]) {
+  const [ax, ay] = center(a), [bx, by] = center(b)
+  const bends: Point[][] = [[], [[ax, by]], [[bx, ay]]]
+  for (const obstacle of blocks.filter(e => hits([ax, ay], [bx, by], expand(e, 8)))) {
+    for (const x of [obstacle.x - 12, right(obstacle) + 12]) bends.push([[x, ay], [x, by]])
+    for (const y of [obstacle.y - 12, bottom(obstacle) + 12]) bends.push([[ax, y], [bx, y]])
+  }
+  const options = bends.map(via => {
+    const points = [edge(a, a.type, via[0] ?? [bx, by]), ...via, edge(b, b.type, via.at(-1) ?? [ax, ay])]
+    const lines = segments(points)
+    const collisions = blocks.filter(e => lines.some(([p, q]) => hits(p, q, expand(e, 4))))
+    const crossings = routes.filter(route => segments(route).some(line => lines.some(other => crosses(line, other)))).length
+    return { points, collisions, crossings, cost: lines.reduce((length, [p, q]) => length + distance(p, q), 0) + via.length * 16 }
+  }).sort((a, b) => a.collisions.length - b.collisions.length || a.crossings - b.crossings || a.cost - b.cost)
+  return options[0]
+}
+
+function editExisting(edit: Edit, existing: Editable[], context: ComposeContext, advance: Awaited<ReturnType<typeof pinnedAdvances>>) {
+  const byId = new Map(existing.map(element => [element.id, element]))
+  const changes = new Map<string, Editable>()
+  let geometryChanged = false
+  if ('id' in edit) {
+    const target = byId.get(edit.id)!
+    if (edit.op === 'restyle') {
+      const fill = roleFill(edit.role)
+      const board = target.customData?.board
+      changes.set(target.id, { ...target, backgroundColor: target.type === 'text' ? 'transparent' : fill, customData: { board: { ...board, role: edit.role } } })
+    } else {
+      const label = target.type === 'text' ? target : existing.find(element => element.containerId === target.id)!
+      const owner = label.containerId ? byId.get(label.containerId) : undefined
+      const size = label.fontSize!, height = 1.25 * size
+      const widths = (lines: string[]) => lines.map(line => advance(line, size))
+      const before = label.text!.split('\n')
+      const limit = owner ? Math.max(owner.width - 32, 248) : Math.max(label.width, 248)
+      const lines = wrap(edit.text, limit, line => advance(line, size))
+      geometryChanged = label.fontFamily !== BOARD_FONT_FAMILY || before.length !== lines.length ||
+        before.some((line, i) => (i + 1 < lines.length && line.length !== lines[i].length) || widths([line])[0] !== widths([lines[i] ?? ''])[0])
+      const next = { ...label, text: lines.join('\n'), originalText: edit.text, fontFamily: BOARD_FONT_FAMILY, lineHeight: 1.25 }
+      if (geometryChanged) {
+        next.width = Math.max(1, ...widths(lines)); next.height = Math.ceil(height * lines.length)
+        if (owner) {
+          const resized = { ...owner, width: Math.max(owner.width, next.width + 32), height: Math.max(owner.height, next.height + 24) }
+          next.x = resized.x + (resized.width - next.width) / 2
+          next.y = resized.y + (resized.height - next.height) / 2
+          if (resized.width !== owner.width || resized.height !== owner.height) changes.set(owner.id, resized)
+        }
+      }
+      changes.set(label.id, next)
+    }
+  } else {
+    geometryChanged = true
+    const selected = new Set(edit.ids)
+    // Moving a container, group or frame moves its contents as a unit.
+    const related = (element: Editable, target: Editable) => element.containerId === target.id || element.frameId === target.id ||
+      element.groupIds.some(id => target.groupIds.includes(id)) || Boolean(element.customData?.board.layoutGroupId && element.customData.board.layoutGroupId === target.customData?.board.layoutGroupId)
+    const pending = [...selected]
+    while (pending.length) {
+      const target = byId.get(pending.pop()!)!
+      for (const element of existing) if (!selected.has(element.id) && related(element, target)) {
+        selected.add(element.id); pending.push(element.id)
+      }
+    }
+    const elements = existing.filter(element => selected.has(element.id))
+    const local = enclosing(elements)
+    if (edit.op === 'move_relative' && edit.placement) {
+      const anchors = edit.placement.anchors.map(id => context.neighbors.find(e => e.id === id)!)
+      const next = bestPlacement(local, { ...context, neighbors: context.neighbors.filter(e => !selected.has(e.id)) }, edit.placement, anchors)
+      const metrics: Metric[] = next.close.map(n => ({ metric: 'cluster_gap_px', ids: [...edit.ids, n.id], actual: gap(n, next.bounds), minimum: GAP }))
+      if (next.overflow) metrics.push({ metric: 'inside_overflow', ids: edit.ids, actual: next.overflow, maximum: 0 })
+      if (metrics.length) throw new LayoutQualityError(metrics, 'choose a different anchor or narrow the selected set')
+      for (const element of elements) changes.set(element.id, shift(element, next.x, next.y))
+    } else {
+      // Reflow independent selected units; preserve the geometry inside each unit.
+      let x = local.x, y = local.y, rowHeight = 0, count = 0
+      const columns = edit.pattern === 'stack' ? 1 : edit.pattern === 'compare' || edit.pattern === 'lanes' ? 2 : Math.min(3, Math.ceil(Math.sqrt(edit.ids.length)))
+      for (const id of [...edit.ids, ...selected]) {
+        if (changes.has(id)) continue
+        const unit = [byId.get(id)!]
+        for (let i = 0; i < unit.length; i++) for (const e of elements) {
+          if (!changes.has(e.id) && !unit.includes(e) && related(e, unit[i])) unit.push(e)
+        }
+        const bounds = enclosing(unit)
+        for (const element of unit) changes.set(element.id, shift(element, x - bounds.x, y - bounds.y))
+        x += bounds.width + GAP; rowHeight = Math.max(rowHeight, bounds.height)
+        if (++count % columns === 0) { x = local.x; y += rowHeight + GAP; rowHeight = 0 }
+      }
+    }
+  }
+  for (const element of existing) {
+    const startId = element.startBinding?.elementId, endId = element.endBinding?.elementId
+    if (!element.points || ![startId, endId].some(id => {
+      const old = id && byId.get(id), next = id && changes.get(id)
+      return old && next && (old.x !== next.x || old.y !== next.y || old.width !== next.width || old.height !== next.height || old.angle !== next.angle)
+    })) continue
+    const route = changes.get(element.id) ?? element
+    const start = startId ? changes.get(startId) ?? byId.get(startId) : undefined
+    const end = endId ? changes.get(endId) ?? byId.get(endId) : undefined
+    let points = route.points!.map(([x, y]): Point => [x + route.x, y + route.y])
+    if (start && end && !start.angle && !end.angle && !element.angle) {
+      const view = existing.map(e => changes.get(e.id) ?? e)
+      const blocks = view.filter(e => ![start.id, end.id].includes(e.id) && !['frame', 'arrow', 'line'].includes(e.type) && e.containerId !== start.id && e.containerId !== end.id)
+      const other = view.filter(e => e.id !== element.id && e.type === 'arrow' && e.points).map(e => e.points!.map(([x, y]): Point => [x + e.x, y + e.y]))
+      points = bestRoute(start, end, blocks, other).points
+    } else {
+      if (start) points[0] = edge(start, start.type, end ? center(end) : points.at(-1)!)
+      if (end) points[points.length - 1] = edge(end, end.type, start ? center(start) : points[0])
+    }
+    const bounds = enclosing(points.map(([x, y]) => ({ x, y, width: 0, height: 0 })))
+    const [x, y] = points[0]
+    changes.set(element.id, { ...route, ...bounds, x, y, points: points.map(([px, py]) => [px - x, py - y]) })
+  }
+  const elements = [...changes.values()]
+  return { elements, bounds: elements.length ? expand(enclosing(elements), GAP) : null, geometryChanged }
+}
+
+function validateExisting(existing: Editable[], ids: string[]) {
+  const candidate = new Set(ids)
+  const items = existing.filter(element => candidate.has(element.id))
+  const metrics: Metric[] = []
+  const check = (metric: string, ids: string[], actual: number, minimum?: number, maximum?: number) => {
+    if ((minimum !== undefined && actual < minimum) || (maximum !== undefined && actual > maximum)) metrics.push({ metric, ids, actual, minimum, maximum })
+  }
+  const visible = (element: Editable) => !['frame', 'arrow', 'line'].includes(element.type)
+  const mark = (element: Editable) => visible(element) && !element.containerId
+  const nodes = items.filter(e => ['rectangle', 'diamond', 'ellipse'].includes(e.type))
+  for (const node of nodes) check('node_aspect', [node.id], node.width / Math.max(1, node.height), 1, 4)
+  const byId = new Map(existing.map(e => [e.id, e]))
+  const linked = (a: Editable, b: Editable) => a.containerId === b.id || b.containerId === a.id || a.frameId === b.id || b.frameId === a.id
+  for (const a of items) {
+    const owner = a.containerId && byId.get(a.containerId)
+    if (a.type === 'text' && owner) {
+      check('text_padding_x_px', [a.id, owner.id], Math.min(a.x - owner.x, right(owner) - right(a)), 12)
+      check('text_padding_y_px', [a.id, owner.id], Math.min(a.y - owner.y, bottom(owner) - bottom(a)), 10)
+      check('label_lines', [a.id], a.text!.split('\n').length, 1, 3)
+    }
+    const parent = a.frameId && byId.get(a.frameId)
+    if (parent) check('outside_frame', [a.id, parent.id], Number(!within(a, parent)), undefined, 0)
+    for (const b of existing) {
+      if (a === b || candidate.has(b.id) && a.id > b.id || linked(a, b)) continue
+      if (!visible(a) || !visible(b)) continue
+      const isLabelOf = (label: Editable, peer: Editable) => {
+        const data = label.customData?.board
+        if (data?.part !== 'connection-label') return false
+        const link = existing.find(e => e.type === 'arrow' && e.customData?.board.layoutGroupId === data.layoutGroupId && e.customData?.board.semanticId === data.semanticId)
+        return link?.startBinding?.elementId === peer.id || link?.endBinding?.elementId === peer.id
+      }
+      const padding = isLabelOf(a, b) || isLabelOf(b, a) ? LABEL_ENDPOINT_CLEARANCE / 2 : MARGIN / 2
+      check('expanded_overlap_px2', [a.id, b.id], overlap(expand(a, padding), expand(b, padding)), undefined, 0)
+    }
+  }
+  const arrows = existing.filter(e => e.type === 'arrow' && e.points && e.points.length > 1)
+  const route = (e: Editable) => segments(e.points!.map(([x, y]) => [e.x + x, e.y + y]))
+  for (const arrow of arrows) {
+    const endpoints = [arrow.startBinding?.elementId, arrow.endBinding?.elementId]
+    const points = route(arrow)
+    const targets = existing.filter(e => visible(e) && (candidate.has(arrow.id) || candidate.has(e.id)) && !endpoints.includes(e.id) && !(e.containerId && endpoints.includes(e.containerId)))
+    const obstacles = targets.filter(e => points.some(([a, b]) => hits(a, b, e)))
+    check('connection_obstacles', [arrow.id, ...obstacles.map(e => e.id)], obstacles.length, undefined, 0)
+    for (const other of arrows) if (arrow.id < other.id && (candidate.has(arrow.id) || candidate.has(other.id))) {
+      check('connection_crossings', [arrow.id, other.id], Number(points.some(a => route(other).some(b => crosses(a, b)))), undefined, 0)
+    }
+  }
+  const groups = new Map<string, Editable[]>()
+  for (const e of items) {
+    const key = e.customData?.board.layoutGroupId
+    if (key) groups.set(key, [...groups.get(key) ?? [], e])
+  }
+  for (const [id, group] of groups) {
+    for (const frameId of new Set(group.map(e => e.frameId ?? null))) {
+      const peers = group.filter(e => mark(e) && (e.frameId ?? null) === frameId && !['connection-label', 'title'].includes(e.customData?.board.part ?? ''))
+      checkPeers(peers, check)
+    }
+    const marks = group.filter(mark)
+    if (!marks.length || group.length === 1 && group[0].type === 'text') continue
+    const bounds = expand(enclosing(group), MARGIN)
+    const pattern = group[0].customData?.board.pattern
+    check('cluster_aspect', [id], bounds.width / bounds.height, 0.6, pattern === 'lanes' ? 3 : 2)
+    check('cluster_density', [id], marks.reduce((area, e) => area + e.width * e.height, 0) / (bounds.width * bounds.height), 0.28, 0.68)
+  }
+  if (metrics.length) throw new LayoutQualityError(metrics, 'choose a less crowded target or split the selected layout group')
+  const bounds = items.length ? expand(enclosing(items), GAP) : null
+  return { elements: [], bounds }
+}
+
+function checkPeers(peers: Editable[], check: (metric: string, ids: string[], actual: number, minimum?: number, maximum?: number) => void) {
+  for (const first of peers) {
+    const candidates = peers.filter(second => second !== first && !second.containerId)
+    const row = candidates.filter(second => second.x >= right(first) && Math.min(bottom(first), bottom(second)) > Math.max(first.y, second.y)).sort((a, b) => a.x - b.x)[0]
+    const column = candidates.filter(second => second.y >= bottom(first) && Math.min(right(first), right(second)) > Math.max(first.x, second.x)).sort((a, b) => a.y - b.y)[0]
+    for (const [second, axis] of [[row, 'row'], [column, 'column']] as const) {
+      if (!second) continue
+      const ids = [first.id, second.id]
+      const delta = axis === 'row' ? Math.abs(first.y - second.y) : Math.abs(first.x - second.x)
+      check(`peer_${axis}_alignment_px`, ids, delta, undefined, 2)
+      check('peer_gap_px', ids, gap(first, second), 32, PEER_GAP_MAX)
+    }
+  }
 }
