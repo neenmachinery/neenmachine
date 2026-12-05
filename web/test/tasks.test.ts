@@ -132,7 +132,7 @@ test('a typed picker query lists the server matches first, so Enter picks the fi
     let labels: string[] = []
     function Typed() {
       const { props: combobox } = picker(props as never)
-      if (combobox.query !== typed) combobox.onQueryChange(typed)
+      if (combobox.query !== typed) combobox.onQueryChange(typed, { reason: 'input-change' })
       labels = combobox.options.map(({ label }: { label: string }) => label)
       return null
     }
