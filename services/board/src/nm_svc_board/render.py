@@ -159,6 +159,7 @@ def render_png(
             "font_path": str(_assets() / "NotoSans-Regular-v2.015.ttf"),
             "scale": export_scale,
         },
+        ensure_ascii=False,
         separators=(",", ":"),
     ).encode()
     if len(payload) > _MAX_INPUT:

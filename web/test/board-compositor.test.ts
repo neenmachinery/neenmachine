@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
-import { composeCluster, CONNECTION_LABEL_MAX_DISTANCE_PX, LayoutQualityError, type ComposeRequest, type Rect } from '../src/boardCompositor'
+import { composeCluster, materializeCluster, CONNECTION_LABEL_MAX_DISTANCE_PX, LayoutQualityError, type ComposeRequest, type Rect } from '../src/boardCompositor'
 import { boardFont } from '../src/boardFont'
 import { layoutBoard, type SemanticDocument } from '../src/boardLayout'
 import { renderBoard } from '../src/boardRasterCli'
@@ -196,3 +196,18 @@ test('production bridge preserves exact quality metrics and fix', async () => {
     expect(bridge(request)).toEqual(JSON.parse(JSON.stringify({ quality: { metrics: error.metrics, fix: error.fix } })))
   }
 }, 15_000)
+
+
+test('stored connection text survives when it cannot fit an agent label slot', async () => {
+  const label = 'word '.repeat(38).trim()
+  const request = { id: 'saved', pattern: 'flow', items: [
+    { kind: 'node', id: 'a', text: 'a' },
+    { kind: 'node', id: 'b', text: 'b' },
+    { kind: 'connection', id: 'edge', from: 'a', to: 'b', label },
+  ] } as const
+  const input = { ...request, items: [...request.items] }
+  const context = { neighbors: [] }
+  await expect(composeCluster(input, context)).rejects.toBeInstanceOf(LayoutQualityError)
+  const scene = await materializeCluster(input, context)
+  expect(scene.elements.find(e => e.id === 'edge:connection-label')?.originalText).toBe(label)
+})

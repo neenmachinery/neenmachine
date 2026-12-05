@@ -34,6 +34,10 @@ def compose_cluster(request, context):
     return _invoke("boardLayoutCli", {"request": request, "context": context})
 
 
+def materialize_cluster(request, context):
+    return _invoke("boardLayoutCli", {"materialize": request, "context": context})
+
+
 def _invalid_output():
     return BoardError(
         503,

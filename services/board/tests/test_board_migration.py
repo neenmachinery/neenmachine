@@ -138,7 +138,10 @@ def test_migration_matrix_preserves_elements_urls_history_and_renders(v1, monkey
     }
     before = contents(migration._V1_TABLES)
     composes, pngs = [], []
-    original_compose, original_render = migration.compose_cluster, migration.render_png
+    original_compose, original_render = (
+        migration.materialize_cluster,
+        migration.render_png,
+    )
 
     def compose(request, context):
         composes.append(request["id"])
@@ -149,7 +152,7 @@ def test_migration_matrix_preserves_elements_urls_history_and_renders(v1, monkey
         pngs.append(png)
         return png, warnings
 
-    monkeypatch.setattr(migration, "compose_cluster", compose)
+    monkeypatch.setattr(migration, "materialize_cluster", compose)
     monkeypatch.setattr(migration, "render_png", render)
     with TestClient(app) as client:
         assert client.get("/board/healthz").status_code == 200

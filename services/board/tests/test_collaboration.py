@@ -81,7 +81,7 @@ def no_write_io(monkeypatch):
     monkeypatch.setattr(storage, "_transaction", transaction)
     for owner, names in (
         (core, ["compose_cluster", "render_png"]),
-        (migration, ["compose_cluster", "render_png"]),
+        (migration, ["materialize_cluster", "render_png"]),
         (subprocess, ["Popen"]),
         (builtins, ["open"]),
         (socket, ["create_connection"]),

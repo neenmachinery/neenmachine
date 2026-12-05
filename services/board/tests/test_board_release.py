@@ -1,3 +1,4 @@
+import gzip
 import json
 import os
 import runpy
@@ -188,7 +189,7 @@ def test_rehearsal_rejects_deterministic_semantic_loss(
     before = list(writer.iterdump())
     scratch = tmp_path / "scratch"
     scratch.mkdir(mode=0o700)
-    compose = migration.compose_cluster
+    compose = migration.materialize_cluster
 
     def lossy_compose(request, context):
         # A deterministic converter defect, not a post-conversion inconsistency.
@@ -208,7 +209,7 @@ def test_rehearsal_rejects_deterministic_semantic_loss(
         _mutate_composed_parts(result, loss)
         return result
 
-    monkeypatch.setattr(migration, "compose_cluster", lossy_compose)
+    monkeypatch.setattr(migration, "materialize_cluster", lossy_compose)
     with pytest.raises(driver["CheckFailed"], match=f"^{check_name}$"):
         driver["rehearse"](path, scratch)
     assert list(writer.iterdump()) == before
@@ -547,3 +548,23 @@ def test_release_preserves_large_overlapping_group_facts(v1, tmp_path):  # noqa:
         facts, ensure_ascii=False, separators=(",", ":"), sort_keys=True
     )
     assert all("🧪" not in row["element_json"] for row in elements)
+
+
+def test_exact_v1_persisted_domain_rehearses(tmp_path):
+    fixture = Path(__file__).with_name("fixtures") / "v1-cutover.db.gz"
+    source = tmp_path / "data/board/board.db"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(gzip.decompress(fixture.read_bytes()))
+    source.chmod(0o600)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir(mode=0o700)
+    driver = runpy.run_path(str(DRIVER))
+    try:
+        report = driver["rehearse"](source, scratch)
+    except driver["CheckFailed"] as exc:
+        pytest.fail(f"boards written by exact v1 storage must pass cutover: {exc}")
+    assert report["rendered_board_count"] == 11
+    assert report["human_element_count"] == 1944
+    assert report["pressure_value_count"] == 2
+    assert report["point_pair_count"] > 100_000
+    assert report["idempotent"]

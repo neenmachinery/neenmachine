@@ -7,7 +7,7 @@ from contextlib import closing
 from functools import lru_cache
 
 from . import storage
-from .layout import canonical_ids, compose_cluster, compose_context
+from .layout import canonical_ids, compose_context, materialize_cluster
 from .model import BoardError
 from .render import render_png
 from .scene import canonical_scene
@@ -177,10 +177,11 @@ def _convert(row):
             if any(i["kind"] == "connection" for i in items)
             else "cluster",
         }
-        result = compose_cluster(
-            request,
-            compose_context(human, [anchor["x"], anchor["y"]] if anchor else None),
-        )
+        context = compose_context(human)
+        if anchor:
+            # Later human saves need not leave a collision-free space beside the last shape.
+            context["origin"] = [anchor["x"], anchor["y"]]
+        result = materialize_cluster(request, context)
         ids = {e["customData"]["board"]["semanticId"] for e in result["elements"]}
         if ids != {item["id"] for item in items if item["kind"] != "group"}:
             raise _failed("compositor lost semantic content")
@@ -293,7 +294,7 @@ def _validate_staged(db, scenes, history_count):
         history_count,
     ]:
         raise _failed("staged row counts do not match")
-    for board_id, (expected, human_count, facts) in scenes.items():
+    for board_id, (expected, _, facts) in scenes.items():
         stored = db.execute(
             f"SELECT legacy_group_facts_json FROM {_STAGE}boards WHERE id=?",
             (board_id,),
@@ -311,7 +312,7 @@ def _validate_staged(db, scenes, history_count):
         )
         if scene != expected:
             raise _failed("staged elements do not match")
-        png, _ = render_png(scene, candidate_ids=[e["id"] for e in scene[human_count:]])
+        png, _ = render_png(scene)
         if not png.startswith(b"\x89PNG\r\n\x1a\n"):
             raise _failed("staged board did not render a PNG")
 

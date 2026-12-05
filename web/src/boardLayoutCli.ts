@@ -1,4 +1,4 @@
-import { composeCluster, LayoutQualityError, type ComposeContext, type ComposeRequest } from './boardCompositor'
+import { composeCluster, materializeCluster, LayoutQualityError, type ComposeContext, type ComposeRequest } from './boardCompositor'
 
 declare const Bun: { stdin: { arrayBuffer(): Promise<ArrayBuffer> } }
 declare const process: { stdout: { write(value: string): void }; stderr: { write(value: string): void }; exit(code: number): never }
@@ -23,4 +23,8 @@ export async function runLayoutCli<T extends object>(compose: (value: T) => Prom
   }
 }
 
-if ((import.meta as ImportMeta & { main?: boolean }).main) await runLayoutCli(({ request, context }: { request: ComposeRequest; context: ComposeContext }) => composeCluster(request, context))
+type Input = { request: ComposeRequest; context: ComposeContext } | { materialize: Parameters<typeof materializeCluster>[0]; context: ComposeContext }
+
+if ((import.meta as ImportMeta & { main?: boolean }).main) await runLayoutCli((input: Input) => 'materialize' in input
+  ? materializeCluster(input.materialize, input.context)
+  : composeCluster(input.request, input.context))

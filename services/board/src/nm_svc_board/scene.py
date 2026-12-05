@@ -9,11 +9,17 @@ from typing import Any
 
 from .model import BoardError
 
-MAX_SCENE_BYTES = 2 * 1024 * 1024
-MAX_ELEMENTS = 1000
-MAX_POINTS = 100_000
+MAX_REQUEST_BYTES = 2 * 1024 * 1024
+# The renderer accepts 4 MiB including its small input envelope.
+MAX_SCENE_BYTES = 4 * 1024 * 1024 - 4096
+# v1 could store 1,000 human elements plus 500 semantic records at two parts each.
+MAX_ELEMENTS = 2000
+# v1 could also store 300 semantic arrows of up to four points each.
+MAX_POINTS = 100_000 + 300 * 4
 MAX_POINTS_PER_ELEMENT = 20_000
-MAX_TEXT_CODEPOINTS = 20_000
+# v1 capped human visible text separately from its 256 KiB semantic source.
+MAX_TEXT_CODEPOINTS = 20_000 + 256 * 1024
+MAX_TEXT_BYTES = 4 * 20_000 + 256 * 1024
 MAX_EXTENT = 4096
 PADDING = 48
 _ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -701,7 +707,9 @@ def canonical_scene(raw: Any) -> tuple[list[dict[str, Any]], Bounds | None]:
     except (UnicodeEncodeError, TypeError, ValueError, RecursionError) as exc:
         raise _invalid("scene must be valid Unicode JSON.") from exc
     if len(submitted) > MAX_SCENE_BYTES:
-        raise BoardError(413, "board_too_large", "human scene exceeds the 2 MiB limit.")
+        raise BoardError(
+            413, "board_too_large", "scene exceeds the renderer input budget."
+        )
     active = []
     for index, element in enumerate(raw):
         if not isinstance(element, dict):
@@ -731,19 +739,24 @@ def canonical_scene(raw: Any) -> tuple[list[dict[str, Any]], Bounds | None]:
         board = board.get("board") if isinstance(board, dict) else None
         if board is not None and (metadata := _canonical_metadata(board)):
             canonical["customData"] = {"board": metadata}
-    points = sum(len(element.get("points", ())) for element in elements)
-    text_points = sum(
-        len(element.get("text", "")) + len(element.get("name") or "")
-        for element in elements
-    )
-    if points > MAX_POINTS or text_points > MAX_TEXT_CODEPOINTS:
-        raise BoardError(
-            413, "board_too_large", "human scene exceeds the point or text limit."
-        )
+    _validate_aggregate(elements)
     _references(elements)
     bounds = scene_bounds(elements)
     _validate_extent(bounds)
     return elements, bounds
+
+
+def _validate_aggregate(elements):
+    points = sum(len(element.get("points", ())) for element in elements)
+    visible = [e.get("text") or e.get("name") or "" for e in elements]
+    if (
+        points > MAX_POINTS
+        or sum(map(len, visible)) > MAX_TEXT_CODEPOINTS
+        or sum(len(text.encode("utf-8")) for text in visible) > MAX_TEXT_BYTES
+    ):
+        raise BoardError(
+            413, "board_too_large", "scene exceeds the point or text limit."
+        )
 
 
 def relations(element: dict) -> set[str]:

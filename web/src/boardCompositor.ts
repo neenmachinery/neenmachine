@@ -28,7 +28,7 @@ type Editable = Rect & {
 }
 export type ComposeRequest = NewCluster | { edit: Edit; existing: Editable[] } | { validate: string[]; existing: Editable[] }
 type Neighbor = Rect & { id: string; type?: string; strokeColor?: string; backgroundColor?: string; roughness?: number; fontSize?: number; fontFamily?: number; fillStyle?: string }
-export type ComposeContext = { neighbors: Neighbor[]; previous?: Point; viewport?: Rect }
+export type ComposeContext = { neighbors: Neighbor[]; previous?: Point; origin?: Point; viewport?: Rect }
 type Element = Rect & { id: string; type: string; boundElements: { id: string; type: 'text' | 'arrow' }[]; frameId: string | null; groupIds: string[]; customData: { board: { semanticId: string; part: string; role: string; layoutGroupId: string } } } & Record<string, unknown>
 type Metric = { metric: string; ids: string[]; actual: number; minimum?: number; maximum?: number }
 export class LayoutQualityError extends Error {
@@ -193,6 +193,16 @@ function attachConnectionLabel(link: RoutedConnection, size: number, advance: (s
   return { metrics: metrics.length ? metrics : [{ metric: 'connection_label_slots', ids, actual: 0, minimum: 1 }] }
 }
 
+function fallbackConnectionLabel(link: RoutedConnection, advance: Awaited<ReturnType<typeof pinnedAdvances>>) {
+  const size = 16, raw = link.item.label!
+  const widthOf = (line: string) => advance(line, size)
+  const lines = wrap(raw, LABEL_WIDTH, widthOf)
+  const width = Math.max(1, ...lines.map(widthOf)), height = Math.ceil(lines.length * size * 1.25)
+  const [a, b] = segments(link.points).sort(([a, b], [c, d]) => distance(c, d) - distance(a, b))[0]
+  const [x, y] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
+  return { label: { width, height, lines, raw, size }, spot: { x: Math.round(x - width / 2), y: Math.round(y - height / 2) } }
+}
+
 /** Compiles one semantic layout group. Context is read-only; a rejected candidate has no effects. */
 export function composeCluster(request: NewCluster, context: ComposeContext): Promise<{ elements: Element[]; bounds: Rect | null }>
 export function composeCluster(request: ComposeRequest, context: ComposeContext): Promise<{ elements: Editable[]; bounds: Rect | null; geometryChanged?: boolean }>
@@ -200,24 +210,32 @@ export async function composeCluster(request: ComposeRequest, context: ComposeCo
   if ('validate' in request) return validateExisting(request.existing, request.validate)
   const advance = await pinnedAdvances()
   if ('edit' in request) return editExisting(request.edit, request.existing, context, advance)
-  const result = compose(request, context, advance, 0, 0)
-  if (!result.failures) return result
-  // Reflow within the approved peer-gap bounds; each attempt checks all arrows and labels again.
-  if (result.failures.every(metric => metric.metric === 'connection_label_slots')) {
+  const result = compose(request, context, advance, rejectQuality, 0, 0)
+  if (!result.slotFailure) return result.scene
+  // Reflow only agent candidates; stored content is materialized once.
+  if (result.slotFailure.every(metric => metric.metric === 'connection_label_slots')) {
     for (const [rows, columns] of [[GAP, 0], [0, GAP], [GAP, GAP], [PEER_GAP_MAX, 0], [0, PEER_GAP_MAX], [PEER_GAP_MAX, GAP], [GAP, PEER_GAP_MAX], [PEER_GAP_MAX, PEER_GAP_MAX]]) {
       if (Math.max(rows, columns) <= result.baseGap) continue
       try {
-        const wider = compose(request, context, advance, rows, columns)
-        if (!wider.failures) return wider
+        const wider = compose(request, context, advance, rejectQuality, rows, columns)
+        if (!wider.slotFailure) return wider.scene
       } catch (error) {
         if (!(error instanceof LayoutQualityError)) throw error
       }
     }
   }
-  throw new LayoutQualityError(result.failures, 'shorten the connection label or split the layout into groups with clearer routes')
+  throw new LayoutQualityError(result.slotFailure, 'shorten the connection label or split the layout into groups with clearer routes')
 }
 
-function compose(request: NewCluster, context: ComposeContext, advance: Awaited<ReturnType<typeof pinnedAdvances>>, rowMinimum: number, columnMinimum: number) {
+function rejectQuality(metrics: Metric[], fix: string) {
+  if (metrics.length) throw new LayoutQualityError(metrics, fix)
+}
+
+export async function materializeCluster(request: NewCluster, context: ComposeContext) {
+  return compose(request, context, await pinnedAdvances(), () => {}, 0, 0).scene
+}
+
+function compose(request: NewCluster, context: ComposeContext, advance: Awaited<ReturnType<typeof pinnedAdvances>>, gate: typeof rejectQuality, rowMinimum: number, columnMinimum: number) {
   const { items, placement } = request
   const ids = new Set(items.map(i => i.id))
   if (ids.size !== items.length) throw new Error('duplicate semantic ID')
@@ -228,7 +246,7 @@ function compose(request: NewCluster, context: ComposeContext, advance: Awaited<
     return neighbor
   }) : neighbors.slice(-1)
   const focus = anchors.length ? enclosing(anchors) : null
-  const anchor = focus ? center(focus) : context.previous ?? [0, 0]
+  const anchor = context.origin ?? (focus ? center(focus) : context.previous ?? [0, 0])
   const style = profile(neighbors, anchor)
   const seed = request.seed ?? 1
   const { pattern } = request
@@ -238,7 +256,7 @@ function compose(request: NewCluster, context: ComposeContext, advance: Awaited<
   const record = (metric: string, ids: string[], actual: number, minimum?: number, maximum?: number) => {
     if ((minimum !== undefined && actual < minimum) || (maximum !== undefined && actual > maximum)) metrics.push({ metric, ids, actual, minimum, maximum })
   }
-  const reject = (fix: string) => { if (metrics.length) throw new LayoutQualityError([...metrics], fix) }
+  const reject = (fix: string) => gate([...metrics], fix)
   const index = new Map<string, Element>()
   function element(id: string, part: string, role: string, type: string, rect: Rect, fill = 'transparent'): Element {
     const value: Element = {
@@ -356,7 +374,7 @@ function compose(request: NewCluster, context: ComposeContext, advance: Awaited<
   root.draw(0, 0)
   reject('split the label or move the content into a body text block')
   for (const item of items) if ('text' in item && !index.has(item.id)) throw new Error(`unresolved container for ${item.id}`)
-  if (!elements.length) return { elements, bounds: null }
+  if (!elements.length) return { scene: { elements, bounds: null }, baseGap: style.gap }
 
   const routes: Point[][] = []
   const links: RoutedConnection[] = []
@@ -380,10 +398,11 @@ function compose(request: NewCluster, context: ComposeContext, advance: Awaited<
   reject('choose a pattern with clearer routes')
   // The shaft corridor needs less whitespace than unrelated elements; only its own endpoints share it.
   const labelEndpoints = new Map<Element, Element[]>()
+  let slotFailure: Metric[] | undefined
   for (const link of links) if (link.item.label) {
     const attachment = attachConnectionLabel(link, pattern === 'lanes' ? 12 : 16, advance, elements, routes)
-    if (!attachment.spot) return { failures: attachment.metrics, baseGap: style.gap }
-    const { spot, label } = attachment
+    if (attachment.metrics) slotFailure ??= attachment.metrics
+    const { spot, label } = attachment.spot ? attachment : fallbackConnectionLabel(link, advance)
     const placed = text(link.item, 'connection-label', 'muted', label, spot.x, spot.y)
     placed.frameId = link.arrow.frameId
     labelEndpoints.set(placed, link.endpoints)
@@ -407,13 +426,21 @@ function compose(request: NewCluster, context: ComposeContext, advance: Awaited<
     record('cluster_aspect', [request.id], envelope.width / envelope.height, 0.6, pattern === 'lanes' || pattern === 'flow' && request.horizontal ? 3 : 2)
     if (visible.length) record('cluster_density', [request.id], visible.reduce((sum, e) => sum + e.width * e.height, 0) / (envelope.width * envelope.height), 0.28, 0.68)
   }
-  reject('choose stack or split the items into smaller layout groups')
+  if (!slotFailure) reject('choose stack or split the items into smaller layout groups')
 
+  if (context.origin) {
+    const [x, y] = context.origin
+    return { scene: positioned(elements, local, x, y), slotFailure, baseGap: style.gap }
+  }
   const best = bestPlacement(local, context, placement, anchors)
   record('inside_overflow', [request.id], best.overflow, undefined, 0)
   for (const n of best.close) record('cluster_gap_px', [request.id, n.id], gap(n, best.bounds), 48)
-  reject('choose a different anchor or narrow the selected set')
-  return { elements: elements.map(e => shift(e, best.x, best.y)).sort((a, b) => Number(b.type === 'arrow') - Number(a.type === 'arrow')), bounds: best.bounds }
+  if (!slotFailure) reject('choose a different anchor or narrow the selected set')
+  return { scene: positioned(elements, local, best.bounds.x, best.bounds.y), slotFailure, baseGap: style.gap }
+}
+
+function positioned(elements: Element[], local: Rect, x: number, y: number) {
+  return { elements: elements.map(e => shift(e, x - local.x, y - local.y)).sort((a, b) => Number(b.type === 'arrow') - Number(a.type === 'arrow')), bounds: { ...local, x, y } }
 }
 
 function bestPlacement(local: Rect, context: ComposeContext, placement: NewCluster['placement'], anchors: Neighbor[]) {
