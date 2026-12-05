@@ -1,9 +1,10 @@
 import { type ReactNode, useState } from 'react'
 import { LegacyMenu as Menu, type Option } from '../ui'
-import { type ArcStatus, priorities, type Priority, type Status, statuses } from './tasksApi'
+import { type ArcStatus, priorities, query, type Priority, type Status, statuses } from './tasksApi'
 
-export const views = ['projects', 'tickets', 'docs'] as const
+export const views = ['active', 'history', 'tickets', 'projects', 'docs'] as const
 export type View = (typeof views)[number]
+export const isTicketView = (view: View) => view !== 'projects' && view !== 'docs'
 export const pageSize = 50
 // The panel of `?id=new` is the create form of the current view; no project key, ticket key or doc id is "new".
 export const NEW = 'new'
@@ -13,26 +14,37 @@ export const validLabel = (value: string) => value === '' || /^[a-z0-9][a-z0-9_-
 export const statusName = (status: string) => status.replace('_', ' ')
 const list = (value: string | null, allowed: readonly string[]) => (value ?? '').split(',').filter((part) => allowed.includes(part))
 export const arcValue = (value: string | null, view: View) => {
-  if (value === 'none' && view === 'tickets' || value === NEW && view === 'projects') return value
+  if (value === 'none' && isTicketView(view) || value === NEW && view === 'projects') return value
   return /^[0-9a-f]{32}$/.test(value ?? '') ? value! : ''
 }
 
-// The page state in the URL. An unknown view opens tickets, the daily view of all active projects.
+// The URL is the source of truth for the queue and its filters.
 export function readFilters(params: URLSearchParams) {
-  const view = views.find((name) => name === params.get('view')) ?? 'tickets'
+  const view = views.find((name) => name === params.get('view')) ?? 'active'
   const project = (params.get('project') ?? '').trim().toUpperCase()
   return {
     view,
     project,
     status: list(params.get('status'), statuses) as Status[],
     priority: list(params.get('priority'), priorities) as Priority[],
-    label: params.get('label') ?? '',
-    arc: view === 'tickets' && !project ? '' : arcValue(params.get('arc'), view),
+    labels: params.getAll('label').filter(Boolean),
+    arc: arcValue(params.get('arc'), view),
     q: params.get('q') ?? '',
     archived: params.get('archived') === 'all',
   }
 }
 export type Filters = ReturnType<typeof readFilters>
+
+// Match ViewFilter.list_query(): repeated labels, comma lists, and no view parameter for all tickets.
+export function ticketListPath({ project, status, priority, labels, arc, q, view }: Filters) {
+  const params = new URLSearchParams(query({ project, status: status.join(','), priority: priority.join(',') }))
+  for (const label of labels.filter(validLabel)) params.append('label', label)
+  for (const [name, value] of Object.entries({ arc, q, view: view === 'active' || view === 'history' ? view : '' })) {
+    if (value) params.set(name, value)
+  }
+  params.set('limit', String(pageSize))
+  return `/tickets?${params}`
+}
 
 // Status glyphs in the Linear shapes; the group heading and the panel say the status in words.
 const stroke = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' } as const
@@ -55,20 +67,23 @@ export function ArcStatusGlyph({ status }: { status: ArcStatus }) {
 export const statusOptions: Option[] = statuses.map((value) => ({ value, label: statusName(value), icon: <StatusGlyph status={value} /> }))
 export const priorityOptions: Option[] = priorities.map((value) => ({ value, label: value === 'none' ? 'no priority' : value }))
 export const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`
-export function LabelFilter({ value, onChange }: { value: string; onChange: (label: string) => void }) {
-  const [invalid, setInvalid] = useState(!validLabel(value))
+const parseLabels = (value: string) => value ? value.split(',').map((label) => label.trim()) : []
+const validLabels = (labels: string[]) => labels.length <= 20 && labels.every((label) => label && validLabel(label))
+export function LabelFilter({ value, onChange }: { value: string[]; onChange: (labels: string[]) => void }) {
+  const text = value.join(', ')
+  const [invalid, setInvalid] = useState(!validLabels(value))
   return <>
-    <input className="input tasks-label-filter" type="search" aria-label="label" placeholder="label" defaultValue={value}
+    <input className="input tasks-label-filter" type="search" aria-label="label" placeholder="label" defaultValue={text}
       aria-invalid={invalid || undefined} aria-describedby={invalid ? 'tasks-label-error' : undefined}
-      autoComplete="off" spellCheck={false} onChange={(event) => { if (validLabel(event.currentTarget.value)) setInvalid(false) }}
+      autoComplete="off" spellCheck={false} onChange={(event) => { if (validLabels(parseLabels(event.currentTarget.value))) setInvalid(false) }}
       onBlur={(event) => {
-        const label = event.currentTarget.value
-        if (!validLabel(label)) setInvalid(true)
-        else if (label !== value) onChange(label)
+        const labels = parseLabels(event.currentTarget.value)
+        if (!validLabels(labels)) setInvalid(true)
+        else if (labels.join(', ') !== text) onChange(labels)
       }}
       onKeyDown={(event) => event.key === 'Enter' && event.currentTarget.blur()} />
     {invalid && <p className="alert tasks-label-error" id="tasks-label-error" role="alert">
-      label must start with a letter or number and use only lowercase letters, numbers, _ or - (32 max)
+      labels must start with a letter or number and use only lowercase letters, numbers, _ or - (32 max each). separate up to 20 labels with commas.
     </p>}
   </>
 }

@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { ApiError, get, invalidField, isArc, isArcRef, isPage, isProject, isTicket, isTicketPage, isTicketSummary, parseLabels, parseLinks, query, request } from '../src/pages/tasksApi'
-import { readFilters } from '../src/pages/tasksFilters'
+import { readFilters, ticketListPath } from '../src/pages/tasksFilters'
+import urls from './fixtures/task-view-urls.json'
 
 const author = { name: 'zeta', login: null }
 const audit = { created_at: '2026-12-01T10:00:00.000000Z', updated_at: '2026-12-01T11:00:00.000000Z', created_by: author, updated_by: { name: 'henry', login: 'henry@example' } }
@@ -66,6 +67,15 @@ test('a malformed success response is rejected; a refusal keeps its code and cur
   respond(502)
   const down = await get('/projects', isPage(isProject)).catch((error) => error)
   expect([down.status, down.code, down.message]).toEqual([502, '', 'request failed (502)'])
+})
+
+test.each(urls)('saved view $url matches ViewFilter.list_query()', ({ url, query }) => {
+  const path = ticketListPath(readFilters(new URL(url, 'http://localhost').searchParams))
+  expect(path).toBe(`/tickets?${query ? `${query}&` : ''}limit=50`)
+})
+
+test('the bare route opens the active ticket query', () => {
+  expect(ticketListPath(readFilters(new URLSearchParams()))).toBe('/tickets?view=active&limit=50')
 })
 
 test('arc URL values stay canonical', () => {

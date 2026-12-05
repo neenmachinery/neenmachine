@@ -111,16 +111,24 @@ export function Tickets({ path, filters, projects, arcs, anchor, onCreated, onDe
       rowAt(rows[Math.min(gone.index, rows.length - 1)].id)?.focus({ preventScroll: true })
     }
   }, [paging.items])
-  const filtered = filters.arc || filters.status.length || filters.priority.length || (validLabel(filters.label) && filters.label) || filters.q
+  const filtered = filters.arc || filters.status.length || filters.priority.length || filters.labels.some(validLabel) || filters.q
   return (<div ref={box} className="tasks-tickets" onFocus={(event) => {
     const id = (event.target as HTMLElement).closest<HTMLElement>('.rows [data-id]')?.dataset.id
     focused.current = id ? { id, index: rows.findIndex((row) => row.id === id) } : null
   }}>
     <ListDetail items={rows} group={(ticket) => statusName(ticket.status)}
-      title={(ticket) => <><StatusGlyph status={ticket.status} /><span className="tasks-key">{ticket.key}</span><span className="row-title">{ticket.title}</span></>}
+      title={(ticket) => <><span className="tasks-key">{ticket.key}</span><span className="row-title">{ticket.title}</span></>}
       meta={(ticket) => <>
-        <span className="cell tasks-labels">{ticket.arc && <span className="tasks-tag tasks-arc-tag">{ticket.arc.title}</span>}{ticket.labels.map((label) => <span key={label} className="tasks-tag">{label}</span>)}</span>
-        <span className={`cell tasks-priority ${ticket.priority}`}>{ticket.priority === 'none' ? '' : ticket.priority}</span>
+        <span className="tasks-ticket-scope">
+          <span className="cell" title={ticket.project.name}>{ticket.project.name}</span>
+          {ticket.arc && <span className="tasks-ticket-dot" aria-hidden="true">·</span>}
+          <span className="cell" title={ticket.arc?.title}>{ticket.arc?.title}</span>
+        </span>
+        <span className="tasks-ticket-state">
+          <span className="tasks-ticket-status"><StatusGlyph status={ticket.status} />{statusName(ticket.status)}</span>
+          <span className={`cell tasks-priority ${ticket.priority}`}>{ticket.priority === 'none' ? 'no priority' : ticket.priority}</span>
+        </span>
+        <span className="cell tasks-labels" title={ticket.labels.join(', ')}>{ticket.labels.map((label) => <span key={label} className="tasks-tag">{label}</span>)}</span>
         <Cell iso={ticket.updated_at} />
       </>}
       href={() => null}
@@ -130,9 +138,9 @@ export function Tickets({ path, filters, projects, arcs, anchor, onCreated, onDe
       <p className="sr-only" aria-live="polite">{plural(rows.length, 'ticket')}{paging.hasMore ? ' shown, more available' : ''}</p>
       {paging.error ? <p className="alert" role="alert">{failure(paging.error)}</p>
         : paging.loading ? <p className="list-note muted" role="status">loading…</p>
-        : paging.missing ? <p className="list-note muted">{filters.arc && filters.arc !== 'none' ? <>arc unavailable. <Link to={`/tasks?view=tickets&project=${encodeURIComponent(filters.project)}`}>choose another arc</Link>.</> : <>project {filters.project} does not exist. it was deleted, or the link is wrong. <Link to="/tasks">all tickets</Link></>}</p>
+        : paging.missing ? <p className="list-note muted">{filters.arc && filters.arc !== 'none' ? <>arc unavailable. <Link to={`/tasks?${new URLSearchParams({ view: filters.view, ...(filters.project ? { project: filters.project } : {}) })}`}>clear arc filter</Link>.</> : <>project {filters.project} does not exist. it was deleted, or the link is wrong. <Link to="/tasks?view=tickets">all tickets</Link></>}</p>
         : rows.length === 0 && (filtered || projects.length
-          ? <p className="list-note muted">{filtered ? 'no tickets match these filters.' : 'no tickets yet. choose new ticket to add one.'}</p>
+          ? <p className="list-note muted">{filtered ? 'no tickets match these filters.' : filters.view === 'history' ? 'no tickets in history yet. done and canceled tickets move here after seven days.' : 'no tickets in this queue. choose new ticket to add one.'}</p>
           : <div className="empty-state">
             <p>no projects yet. create a project first, then add tickets to it.</p>
             <span className="empty-actions"><Link className="button" data-panel-opener="empty-tickets" to={`/tasks?view=projects&id=${NEW}`}>new project</Link></span>

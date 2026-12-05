@@ -1221,7 +1221,9 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .tasks-views a[aria-current] { background: var(--bg-selected); color: var(--fg); }
 .tasks-label-filter { width: 8rem; }
 .tasks-label-error { order: 1; flex-basis: 100%; margin: 0; }
-.tasks-arc-filter { display: contents; }
+.tasks-arc-filter, .tasks-ticket-choices { display: contents; }
+.tasks-project-filter { min-width: 0; max-width: 100%; }
+.tasks-project-filter :is(.choice-trigger, .choice-input-group) { max-width: 100%; }
 /* The multi-choice filters (a Menu button) read like the FilterMenu chips beside them. */
 .tasks .filter-bar .menu-anchor:not(.filter-menu) > .button { color: var(--muted); font-weight: 400; }
 .tasks-choices { display: grid; gap: 2px; min-width: 0; margin: 0; padding: 0; border: 0; }
@@ -1234,14 +1236,31 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   color: var(--muted); font-size: 11px; font-weight: 500; line-height: 18px; text-decoration: none; white-space: nowrap;
 }
 .cell.tasks-tag { flex: none; margin-right: 8px; }
-.cell.tasks-labels { display: flex; justify-content: flex-end; gap: 4px; max-width: 14rem; padding-right: 12px; }
-.tasks-arc-tag { max-width: 8rem; overflow: hidden; text-overflow: ellipsis; }
-.cell.tasks-priority { width: 4rem; }
+.tasks-tickets .row {
+  grid-template-columns: minmax(0, 3fr) repeat(2, minmax(0, 1fr)) 4rem minmax(0, 1fr) 10.5rem;
+  box-sizing: border-box;
+  column-gap: 8px;
+  min-height: 36px;
+}
+.tasks-tickets .row > :is(a, .list-select-row) { min-height: 35px; padding-right: 0; }
+.tasks-tickets .tasks-key { width: 6.5rem; font-variant-numeric: tabular-nums; }
+.tasks-ticket-scope, .tasks-ticket-state { display: contents; }
+.tasks-ticket-dot, .tasks-ticket-status { display: none; }
+.tasks-tickets .cell { text-align: start; }
+.cell.tasks-labels { display: flex; gap: 4px; }
 .cell.tasks-priority.urgent { color: var(--fg); font-weight: 600; }
 .cell.tasks-count { width: 4.5rem; }
 .tasks .cell.time { width: 5.5rem; }
-@container (max-width: 560px) { .cell.tasks-labels { display: none; } }
-@container (max-width: 400px) { .cell.tasks-priority { display: none; } }
+.tasks-tickets .cell.time { width: auto; text-align: end; font-variant-numeric: tabular-nums; }
+@container (max-width: 700px) {
+  .tasks-tickets .row { grid: auto auto / minmax(0, 1fr) auto; gap: 2px 8px; padding: 6px var(--gutter); min-height: var(--target); }
+  .tasks-tickets .row > :is(a, .list-select-row) { grid-column: 1 / -1; min-height: 0; padding: 0; }
+  .tasks-tickets .tasks-key { width: auto; }
+  .tasks-ticket-scope, .tasks-ticket-state { display: flex; align-items: center; gap: 4px; min-width: 0; }
+  .tasks-ticket-dot, .tasks-ticket-status { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; }
+  .tasks-ticket-state { gap: 8px; }
+  .tasks-tickets .cell:is(.tasks-labels, .time) { display: none; }
+}
 
 .tasks-panel .event-kind { flex-wrap: wrap; }
 .tasks-panel .event-kind a { color: inherit; }
@@ -1305,7 +1324,15 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .tasks .page-header h1 { flex: none; }
   .tasks-feed { flex: 1 1 0; justify-content: flex-end; }
   .tasks-views { order: 1; flex: 1 1 100%; }
-  .tasks-views a { flex: 1; }
+  .tasks-views a { flex: 1; padding-inline: 4px; }
+  .tasks-project-filter, .tasks-ticket-choices { flex: 1 1 100%; }
+  .tasks-project-filter :is(.choice-trigger, .choice-input-group) { width: 100%; }
+  .tasks-project-filter .choice-trigger { min-height: var(--target); }
+  .tasks-project-filter .choice-value { white-space: normal; overflow-wrap: anywhere; text-align: start; }
+  .tasks-ticket-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .tasks-ticket-choices .menu-anchor { min-width: 0; }
+  .tasks-ticket-choices .button { width: 100%; overflow: hidden; }
+  .tasks .filter-bar .search-field { order: 0; }
   .tasks-label-filter { flex: 1 1 6rem; width: auto; }
   .tasks-arc-filter { display: block; flex: 1 1 100%; }
   .tasks-arc-filter .filter-menu, .tasks-arc-filter .filter-menu > .button { width: 100%; }
