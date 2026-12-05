@@ -235,6 +235,13 @@ async def create_board(request: Request, author: Actor, content_type: JsonOnly):
     return await to_thread(collaboration.create, payload.title, author)
 
 
+@board.get("/scene")
+async def scene(board_id: str):
+    return await to_thread(
+        collaboration.scene, board_id, app.state.presence.snapshot(board_id)
+    )
+
+
 @board.get("/read")
 async def read(board_id: str):
     return await to_thread(

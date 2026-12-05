@@ -110,7 +110,13 @@ class Notifier:
             if self._watch_ended(watch):
                 return
             cursor = fact["cursor"]
-            yield cursor, _frame("delta", collaboration.delta(fact), cursor)
+            delta = collaboration.delta(fact)
+            delta["created_ids"] = [
+                identifier
+                for identifier, element in fact["forward"].items()
+                if element is not None and fact["revisions"][identifier] == 1
+            ]
+            yield cursor, _frame("delta", delta, cursor)
 
     def _presence_frames(self, watch):
         while watch.events:

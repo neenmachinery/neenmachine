@@ -149,7 +149,7 @@ def _actor(row):
     return {key: row[f"actor_{key}"] for key in ("kind", "name", "login")}
 
 
-def read(board_id: str, presence=()) -> dict:
+def scene(board_id: str, presence=()) -> dict:
     snap = _load(board_id)
     scene = list(snap.elements.values())
     regions = {}
@@ -162,11 +162,7 @@ def read(board_id: str, presence=()) -> dict:
             regions.setdefault(element["name"], []).append(element)
         manifest.append(
             {
-                "element": {
-                    k: v
-                    for k, v in element.items()
-                    if element["type"] != "freedraw" or k not in {"points", "pressures"}
-                },
+                "element": element,
                 "bounds": _rect(element_bounds(element)),
                 "revision": snap.revisions[i],
                 "relations": sorted(relations(element)),
@@ -182,10 +178,38 @@ def read(board_id: str, presence=()) -> dict:
             for name, elements in regions.items()
         ],
         "elements": manifest,
+        "tombstones": [
+            {"id": i, "revision": revision, "position": position}
+            for position, (i, revision) in enumerate(snap.revisions.items())
+            if i not in snap.elements
+        ],
         "presence": list(presence),
         "warnings": image_warnings(scene),
         "render_url": f"/board/api/boards/{board_id}/render.png?version={snap.board['revision']}",
     }
+
+
+def compact(snapshot: dict) -> dict:
+    return {
+        **{k: v for k, v in snapshot.items() if k != "tombstones"},
+        "elements": [
+            {
+                **item,
+                "element": {
+                    k: v
+                    for k, v in item["element"].items()
+                    if k not in {"points", "pressures"}
+                },
+            }
+            if item["element"]["type"] == "freedraw"
+            else item
+            for item in snapshot["elements"]
+        ],
+    }
+
+
+def read(board_id: str, presence=()) -> dict:
+    return compact(scene(board_id, presence))
 
 
 def render_source(board_id: str, version: int) -> list[dict]:
@@ -326,6 +350,29 @@ def _explicit(snap, identifier, revision, *, add=False):
         )
 
 
+def _restore(snap, identifier, revision):
+    if not isinstance(identifier, str) or not 1 <= len(identifier) <= 64:
+        raise _invalid("expected an element ID")
+    if type(revision) is not int or revision < 1:
+        raise _invalid("expected a positive tombstone revision")
+    current = snap.revisions.get(identifier)
+    if current != revision or identifier in snap.elements:
+        error = _element_conflict(
+            [
+                {
+                    "id": identifier,
+                    "expected_revision": revision,
+                    "current_revision": current,
+                }
+            ],
+            snap,
+        )
+        error.body["fix"] = (
+            "Read the current board and review the change before retrying restore."
+        )
+        raise error
+
+
 def _browser(snap, operations):
     edits = {}
     for op in operations:
@@ -333,17 +380,21 @@ def _browser(snap, operations):
         keys = {
             "add": {"op", "element"},
             "update": {"op", "id", "if_revision", "element"},
+            "restore": {"op", "id", "if_revision", "element"},
             "delete": {"op", "id", "if_revision"},
         }
         if kind not in keys or set(op) != keys[kind]:
             raise _invalid(
-                "browser operations must be element adds, updates or deletes"
+                "browser operations must be element adds, updates, deletes or restores"
             )
         element = op.get("element")
         if kind != "delete" and not isinstance(element, dict):
             raise _invalid("expected an element object")
         identifier = element.get("id") if kind == "add" else op["id"]
-        _explicit(snap, identifier, op.get("if_revision"), add=kind == "add")
+        if kind == "restore":
+            _restore(snap, identifier, op["if_revision"])
+        else:
+            _explicit(snap, identifier, op.get("if_revision"), add=kind == "add")
         if identifier in edits or (
             element is not None and element.get("id") != identifier
         ):
@@ -433,6 +484,14 @@ def _commit(snap, candidate, actor, summary, *, undoing=False):
                         "retryable": True,
                     },
                 )
+            for conflict in changed:
+                identifier = conflict["id"]
+                if (
+                    identifier in candidate.after
+                    and identifier in snap.revisions
+                    and identifier not in snap.elements
+                ):
+                    _restore(current, identifier, snap.revisions[identifier])
             raise _element_conflict(changed, current)
         if current.board["revision"] != snap.board["revision"]:
             canonical_scene(list(merged.values()))
@@ -509,6 +568,9 @@ def undo(board_id: str, actor: Author, operation_id: str) -> dict:
         raise _undo_conflict([])
     if changed := _undo_changes(snap, fact):
         raise _undo_conflict(changed)
+    for identifier, element in inverse.items():
+        if element is not None and fact["forward"][identifier] is None:
+            _restore(snap, identifier, fact["revisions"][identifier])
     after = _candidate(snap.elements, inverse)
     envelope = (
         _check_agent_candidate(snap.elements, after, set())

@@ -336,3 +336,51 @@ async def test_commit_and_presence_update_between_registration_and_first_replay(
         finally:
             release.set()
         assert app.state.notifier.waiters == {}
+
+
+async def test_watch_append_order_and_replay_during_scene_bootstrap():
+    async with server() as client:
+        board = (await create(client))["id"]
+        path = f"{API}/boards/{board}"
+        presence = await work(client, path)
+        elements = [rectangle(identifier) for identifier in ("10", "2", "z", "a")]
+        async with sse(board, 0, presence) as take:
+            assert parse_frame(await take())["event"] == "snapshot"
+            accepted = (await client.post(path + "/apply", json=batch(elements))).json()
+            scene = (await client.get(path + "/scene")).json()
+            delta = parse_frame(await take())
+            assert delta["data"]["created_ids"] == ["10", "2", "z", "a"]
+            assert scene["cursor"] == accepted["cursor"] == int(delta["id"])
+            assert [r["element"]["id"] for r in scene["elements"]] == delta["data"][
+                "created_ids"
+            ]
+            changed = await client.post(
+                path + "/apply",
+                json={
+                    "summary": "update and append",
+                    "operations": [
+                        {
+                            "op": "update",
+                            "id": "10",
+                            "if_revision": 1,
+                            "element": rectangle("10", x=250),
+                        },
+                        {"op": "add", "element": rectangle("3")},
+                    ],
+                },
+            )
+            assert changed.status_code == 200
+            update = parse_frame(await take())
+            assert update["data"]["created_ids"] == ["3"]
+            assert set(update["data"]["elements"]) == {"10", "3"}
+        final = (await client.get(path + "/scene")).json()
+        async with sse(board, 0, presence) as take:
+            assert parse_frame(await take())["event"] == "snapshot"
+            assert parse_frame(await take()) == delta
+            assert parse_frame(await take()) == update
+        assert (await client.get(path + "/scene")).json()["cursor"] == final["cursor"]
+        assert (await client.get(path + "/scene")).json()["elements"] == final[
+            "elements"
+        ]
+        history = (await client.get(path + "/history")).json()["items"]
+        assert all("created_ids" not in r for r in history)
