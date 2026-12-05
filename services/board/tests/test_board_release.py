@@ -245,7 +245,7 @@ def test_online_rehearsal_reconciles_wal_without_disclosing_contents(source, tmp
         "history_matches": True,
         "candidate_gate_passed": True,
         "idempotent": True,
-        "source_wal_used": True,
+        "source_wal_mode_verified": True,
         "candidate_thresholds": dict.fromkeys(driver["THRESHOLDS"], True),
     }
     report["revision"] = REVISION
@@ -863,7 +863,6 @@ def synthetic_evidence(tmp_path):
                 **dict.fromkeys(driver["COUNTS"], 1),
                 **dict.fromkeys(driver["FLAGS"], True),
                 "revision": REVISION,
-                "source_wal_used": True,
                 "candidate_thresholds": dict.fromkeys(driver["THRESHOLDS"], True),
             },
             REVISION,
@@ -914,7 +913,7 @@ def test_audit_accepts_full_matrix_without_opening_capture_bytes(
         ("candidate_thresholds", {"PRIVATE_TEXT": True}),
         ("board_count", True),
         ("board_count", -1),
-        ("source_wal_used", False),
+        ("source_wal_mode_verified", False),
         ("board_id", "PRIVATE_ID"),
     ],
 )
@@ -1011,6 +1010,74 @@ def _set_source_fault(fault, data, status, monkeypatch):
             fault.symlink_to(data / "PRIVATE_DANGLING_TARGET")
 
 
+@pytest.mark.parametrize("command", ["locate", "rehearse"])
+def test_release_accepts_checkpointed_source(
+    source, tmp_path, monkeypatch, capsys, command
+):
+    path, writer, _ = source
+    assert writer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone() == (0, 0, 0)
+    wal, shm = (Path(f"{path}-{suffix}") for suffix in ("wal", "shm"))
+    assert wal.stat().st_size == 0 < shm.stat().st_size
+    driver = runpy.run_path(str(DRIVER))
+    before = [driver["_file_state"](p) for p in (path, wal, shm)]
+    config = tmp_path / "PRIVATE_CONFIG"
+    config.mkdir()
+    env = config / ".env"
+    env.touch(mode=0o600)
+    env.write_text(f"NM_DATA_DIR={path.parent.parent}\n")
+    scratch = tmp_path / "PRIVATE_SCRATCH"
+    scratch.mkdir(mode=0o700)
+    args = [str(DRIVER), command, "--config-root", str(config)]
+    if command == "rehearse":
+        args += ["--scratch", str(scratch), "--revision", REVISION]
+    monkeypatch.setattr(sys, "argv", args)
+    monkeypatch.delenv("_NM_BOARD_RELEASE_SANDBOX", raising=False)
+    globals_ = driver["main"].__globals__
+    monkeypatch.setitem(globals_, "prove_revision", lambda _: REVISION)
+    monkeypatch.setitem(globals_, "prove_wal_vfs", lambda: None)
+    monkeypatch.setitem(globals_, "_sandbox_verified", lambda _: True)
+
+    # Run the guarded command in-process. The macOS capability test exercises the sandbox.
+    def guarded_run(*_, **__):
+        with monkeypatch.context() as guard:
+            guard.setenv("_NM_BOARD_RELEASE_SANDBOX", "1")
+            assert driver["main"]() == 0
+
+    monkeypatch.setitem(globals_, "_sandbox_run", guarded_run)
+    code = None
+    with suppress(driver["CheckFailed"]):
+        code = driver["main"]()
+    out, err = capsys.readouterr()
+    assert [driver["_file_state"](p) for p in (path, wal, shm)] == before
+    assert not Path(f"{path}-journal").exists()
+    assert "PRIVATE_" not in out + err and str(path) not in out + err
+    assert not err
+    assert code == 0, f"{command} must accept a valid checkpointed WAL source"
+    if command == "locate":
+        assert json.loads(out) == {
+            "candidate_ready": True,
+            "source_wal_read_only": True,
+            "database_status": "ready",
+            "wal_status": "empty",
+            "shm_status": "ready",
+            "rollback_journal_status": "absent",
+        }
+        assert not list(scratch.iterdir())
+    else:
+        assert not out
+        report_path = scratch / "rehearsal.json"
+        assert list(scratch.iterdir()) == [report_path]
+        assert report_path.stat().st_mode & 0o777 == 0o600
+        raw = report_path.read_text()
+        assert "PRIVATE_" not in raw and str(path) not in raw
+        report = json.loads(raw)
+        assert report["board_count"] == report["rendered_board_count"] == 3
+        assert report["semantic_element_count"] > 0
+        assert report["operation_count"] > 0
+        assert report["source_wal_mode_verified"] is True
+        assert all(report[flag] is True for flag in driver["FLAGS"])
+
+
 @pytest.mark.parametrize(
     ("suffix", "status"),
     [
@@ -1020,9 +1087,12 @@ def _set_source_fault(fault, data, status, monkeypatch):
         ("-shm", "not_regular"),
         ("-shm", "empty"),
         ("-shm", "multiple_links"),
+        ("-wal", "multiple_links"),
         ("-wal", "unreadable"),
         ("-wal", "unavailable"),
         ("", "missing"),
+        ("", "empty"),
+        ("-wal", "empty"),
         ("-journal", "present"),
         ("-journal", "unavailable"),
         ("", "ready"),
@@ -1041,6 +1111,8 @@ def test_locate_source_readiness(tmp_path, monkeypatch, capsys, suffix, status):
     for ending in ("", "-wal", "-shm"):
         Path(f"{source}{ending}").write_text("PRIVATE_BYTES")
     fault = Path(f"{source}{suffix}")
+    if suffix == "-wal" and status in {"multiple_links", "unreadable"}:
+        fault.write_bytes(b"")
     _set_source_fault(fault, data, status, monkeypatch)
 
     phases = []
@@ -1066,7 +1138,7 @@ def test_locate_source_readiness(tmp_path, monkeypatch, capsys, suffix, status):
         "-shm": "shm_status",
         "-journal": "rollback_journal_status",
     }
-    ready = status == "ready"
+    ready = status == "ready" or (suffix, status) == ("-wal", "empty")
     expected = {
         "candidate_ready": ready,
         "source_wal_read_only": ready,

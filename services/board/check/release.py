@@ -57,6 +57,7 @@ FLAGS = (
     "history_matches",
     "candidate_gate_passed",
     "idempotent",
+    "source_wal_mode_verified",
 )
 
 THRESHOLDS = (
@@ -625,11 +626,11 @@ def _source_file_status(path):
         _no_symlinks(path, "source_files")
         if not stat.S_ISREG(info.st_mode):
             return "not_regular"
-        if info.st_size <= 0:
-            return "empty"
         if info.st_nlink != 1:
             return "multiple_links"
-        return "ready" if os.access(path, os.R_OK) else "unreadable"
+        if not os.access(path, os.R_OK):
+            return "unreadable"
+        return "empty" if info.st_size == 0 else "ready"
     except CheckFailed:
         return "symlink"
     except FileNotFoundError:
@@ -661,7 +662,10 @@ def _source_readiness(source):
 
 def _require_source_ready(readiness):
     require(
-        all(status in {"ready", "absent"} for status in readiness.values()),
+        readiness["database_status"] == "ready"
+        and readiness["wal_status"] in {"ready", "empty"}
+        and readiness["shm_status"] == "ready"
+        and readiness["rollback_journal_status"] == "absent",
         "source_files",
     )
 
@@ -996,15 +1000,13 @@ def _verify_snapshot(target, work):
     return {
         **counts,
         **dict.fromkeys(FLAGS, True),
-        "source_wal_used": True,
         "candidate_thresholds": dict.fromkeys(THRESHOLDS, True),
     }
 
 
 def _validate_report(report, revision):
     require(
-        set(report)
-        == {*COUNTS, *FLAGS, "revision", "source_wal_used", "candidate_thresholds"},
+        set(report) == {*COUNTS, *FLAGS, "revision", "candidate_thresholds"},
         "report_allowlist",
     )
     require(
@@ -1014,7 +1016,7 @@ def _validate_report(report, revision):
         "report_allowlist",
     )
     require(
-        all(report[key] is True for key in (*FLAGS, "source_wal_used")),
+        all(report[key] is True for key in FLAGS),
         "report_allowlist",
     )
     thresholds = report["candidate_thresholds"]
