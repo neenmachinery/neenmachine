@@ -271,7 +271,9 @@ export async function composeCluster(request: ComposeRequest, context: ComposeCo
       const frame = elements.find(e => e.id === arrow.frameId)
       const spots = segments(route.points).flatMap(([p, q]) => {
         const x = (p[0] + q[0] - label.width) / 2, y = (p[1] + q[1] - label.height) / 2
-        return [[x, Math.min(p[1], q[1]) - label.height - 12], [x, Math.max(p[1], q[1], bottom(a), bottom(b)) + 24], [Math.max(p[0], q[0], right(a), right(b)) + 24, y], [Math.min(p[0], q[0], a.x, b.x) - label.width - 24, y]]
+        const vertical = [[Math.max(p[0], q[0], right(a), right(b)) + 24, y], [Math.min(p[0], q[0], a.x, b.x) - label.width - 24, y]]
+        const horizontal = [[x, Math.min(p[1], q[1]) - label.height - 12], [x, Math.max(p[1], q[1], bottom(a), bottom(b)) + 24]]
+        return Math.abs(p[0] - q[0]) > Math.abs(p[1] - q[1]) ? [...horizontal, ...vertical] : [...vertical, ...horizontal]
       }).map(([x, y]) => ({ x: Math.round(x), y: Math.round(y), width: label.width, height: label.height }))
       const spot = spots.find(spot => (!frame || within(spot, frame)) && !elements.some(e => e.type !== 'frame' && e.type !== 'arrow' && overlap(expand(spot, 12), expand(e, 12))) && !routes.some(route => segments(route).some(([p, q]) => hits(p, q, expand(spot, 4)))))
       record('connection_label_slots', [item.id], Number(Boolean(spot)), 1)
