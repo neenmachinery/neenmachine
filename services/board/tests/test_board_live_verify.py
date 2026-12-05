@@ -1,7 +1,13 @@
 import asyncio
 import json
 import runpy
+import shutil
+import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from threading import Thread
 
 import pytest
 from httpx2 import AsyncByteStream, AsyncClient, MockTransport, Response
@@ -26,6 +32,143 @@ def live_log(tmp_path):
     }
     path.write_text(json.dumps(entry) + "\n")
     return path, now - timedelta(seconds=1), entry
+
+
+@pytest.fixture
+def unhealthy_board():
+    requests: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            self.send_response(503)
+            self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}", requests
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+@pytest.fixture
+def verifier_cli(tmp_path):
+    # Run the same script with an isolated checkout root and environment.
+    script = tmp_path / "services/board/check/release.py"
+    script.parent.mkdir(parents=True)
+    shutil.copyfile(DRIVER, script)
+
+    def run(*args: str, **env: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-I", str(script), "live-verify", *args],
+            env={"HOME": str(tmp_path), **env},
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+
+    return run
+
+
+@pytest.mark.parametrize(
+    ("dotenv_text", "exports", "receipt", "failure"),
+    (
+        (
+            'export NM_LOG_DIR="{root}/logs with spaces" # comment',
+            {},
+            "logs with spaces",
+            "health",
+        ),
+        (
+            'NM_LOG_DIR="{root}/unused"',
+            {"NM_LOG_DIR": "{root}/logs with spaces"},
+            "logs with spaces",
+            "health",
+        ),
+        (
+            'NM_LOG_DIR="{root}/logs with spaces"',
+            {"NM_HOME": "{root}/config with spaces"},
+            "logs with spaces",
+            "health",
+        ),
+        (None, {}, ".neenmachine/logs", "health"),
+        ('NM_LOG_DIR="{root}/private', {}, None, "live_config"),
+        ('NM_LOG_DIR="{root}/missing log"', {}, None, "startup_log"),
+        (None, {}, None, "startup_log"),
+    ),
+)
+def test_live_verify_cli_config(
+    live_log,
+    tmp_path,
+    unhealthy_board,
+    verifier_cli,
+    dotenv_text,
+    exports,
+    receipt,
+    failure,
+):
+    path, since, _ = live_log
+    env = {key: value.format(root=tmp_path) for key, value in exports.items()}
+    config_root = Path(env.get("NM_HOME", tmp_path))
+    config_root.mkdir(exist_ok=True)
+    if dotenv_text is not None:
+        (config_root / ".env").write_text(dotenv_text.format(root=tmp_path) + "\n")
+    if receipt is not None:
+        log_dir = tmp_path / receipt
+        log_dir.mkdir(parents=True)
+        path.rename(log_dir / "board.log")
+
+    origin, requests = unhealthy_board
+    result = verifier_cli("--origin", origin, "--since", since.isoformat(), **env)
+    # Reaching the synthetic health check proves the configured receipt was read.
+    assert result.stderr == f"release check failed: {failure}\n"
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert requests == (["/board/healthz"] if failure == "health" else [])
+
+
+@pytest.mark.parametrize(
+    ("args", "failure", "code"),
+    (
+        (
+            ("--log", "/private/board.log", "--since", "2026-12-05T12:00:00"),
+            "command_arguments (see --help)",
+            2,
+        ),
+        (
+            (
+                "--origin",
+                "http://127.0.0.1:1/private",
+                "--since",
+                "2026-12-05T12:00:00Z",
+            ),
+            "live_arguments",
+            1,
+        ),
+        (
+            ("--origin", "http://127.0.0.1:1", "--since", "2026-12-05T12:00:00+01:00"),
+            "live_arguments",
+            1,
+        ),
+        (
+            ("--origin", "http://127.0.0.1:1", "--since", "2026-12-05T12:00:00"),
+            "live_arguments",
+            1,
+        ),
+    ),
+)
+def test_live_verify_cli_rejects_invalid_arguments(verifier_cli, args, failure, code):
+    result = verifier_cli(*args)
+    assert result.stderr == f"release check failed: {failure}\n"
+    assert result.returncode == code
+    assert result.stdout == ""
 
 
 @pytest.mark.parametrize("invalid", ("stale", "duplicate", "ids", "statuses", "cap"))
@@ -73,9 +216,11 @@ class Watch(AsyncByteStream):
         "presence_history",
     ),
 )
-def test_live_verify_http_contract_and_presence_cleanup(live_log, failure):
+def test_live_verify_http_contract_and_presence_cleanup(live_log, failure, monkeypatch):
     driver = runpy.run_path(str(DRIVER))
     path, since, _ = live_log
+    monkeypatch.setenv("NM_HOME", str(path.parent))
+    monkeypatch.setenv("NM_LOG_DIR", str(path.parent))
     seen = set()
     offsets = []
     mutations = []
@@ -172,7 +317,7 @@ def test_live_verify_http_contract_and_presence_cleanup(live_log, failure):
         async with AsyncClient(
             transport=MockTransport(respond), base_url="http://127.0.0.1"
         ) as client:
-            return await driver["_live_verify"](client, path, since)
+            return await driver["_live_verify"](client, since)
 
     if failure:
         with pytest.raises(driver["CheckFailed"], match=f"^{failure}$"):
