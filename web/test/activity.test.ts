@@ -4,6 +4,16 @@ import { listSkips, selectId, stepTo } from '../src/ListDetail'
 import { kindUnder, mergeNewest, prTab, readFilters, seekMore } from '../src/pages/activity'
 import { listStep, typeahead } from '../src/ui'
 
+test('notice imports without a document event listener', () => {
+  // A fresh process isolates both the partial document and the notice module cache.
+  const { exitCode, stderr } = Bun.spawnSync([process.execPath, '-e', `
+    await import(${JSON.stringify(import.meta.resolve('sonner'))})
+    globalThis.document = { querySelector: () => null }
+    await import(${JSON.stringify(new URL('../src/notice.tsx', import.meta.url).href)})
+  `])
+  expect({ exitCode, error: stderr.toString() }).toEqual({ exitCode: 0, error: '' })
+})
+
 const event = (id: number, minute: number) => ({
   id, source: 'github' as const, kind: 'push', title: `e${id}`, url: null, scope: null, actor: null,
   occurred_at: `2026-12-01T10:${String(minute).padStart(2, '0')}:00Z`,
