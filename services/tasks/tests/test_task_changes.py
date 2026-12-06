@@ -80,19 +80,19 @@ def test_every_mutation_appends_one_change_per_entity(client):
     storage.update_ticket("NM-1", TicketPatch(version=1, status="done"), LOCAL)
     added = storage.add_comment("NM-1", "hi", LOCAL)
     storage.update_arc(arc["id"], ArcPatch(version=1, title="renamed"), LOCAL)
-    storage.delete_arc(arc["id"], 2)
+    storage.trash_arc(arc["id"], 2, LOCAL)
     doc = storage.create_doc("NM", DocCreate(title="doc"), LOCAL)
     doc = storage.update_doc(
         doc["id"], DocPatch(updated_at=doc["updated_at"], title="d2"), LOCAL
     )
-    storage.delete_doc(doc["id"], doc["updated_at"])
+    storage.trash_doc(doc["id"], doc["updated_at"], LOCAL)
     storage.update_project("NM", ProjectPatch(version=1, name="M2"), LOCAL)
     storage.create_ticket("NM", TicketCreate(title="two"), LOCAL)
     storage.add_comment("NM-2", "kept until the project goes", LOCAL)
-    storage.delete_ticket("NM-1", 3)
+    storage.trash_ticket("NM-1", 3, LOCAL)
     storage.create_doc("NM", DocCreate(title="doc 2"), LOCAL)
     storage.create_arc("NM", ArcCreate(title="arc 2"), LOCAL)
-    storage.delete_project("NM", 2, LOCAL)
+    storage.trash_project("NM", 2, LOCAL)
 
     items, cursor = drain(client, 0)
     assert [c["id"] for c in items] == list(range(1, len(items) + 1))
@@ -105,28 +105,26 @@ def test_every_mutation_appends_one_change_per_entity(client):
         ("comment", "create", None),
         ("ticket", "update", 3),
         ("arc", "update", 2),
-        ("ticket", "update", 3),  # unassigned by the arc delete
-        ("arc", "delete", None),
+        ("arc", "trash", None),  # its ticket keeps arc_id and shows unassigned
         ("doc", "create", None),
         ("doc", "update", None),
-        ("doc", "delete", None),
+        ("doc", "trash", None),
         ("project", "update", 2),
         ("ticket", "create", 1),
         ("comment", "create", None),
         ("ticket", "update", 2),
-        ("comment", "delete", None),  # NM-1's comment goes with it
-        ("ticket", "delete", None),
+        ("ticket", "trash", None),  # NM-1's comment stays with it in Trash
         ("doc", "create", None),
         ("arc", "create", 1),
-        ("comment", "delete", None),
-        ("ticket", "delete", None),
-        ("doc", "delete", None),
-        ("arc", "delete", None),
-        ("project", "delete", None),
+        ("ticket", "trash", None),  # the project takes only its active children
+        ("doc", "trash", None),
+        ("arc", "trash", None),
+        ("project", "trash", None),
     ]
     assert {c["project_id"] for c in items} == {project["id"]}
-    assert items[2]["entity_id"] == ticket["id"] == items[7]["entity_id"]
-    assert items[4]["entity_id"] == added["comment"]["id"] == items[16]["entity_id"]
+    assert items[2]["entity_id"] == ticket["id"] == items[15]["entity_id"]
+    assert items[1]["entity_id"] == arc["id"] == items[7]["entity_id"]
+    assert added["comment"]["id"] == items[4]["entity_id"]
     assert all(c["occurred_at"].endswith("Z") for c in items)
 
 
@@ -137,25 +135,25 @@ WRITES = {
     "project update": lambda ids: storage.update_project(
         "NM", ProjectPatch(version=1, name="x"), LOCAL
     ),
-    "project delete": lambda ids: storage.delete_project("NM", 1, LOCAL),
+    "project delete": lambda ids: storage.trash_project("NM", 1, LOCAL),
     "arc create": lambda ids: storage.create_arc("NM", ArcCreate(title="a"), LOCAL),
     "arc update": lambda ids: storage.update_arc(
         ids["arc"], ArcPatch(version=1, title="b"), LOCAL
     ),
-    "arc delete": lambda ids: storage.delete_arc(ids["arc"], 1),
+    "arc delete": lambda ids: storage.trash_arc(ids["arc"], 1, LOCAL),
     "ticket create": lambda ids: storage.create_ticket(
         "NM", TicketCreate(title="t", labels=["x"]), LOCAL
     ),
     "ticket update": lambda ids: storage.update_ticket(
         "NM-1", TicketPatch(version=2, title="u", labels=["y"]), LOCAL
     ),
-    "ticket delete": lambda ids: storage.delete_ticket("NM-1", 2),
+    "ticket delete": lambda ids: storage.trash_ticket("NM-1", 2, LOCAL),
     "comment create": lambda ids: storage.add_comment("NM-1", "c", LOCAL),
     "doc create": lambda ids: storage.create_doc("NM", DocCreate(title="d"), LOCAL),
     "doc update": lambda ids: storage.update_doc(
         ids["doc"], DocPatch(updated_at=ids["doc_at"], title="e"), LOCAL
     ),
-    "doc delete": lambda ids: storage.delete_doc(ids["doc"], ids["doc_at"]),
+    "doc delete": lambda ids: storage.trash_doc(ids["doc"], ids["doc_at"], LOCAL),
     "view create": lambda ids: storage.create_view(ViewCreate(name="w"), LOCAL),
     "view update": lambda ids: storage.update_view(
         "v", ViewPatch(version=1, name="renamed"), LOCAL
@@ -334,10 +332,10 @@ def test_changes_leave_the_activity_outbox_and_its_poller_unchanged(
     arc = storage.create_arc("NM", ArcCreate(title="a"), LOCAL)
     storage.update_arc(arc["id"], ArcPatch(version=1, title="b"), LOCAL)
     doc = storage.create_doc("NM", DocCreate(title="d"), LOCAL)
-    storage.delete_doc(doc["id"], doc["updated_at"])
+    storage.trash_doc(doc["id"], doc["updated_at"], LOCAL)
     storage.update_project("NM", ProjectPatch(version=1, name="M"), LOCAL)
     storage.update_ticket("NM-1", TicketPatch(version=3, title="renamed"), LOCAL)
-    storage.delete_arc(arc["id"], 2)
+    storage.trash_arc(arc["id"], 2, LOCAL)
     view = storage.create_view(ViewCreate(name="mine"), LOCAL)
     storage.update_view(
         view["id"], ViewPatch(version=1, filter={"view": "active"}), LOCAL
@@ -396,7 +394,7 @@ def test_restore_rows_carry_the_current_version(client):
     storage.create_ticket("NM", TicketCreate(title="one"), LOCAL)
     after = read(client, CHANGES)["next_cursor"]
     storage.update_ticket("NM-1", TicketPatch(version=1, title="two"), LOCAL)
-    batch = client.post(f"{API}/tickets/NM-1/trash", params={"version": 2}).json()
+    batch = client.delete(f"{API}/tickets/NM-1", params={"version": 2}).json()
     client.post(f"{API}/trash/{batch['id']}/restore")
     page = read(client, CHANGES, after=after)
     assert shape(page["items"]) == [

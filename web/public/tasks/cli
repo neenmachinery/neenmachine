@@ -19,16 +19,14 @@ ARC_STATUSES = ("planned", "active", "done", "canceled")
 COMMANDS = """commands (use tk RESOURCE COMMAND --help for all options):
   configure SERVER_URL
   project list [--all] | show KEY | create KEY NAME | edit KEY
-  project archive KEY | unarchive KEY | rm KEY --yes | trash KEY
-  arc list PROJECT | show ID | create PROJECT TITLE | edit ID | delete ID --yes
-  arc trash ID
+  project archive KEY | unarchive KEY | delete KEY --yes
+  arc list PROJECT | show ID | create PROJECT TITLE | edit ID | delete ID
   ticket list [--project KEY] [--arc ID] [--view active|history] [--cursor C]
   ticket list --view-name NAME [--cursor C]
   ticket show KEY | create PROJECT TITLE | edit KEY
   ticket comment KEY (--body TEXT | --body-file PATH) | comments KEY | delete KEY
-  ticket trash KEY
   ticket bulk-edit KEY... [--status S] [--priority P] [--arc ID | --no-arc]
-  doc list PROJECT | show ID | create PROJECT TITLE | edit ID | delete ID | trash ID
+  doc list PROJECT | show ID | create PROJECT TITLE | edit ID | delete ID
   view list | show NAME | create NAME | edit NAME [--name NEW] | delete NAME
   trash list [--search TEXT] | restore ID | purge ID --yes
 
@@ -42,9 +40,10 @@ COMMANDS = """commands (use tk RESOURCE COMMAND --help for all options):
   a view is a saved ticket filter, named by its name (any case) or ID. view
   create/edit accept the ticket list filters; edit with any filter replaces
   the whole filter. ticket list --view-name lists that view's tickets.
-  trash moves an item to trash as one batch (a project takes its active arcs,
-  tickets, and docs with it); trash restore ID brings back that batch only.
-  trash purge deletes a batch permanently. delete and rm stay permanent."""
+  delete moves a project, arc, ticket, or doc to trash as one batch (a project
+  takes its active arcs, tickets, and docs with it) and prints the batch ID;
+  trash restore ID brings back that batch only. trash purge deletes a batch
+  permanently. view delete is permanent."""
 
 
 class Failure(Exception):
@@ -76,10 +75,10 @@ def parser():
     groups = root.add_subparsers(dest="resource", required=True)
     groups.add_parser("configure").add_argument("origin", metavar="SERVER_URL")
     for resource, commands in {
-        "project": "list show create edit archive unarchive rm trash",
-        "arc": "list show create edit delete trash",
-        "ticket": "list show create edit bulk-edit comment comments delete trash",
-        "doc": "list show create edit delete trash",
+        "project": "list show create edit archive unarchive delete",
+        "arc": "list show create edit delete",
+        "ticket": "list show create edit bulk-edit comment comments delete",
+        "doc": "list show create edit delete",
         "view": "list show create edit delete",
         "trash": "list restore purge",
     }.items():
@@ -154,7 +153,7 @@ def parser():
                 body.add_argument(
                     "--body-file", metavar="PATH", help="read UTF-8; - reads stdin"
                 )
-            if action in {"rm", "purge"} or (resource == "arc" and action == "delete"):
+            if action == "purge" or (resource == "project" and action == "delete"):
                 p.add_argument("--yes", action="store_true", required=True)
     return root
 
@@ -529,7 +528,7 @@ def execute(args, config):
             "PATCH", "/tickets", payload={"tickets": tickets, "changes": options}
         )
 
-    deleting = action in {"rm", "delete", "trash"}
+    deleting = action == "delete"
     if action in {"archive", "unarchive"}:
         options["archived"] = action == "archive"
     edits = {
@@ -569,12 +568,14 @@ def execute(args, config):
             )
     except (KeyError, TypeError, ValueError):
         raise bad_response(200) from None
-    if action == "trash":
-        return client.request("POST", f"{item}/trash", query={token: precondition})
-    if deleting:
+    if deleting and resource == "view":
         client.request("DELETE", item, query={token: precondition})
-        name = current.get("key", current.get("name", current.get("id", identifier)))
-        return {"deleted": name}
+        return {"deleted": current.get("name", identifier)}
+    if deleting:
+        batch = client.request("DELETE", item, query={token: precondition})
+        if not isinstance(batch, dict) or not isinstance(batch.get("id"), str):
+            raise bad_response(200)
+        return {**batch, "restore": f"tk trash restore {batch['id']}"}
     return client.request("PATCH", item, payload={token: precondition, **options})
 
 
@@ -593,8 +594,11 @@ def comment_line(comment):
 def human(args, result):
     if args.resource == "configure":
         return f"configured {result['configured']}"
-    if args.action in {"delete", "rm"}:
+    if args.action == "delete" and args.resource == "view":
         return f"deleted {result['deleted']}"
+    if args.action == "delete":
+        name = result["key"] or result["title"]
+        return f"moved {name} to trash. undo: {result['restore']}"
     if args.action == "purge":
         return f"purged {result['purged']}"
     if args.action == "comment":

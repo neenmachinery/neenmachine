@@ -496,39 +496,6 @@ def update_project(key, payload: ProjectPatch, author: Author):
         return current()
 
 
-def delete_project(key, version, author: Author):
-    with _transaction(write=True) as db:
-        row = _project(db, key)
-        _check(row["version"], version, key, lambda: _project_detail(db, key))
-        now = _now(row["updated_at"])
-        for entity_type, source in (
-            ("comment", _COMMENTS_OF_TICKETS + " WHERE t.project_id = ?"),
-            ("ticket", "SELECT id, project_id FROM tickets WHERE project_id = ?"),
-            ("doc", "SELECT id, project_id FROM docs WHERE project_id = ?"),
-            ("arc", "SELECT id, project_id FROM arcs WHERE project_id = ?"),
-        ):
-            _changes(db, entity_type, "delete", source, (row["id"],), now)
-        # Children trashed on their own go with the project, and so do their batches.
-        db.execute(
-            """DELETE FROM task_trash_batches WHERE id IN (
-                SELECT trash_batch_id FROM arcs WHERE project_id = :p
-                UNION SELECT trash_batch_id FROM tickets WHERE project_id = :p
-                UNION SELECT trash_batch_id FROM docs WHERE project_id = :p)""",
-            {"p": row["id"]},
-        )
-        db.execute("DELETE FROM tickets WHERE project_id = ?", (row["id"],))
-        db.execute("DELETE FROM docs WHERE project_id = ?", (row["id"],))
-        db.execute("DELETE FROM arcs WHERE project_id = ?", (row["id"],))
-        db.execute("DELETE FROM events WHERE project_key = ?", (key,))
-        result = db.execute(
-            "UPDATE projects SET deleted_at = ? WHERE id = ? AND version = ? AND deleted_at IS NULL",
-            (now, row["id"], version),
-        )
-        _conditional(result, key, lambda: _project_detail(db, key))
-        _change(db, "project", row["id"], row["id"], "delete", now)
-        _event(db, "project_deleted", f"deleted project {key}", key, author, now)
-
-
 _PROJECT_REF = "p.id AS ref_id, p.key AS ref_key, p.name AS ref_name"
 _ARC_ROW_COLUMNS = """a.id, a.project_id, a.title, a.description, a.status, a.version,
     a.created_at, a.updated_at, a.created_by, a.created_login, a.updated_by, a.updated_login"""
@@ -628,26 +595,6 @@ def update_arc(arc_id, payload: ArcPatch, author: Author):
         )
         _change(db, "arc", arc_id, row["project_id"], "update", now, values["version"])
         return current()
-
-
-def delete_arc(arc_id, version):
-    with _transaction(write=True) as db:
-        row = _arc(db, arc_id)
-        now = _now()
-        # Deleting the arc unassigns its tickets (ON DELETE SET NULL) without a version bump.
-        _changes(
-            db,
-            "ticket",
-            "update",
-            "SELECT id, project_id, version FROM tickets WHERE arc_id = ?",
-            (row["id"],),
-            now,
-        )
-        result = db.execute(
-            "DELETE FROM arcs WHERE id = ? AND version = ?", (row["id"], version)
-        )
-        _conditional(result, arc_id, lambda: _arc_resource(_arc(db, arc_id)))
-        _change(db, "arc", row["id"], row["project_id"], "delete", now)
 
 
 _HUMAN_KEY = "p.key || '-' || t.number"
@@ -972,25 +919,6 @@ def _bulk_patch(db, row, version, changes: BulkTicketChanges):
         raise TaskError(422, "invalid_request", detail) from None
 
 
-def delete_ticket(key, version):
-    with _transaction(write=True) as db:
-        row = _ticket(db, key)
-        now = _now()
-        _changes(
-            db,
-            "comment",
-            "delete",
-            _COMMENTS_OF_TICKETS + " WHERE t.id = ?",
-            (row["id"],),
-            now,
-        )
-        result = db.execute(
-            "DELETE FROM tickets WHERE id = ? AND version = ?", (row["id"], version)
-        )
-        _conditional(result, key, lambda: _ticket_resource(db, _ticket(db, key)))
-        _change(db, "ticket", row["id"], row["project_id"], "delete", now)
-
-
 _DOC_ROW_COLUMNS = """d.id, d.project_id, d.title, d.body, d.created_at, d.updated_at,
     d.created_by, d.created_login, d.updated_by, d.updated_login"""
 _DOC_COLUMNS = f"{_DOC_ROW_COLUMNS}, {_PROJECT_REF}"
@@ -1070,16 +998,6 @@ def update_doc(doc_id, payload: DocPatch, author: Author):
         _conditional(result, doc_id, lambda: _doc_resource(_doc(db, doc_id)))
         _change(db, "doc", doc_id, row["project_id"], "update", now)
         return _doc_resource(_doc(db, doc_id))
-
-
-def delete_doc(doc_id, updated_at):
-    with _transaction(write=True) as db:
-        row = _doc(db, doc_id)
-        result = db.execute(
-            "DELETE FROM docs WHERE id = ? AND updated_at = ?", (row["id"], updated_at)
-        )
-        _conditional(result, doc_id, lambda: _doc_resource(_doc(db, doc_id)))
-        _change(db, "doc", row["id"], row["project_id"], "delete", _now())
 
 
 def _comment_resource(row):
@@ -1520,9 +1438,6 @@ def purge_trash(now=None):
 # The cache change feed, separate from the activity outbox (`events`): every mutation appends one
 # row per entity it creates, updates or deletes, in the mutation's own transaction.
 _CHANGE_COLUMNS = "entity_type, entity_id, project_id, op, version, occurred_at"
-_COMMENTS_OF_TICKETS = (
-    "SELECT c.id, t.project_id FROM comments c JOIN tickets t ON t.id = c.ticket_id"
-)
 
 
 def _change(db, entity_type, entity_id, project_id, op, now, version=None):

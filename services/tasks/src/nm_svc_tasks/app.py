@@ -176,10 +176,10 @@ def update_project(key: str, payload: ProjectPatch, author: Actor):
     return storage.update_project(key.strip().upper(), payload, author)
 
 
-@api.delete("/projects/{key}", status_code=204)
+# Delete moves to Trash: each DELETE returns the trash batch that restore takes.
+@api.delete("/projects/{key}")
 def delete_project(key: str, version: Version, author: Actor):
-    storage.delete_project(key.strip().upper(), version, author)
-    return Response(status_code=204)
+    return storage.trash_project(key.strip().upper(), version, author)
 
 
 @api.get("/projects/{project_key}/arcs")
@@ -214,10 +214,9 @@ def update_arc(arc_id: str, payload: ArcPatch, author: Actor):
     return storage.update_arc(arc_id.strip(), payload, author)
 
 
-@api.delete("/arcs/{arc_id}", status_code=204)
-def delete_arc(arc_id: str, version: Version):
-    storage.delete_arc(arc_id.strip(), version)
-    return Response(status_code=204)
+@api.delete("/arcs/{arc_id}")
+def delete_arc(arc_id: str, version: Version, author: Actor):
+    return storage.trash_arc(arc_id.strip(), version, author)
 
 
 @api.get("/tickets")
@@ -291,10 +290,9 @@ def update_ticket(key: str, payload: TicketPatch, author: Actor):
     return storage.update_ticket(key.strip().upper(), payload, author)
 
 
-@api.delete("/tickets/{key}", status_code=204)
+@api.delete("/tickets/{key}")
 def delete_ticket(key: str, version: Version, author: Actor):
-    storage.delete_ticket(key.strip().upper(), version)
-    return Response(status_code=204)
+    return storage.trash_ticket(key.strip().upper(), version, author)
 
 
 @api.get("/tickets/{key}/comments")
@@ -327,10 +325,9 @@ def update_doc(doc_id: str, payload: DocPatch, author: Actor):
     return storage.update_doc(doc_id.strip(), payload, author)
 
 
-@api.delete("/docs/{doc_id}", status_code=204)
+@api.delete("/docs/{doc_id}")
 def delete_doc(doc_id: str, updated_at: str, author: Actor):
-    storage.delete_doc(doc_id.strip(), updated_at)
-    return Response(status_code=204)
+    return storage.trash_doc(doc_id.strip(), updated_at, author)
 
 
 @api.get("/views")
@@ -358,27 +355,6 @@ def update_view(ref: str, payload: ViewPatch, author: Actor):
 def delete_view(ref: str, version: Version):
     storage.delete_view(ref, version)
     return Response(status_code=204)
-
-
-# Trash without activation: DELETE routes stay hard deletes until the web restore surface ships.
-@api.post("/projects/{key}/trash")
-def trash_project(key: str, version: Version, author: Actor):
-    return storage.trash_project(key.strip().upper(), version, author)
-
-
-@api.post("/arcs/{arc_id}/trash")
-def trash_arc(arc_id: str, version: Version, author: Actor):
-    return storage.trash_arc(arc_id.strip(), version, author)
-
-
-@api.post("/tickets/{key}/trash")
-def trash_ticket(key: str, version: Version, author: Actor):
-    return storage.trash_ticket(key.strip().upper(), version, author)
-
-
-@api.post("/docs/{doc_id}/trash")
-def trash_doc(doc_id: str, updated_at: str, author: Actor):
-    return storage.trash_doc(doc_id.strip(), updated_at, author)
 
 
 @api.get("/trash")

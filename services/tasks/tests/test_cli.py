@@ -45,6 +45,24 @@ ARC = {
     "version": 2,
     "progress": {"done": 1, "total": 3},
 }
+
+
+def batch(root_type, key, title):
+    """A trash batch as DELETE returns it, and what tk prints for it."""
+    entry = {
+        "id": "e" * 32,
+        "root_type": root_type,
+        "root_id": "f" * 32,
+        "deleted_at": STAMP,
+        "deleted_by": {"name": "zeta", "login": None},
+        "title": title,
+        "key": key,
+        "project": {"id": "1" * 32, "key": "NM", "name": "Machine"},
+        "counts": {"arcs": 0, "tickets": 0, "docs": 0},
+    }
+    return entry, {**entry, "restore": f"tk trash restore {'e' * 32}"}
+
+
 COMMENT = {
     "id": "b" * 32,
     "author": {"name": "zeta", "login": None},
@@ -215,14 +233,15 @@ class TestCLI(unittest.TestCase):
             self.expect(
                 "PATCH", "/projects/NM", author="zeta", body={"version": i, **body}
             )
-        refusal = self.tk("project", "rm", "NM", flags=["--server", self.url])
+        refusal = self.tk("project", "delete", "NM", flags=["--server", self.url])
         self.assertEqual((refusal.returncode, refusal.stdout), (2, ""))
         self.assertIn("--yes", refusal.stderr)
         self.assertIn("fix:", refusal.stderr)
         self.assertFalse(self.requests)
-        self.replies.extend([(200, {**PROJECT, "version": 10}), (204, None)])
+        trashed, printed = batch("project", "NM", "Machine")
+        self.replies.extend([(200, {**PROJECT, "version": 10}), (200, trashed)])
         self.assertEqual(
-            self.json_result(self.tk("project", "rm", "NM", "--yes")), {"deleted": "NM"}
+            self.json_result(self.tk("project", "delete", "NM", "--yes")), printed
         )
         self.expect("GET", "/projects/NM")
         self.expect("DELETE", "/projects/NM?version=10", author="zeta")
@@ -313,7 +332,12 @@ class TestCLI(unittest.TestCase):
         }
         changed = {**TICKET, **edits, "version": 4}
         self.replies.extend(
-            [(200, TICKET), (200, changed), (200, changed), (204, None)]
+            [
+                (200, TICKET),
+                (200, changed),
+                (200, changed),
+                (200, batch("ticket", "NM-12", "Ship tracker")[0]),
+            ]
         )
         self.assertEqual(
             self.json_result(
@@ -351,7 +375,8 @@ class TestCLI(unittest.TestCase):
             "PATCH", "/tickets/NM-12", author="zeta", body={"version": 3, **edits}
         )
         self.assertEqual(
-            self.json_result(self.tk("ticket", "delete", "NM-12")), {"deleted": "NM-12"}
+            self.json_result(self.tk("ticket", "delete", "NM-12")),
+            batch("ticket", "NM-12", "Ship tracker")[1],
         )
         self.expect("GET", "/tickets/NM-12")
         self.expect("DELETE", "/tickets/NM-12?version=4", author="zeta")
@@ -384,7 +409,10 @@ class TestCLI(unittest.TestCase):
             "body": "",
             "updated_at": "2026-12-01T12:10:00+00:00",
         }
-        self.replies.extend([(200, DOC), (200, updated), (200, updated), (204, None)])
+        trashed = batch("doc", None, "Modern design")[0]
+        self.replies.extend(
+            [(200, DOC), (200, updated), (200, updated), (200, trashed)]
+        )
         self.assertEqual(
             self.json_result(
                 self.tk(
@@ -405,7 +433,11 @@ class TestCLI(unittest.TestCase):
         )
         self.assertEqual(
             (output.returncode, output.stdout, output.stderr),
-            (0, f"deleted {DOC['id']}\n", ""),
+            (
+                0,
+                f"moved Modern design to trash. undo: tk trash restore {'e' * 32}\n",
+                "",
+            ),
         )
         self.expect("GET", path)
         self.expect(
@@ -414,7 +446,7 @@ class TestCLI(unittest.TestCase):
             author="zeta",
         )
 
-    def test_trash_commands_send_the_read_precondition_and_batch_ids(self):
+    def test_trash_commands_send_batch_ids(self):
         entry = {
             "id": "e" * 32,
             "root_type": "ticket",
@@ -426,17 +458,6 @@ class TestCLI(unittest.TestCase):
             "project": {"id": "1" * 32, "key": "NM", "name": "Machine"},
             "counts": {"arcs": 0, "tickets": 1, "docs": 0},
         }
-        self.replies.extend([(200, TICKET), (200, entry), (200, DOC), (200, entry)])
-        self.assertEqual(self.json_result(self.tk("ticket", "trash", "NM-12")), entry)
-        self.expect("GET", "/tickets/NM-12")
-        self.expect("POST", "/tickets/NM-12/trash?version=3", author="zeta")
-        self.json_result(self.tk("doc", "trash", DOC["id"]))
-        self.expect("GET", f"/docs/{DOC['id']}")
-        self.expect(
-            "POST",
-            f"/docs/{DOC['id']}/trash?updated_at=2026-12-01T12%3A00%3A00.123456Z",
-            author="zeta",
-        )
         self.replies.extend([(200, page(entry)), (200, entry), (204, None)])
         output = self.tk(
             "trash", "list", "--search", "ship", flags=["--server", self.url]
@@ -546,7 +567,7 @@ class TestCLI(unittest.TestCase):
                 (200, ARC),
                 (200, {**ARC, "version": 3}),
                 (200, {**ARC, "version": 3}),
-                (204, None),
+                (200, batch("arc", None, "Hosted")[0]),
                 (200, tickets(TICKET)),
                 (201, TICKET),
                 (200, TICKET),
@@ -617,9 +638,10 @@ class TestCLI(unittest.TestCase):
             author="zeta",
             body={"title": "Hosted", "description": "New", "version": 2},
         )
-        assert self.json_result(self.tk("arc", "delete", ARC["id"], "--yes")) == {
-            "deleted": ARC["id"]
-        }
+        assert (
+            self.json_result(self.tk("arc", "delete", ARC["id"]))
+            == batch("arc", None, "Hosted")[1]
+        )
         self.expect("GET", f"/arcs/{ARC['id']}")
         self.expect("DELETE", f"/arcs/{ARC['id']}?version=3", author="zeta")
 
@@ -644,7 +666,6 @@ class TestCLI(unittest.TestCase):
         before = len(self.requests)
         for command in (
             ("arc", "edit", ARC["id"]),
-            ("arc", "delete", ARC["id"]),
             ("ticket", "edit", "NM-12", "--arc", ARC["id"], "--no-arc"),
         ):
             assert self.json_result(self.tk(*command), 2)["code"] == "usage"
