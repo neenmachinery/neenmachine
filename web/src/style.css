@@ -1213,6 +1213,10 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .content > main.tasks { display: flex; flex-direction: column; max-width: none; height: 100%; padding: 0; }
 .tasks .list-detail { flex: 1; min-height: 0; }
 .tasks .list-column { height: 100%; overflow: auto; }
+.tasks .page-header .page-actions > .button.primary { min-height: var(--target-pointer); }
+@media (any-pointer: coarse) {
+  .tasks .page-header .page-actions > .button.primary { min-height: var(--target-coarse); }
+}
 .tasks-views { display: flex; gap: 2px; }
 .tasks-views .button { min-width: var(--tasks-target); }
 :is(.tasks-views, .tasks .filter-bar) { --tasks-target: var(--target-pointer); }

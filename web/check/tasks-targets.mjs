@@ -17,6 +17,7 @@ const tickets = [1, 2].map(number => ({
 }))
 const responses = {
   '/tasks/api/projects': { items: [project], total: 1, limit: 50, offset: 0 },
+  '/tasks/api/projects/UX/docs': { items: [], total: 0, limit: 50, offset: 0 },
   '/tasks/api/tickets': { items: tickets, next_cursor: null, has_more: false },
   '/tasks/api/changes': { items: [], next_cursor: 0, has_more: false, reset_required: false },
 }
@@ -24,7 +25,7 @@ const failures = []
 for (const [engine, type] of Object.entries({ chromium, webkit })) {
   const browser = await type.launch()
   try {
-    for (const [width, hasTouch] of [[1440, false], [1440, true], [390, true], [320, false]]) {
+    for (const [width, hasTouch] of [[1440, false], [1440, true], [390, false], [390, true], [320, false], [320, true]]) {
       const page = await browser.newPage({ viewport: { width, height: 900 }, hasTouch, serviceWorkers: 'block' })
       await page.route('**/tasks/api/**', route => {
         const json = responses[new URL(route.request().url()).pathname]
@@ -34,7 +35,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       const row = page.getByRole('link', { name: /UX-1 ticket 1/ })
       await row.waitFor({ timeout: 5000 })
       const minimum = hasTouch || width <= 700 ? 44 : 40
-      const mode = `${engine}/${width}${hasTouch ? '/touch' : ''}`
+      const mode = `${engine}/${width}/${hasTouch ? 'coarse' : 'fine'}`
+      assert.ok(await page.evaluate(pointer => matchMedia(`(pointer: ${pointer})`).matches, hasTouch ? 'coarse' : 'fine'), `${mode}: expected primary pointer`)
       const targets = [
         ...await page.getByRole('navigation', { name: 'views' }).getByRole('link').all(),
         page.getByRole('button', { name: 'view: active', exact: true }),
@@ -64,6 +66,27 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           scrollWidth: list.scrollWidth, clientWidth: list.clientWidth,
         }))
         if (scrollWidth > clientWidth) failures.push(`${mode}: projects list scrollWidth ${scrollWidth}px exceeds clientWidth ${clientWidth}px`)
+      }
+      const createMinimum = hasTouch ? 44 : 40
+      for (const [view, name] of [['active', 'new ticket'], ['history', 'new ticket'], ['tickets', 'new ticket'], ['projects', 'new project'], ['docs&project=UX', 'new doc']]) {
+        await page.goto(`${base}/tasks?view=${view}`)
+        const create = page.getByRole('button', { name, exact: true })
+        const { height, hit, overlap, scrollWidth } = await create.evaluate(node => {
+          const { left, right, top, bottom, width, height } = node.getBoundingClientRect()
+          const midX = left + width / 2, midY = top + height / 2
+          const hit = [[midX, top + 1], [midX, bottom - 1], [left + 1, midY], [right - 1, midY]]
+            .every(([x, y]) => node.contains(document.elementFromPoint(x, y)))
+          const overlap = [...node.closest('header').querySelectorAll('h1, button, a')].some(other => {
+            if (other === node) return false
+            const rect = other.getBoundingClientRect()
+            return rect.width > 0 && rect.height > 0 && left < rect.right && right > rect.left && top < rect.bottom && bottom > rect.top
+          })
+          return { height, hit, overlap, scrollWidth: Math.max(document.body.scrollWidth, document.documentElement.scrollWidth) }
+        }, undefined, { timeout: 5000 })
+        const label = `${mode}/${view}: ${name}`
+        console.log(`${label}: ${height}px; edges ${hit ? 'hit' : 'miss'}; overlap ${overlap}; scrollWidth ${scrollWidth}px`)
+        if (height < createMinimum) failures.push(`${label} hit height ${height}px; expected at least ${createMinimum}px`)
+        if (!hit || overlap || scrollWidth > width) failures.push(`${label}: expected edge hits, no overlap, and no horizontal overflow`)
       }
       await page.close()
     }
