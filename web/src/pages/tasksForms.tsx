@@ -1,6 +1,8 @@
 import { Dialog } from '../Dialog'
-import { type FormEvent, type KeyboardEvent as KeyEvent, type RefObject, useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router'
+import { type FormEvent, type KeyboardEvent as KeyEvent, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Link, useLocation } from 'react-router'
+import { draftKey, hasSessionDraft, readSessionDraft, useDraftScope, useDraftUnload, useSessionDraft } from '../sessionDraft'
+import { Time } from '../Time'
 import { Markdown } from '../Markdown'
 import { ApiError, type Arc, arcStatuses, type ArcStatus, type Doc, failure, formatLinks, get, invalidField, isArc, isDoc, isPage, isProject, isTicket, type Page, parseLabels, parseLinks, priorities, type Priority, type Project, projectPath, request, type Status, statuses, type Ticket } from './tasksApi'
 import { pageSize, NEW, statusName, plural } from './tasksFilters'
@@ -11,6 +13,12 @@ export function useWrites(what: string, onGone: () => void) {
   const [error, setError] = useState('')
   const [conflict, setConflict] = useState<'changed' | 'reloaded' | null>(null)
   const form = useRef<HTMLFormElement>(null)
+  const refusedField = useRef<unknown>(undefined)
+  useLayoutEffect(() => {
+    if (busy || !refusedField.current) return
+    focusInvalid(form.current, refusedField.current)
+    refusedField.current = undefined
+  }, [busy])
   async function run(action: () => Promise<void>) {
     setBusy(true)
     setError('')
@@ -22,7 +30,7 @@ export function useWrites(what: string, onGone: () => void) {
       else if (error instanceof ApiError && error.status === 404 && error.code.endsWith('_not_found') && !form.current) onGone()
       else {
         setError(error instanceof ApiError && error.status === 404 ? `this ${what} was deleted. copy your draft if you need it.` : failure(error))
-        focusInvalid(form.current, error)
+        refusedField.current = error
       }
     }
     setBusy(false)
@@ -43,38 +51,113 @@ export const submitKey = (event: KeyEvent<HTMLFormElement>) => {
   event.currentTarget.requestSubmit()
 }
 
+const draftFields = {
+  ticket: ['title', 'body', 'status', 'priority', 'labels', 'links', 'project', 'arc_id'],
+  project: ['key', 'name', 'description'],
+  arc: ['title', 'description', 'status'],
+  doc: ['title', 'body'],
+  comment: ['body'],
+} as const
+
+type DraftKind = keyof typeof draftFields
+const taskKey = (route: string, kind: DraftKind, entity: string) => draftKey('task', route, `${kind}:${entity}`)
+function readTaskDraft(route: string, kind: DraftKind, entity: string) {
+  return readSessionDraft(taskKey(route, kind, entity), (input) => {
+    const values = input.values as Record<string, unknown> | undefined
+    const names: readonly string[] = draftFields[kind]
+    if (!values || typeof values !== 'object' || Array.isArray(values) ||
+      Object.keys(values).length !== names.length || names.some(name => typeof values[name] !== 'string')) return
+    if (kind === 'ticket' && (!statuses.some(value => value === values.status) || !priorities.some(value => value === values.priority))) return
+    if (kind === 'arc' && !arcStatuses.some(value => value === values.status)) return
+    return { values: Object.fromEntries(names.map(name => [name, values[name] as string])) }
+  })
+}
+
+export function hasTaskDraft(kind: DraftKind, entity: string, route = '/tasks') {
+  return hasSessionDraft(taskKey(route, kind, entity)) || !!readTaskDraft(route, kind, entity)
+}
+
+export function useTaskDraft(kind: DraftKind, entity: string, version: string | number, initial: Record<string, string>) {
+  const { pathname } = useLocation()
+  const base = String(version)
+  const slot = useSessionDraft(taskKey(pathname, kind, entity), () => readTaskDraft(pathname, kind, entity))
+  const stale = slot.record && slot.record.version !== base ? slot.record : undefined
+  const values = stale ? initial : slot.record?.values ?? initial
+  useDraftUnload(!!slot.record, slot.flush)
+  function change(fields: Record<string, string>) {
+    const latest = slot.get()
+    if (latest && latest.version !== base) return
+    slot.save({ values: { ...(latest?.values ?? initial), ...fields } }, base)
+  }
+  function input(event: FormEvent<HTMLElement>) {
+    const field = event.currentTarget as HTMLInputElement
+    if (Object.hasOwn(initial, field.name)) change({ [field.name]: field.value })
+  }
+  return { record: slot.record, clear: slot.clear, submitted: slot.submitted, values, stale, input, change, apply: () => { if (stale) slot.save({ values: stale.values }, base) } }
+}
+
+type TaskDraft = ReturnType<typeof useTaskDraft>
+export function DraftReview({ draft }: { draft: TaskDraft }) {
+  const review = useRef<HTMLDivElement>(null)
+  const stale = !!draft.stale
+  useLayoutEffect(() => { if (stale) review.current?.focus() }, [stale])
+  if (!draft.stale) return null
+  return <div className="tasks-conflict" ref={review} tabIndex={-1} role="status">
+    <p>draft saved <Time iso={new Date(draft.stale.savedAt).toISOString()} />. its server version differs from the current version.</p>
+    <div className="tasks-actions">
+      <button type="button" className="button" onClick={draft.apply}>apply saved draft</button>
+      <button type="button" className="button ghost" onClick={draft.clear}>discard draft</button>
+    </div>
+  </div>
+}
+
+export function requireSaved(expected: boolean) {
+  if (!expected) throw new Error('the tasks service did not confirm this save. your draft is kept.')
+}
+
 type ArcFields = { title: string; description: string; status: ArcStatus }
 export function ArcForm({ arc, project, busy, error, formRef, onSubmit, onCancel, onSaved }: {
   arc?: Arc; project: Project; busy?: boolean; error?: string; formRef?: RefObject<HTMLFormElement | null>
-  onSubmit?: (fields: ArcFields) => void; onCancel?: () => void; onSaved?: (arc: Arc) => void
+  onSubmit?: (fields: ArcFields, clear: () => void) => void; onCancel?: () => void; onSaved?: (arc: Arc) => void
 }) {
   const writes = useWrites('arc', () => {})
-  const [description, setDescription] = useState(arc?.description ?? '')
+  const draft = useTaskDraft('arc', arc?.id ?? `new:${project.key}`, arc?.version ?? 'new',
+    { title: arc?.title ?? '', description: arc?.description ?? '', status: arc?.status ?? 'planned' })
+  const { description } = draft.values
   const [preview, setPreview] = useState(false)
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const form = new FormData(event.currentTarget)
     const fields = { title: form.get('title') as string, description, status: form.get('status') as ArcStatus }
-    if (onSubmit) return onSubmit(fields)
-    void writes.run(async () => onSaved?.(await request<Arc>('POST', `${projectPath(project.key)}/arcs`, isArc, fields)))
+    if (pending || draft.stale) return
+    const confirmed = draft.submitted()
+    if (onSubmit) return onSubmit(fields, confirmed)
+    void writes.run(async () => {
+      const saved = await request<Arc>('POST', `${projectPath(project.key)}/arcs`, isArc, fields)
+      requireSaved(saved?.project.key === project.key && !!saved.id)
+      confirmed()
+      onSaved?.(saved)
+    })
   }
   const pending = busy ?? writes.busy
   return <form ref={formRef ?? writes.form} className="form tasks-form" onSubmit={submit} onKeyDown={submitKey}>
     {!arc && <h2>new arc in {project.key}</h2>}
+    <DraftReview draft={draft} /><fieldset className="tasks-draft-fields" disabled={pending || !!draft.stale}>
     <div className="field"><label className="field-label" htmlFor="arc-title">title</label>
-      <input id="arc-title" className="input" name="title" required maxLength={200} defaultValue={arc?.title} autoFocus autoComplete="off" /></div>
+      <input id="arc-title" className="input" name="title" required maxLength={200} value={draft.values.title} onChange={draft.input} autoFocus autoComplete="off" /></div>
     <div className="field"><label className="field-label" htmlFor="arc-status">status</label>
-      <select id="arc-status" className="select" name="status" defaultValue={arc?.status ?? 'planned'} autoComplete="off">
+      <select id="arc-status" className="select" name="status" value={draft.values.status} onChange={draft.input} autoComplete="off">
         {arcStatuses.map((status) => <option key={status} value={status}>{statusName(status)}</option>)}
       </select></div>
     <div className="field"><div className="field-label"><label htmlFor="arc-description">description <span className="count">markdown</span></label>
       <span className="tasks-toggle"><button type="button" className="button ghost toggle" aria-pressed={!preview} onClick={() => setPreview(false)}>write</button>
         <button type="button" className="button ghost toggle" aria-pressed={preview} onClick={() => setPreview(true)}>preview</button></span></div>
-      <textarea id="arc-description" className="input" name="description" rows={10} maxLength={20_000} value={description} hidden={preview} onChange={(event) => setDescription(event.target.value)} />
+      <textarea id="arc-description" className="input" name="description" rows={10} maxLength={20_000} value={description} onChange={draft.input} hidden={preview} />
       {preview && (description ? <div className="tasks-preview"><Markdown text={description} /></div> : <p className="muted tasks-empty">nothing to preview.</p>)}</div>
+    </fieldset>
     <p className="form-error" role="alert">{error ?? writes.error}</p>
-    <div className="form-actions"><button type="submit" className="button primary" disabled={pending}>{pending ? 'saving…' : arc ? 'save' : 'create arc'}</button>
-      {onCancel && <button type="button" className="button ghost" disabled={pending} onClick={onCancel}>cancel</button>}</div>
+    <div className="form-actions"><button type="submit" className="button primary" disabled={pending || !!draft.stale}>{pending ? 'saving…' : arc ? 'save' : 'create arc'}</button>
+      {onCancel && !draft.stale && <button type="button" className="button ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</button>}</div>
   </form>
 }
 
@@ -119,41 +202,53 @@ export function DeleteProject({ project, onClose, onDeleted, onChanged }: { proj
 // Create (no `project`) or edit a project. The key is fixed once created.
 export function ProjectForm({ project, busy, error, formRef, onSubmit, onCancel, onSaved }: {
   project?: Project; busy?: boolean; error?: string; formRef?: RefObject<HTMLFormElement | null>
-  onSubmit?: (fields: { name: string; description: string }) => void; onCancel?: () => void; onSaved?: (project: Project) => void
+  onSubmit?: (fields: { name: string; description: string }, clear: () => void) => void; onCancel?: () => void; onSaved?: (project: Project) => void
 }) {
   // Create runs its own request; edit hands the fields to the panel, which owns the version.
   const writes = useWrites('project', () => {})
+  const draft = useTaskDraft('project', project?.key ?? 'new', project?.version ?? 'new',
+    { key: project?.key ?? '', name: project?.name ?? '', description: project?.description ?? '' })
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const form = new FormData(event.currentTarget)
     const fields = { name: form.get('name') as string, description: form.get('description') as string }
-    if (onSubmit) return onSubmit(fields)
-    void writes.run(async () => onSaved?.(await request<Project>('POST', '/projects', isProject, { key: form.get('key'), ...fields })))
+    if (pending || draft.stale) return
+    const confirmed = draft.submitted()
+    if (onSubmit) return onSubmit(fields, confirmed)
+    void writes.run(async () => {
+      const key = draft.values.key
+      const saved = await request<Project>('POST', '/projects', isProject, { key, ...fields })
+      requireSaved(saved?.key === key && !!saved.id)
+      confirmed()
+      onSaved?.(saved)
+    })
   }
   const pending = busy ?? writes.busy
   return (
     <form ref={formRef ?? writes.form} className="form tasks-form" onSubmit={submit} onKeyDown={submitKey}>
       {!project && <h2>new project</h2>}
+      <DraftReview draft={draft} /><fieldset className="tasks-draft-fields" disabled={pending || !!draft.stale}>
       {!project && (
         <div className="field">
           <label className="field-label" htmlFor="project-key">key</label>
           <input id="project-key" className="input" name="key" required pattern="[A-Za-z][A-Za-z0-9]{1,9}" maxLength={10} autoFocus autoComplete="off" spellCheck={false}
-            autoCapitalize="characters" aria-describedby="project-key-hint" onInput={(event) => { event.currentTarget.value = event.currentTarget.value.toUpperCase() }} />
+            value={draft.values.key} autoCapitalize="characters" aria-describedby="project-key-hint" onChange={event => draft.change({ key: event.currentTarget.value.toUpperCase() })} />
           <p id="project-key-hint" className="muted tasks-hint">2–10 letters or digits, starting with a letter. tickets are named with it (NM-12). it cannot change later.</p>
         </div>
       )}
       <div className="field">
         <label className="field-label" htmlFor="project-name">name</label>
-        <input id="project-name" className="input" name="name" required maxLength={200} defaultValue={project?.name} autoFocus={!!project} autoComplete="off" />
+        <input id="project-name" className="input" name="name" required maxLength={200} value={draft.values.name} onChange={draft.input} autoFocus={!!project} autoComplete="off" />
       </div>
       <div className="field">
         <label className="field-label" htmlFor="project-description">description <span className="count">markdown</span></label>
-        <textarea id="project-description" className="input" name="description" rows={5} maxLength={20_000} defaultValue={project?.description} />
+        <textarea id="project-description" className="input" name="description" rows={5} maxLength={20_000} value={draft.values.description} onChange={draft.input} />
       </div>
+      </fieldset>
       <p className="form-error" role="alert">{error ?? writes.error}</p>
       <div className="form-actions">
-        <button type="submit" className="button primary" disabled={pending}>{pending ? 'saving…' : project ? 'save' : 'create project'}</button>
-        {onCancel && <button type="button" className="button ghost" disabled={pending} onClick={onCancel}>cancel</button>}
+        <button type="submit" className="button primary" disabled={pending || !!draft.stale}>{pending ? 'saving…' : project ? 'save' : 'create project'}</button>
+        {onCancel && !draft.stale && <button type="button" className="button ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</button>}
       </div>
     </form>
   )
@@ -174,35 +269,23 @@ export function useProjectArcs(project: string, initial?: Arc[]) {
   return loaded.project === project ? loaded.value : []
 }
 
-// Local form data outlives the route while the ticket is being edited; it is never a query field.
-export const ticketDrafts = new Map<string, { values: Record<string, string>; version: number }>()
-export function useTicketDraft(key: string, version: number | undefined) {
-  return {
-    values: ticketDrafts.get(key)?.values,
-    version: () => ticketDrafts.get(key)?.version,
-    save: (form: HTMLFormElement) => {
-      if (version !== undefined) ticketDrafts.set(key, { version: ticketDrafts.get(key)?.version ?? version,
-        values: Object.fromEntries(new FormData(form)) as Record<string, string> })
-    },
-    rebase: (version: number) => { const draft = ticketDrafts.get(key); if (draft) draft.version = version },
-    clear: () => ticketDrafts.delete(key),
-  }
-}
-
 export type TicketFields = { title: string; body: string; status: Status; priority: Priority; arc_id: string | null; labels: string[]; links: { url: string; title: string }[] }
 
-// Create (with a project choice) or edit a ticket. Fields are uncontrolled, so a refused save keeps every value.
-export function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, arcError, busy, gone, error, formRef, draft, onSubmit, onCancel, onSaved }: {
+// Create (with a project choice) or edit a ticket.
+export function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, arcError, busy, gone, error, formRef, onSubmit, onCancel, onSaved }: {
   ticket?: Ticket; projects?: Project[]; project?: string; arcs?: Arc[]; arc?: string; arcError?: string; busy?: boolean; gone?: boolean; error?: string; formRef?: RefObject<HTMLFormElement | null>
-  draft?: ReturnType<typeof useTicketDraft>; onSubmit?: (fields: TicketFields) => void; onCancel?: () => void; onSaved?: (ticket: Ticket) => void
+  onSubmit?: (fields: TicketFields, clear: () => void) => void; onCancel?: () => void; onSaved?: (ticket: Ticket) => void
 }) {
   const writes = useWrites('ticket', () => {})
   const firstProject = projects?.some(({ key }) => key === project) ? project! : projects?.[0]?.key
-  const [chosenProject, setChosenProject] = useState(firstProject ?? ticket?.project.key ?? '')
-  const initialProject = firstProject ?? ticket?.project.key
-  const availableArcs = useProjectArcs(chosenProject, chosenProject === initialProject ? initialArcs : undefined)
+  const initialProject = firstProject ?? ticket?.project.key ?? ''
   const startingArc = arc && arc !== 'none' && initialArcs?.some(({ id }) => id === arc) ? arc : ticket?.arc?.id ?? ''
-  const [chosenArc, setChosenArc] = useState(draft?.values?.arc_id ?? startingArc)
+  const draft = useTaskDraft('ticket', ticket?.key ?? `new:${JSON.stringify([project ?? '', arc ?? ''])}`, ticket?.version ?? 'new', {
+    title: ticket?.title ?? '', body: ticket?.body ?? '', status: ticket?.status ?? 'backlog', priority: ticket?.priority ?? 'none',
+    labels: ticket?.labels.join(', ') ?? '', links: ticket ? formatLinks(ticket.links) : '', project: initialProject, arc_id: startingArc,
+  })
+  const { project: chosenProject, arc_id: chosenArc } = draft.values
+  const availableArcs = useProjectArcs(chosenProject, chosenProject === initialProject ? initialArcs : undefined)
   if (projects && !projects.length) {
     return <>
       <h2>new ticket</h2>
@@ -215,73 +298,83 @@ export function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     // ⌘/ctrl+enter submits past the disabled button.
-    if (gone) return
+    if (gone || pending || draft.stale) return
     const form = new FormData(event.currentTarget)
     const fields: TicketFields = {
       title: form.get('title') as string, body: form.get('body') as string, status: form.get('status') as Status, priority: form.get('priority') as Priority,
-      arc_id: (form.get('arc_id') as string) || null, labels: parseLabels(form.get('labels') as string), links: parseLinks(form.get('links') as string),
+      arc_id: chosenArc || null, labels: parseLabels(form.get('labels') as string), links: parseLinks(form.get('links') as string),
     }
-    if (onSubmit) { draft?.save(event.currentTarget); return onSubmit(fields) }
-    void writes.run(async () => onSaved?.(await request<Ticket>('POST', `${projectPath(form.get('project') as string)}/tickets`, isTicket, fields)))
+    const confirmed = draft.submitted()
+    if (onSubmit) return onSubmit(fields, confirmed)
+    void writes.run(async () => {
+      const saved = await request<Ticket>('POST', `${projectPath(chosenProject)}/tickets`, isTicket, fields)
+      requireSaved(saved?.project.key === chosenProject && !!saved.id)
+      confirmed()
+      onSaved?.(saved)
+    })
   }
   const pending = busy ?? writes.busy
   const listedArcs = Array.isArray(availableArcs) ? availableArcs : []
   return (
-    <form ref={formRef ?? writes.form} className="form tasks-form" onSubmit={submit} onKeyDown={submitKey} onChange={(event) => draft?.save(event.currentTarget)}>
+    <form ref={formRef ?? writes.form} className="form tasks-form" onSubmit={submit} onKeyDown={submitKey}>
       {!ticket && <h2>new ticket</h2>}
+      <DraftReview draft={draft} /><fieldset className="tasks-draft-fields" disabled={pending || !!draft.stale}>
       {projects && (
         <div className="field">
           <label className="field-label" htmlFor="ticket-project">project</label>
-          <select id="ticket-project" className="select" name="project" value={chosenProject} autoComplete="off" onChange={(event) => { setChosenProject(event.target.value); setChosenArc('') }}>
+          <select id="ticket-project" className="select" name="project" value={chosenProject} autoComplete="off" onChange={(event) => { draft.change({ project: event.target.value, arc_id: '' }) }}>
+            {!projects.some(item => item.key === chosenProject) && <option value={chosenProject} disabled>{chosenProject} (unavailable)</option>}
             {projects.map(({ key, name }) => <option key={key} value={key}>{name} ({key})</option>)}
           </select>
         </div>
       )}
       <div className="field">
         <label className="field-label" htmlFor="ticket-arc">arc</label>
-        <select id="ticket-arc" className="select" name="arc_id" value={chosenArc} autoComplete="off" onChange={(event) => setChosenArc(event.target.value)}>
+        <select id="ticket-arc" className="select" name="arc_id" value={chosenArc} onChange={draft.input} autoComplete="off">
           <option value="">unassigned</option>
           {ticket?.arc && !listedArcs.some(({ id }) => id === ticket.arc?.id) && <option value={ticket.arc.id}>{ticket.arc.title} ({statusName(ticket.arc.status)})</option>}
+          {chosenArc && chosenArc !== ticket?.arc?.id && !listedArcs.some(item => item.id === chosenArc) && <option value={chosenArc} onChange={draft.input}>saved arc ({chosenArc})</option>}
           {listedArcs.map((item) => <option key={item.id} value={item.id}>{item.title} ({statusName(item.status)})</option>)}
         </select>
         {(arcError || !Array.isArray(availableArcs)) && <p className="form-error" role="alert">{arcError || (availableArcs as { error: string }).error}</p>}
       </div>
       <div className="field">
         <label className="field-label" htmlFor="ticket-title">title</label>
-        <input id="ticket-title" className="input" name="title" required maxLength={200} defaultValue={draft?.values?.title ?? (ticket?.title)} autoFocus autoComplete="off" />
+        <input id="ticket-title" className="input" name="title" required maxLength={200} value={draft.values.title} onChange={draft.input} autoFocus autoComplete="off" />
       </div>
       <div className="field-row tasks-row">
         <div className="field">
           <label className="field-label" htmlFor="ticket-status">status</label>
-          <select id="ticket-status" className="select" name="status" defaultValue={draft?.values?.status ?? ticket?.status ?? 'backlog'}>
+          <select id="ticket-status" className="select" name="status" value={draft.values.status} onChange={draft.input}>
             {statuses.map((status) => <option key={status} value={status}>{statusName(status)}</option>)}
           </select>
         </div>
         <div className="field">
           <label className="field-label" htmlFor="ticket-priority">priority</label>
-          <select id="ticket-priority" className="select" name="priority" defaultValue={draft?.values?.priority ?? (ticket?.priority ?? 'none')}>
+          <select id="ticket-priority" className="select" name="priority" value={draft.values.priority} onChange={draft.input}>
             {priorities.map((priority) => <option key={priority} value={priority}>{priority}</option>)}
           </select>
         </div>
       </div>
       <div className="field">
         <label className="field-label" htmlFor="ticket-body">description <span className="count">markdown</span></label>
-        <textarea id="ticket-body" className="input" name="body" rows={8} defaultValue={draft?.values?.body ?? (ticket?.body)} />
+        <textarea id="ticket-body" className="input" name="body" rows={8} value={draft.values.body} onChange={draft.input} />
       </div>
       <div className="field">
         <label className="field-label" htmlFor="ticket-labels">labels</label>
-        <input id="ticket-labels" className="input" name="labels" defaultValue={draft?.values?.labels ?? (ticket?.labels.join(', '))} autoComplete="off" spellCheck={false} aria-describedby="ticket-labels-hint" />
+        <input id="ticket-labels" className="input" name="labels" value={draft.values.labels} onChange={draft.input} autoComplete="off" spellCheck={false} aria-describedby="ticket-labels-hint" />
         <p id="ticket-labels-hint" className="muted tasks-hint">comma separated. lowercase letters, digits, - and _. at most 20.</p>
       </div>
       <div className="field">
         <label className="field-label" htmlFor="ticket-links">links</label>
-        <textarea id="ticket-links" className="input" name="links" rows={2} defaultValue={draft?.values?.links ?? (ticket && formatLinks(ticket.links))} spellCheck={false} aria-describedby="ticket-links-hint" />
+        <textarea id="ticket-links" className="input" name="links" rows={2} value={draft.values.links} onChange={draft.input} spellCheck={false} aria-describedby="ticket-links-hint" />
         <p id="ticket-links-hint" className="muted tasks-hint">one per line: an https:// URL or a /path, then an optional title.</p>
       </div>
+      </fieldset>
       <p className="form-error" role="alert">{error ?? writes.error}</p>
       <div className="form-actions">
-        <button type="submit" className="button primary" disabled={pending || gone}>{pending ? 'saving…' : ticket ? 'save' : 'create ticket'}</button>
-        {onCancel && <button type="button" className="button ghost" disabled={pending} onClick={onCancel}>cancel</button>}
+        <button type="submit" className="button primary" disabled={pending || gone || !!draft.stale || !chosenProject || !!projects && !projects.some(item => item.key === chosenProject)}>{pending ? 'saving…' : ticket ? 'save' : 'create ticket'}</button>
+        {onCancel && !draft.stale && <button type="button" className="button ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</button>}
       </div>
     </form>
   )
@@ -292,24 +385,33 @@ export function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, 
 // Create (in `project`) or edit a doc: a title and a markdown body with a preview.
 export function DocForm({ doc, project, busy, error, formRef, onSubmit, onCancel, onSaved }: {
   doc?: Doc; project?: string; busy?: boolean; error?: string; formRef?: RefObject<HTMLFormElement | null>
-  onSubmit?: (fields: { title: string; body: string }) => void; onCancel?: () => void; onSaved?: (doc: Doc) => void
+  onSubmit?: (fields: { title: string; body: string }, clear: () => void) => void; onCancel?: () => void; onSaved?: (doc: Doc) => void
 }) {
   const writes = useWrites('doc', () => {})
-  const [body, setBody] = useState(doc?.body ?? '')
+  const draft = useTaskDraft('doc', doc?.id ?? `new:${project}`, doc?.updated_at ?? 'new', { title: doc?.title ?? '', body: doc?.body ?? '' })
+  const { body } = draft.values
   const [preview, setPreview] = useState(false)
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const fields = { title: new FormData(event.currentTarget).get('title') as string, body }
-    if (onSubmit) return onSubmit(fields)
-    void writes.run(async () => onSaved?.(await request<Doc>('POST', `${projectPath(project!)}/docs`, isDoc, fields)))
+    if (pending || draft.stale) return
+    const confirmed = draft.submitted()
+    if (onSubmit) return onSubmit(fields, confirmed)
+    void writes.run(async () => {
+      const saved = await request<Doc>('POST', `${projectPath(project!)}/docs`, isDoc, fields)
+      requireSaved(saved?.project.key === project && !!saved.id)
+      confirmed()
+      onSaved?.(saved)
+    })
   }
   const pending = busy ?? writes.busy
   return (
     <form ref={formRef ?? writes.form} className="form tasks-form" onSubmit={submit} onKeyDown={submitKey}>
       {!doc && <h2>new doc in {project}</h2>}
+      <DraftReview draft={draft} /><fieldset className="tasks-draft-fields" disabled={pending || !!draft.stale}>
       <div className="field">
         <label className="field-label" htmlFor="doc-title">title</label>
-        <input id="doc-title" className="input" name="title" required maxLength={200} defaultValue={doc?.title} autoFocus autoComplete="off" />
+        <input id="doc-title" className="input" name="title" required maxLength={200} value={draft.values.title} onChange={draft.input} autoFocus autoComplete="off" />
       </div>
       <div className="field">
         <div className="field-label">
@@ -320,14 +422,32 @@ export function DocForm({ doc, project, busy, error, formRef, onSubmit, onCancel
           </span>
         </div>
         {/* Hidden, not removed, so the draft and its undo history stay. */}
-        <textarea id="doc-body" className="input" name="body" rows={14} value={body} hidden={preview} onChange={(event) => setBody(event.target.value)} />
+        <textarea id="doc-body" className="input" name="body" rows={14} value={body} onChange={draft.input} hidden={preview} />
         {preview && (body ? <div className="tasks-preview"><Markdown text={body} /></div> : <p className="muted tasks-empty">nothing to preview.</p>)}
       </div>
+      </fieldset>
       <p className="form-error" role="alert">{error ?? writes.error}</p>
       <div className="form-actions">
-        <button type="submit" className="button primary" disabled={pending}>{pending ? 'saving…' : doc ? 'save' : 'create doc'}</button>
-        {onCancel && <button type="button" className="button ghost" disabled={pending} onClick={onCancel}>cancel</button>}
+        <button type="submit" className="button primary" disabled={pending || !!draft.stale}>{pending ? 'saving…' : doc ? 'save' : 'create doc'}</button>
+        {onCancel && !draft.stale && <button type="button" className="button ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</button>}
       </div>
     </form>
   )
+}
+
+type DraftGuard = Pick<ReturnType<typeof useDraftScope>, 'blocker' | 'clear' | 'flush'>
+export function TaskDraftGuard(props: DraftGuard) {
+  return props.blocker.state === 'blocked' ? <DraftLeave {...props} blocker={props.blocker} /> : null
+}
+
+function DraftLeave({ blocker, clear, flush }: DraftGuard & { blocker: Extract<DraftGuard['blocker'], { state: 'blocked' }> }) {
+  const leaving = useRef(false)
+  return <Dialog open title="leave this draft?" className="tasks-draft-leave" description="keep editing here, discard unsaved changes, or keep them in this tab for later." closeLabel="keep editing"
+    initialFocus="cancel" onOpenChange={() => { if (!leaving.current) blocker.reset() }}>
+    {(cancel, complete) => <div className="tasks-actions">
+      {cancel}
+      <button type="button" className="button ghost" onClick={() => { leaving.current = true; complete(() => { clear(); blocker.proceed() }) }}>discard</button>
+      <button type="button" className="button primary" onClick={() => { leaving.current = true; complete(() => { flush(); blocker.proceed() }) }}>leave and keep draft</button>
+    </div>}
+  </Dialog>
 }

@@ -1,55 +1,39 @@
-import { useEffect, useRef, useState } from 'react'
-import { useBlocker, useLocation } from 'react-router'
-import { publicationDraftStorage, type DraftFields, type SavedDraft } from './publicationDraftStorage'
+import { useState } from 'react'
+import { useLocation } from 'react-router'
+import { draftKey, readSessionDraft, useDraftBlocker, useDraftUnload, useSessionDraft } from '../sessionDraft'
+
+type DraftFields = {
+  kind: '' | 'upload' | 'artifact' | 'folder'
+  source: string
+  name: string
+  title: string
+  step: 1 | 2 | 3
+  awaitingResult?: boolean
+}
+
+export function publicationFields({ kind, source, name, title, step, awaitingResult }: Record<string, unknown>): DraftFields | undefined {
+  if ((kind === '' || kind === 'upload' || kind === 'artifact' || kind === 'folder') &&
+    typeof source === 'string' && typeof name === 'string' && typeof title === 'string' &&
+    (step === 1 || step === 2 || step === 3) && (awaitingResult === undefined || typeof awaitingResult === 'boolean')) {
+    return { kind, source, name, title, step, awaitingResult }
+  }
+}
 
 export function usePublicationDraft(entity: string, version: string, initial: DraftFields, busy: boolean) {
   const { pathname } = useLocation()
-  const [storage] = useState(() => publicationDraftStorage(sessionStorage, pathname, entity))
-  const [restored] = useState(() => storage.read())
-  const [draft, setDraft] = useState<SavedDraft>(() => restored ?? { ...initial, version, savedAt: Date.now() })
-  const [dirty, setDirty] = useState(!!restored)
-  const pending = useRef<SavedDraft | undefined>(undefined)
-  const timer = useRef<number | undefined>(undefined)
-  const flush = () => {
-    window.clearTimeout(timer.current)
-    if (pending.current) storage.save(pending.current)
-    pending.current = undefined
-  }
+  const key = draftKey('publication', pathname, entity)
+  const slot = useSessionDraft(key, () => readSessionDraft(key, publicationFields))
+  const [clean, setClean] = useState(() => ({ ...initial, savedAt: Date.now() }))
+  const draft = slot.record ?? clean
+  const dirty = !!slot.record
+  const blocker = useDraftBlocker(() => busy || slot.dirty(), true)
+  useDraftUnload(dirty || busy, slot.flush)
 
-  const blocker = useBlocker(({ currentLocation, nextLocation, historyAction }) =>
-    (busy || dirty || historyAction === 'POP') && currentLocation.key !== nextLocation.key)
-  useEffect(() => {
-    if (!dirty && !busy) return
-    function unload(event: BeforeUnloadEvent) {
-      flush()
-      event.preventDefault()
-      event.returnValue = ''
-    }
-    window.addEventListener('beforeunload', unload)
-    window.addEventListener('pagehide', flush)
-    return () => {
-      window.removeEventListener('beforeunload', unload)
-      window.removeEventListener('pagehide', flush)
-    }
-  }, [dirty, busy])
-  useEffect(() => flush, [])
-
-  function edit(fields: Partial<DraftFields>) {
-    const next = { ...(pending.current ?? draft), ...fields, version, savedAt: Date.now() }
-    setDraft(next)
-    setDirty(true)
-    pending.current = next
-    window.clearTimeout(timer.current)
-    timer.current = window.setTimeout(flush, 250)
-  }
-
+  function edit(fields: Partial<DraftFields>) { slot.save({ ...(slot.get() ?? draft), ...fields }, version) }
   function clear(reset = false) {
-    window.clearTimeout(timer.current)
-    pending.current = undefined
-    storage.clear()
-    setDirty(false)
-    if (reset) setDraft({ ...initial, version, savedAt: Date.now() })
+    setClean(reset ? { ...initial, savedAt: Date.now() } : draft)
+    slot.clear()
   }
 
-  return { draft, dirty, stale: dirty && draft.version !== version, blocker, edit, flush, clear }
+  return { draft, dirty, stale: !!slot.record && slot.record.version !== version, blocker, edit, flush: slot.flush, clear }
 }
