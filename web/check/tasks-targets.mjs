@@ -45,6 +45,34 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         errors.push(`unexpected API request: ${request.method()} ${request.url()}`)
         return route.abort()
       })
+      // Settle every fixture read before a navigation, so neither the hard navigation nor an unmount aborts it.
+      await page.addInitScript(() => {
+        const fetch = window.fetch, reads = new Set()
+        window.fetch = (...args) => {
+          const read = fetch(...args)
+          const settled = read.catch(() => {}).finally(() => reads.delete(settled))
+          reads.add(settled)
+          return read
+        }
+        window.settleReads = async () => {
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve))))
+          while (reads.size) await Promise.all(reads)
+        }
+      })
+      const inflight = new Set()
+      let idle = () => {}
+      const end = request => { if (inflight.delete(request) && !inflight.size) idle() }
+      page.on('request', request => { if (new URL(request.url()).pathname.includes('/api/')) inflight.add(request) })
+      page.on('requestfinished', end)
+      page.on('requestfailed', end)
+      // The page proves which reads started; Playwright proves each one finished on the wire.
+      const settle = () => Promise.race([
+        (async () => {
+          await page.evaluate(() => window.settleReads())
+          if (inflight.size) await new Promise(resolve => { idle = resolve })
+        })(),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('fixture reads did not settle within 5 s')), 5000).unref()),
+      ])
       await page.goto(`${base}/tasks`)
       const row = page.getByRole('link', { name: /UX-1 ticket 1/ })
       await row.waitFor({ timeout: 5000 })
@@ -73,6 +101,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       }
       assert.equal(await page.evaluate(() => Math.max(document.body.scrollWidth, document.documentElement.scrollWidth)), width, `${mode}: no horizontal overflow`)
       if (width === 320) {
+        await settle()
         await page.getByRole('link', { name: 'projects', exact: true }).click()
         await page.getByRole('link', { name: `${ref.key} ${ref.name}`, exact: true }).waitFor({ timeout: 5000 })
         await page.getByText('50000 open', { exact: true }).waitFor({ timeout: 5000 })
@@ -81,7 +110,9 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         }))
         if (scrollWidth > clientWidth) failures.push(`${mode}: projects list scrollWidth ${scrollWidth}px exceeds clientWidth ${clientWidth}px`)
       }
+      await settle()
       await page.goto(`${base}/tasks`)
+      await settle()
       await row.press('Enter')
       const rowUrl = `${base}/tasks?id=UX-1`
       await page.waitForURL(rowUrl)
@@ -94,14 +125,17 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       await menu.waitFor({ state: 'hidden' })
       assert.equal(page.url(), rowUrl, `${mode}: menu owned first Escape`)
       assert.ok(await status.evaluate(node => document.activeElement === node), `${mode}: menu restores trigger`)
+      await settle()
       await page.keyboard.press('Escape')
       await page.waitForURL(`${base}/tasks`)
       await panel.waitFor({ state: 'hidden' })
       assert.ok(await row.evaluate(node => document.activeElement === node), `${mode}: second Escape restores row`)
+      await settle()
       await row.press('Enter')
       await panel.getByRole('button', { name: 'edit', exact: true }).click()
       const editTitle = panel.getByRole('textbox', { name: 'title', exact: true })
       await editTitle.focus()
+      await settle()
       await page.keyboard.press('Escape')
       await page.waitForURL(`${base}/tasks`)
       await panel.waitFor({ state: 'hidden' })
@@ -110,6 +144,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
 
       const createMinimum = hasTouch ? 44 : 40
       for (const [view, name] of [['active', 'new ticket'], ['history', 'new ticket'], ['tickets', 'new ticket'], ['projects', 'new project'], ['docs&project=UX', 'new doc']]) {
+        await settle()
         await page.goto(`${base}/tasks?view=${view}`)
         const create = page.getByRole('button', { name, exact: true })
         const { height, hit, overlap, scrollWidth } = await create.evaluate(node => {
@@ -135,6 +170,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         const createUrl = `${listUrl}&id=new`
         const field = page.getByRole('textbox', { name: name === 'new project' ? 'name' : 'title', exact: true })
         const open = async () => {
+          await settle()
           await create.press('Enter')
           await page.waitForURL(createUrl)
           await heading.waitFor()
@@ -156,6 +192,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         for (const [action, dismiss] of Object.entries(actions)) {
           await open()
           assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, `${label}: no panel overflow`)
+          await settle()
           await dismiss()
           await page.waitForURL(listUrl)
           await heading.waitFor({ state: 'hidden' })
@@ -178,9 +215,11 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           }
         }
 
+        await settle()
         await page.goto(createUrl)
         await heading.waitFor()
         await field.focus()
+        await settle()
         await page.keyboard.press('Escape')
         await page.waitForURL(listUrl)
         await heading.waitFor({ state: 'hidden' })
@@ -192,24 +231,22 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           await field.fill('keep this create draft')
           await page.keyboard.press('Escape')
           const guard = page.getByRole('dialog', { name: 'leave this draft?', exact: true })
+          await settle()
           await guard.getByRole('button', { name: 'leave and keep draft', exact: true }).click()
           await page.waitForURL(listUrl)
           await heading.waitFor({ state: 'hidden' })
           await create.and(page.locator(':focus')).waitFor()
           await open()
           assert.equal(await field.inputValue(), 'keep this create draft', `${label}: draft survives dismissal`)
+          await settle()
           await page.reload()
           assert.equal(await field.inputValue(), 'keep this create draft', `${label}: draft survives reload`)
-          // Resource timings belong to the reloaded document, not the visits before it.
-          await page.waitForFunction(paths => paths.every(path =>
-            performance.getEntriesByName(location.origin + path, 'resource').some(entry => entry.responseEnd > 0)), [
-            '/tasks/api/changes?after=0', '/tasks/api/projects/UX/arcs?limit=50',
-            '/tasks/api/tickets?limit=50', '/tasks/api/views?limit=100&offset=0',
-          ])
+          await settle()
           console.log(`${label}: draft survives Escape, keep, reopen, and reload`)
         }
         await opener.dispose()
       }
+      await settle()
       assert.deepEqual(errors, [], `${mode}: no page, console, or fixture errors`)
       await page.close()
     }
