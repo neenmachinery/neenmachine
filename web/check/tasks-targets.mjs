@@ -36,20 +36,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       const errors = []
       page.on('pageerror', error => errors.push(error.message))
       page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
-      const draftReloadReads = new Set(['/tasks/api/changes?after=0', '/tasks/api/projects/UX/arcs?limit=50',
-        '/tasks/api/tickets?limit=50', '/tasks/api/views?limit=100&offset=0'])
-      let leavingReloadedDraft = false
-      page.on('requestfailed', request => {
-        const { origin, pathname, search } = new URL(request.url())
-        const reason = request.failure()?.errorText
-        const cancelled = reason === (engine === 'chromium' ? 'net::ERR_ABORTED' : 'cancelled')
-        if (leavingReloadedDraft && page.url() === `${base}/tasks?view=tickets&id=new` &&
-            origin === base && request.method() === 'GET' && draftReloadReads.has(pathname + search) && cancelled) {
-          console.log(`${engine}/${width}: next test page cancelled outgoing ${pathname}${search} (${reason})`)
-          return
-        }
-        errors.push(`failed request: ${request.url()} (${reason})`)
-      })
+      page.on('requestfailed', request => errors.push(`failed request: ${request.url()} (${request.failure()?.errorText})`))
       page.on('response', response => { if (response.status() >= 400) errors.push(`HTTP ${response.status()}: ${response.url()}`) })
       await page.route('**/api/**', route => {
         const request = route.request()
@@ -123,10 +110,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
 
       const createMinimum = hasTouch ? 44 : 40
       for (const [view, name] of [['active', 'new ticket'], ['history', 'new ticket'], ['tickets', 'new ticket'], ['projects', 'new project'], ['docs&project=UX', 'new doc']]) {
-        // The next full-page visit can cancel reads still in flight after the draft reload assertion.
-        leavingReloadedDraft = view === 'projects'
         await page.goto(`${base}/tasks?view=${view}`)
-        leavingReloadedDraft = false
         const create = page.getByRole('button', { name, exact: true })
         const { height, hit, overlap, scrollWidth } = await create.evaluate(node => {
           const { left, right, top, bottom, width, height } = node.getBoundingClientRect()
@@ -216,6 +200,12 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           assert.equal(await field.inputValue(), 'keep this create draft', `${label}: draft survives dismissal`)
           await page.reload()
           assert.equal(await field.inputValue(), 'keep this create draft', `${label}: draft survives reload`)
+          // Resource timings belong to the reloaded document, not the visits before it.
+          await page.waitForFunction(paths => paths.every(path =>
+            performance.getEntriesByName(location.origin + path, 'resource').some(entry => entry.responseEnd > 0)), [
+            '/tasks/api/changes?after=0', '/tasks/api/projects/UX/arcs?limit=50',
+            '/tasks/api/tickets?limit=50', '/tasks/api/views?limit=100&offset=0',
+          ])
           console.log(`${label}: draft survives Escape, keep, reopen, and reload`)
         }
         await opener.dispose()

@@ -165,16 +165,16 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   useEffect(() => { if (listed) row(chosen.current!)?.scrollIntoView({ block: 'nearest' }) }, [listed])
 
   useEffect(() => {
+    const dismissOnEscape = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.cancelBubble || event.isComposing || event.keyCode === 229 ||
+          event.metaKey || event.ctrlKey || event.altKey || underModal()) return
+      // Panel fields keep editing keys, not Escape. Other layers get the key before this window listener.
+      if (!side.current?.contains(event.target as HTMLElement) && ignoreHotkey(event)) return
+      if (dismissPanel()) event.preventDefault()
+    }
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') return dismissOnEscape(event)
       const target = event.target as HTMLElement
-      if (event.key === 'Escape') {
-        if (event.defaultPrevented || event.cancelBubble || event.isComposing || event.keyCode === 229 ||
-            event.metaKey || event.ctrlKey || event.altKey || underModal()) return
-        // Panel fields keep editing keys, not Escape. Other layers get the key before this window listener.
-        if (!side.current?.contains(target) && ignoreHotkey(event)) return
-        if (dismissPanel()) event.preventDefault()
-        return
-      }
       if (listSkips(event, side.current) || multiple) return
       const index = items.findIndex(({ id }) => id === chosen.current)
       if (event.key === 'Enter') {
