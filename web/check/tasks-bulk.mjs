@@ -150,6 +150,17 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         await button('1 update').click()
         await selected(200)
         await row(200).waitFor()
+        // Every distinct priority UX-200 shows from here to the settled read: one visible transition, no flash back.
+        await page.evaluate(() => {
+          const read = () => {
+            const link = [...document.querySelectorAll('.tasks-tickets a[data-id]')].find(node => node.textContent.startsWith('UX-200'))
+            const value = link?.parentElement.querySelector('.tasks-priority')?.textContent
+            if (value !== undefined && window.trail.at(-1) !== value) window.trail.push(value)
+          }
+          window.trail = []
+          read()
+          new MutationObserver(read).observe(document.querySelector('.tasks-tickets'), { subtree: true, childList: true, characterData: true, attributes: true })
+        })
         held = delay()
         const start = performance.now()
         await choosePriority()
@@ -163,7 +174,11 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         await page.waitForFunction(() => document.querySelector('.list-bulk button[aria-disabled="false"]'))
         assert.equal(await labelOf(200), 'urgent')
         assert.equal(await page.getByText('applying changes to 200 tickets.', { exact: true }).count(), 1)
-        if (width === 1440 && colorScheme === 'light') {
+        await page.waitForTimeout(300)
+        const trail = await page.evaluate(() => window.trail)
+        assert.equal(trail.length, 2, `one visible transition, got ${JSON.stringify(trail)}`)
+        assert.equal(await page.locator('[data-sonner-toast]').count(), 0, 'no per-row toasts')
+        {
           tickets[199].version++
           held = delay()
           await choosePriority('low')
@@ -178,16 +193,23 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
             document.querySelector('.list-bulk button[aria-disabled="false"]'))
           assert.equal(await labelOf(200), 'low')
           assert.equal(batches[2].find(({ key }) => key === 'UX-200').version, 3)
-          await row(200).click()
-          await page.getByRole('button', { name: 'close preview' }).waitFor()
-          await page.keyboard.press('Escape')
-          await selected(0)
-          assert.equal(new URL(page.url()).searchParams.get('id'), 'UX-200')
-          await page.keyboard.press('Escape')
-          await page.getByRole('button', { name: 'close preview' }).waitFor({ state: 'hidden' })
+          if (touch) {
+            // A phone in select mode toggles on tap; Escape (a hardware keyboard) leaves the mode with the selection.
+            await page.keyboard.press('Escape')
+            await selected(0)
+            assert.equal(await button('select').getAttribute('aria-pressed'), 'false')
+          } else {
+            await row(200).click()
+            await page.getByRole('button', { name: 'close preview' }).waitFor()
+            await page.keyboard.press('Escape')
+            await selected(0)
+            assert.equal(new URL(page.url()).searchParams.get('id'), 'UX-200')
+            await page.keyboard.press('Escape')
+            await page.getByRole('button', { name: 'close preview' }).waitFor({ state: 'hidden' })
+          }
         }
         assert.deepEqual(errors, [])
-        console.log(`${engine}/${width}/${colorScheme}: rows=1000 selected=200 mounted=${visible} row=${height}px min-target=${Math.min(...target.map(([w, h]) => Math.min(w,h)))}px optimistic=${optimistic}ms (includes chooser interaction); no unexpected errors`)
+        console.log(`${engine}/${width}/${colorScheme}: rows=1000 selected=200 transition=${trail.join('→')} mounted=${visible} row=${height}px min-target=${Math.min(...target.map(([w, h]) => Math.min(w,h)))}px optimistic=${optimistic}ms (includes chooser interaction); conflict rollback + reload-reapply + Escape layers; no unexpected errors`)
       } finally { held?.release(); await page.close() }
     }
   } finally { await browser.close() }
