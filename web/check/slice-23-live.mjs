@@ -34,6 +34,12 @@ function allowed(method, path) {
   const item = /^\/(arcs|docs)\/([a-f0-9]{32})(\?|$)/.exec(path)
   return !!item && owned.ids.has(item[2])
 }
+// Self-check of the guard before any request.
+for (const [method, path, ok] of [['DELETE', `/projects/${KEY}?version=1`, true], ['POST', `/projects/${KEY}/tickets`, true],
+  ['DELETE', `/trash/${'a'.repeat(32)}`, false], ['POST', `/trash/${'a'.repeat(32)}/restore`, false], ['DELETE', '/projects/NM?version=1', false],
+  ['PATCH', `/projects/${KEY}X`, false], ['DELETE', '/tickets/NM-1?version=1', false], ['DELETE', `/docs/${'b'.repeat(32)}?updated_at=x`, false]]) {
+  assert.equal(allowed(method, path), ok, `guard: ${method} ${path}`)
+}
 async function tasks(path, method = 'GET', body, status = 200) {
   assert.ok(allowed(method, path), `refused write outside ${KEY}: ${method} ${path}`)
   const response = await fetch(`${api}${path}`, {
