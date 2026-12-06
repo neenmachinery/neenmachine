@@ -619,6 +619,7 @@ test('bulk refusal, unreadable success, and abort while reads cancel leave no op
   const a = await tab(2)
   const write = new MutationObserver(a.client, ticketBulkChange(a.client))
   const command = { tickets, edit: { status: 'done' as const } }
+  const served = globalThis.fetch
   try {
     // A refusal: nothing was written, so every row returns to its read value.
     api.onBulkReply(async () => Response.json({ detail: 'labels are invalid.' }, { status: 422 }))
@@ -634,7 +635,6 @@ test('bulk refusal, unreadable success, and abort while reads cancel leave no op
     expect(a.rows()).toEqual(['NM-2 ticket 2 done v2', 'NM-1 ticket 1 done v2'])
     // Abort while the batch cancels an in-flight list read: no request, no overlay.
     api.onBulkReply(undefined)
-    const served = globalThis.fetch
     const abort = new AbortController()
     let reading = false
     globalThis.fetch = (async (input: string, init: RequestInit = {}) => {
@@ -648,6 +648,30 @@ test('bulk refusal, unreadable success, and abort while reads cancel leave no op
     await until(() => reading)
     await expect(write.mutate({ tickets: [make(1, { status: 'done', version: 2 })], edit: { status: 'todo' }, signal: abort.signal })).rejects.toThrow()
     expect(api.batches).toHaveLength(2)
+    expect(a.rows()).toEqual(['NM-2 ticket 2 done v2', 'NM-1 ticket 1 done v2'])
+  } finally {
+    globalThis.fetch = served
+    a.close()
+  }
+})
+
+test('a bulk write with no answer and no read back keeps its overlay until a later read', async () => {
+  const api = server()
+  const tickets = [make(1), make(2)]
+  for (const ticket of tickets) api.write(ticket, 'create')
+  const a = await tab(2)
+  const write = new MutationObserver(a.client, ticketBulkChange(a.client))
+  try {
+    // The server commits, the reply is lost, and the read back fails too: the page cannot know, so it keeps showing the edit.
+    api.onBulkReply(async () => {
+      api.fail(true)
+      throw new TypeError('network down')
+    })
+    await expect(write.mutate({ tickets, edit: { status: 'done' } })).rejects.toThrow('status unknown')
+    await until(() => a.client.isFetching() === 0)
+    expect(a.rows()).toEqual(['NM-2 ticket 2 done v1', 'NM-1 ticket 1 done v1'])
+    api.fail(false)
+    await a.refetch()
     expect(a.rows()).toEqual(['NM-2 ticket 2 done v2', 'NM-1 ticket 1 done v2'])
   } finally { a.close() }
 })

@@ -1,5 +1,5 @@
 import { isWriteRefusal, UnknownWrite } from '../api'
-import { focusManager, type InfiniteData, infiniteQueryOptions, mutationOptions, onlineManager, type Query, queryOptions, type QueryClient, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { focusManager, type InfiniteData, infiniteQueryOptions, mutationOptions, onlineManager, type Query, type QueryFilters, queryOptions, type QueryClient, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { FieldPatches } from '../fieldPatches'
 import { ApiError, type Arc, arcPath, type ChangePage, failure, get, isArc, isChangePage, isProject, isTicket, isTicketPage, type Project, projectPath, request, type Priority, type Status, type TaskChange, type Ticket, type TicketPage, type TicketSummary, ticketPath } from './tasksApi'
@@ -74,6 +74,8 @@ export function ticketQuery(client: QueryClient, key: string) {
 
 export function useTicketPages(path: string) {
   const list = useInfiniteQuery(ticketListQuery(useQueryClient(), path))
+  // The virtual queue's chunk loads beside the first page, so the list column does not wait for it after the rows arrive.
+  useEffect(() => { void import('react-virtuoso') }, [])
   const pages = list.data
   const items = useMemo(() => [...new Map((pages ?? []).flatMap((page) => page?.items ?? []).map((ticket) => [ticket.id, ticket])).values()], [pages])
   return {
@@ -204,6 +206,80 @@ async function patchTickets(targets: readonly TicketSummary[], edit: BulkEdit, s
 
 const withTimeout = (signal?: AbortSignal) => signal ? AbortSignal.any([signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000)
 
+// Every cached query that shows one of the batch's tickets.
+const bulkFilter = (ids: ReadonlySet<string>, keys: ReadonlySet<string>): QueryFilters => ({ queryKey: root, predicate: (query: Query) =>
+  rowsIn(query).some(({ id }) => ids.has(id)) || (query.queryKey[1] === 'ticket' && keys.has(String(query.queryKey[2]).toUpperCase())) })
+
+// One cache publication per query, with every selected field already in the ledger. Fresh rows replace older ones; null drops a row.
+function publishBulk(client: QueryClient, filter: QueryFilters, fresh?: Map<string, Ticket | null>) {
+  for (const query of client.getQueryCache().findAll(filter)) rewrite(client, query, (raw) => {
+    const merge = <T extends TicketSummary>(row: T): T | null => {
+      const next = fresh?.get(row.id)
+      if (next === null) return null
+      if (!next || next.version < row.version) return row
+      if (raw.kind === 'ticket') return next as unknown as T
+      const { body: _body, links: _links, created_by: _by, updated_by: _updatedBy, ...summary } = next
+      return { ...row, ...summary, updated_at: row.updated_at }
+    }
+    if (!raw.value) return raw
+    return raw.kind === 'ticket' ? { ...raw, value: merge(raw.value) }
+      : { ...raw, value: { ...raw.value, items: raw.value.items.map(merge).filter((row) => row !== null) } }
+  })
+}
+
+// The PATCH, and after a write with no answer, an independent read of the batch.
+async function sendBulk(targets: readonly TicketSummary[], edit: BulkEdit, signal?: AbortSignal): Promise<{ fresh?: Map<string, Ticket | null>; error?: unknown }> {
+  try {
+    return { fresh: await patchTickets(targets, edit, withTimeout(signal)) }
+  } catch (error) {
+    if (error instanceof ApiError && isWriteRefusal(error.status)) return { error }
+    const unknown = new UnknownWrite(error)
+    const fresh = await readTickets(targets, withTimeout()).catch(() => undefined)
+    if (fresh) unknown.refreshed()
+    return { fresh, error: unknown }
+  }
+}
+
+// The batch's optimistic lifetime: claim its tickets, overlay and publish them once, send, then settle every overlay and publish once.
+async function ownBulk(client: QueryClient, filter: QueryFilters, targets: readonly TicketSummary[], edit: BulkEdit, signal?: AbortSignal) {
+  const ids = targets.map(({ id }) => id)
+  const writes = bulkWrites.get(client) ?? new Map<string, Promise<void>>()
+  bulkWrites.set(client, writes)
+  if (ids.some((id) => writes.has(id))) throw new Error('a bulk edit is already in progress for these tickets.')
+  let done!: () => void
+  const published = new Promise<void>((resolve) => { done = resolve })
+  for (const id of ids) writes.set(id, published)
+  const ledger = patches(client)
+  const cancel = () => client.cancelQueries(filter, { silent: true, revert: true })
+  let owners: ReturnType<FieldPatches['begin']>[] = []
+  let outcome: Awaited<ReturnType<typeof sendBulk>> = {}
+  try {
+    await cancel()
+    signal?.throwIfAborted()
+    owners = targets.map((ticket) => ledger.begin(ticket.id, Object.fromEntries(
+      Object.entries(bulkFields(ticket, edit)).map(([field, optimistic]) => [field, { before: ticket[field as keyof TicketSummary], optimistic }]),
+    )))
+    publishBulk(client, filter)
+    signal?.throwIfAborted()
+    outcome = await sendBulk(targets, edit, signal)
+  } finally {
+    if (owners.length) {
+      // Cancel pre-publication reads before settling the overlays. No await between
+      // settling ownership and publishing the whole batch under any newer owners.
+      await cancel()
+      // An unanswered write that could not be read back may have committed: its overlays stay until a later read.
+      const unread = outcome.error instanceof UnknownWrite && !outcome.fresh
+      for (const patch of owners) if (unread) ledger.confirm(patch); else ledger.reject(patch)
+      // No queue reload: successful edits change fields in place, not cursor order.
+      publishBulk(client, filter, outcome.fresh)
+      if (unread) void client.invalidateQueries(filter)
+    }
+    for (const id of ids) writes.delete(id)
+    done()
+  }
+  if (outcome.error) throw outcome.error
+}
+
 export function ticketBulkChange(client: QueryClient) {
   return mutationOptions({
     networkMode: 'always',
@@ -213,76 +289,17 @@ export function ticketBulkChange(client: QueryClient) {
       if (!ids.size || ids.size > bulkLimit || ids.size !== tickets.length || keys.size !== ids.size) {
         throw new Error(`choose 1–${bulkLimit} distinct tickets.`)
       }
-      const filter = { queryKey: root, predicate: (query: Query) => rowsIn(query).some(({ id }) => ids.has(id)) ||
-        (query.queryKey[1] === 'ticket' && keys.has(String(query.queryKey[2]).toUpperCase())) }
-      const cancel = () => client.cancelQueries(filter, { silent: true, revert: true })
-      const ledger = patches(client)
-      // One cache publication per query, with every selected field already in the ledger.
-      const publish = (fresh?: Map<string, Ticket | null>) => {
-        for (const query of client.getQueryCache().findAll(filter)) rewrite(client, query, (raw) => {
-          const merge = <T extends TicketSummary>(row: T): T | null => {
-            const next = fresh?.get(row.id)
-            if (next === null) return null
-            if (!next || next.version < row.version) return row
-            if (raw.kind === 'ticket') return next as unknown as T
-            const { body: _body, links: _links, created_by: _by, updated_by: _updatedBy, ...summary } = next
-            return { ...row, ...summary, updated_at: row.updated_at }
-          }
-          if (!raw.value) return raw
-          return raw.kind === 'ticket' ? { ...raw, value: merge(raw.value) }
-            : { ...raw, value: { ...raw.value, items: raw.value.items.map(merge).filter((row) => row !== null) } }
-        })
-      }
+      const filter = bulkFilter(ids, keys)
       signal?.throwIfAborted()
-      let targets = tickets
-      if (reload) {
-        const fresh = await readTickets(tickets, withTimeout(signal))
-        signal?.throwIfAborted()
-        const missing = tickets.filter(({ id }) => !fresh.get(id))
-        if (missing.length) {
-          publish(fresh)
-          throw new Error(`${missing.map(({ key }) => key).join(', ')} no longer available; no ticket was changed.`)
-        }
-        targets = tickets.map(({ id }) => fresh.get(id)!)
+      if (!reload) return ownBulk(client, filter, tickets, edit, signal)
+      const fresh = await readTickets(tickets, withTimeout(signal))
+      signal?.throwIfAborted()
+      const missing = tickets.filter(({ id }) => !fresh.get(id))
+      if (missing.length) {
+        publishBulk(client, filter, fresh)
+        throw new Error(`${missing.map(({ key }) => key).join(', ')} no longer available; no ticket was changed.`)
       }
-      const writes = bulkWrites.get(client) ?? new Map<string, Promise<void>>()
-      bulkWrites.set(client, writes)
-      if ([...ids].some((id) => writes.has(id))) throw new Error('a bulk edit is already in progress for these tickets.')
-      let done!: () => void
-      const published = new Promise<void>((resolve) => { done = resolve })
-      for (const id of ids) writes.set(id, published)
-      let owners: ReturnType<FieldPatches['begin']>[] = []
-      let fresh: Map<string, Ticket | null> | undefined
-      try {
-        await cancel()
-        signal?.throwIfAborted()
-        owners = targets.map((ticket) => ledger.begin(ticket.id, Object.fromEntries(
-          Object.entries(bulkFields(ticket, edit)).map(([field, optimistic]) => [field, { before: ticket[field as keyof TicketSummary], optimistic }]),
-        )))
-        publish()
-        signal?.throwIfAborted()
-        try {
-          fresh = await patchTickets(targets, edit, withTimeout(signal))
-        } catch (error) {
-          if (error instanceof ApiError && isWriteRefusal(error.status)) throw error
-          const unknown = new UnknownWrite(error)
-          // Keep projecting the full batch until an independent read establishes current state.
-          fresh = await readTickets(targets, withTimeout()).catch(() => undefined)
-          if (fresh) unknown.refreshed()
-          throw unknown
-        }
-      } finally {
-        if (owners.length) {
-          // Cancel pre-publication reads before removing the overlays. No await between
-          // retiring ownership and publishing the whole batch under any newer owners.
-          await cancel()
-          for (const patch of owners) ledger.reject(patch)
-          // No queue reload: successful edits change fields in place, not cursor order.
-          publish(fresh)
-        }
-        for (const id of ids) writes.delete(id)
-        done()
-      }
+      return ownBulk(client, filter, tickets.map(({ id }) => fresh.get(id)!), edit, signal)
     },
   })
 }
