@@ -10,7 +10,7 @@ import { FilterMenu, Glyph } from '../ui'
 import { ApiError, type Arc, arcPath, type Author, type Comment, type Doc, docPath, failure, get, isArc, isComment, isCommentAdded, isDoc, isPage, isProject, isTicket, type Page, type Priority, type Project, projectPath, query, request, type Status, statuses, type Ticket, ticketPath, type TrashEntry } from './tasksApi'
 import { focusIn, moveToTrash, offerUndo } from './tasksTrashQuery'
 import { pageSize, NEW, statusName, arcValue, StatusGlyph, ArcStatusGlyph, statusOptions, priorityOptions, plural } from './tasksFilters'
-import { useWrites, RestoreFromTrash, submitKey, ArcForm, DeleteProject, ProjectForm, useProjectArcs, hasTaskDraft, requireSaved, useTaskDraft, DraftReview, type TicketFields, TicketForm, DocForm } from './tasksForms'
+import { useWrites, RestoreFromTrash, InTrashOrWrongLink, submitKey, ArcForm, DeleteProject, ProjectForm, useProjectArcs, hasTaskDraft, requireSaved, useTaskDraft, DraftReview, type TicketFields, TicketForm, DocForm } from './tasksForms'
 
 const by = ({ name, login }: Author) => (login && login !== name ? `${name} (${login})` : name)
 // A resource the panel shows: the loaded row, else fetched (a direct link, or after a save); 'gone' when it is in Trash.
@@ -82,7 +82,7 @@ export function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { proje
   const [arcsRead, setArcsRead] = useState(0)
   const focusAfterLoad = useRef('')
 
-  if (!ready(project)) return <Loading value={project} gone={<>project {projectKey} was moved to trash. <RestoreFromTrash q={projectKey} />.</>} />
+  if (!ready(project)) return <Loading value={project} gone={<><InTrashOrWrongLink what={`project ${projectKey}`} q={projectKey} />.</>} />
   const showProject = (replace = false) => setParams((current) => { const next = new URLSearchParams(current); next.delete('arc'); return next }, { replace, preventScrollReset: true })
   const arcTrashed = (entry: TrashEntry) => {
     // The project view that opens reads its arcs and unassigned tickets afresh; the change feed updates other lists.
@@ -210,7 +210,7 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged, onTrashed }: 
       onChanged()
     }} /></div>
   if (!ready(arc)) return <div className="tasks-panel"><button type="button" className="button ghost tasks-back" onClick={onBack}>back to project</button>
-    <Loading value={arc} gone={<>this arc was moved to trash. its tickets are unassigned until you <RestoreFromTrash q={project.key} />.</>} /></div>
+    <Loading value={arc} gone={<><InTrashOrWrongLink what="this arc" q={project.key} />.</>} /></div>
 
   const patch = (fields: object, clear?: () => void) => writes.run(async () => {
     const saved = await request<Arc>('PATCH', arcPath(arc.id), isArc, { version: arc.version, ...fields })
@@ -279,7 +279,7 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
   // The feed left the detail alone while the form was open; read it once the form closes.
   const behind = ready(ticket) && mode !== 'edit' && serverVersion > ticket.version
   useEffect(() => { if (behind) void query.refetch() }, [behind])
-  if (!ready(ticket)) return <Loading value={ticket} gone={<>{ticketKey} was moved to trash. <RestoreFromTrash q={ticketKey} />.</>} />
+  if (!ready(ticket)) return <Loading value={ticket} gone={<><InTrashOrWrongLink what={ticketKey} q={ticketKey} />.</>} />
 
   const patch = (fields: TicketFields | { priority: Priority } | { status: Status }, clear?: () => void) => {
     if (!('status' in fields)) return writes.run(async () => {
@@ -426,7 +426,7 @@ export function DocPanel({ docId, item, onChanged, onDeleted }: { docId: string;
   if (ready(doc)) title.current = doc.title
   const trashQuery = title.current ?? params.get('project') ?? ''
   const writes = useWrites('doc', () => setDoc('gone'), trashQuery)
-  if (!ready(doc)) return <Loading value={doc} gone={<>this doc was moved to trash. <RestoreFromTrash q={trashQuery} />.</>} />
+  if (!ready(doc)) return <Loading value={doc} gone={<><InTrashOrWrongLink what="this doc" q={trashQuery} />.</>} />
 
   const reloadCurrent = () => void reload().then((fresh) => {
     if (!fresh) return
