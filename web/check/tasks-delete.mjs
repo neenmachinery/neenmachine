@@ -33,7 +33,7 @@ async function fixture() {
 }
 
 const modes = [[1440, false, 'light'], [1440, false, 'dark'], [390, true, 'light'], [390, true, 'dark'], [320, true, 'light'], [320, true, 'dark']]
-for (const [engine, type] of Object.entries(process.env.ENGINE === 'webkit' ? { webkit } : { chromium, webkit })) {
+for (const [engine, type] of Object.entries({ chromium, webkit })) {
   const browser = await type.launch()
   try {
     for (const [width, touch, colorScheme] of modes) {
@@ -45,7 +45,6 @@ for (const [engine, type] of Object.entries(process.env.ENGINE === 'webkit' ? { 
       try {
         page.setDefaultTimeout(6000)
         page.on('pageerror', error => errors.push(error.message))
-        if (process.env.DEBUG_REQUESTS) page.on('request', request => console.log(Date.now() % 100000, step, request.method(), request.url().replace(base, '')))
         page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
         // A request the old document issued and the check's own page.goto then cancelled is not the app's; any other failed request is.
         let documents = 0
