@@ -4,10 +4,10 @@ import { chromium, webkit } from 'playwright'
 
 const base = process.argv[2]
 const stamp = '2026-01-01T00:00:00Z'
-const ref = { id: 'a'.repeat(32), key: 'UX', name: 'example project' }
+const ref = { id: 'a'.repeat(32), key: 'UX', name: 'a long project identity that still has to fit beside the open count' }
 const person = { name: 'fixture', login: null }
 const project = {
-  ...ref, description: '', archived: false, version: 1, ticket_count: 120, open_ticket_count: 42, doc_count: 0, arc_count: 0,
+  ...ref, description: '', archived: false, version: 1, ticket_count: 120, open_ticket_count: 50000, doc_count: 0, arc_count: 0,
   created_at: stamp, updated_at: stamp, created_by: person, updated_by: person,
 }
 const tickets = [1, 2].map(number => ({
@@ -37,6 +37,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       const mode = `${engine}/${width}${hasTouch ? '/touch' : ''}`
       const targets = [
         ...await page.getByRole('navigation', { name: 'views' }).getByRole('link').all(),
+        page.getByRole('button', { name: 'view: active', exact: true }),
         page.getByRole('combobox', { name: 'project all active projects', exact: true }),
         ...['any status', 'any priority'].map(name => page.getByRole('button', { name, exact: true })),
         ...['label', 'search tickets'].map(name => page.getByRole('searchbox', { name, exact: true })),
@@ -57,7 +58,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       assert.equal(await page.evaluate(() => Math.max(document.body.scrollWidth, document.documentElement.scrollWidth)), width, `${mode}: no horizontal overflow`)
       if (width === 320) {
         await page.getByRole('link', { name: 'projects', exact: true }).click()
-        await page.getByRole('link', { name: 'UX example project', exact: true }).waitFor({ timeout: 5000 })
+        await page.getByRole('link', { name: `${ref.key} ${ref.name}`, exact: true }).waitFor({ timeout: 5000 })
+        await page.getByText('50000 open', { exact: true }).waitFor({ timeout: 5000 })
         const { scrollWidth, clientWidth } = await page.locator('.tasks .list-column').evaluate(list => ({
           scrollWidth: list.scrollWidth, clientWidth: list.clientWidth,
         }))
