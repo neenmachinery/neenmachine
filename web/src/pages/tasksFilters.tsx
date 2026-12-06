@@ -6,9 +6,10 @@ import { LegacyMenu as Menu, type Option } from '../ui'
 import { type ArcStatus, failure, priorities, query, type Priority, type SavedView, type Status, statuses } from './tasksApi'
 import { staleView, useSavedViews, useViewWrite, type ViewWrite } from './tasksViews'
 
-const views = ['active', 'history', 'tickets', 'projects', 'docs'] as const
+export const taskTrashPath = '/tasks?view=trash'
+const views = ['active', 'history', 'tickets', 'projects', 'docs', 'trash'] as const
 export type View = (typeof views)[number]
-export const isTicketView = (view: View) => view !== 'projects' && view !== 'docs'
+export const isTicketView = (view: View) => view === 'active' || view === 'history' || view === 'tickets'
 export const pageSize = 50
 // The panel of `?id=new` is the create form of the current view; no project key, ticket key or doc id is "new".
 export const NEW = 'new'
@@ -114,7 +115,7 @@ export function Choices({ label, all, value, onChange }: { label: string; all: O
 }
 
 const finished = ['done', 'canceled'].join(',')
-const queueName = { active: 'active', history: 'history', tickets: 'all', projects: '', docs: '' }
+const queueName = { active: 'active', history: 'history', tickets: 'all', projects: '', docs: '', trash: 'trash' }
 const queueLabel = (filters: Filters) => filters.view === 'tickets' && filters.arc === 'none' ? 'unassigned arc'
   : filters.view === 'active' && filters.status.join(',') === finished ? 'recently done' : queueName[filters.view]
 type ViewAction = { kind: 'save'; filters: Filters } | { kind: 'rename'; view: SavedView } | { kind: 'delete'; view: SavedView }
@@ -148,6 +149,8 @@ export function TaskViewSwitcher({ filters }: { filters: Filters }) {
           <ViewMenu.Popup className="choice-popup choice-menu tasks-view-menu" aria-label="ticket views" finalFocus={trigger}>
             {queues.map(({ name, search }) => <ViewMenu.Item key={name} className="choice-option choice-menu-item"
               onClick={() => void navigate(`/tasks?${search}`)}>{name}</ViewMenu.Item>)}
+            <ViewMenu.Item className="choice-option choice-menu-item" disabled={filters.view === 'trash'}
+              onClick={() => void navigate(taskTrashPath, { state: { fromTaskSwitcher: true } })}>trash</ViewMenu.Item>
             <ViewMenu.Separator className="tasks-view-separator" />
             {isTicketView(filters.view) && <ViewMenu.Item className="choice-option choice-menu-item"
               onClick={() => { nextAction.current = { kind: 'save', filters } }}>save current filters</ViewMenu.Item>}

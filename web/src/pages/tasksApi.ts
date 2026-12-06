@@ -41,6 +41,15 @@ export type TaskChange = {
 }
 export type ChangePage = { items: TaskChange[]; next_cursor: number; has_more: boolean; reset_required: boolean }
 
+type TrashRoot =
+  | { root_type: 'project' | 'ticket'; key: string }
+  | { root_type: 'arc' | 'doc'; key: null }
+export type RestoredTask = TrashRoot & { id: string; title: string; project: Ref }
+export type TrashEntry = Omit<RestoredTask, 'id' | 'root_type' | 'key'> & TrashRoot & {
+  id: string; root_id: string; deleted_at: string; deleted_by?: Author | null
+  counts: { arcs: number; tickets: number; docs: number }
+}
+
 type Check = (body: any) => boolean
 const text = (value: unknown) => typeof value === 'string'
 const count = (value: unknown) => Number.isInteger(value) && (value as number) >= 0
@@ -49,6 +58,16 @@ const isAuthor: Check = (body) => text(body?.name) && (body.login === null || te
 const isAudit: Check = (body) => time(body?.created_at) && time(body?.updated_at) && isAuthor(body?.created_by) && isAuthor(body?.updated_by)
 const id = (value: unknown) => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value)
 const isRef: Check = (body) => id(body?.id) && text(body?.key) && text(body?.name)
+
+const isTrashRoot: Check = (body) => isRef(body?.project) && text(body.title) && (
+  body.root_type === 'project' ? body.key === body.project.key && !!body.key
+    : body.root_type === 'ticket' ? text(body.key) && !!body.key
+      : (body.root_type === 'arc' || body.root_type === 'doc') && body.key === null
+)
+export const isRestoredTask: Check = (body) => id(body?.id) && isTrashRoot(body)
+export const isTrashEntry: Check = (body) => id(body?.id) && id(body.root_id) && isTrashRoot(body) && time(body.deleted_at) &&
+  (body.deleted_by == null || isAuthor(body.deleted_by)) &&
+  count(body.counts?.arcs) && count(body.counts?.tickets) && count(body.counts?.docs)
 
 export const isArcRef: Check = (body) => id(body?.id) && text(body?.title) && arcStatuses.includes(body?.status)
 export const isArc: Check = (body) => isArcRef(body) && text(body.description) && count(body.version) && isRef(body.project) &&
