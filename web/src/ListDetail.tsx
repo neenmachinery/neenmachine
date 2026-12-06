@@ -3,7 +3,7 @@ import { GroupedVirtuoso, type VirtuosoHandle } from 'react-virtuoso'
 import { useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router'
 import { intentPrefetch, useIntent } from './intentPrefetch'
 import { ResizeHandle } from './AppShell'
-import { Icon, ignoreHotkey } from './ui'
+import { Icon, ignoreHotkey, underModal } from './ui'
 import { useListSelection, type ListSelection } from './useListSelection'
 
 export const phone = '(max-width: 700px)'
@@ -146,6 +146,12 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   }
 
   const replace = (id: string | null) => setParams(selectId(params, id), { replace: true, preventScrollReset: true })
+  const dismissPanel = () => {
+    if (!chosen.current) return false
+    chosen.current = null
+    replace(null)
+    return true
+  }
   const row = (id: string) => list.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)
   const bulk = useListSelection(multiple, order, row, reveal)
 
@@ -174,17 +180,17 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   useEffect(() => { if (listed && openId) row(openId)?.scrollIntoView({ block: 'nearest' }) }, [listed])
 
   useEffect(() => {
+    const dismissOnEscape = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.cancelBubble || event.isComposing || event.keyCode === 229 ||
+          event.metaKey || event.ctrlKey || event.altKey || underModal()) return
+      // Panel fields keep editing keys, not Escape. Other layers get the key before this window listener.
+      if (!side.current?.contains(event.target as HTMLElement) && ignoreHotkey(event)) return
+      if (dismissPanel()) event.preventDefault()
+    }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (listSkips(event, side.current)) return
+      if (event.key === 'Escape') return dismissOnEscape(event)
       const target = event.target as HTMLElement
-      if (event.key === 'Escape') {
-        if (!chosen.current) return
-        event.preventDefault()
-        chosen.current = null
-        replace(null)
-        return
-      }
-      if (multiple) return
+      if (listSkips(event, side.current) || multiple) return
       const index = items.findIndex(({ id }) => id === chosen.current)
       if (event.key === 'Enter') {
         const link = target.closest('a, button')
@@ -318,9 +324,9 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
       {selected && (
         <section ref={side} className="detail-panel" aria-label="preview" tabIndex={-1} onFocus={nameByTitle}>
           <div className="panel-bar">
-            {backLabel ? <button type="button" className="button ghost" onClick={() => replace(null)}><span aria-hidden="true">←</span> {backLabel}</button>
+            {backLabel ? <button type="button" className="button ghost" onClick={dismissPanel}><span aria-hidden="true">←</span> {backLabel}</button>
               : <button type="button" className="icon-button" aria-label="close preview" title="close (esc)"
-                onClick={() => replace(null)}><Icon name="close" /></button>}
+                onClick={dismissPanel}><Icon name="close" /></button>}
           </div>
           <div className="panel-body">{panel(selected, openItem)}</div>
         </section>
