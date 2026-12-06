@@ -1257,6 +1257,12 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .cell.tasks-count { width: 4.5rem; }
 .tasks .cell.time { width: 5.5rem; }
 .tasks-tickets .cell.time { width: auto; text-align: end; font-variant-numeric: tabular-nums; }
+@container (max-width: 360px) {
+  /* Keep project identity and open count ahead of last update on narrow lists. */
+  .tasks .row:has(> .tasks-count) { grid-template-columns: minmax(0, 1fr); }
+  .tasks .tasks-count { width: auto; padding-right: var(--gutter); }
+  .tasks .tasks-count + .cell.time { display: none; }
+}
 @container (max-width: 700px) {
   .tasks-tickets .row { grid: auto auto / minmax(0, 1fr) auto; gap: 2px 8px; padding: 0 var(--gutter) 6px; min-height: var(--target); }
   .tasks-tickets .row > :is(a, .list-select-row) { grid-column: 1 / -1; min-height: 0; padding: 0; }

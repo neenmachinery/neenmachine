@@ -4,13 +4,19 @@ import { chromium, webkit } from 'playwright'
 
 const base = process.argv[2]
 const stamp = '2026-01-01T00:00:00Z'
+const ref = { id: 'a'.repeat(32), key: 'UX', name: 'example project' }
+const person = { name: 'fixture', login: null }
+const project = {
+  ...ref, description: '', archived: false, version: 1, ticket_count: 120, open_ticket_count: 42, doc_count: 0, arc_count: 0,
+  created_at: stamp, updated_at: stamp, created_by: person, updated_by: person,
+}
 const tickets = [1, 2].map(number => ({
   id: String(number).repeat(32), key: `UX-${number}`, number, title: `ticket ${number}`, status: 'todo', priority: 'urgent',
   labels: [], comment_count: 0, version: 1, created_at: stamp, updated_at: stamp,
-  project: { id: 'a'.repeat(32), key: 'UX', name: 'example project' }, arc: null,
+  project: ref, arc: null,
 }))
 const responses = {
-  '/tasks/api/projects': { items: [], total: 0, limit: 50, offset: 0 },
+  '/tasks/api/projects': { items: [project], total: 1, limit: 50, offset: 0 },
   '/tasks/api/tickets': { items: tickets, next_cursor: null, has_more: false },
   '/tasks/api/changes': { items: [], next_cursor: 0, has_more: false, reset_required: false },
 }
@@ -49,6 +55,14 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         else if (!hit) failures.push(`${mode}: ${name} is not hittable at both edges`)
       }
       assert.equal(await page.evaluate(() => Math.max(document.body.scrollWidth, document.documentElement.scrollWidth)), width, `${mode}: no horizontal overflow`)
+      if (width === 320) {
+        await page.getByRole('link', { name: 'projects', exact: true }).click()
+        await page.getByRole('link', { name: 'UX example project', exact: true }).waitFor({ timeout: 5000 })
+        const { scrollWidth, clientWidth } = await page.locator('.tasks .list-column').evaluate(list => ({
+          scrollWidth: list.scrollWidth, clientWidth: list.clientWidth,
+        }))
+        if (scrollWidth > clientWidth) failures.push(`${mode}: projects list scrollWidth ${scrollWidth}px exceeds clientWidth ${clientWidth}px`)
+      }
       await page.close()
     }
   } finally {
