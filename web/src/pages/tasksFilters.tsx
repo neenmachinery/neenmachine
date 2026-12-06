@@ -115,6 +115,8 @@ export function Choices({ label, all, value, onChange }: { label: string; all: O
 
 const finished = ['done', 'canceled'].join(',')
 const queueName = { active: 'active', history: 'history', tickets: 'all', projects: '', docs: '' }
+const queueLabel = (filters: Filters) => filters.view === 'tickets' && filters.arc === 'none' ? 'unassigned arc'
+  : filters.view === 'active' && filters.status.join(',') === finished ? 'recently done' : queueName[filters.view]
 type ViewAction = { kind: 'save'; filters: Filters } | { kind: 'rename'; view: SavedView } | { kind: 'delete'; view: SavedView }
 
 export function TaskViewSwitcher({ filters }: { filters: Filters }) {
@@ -123,13 +125,12 @@ export function TaskViewSwitcher({ filters }: { filters: Filters }) {
   const trigger = useRef<HTMLButtonElement>(null)
   const nextAction = useRef<ViewAction>(null)
   const [action, setAction] = useState<ViewAction | null>(null)
+  const label = queueLabel(filters)
   const queues = [
     ...(['active', 'history', 'tickets'] as const).map(view => ({ name: queueName[view], search: query({ view, project: filters.project }) })),
     { name: 'unassigned arc', search: query({ view: 'tickets', arc: 'none' }) },
     { name: 'recently done', search: query({ view: 'active', status: finished }) },
   ]
-  const label = filters.view === 'tickets' && filters.arc === 'none' ? 'unassigned arc'
-    : filters.view === 'active' && filters.status.join(',') === finished ? 'recently done' : queueName[filters.view]
   return <>
     <ViewMenu.Root onOpenChangeComplete={open => {
       if (!open && nextAction.current) {
@@ -183,16 +184,15 @@ function ViewDialog({ action, close }: { action: ViewAction; close: () => void }
   const write = useViewWrite()
   const current = staleView(write.error)
   const deleting = action.kind === 'delete'
+  const payload: ViewWrite = deleting ? action : { ...action, name }
+  const canSubmit = !write.isPending && !current && (deleting || !!name.trim())
   const title = { save: 'save view', rename: 'rename view', delete: 'delete saved view' }[action.kind]
   return <Dialog open onOpenChange={close} title={title} intent={deleting ? 'danger' : 'default'} busy={write.isPending}
     className="tasks-view-dialog" description={deleting ? <p>permanently delete “{action.view.name}”? this removes only the saved view. tickets are unchanged.</p>
       : action.kind === 'save' ? 'save the current ticket filters.' : undefined}>
     {(cancel, complete) => <form onSubmit={event => {
       event.preventDefault()
-      if (write.isPending || current || (!deleting && !name.trim())) return
-      const payload: ViewWrite = action.kind === 'save' ? { ...action, name } : action.kind === 'rename'
-        ? { ...action, name } : action
-      write.mutate(payload, { onSuccess: () => complete() })
+      if (canSubmit) write.mutate(payload, { onSuccess: () => complete() })
     }}>
       {!deleting && <label className="tasks-view-name">name
         <input className="input" value={name} required readOnly={write.isPending} autoComplete="off"
@@ -204,7 +204,7 @@ function ViewDialog({ action, close }: { action: ViewAction; close: () => void }
       </p>}
       <div className="dialog-actions">
         {cancel}<button className={`button ${deleting ? 'danger' : 'primary'}`} type="submit"
-          disabled={write.isPending || !!current || (!deleting && !name.trim())}>{write.isPending ? 'working…' : title}</button>
+          disabled={!canSubmit}>{write.isPending ? 'working…' : title}</button>
       </div>
     </form>}
   </Dialog>

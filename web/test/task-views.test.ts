@@ -55,6 +55,29 @@ test('a collision carries API copy and a stale rename carries current without re
   expect(requests).toHaveLength(2)
 })
 
+test('returning to tasks reads a view renamed while the feed was unmounted', async () => {
+  const page = (view: typeof saved) => Response.json({ items: [view], total: 1, limit: 100, offset: 0 })
+  // Another client renames the view between these reads; no feed event is delivered.
+  const requests = mock(page(saved), page(renamed))
+  const query = () => client.getQueryCache().find({ queryKey: savedViews.queryKey })
+  const first = new QueryObserver(client, savedViews)
+  const leave = first.subscribe(() => {})
+  try {
+    await query()?.promise
+    expect(first.getCurrentResult().data).toEqual([saved])
+    expect(requests).toHaveLength(1)
+  } finally { leave() }
+
+  const returned = new QueryObserver(client, savedViews)
+  const stop = returned.subscribe(() => {})
+  try {
+    await query()?.promise
+    returned.setOptions({ ...savedViews })
+    expect(requests).toHaveLength(2)
+    expect(returned.getCurrentResult().data).toEqual([renamed])
+  } finally { stop() }
+})
+
 test('a batch of view changes refetches only the views query, once', async () => {
   const page = (items: (typeof saved)[]) => Response.json({ items, total: items.length, limit: 100, offset: 0 })
   const another = { ...renamed, id: 'b'.repeat(32), version: 1 }

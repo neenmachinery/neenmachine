@@ -26,6 +26,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       const errors = []
       page.on('pageerror', error => errors.push(error.message))
       page.setDefaultTimeout(6000)
+      await page.route('**/api/services', route => route.fulfill({ json: { services: [] } }))
       await page.route('**/tasks/api/**', async route => {
         const partial = new URL(route.request().url())
         assert.equal(partial.origin, base)
@@ -131,6 +132,24 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       await page.waitForURL(url => matches(url, createdByTk.url))
       await focused(trigger)
 
+      const viewReads = () => traffic.filter(entry => entry.method === 'GET' && entry.path === '/tasks/api/views').length
+      const beforeReturn = viewReads()
+      const documentStart = await page.evaluate(() => performance.timeOrigin)
+      await press(page.locator('a.brand'))
+      await page.waitForURL(`${base}/`)
+      await trigger.waitFor({ state: 'detached' })
+      const whileAway = tk('view', 'edit', createdByTk.id, '--name', `${name} while away`)
+      await page.goBack()
+      await page.waitForURL(url => matches(url, createdByTk.url))
+      assert.equal(await page.evaluate(() => performance.timeOrigin), documentStart, `${mode}: same document and cache`)
+      await open()
+      await item(whileAway.name).waitFor()
+      assert.equal(await item(long).count(), 0)
+      assert.equal(viewReads(), beforeReturn + 1, `${mode}: one saved-view read on return`)
+      await press(trigger)
+      await menu.waitFor({ state: 'hidden' })
+      tk('view', 'edit', createdByTk.id, '--name', long)
+
       const duplicates = page.waitForResponse(response => {
         const url = new URL(response.url())
         return url.pathname === '/tasks/api/tickets' && url.searchParams.getAll('label').join(',') === 'alpha,alpha'
@@ -211,7 +230,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       assert.deepEqual(errors, [])
       tk('view', 'delete', createdByTk.id)
       await page.close()
-      console.log(`${mode}: built-ins, feed→view, canonical URL, web→tk, name collisions, stale draft, versioned deletion, escape/focus; min ${Math.min(...heights)}px, no overflow`)
+      console.log(`${mode}: built-ins, feed→view, away→tk rename→return (one read), canonical URL, web→tk, name collisions, stale draft, versioned deletion, escape/focus; min ${Math.min(...heights)}px, no overflow`)
     }
   } finally {
     await browser.close()

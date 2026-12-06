@@ -5,8 +5,9 @@ import type { Filters } from './tasksFilters'
 const key = ['task-views'] as const
 export const savedViews = queryOptions({
   queryKey: key,
-  // The change feed owns freshness, including when a menu stays open.
+  // The feed owns freshness while mounted, but skips changes made between mounts.
   staleTime: Infinity,
+  refetchOnMount: 'always',
   queryFn: async ({ signal }) => {
     const items: SavedView[] = []
     for (;;) {
