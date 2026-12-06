@@ -135,24 +135,40 @@ def test_garbage_and_tampered_cursors_are_400(client):
     assert client.get(TICKETS, params={"view": "all"}).status_code == 422
 
 
-def test_active_and_history_split_done_and_canceled_at_seven_days(client, tmp_path):
+def test_active_and_history_split_done_and_canceled_at_seven_days(
+    client, tmp_path, monkeypatch
+):
+    class FrozenClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.astimezone(tz)
+
+    monkeypatch.setattr(storage, "datetime", FrozenClock)
     project(client)
     database = tmp_path / "tasks" / "tasks.db"
-    horizon = NOW - storage.ACTIVE_HORIZON
+    horizon = NOW - timedelta(days=7)
     cases = {
         "NM-1": ("todo", horizon - timedelta(days=90)),
-        "NM-2": ("done", horizon + timedelta(minutes=5)),
-        "NM-3": ("done", horizon - timedelta(minutes=5)),
-        "NM-4": ("canceled", horizon + timedelta(minutes=5)),
-        "NM-5": ("canceled", horizon - timedelta(minutes=5)),
+        "NM-2": ("done", NOW - timedelta(days=6)),
+        "NM-3": ("done", NOW - timedelta(days=8)),
+        "NM-4": ("canceled", NOW - timedelta(days=6)),
+        "NM-5": ("canceled", NOW - timedelta(days=8)),
         "NM-6": ("in_progress", horizon - timedelta(days=1)),
+        "NM-7": ("done", horizon),
+        "NM-8": ("canceled", horizon - timedelta(microseconds=1)),
     }
     for key, (status, when) in cases.items():
         create(client, status=status)
         set_updated(database, key, when)
-    assert sorted(walk(client, {"view": "active"})) == ["NM-1", "NM-2", "NM-4", "NM-6"]
-    assert sorted(walk(client, {"view": "history"})) == ["NM-3", "NM-5"]
-    assert len(walk(client, {})) == 6
+    assert sorted(walk(client, {"view": "active"})) == [
+        "NM-1",
+        "NM-2",
+        "NM-4",
+        "NM-6",
+        "NM-7",
+    ]
+    assert sorted(walk(client, {"view": "history"})) == ["NM-3", "NM-5", "NM-8"]
+    assert sorted(walk(client, {})) == list(cases)
     assert walk(client, {"view": "history", "q": "nm-5"}) == ["NM-5"]
 
 

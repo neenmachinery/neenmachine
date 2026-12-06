@@ -33,7 +33,7 @@ try {
 
   assert.deepEqual({ invalidLabel, requestError }, {
     invalidLabel: {
-      error: 'label must start with a letter or number and use only lowercase letters, numbers, _ or - (32 max)',
+      error: 'labels must start with a letter or number and use only lowercase letters, numbers, _ or - (32 max each). separate up to 20 labels with commas.',
       filtersVisible: true, url: `${base}/tasks`, labels: [null],
     },
     requestError: 'request failed (422)',

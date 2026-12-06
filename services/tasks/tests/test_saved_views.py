@@ -1,5 +1,7 @@
+import json
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -141,29 +143,18 @@ def test_view_filter_is_stored_canonically(client, database):
     ]
 
 
-URLS = [
-    ({}, "/tasks?view=tickets"),
-    ({"view": "active"}, "/tasks?view=active"),
+URLS = json.loads(
     (
-        {
-            "project": "NM",
-            "status": ["todo", "in_progress"],
-            "priority": ["urgent", "high"],
-            "label": ["ux", "backend"],
-            "arc": "a" * 32,
-            "q": "a b~*,'é",
-            "view": "history",
-        },
-        # What the browser's URLSearchParams writes for these values.
-        "/tasks?view=history&project=NM&status=todo%2Cin_progress&priority=high%2Curgent"
-        "&label=backend&label=ux&arc=" + "a" * 32 + "&q=a+b%7E*%2C%27%C3%A9",
-    ),
-]
+        Path(__file__).resolve().parents[3] / "web/test/fixtures/task-view-urls.json"
+    ).read_text()
+)
 
 
-@pytest.mark.parametrize(("filter", "url"), URLS)
-def test_view_url_matches_the_tasks_page_query(filter, url):
-    assert ViewFilter.model_validate(filter).url() == url
+@pytest.mark.parametrize("case", URLS)
+def test_view_url_matches_the_tasks_page_query(case):
+    view = ViewFilter.model_validate(case["filter"])
+    assert view.url() == case["url"]
+    assert view.list_query() == case["query"]
 
 
 def test_a_view_query_lists_the_same_tickets_as_the_filter(client):

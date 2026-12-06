@@ -7,7 +7,7 @@ import { notice } from '../notice'
 import { FilterMenu, type Option, PageHeader, SearchField, Select } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 import { ApiError, type Arc, type Doc, get, type ChangePage, isArc, isChangePage, isDoc, isPage, isProject, type Page, type Project, projectPath, query } from './tasksApi'
-import { views, type View, pageSize, NEW, validLabel, statusName, readFilters, statusOptions, priorityOptions, plural, LabelFilter, Choices } from './tasksFilters'
+import { views, type View, pageSize, NEW, isTicketView, statusName, readFilters, ticketListPath, statusOptions, priorityOptions, plural, LabelFilter, Choices } from './tasksFilters'
 import { ticketDrafts } from './tasksForms'
 import { Projects, Tickets, Docs } from './tasksLists'
 
@@ -33,7 +33,7 @@ export async function loader(args: LoaderFunctionArgs) {
 
 async function loadTasks({ request: { url, signal } }: LoaderFunctionArgs) {
   const filters = readFilters(new URL(url).searchParams)
-  const { view, project, q, arc } = filters
+  const { view, project, q } = filters
   // The change feed's first cursor, read beside the loader's reads and before any ticket query of this page,
   // once per page mount (a running feed keeps its own). The feed reads it itself if this fails.
   const reading = feedRunning() ? null : get<ChangePage>('/changes', isChangePage, signal).then(({ next_cursor }) => next_cursor, () => null)
@@ -42,14 +42,15 @@ async function loadTasks({ request: { url, signal } }: LoaderFunctionArgs) {
     const list = await get<Page<Project>>(path, isPage(isProject), signal)
     return { filters, path, cursor: await reading, projects: [] as Project[], arcs: undefined as Arc[] | undefined, list }
   }
-  const path = view === 'tickets'
-    ? `/tickets?${query({ project, status: filters.status.join(','), priority: filters.priority.join(','), label: validLabel(filters.label) ? filters.label : undefined, arc, q, limit: String(pageSize) })}`
+  const tickets = isTicketView(view)
+  const path = tickets
+    ? ticketListPath(filters)
     : `${projectPath(project)}/docs?${query({ q, limit: String(pageSize) })}`
   // shortcut: the project pickers load the first 500 projects; page them when there are more.
   const [projects, rows, arcs] = await Promise.all([
     get<Page<Project>>('/projects?archived=all&limit=500', isPage(isProject), signal),
-    view === 'tickets' || !project ? null : orMissing(get<Page<Doc>>(path, isPage(isDoc), signal)),
-    view === 'tickets' && project ? orMissing(get<Page<Arc>>(`${projectPath(project)}/arcs?limit=${pageSize}`, isPage(isArc), signal)) : null,
+    tickets || !project ? null : orMissing(get<Page<Doc>>(path, isPage(isDoc), signal)),
+    tickets && project ? orMissing(get<Page<Arc>>(`${projectPath(project)}/arcs?limit=${pageSize}`, isPage(isArc), signal)) : null,
   ])
   return { filters, path, cursor: await reading, projects: projects.items, arcs: arcs?.items, list: rows }
 }
@@ -123,10 +124,13 @@ export function Component() {
     }))
   }
 
-  const setFilter = (changes: Record<string, string | null>) => setParams((current) => {
+  const setFilter = (changes: Record<string, string | string[] | null>) => setParams((current) => {
     const next = new URLSearchParams(current)
     for (const [name, value] of Object.entries(changes)) {
-      if (value) next.set(name, value)
+      if (Array.isArray(value)) {
+        next.delete(name)
+        for (const item of value) next.append(name, item)
+      } else if (value) next.set(name, value)
       else next.delete(name)
     }
     return next
@@ -144,6 +148,8 @@ export function Component() {
   }
 
   const { view, project } = filters
+  const tickets = isTicketView(view)
+  const listName = tickets ? 'tickets' : view
   const current = data.projects.find(({ key }) => key === project)
   const active = data.projects.filter(({ archived }) => !archived)
   // Active projects, and the chosen one when it is archived (a direct link).
@@ -151,7 +157,7 @@ export function Component() {
   const projectOptions = pickable.map(({ key, name, archived }) => ({ value: key, label: archived ? `${name} (archived)` : name, hint: key }))
   const viewUrl = (name: View) => `/tasks?${query({ view: name, project: name === 'projects' ? undefined : project })}`
   const arcOptions: Option[] = (data.arcs ?? []).map(({ id, title, status }) => ({ value: id, label: title, hint: statusName(status) }))
-  const newLabel = { projects: 'new project', tickets: 'new ticket', docs: 'new doc' }[view]
+  const newLabel = { projects: 'new project', tickets: 'new ticket', docs: 'new doc' }[listName]
   const pending = navigation.state === 'loading' && navigation.location.pathname === '/tasks'
   const missing = view === 'docs' && project && !data.list
 
@@ -162,29 +168,31 @@ export function Component() {
         <span className="tasks-feed" role="status">
           {changes.paused && <span className="tasks-feed-text muted">updates paused</span>}
           {changes.paused === 'failed' && <button ref={keepFocus} type="button" className="button ghost" onClick={() => void changes.retry()}>retry</button>}
-          {view === 'tickets' && changes.updates > 0 && <button ref={keepFocus} type="button" className="button" onClick={showUpdates}>{plural(changes.updates, 'update')}</button>}
+          {tickets && changes.updates > 0 && <button ref={keepFocus} type="button" className="button" onClick={showUpdates}>{plural(changes.updates, 'update')}</button>}
         </span>
         <nav className="tasks-views" aria-label="views">
-          {views.map((name) => <Link key={name} className="button ghost" to={viewUrl(name)} aria-current={name === view ? 'page' : undefined}>{name}</Link>)}
+          {views.map((name) => <Link key={name} className="button ghost" to={viewUrl(name)} aria-current={name === view ? 'page' : undefined}>{name === 'tickets' ? 'all' : name}</Link>)}
         </nav>
         {(view !== 'docs' || (current && !missing)) && (
           <button type="button" className="button primary" onClick={() => setParams((current) => selectId(current, NEW), { preventScrollReset: true })}>{newLabel}</button>
         )}
       </PageHeader>
 
-      <div className="filter-bar" role="search" aria-label={view}>
+      <div className="filter-bar" role="search" aria-label={listName}>
         {view !== 'projects' && (
-          <Select label="project" value={project} onValueChange={(key) => setFilter({ project: key, arc: null, id: null, tab: null })}
-            placeholder={view === 'docs' ? 'choose a project' : 'all active projects'} options={view === 'tickets' ? [{ value: '', label: 'all active projects' }, ...projectOptions] : projectOptions} />
+          <div className="tasks-project-filter"><Select label="project" value={project} onValueChange={(key) => setFilter({ project: key, arc: null, id: null, tab: null })}
+            placeholder={view === 'docs' ? 'choose a project' : 'all active projects'} options={tickets ? [{ value: '', label: 'all active projects' }, ...projectOptions] : projectOptions} /></div>
         )}
-        {view === 'tickets' && <>
+        {tickets && <>
+          <div className="tasks-ticket-choices">
+            <Choices label="status" all={statusOptions} value={filters.status} onChange={(value) => setFilter({ status: value.join(',') })} />
+            <Choices label="priority" all={priorityOptions} value={filters.priority} onChange={(value) => setFilter({ priority: value.join(',') })} />
+          </div>
           {project && <span className="tasks-arc-filter"><FilterMenu label="arc" value={filters.arc} active={!!filters.arc}
             onChange={(arc) => setFilter({ arc, id: null, tab: null })}
             options={[{ value: '', label: 'all arcs' }, { value: 'none', label: 'unassigned' }, ...arcOptions]} /></span>}
-          <Choices label="status" all={statusOptions} value={filters.status} onChange={(value) => setFilter({ status: value.join(',') })} />
-          <Choices label="priority" all={priorityOptions} value={filters.priority} onChange={(value) => setFilter({ priority: value.join(',') })} />
-          <LabelFilter key={filters.label} value={filters.label} onChange={(label) => setFilter({ label })} />
-          {(project || filters.arc || filters.status.length > 0 || filters.priority.length > 0 || filters.label) && (
+          <LabelFilter key={filters.labels.join(',')} value={filters.labels} onChange={(labels) => setFilter({ label: labels })} />
+          {(project || filters.arc || filters.status.length > 0 || filters.priority.length > 0 || filters.labels.length > 0) && (
             <button type="button" className="button ghost filter-clear" onClick={(event) => {
               event.currentTarget.parentElement?.querySelector('button')?.focus()
               setFilter({ project: null, arc: null, status: null, priority: null, label: null, id: null, tab: null })
@@ -195,13 +203,13 @@ export function Component() {
           <button type="button" className="button ghost toggle" aria-pressed={filters.archived} onClick={() => setFilter({ archived: filters.archived ? null : 'all' })}>include archived</button>
         )}
         {(view !== 'docs' || project) && (
-          <SearchField label={`search ${view}`} placeholder={`search ${view}`} value={search} onChange={setSearch} />
+          <SearchField label={`search ${listName}`} placeholder={`search ${listName}`} value={search} onChange={setSearch} />
         )}
       </div>
 
       {view === 'projects' && <Projects data={data.list as Page<Project>} path={data.path} q={filters.q}
         onCreated={(project) => created(project.key, `created project ${project.key}.`)} onDeleted={(key) => deleted(`deleted project ${key}.`)} onChanged={() => void revalidate()} />}
-      {view === 'tickets' && <Tickets path={data.path} filters={filters} projects={active} arcs={data.arcs} anchor={anchor}
+      {tickets && <Tickets path={data.path} filters={filters} projects={active} arcs={data.arcs} anchor={anchor}
         onCreated={(ticket) => created(ticket.key, `created ${ticket.key}.`)} onDeleted={(key) => deleted(`deleted ${key}.`)} onChanged={() => void revalidate()} />}
       {view === 'docs' && <Docs data={data.list as Page<Doc> | null} path={data.path} filters={filters} project={current} missing={!!missing}
         onCreated={(doc) => created(doc.id, `created ${doc.title}.`)} onDeleted={(title) => deleted(`deleted ${title}.`)} onChanged={() => void revalidate()} />}

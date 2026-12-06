@@ -1,0 +1,44 @@
+[
+  {
+    "filter": {},
+    "url": "/tasks?view=tickets",
+    "query": ""
+  },
+  {
+    "filter": {
+      "view": "active",
+      "arc": "none"
+    },
+    "url": "/tasks?view=active&arc=none",
+    "query": "arc=none&view=active"
+  },
+  {
+    "filter": {
+      "view": "history",
+      "status": [
+        "todo",
+        "in_progress"
+      ],
+      "priority": [
+        "urgent",
+        "high"
+      ],
+      "label": [
+        "ux",
+        "backend"
+      ],
+      "arc": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "q": "a b~*,'\u00e9"
+    },
+    "url": "/tasks?view=history&status=todo%2Cin_progress&priority=high%2Curgent&label=backend&label=ux&arc=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&q=a+b%7E*%2C%27%C3%A9",
+    "query": "status=todo%2Cin_progress&priority=high%2Curgent&label=backend&label=ux&arc=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&q=a+b%7E*%2C%27%C3%A9&view=history"
+  },
+  {
+    "filter": {
+      "project": "nm",
+      "arc": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "url": "/tasks?view=tickets&project=NM&arc=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "query": "project=NM&arc=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  }
+]
