@@ -8,7 +8,8 @@ import { FilterMenu, type Option, PageHeader, SearchField, Select } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 import { ApiError, type Arc, type Doc, get, type ChangePage, isArc, isChangePage, isDoc, isPage, isProject, type Page, type Project, projectPath, query } from './tasksApi'
 import { type View, TaskViewSwitcher, pageSize, NEW, isTicketView, statusName, readFilters, ticketListPath, statusOptions, priorityOptions, plural, LabelFilter, Choices } from './tasksFilters'
-import { ticketDrafts } from './tasksForms'
+import { hasTaskDraft, TaskDraftGuard } from './tasksForms'
+import { SessionDraftScope, useDraftScope } from '../sessionDraft'
 import { Projects, Tickets, Docs } from './tasksLists'
 
 // A list that cannot exist (docs without a project) or whose project is gone is null.
@@ -66,6 +67,7 @@ export function shouldRevalidate({ currentUrl, nextUrl, defaultShouldRevalidate 
 }
 
 export function Component() {
+  const drafts = useDraftScope()
   const data = useLoaderData<typeof loader>()
   const { filters } = data
   const [, setParams] = useSearchParams()
@@ -73,6 +75,7 @@ export function Component() {
   const { key } = useLocation()
   const navigationType = useNavigationType()
   const main = useRef<HTMLElement>(null)
+  const newProject = useRef<HTMLButtonElement>(null)
   const panelOpeners = useRef(new Map<string, string>())
 
   // The view changes unmount ListDetail and its opener. Remember the action, not the DOM node.
@@ -94,7 +97,7 @@ export function Component() {
   const [search, setSearch] = useUrlSearch({ drop: ['id'] })
   const ticketList = () => main.current?.querySelector<HTMLElement>('.tasks-tickets .list-column')
   // Updates that would move ticket rows wait while the reader is scrolled into the list.
-  const changes = useTaskChanges(data.cursor, (key) => ticketDrafts.has(key), () => !ticketList()?.scrollTop)
+  const changes = useTaskChanges(data.cursor, (key) => hasTaskDraft('ticket', key), () => !ticketList()?.scrollTop)
   const anchor = useRef<{ id: string; top: number }>(null)
   // The feed's controls go away once they have done their job. When one had focus, focus moves on to the list
   // (or the current view), not to the page.
@@ -162,6 +165,7 @@ export function Component() {
   const missing = view === 'docs' && project && !data.list
 
   return (
+    <SessionDraftScope value={drafts.slots}>
     <main ref={main} className="tasks" aria-busy={pending || undefined} onClickCapture={rememberPanelOpener}>
       <title>{`${view}${current ? ` · ${current.key}` : ''} · tasks · neenmachine`}</title>
       <PageHeader title="tasks">
@@ -175,7 +179,7 @@ export function Component() {
           {(['projects', 'docs'] as const).map(name => <Link key={name} className="button ghost" to={viewUrl(name)} aria-current={name === view ? 'page' : undefined}>{name}</Link>)}
         </nav>
         {(view !== 'docs' || (current && !missing)) && (
-          <button type="button" className="button primary" onClick={() => setParams((current) => selectId(current, NEW), { preventScrollReset: true })}>{newLabel}</button>
+          <button ref={view === 'projects' ? newProject : undefined} type="button" className="button primary" onClick={() => setParams((current) => selectId(current, NEW), { preventScrollReset: true })}>{newLabel}</button>
         )}
       </PageHeader>
 
@@ -208,12 +212,14 @@ export function Component() {
         )}
       </div>
 
-      {view === 'projects' && <Projects data={data.list as Page<Project>} path={data.path} q={filters.q}
+      {view === 'projects' && <Projects backFocus={newProject} data={data.list as Page<Project>} path={data.path} q={filters.q}
         onCreated={(project) => created(project.key, `created project ${project.key}.`)} onDeleted={(key) => deleted(`deleted project ${key}.`)} onChanged={() => void revalidate()} />}
       {tickets && <Tickets path={data.path} filters={filters} projects={active} arcs={data.arcs} anchor={anchor}
         onCreated={(ticket) => created(ticket.key, `created ${ticket.key}.`)} onDeleted={(key) => deleted(`deleted ${key}.`)} onChanged={() => void revalidate()} />}
       {view === 'docs' && <Docs data={data.list as Page<Doc> | null} path={data.path} filters={filters} project={current} missing={!!missing}
         onCreated={(doc) => created(doc.id, `created ${doc.title}.`)} onDeleted={(title) => deleted(`deleted ${title}.`)} onChanged={() => void revalidate()} />}
     </main>
+    <TaskDraftGuard {...drafts} />
+    </SessionDraftScope>
   )
 }

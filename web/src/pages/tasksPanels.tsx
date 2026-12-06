@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ticketListQuery, ticketQuery, useServerVersion, useTicketStatusChange } from './tasksQuery'
 import { openDialog } from '../Dialog'
-import { type FormEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { Markdown } from '../Markdown'
 import { Ago, Time } from '../Time'
@@ -9,7 +9,7 @@ import { notice } from '../notice'
 import { FilterMenu, Glyph } from '../ui'
 import { ApiError, type Arc, arcPath, type Author, type Comment, type Doc, docPath, failure, get, isArc, isComment, isCommentAdded, isDoc, isPage, isProject, isTicket, type Page, type Priority, type Project, projectPath, query, request, type Status, statuses, type Ticket, ticketPath } from './tasksApi'
 import { pageSize, NEW, statusName, arcValue, StatusGlyph, ArcStatusGlyph, statusOptions, priorityOptions, plural } from './tasksFilters'
-import { useWrites, submitKey, ArcForm, DeleteProject, ProjectForm, useProjectArcs, ticketDrafts, useTicketDraft, type TicketFields, TicketForm, DocForm } from './tasksForms'
+import { useWrites, submitKey, ArcForm, DeleteProject, ProjectForm, useProjectArcs, hasTaskDraft, requireSaved, useTaskDraft, DraftReview, type TicketFields, TicketForm, DocForm } from './tasksForms'
 
 const by = ({ name, login }: Author) => (login && login !== name ? `${name} (${login})` : name)
 // A resource the panel shows: the loaded row, else fetched (a direct link, or after a save); 'gone' when it was deleted.
@@ -48,7 +48,7 @@ const ready = <T,>(value: Loaded<T>): value is T => value !== undefined && value
 function Conflict({ what, editing, reloaded = false, onReload, children }: { what: string; editing: boolean; reloaded?: boolean; onReload: () => void; children?: ReactNode }) {
   return (
     <div className="tasks-conflict" role="alert">
-      {reloaded ? <p>loaded the current {what}. save replaces it with your draft; cancel keeps the current one.</p>
+      {reloaded ? <p>loaded the current {what}. review it before saving your draft.</p>
         : <p>this {what} changed since you opened it. {editing ? 'your draft is kept.' : 'reload it, then try again.'}</p>}
       {!reloaded && <button type="button" className="button" onClick={onReload}>reload current</button>}
       {reloaded && children}
@@ -86,14 +86,16 @@ export function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { proje
   const [params, setParams] = useSearchParams()
   const nested = arcValue(params.get('arc'), 'projects')
   const [project, setProject, reload] = useResource<Project>(projectPath(projectKey), isProject, item)
-  const [mode, setMode] = useState<'view' | 'edit' | 'delete'>('view')
+  const [mode, setMode] = useState<'view' | 'edit' | 'delete'>(() => hasTaskDraft('project', projectKey) ? 'edit' : 'view')
   const writes = useWrites('project', () => setProject('gone'))
   if (!ready(project)) return <Loading value={project} gone={`project ${projectKey} was deleted. its key cannot be used again.`} />
   const showProject = (replace = false) => setParams((current) => { const next = new URLSearchParams(current); next.delete('arc'); return next }, { replace, preventScrollReset: true })
   if (nested) return <ArcPanel key={nested} project={project} arcId={nested} onBack={() => showProject()} onMismatch={() => showProject(true)} onChanged={onChanged} />
 
-  const patch = (fields: object) => writes.run(async () => {
+  const patch = (fields: object, clear?: () => void) => writes.run(async () => {
     const saved = await request<Project>('PATCH', projectPath(project.key), isProject, { version: project.version, ...fields })
+    requireSaved(saved?.id === project.id && saved.key === project.key)
+    clear?.()
     setProject(saved)
     setMode('view')
     onChanged()
@@ -106,7 +108,7 @@ export function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { proje
       {mode === 'edit' ? <>
         {writes.conflict && <Conflict what="project" editing reloaded={writes.conflict === 'reloaded'} onReload={() => void reload().then((fresh) => fresh && writes.setConflict('reloaded'))} />}
         <ProjectForm project={project} busy={writes.busy} error={writes.error} formRef={writes.form}
-          onSubmit={(fields) => patch(fields)} onCancel={() => { writes.reset(); setMode('view') }} />
+          onSubmit={patch} onCancel={() => { writes.reset(); setMode('view') }} />
       </> : <>
         <h2>{project.name}</h2>
         <p className="meta tasks-project-summary">
@@ -190,7 +192,7 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged }: { project: 
   const [arc, setArc, reload] = useResource<Arc>(arcId === NEW ? '' : arcPath(arcId), isArc)
   const ticketList = useInfiniteQuery({ ...ticketListQuery(useQueryClient(), `/tickets?${query({ project: project.key, arc: arcId, limit: String(pageSize) })}`), enabled: arcId !== NEW })
   const tickets = ticketList.data?.[0] ?? (ticketList.isError ? { error: failure(ticketList.error) } : undefined)
-  const [mode, setMode] = useState<'view' | 'edit' | 'delete'>('view')
+  const [mode, setMode] = useState<'view' | 'edit' | 'delete'>(() => hasTaskDraft('arc', arcId) ? 'edit' : 'view')
   const writes = useWrites('arc', () => setArc('gone'))
   const ticketUrl = (id?: string) => `/tasks?${query({ view: 'tickets', project: project.key, arc: arcId, id })}`
   useEffect(() => { if (ready(arc) && arc.project.key !== project.key) onMismatch() }, [arc, project.key])
@@ -203,8 +205,10 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged }: { project: 
   if (!ready(arc)) return <div className="tasks-panel"><button type="button" className="button ghost tasks-back" onClick={onBack}>back to project</button>
     <Loading value={arc} gone="this arc was deleted. its tickets are now unassigned." /></div>
 
-  const patch = (fields: object) => writes.run(async () => {
+  const patch = (fields: object, clear?: () => void) => writes.run(async () => {
     const saved = await request<Arc>('PATCH', arcPath(arc.id), isArc, { version: arc.version, ...fields })
+    requireSaved(saved?.id === arc.id)
+    clear?.()
     setArc(saved)
     setMode('view')
     onChanged()
@@ -225,7 +229,7 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged }: { project: 
     {mode === 'edit' ? <>
       {writes.conflict && <Conflict what="arc" editing reloaded={writes.conflict === 'reloaded'} onReload={reloadCurrent} />}
       <ArcForm arc={arc} project={project} busy={writes.busy} error={writes.error} formRef={writes.form}
-        onSubmit={(fields) => patch(fields)} onCancel={() => { writes.reset(); setMode('view') }} />
+        onSubmit={patch} onCancel={() => { writes.reset(); setMode('view') }} />
     </> : <>
       <h2>{arc.title}</h2>
       <p className="meta"><span>{statusName(arc.status)}</span><span>{arc.progress.done} of {arc.progress.total} done</span></p>
@@ -263,7 +267,7 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
   const loaded: Loaded<Ticket> = query.data === null ? 'gone' : query.data ?? (query.isError ? { error: failure(query.error) } : undefined)
   const reload = () => query.refetch().then(({ data }) => data)
   const statusChange = useTicketStatusChange()
-  const [mode, setMode] = useState<'view' | 'edit' | 'delete'>(() => ticketDrafts.has(ticketKey) ? 'edit' : 'view')
+  const [mode, setMode] = useState<'view' | 'edit' | 'delete'>(() => hasTaskDraft('ticket', ticketKey) ? 'edit' : 'view')
   // A ticket deleted elsewhere while its form is open keeps the form, so the draft is never lost.
   const last = useRef<Ticket>(null)
   if (ready(loaded)) last.current = loaded
@@ -271,31 +275,14 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
   const ticket = deleted ? last.current! : loaded
   const writes = useWrites('ticket', () => { void reload() })
   const arcs = useProjectArcs(ready(ticket) ? ticket.project.key : '')
-  const draft = useTicketDraft(ticketKey, ready(ticket) ? ticket.version : undefined)
   const currentWrite = useRef(0)
   const serverVersion = useServerVersion(ready(ticket) ? ticket.id : '')
-  // The version the form shows. A clean form follows the server; a dirty one keeps its base until it is saved or loaded again.
-  const [formVersion, setFormVersion] = useState(0)
-  // Focus before the form is rebuilt: it stays where it was, or moves to the same field of the new form.
-  const focusBefore = useRef<Element>(null)
-  if (ready(ticket) && formVersion !== ticket.version && (mode !== 'edit' || !ticketDrafts.has(ticketKey))) {
-    focusBefore.current = mode === 'edit' ? document.activeElement : null
-    setFormVersion(ticket.version)
-  }
-  useLayoutEffect(() => {
-    const before = focusBefore.current as HTMLInputElement | null
-    focusBefore.current = null
-    if (!before) return
-    if (before === document.body) (document.activeElement as HTMLElement | null)?.blur()
-    else if (before.isConnected) before.focus({ preventScroll: true })
-    else if (before.name) writes.form.current?.querySelector<HTMLElement>(`[name="${CSS.escape(before.name)}"]`)?.focus()
-  }, [formVersion])
   // The feed left the detail alone while the form was open; read it once the form closes.
   const behind = ready(ticket) && mode !== 'edit' && serverVersion > ticket.version
   useEffect(() => { if (behind) void query.refetch() }, [behind])
   if (!ready(ticket)) return <Loading value={ticket} gone={`${ticketKey} was deleted.`} />
 
-  const patch = (fields: TicketFields | { priority: Priority } | { status: Status }) => {
+  const patch = (fields: TicketFields | { priority: Priority } | { status: Status }, clear?: () => void) => {
     if (!('status' in fields)) return writes.run(async () => {
       await request<Ticket>('PATCH', ticketPath(ticket.key), isTicket, { version: ticket.version, ...fields })
       await reload()
@@ -303,12 +290,16 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
     })
     const sequence = ++currentWrite.current
     writes.reset()
-    void statusChange.mutateAsync({ ticket: 'title' in fields ? { ...ticket, version: draft.version() ?? ticket.version } : ticket, fields }).then(() => {
+    void statusChange.mutateAsync({ ticket, fields }).then(() => {
       if (sequence !== currentWrite.current) return
-      if ('title' in fields) { draft.clear(); setMode('view'); onChanged() }
+      if ('title' in fields) { clear?.(); setMode('view'); onChanged() }
     }, (error) => {
       if (sequence !== currentWrite.current) return
-      if (error instanceof ApiError && error.status === 409) writes.setConflict('changed')
+      if (error instanceof ApiError && error.status === 409) {
+        const current = isTicket(error.current) ? error.current as Ticket : undefined
+        // The query already installed this authoritative conflict response; the form can review it directly.
+        if (!('title' in fields) || current?.id !== ticket.id || current.version <= ticket.version) writes.setConflict('changed')
+      }
       else if ('title' in fields) writes.setError(failure(error))
       else notice.error(failure(error), { id: `ticket:${ticket.id}:status`, action: { label: 'retry', run: () => {
         void reload().then((fresh) => {
@@ -317,13 +308,9 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
       } } })
     })
   }
-  const loadServer = () => {
-    draft.clear()
-    void reload()
-  }
   const reloadCurrent = () => void reload().then((fresh) => {
     if (!fresh) return
-    if (mode === 'edit') { draft.rebase(fresh.version); writes.setConflict('reloaded') }
+    if (mode === 'edit') writes.setConflict('reloaded')
     else {
       writes.reset()
       setMode('view')
@@ -340,13 +327,13 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
             <p className="meta">{statusName(ticket.status)} · {ticket.priority} priority{ticket.arc && ` · ${ticket.arc.title}`}{ticket.labels.length > 0 && ` · ${ticket.labels.join(', ')}`}</p>
             {ticket.body && <Markdown text={ticket.body} />}</details>
         </Conflict>}
-        <TicketForm key={formVersion} ticket={ticket} arcs={Array.isArray(arcs) ? arcs : []} arcError={Array.isArray(arcs) ? '' : arcs.error} busy={statusChange.isPending} gone={deleted} error={writes.error} formRef={writes.form} draft={draft}
-          onSubmit={(fields) => patch(fields)} onCancel={() => { draft.clear(); writes.reset(); setMode('view') }} />
+        <TicketForm ticket={ticket} arcs={Array.isArray(arcs) ? arcs : []} arcError={Array.isArray(arcs) ? '' : arcs.error} busy={statusChange.isPending} gone={deleted} error={writes.error} formRef={writes.form}
+          onSubmit={patch} onCancel={() => { writes.reset(); setMode('view') }} />
         {/* After the form actions: a notice must not move or cover the field being typed in. */}
         {deleted ? <div className="tasks-conflict" role="status"><p>{ticket.key} was deleted elsewhere, so it cannot be saved. your draft stays in the form: copy it into a new ticket if you still need it.</p></div>
           : !writes.conflict && serverVersion > ticket.version && <div className="tasks-conflict" role="status">
-            <p>newer server version available. your draft is kept; loading the server version replaces it.</p>
-            <button type="button" className="button" onClick={loadServer}>load server version</button>
+            <p>newer server version available. your draft is kept; reload the server version to review the difference.</p>
+            <button type="button" className="button" onClick={reloadCurrent}>reload current</button>
           </div>}
       </> : <>
         <h2>{ticket.title}</h2>
@@ -386,7 +373,7 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
   const [comments, setComments] = useState<Comment[] | { error: string }>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [draft, setDraft] = useState('')
+  const draft = useTaskDraft('comment', ticket.key, ticket.version, { body: '' })
   useEffect(() => {
     const controller = new AbortController()
     // shortcut: the first 500 comments, oldest first; page them when a ticket has more.
@@ -398,12 +385,15 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
 
   async function add(event: FormEvent) {
     event.preventDefault()
+    if (busy || draft.stale || !draft.values.body.trim()) return
+    const confirmed = draft.submitted()
     setBusy(true)
     setError('')
     try {
-      const added = await request<{ comment: Comment; ticket_version: number }>('POST', `${ticketPath(ticket.key)}/comments`, isCommentAdded, { body: draft })
+      const added = await request<{ comment: Comment; ticket_version: number }>('POST', `${ticketPath(ticket.key)}/comments`, isCommentAdded, { body: draft.values.body })
+      requireSaved(!!added?.comment.id && added.ticket_version > ticket.version)
       setComments((current) => [...(Array.isArray(current) ? current : []), added.comment])
-      setDraft('')
+      confirmed()
       onAdded(added.ticket_version)
     } catch (error) {
       setError(error instanceof ApiError && error.status === 404 ? `${ticket.key} was deleted. copy your comment if you need it.` : failure(error))
@@ -423,10 +413,12 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
           </article>
         ))}
       <form className="tasks-comment-form" onSubmit={(event) => void add(event)} onKeyDown={submitKey}>
+        <DraftReview draft={draft} />
         <label className="sr-only" htmlFor={`comment-${ticket.id}`}>comment</label>
-        <textarea id={`comment-${ticket.id}`} className="input" rows={3} required placeholder="add a comment (markdown)" value={draft} onChange={(event) => setDraft(event.target.value)} />
+        <textarea id={`comment-${ticket.id}`} className="input" rows={3} required placeholder="add a comment (markdown)" disabled={busy || !!draft.stale} value={draft.values.body} onChange={(event) => draft.change({ body: event.target.value })} />
         <p className="form-error" role="alert">{error}</p>
-        <div className="form-actions"><button type="submit" className="button" disabled={busy || !draft.trim()}>{busy ? 'sending…' : 'comment'}</button></div>
+        <div className="form-actions"><button type="submit" className="button" disabled={busy || !!draft.stale || !draft.values.body.trim()}>{busy ? 'sending…' : 'comment'}</button>
+          {draft.record && !draft.stale && <button type="button" className="button ghost" disabled={busy} onClick={draft.clear}>discard draft</button>}</div>
       </form>
     </section>
   )
@@ -434,7 +426,7 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
 
 export function DocPanel({ docId, item, onChanged, onDeleted }: { docId: string; item?: Doc; onChanged: () => void; onDeleted: (title: string) => void }) {
   const [doc, setDoc, reload] = useResource<Doc>(docPath(docId), isDoc, item)
-  const [mode, setMode] = useState<'view' | 'edit' | 'delete'>('view')
+  const [mode, setMode] = useState<'view' | 'edit' | 'delete'>(() => hasTaskDraft('doc', docId) ? 'edit' : 'view')
   const writes = useWrites('doc', () => setDoc('gone'))
   if (!ready(doc)) return <Loading value={doc} gone="this doc was deleted." />
 
@@ -455,8 +447,10 @@ export function DocPanel({ docId, item, onChanged, onDeleted }: { docId: string;
           <details className="tasks-current"><summary>show the current doc</summary><h3>{doc.title}</h3>{doc.body && <Markdown text={doc.body} />}</details>
         </Conflict>}
         <DocForm doc={doc} busy={writes.busy} error={writes.error} formRef={writes.form} onCancel={() => { writes.reset(); setMode('view') }}
-          onSubmit={(fields) => void writes.run(async () => {
+          onSubmit={(fields, clear) => void writes.run(async () => {
             const saved = await request<Doc>('PATCH', docPath(doc.id), isDoc, { updated_at: doc.updated_at, ...fields })
+            requireSaved(saved?.id === doc.id)
+            clear()
             setDoc(saved)
             setMode('view')
             onChanged()

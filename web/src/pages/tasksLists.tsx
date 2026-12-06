@@ -69,12 +69,12 @@ function Cell({ iso }: { iso: string }) {
 
 type Callbacks<T> = { onCreated: (item: T) => void; onDeleted: (name: string) => void; onChanged: () => void }
 
-export function Projects({ data, path, q, onCreated, onDeleted, onChanged }: { data: Page<Project>; path: string; q: string } & Callbacks<Project>) {
+export function Projects({ data, path, q, backFocus, onCreated, onDeleted, onChanged }: { data: Page<Project>; path: string; q: string; backFocus: RefObject<HTMLButtonElement | null> } & Callbacks<Project>) {
   const paging = usePaging(data, path, isProject)
   // Projects are selected by key, so a link names the project.
   const rows = useMemo(() => paging.items.map((project) => ({ ...project, id: project.key })), [paging.items])
   return (
-    <ListDetail items={rows}
+    <ListDetail items={rows} backFocus={backFocus}
       title={(project) => <><span className="tasks-key">{project.key}</span><span className="row-title">{project.name}</span></>}
       meta={(project) => <>
         {project.archived && <span className="cell tasks-tag">archived</span>}
@@ -133,7 +133,7 @@ export function Tickets({ path, filters, projects, arcs, anchor, onCreated, onDe
       </>}
       href={() => null}
       panel={(id) => id === NEW
-        ? <TicketForm projects={projects} project={filters.project} arcs={arcs} arc={filters.arc} onSaved={onCreated} />
+        ? <TicketForm key={JSON.stringify([filters.project, filters.arc])} projects={projects} project={filters.project} arcs={arcs} arc={filters.arc} onSaved={onCreated} />
         : <TicketPanel key={id} ticketKey={id} onChanged={onChanged} onDeleted={() => onDeleted(id)} />}>
       <p className="sr-only" aria-live="polite">{plural(rows.length, 'ticket')}{paging.hasMore ? ' shown, more available' : ''}</p>
       {paging.error ? <p className="alert" role="alert">{failure(paging.error)}</p>
@@ -159,7 +159,7 @@ export function Docs({ data, path, filters, project, missing, onCreated, onDelet
       meta={(doc) => <Cell iso={doc.updated_at} />}
       href={() => null}
       panel={(id, row) => id === NEW
-        ? project ? <DocForm project={project.key} onSaved={onCreated} /> : <p className="muted">choose a project first.</p>
+        ? project ? <DocForm key={project.key} project={project.key} onSaved={onCreated} /> : <p className="muted">choose a project first.</p>
         : <DocPanel key={id} docId={id} item={row} onChanged={onChanged} onDeleted={(title) => onDeleted(title)} />}>
       {!filters.project ? <p className="list-note muted">docs belong to a project. choose one above or <Link to="/tasks?view=projects">browse projects</Link>.</p>
         : missing ? <p className="list-note muted">project {filters.project} does not exist. it was deleted, or the link is wrong.</p>
