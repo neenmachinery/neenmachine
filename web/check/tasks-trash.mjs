@@ -53,8 +53,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     for (const width of [1440, 390, 320]) for (const colorScheme of ['light', 'dark']) for (const touch of [false, true]) {
       const mode = `${engine}-${width}-${colorScheme}-${touch ? 'touch' : 'keyboard'}`
       const page = await browser.newPage({ viewport: { width, height: 850 }, colorScheme, hasTouch: touch, isMobile: touch && width < 700, serviceWorkers: 'block' })
-      let release
       let held
+      let concurrency
       const writes = []
       const errors = []
       try {
@@ -68,7 +68,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           if (method !== 'GET') {
             assert.match(`${method} ${path}`, /^POST \/trash\/[a-f0-9]{32}\/restore$/)
             writes.push(path)
-            if (held?.path === path) await held.gate
+            if (held?.path === path && !await held.promise) return req.abort()
           }
           const response = await fetchTasks(path, method)
           await req.fulfill({ status: response.status, json: await response.json() })
@@ -152,22 +152,28 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         assert.equal(await link(f.parent).getAttribute('href'), `/tasks?view=projects&id=${f.key}&archived=all`)
         await tasks(`/tickets/${f.child.key}`, 'GET', undefined, 404)
         assert.ok((await tasks('/trash')).items.some(row => row.id === f.a.id))
-        const gate = Promise.withResolvers()
-        const timeout = setTimeout(gate.resolve, 8000)
-        held = { path: restore(f.a.id), gate: gate.promise }
-        release = () => { clearTimeout(timeout); gate.resolve() }
-        await press(button(f.a))
-        const busy = row(f.a).getByRole('button', { name: /^restoring / })
-        await busy.waitFor()
-        await focus(busy)
-        await busy.press('Enter')
-        assert.equal(await button(f.b).getAttribute('aria-disabled'), null)
-        await press(button(f.b))
-        await link(f.b).waitFor()
-        await focus(link(f.b))
-        assert.equal(await busy.getAttribute('aria-disabled'), 'true')
-        release()
-        await link(f.a).waitFor()
+        held = { path: restore(f.a.id), ...Promise.withResolvers() }
+        const { promise, reject } = Promise.withResolvers()
+        const deadline = setTimeout(() => reject(new Error(`${mode}: held restore exceeded 10s`)), 10_000)
+        concurrency = (async () => {
+          await press(button(f.a))
+          const busy = row(f.a).getByRole('button', { name: /^restoring / })
+          await busy.waitFor()
+          await focus(busy)
+          await busy.press('Enter')
+          assert.equal(await button(f.b).getAttribute('aria-disabled'), null)
+          await press(button(f.b))
+          await link(f.b).waitFor()
+          await focus(link(f.b))
+          assert.equal(await busy.getAttribute('aria-disabled'), 'true')
+          held.resolve(true)
+          await link(f.a).waitFor()
+        })()
+        try {
+          await Promise.race([concurrency, promise])
+        } finally {
+          clearTimeout(deadline)
+        }
         await focus(link(f.b))
         assert.equal(await link(f.a).getAttribute('href'), `/tasks?view=active&project=${f.key}&id=${f.child.key}`)
         assert.equal(await link(f.b).getAttribute('href'), `/tasks?view=history&project=${f.key}&id=${f.old.key}`)
@@ -195,8 +201,13 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         assert.deepEqual(errors, [])
         console.log(`${mode}: targets min ${Math.min(...sizes.map(([w]) => w))}×${Math.min(...sizes.map(([, h]) => h))}; overflow 0; restore, routes and focus passed`)
       } finally {
-        release?.()
-        await page.close()
+        held?.resolve(false)
+        try {
+          await page.unrouteAll({ behavior: 'wait' })
+        } finally {
+          await page.close()
+          await Promise.allSettled([concurrency])
+        }
       }
     }
   } finally {
