@@ -611,3 +611,43 @@ test('bulk duplicate and canceled input do not dispatch; abort after commit refr
     expect(a.detail()?.version).toBe(2)
   } finally { a.close() }
 })
+
+test('bulk refusal, unreadable success, and abort while reads cancel leave no optimistic field behind', async () => {
+  const api = server()
+  const tickets = [make(1), make(2)]
+  for (const ticket of tickets) api.write(ticket, 'create')
+  const a = await tab(2)
+  const write = new MutationObserver(a.client, ticketBulkChange(a.client))
+  const command = { tickets, edit: { status: 'done' as const } }
+  try {
+    // A refusal: nothing was written, so every row returns to its read value.
+    api.onBulkReply(async () => Response.json({ detail: 'labels are invalid.' }, { status: 422 }))
+    await expect(write.mutate(command)).rejects.toThrow('labels are invalid.')
+    expect(a.rows()).toEqual(['NM-2 ticket 2 todo v1', 'NM-1 ticket 1 todo v1'])
+    // A success whose versions do not match the request: the page cannot trust it and reads the server instead.
+    api.onBulkReply(async (response) => {
+      const body = await response.json()
+      body.items[0].ticket = { ...body.items[0].ticket, version: 9 }
+      return Response.json(body)
+    })
+    await expect(write.mutate(command)).rejects.toThrow('current state refreshed')
+    expect(a.rows()).toEqual(['NM-2 ticket 2 done v2', 'NM-1 ticket 1 done v2'])
+    // Abort while the batch cancels an in-flight list read: no request, no overlay.
+    api.onBulkReply(undefined)
+    const served = globalThis.fetch
+    const abort = new AbortController()
+    let reading = false
+    globalThis.fetch = (async (input: string, init: RequestInit = {}) => {
+      if ((init.method ?? 'GET') === 'GET' && String(input).includes('/tickets?')) {
+        reading = true
+        await new Promise((_, reject) => init.signal!.addEventListener('abort', () => { abort.abort(); reject(init.signal!.reason) }))
+      }
+      return served(input, init)
+    }) as typeof fetch
+    void a.refetch()
+    await until(() => reading)
+    await expect(write.mutate({ tickets: [make(1, { status: 'done', version: 2 })], edit: { status: 'todo' }, signal: abort.signal })).rejects.toThrow()
+    expect(api.batches).toHaveLength(2)
+    expect(a.rows()).toEqual(['NM-2 ticket 2 done v2', 'NM-1 ticket 1 done v2'])
+  } finally { a.close() }
+})

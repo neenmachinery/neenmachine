@@ -10,7 +10,7 @@ export const phone = '(max-width: 700px)'
 // The panel overlays the list here; style.css uses the same width and the same caps (85%, else 60%).
 const overlay = '(max-width: 1100px)'
 
-// Loaded with the first virtual queue; until then its rows render plainly.
+// Loaded with the first virtual queue. Its first rows wait for it: plain rows in the meantime would be replaced under focus.
 const VirtualRows = lazy(() => import('react-virtuoso').then(({ GroupedVirtuoso }) => ({ default: GroupedVirtuoso })))
 
 // The list's scroll position per history entry, so browser back returns to the same place.
@@ -314,12 +314,6 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
       position={index === undefined ? undefined : index + 1} count={index === undefined ? undefined : items.length}
       tabbable={item.id === tabbable} title={title} meta={meta} prefetchItem={prefetchItem} />
   )
-  const plainRows = groups.map(([name, rows], index) => (
-    <section key={index}>
-      {group && <h2 className="group-label">{name}</h2>}
-      <ul className="rows">{rows.map((item) => renderRow(item))}</ul>
-    </section>
-  ))
   return (
     <div ref={root} className={selected ? 'list-detail open' : 'list-detail'}>
       <div ref={detailId ? attachScroller : list} className="list-column" tabIndex={-1} onClick={follow}
@@ -329,13 +323,18 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
         onKeyDown={multiple ? (event) => bulk.keyDown(event, openRow) : undefined} onScroll={(event) => { top.current = event.currentTarget.scrollTop }}>
         {toolbar}
         {!detailId && bulk.bar}
-        {detailId ? scroller && items.length > 0 && <Suspense fallback={plainRows}>
+        {detailId ? scroller && items.length > 0 && <Suspense fallback={null}>
           <VirtualRows ref={virtual} customScrollParent={scroller}
             className="rows" role="list" groupCounts={groups.map(([, rows]) => rows.length)}
             defaultItemHeight={window.matchMedia(phone).matches ? 70 : 36} overscan={180} endReached={loadNext}
             groupContent={(index) => <h2 className="group-label">{groups[index]?.[0]}</h2>}
             itemContent={(index) => items[index] && renderRow(items[index], index)} />
-        </Suspense> : plainRows}
+        </Suspense> : groups.map(([name, rows], index) => (
+          <section key={index}>
+            {group && <h2 className="group-label">{name}</h2>}
+            <ul className="rows">{rows.map((item) => renderRow(item))}</ul>
+          </section>
+        ))}
         {children}
       </div>
       {detailId && bulk.bar}
