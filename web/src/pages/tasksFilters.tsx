@@ -1,8 +1,12 @@
-import { type ReactNode, useState } from 'react'
+import { Menu as ViewMenu } from '@base-ui/react/menu'
+import { type ReactNode, useRef, useState } from 'react'
+import { useNavigate } from 'react-router'
+import { Dialog } from '../Dialog'
 import { LegacyMenu as Menu, type Option } from '../ui'
-import { type ArcStatus, priorities, query, type Priority, type Status, statuses } from './tasksApi'
+import { type ArcStatus, failure, priorities, query, type Priority, type SavedView, type Status, statuses } from './tasksApi'
+import { staleView, useSavedViews, useViewWrite, type ViewWrite } from './tasksViews'
 
-export const views = ['active', 'history', 'tickets', 'projects', 'docs'] as const
+const views = ['active', 'history', 'tickets', 'projects', 'docs'] as const
 export type View = (typeof views)[number]
 export const isTicketView = (view: View) => view !== 'projects' && view !== 'docs'
 export const pageSize = 50
@@ -107,4 +111,101 @@ export function Choices({ label, all, value, onChange }: { label: string; all: O
       )}
     </Menu>
   )
+}
+
+const finished = ['done', 'canceled'].join(',')
+const queueName = { active: 'active', history: 'history', tickets: 'all', projects: '', docs: '' }
+type ViewAction = { kind: 'save'; filters: Filters } | { kind: 'rename'; view: SavedView } | { kind: 'delete'; view: SavedView }
+
+export function TaskViewSwitcher({ filters }: { filters: Filters }) {
+  const { data, isPending, isError, refetch } = useSavedViews()
+  const navigate = useNavigate()
+  const trigger = useRef<HTMLButtonElement>(null)
+  const nextAction = useRef<ViewAction>(null)
+  const [action, setAction] = useState<ViewAction | null>(null)
+  const queues = [
+    ...(['active', 'history', 'tickets'] as const).map(view => ({ name: queueName[view], search: query({ view, project: filters.project }) })),
+    { name: 'unassigned arc', search: query({ view: 'tickets', arc: 'none' }) },
+    { name: 'recently done', search: query({ view: 'active', status: finished }) },
+  ]
+  const label = filters.view === 'tickets' && filters.arc === 'none' ? 'unassigned arc'
+    : filters.view === 'active' && filters.status.join(',') === finished ? 'recently done' : queueName[filters.view]
+  return <>
+    <ViewMenu.Root onOpenChangeComplete={open => {
+      if (!open && nextAction.current) {
+        trigger.current?.focus({ preventScroll: true })
+        setAction(nextAction.current)
+        nextAction.current = null
+      }
+    }}>
+      <ViewMenu.Trigger ref={trigger} className="choice-trigger tasks-view-trigger" data-task-view-trigger="">
+        <span><span className="choice-trigger-label">{label ? 'view:' : 'ticket views'}</span>{label && ` ${label}`}</span>
+        <svg className="choice-caret" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m5 6 3 3 3-3" /></svg>
+      </ViewMenu.Trigger>
+      <ViewMenu.Portal>
+        <ViewMenu.Positioner className="choice-positioner" align="start" sideOffset={4}>
+          <ViewMenu.Popup className="choice-popup choice-menu tasks-view-menu" aria-label="ticket views" finalFocus={trigger}>
+            {queues.map(({ name, search }) => <ViewMenu.Item key={name} className="choice-option choice-menu-item"
+              onClick={() => void navigate(`/tasks?${search}`)}>{name}</ViewMenu.Item>)}
+            <ViewMenu.Separator className="tasks-view-separator" />
+            {isTicketView(filters.view) && <ViewMenu.Item className="choice-option choice-menu-item"
+              onClick={() => { nextAction.current = { kind: 'save', filters } }}>save current filters</ViewMenu.Item>}
+            {data?.map(view => <ViewMenu.SubmenuRoot key={view.id}>
+              <ViewMenu.SubmenuTrigger className="choice-option choice-menu-item" openOnHover={false}>
+                <span className="choice-value">{view.name}</span><span className="choice-caret" aria-hidden="true">›</span>
+              </ViewMenu.SubmenuTrigger>
+              <ViewMenu.Portal>
+                <ViewMenu.Positioner className="choice-positioner" align="start" sideOffset={4}>
+                  <ViewMenu.Popup className="choice-popup choice-menu tasks-view-menu" aria-label={view.name}>
+                    <div className="tasks-view-full-name">{view.name}</div>
+                    <ViewMenu.Item className="choice-option choice-menu-item" onClick={() => void navigate(view.url)}>open view</ViewMenu.Item>
+                    <ViewMenu.Item className="choice-option choice-menu-item" onClick={() => { nextAction.current = { kind: 'rename', view } }}>rename view</ViewMenu.Item>
+                    <ViewMenu.Item className="choice-option choice-menu-item" onClick={() => { nextAction.current = { kind: 'delete', view } }}>delete view</ViewMenu.Item>
+                  </ViewMenu.Popup>
+                </ViewMenu.Positioner>
+              </ViewMenu.Portal>
+            </ViewMenu.SubmenuRoot>)}
+            {isError ? <ViewMenu.Item className="choice-option choice-menu-item" closeOnClick={false} onClick={() => void refetch()}>
+              retry loading saved views
+            </ViewMenu.Item> : isPending || data?.length === 0 ? <div className="choice-empty" role="status">
+              {isPending ? 'loading saved views…' : 'no saved views'}
+            </div> : null}
+          </ViewMenu.Popup>
+        </ViewMenu.Positioner>
+      </ViewMenu.Portal>
+    </ViewMenu.Root>
+    {action && <ViewDialog action={action} close={() => setAction(null)} />}
+  </>
+}
+
+function ViewDialog({ action, close }: { action: ViewAction; close: () => void }) {
+  const [name, setName] = useState(action.kind === 'rename' ? action.view.name : '')
+  const write = useViewWrite()
+  const current = staleView(write.error)
+  const deleting = action.kind === 'delete'
+  const title = { save: 'save view', rename: 'rename view', delete: 'delete saved view' }[action.kind]
+  return <Dialog open onOpenChange={close} title={title} intent={deleting ? 'danger' : 'default'} busy={write.isPending}
+    className="tasks-view-dialog" description={deleting ? <p>permanently delete “{action.view.name}”? this removes only the saved view. tickets are unchanged.</p>
+      : action.kind === 'save' ? 'save the current ticket filters.' : undefined}>
+    {(cancel, complete) => <form onSubmit={event => {
+      event.preventDefault()
+      if (write.isPending || current || (!deleting && !name.trim())) return
+      const payload: ViewWrite = action.kind === 'save' ? { ...action, name } : action.kind === 'rename'
+        ? { ...action, name } : action
+      write.mutate(payload, { onSuccess: () => complete() })
+    }}>
+      {!deleting && <label className="tasks-view-name">name
+        <input className="input" value={name} required readOnly={write.isPending} autoComplete="off"
+          aria-invalid={write.error && !current ? true : undefined} aria-describedby={write.error ? 'tasks-view-error' : undefined}
+          onChange={event => { setName(event.target.value); if (write.error && !current) write.reset() }} />
+      </label>}
+      {write.error && <p className="alert" id="tasks-view-error" role="alert">{failure(write.error)}
+        {current && <> current name: “{current.name}” (version {current.version}). reopen the action to use the current version.</>}
+      </p>}
+      <div className="dialog-actions">
+        {cancel}<button className={`button ${deleting ? 'danger' : 'primary'}`} type="submit"
+          disabled={write.isPending || !!current || (!deleting && !name.trim())}>{write.isPending ? 'working…' : title}</button>
+      </div>
+    </form>}
+  </Dialog>
 }

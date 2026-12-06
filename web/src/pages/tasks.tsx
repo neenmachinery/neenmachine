@@ -7,7 +7,7 @@ import { notice } from '../notice'
 import { FilterMenu, type Option, PageHeader, SearchField, Select } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 import { ApiError, type Arc, type Doc, get, type ChangePage, isArc, isChangePage, isDoc, isPage, isProject, type Page, type Project, projectPath, query } from './tasksApi'
-import { views, type View, pageSize, NEW, isTicketView, statusName, readFilters, ticketListPath, statusOptions, priorityOptions, plural, LabelFilter, Choices } from './tasksFilters'
+import { type View, TaskViewSwitcher, pageSize, NEW, isTicketView, statusName, readFilters, ticketListPath, statusOptions, priorityOptions, plural, LabelFilter, Choices } from './tasksFilters'
 import { ticketDrafts } from './tasksForms'
 import { Projects, Tickets, Docs } from './tasksLists'
 
@@ -104,7 +104,7 @@ export function Component() {
   useLayoutEffect(() => {
     if (!dropped.current) return
     dropped.current = false
-    ;(ticketList() ?? main.current?.querySelector<HTMLElement>('.tasks-views a[aria-current]'))?.focus({ preventScroll: true })
+    ;(ticketList() ?? main.current?.querySelector<HTMLElement>('.tasks-views a[aria-current], [data-task-view-trigger]'))?.focus({ preventScroll: true })
   })
   const showUpdates = () => {
     const list = ticketList()
@@ -171,7 +171,8 @@ export function Component() {
           {tickets && changes.updates > 0 && <button ref={keepFocus} type="button" className="button" onClick={showUpdates}>{plural(changes.updates, 'update')}</button>}
         </span>
         <nav className="tasks-views" aria-label="views">
-          {views.map((name) => <Link key={name} className="button ghost" to={viewUrl(name)} aria-current={name === view ? 'page' : undefined}>{name === 'tickets' ? 'all' : name}</Link>)}
+          <TaskViewSwitcher filters={filters} />
+          {(['projects', 'docs'] as const).map(name => <Link key={name} className="button ghost" to={viewUrl(name)} aria-current={name === view ? 'page' : undefined}>{name}</Link>)}
         </nav>
         {(view !== 'docs' || (current && !missing)) && (
           <button type="button" className="button primary" onClick={() => setParams((current) => selectId(current, NEW), { preventScrollReset: true })}>{newLabel}</button>

@@ -25,6 +25,7 @@ export type TicketSummary = {
 }
 export type Link = { url: string; title: string }
 export type Ticket = TicketSummary & Audit & { body: string; links: Link[] }
+export type SavedView = Audit & { id: string; name: string; url: string; version: number }
 export type Doc = Audit & { id: string; title: string; body: string; project: Ref }
 export type Comment = { id: string; body: string; author: Author; created_at: string }
 export type Page<T> = { items: T[]; total: number; limit: number; offset: number }
@@ -60,6 +61,8 @@ export const isTicketSummary: Check = (body) => id(body?.id) && text(body?.key) 
   (body.arc === null || isArcRef(body.arc))
 export const isTicket: Check = (body) => isTicketSummary(body) && text(body.body) && isAudit(body) &&
   Array.isArray(body.links) && body.links.every((link: any) => text(link?.url) && text(link?.title))
+export const isSavedView = (body: any): body is SavedView => id(body?.id) && text(body?.name) &&
+  typeof body?.url === 'string' && body.url.startsWith('/tasks?') && count(body.version) && isAudit(body)
 export const isDoc: Check = (body) => text(body?.id) && text(body?.title) && text(body?.body) && isRef(body?.project) && isAudit(body)
 export const isComment: Check = (body) => text(body?.id) && text(body?.body) && isAuthor(body?.author) && time(body?.created_at)
 export const isCommentAdded: Check = (body) => isComment(body?.comment) && count(body?.ticket_version)

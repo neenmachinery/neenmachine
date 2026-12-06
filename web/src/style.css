@@ -1440,3 +1440,17 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   :is(.pages, .publication) .input, .publication .choice-input { font-size: 16px; }
   .publish-trigger.button { min-height: var(--target); min-width: var(--target); }
 }
+
+.tasks-view-menu { width: min(15rem, calc(100vw - 16px)); overscroll-behavior: contain; }
+.tasks-view-menu [role="menuitem"] { touch-action: manipulation; }
+.tasks-view-separator { margin: 4px; border: 0; border-top: 1px solid var(--line-soft); }
+.tasks-view-full-name { padding: 6px 8px; color: var(--muted); overflow-wrap: anywhere; }
+.tasks-view-name { display: grid; gap: 4px; margin-top: 10px; }
+.tasks-view-name .input { width: 100%; min-width: 0; }
+:is(.tasks-view-dialog .button, .tasks-view-name .input) { min-width: var(--target-pointer); min-height: var(--target-pointer); }
+@media (max-width: 700px), (any-pointer: coarse) {
+  :is(.tasks-view-trigger, .tasks-view-menu [role="menuitem"], .tasks-view-dialog .button, .tasks-view-name .input) {
+    min-width: var(--target); min-height: var(--target);
+  }
+  .tasks-view-name .input { font-size: 16px; }
+}
