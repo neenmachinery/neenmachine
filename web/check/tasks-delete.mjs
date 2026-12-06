@@ -47,12 +47,13 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         page.on('pageerror', error => errors.push(error.message))
         page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
         // A request the old document issued and the check's own page.goto then cancelled is not the app's; any other failed request is.
-        let documents = 0
+        // WebKit can report the old document's cancelled reads before the new document commits, so a go step counts until it loads.
+        let documents = 0, loaded = true
         const issued = new WeakMap()
         page.on('framenavigated', frame => { if (frame === page.mainFrame()) documents++ })
         page.on('request', request => issued.set(request, documents))
         page.on('requestfailed', request => {
-          const cancelledByGo = step.startsWith('go ') && issued.get(request) !== documents && /cancelled|ERR_ABORTED/.test(request.failure()?.errorText ?? '')
+          const cancelledByGo = step.startsWith('go ') && (issued.get(request) !== documents || !loaded) && /cancelled|ERR_ABORTED/.test(request.failure()?.errorText ?? '')
           if (!cancelledByGo) errors.push(`failed request at ${step}: ${request.url()} ${request.failure()?.errorText}`)
         })
         await page.route('**/api/services', route => route.fulfill({ json: { services: [] } }))
@@ -63,7 +64,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
             assert.ok(Date.now() < deadline, `${mode}: reads did not settle before ${step}`)
           }
         }
-        const go = async url => { await idle(url); step = `go ${url}`; await page.goto(url) }
+        const go = async url => { await idle(url); step = `go ${url}`; loaded = false; await page.goto(url); loaded = true }
         await page.route('**/tasks/api/**', async route => {
           inflight++
           try { await forward(route) } finally { inflight-- }
@@ -82,6 +83,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         }
         const f = await fixture()
         const minimum = touch || width <= 700 ? 44 : 40
+        const measured = []
         // A reader acts on a settled page: the reads it started finish first.
         const press = async locator => { await idle('a press'); step = `press ${await locator.textContent()} at ${page.url()}`; return touch ? locator.tap() : (await locator.focus(), locator.press('Enter')) }
         const shot = async label => { if (evidence) await page.screenshot({ path: `${evidence}/${mode}-${label}.png` }) }
@@ -93,6 +95,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
             return { w, h, hit: [y + 2, y + h - 2].every(py => node.contains(document.elementFromPoint(x + w / 2, py))) }
           })
           assert.ok(rect.w >= minimum && rect.h >= minimum && rect.hit, `${mode} ${await locator.textContent()}: ${JSON.stringify(rect)}`)
+          measured.push(rect.h)
         }
         const focusedAt = async (selector, label) => {
           await page.waitForFunction(selector => document.activeElement?.matches(selector), selector, { timeout: 4000 }).catch(async () => {
@@ -242,7 +245,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         assert.ok(writes.every(write => /^(DELETE \/tasks\/api\/(tickets|docs|arcs|projects)\/[^/]+|POST \/tasks\/api\/trash\/[a-f0-9]{32}\/restore)$/.test(write)), `${mode}: writes ${writes}`)
         assert.ok(!writes.some(write => write.startsWith('DELETE /tasks/api/trash')), `${mode}: purged`)
         assert.deepEqual(errors, [], `${mode}: page, console, or request errors`)
-        console.log(`${mode}: ok`)
+        console.log(`${mode}: ok; ${measured.length} targets, smallest ${Math.min(...measured)}px (minimum ${minimum}px)`)
       } finally {
         await page.close()
       }

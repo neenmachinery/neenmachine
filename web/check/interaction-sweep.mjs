@@ -74,6 +74,7 @@ const fixtures = [
       '/tasks/api/projects': { ...emptyPage, items: [taskProject], total: 1 },
       '/tasks/api/tickets': { items: taskTickets, next_cursor: null, has_more: false },
       '/tasks/api/changes': { items: [], next_cursor: 0, has_more: false, reset_required: false },
+      '/tasks/api/views': { ...emptyPage, limit: 100 },
     },
   },
   {
