@@ -1214,6 +1214,11 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .tasks .list-detail { flex: 1; min-height: 0; }
 .tasks .list-column { height: 100%; overflow: auto; }
 .tasks-views { display: flex; gap: 2px; }
+.tasks-views .button { min-width: var(--tasks-target); }
+:is(.tasks-views, .tasks .filter-bar) { --tasks-target: var(--target-pointer); }
+.tasks-views .button,
+.tasks .filter-bar > :is(.button, .input),
+.tasks .filter-bar :is(.menu-anchor > .button, .search-field > .input, .choice-trigger) { min-height: var(--tasks-target); }
 .tasks-tickets { display: contents; }
 .tasks-feed { display: inline-flex; align-items: center; gap: 4px; min-width: 0; font-size: 12px; }
 .tasks-feed > .button { flex: none; }
@@ -1253,13 +1258,17 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .tasks .cell.time { width: 5.5rem; }
 .tasks-tickets .cell.time { width: auto; text-align: end; font-variant-numeric: tabular-nums; }
 @container (max-width: 700px) {
-  .tasks-tickets .row { grid: auto auto / minmax(0, 1fr) auto; gap: 2px 8px; padding: 6px var(--gutter); min-height: var(--target); }
+  .tasks-tickets .row { grid: auto auto / minmax(0, 1fr) auto; gap: 2px 8px; padding: 0 var(--gutter) 6px; min-height: var(--target); }
   .tasks-tickets .row > :is(a, .list-select-row) { grid-column: 1 / -1; min-height: 0; padding: 0; }
   .tasks-tickets .tasks-key { width: auto; }
   .tasks-ticket-scope, .tasks-ticket-state { display: flex; align-items: center; gap: 4px; min-width: 0; }
   .tasks-ticket-dot, .tasks-ticket-status { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; }
   .tasks-ticket-state { gap: 8px; }
   .tasks-tickets .cell:is(.tasks-labels, .time) { display: none; }
+}
+@media (max-width: 700px), (any-pointer: coarse) {
+  :is(.tasks-views, .tasks .filter-bar) { --tasks-target: var(--target); }
+  .tasks-tickets .row > :is(a, .list-select-row) { min-height: var(--target); }
 }
 
 .tasks-panel .event-kind { flex-wrap: wrap; }
@@ -1327,7 +1336,6 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .tasks-views a { flex: 1; padding-inline: 4px; }
   .tasks-project-filter, .tasks-ticket-choices { flex: 1 1 100%; }
   .tasks-project-filter :is(.choice-trigger, .choice-input-group) { width: 100%; }
-  .tasks-project-filter .choice-trigger { min-height: var(--target); }
   .tasks-project-filter .choice-value { white-space: normal; overflow-wrap: anywhere; text-align: start; }
   .tasks-ticket-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
   .tasks-ticket-choices .menu-anchor { min-width: 0; }
