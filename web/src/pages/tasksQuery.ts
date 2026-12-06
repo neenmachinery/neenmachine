@@ -180,6 +180,30 @@ function bulkFields(ticket: TicketSummary, edit: BulkEdit): Partial<TicketSummar
 // disappear as already read, but a later external version still follows normal feed rules.
 const bulkWrites = new WeakMap<QueryClient, Map<string, Promise<void>>>()
 
+// Each ticket as the server has it now; null when it is gone or its key now names another ticket.
+const readTickets = async (tickets: readonly TicketSummary[], signal: AbortSignal) => new Map(await Promise.all(tickets.map(async ({ id, key }) => {
+  const ticket = await orGone(get<Ticket>(ticketPath(key), isTicket, signal), 'ticket_not_found')
+  return [id, ticket?.id === id ? ticket : null] as const
+})))
+
+// The one atomic PATCH. A success must update every requested ticket exactly once, each to its next version.
+async function patchTickets(targets: readonly TicketSummary[], edit: BulkEdit, signal: AbortSignal) {
+  const versions = new Map(targets.map(({ id, version, key }) => [id, { version, key }]))
+  const result = await request<{ items: { ticket: Ticket }[] }>('PATCH', '/tickets', (body) => {
+    if (!Array.isArray(body?.items) || body.items.length !== versions.size) return false
+    const seen = new Set<string>()
+    return body.items.every((item: any) => {
+      const row = item?.ticket, previous = versions.get(row?.id)
+      return item?.outcome === 'updated' && isTicket(row) && previous && item.key === previous.key &&
+        row.key === previous.key && row.version === previous.version + 1 && !seen.has(row.id) && !!seen.add(row.id)
+    })
+  }, { tickets: targets.map(({ key, version }) => ({ key, version })), changes: 'arc' in edit ? { arc_id: edit.arc?.id ?? null } : edit }, signal)
+  if (!result) throw new Error('the tasks service sent a response this page cannot read.')
+  return new Map(result.items.map(({ ticket }) => [ticket.id, ticket]))
+}
+
+const withTimeout = (signal?: AbortSignal) => signal ? AbortSignal.any([signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000)
+
 export function ticketBulkChange(client: QueryClient) {
   return mutationOptions({
     networkMode: 'always',
@@ -189,10 +213,6 @@ export function ticketBulkChange(client: QueryClient) {
       if (!ids.size || ids.size > bulkLimit || ids.size !== tickets.length || keys.size !== ids.size) {
         throw new Error(`choose 1–${bulkLimit} distinct tickets.`)
       }
-      const readCurrent = async (signal: AbortSignal) => new Map(await Promise.all(tickets.map(async ({ id, key }) => {
-        const ticket = await orGone(get<Ticket>(ticketPath(key), isTicket, signal), 'ticket_not_found')
-        return [id, ticket?.id === id ? ticket : null] as const
-      })))
       const filter = { queryKey: root, predicate: (query: Query) => rowsIn(query).some(({ id }) => ids.has(id)) ||
         (query.queryKey[1] === 'ticket' && keys.has(String(query.queryKey[2]).toUpperCase())) }
       const cancel = () => client.cancelQueries(filter, { silent: true, revert: true })
@@ -216,8 +236,7 @@ export function ticketBulkChange(client: QueryClient) {
       signal?.throwIfAborted()
       let targets = tickets
       if (reload) {
-        const timeout = AbortSignal.timeout(15_000)
-        const fresh = await readCurrent(signal ? AbortSignal.any([signal, timeout]) : timeout)
+        const fresh = await readTickets(tickets, withTimeout(signal))
         signal?.throwIfAborted()
         const missing = tickets.filter(({ id }) => !fresh.get(id))
         if (missing.length) {
@@ -242,26 +261,13 @@ export function ticketBulkChange(client: QueryClient) {
         )))
         publish()
         signal?.throwIfAborted()
-        const timeout = AbortSignal.timeout(15_000)
-        const versions = new Map(targets.map(({ id, version, key }) => [id, { version, key }]))
         try {
-          const result = await request<{ items: { ticket: Ticket }[] }>('PATCH', '/tickets', (body) => {
-            if (!Array.isArray(body?.items) || body.items.length !== ids.size) return false
-            const seen = new Set<string>()
-            return body.items.every((item: any) => {
-              const row = item?.ticket, previous = versions.get(row?.id)
-              return item?.outcome === 'updated' && isTicket(row) && previous && item.key === previous.key &&
-                row.key === previous.key && row.version === previous.version + 1 && !seen.has(row.id) && !!seen.add(row.id)
-            })
-          }, { tickets: targets.map(({ key, version }) => ({ key, version })), changes: 'arc' in edit ? { arc_id: edit.arc?.id ?? null } : edit },
-          signal ? AbortSignal.any([signal, timeout]) : timeout)
-          if (!result) throw new Error('the tasks service sent a response this page cannot read.')
-          fresh = new Map(result.items.map(({ ticket }) => [ticket.id, ticket]))
+          fresh = await patchTickets(targets, edit, withTimeout(signal))
         } catch (error) {
           if (error instanceof ApiError && isWriteRefusal(error.status)) throw error
           const unknown = new UnknownWrite(error)
           // Keep projecting the full batch until an independent read establishes current state.
-          fresh = await readCurrent(AbortSignal.timeout(15_000)).catch(() => undefined)
+          fresh = await readTickets(targets, withTimeout()).catch(() => undefined)
           if (fresh) unknown.refreshed()
           throw unknown
         }

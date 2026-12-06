@@ -242,19 +242,17 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   // Rows put in front of the loaded ones (a refresh) push the old first row down: scroll by the same
   // amount so the rows on screen stay still. At the top, the new rows simply show.
   const first = useRef<{ id: string; at: number }>(null)
+  // The page's saved anchor (after `N updates`): its row returns to the same place, mounted or recycled.
+  const restoreAnchor = (column: HTMLElement, saved: { id: string; top: number }) => {
+    const target = row(saved.id)
+    const index = order.indexOf(saved.id)
+    if (target) column.scrollTop += target.getBoundingClientRect().top - column.getBoundingClientRect().top - saved.top
+    else if (index >= 0) virtual.current?.scrollToIndex({ index, align: 'start', offset: -saved.top })
+  }
   useLayoutEffect(() => {
     const column = list.current
     if (!column) return
-    const saved = scrollAnchor?.current
-    if (saved) {
-      const target = row(saved.id)
-      if (target) column.scrollTop += target.getBoundingClientRect().top - column.getBoundingClientRect().top - saved.top
-      else {
-        const index = order.indexOf(saved.id)
-        if (index >= 0) virtual.current?.scrollToIndex({ index, align: 'start', offset: -saved.top })
-      }
-      return
-    }
+    if (scrollAnchor?.current) return restoreAnchor(column, scrollAnchor.current)
     const at = (id: string) => {
       const link = row(id)
       return link && link.getBoundingClientRect().top - column.getBoundingClientRect().top + column.scrollTop
