@@ -16,8 +16,11 @@ const tickets = [1, 2].map(number => ({
   project: ref, arc: null,
 }))
 const responses = {
+  '/api/services': { services: [] },
   '/tasks/api/projects': { items: [project], total: 1, limit: 50, offset: 0 },
   '/tasks/api/projects/UX/docs': { items: [], total: 0, limit: 50, offset: 0 },
+  '/tasks/api/projects/UX/arcs': { items: [], total: 0, limit: 50, offset: 0 },
+  '/tasks/api/views': { items: [], total: 0, limit: 100, offset: 0 },
   '/tasks/api/tickets': { items: tickets, next_cursor: null, has_more: false },
   '/tasks/api/changes': { items: [], next_cursor: 0, has_more: false, reset_required: false },
 }
@@ -27,9 +30,15 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
   try {
     for (const [width, hasTouch] of [[1440, false], [1440, true], [390, false], [390, true], [320, false], [320, true]]) {
       const page = await browser.newPage({ viewport: { width, height: 900 }, hasTouch, serviceWorkers: 'block' })
-      await page.route('**/tasks/api/**', route => {
-        const json = responses[new URL(route.request().url()).pathname]
-        return json ? route.fulfill({ json }) : route.abort()
+      const errors = []
+      page.on('pageerror', error => errors.push(error.message))
+      page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+      await page.route('**/api/**', route => {
+        const request = route.request()
+        const json = responses[new URL(request.url()).pathname]
+        if (request.method() === 'GET' && json) return route.fulfill({ json })
+        errors.push(`unexpected API request: ${request.method()} ${request.url()}`)
+        return route.abort()
       })
       await page.goto(`${base}/tasks`)
       const row = page.getByRole('link', { name: /UX-1 ticket 1/ })
@@ -87,7 +96,32 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         console.log(`${label}: ${height}px; edges ${hit ? 'hit' : 'miss'}; overlap ${overlap}; scrollWidth ${scrollWidth}px`)
         if (height < createMinimum) failures.push(`${label} hit height ${height}px; expected at least ${createMinimum}px`)
         if (!hit || overlap || scrollWidth > width) failures.push(`${label}: expected edge hits, no overlap, and no horizontal overflow`)
+
+        const opener = await create.elementHandle({ timeout: 5000 })
+        const heading = page.getByRole('heading', { name: view.startsWith('docs') ? `${name} in UX` : name, exact: true })
+        const listUrl = page.url()
+        for (const action of ['Escape', 'Back']) {
+          await create.press('Enter')
+          await page.waitForURL(`${listUrl}&id=new`, { timeout: 5000 })
+          await heading.waitFor({ timeout: 5000 })
+          // Text inputs keep Escape; use the preview's own keyboard surface.
+          if (action === 'Escape') await page.getByRole('button', { name: 'close preview', exact: true }).press('Escape')
+          else await page.goBack({ timeout: 5000 })
+          await page.waitForURL(listUrl, { timeout: 5000 })
+          await heading.waitFor({ state: 'hidden', timeout: 5000 })
+          const focus = await opener.evaluate(async node => {
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+            if (document.activeElement !== node) return document.activeElement?.tagName ?? 'none'
+            const style = getComputedStyle(node)
+            return node.matches(':focus-visible') && style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0
+              ? 'visible opener' : 'opener without visible focus'
+          })
+          console.log(`${label} / Enter → ${action}: ${focus}`)
+          if (focus !== 'visible opener') failures.push(`${label} / Enter → ${action}: expected visible focus on exact opener; got ${focus}`)
+        }
+        await opener.dispose()
       }
+      assert.deepEqual(errors, [], `${mode}: no page, console, or fixture errors`)
       await page.close()
     }
   } finally {
@@ -95,4 +129,4 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
   }
 }
 assert.ok(!failures.length, failures.join('\n'))
-console.log('Chromium and WebKit: task hit heights, hit testing, dense desktop rows, and no overflow passed')
+console.log('Chromium and WebKit: task hit heights, hit testing, dense desktop rows, no overflow, and visible create-opener focus passed')
