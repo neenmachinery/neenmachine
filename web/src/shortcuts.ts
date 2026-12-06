@@ -21,9 +21,11 @@ export const shortcuts = {
     delete: { keys: ['Backspace'], mod: 'meta', what: 'move selected item to trash' },
   },
   lists: {
-    step: { keys: ['j', 'k', 'ArrowDown', 'ArrowUp'], what: 'next or previous row' },
+    step: { keys: ['j', 'k', 'ArrowDown', 'ArrowUp'], what: 'next or previous row; with shift, extend the selection' },
     open: { keys: ['Enter'], what: 'open the selected row' },
-    close: { keys: ['Escape'], what: 'close the preview' },
+    toggle: { keys: ['x'], what: 'select or unselect the row, in tickets' },
+    all: { keys: ['a'], mod: true, what: 'select every loaded row, in tickets' },
+    close: { keys: ['Escape'], what: 'clear the selection, else close the preview' },
   },
   artifacts: {
     up: { keys: ['Backspace'], what: 'up one folder' },

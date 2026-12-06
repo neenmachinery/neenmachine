@@ -49,21 +49,13 @@ export function useListSelection(mode: Multiple | null, order: readonly string[]
     anchor.current = next.anchor
     setIds(next.ids)
   }
+  // Leaves select mode and drops the selection. ListDetail's Escape owner calls it before closing the panel.
   const clear = () => {
+    if (!selecting && !ids?.size) return false
     change({ type: 'clear' })
     setSelecting(false)
+    return true
   }
-  useLayoutEffect(() => {
-    if (!selecting && !ids?.size) return
-    const escape = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.isComposing || (event.target as Element)?.closest?.('.dialog, [role=listbox], [role=menu]')) return
-      event.preventDefault()
-      event.stopImmediatePropagation()
-      clear()
-    }
-    window.addEventListener('keydown', escape, true)
-    return () => window.removeEventListener('keydown', escape, true)
-  })
   const press = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number; id: string }>(null)
   const held = useRef<string | null>(null)
   const stopPress = () => { if (press.current) clearTimeout(press.current.timer); press.current = null }
@@ -107,13 +99,14 @@ export function useListSelection(mode: Multiple | null, order: readonly string[]
       open(id)
       return
     }
-    const key = event.key.toLowerCase()
+    // Shift+J is `J`: letters match in lower case, named keys as they are.
+    const key = event.key.length === 1 ? event.key.toLowerCase() : event.key
     if (key === 'x') {
       event.preventDefault()
       change({ type: 'row', id, toggle: true })
       return
     }
-    const step = key === 'arrowdown' || key === 'j' ? 1 : key === 'arrowup' || key === 'k' ? -1 : 0
+    const step = ({ ArrowDown: 1, j: 1, ArrowUp: -1, k: -1 } as Record<string, 1 | -1 | undefined>)[key]
     if (!step) return
     const index = order.indexOf(id)
     if (index < 0) return
@@ -140,7 +133,7 @@ export function useListSelection(mode: Multiple | null, order: readonly string[]
     </div>
   )
   return {
-    bar, ids, tabbable, selectMode, keyDown, onPointerDown, stopPress,
+    bar, ids, tabbable, clear, selectMode, keyDown, onPointerDown, stopPress,
     onPointerMove: (event: PointerEvent) => {
       if (press.current && Math.hypot(event.clientX - press.current.x, event.clientY - press.current.y) > 10) stopPress()
     },

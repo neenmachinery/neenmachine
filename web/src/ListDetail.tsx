@@ -1,14 +1,17 @@
-import { type FocusEvent, memo, type MouseEvent, type ReactNode, type RefObject, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { GroupedVirtuoso, type VirtuosoHandle } from 'react-virtuoso'
+import { createContext, type FocusEvent, lazy, memo, type MouseEvent, type ReactNode, type RefObject, useCallback, useContext, useEffect, useId, useLayoutEffect, Suspense, useMemo, useRef, useState } from 'react'
+import type { VirtuosoHandle } from 'react-virtuoso'
 import { useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router'
 import { intentPrefetch, useIntent } from './intentPrefetch'
 import { ResizeHandle } from './AppShell'
-import { Icon, ignoreHotkey, underModal } from './ui'
+import { handledKey, Icon, ignoreHotkey } from './ui'
 import { useListSelection, type ListSelection } from './useListSelection'
 
 export const phone = '(max-width: 700px)'
 // The panel overlays the list here; style.css uses the same width and the same caps (85%, else 60%).
 const overlay = '(max-width: 1100px)'
+
+// Loaded with the first virtual queue; until then its rows render plainly.
+const VirtualRows = lazy(() => import('react-virtuoso').then(({ GroupedVirtuoso }) => ({ default: GroupedVirtuoso })))
 
 // The list's scroll position per history entry, so browser back returns to the same place.
 const scrolled = new Map<string, number>()
@@ -74,11 +77,22 @@ const Row = memo(function Row({ item, href, selected, current, position, count, 
 }, (a, b) => a.href === b.href && a.selected === b.selected && a.current === b.current && a.position === b.position && a.count === b.count && a.tabbable === b.tabbable && a.prefetchItem === b.prefetchItem && sameFields(a.item, b.item)) as
   <T extends { id: string }>(props: RowProps<T>) => ReactNode
 
+// A layer inside the panel (an inline confirmation) takes the panel's next Escape while it is mounted.
+const PanelLayer = createContext<RefObject<(() => void) | null> | null>(null)
+export function useEscapeLayer(cancel: () => void) {
+  const layer = useContext(PanelLayer)
+  useLayoutEffect(() => {
+    if (!layer) return
+    layer.current = cancel
+    return () => { if (layer.current === cancel) layer.current = null }
+  })
+}
+
 // A list of single-line rows. Selecting a row opens a peek panel beside it (the list takes the full
 // width until then); on a phone the panel is a full-screen sheet.
 // The selected row is `?id=` in the URL, next to the page's own params. Opening a row with a
 // click adds a history entry; keyboard moves and closing replace it, so history is not flooded.
-// Keys: up/down or j/k move, enter opens the row's href, escape closes the panel.
+// Keys: up/down or j/k move, enter opens the row's href, escape closes the innermost layer (dismissOnEscape).
 // The panel's left edge resizes it (one width for every page). Browser back restores the list's scroll.
 // The list is one tab stop (the selected row, else the first), so tab goes from the list to the panel.
 // With `group`, consecutive rows with the same group name sit under one sticky heading.
@@ -98,7 +112,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   prefetchItem?: PrefetchItem
   backLabel?: string
   backFocus?: RefObject<HTMLElement | null>
-  // Virtual queues can use a stable row id independent of the URL's public key.
+  // Set for a virtual queue: rows are windowed and keyed by a stable id, and `?id=` carries this public key.
   detailId?: (item: T) => string
   loadNext?: () => void
   scrollAnchor?: RefObject<{ id: string; top: number } | null>
@@ -133,6 +147,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   }
   const top = useRef(0)
   const side = useRef<HTMLElement>(null)
+  const layer = useRef<(() => void) | null>(null)
   const titleId = useId()
   // When the panel itself takes focus, name it by its title (the first h2 of the item's view, not one in its markdown), so a screen reader
   // reads the item, not "preview". The title is set here, not by each page, and is read at focus time because the
@@ -180,12 +195,17 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   useEffect(() => { if (listed && openId) row(openId)?.scrollIntoView({ block: 'nearest' }) }, [listed])
 
   useEffect(() => {
+    // One Escape closes one layer, innermost first: a panel layer (an inline confirmation), the multi-selection, then the panel.
+    // Menus, listboxes and dialogs handle the key before this window listener. Panel fields give Escape up; fields elsewhere keep it.
     const dismissOnEscape = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.cancelBubble || event.isComposing || event.keyCode === 229 ||
-          event.metaKey || event.ctrlKey || event.altKey || underModal()) return
-      // Panel fields keep editing keys, not Escape. Other layers get the key before this window listener.
-      if (!side.current?.contains(event.target as HTMLElement) && ignoreHotkey(event)) return
-      if (dismissPanel()) event.preventDefault()
+      if (event.isComposing || event.keyCode === 229 || (side.current?.contains(event.target as Node) ? handledKey(event) : ignoreHotkey(event))) return
+      const cancel = layer.current
+      if (cancel) {
+        cancel()
+        // The layer's focused control goes away with it: keep focus in the panel.
+        requestAnimationFrame(() => { if (document.activeElement === document.body) side.current?.focus({ preventScroll: true }) })
+      } else if (!bulk.clear() && !dismissPanel()) return
+      event.preventDefault()
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') return dismissOnEscape(event)
@@ -294,6 +314,12 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
       position={index === undefined ? undefined : index + 1} count={index === undefined ? undefined : items.length}
       tabbable={item.id === tabbable} title={title} meta={meta} prefetchItem={prefetchItem} />
   )
+  const plainRows = groups.map(([name, rows], index) => (
+    <section key={index}>
+      {group && <h2 className="group-label">{name}</h2>}
+      <ul className="rows">{rows.map((item) => renderRow(item))}</ul>
+    </section>
+  ))
   return (
     <div ref={root} className={selected ? 'list-detail open' : 'list-detail'}>
       <div ref={detailId ? attachScroller : list} className="list-column" tabIndex={-1} onClick={follow}
@@ -303,17 +329,13 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
         onKeyDown={multiple ? (event) => bulk.keyDown(event, openRow) : undefined} onScroll={(event) => { top.current = event.currentTarget.scrollTop }}>
         {toolbar}
         {!detailId && bulk.bar}
-        {detailId ? scroller && items.length > 0 && <GroupedVirtuoso ref={virtual} customScrollParent={scroller}
-          className="rows" role="list" groupCounts={groups.map(([, rows]) => rows.length)}
-          defaultItemHeight={window.matchMedia(phone).matches ? 70 : 36} overscan={180} endReached={loadNext}
-          groupContent={(index) => <h2 className="group-label">{groups[index]?.[0]}</h2>}
-          itemContent={(index) => items[index] && renderRow(items[index], index)} />
-        : groups.map(([name, rows], index) => (
-          <section key={index}>
-            {group && <h2 className="group-label">{name}</h2>}
-            <ul className="rows">{rows.map((item) => renderRow(item))}</ul>
-          </section>
-        ))}
+        {detailId ? scroller && items.length > 0 && <Suspense fallback={plainRows}>
+          <VirtualRows ref={virtual} customScrollParent={scroller}
+            className="rows" role="list" groupCounts={groups.map(([, rows]) => rows.length)}
+            defaultItemHeight={window.matchMedia(phone).matches ? 70 : 36} overscan={180} endReached={loadNext}
+            groupContent={(index) => <h2 className="group-label">{groups[index]?.[0]}</h2>}
+            itemContent={(index) => items[index] && renderRow(items[index], index)} />
+        </Suspense> : plainRows}
         {children}
       </div>
       {detailId && bulk.bar}
@@ -328,7 +350,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
               : <button type="button" className="icon-button" aria-label="close preview" title="close (esc)"
                 onClick={dismissPanel}><Icon name="close" /></button>}
           </div>
-          <div className="panel-body">{panel(selected, openItem)}</div>
+          <div className="panel-body"><PanelLayer value={layer}>{panel(selected, openItem)}</PanelLayer></div>
         </section>
       )}
     </div>

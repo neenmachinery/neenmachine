@@ -1,6 +1,7 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ticketListQuery, ticketQuery, useServerVersion, useTicketStatusChange } from './tasksQuery'
 import { openDialog } from '../Dialog'
+import { useEscapeLayer } from '../ListDetail'
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { Markdown } from '../Markdown'
@@ -61,6 +62,8 @@ function Actions({ children }: { children: ReactNode }) {
 }
 
 function Confirm({ text, busy, label, onConfirm, onCancel }: { text: string; busy: boolean; label: string; onConfirm: () => void; onCancel: () => void }) {
+  // Escape cancels the confirmation, not the panel around it; a running delete keeps both.
+  useEscapeLayer(() => { if (!busy) onCancel() })
   return (
     <div className="confirm tasks-confirm">
       <span>{text}</span>
