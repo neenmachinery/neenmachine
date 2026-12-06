@@ -93,7 +93,7 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
   const { key } = useLocation()
   const navigationType = useNavigationType()
   const main = useRef<HTMLElement>(null)
-  const newProject = useRef<HTMLButtonElement>(null)
+  const createOpener = useRef<HTMLButtonElement>(null)
   const panelOpeners = useRef(new Map<string, string>())
 
   // The view changes unmount ListDetail and its opener. Remember the action, not the DOM node.
@@ -197,7 +197,7 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
           {(['projects', 'docs'] as const).map(name => <Link key={name} className="button ghost" to={viewUrl(name)} aria-current={name === view ? 'page' : undefined}>{name}</Link>)}
         </nav>
         {(view !== 'docs' || (current && !missing)) && (
-          <button ref={view === 'projects' ? newProject : undefined} type="button" className="button primary" onClick={() => setParams((current) => selectId(current, NEW), { preventScrollReset: true })}>{newLabel}</button>
+          <button ref={createOpener} type="button" className="button primary" onClick={() => setParams((current) => selectId(current, NEW), { preventScrollReset: true })}>{newLabel}</button>
         )}
       </PageHeader>
 
@@ -230,11 +230,11 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
         )}
       </div>
 
-      {view === 'projects' && <Projects backFocus={newProject} data={data.list as Page<Project>} path={data.path} q={filters.q}
+      {view === 'projects' && <Projects backFocus={createOpener} data={data.list as Page<Project>} path={data.path} q={filters.q}
         onCreated={(project) => created(project.key, `created project ${project.key}.`)} onDeleted={(key) => deleted(`deleted project ${key}.`)} onChanged={() => void revalidate()} />}
-      {tickets && <Tickets path={data.path} filters={filters} projects={active} arcs={data.arcs} anchor={anchor}
+      {tickets && <Tickets backFocus={createOpener} path={data.path} filters={filters} projects={active} arcs={data.arcs} anchor={anchor}
         onCreated={(ticket) => created(ticket.key, `created ${ticket.key}.`)} onDeleted={(key) => deleted(`deleted ${key}.`)} onChanged={() => void revalidate()} />}
-      {view === 'docs' && <Docs data={data.list as Page<Doc> | null} path={data.path} filters={filters} project={current} missing={!!missing}
+      {view === 'docs' && <Docs backFocus={createOpener} data={data.list as Page<Doc> | null} path={data.path} filters={filters} project={current} missing={!!missing}
         onCreated={(doc) => created(doc.id, `created ${doc.title}.`)} onDeleted={(title) => deleted(`deleted ${title}.`)} onChanged={() => void revalidate()} />}
     </main>
     <TaskDraftGuard {...drafts} />

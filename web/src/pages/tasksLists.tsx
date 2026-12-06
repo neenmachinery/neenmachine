@@ -67,9 +67,9 @@ function Cell({ iso }: { iso: string }) {
   return <span className="cell time"><Ago iso={iso} /></span>
 }
 
-type Callbacks<T> = { onCreated: (item: T) => void; onDeleted: (name: string) => void; onChanged: () => void }
+type ListActions<T> = { backFocus: RefObject<HTMLButtonElement | null>; onCreated: (item: T) => void; onDeleted: (name: string) => void; onChanged: () => void }
 
-export function Projects({ data, path, q, backFocus, onCreated, onDeleted, onChanged }: { data: Page<Project>; path: string; q: string; backFocus: RefObject<HTMLButtonElement | null> } & Callbacks<Project>) {
+export function Projects({ data, path, q, backFocus, onCreated, onDeleted, onChanged }: { data: Page<Project>; path: string; q: string } & ListActions<Project>) {
   const paging = usePaging(data, path, isProject)
   // Projects are selected by key, so a link names the project.
   const rows = useMemo(() => paging.items.map((project) => ({ ...project, id: project.key })), [paging.items])
@@ -91,8 +91,8 @@ export function Projects({ data, path, q, backFocus, onCreated, onDeleted, onCha
   )
 }
 
-export function Tickets({ path, filters, projects, arcs, anchor, onCreated, onDeleted, onChanged }:
-  { path: string; filters: Filters; projects: Project[]; arcs?: Arc[]; anchor: RefObject<{ id: string; top: number } | null> } & Callbacks<Ticket>) {
+export function Tickets({ path, filters, projects, arcs, anchor, backFocus, onCreated, onDeleted, onChanged }:
+  { path: string; filters: Filters; projects: Project[]; arcs?: Arc[]; anchor: RefObject<{ id: string; top: number } | null> } & ListActions<Ticket>) {
   const paging = useTicketPages(path)
   const box = useRef<HTMLDivElement>(null)
   // Tickets are selected by their human key, so `?id=NM-12` opens even when NM-12 is not loaded.
@@ -116,7 +116,7 @@ export function Tickets({ path, filters, projects, arcs, anchor, onCreated, onDe
     const id = (event.target as HTMLElement).closest<HTMLElement>('.rows [data-id]')?.dataset.id
     focused.current = id ? { id, index: rows.findIndex((row) => row.id === id) } : null
   }}>
-    <ListDetail items={rows} group={(ticket) => statusName(ticket.status)}
+    <ListDetail items={rows} backFocus={backFocus} group={(ticket) => statusName(ticket.status)}
       title={(ticket) => <><span className="tasks-key">{ticket.key}</span><span className="row-title">{ticket.title}</span></>}
       meta={(ticket) => <>
         <span className="tasks-ticket-scope">
@@ -150,11 +150,11 @@ export function Tickets({ path, filters, projects, arcs, anchor, onCreated, onDe
   </div>)
 }
 
-export function Docs({ data, path, filters, project, missing, onCreated, onDeleted, onChanged }:
-  { data: Page<Doc> | null; path: string; filters: Filters; project?: Project; missing: boolean } & Callbacks<Doc>) {
+export function Docs({ data, path, filters, project, missing, backFocus, onCreated, onDeleted, onChanged }:
+  { data: Page<Doc> | null; path: string; filters: Filters; project?: Project; missing: boolean } & ListActions<Doc>) {
   const paging = usePaging(data, path, isDoc)
   return (
-    <ListDetail items={paging.items}
+    <ListDetail items={paging.items} backFocus={backFocus}
       title={(doc) => <><Glyph name="text" /><span className="row-title">{doc.title}</span></>}
       meta={(doc) => <Cell iso={doc.updated_at} />}
       href={() => null}
