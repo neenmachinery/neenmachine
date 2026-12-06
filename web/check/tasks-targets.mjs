@@ -12,7 +12,7 @@ const project = {
 }
 const tickets = [1, 2].map(number => ({
   id: String(number).repeat(32), key: `UX-${number}`, number, title: `ticket ${number}`, status: 'todo', priority: 'urgent',
-  labels: [], comment_count: 0, version: 1, created_at: stamp, updated_at: stamp,
+  labels: [], links: [], body: '', created_by: person, updated_by: person, comment_count: 0, version: 1, created_at: stamp, updated_at: stamp,
   project: ref, arc: null,
 }))
 const responses = {
@@ -21,6 +21,8 @@ const responses = {
   '/tasks/api/projects/UX/docs': { items: [], total: 0, limit: 50, offset: 0 },
   '/tasks/api/projects/UX/arcs': { items: [], total: 0, limit: 50, offset: 0 },
   '/tasks/api/views': { items: [], total: 0, limit: 100, offset: 0 },
+  '/tasks/api/tickets/UX-1': tickets[0],
+  '/tasks/api/tickets/UX-1/comments': { items: [], total: 0, limit: 500, offset: 0 },
   '/tasks/api/tickets': { items: tickets, next_cursor: null, has_more: false },
   '/tasks/api/changes': { items: [], next_cursor: 0, has_more: false, reset_required: false },
 }
@@ -28,11 +30,14 @@ const failures = []
 for (const [engine, type] of Object.entries({ chromium, webkit })) {
   const browser = await type.launch()
   try {
-    for (const [width, hasTouch] of [[1440, false], [1440, true], [390, false], [390, true], [320, false], [320, true]]) {
-      const page = await browser.newPage({ viewport: { width, height: 900 }, hasTouch, serviceWorkers: 'block' })
+    for (const width of [1440, 390, 320]) for (const hasTouch of [false, true]) for (const colorScheme of ['light', 'dark']) {
+      const page = await browser.newPage({ viewport: { width, height: 900 }, hasTouch, colorScheme, serviceWorkers: 'block' })
+      page.setDefaultTimeout(5000)
       const errors = []
       page.on('pageerror', error => errors.push(error.message))
       page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+      page.on('requestfailed', request => errors.push(`failed request: ${request.url()} (${request.failure()?.errorText})`))
+      page.on('response', response => { if (response.status() >= 400) errors.push(`HTTP ${response.status()}: ${response.url()}`) })
       await page.route('**/api/**', route => {
         const request = route.request()
         const json = responses[new URL(request.url()).pathname]
@@ -40,11 +45,39 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         errors.push(`unexpected API request: ${request.method()} ${request.url()}`)
         return route.abort()
       })
+      // Settle every fixture read before a navigation, so neither the hard navigation nor an unmount aborts it.
+      await page.addInitScript(() => {
+        const fetch = window.fetch, reads = new Set()
+        window.fetch = (...args) => {
+          const read = fetch(...args)
+          const settled = read.catch(() => {}).finally(() => reads.delete(settled))
+          reads.add(settled)
+          return read
+        }
+        window.settleReads = async () => {
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve))))
+          while (reads.size) await Promise.all(reads)
+        }
+      })
+      const inflight = new Set()
+      let idle = () => {}
+      const end = request => { if (inflight.delete(request) && !inflight.size) idle() }
+      page.on('request', request => { if (new URL(request.url()).pathname.includes('/api/')) inflight.add(request) })
+      page.on('requestfinished', end)
+      page.on('requestfailed', end)
+      // The page proves which reads started; Playwright proves each one finished on the wire.
+      const settle = () => Promise.race([
+        (async () => {
+          await page.evaluate(() => window.settleReads())
+          if (inflight.size) await new Promise(resolve => { idle = resolve })
+        })(),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('fixture reads did not settle within 5 s')), 5000).unref()),
+      ])
       await page.goto(`${base}/tasks`)
       const row = page.getByRole('link', { name: /UX-1 ticket 1/ })
       await row.waitFor({ timeout: 5000 })
       const minimum = hasTouch || width <= 700 ? 44 : 40
-      const mode = `${engine}/${width}/${hasTouch ? 'coarse' : 'fine'}`
+      const mode = `${engine}/${width}/${hasTouch ? 'coarse' : 'fine'}/${colorScheme}`
       assert.ok(await page.evaluate(pointer => matchMedia(`(pointer: ${pointer})`).matches, hasTouch ? 'coarse' : 'fine'), `${mode}: expected primary pointer`)
       const targets = [
         ...await page.getByRole('navigation', { name: 'views' }).getByRole('link').all(),
@@ -68,6 +101,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       }
       assert.equal(await page.evaluate(() => Math.max(document.body.scrollWidth, document.documentElement.scrollWidth)), width, `${mode}: no horizontal overflow`)
       if (width === 320) {
+        await settle()
         await page.getByRole('link', { name: 'projects', exact: true }).click()
         await page.getByRole('link', { name: `${ref.key} ${ref.name}`, exact: true }).waitFor({ timeout: 5000 })
         await page.getByText('50000 open', { exact: true }).waitFor({ timeout: 5000 })
@@ -76,8 +110,41 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         }))
         if (scrollWidth > clientWidth) failures.push(`${mode}: projects list scrollWidth ${scrollWidth}px exceeds clientWidth ${clientWidth}px`)
       }
+      await settle()
+      await page.goto(`${base}/tasks`)
+      await settle()
+      await row.press('Enter')
+      const rowUrl = `${base}/tasks?id=UX-1`
+      await page.waitForURL(rowUrl)
+      const panel = page.locator('.detail-panel')
+      const status = panel.getByRole('button', { name: 'status todo', exact: true })
+      await status.press('Enter')
+      const menu = panel.getByRole('listbox', { name: 'status', exact: true })
+      await menu.waitFor()
+      await page.keyboard.press('Escape')
+      await menu.waitFor({ state: 'hidden' })
+      assert.equal(page.url(), rowUrl, `${mode}: menu owned first Escape`)
+      assert.ok(await status.evaluate(node => document.activeElement === node), `${mode}: menu restores trigger`)
+      await settle()
+      await page.keyboard.press('Escape')
+      await page.waitForURL(`${base}/tasks`)
+      await panel.waitFor({ state: 'hidden' })
+      assert.ok(await row.evaluate(node => document.activeElement === node), `${mode}: second Escape restores row`)
+      await settle()
+      await row.press('Enter')
+      await panel.getByRole('button', { name: 'edit', exact: true }).click()
+      const editTitle = panel.getByRole('textbox', { name: 'title', exact: true })
+      await editTitle.focus()
+      await settle()
+      await page.keyboard.press('Escape')
+      await page.waitForURL(`${base}/tasks`)
+      await panel.waitFor({ state: 'hidden' })
+      assert.ok(await row.evaluate(node => document.activeElement === node), `${mode}: edit Escape restores row`)
+      console.log(`${mode}: menu owns first Escape; second Escape and focused edit Escape restore row`)
+
       const createMinimum = hasTouch ? 44 : 40
       for (const [view, name] of [['active', 'new ticket'], ['history', 'new ticket'], ['tickets', 'new ticket'], ['projects', 'new project'], ['docs&project=UX', 'new doc']]) {
+        await settle()
         await page.goto(`${base}/tasks?view=${view}`)
         const create = page.getByRole('button', { name, exact: true })
         const { height, hit, overlap, scrollWidth } = await create.evaluate(node => {
@@ -94,21 +161,41 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         }, undefined, { timeout: 5000 })
         const label = `${mode}/${view}: ${name}`
         console.log(`${label}: ${height}px; edges ${hit ? 'hit' : 'miss'}; overlap ${overlap}; scrollWidth ${scrollWidth}px`)
-        if (height < createMinimum) failures.push(`${label} hit height ${height}px; expected at least ${createMinimum}px`)
+        if (height !== createMinimum) failures.push(`${label} hit height ${height}px; expected exactly ${createMinimum}px`)
         if (!hit || overlap || scrollWidth > width) failures.push(`${label}: expected edge hits, no overlap, and no horizontal overflow`)
 
         const opener = await create.elementHandle({ timeout: 5000 })
         const heading = page.getByRole('heading', { name: view.startsWith('docs') ? `${name} in UX` : name, exact: true })
         const listUrl = page.url()
-        for (const action of ['Escape', 'Back']) {
+        const createUrl = `${listUrl}&id=new`
+        const field = page.getByRole('textbox', { name: name === 'new project' ? 'name' : 'title', exact: true })
+        const open = async () => {
+          await settle()
           await create.press('Enter')
-          await page.waitForURL(`${listUrl}&id=new`, { timeout: 5000 })
-          await heading.waitFor({ timeout: 5000 })
-          // Text inputs keep Escape; use the preview's own keyboard surface.
-          if (action === 'Escape') await page.getByRole('button', { name: 'close preview', exact: true }).press('Escape')
-          else await page.goBack({ timeout: 5000 })
-          await page.waitForURL(listUrl, { timeout: 5000 })
-          await heading.waitFor({ state: 'hidden', timeout: 5000 })
+          await page.waitForURL(createUrl)
+          await heading.waitFor()
+        }
+        const close = page.getByRole('button', { name: 'close preview', exact: true })
+        const actions = {
+          Escape: async () => {
+            if (name === 'new project' || width <= 700) await field.focus()
+            assert.ok(await field.evaluate(node => document.activeElement === node), `${label}: expected focused create field`)
+            assert.equal(await field.evaluate(node => node.dispatchEvent(new KeyboardEvent('keydown', {
+              key: 'Escape', bubbles: true, cancelable: true, isComposing: true,
+            }))), true, `${label}: IME Escape must not be consumed`)
+            assert.equal(page.url(), createUrl, `${label}: composing must not dismiss`)
+            await page.keyboard.press('Escape')
+          },
+          pointer: () => hasTouch ? close.tap() : close.click(),
+          Back: () => page.goBack(),
+        }
+        for (const [action, dismiss] of Object.entries(actions)) {
+          await open()
+          assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, `${label}: no panel overflow`)
+          await settle()
+          await dismiss()
+          await page.waitForURL(listUrl)
+          await heading.waitFor({ state: 'hidden' })
           const focus = await opener.evaluate(async node => {
             await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
             if (document.activeElement !== node) return document.activeElement?.tagName ?? 'none'
@@ -117,10 +204,49 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
               ? 'visible opener' : 'opener without visible focus'
           })
           console.log(`${label} / Enter → ${action}: ${focus}`)
-          if (focus !== 'visible opener') failures.push(`${label} / Enter → ${action}: expected visible focus on exact opener; got ${focus}`)
+          const expected = action === 'pointer' ? /^(visible opener|opener without visible focus)$/ : /^visible opener$/
+          assert.match(focus, expected, `${label} / ${action}: expected focus on exact opener`)
+          if (action === 'Escape') {
+            const key = await page.evaluate(() => history.state.key)
+            await page.keyboard.press('Escape')
+            assert.equal(page.url(), listUrl, `${label}: duplicate Escape must not navigate`)
+            assert.equal(await page.evaluate(() => history.state.key), key, `${label}: duplicate Escape must not replace history`)
+            assert.ok(await opener.evaluate(node => document.activeElement === node), `${label}: duplicate Escape must not move focus`)
+          }
+        }
+
+        await settle()
+        await page.goto(createUrl)
+        await heading.waitFor()
+        await field.focus()
+        await settle()
+        await page.keyboard.press('Escape')
+        await page.waitForURL(listUrl)
+        await heading.waitFor({ state: 'hidden' })
+        await create.and(page.locator(':focus')).waitFor() // The current create action is the fallback, not a prior opener.
+        console.log(`${label}: direct link closes safely; duplicate Escape is inert`)
+
+        if (view === 'tickets') {
+          await open()
+          await field.fill('keep this create draft')
+          await page.keyboard.press('Escape')
+          const guard = page.getByRole('dialog', { name: 'leave this draft?', exact: true })
+          await settle()
+          await guard.getByRole('button', { name: 'leave and keep draft', exact: true }).click()
+          await page.waitForURL(listUrl)
+          await heading.waitFor({ state: 'hidden' })
+          await create.and(page.locator(':focus')).waitFor()
+          await open()
+          assert.equal(await field.inputValue(), 'keep this create draft', `${label}: draft survives dismissal`)
+          await settle()
+          await page.reload()
+          assert.equal(await field.inputValue(), 'keep this create draft', `${label}: draft survives reload`)
+          await settle()
+          console.log(`${label}: draft survives Escape, keep, reopen, and reload`)
         }
         await opener.dispose()
       }
+      await settle()
       assert.deepEqual(errors, [], `${mode}: no page, console, or fixture errors`)
       await page.close()
     }
@@ -129,4 +255,4 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
   }
 }
 assert.ok(!failures.length, failures.join('\n'))
-console.log('Chromium and WebKit: task hit heights, hit testing, dense desktop rows, no overflow, and visible create-opener focus passed')
+console.log('Chromium and WebKit: task hit heights, hit testing, dense desktop rows, no overflow, and panel dismissal, focus, and draft checks passed')
