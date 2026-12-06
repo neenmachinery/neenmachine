@@ -206,6 +206,16 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
             assert.equal(new URL(page.url()).searchParams.get('id'), 'UX-200')
             await page.keyboard.press('Escape')
             await page.getByRole('button', { name: 'close preview' }).waitFor({ state: 'hidden' })
+            // A feed delete of the focused row hands focus to the row that took its place, and j moves on from there.
+            const active = () => page.evaluate(() => document.activeElement?.querySelector('.tasks-key')?.textContent ?? document.activeElement?.tagName)
+            await row(201).focus()
+            rank = rank.filter(i => i !== 200)
+            events.push({ id: events.length + 1, entity_type: 'ticket', op: 'trash', entity_id: tickets[200].id, project_id: project.id, version: tickets[200].version + 1, occurred_at: time })
+            await row(201).waitFor({ state: 'detached' })
+            await page.waitForTimeout(300)
+            assert.equal(await active(), 'UX-202', 'focus moves to the row after a feed-deleted focused row')
+            await page.keyboard.press('j')
+            assert.equal(await active(), 'UX-203', 'j moves on after a feed delete of the focused row')
           }
         }
         assert.deepEqual(errors, [])

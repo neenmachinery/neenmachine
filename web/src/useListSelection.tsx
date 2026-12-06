@@ -26,12 +26,13 @@ export function useListSelection(mode: Multiple | null, order: readonly string[]
   const [local, setLocal] = useState<ReadonlySet<string>>(new Set())
   const ids = mode && (mode.selectedIds ?? local)
   const setIds = mode?.onSelectedIdsChange ?? setLocal
+  // Only the hook's own selection follows the rows; a controlled caller decides what to keep (artifacts keeps off-screen picks).
   useLayoutEffect(() => {
-    if (!ids?.size) return
+    if (!local.size) return
     const loaded = new Set(order)
-    const remaining = [...ids].filter((id) => loaded.has(id))
-    if (remaining.length !== ids.size) setIds(new Set(remaining))
-  }, [order, ids, setIds])
+    const remaining = [...local].filter((id) => loaded.has(id))
+    if (remaining.length !== local.size) setLocal(new Set(remaining))
+  }, [order, local])
   const tabbable = focused !== undefined && order.includes(focused) ? focused : order[0]
   const ownsFocus = useRef(false)
   const focus = (id: string) => {
@@ -40,6 +41,15 @@ export function useListSelection(mode: Multiple | null, order: readonly string[]
     if (target) target.scrollIntoView({ block: 'nearest' })
     else reveal(id, () => row(id)?.focus({ preventScroll: true }))
   }
+  // A focused row deleted elsewhere (the feed) hands focus to the row that took its place, or the one before it.
+  // Runs on the new order, not on a focus loss: a virtual list removes the old row in a later render of its own.
+  const focusedAt = useRef(0)
+  useLayoutEffect(() => {
+    if (focused === undefined || !ownsFocus.current || !order.length) return
+    const index = order.indexOf(focused)
+    if (index >= 0) focusedAt.current = index
+    else focus(order[Math.min(focusedAt.current, order.length - 1)])
+  }, [order])
   useLayoutEffect(() => {
     if (mode && ownsFocus.current && tabbable && document.activeElement === document.body) focus(tabbable)
   })
@@ -141,7 +151,9 @@ export function useListSelection(mode: Multiple | null, order: readonly string[]
     onFocus: (event: React.FocusEvent) => {
       const id = (event.target as HTMLElement).dataset.id
       ownsFocus.current = id !== undefined
-      if (id !== undefined) setFocused(id)
+      if (id === undefined) return
+      setFocused(id)
+      focusedAt.current = Math.max(0, order.indexOf(id))
     },
     onBlur: (event: React.FocusEvent) => {
       if (event.relatedTarget) ownsFocus.current = false
