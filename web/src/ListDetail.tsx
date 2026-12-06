@@ -18,7 +18,7 @@ const scrolled = new Map<string, number>()
 
 type PrefetchItem = (id: string) => Promise<unknown> | void
 
-type RowProps<T> = { item: T; href?: string; selected: boolean; current?: boolean; position?: number; count?: number; tabbable: boolean; title: (item: T) => ReactNode; meta: (item: T) => ReactNode; prefetchItem?: PrefetchItem }
+type RowProps<T> = { item: T; href?: string; selected: boolean; current?: boolean; picked?: boolean; position?: number; count?: number; tabbable: boolean; title: (item: T) => ReactNode; meta: (item: T) => ReactNode; prefetchItem?: PrefetchItem }
 
 // `?tab=` is the open panel's view. It belongs to the selected row, so choosing another row (or none) drops it.
 export function selectId(params: URLSearchParams, id: string | null) {
@@ -63,18 +63,19 @@ const sameFields = (a: object, b: object) => {
 // redraws two rows, not the list. `title` and `meta` must therefore render from the item alone: they
 // are new functions on every page render and are not compared. Rows are plain links (the list follows clicks),
 // because a router link redraws on every URL change.
-const Row = memo(function Row({ item, href, selected, current, position, count, tabbable, title, meta, prefetchItem }: RowProps<{ id: string }>) {
+const Row = memo(function Row({ item, href, selected, current, picked, position, count, tabbable, title, meta, prefetchItem }: RowProps<{ id: string }>) {
   const observe = useMemo(() => prefetchItem && intentPrefetch(() => prefetchItem(item.id)), [prefetchItem, item.id])
   const intent = useIntent(observe)
   return (
-    <li aria-posinset={position} aria-setsize={count} className={selected ? 'row selected' : 'row'}>
+    // `selected` marks the open row (as in single lists); `picked` marks a multi-selected row. Both can show at once.
+    <li aria-posinset={position} aria-setsize={count} className={`row${current ? ' selected' : ''}${picked ? ' picked' : ''}`}>
       {href === undefined
         ? <button {...intent} type="button" className="list-select-row" data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-pressed={selected}>{title(item)}</button>
         : <a {...intent} href={href} data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-current={current || undefined} aria-description={selected && !current ? 'selected' : undefined}>{title(item)}</a>}
       {meta(item)}
     </li>
   )
-}, (a, b) => a.href === b.href && a.selected === b.selected && a.current === b.current && a.position === b.position && a.count === b.count && a.tabbable === b.tabbable && a.prefetchItem === b.prefetchItem && sameFields(a.item, b.item)) as
+}, (a, b) => a.href === b.href && a.selected === b.selected && a.current === b.current && a.picked === b.picked && a.position === b.position && a.count === b.count && a.tabbable === b.tabbable && a.prefetchItem === b.prefetchItem && sameFields(a.item, b.item)) as
   <T extends { id: string }>(props: RowProps<T>) => ReactNode
 
 // A layer inside the panel (an inline confirmation) takes the panel's next Escape while it is mounted.
@@ -308,7 +309,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
 
   const renderRow = (item: T, index?: number) => (
     <Row key={item.id} item={item} href={multiple && !multiple.openOnClick ? undefined : link?.(item) ?? select(detailId?.(item) ?? item.id)}
-      selected={bulk.ids ? bulk.ids.has(item.id) : item.id === openId} current={item.id === openId}
+      selected={bulk.ids ? bulk.ids.has(item.id) : item.id === openId} current={item.id === openId} picked={bulk.ids?.has(item.id)}
       position={index === undefined ? undefined : index + 1} count={index === undefined ? undefined : items.length}
       tabbable={item.id === tabbable} title={title} meta={meta} prefetchItem={prefetchItem} />
   )

@@ -27,6 +27,23 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       const seen = new Set()
       page.on('pageerror', error => errors.push(error.message))
       page.on('requestfailed', request => errors.push(`${request.url()} ${request.failure()?.errorText}`))
+      // Settle the panel's reads before Escape closes it, so the unmount aborts none of them (as tasks-targets does).
+      await page.addInitScript(() => {
+        const fetch = window.fetch, reads = new Set()
+        window.fetch = (...args) => {
+          const read = fetch(...args)
+          if (!String(args[0]).includes('/changes')) {
+            const settled = read.catch(() => {}).finally(() => reads.delete(settled))
+            reads.add(settled)
+          }
+          return read
+        }
+        window.settleReads = async () => {
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve))))
+          while (reads.size) await Promise.all(reads)
+        }
+      })
+      const settle = () => page.evaluate(() => window.settleReads())
       page.on('console', msg => {
         // The conflict is intentional and separately asserted.
         if (msg.type() === 'error' && !msg.text().includes('409')) errors.push(msg.text())
@@ -75,12 +92,19 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       })
       const scroller = page.locator('.tasks-tickets .list-column')
       const row = (n) => page.getByRole('link', { name: display(n), exact: true })
-      const selected = (n) => page.getByRole('status').getByText(`${n.toLocaleString('en-US')} selected`, { exact: true }).waitFor()
+      // A fine pointer hides the empty bar, so 0 selected there is no bar.
+      const selected = (n) => n === 0 && !touch ? page.getByRole('group', { name: 'selection', exact: true }).waitFor({ state: 'hidden' })
+        : page.getByRole('status').getByText(`${n.toLocaleString('en-US')} selected`, { exact: true }).waitFor()
       const button = (name) => page.getByRole('button', { name, exact: true })
       const labelOf = async (n) => row(n).locator('..').locator('.tasks-priority').innerText()
       async function choosePriority(priority = 'urgent') {
-        await button('priority').click()
         const dialog = page.getByRole('dialog')
+        // A phone has one `edit` action; the dialog asks for the field.
+        if (touch) {
+          await button('edit').click()
+          await dialog.getByRole('combobox', { name: 'field choose…' }).click()
+          await page.getByRole('option', { name: 'priority', exact: true }).click()
+        } else await button('priority').click()
         await dialog.getByRole('combobox', { name: 'priority choose…' }).click()
         await page.getByRole('option', { name: priority, exact: true }).click()
         await dialog.getByRole('button', { name: 'apply', exact: true }).click()
@@ -103,6 +127,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         assert(visible < 60, `virtual rows mounted: ${visible}`)
         await scroll(0)
         await row(1).waitFor()
+        // A fine pointer shows the bar only with a selection; touch keeps `select`.
+        assert.equal(await page.getByRole('group', { name: 'selection', exact: true }).isVisible(), touch, 'idle bar only on touch')
         const height = (await row(1).locator('..').boundingBox()).height
         if (!touch) assert.equal(height, 36)
         if (touch) {
@@ -124,8 +150,11 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           await page.keyboard.press('Control+a')
           await selected(1000)
           assert.equal(seen.size, 20)
+          // Escape in the bar clears the selection and hands focus to the focused row, not the page.
+          await button('status').focus()
           await page.keyboard.press('Escape')
           await selected(0)
+          assert.equal(await row(2).evaluate(node => node === document.activeElement), true, 'Escape in the bar focuses the row')
           await row(1).focus()
           await page.keyboard.press('x')
         }
@@ -137,11 +166,12 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         await row(200).click({ modifiers: ['Shift'] })
         await selected(200)
         const bar = page.getByRole('group', { name: 'selection', exact: true })
-        const target = await bar.getByRole('button').evaluateAll(nodes => nodes.map(node => {
+        const target = await bar.getByRole('button').evaluateAll(nodes => nodes.filter(node => node.getClientRects().length).map(node => {
           const r = node.getBoundingClientRect()
           return [r.width, r.height, document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === node]
         }))
         if (touch) assert(target.every(([w, h, hit]) => w >= 44 && h >= 44 && hit))
+        if (touch) assert((await bar.boundingBox()).height < 60, `the phone bar stays one row: ${(await bar.boundingBox()).height}px`)
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
         change(999, { status: 'backlog' })
         rank = [998, ...rank.filter(i => i !== 998)]
@@ -169,6 +199,9 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         const optimistic = Math.round(performance.now() - start)
         assert.equal(batches.length, 1)
         assert.equal(batches[0].length, 200)
+        // A dimmed action is inert while the write is pending (force: Playwright waits for aria-disabled to clear).
+        await button(touch ? 'edit' : 'status').click({ force: true })
+        assert.equal(await page.getByRole('dialog').count(), 0, 'pending bulk action opens nothing')
         held.release()
         held = null
         await page.waitForFunction(() => document.querySelector('.list-bulk button[aria-disabled="false"]'))
@@ -201,8 +234,20 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           } else {
             await row(200).click()
             await page.getByRole('button', { name: 'close preview' }).waitFor()
+            await settle()
+            // The open row and the multi-selection show together: grey plus an accent edge on the open row, accent tint on the others.
+            const look = (n) => row(n).locator('..').evaluate(node => ({ classes: node.className, background: getComputedStyle(node).backgroundColor, edge: getComputedStyle(node).boxShadow }))
+            const open = await look(200), other = await look(199)
+            assert.match(open.classes, /selected/)
+            assert.match(open.classes, /picked/)
+            assert.notEqual(open.edge, 'none', 'the open row has its own marker')
+            assert.match(other.classes, /picked/)
+            assert.notEqual(other.background, 'rgba(0, 0, 0, 0)', 'a picked row is tinted')
             await page.keyboard.press('Escape')
             await selected(0)
+            const plain = await look(200)
+            assert.doesNotMatch(plain.classes, /picked/)
+            assert.notEqual(plain.background, 'rgba(0, 0, 0, 0)', 'the open row stays marked without a selection')
             assert.equal(new URL(page.url()).searchParams.get('id'), 'UX-200')
             await page.keyboard.press('Escape')
             await page.getByRole('button', { name: 'close preview' }).waitFor({ state: 'hidden' })

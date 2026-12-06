@@ -60,10 +60,14 @@ export function useListSelection(mode: Multiple | null, order: readonly string[]
     setIds(next.ids)
   }
   // Leaves select mode and drops the selection. ListDetail's Escape owner calls it before closing the panel.
+  // Focus in the bar (whose actions go away) moves to the focused row, else to the bar's first button.
   const clear = () => {
     if (!selecting && !ids?.size) return false
+    const bar = document.activeElement?.closest('.list-bulk')
     change({ type: 'clear' })
     setSelecting(false)
+    if (bar && tabbable) focus(tabbable)
+    else bar?.querySelector('button')?.focus()
     return true
   }
   const press = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number; id: string }>(null)
@@ -127,14 +131,12 @@ export function useListSelection(mode: Multiple | null, order: readonly string[]
   const matching = mode?.allMatching
   const canSelectMatching = matching && ids && ids.size < matching.count && order.length > 0 && order.every((id) => ids.has(id))
   const bar = mode && ids && (order.length > 0 || !mode.openOnClick) && (
-    <div className="list-bulk" role="group" aria-label="selection">
-      <Button aria-pressed={selecting} onClick={() => setSelecting(!selecting)}>select</Button>
+    // An empty bar of an open-on-click list is for touch only: style.css hides it on fine pointers.
+    <div className="list-bulk" role="group" aria-label="selection" data-idle={mode.openOnClick && !selecting && !ids.size ? '' : undefined}>
+      {/* Leaving select mode drops the selection, as Escape does, so no hidden selection remains. */}
+      <Button aria-pressed={selecting} onClick={() => { if (selecting) clear(); else setSelecting(true) }}>select</Button>
       <span role="status">{ids.size.toLocaleString('en-US')} selected</span>
-      {ids.size > 0 && <Button onClick={(event) => {
-        clear()
-        if (tabbable) focus(tabbable)
-        else event.currentTarget.closest('.list-bulk')?.querySelector('button')?.focus()
-      }}>clear</Button>}
+      {ids.size > 0 && <Button onClick={clear}>clear</Button>}
       {canSelectMatching && <Button onClick={() => {
         matching.select()
         if (tabbable) focus(tabbable)

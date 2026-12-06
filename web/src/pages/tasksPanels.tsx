@@ -62,14 +62,21 @@ function Actions({ children }: { children: ReactNode }) {
 }
 
 function Confirm({ text, busy, label, onConfirm, onCancel }: { text: string; busy: boolean; label: string; onConfirm: () => void; onCancel: () => void }) {
+  const box = useRef<HTMLDivElement>(null)
+  // A cancel returns focus to the `delete` that opened the confirmation (it renders in this box's place).
+  const cancel = () => {
+    const host = box.current?.parentElement
+    onCancel()
+    requestAnimationFrame(() => host?.querySelector<HTMLElement>(':scope > .tasks-actions .danger')?.focus())
+  }
   // Escape cancels the confirmation, not the panel around it; a running delete keeps both.
-  useEscapeLayer(() => { if (!busy) onCancel() })
+  useEscapeLayer(() => { if (!busy) cancel() })
   return (
-    <div className="confirm tasks-confirm">
+    <div ref={box} className="confirm tasks-confirm">
       <span>{text}</span>
       <button type="button" className="button danger" disabled={busy} onClick={onConfirm}>{busy ? 'deleting…' : label}</button>
       {/* Focus on cancel, so enter does not delete. */}
-      <button type="button" className="button ghost" autoFocus disabled={busy} onClick={onCancel}>cancel</button>
+      <button type="button" className="button ghost" autoFocus disabled={busy} onClick={cancel}>cancel</button>
     </div>
   )
 }

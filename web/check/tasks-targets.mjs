@@ -153,7 +153,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       await keep.waitFor({ state: 'hidden' })
       assert.equal(page.url(), rowUrl, `${mode}: delete confirmation owned first Escape`)
       await panel.getByRole('button', { name: 'delete', exact: true }).waitFor()
-      await page.waitForFunction(() => document.querySelector('.detail-panel').contains(document.activeElement))
+      // Cancel returns focus to the `delete` that opened the confirmation.
+      await page.waitForFunction(() => document.activeElement?.matches('.detail-panel .tasks-actions .danger'))
       await page.keyboard.press('Escape')
       await page.waitForURL(`${base}/tasks`)
       await panel.waitFor({ state: 'hidden' })

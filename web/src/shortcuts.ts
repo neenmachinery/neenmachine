@@ -22,10 +22,10 @@ export const shortcuts = {
   },
   lists: {
     step: { keys: ['j', 'k', 'ArrowDown', 'ArrowUp'], what: 'next or previous row; with shift, extend the selection' },
-    open: { keys: ['Enter'], what: 'open the selected row' },
-    toggle: { keys: ['x'], what: 'select or unselect the row, in tickets' },
+    open: { keys: ['Enter'], what: 'open the focused row' },
+    toggle: { keys: ['x'], what: 'select or deselect the row, in tickets' },
     all: { keys: ['a'], mod: true, what: 'select every loaded row, in tickets' },
-    close: { keys: ['Escape'], what: 'clear the selection, else close the preview' },
+    close: { keys: ['Escape'], what: 'cancel the confirmation, clear the selection, else close the preview' },
   },
   artifacts: {
     up: { keys: ['Backspace'], what: 'up one folder' },

@@ -219,7 +219,7 @@ function publishBulk(client: QueryClient, filter: QueryFilters, fresh?: Map<stri
       if (!next || next.version < row.version) return row
       if (raw.kind === 'ticket') return next as unknown as T
       const { body: _body, links: _links, created_by: _by, updated_by: _updatedBy, ...summary } = next
-      return { ...row, ...summary, updated_at: row.updated_at }
+      return { ...row, ...summary }
     }
     if (!raw.value) return raw
     return raw.kind === 'ticket' ? { ...raw, value: merge(raw.value) }
