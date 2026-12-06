@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test'
 import { focusManager, InfiniteQueryObserver, MutationObserver, onlineManager, QueryClient, QueryObserver } from '@tanstack/react-query'
-import { type FeedState, serverVersion, taskChangeFeed, ticketListQuery, ticketQuery, ticketStatusChange } from '../src/pages/tasksQuery'
+import { type FeedState, serverVersion, taskChangeFeed, ticketBulkChange, ticketListQuery, ticketQuery, ticketStatusChange } from '../src/pages/tasksQuery'
 import type { Status, TaskChange, Ticket } from '../src/pages/tasksApi'
 
 const time = '2026-12-02T00:00:00.000000Z'
@@ -24,6 +24,8 @@ function server() {
   const changes: TaskChange[] = []
   let pruned = 0, failing = false
   const requests: string[] = []
+  let bulkResponse: ((response: Response, signal: AbortSignal) => Promise<Response>) | undefined
+  const batches: { key: string; version: number }[][] = []
   // A cursor keeps the queue position of the row it was made from, as the server's keyset cursor does.
   const cursors = new Map<string, Ticket>()
   // As the server writes them: delete, trash and purge carry no version; restore carries the restored version.
@@ -55,6 +57,18 @@ function server() {
       if (cursor < pruned || cursor > high) return Response.json({ items: [], next_cursor: high, has_more: false, reset_required: true })
       const items = changes.slice(cursor, cursor + 200)
       return Response.json({ items, next_cursor: items.at(-1)?.id ?? cursor, has_more: cursor + 200 < high, reset_required: false })
+    }
+    if (route === '/tickets' && init.method === 'PATCH') {
+      const { tickets: targets, changes } = JSON.parse(String(init.body))
+      batches.push(targets)
+      const conflict = targets.find(({ key, version }: { key: string; version: number }) => tickets.get(key)?.version !== version)
+      const reply = conflict ? Response.json({ detail: `${conflict.key} conflict; no ticket was changed.` }, { status: 409 })
+        : Response.json({ items: targets.map(({ key }: { key: string }) => {
+          const { add_labels, ...fields } = changes
+          edit(key, { ...fields, ...(add_labels && { labels: [...tickets.get(key)!.labels, ...add_labels].sort() }) })
+          return { key, outcome: 'updated', ticket: tickets.get(key) }
+        }) })
+      return bulkResponse ? bulkResponse(reply, init.signal!) : reply
     }
     if (route === '/tickets') {
       // Pages by limit; the cursor is the key of the last row returned; `id`, `status` and `q` keep only matching tickets.
@@ -92,7 +106,8 @@ function server() {
     changes.push({ id: changes.length + 1, entity_type: 'project', entity_id: projectId, project_id: projectId, op: 'update', version: 2, occurred_at: time })
   }
   return {
-    tickets, changes, requests, write, edit, rename, arcs, arcWrite,
+    tickets, changes, requests, write, edit, rename, arcs, arcWrite, batches,
+    onBulkReply: (handler: typeof bulkResponse) => { bulkResponse = handler },
     prune: () => { pruned = changes.length },
     fail: (value: boolean) => { failing = value },
   }
@@ -515,5 +530,84 @@ test('offline shows the quiet paused status before any request fails', async () 
     expect(a.states.at(-1)).toEqual({ paused: 'offline', updates: 0 })
     onlineManager.setOnline(true)
     await until(() => a.states.at(-1)?.paused === null)
+  } finally { a.close() }
+})
+
+
+test('200 versions publish together; delayed response and feed echo do not replay the edit', async () => {
+  const api = server()
+  const selected = Array.from({ length: 200 }, (_, index) => make(index + 1))
+  for (const ticket of [...selected, make(201)]) api.write(ticket, 'create')
+  const a = await tab(201, { list: '/tickets?limit=200', atTop: () => false })
+  const write = new MutationObserver(a.client, ticketBulkChange(a.client))
+  let release!: () => void
+  const hold = new Promise<void>((resolve) => { release = resolve })
+  api.onBulkReply(async (response) => { await Promise.race([hold, Bun.sleep(2000)]); return response })
+  try {
+    // Load the second page before selecting the first 200 ids.
+    const list = new InfiniteQueryObserver(a.client, ticketListQuery(a.client, '/tickets?limit=200'))
+    await list.fetchNextPage()
+    api.edit('NM-201', { title: 'external edit' })
+    const done = write.mutate({ tickets: selected, edit: { status: 'done' } })
+    await until(() => api.batches.length === 1)
+    expect(api.batches[0]).toEqual(selected.map(({ key, version }) => ({ key, version })))
+    expect(a.rows().filter((row) => row.endsWith('done v1'))).toHaveLength(200)
+    expect(a.detail()?.status).toBe('done')
+    const feed = a.tick()
+    await until(() => a.rows()[0].includes('external edit'))
+    expect(a.rows().filter((row) => row.endsWith('done v1'))).toHaveLength(200)
+    const order = a.rows().map((row) => row.split(' ')[0])
+    release()
+    await done
+    await feed
+    expect(a.rows().filter((row) => row.endsWith('done v2'))).toHaveLength(200)
+    expect(a.rows().map((row) => row.split(' ')[0])).toEqual(order)
+    expect(a.states.at(-1)?.updates).toBe(0)
+  } finally { release(); a.close() }
+})
+
+test('bulk conflicts roll back the whole selection, name the ticket, and can reload and reapply', async () => {
+  const api = server()
+  const tickets = [make(1), make(2)]
+  for (const ticket of tickets) api.write(ticket, 'create')
+  const a = await tab(2)
+  const write = new MutationObserver(a.client, ticketBulkChange(a.client))
+  const command = { tickets, edit: { priority: 'urgent' as const } }
+  try {
+    api.edit('NM-2', { title: 'another writer' })
+    await expect(write.mutate(command)).rejects.toThrow('NM-2 conflict; no ticket was changed.')
+    expect(a.detail()?.priority).toBe('none')
+    expect([...api.tickets.values()].map(({ priority }) => priority)).toEqual(['none', 'none'])
+    await write.mutate({ ...command, reload: true })
+    expect(api.batches[1]).toEqual([{ key: 'NM-1', version: 1 }, { key: 'NM-2', version: 2 }])
+    expect(a.rows()[0]).toBe('NM-2 another writer todo v3')
+    expect(a.detail()?.priority).toBe('urgent')
+    expect([...api.tickets.values()].map(({ priority }) => priority)).toEqual(['urgent', 'urgent'])
+  } finally { a.close() }
+})
+
+test('bulk duplicate and canceled input do not dispatch; abort after commit refreshes independently', async () => {
+  const api = server()
+  const ticket = make(1)
+  api.write(ticket, 'create')
+  const a = await tab(1)
+  const write = new MutationObserver(a.client, ticketBulkChange(a.client))
+  const command = { tickets: [ticket], edit: { add_labels: ['bulk'] } }
+  try {
+    await expect(write.mutate({ ...command, tickets: [ticket, ticket] })).rejects.toThrow('distinct tickets')
+    const before = new AbortController()
+    before.abort()
+    await expect(write.mutate({ ...command, signal: before.signal })).rejects.toThrow()
+    expect(api.batches).toHaveLength(0)
+    const during = new AbortController()
+    api.onBulkReply(async (_response, signal) => {
+      during.abort()
+      signal.throwIfAborted()
+      throw new Error('expected abort')
+    })
+    await expect(write.mutate({ ...command, signal: during.signal })).rejects.toThrow('current state refreshed')
+    expect(api.batches).toHaveLength(1)
+    expect(a.detail()?.labels).toEqual(['bulk'])
+    expect(a.detail()?.version).toBe(2)
   } finally { a.close() }
 })

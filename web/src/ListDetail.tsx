@@ -1,4 +1,5 @@
-import { type FocusEvent, memo, type MouseEvent, type ReactNode, type RefObject, useEffect, useId, useLayoutEffect, useMemo, useRef } from 'react'
+import { type FocusEvent, memo, type MouseEvent, type ReactNode, type RefObject, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { GroupedVirtuoso, type VirtuosoHandle } from 'react-virtuoso'
 import { useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router'
 import { intentPrefetch, useIntent } from './intentPrefetch'
 import { ResizeHandle } from './AppShell'
@@ -14,7 +15,7 @@ const scrolled = new Map<string, number>()
 
 type PrefetchItem = (id: string) => Promise<unknown> | void
 
-type RowProps<T> = { item: T; href?: string; selected: boolean; tabbable: boolean; title: (item: T) => ReactNode; meta: (item: T) => ReactNode; prefetchItem?: PrefetchItem }
+type RowProps<T> = { item: T; href?: string; selected: boolean; current?: boolean; position?: number; count?: number; tabbable: boolean; title: (item: T) => ReactNode; meta: (item: T) => ReactNode; prefetchItem?: PrefetchItem }
 
 // `?tab=` is the open panel's view. It belongs to the selected row, so choosing another row (or none) drops it.
 export function selectId(params: URLSearchParams, id: string | null) {
@@ -59,18 +60,18 @@ const sameFields = (a: object, b: object) => {
 // redraws two rows, not the list. `title` and `meta` must therefore render from the item alone: they
 // are new functions on every page render and are not compared. Rows are plain links (the list follows clicks),
 // because a router link redraws on every URL change.
-const Row = memo(function Row({ item, href, selected, tabbable, title, meta, prefetchItem }: RowProps<{ id: string }>) {
+const Row = memo(function Row({ item, href, selected, current, position, count, tabbable, title, meta, prefetchItem }: RowProps<{ id: string }>) {
   const observe = useMemo(() => prefetchItem && intentPrefetch(() => prefetchItem(item.id)), [prefetchItem, item.id])
   const intent = useIntent(observe)
   return (
-    <li className={selected ? 'row selected' : 'row'}>
+    <li aria-posinset={position} aria-setsize={count} className={selected ? 'row selected' : 'row'}>
       {href === undefined
         ? <button {...intent} type="button" className="list-select-row" data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-pressed={selected}>{title(item)}</button>
-        : <a {...intent} href={href} data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-current={selected || undefined}>{title(item)}</a>}
+        : <a {...intent} href={href} data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-current={current || undefined} aria-description={selected && !current ? 'selected' : undefined}>{title(item)}</a>}
       {meta(item)}
     </li>
   )
-}, (a, b) => a.href === b.href && a.selected === b.selected && a.tabbable === b.tabbable && a.prefetchItem === b.prefetchItem && sameFields(a.item, b.item)) as
+}, (a, b) => a.href === b.href && a.selected === b.selected && a.current === b.current && a.position === b.position && a.count === b.count && a.tabbable === b.tabbable && a.prefetchItem === b.prefetchItem && sameFields(a.item, b.item)) as
   <T extends { id: string }>(props: RowProps<T>) => ReactNode
 
 // A list of single-line rows. Selecting a row opens a peek panel beside it (the list takes the full
@@ -82,7 +83,7 @@ const Row = memo(function Row({ item, href, selected, tabbable, title, meta, pre
 // The list is one tab stop (the selected row, else the first), so tab goes from the list to the panel.
 // With `group`, consecutive rows with the same group name sit under one sticky heading.
 // `children` follow the rows in the list column (load more, errors).
-export function ListDetail<T extends { id: string }>({ items: input, title, meta, panel, href, link, group, backLabel, backFocus, toolbar, children, prefetchItem, ...selection }: {
+export function ListDetail<T extends { id: string }>({ items: input, title, meta, panel, href, link, group, backLabel, backFocus, toolbar, children, prefetchItem, detailId, loadNext, scrollAnchor, ...selection }: {
   items: T[]
   title: (item: T) => ReactNode
   meta: (item: T) => ReactNode
@@ -97,6 +98,10 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   prefetchItem?: PrefetchItem
   backLabel?: string
   backFocus?: RefObject<HTMLElement | null>
+  // Virtual queues can use a stable row id independent of the URL's public key.
+  detailId?: (item: T) => string
+  loadNext?: () => void
+  scrollAnchor?: RefObject<{ id: string; top: number } | null>
   toolbar?: ReactNode
   children?: ReactNode
 } & ListSelection) {
@@ -112,11 +117,20 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   const { pathname, key } = useLocation()
   const navigation = useNavigationType()
   const selected = params.get('id')
+  const openItem = items.find((item) => (detailId?.(item) ?? item.id) === selected)
+  const openId = openItem?.id ?? selected
   // Fast or repeated keys arrive before the URL change renders: move from the last chosen row.
   const chosen = useRef(selected)
   chosen.current = selected
   const root = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null)
+  const attachScroller = useCallback((node: HTMLDivElement | null) => { list.current = node; setScroller(node) }, [])
+  const virtual = useRef<VirtuosoHandle>(null)
+  const reveal = (id: string, done: () => void) => {
+    const index = order.indexOf(id)
+    if (index >= 0) virtual.current?.scrollIntoView({ index, done: () => requestAnimationFrame(done) })
+  }
   const top = useRef(0)
   const side = useRef<HTMLElement>(null)
   const titleId = useId()
@@ -133,20 +147,21 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
 
   const replace = (id: string | null) => setParams(selectId(params, id), { replace: true, preventScrollReset: true })
   const row = (id: string) => list.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)
-  const bulk = useListSelection(multiple, order, row)
+  const bulk = useListSelection(multiple, order, row, reveal)
 
   // Keep the selected row in view; on a phone, move focus into the sheet that now covers the list (the sheet
   // itself, not its close button, so a deep link or a tap shows no focus ring).
   // When the panel closes (close, escape or browser back), focus returns to its row if focus was
   // in the sheet or the panel (it falls to the body when the panel goes away), or on the list column itself (a click
   // on the list's empty space, or a row click in Safari, focuses the column).
-  const shown = useRef(selected)
+  const shown = useRef(openId)
   useEffect(() => {
     const previous = shown.current
-    shown.current = selected
+    shown.current = openId
     const onPhone = window.matchMedia(phone).matches
     if (selected) {
-      row(selected)?.scrollIntoView({ block: 'nearest' })
+      if (openId && row(openId)) row(openId)?.scrollIntoView({ block: 'nearest' })
+      else if (openId) reveal(openId, () => {})
       if (onPhone) side.current?.focus({ preventScroll: true })
     } else if (previous && (onPhone || document.activeElement === document.body || document.activeElement === list.current)) {
       const fallback = backLabel ? list.current?.querySelector<HTMLElement>('[data-id][tabindex="0"]') ?? list.current : null
@@ -155,8 +170,8 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
     }
   }, [selected])
   // A linked row that arrives with a later page comes into view then.
-  const listed = !!selected && items.some(({ id }) => id === selected)
-  useEffect(() => { if (listed) row(chosen.current!)?.scrollIntoView({ block: 'nearest' }) }, [listed])
+  const listed = !!openItem
+  useEffect(() => { if (listed && openId) row(openId)?.scrollIntoView({ block: 'nearest' }) }, [listed])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -204,6 +219,16 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   useLayoutEffect(() => {
     const column = list.current
     if (!column) return
+    const saved = scrollAnchor?.current
+    if (saved) {
+      const target = row(saved.id)
+      if (target) column.scrollTop += target.getBoundingClientRect().top - column.getBoundingClientRect().top - saved.top
+      else {
+        const index = order.indexOf(saved.id)
+        if (index >= 0) virtual.current?.scrollToIndex({ index, align: 'start', offset: -saved.top })
+      }
+      return
+    }
     const at = (id: string) => {
       const link = row(id)
       return link && link.getBoundingClientRect().top - column.getBoundingClientRect().top + column.scrollTop
@@ -226,11 +251,15 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   }, [key])
 
   // Follow a plain click on a row link in place; modified clicks keep the browser's new tab or window.
+  const openRow = (id: string) => {
+    const item = items.find((item) => item.id === id)
+    if (item) setParams(selectId(params, detailId?.(item) ?? id), { preventScrollReset: true })
+  }
   const follow = (event: MouseEvent) => {
     const target = event.target as Element
     if (multiple) {
-      const id = target.closest<HTMLButtonElement>('.list-select-row')?.dataset.id
-      if (id !== undefined && !event.defaultPrevented) bulk.selectMode(event, id)
+      const id = target.closest<HTMLElement>('.rows [data-id]')?.dataset.id
+      if (id !== undefined && !event.defaultPrevented) bulk.selectMode(event, id, () => openRow(id))
       return
     }
     const link = target.closest<HTMLAnchorElement>('a[data-id]')
@@ -253,27 +282,35 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
     return groups
   }, [items])
 
+  const renderRow = (item: T, index?: number) => (
+    <Row key={item.id} item={item} href={multiple && !multiple.openOnClick ? undefined : link?.(item) ?? select(detailId?.(item) ?? item.id)}
+      selected={bulk.ids ? bulk.ids.has(item.id) : item.id === openId} current={item.id === openId}
+      position={index === undefined ? undefined : index + 1} count={index === undefined ? undefined : items.length}
+      tabbable={item.id === tabbable} title={title} meta={meta} prefetchItem={prefetchItem} />
+  )
   return (
     <div ref={root} className={selected ? 'list-detail open' : 'list-detail'}>
-      <div ref={list} className="list-column" tabIndex={-1} onClick={follow}
+      <div ref={detailId ? attachScroller : list} className="list-column" tabIndex={-1} onClick={follow}
         onFocus={multiple ? bulk.onFocus : undefined} onBlur={multiple ? bulk.onBlur : undefined}
-        onKeyDown={multiple ? (event) => bulk.keyDown(event, (id) => setParams(selectId(params, id), { preventScrollReset: true })) : undefined} onScroll={(event) => { top.current = event.currentTarget.scrollTop }}>
+        onPointerDown={bulk.onPointerDown} onPointerMove={bulk.onPointerMove} onPointerUp={bulk.stopPress}
+        onPointerCancel={bulk.stopPress} onContextMenu={bulk.onContextMenu}
+        onKeyDown={multiple ? (event) => bulk.keyDown(event, openRow) : undefined} onScroll={(event) => { top.current = event.currentTarget.scrollTop }}>
         {toolbar}
-        {bulk.bar}
-        {groups.map(([name, rows], index) => (
+        {!detailId && bulk.bar}
+        {detailId ? scroller && items.length > 0 && <GroupedVirtuoso ref={virtual} customScrollParent={scroller}
+          className="rows" role="list" groupCounts={groups.map(([, rows]) => rows.length)}
+          defaultItemHeight={window.matchMedia(phone).matches ? 70 : 36} overscan={180} endReached={loadNext}
+          groupContent={(index) => <h2 className="group-label">{groups[index]?.[0]}</h2>}
+          itemContent={(index) => items[index] && renderRow(items[index], index)} />
+        : groups.map(([name, rows], index) => (
           <section key={index}>
             {group && <h2 className="group-label">{name}</h2>}
-            <ul className="rows">
-              {rows.map((item) => (
-                <Row key={item.id} item={item} href={multiple ? undefined : link?.(item) ?? select(item.id)}
-                  selected={bulk.ids ? bulk.ids.has(item.id) : item.id === selected}
-                  tabbable={item.id === tabbable} title={title} meta={meta} prefetchItem={prefetchItem} />
-              ))}
-            </ul>
+            <ul className="rows">{rows.map((item) => renderRow(item))}</ul>
           </section>
         ))}
         {children}
       </div>
+      {detailId && bulk.bar}
       {selected && (
         <ResizeHandle name="panel" label="resize preview" edge="left" min={320}
           max={() => (root.current?.clientWidth ?? 0) * (window.matchMedia(overlay).matches ? 0.85 : 0.6)} column={() => side.current} />
@@ -285,7 +322,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
               : <button type="button" className="icon-button" aria-label="close preview" title="close (esc)"
                 onClick={() => replace(null)}><Icon name="close" /></button>}
           </div>
-          <div className="panel-body">{panel(selected, items.find(({ id }) => id === selected))}</div>
+          <div className="panel-body">{panel(selected, openItem)}</div>
         </section>
       )}
     </div>
