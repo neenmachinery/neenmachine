@@ -215,7 +215,7 @@ function mapRows(client: QueryClient, change: <T extends TicketSummary>(row: T) 
 }
 const remove = (client: QueryClient, id: string) => mapRows(client, (row) => row.id === id ? null : row)
 
-// Delete, trash and purge all take the entity out of every list.
+// Delete (from a rollback revision, which deletes hard), trash and purge all take the entity out of every list.
 const gone = ({ op }: TaskChange) => op === 'delete' || op === 'trash' || op === 'purge'
 
 type Batch = {

@@ -4,7 +4,8 @@ import { Link, useLocation } from 'react-router'
 import { draftKey, hasSessionDraft, readSessionDraft, useDraftScope, useDraftUnload, useSessionDraft } from '../sessionDraft'
 import { Time } from '../Time'
 import { Markdown } from '../Markdown'
-import { ApiError, type Arc, arcStatuses, type ArcStatus, type Doc, failure, formatLinks, get, invalidField, isArc, isDoc, isPage, isProject, isTicket, type Page, parseLabels, parseLinks, priorities, type Priority, type Project, projectPath, request, type Status, statuses, type Ticket } from './tasksApi'
+import { ApiError, type Arc, arcStatuses, type ArcStatus, type Doc, failure, formatLinks, get, invalidField, isArc, isDoc, isPage, isProject, isTicket, type Page, parseLabels, parseLinks, priorities, type Priority, type Project, projectPath, request, type Status, statuses, type Ticket, type TrashEntry } from './tasksApi'
+import { moveToTrash } from './tasksTrashQuery'
 import { pageSize, NEW, statusName, plural } from './tasksFilters'
 
 // The state of a panel's writes: one pending request at a time, its error, and a stale-version conflict.
@@ -161,39 +162,38 @@ export function ArcForm({ arc, project, busy, error, formRef, onSubmit, onCancel
   </form>
 }
 
-// The permanent delete: a modal that names what goes with the project, from the loaded counts, and sends the
+// Delete moves the project to Trash: a modal that names what goes with it, from the loaded counts, and sends the
 // loaded version. When the project changed meanwhile, the API refuses; the dialog shows the new counts to confirm again.
-export function DeleteProject({ project, onClose, onDeleted, onChanged }: { project: Project; onClose: () => void; onDeleted: () => void; onChanged: (project: Project) => void }) {
+export function DeleteProject({ project, onClose, onDeleted, onChanged }: { project: Project; onClose: () => void; onDeleted: (entry: TrashEntry) => void; onChanged: (project: Project) => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [changed, setChanged] = useState(false)
-  async function remove(deleted: () => void) {
+  async function remove(complete: (afterClose: () => void) => void) {
     setBusy(true)
     setError('')
     try {
-      await request('DELETE', `${projectPath(project.key)}?version=${project.version}`, null)
-      deleted()
+      const entry = await moveToTrash(`${projectPath(project.key)}?version=${project.version}`)
+      complete(() => onDeleted(entry))
       return
     } catch (error) {
       if (error instanceof ApiError && error.code === 'stale_update' && isProject(error.current)) {
         onChanged(error.current as Project)
         setChanged(true)
-      } else if (error instanceof ApiError && error.code === 'project_not_found') return deleted()
-      else setError(failure(error))
+      } else setError(failure(error))
     }
     setBusy(false)
   }
-  return <Dialog open title={`delete project ${project.key}?`} intent="danger" onOpenChange={onClose} busy={busy}
+  return <Dialog open title={`move project ${project.key} to trash?`} intent="danger" onOpenChange={onClose} busy={busy}
     description={<>
-      <p><strong>{plural(project.ticket_count, 'ticket')}, {plural(project.arc_count, 'arc')}, and {plural(project.doc_count, 'doc')}</strong> will be permanently deleted, with their comments.</p>
-      <p className="muted">this cannot be undone. the key {project.key} cannot be used again. to hide the project but keep its content, archive it.</p>
+      <p><strong>{plural(project.ticket_count, 'ticket')}, {plural(project.arc_count, 'arc')}, and {plural(project.doc_count, 'doc')}</strong> move to trash with it, with their comments.</p>
+      <p className="muted">you can undo this, or restore the project from trash. to hide the project but keep it in place, archive it.</p>
     </>}>
     {(cancel, complete) => <>
       {changed && <p className="tasks-conflict" role="alert">this project changed since you opened it. check the counts again.</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
-      <div className="tasks-actions">
+      <div className="tasks-actions tasks-commands">
         {cancel}
-        <button type="button" className="button danger" disabled={busy} onClick={() => void remove(() => complete(onDeleted))}>{busy ? 'deleting…' : `delete ${project.key}`}</button>
+        <button type="button" className="button danger" disabled={busy} onClick={() => void remove(complete)}>{busy ? 'moving…' : `move ${project.key} to trash`}</button>
       </div>
     </>}
   </Dialog>

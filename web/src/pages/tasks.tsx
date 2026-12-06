@@ -6,12 +6,13 @@ import { selectId } from '../ListDetail'
 import { notice } from '../notice'
 import { FilterMenu, type Option, PageHeader, SearchField, Select } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
-import { ApiError, type Arc, type Doc, get, type ChangePage, isArc, isChangePage, isDoc, isPage, isProject, type Page, type Project, projectPath, query } from './tasksApi'
+import { ApiError, type Arc, type Doc, get, type ChangePage, isArc, isChangePage, isDoc, isPage, isProject, type Page, type Project, projectPath, query, type TrashEntry } from './tasksApi'
 import { type View, TaskViewSwitcher, pageSize, NEW, isTicketView, statusName, readFilters, ticketListPath, statusOptions, priorityOptions, plural, LabelFilter, Choices } from './tasksFilters'
 import { hasTaskDraft, TaskDraftGuard } from './tasksForms'
 import { SessionDraftScope, useDraftScope } from '../sessionDraft'
 import { Projects, Tickets, Docs } from './tasksLists'
 import { TasksTrash } from './tasksTrash'
+import { focusIn, offerUndo } from './tasksTrashQuery'
 
 // A list that cannot exist (docs without a project) or whose project is gone is null.
 async function orMissing<T>(load: Promise<T>, codes = ['project_not_found']): Promise<T | null> {
@@ -162,10 +163,27 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
     select(id)
     void revalidate()
   }
-  const deleted = (text: string) => {
-    notice.success(text)
+  const afterClose = useRef<(() => void) | null>(null)
+  const selected = new URLSearchParams(useLocation().search).has('id')
+  useEffect(() => {
+    if (selected || !afterClose.current) return
+    const run = afterClose.current
+    afterClose.current = null
+    run()
+  }, [selected])
+  // A delete moves the item to Trash: its row leaves the list, focus goes to the row that takes its place (or the list),
+  // and undo brings the row back and focus to it.
+  const settle = () => Promise.all([refreshTickets(client), refreshRoute()])
+  const deleted = (entry: TrashEntry) => {
+    const id = entry.key ?? entry.root_id
+    const rows = [...main.current?.querySelectorAll<HTMLElement>('.list-column .rows [data-id]') ?? []]
+    const at = rows.findIndex((row) => row.dataset.id === id)
+    const next = at < 0 ? undefined : (rows[at + 1] ?? rows[at - 1])?.dataset.id
+    const row = (id?: string) => id ? [`.rows [data-id="${CSS.escape(id)}"]`] : []
+    // The refresh waits for the panel to close, so it does not read (or cancel a read of) the item it just moved.
+    afterClose.current = () => void settle().then(() => focusIn('.list-column', ...row(next)))
     select(null)
-    void revalidate()
+    offerUndo(entry, () => void settle().then(() => focusIn('.list-column', ...row(id))))
   }
 
   const { view, project } = filters
@@ -231,11 +249,11 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
       </div>
 
       {view === 'projects' && <Projects backFocus={createOpener} data={data.list as Page<Project>} path={data.path} q={filters.q}
-        onCreated={(project) => created(project.key, `created project ${project.key}.`)} onDeleted={(key) => deleted(`deleted project ${key}.`)} onChanged={() => void revalidate()} />}
+        onCreated={(project) => created(project.key, `created project ${project.key}.`)} onDeleted={deleted} onChanged={() => void revalidate()} />}
       {tickets && <Tickets backFocus={createOpener} path={data.path} filters={filters} projects={active} arcs={data.arcs} anchor={anchor}
-        onCreated={(ticket) => created(ticket.key, `created ${ticket.key}.`)} onDeleted={(key) => deleted(`deleted ${key}.`)} onChanged={() => void revalidate()} />}
+        onCreated={(ticket) => created(ticket.key, `created ${ticket.key}.`)} onDeleted={deleted} onChanged={() => void revalidate()} />}
       {view === 'docs' && <Docs backFocus={createOpener} data={data.list as Page<Doc> | null} path={data.path} filters={filters} project={current} missing={!!missing}
-        onCreated={(doc) => created(doc.id, `created ${doc.title}.`)} onDeleted={(title) => deleted(`deleted ${title}.`)} onChanged={() => void revalidate()} />}
+        onCreated={(doc) => created(doc.id, `created ${doc.title}.`)} onDeleted={deleted} onChanged={() => void revalidate()} />}
     </main>
     <TaskDraftGuard {...drafts} />
     </SessionDraftScope>

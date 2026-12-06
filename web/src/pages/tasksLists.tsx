@@ -4,7 +4,7 @@ import { Link } from 'react-router'
 import { ListDetail } from '../ListDetail'
 import { Ago } from '../Time'
 import { Glyph } from '../ui'
-import { type Arc, type Doc, failure, get, isDoc, isPage, isProject, type Page, type Project, type Ticket } from './tasksApi'
+import { type Arc, type Doc, failure, get, isDoc, isPage, isProject, type Page, type Project, type Ticket, type TrashEntry } from './tasksApi'
 import { NEW, validLabel, statusName, type Filters, StatusGlyph, plural } from './tasksFilters'
 import { ProjectForm, TicketForm, DocForm } from './tasksForms'
 import { ProjectPanel, TicketPanel, DocPanel } from './tasksPanels'
@@ -67,7 +67,7 @@ function Cell({ iso }: { iso: string }) {
   return <span className="cell time"><Ago iso={iso} /></span>
 }
 
-type ListActions<T> = { backFocus: RefObject<HTMLButtonElement | null>; onCreated: (item: T) => void; onDeleted: (name: string) => void; onChanged: () => void }
+type ListActions<T> = { backFocus: RefObject<HTMLButtonElement | null>; onCreated: (item: T) => void; onDeleted: (entry: TrashEntry) => void; onChanged: () => void }
 
 export function Projects({ data, path, q, backFocus, onCreated, onDeleted, onChanged }: { data: Page<Project>; path: string; q: string } & ListActions<Project>) {
   const paging = usePaging(data, path, isProject)
@@ -84,7 +84,7 @@ export function Projects({ data, path, q, backFocus, onCreated, onDeleted, onCha
       href={(project) => `/tasks?view=tickets&project=${encodeURIComponent(project.key)}`}
       panel={(id, row) => id === NEW
         ? <ProjectForm onSaved={onCreated} />
-        : <ProjectPanel key={id} projectKey={id} item={row} onChanged={onChanged} onDeleted={() => onDeleted(id)} />}>
+        : <ProjectPanel key={id} projectKey={id} item={row} onChanged={onChanged} onDeleted={onDeleted} />}>
       {rows.length === 0 && <p className="list-note muted">{q ? 'no projects match.' : 'no projects yet. choose new project to start one.'}</p>}
       <More left={paging.total - paging.items.length} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>
@@ -134,7 +134,7 @@ export function Tickets({ path, filters, projects, arcs, anchor, backFocus, onCr
       href={() => null}
       panel={(id) => id === NEW
         ? <TicketForm key={JSON.stringify([filters.project, filters.arc])} projects={projects} project={filters.project} arcs={arcs} arc={filters.arc} onSaved={onCreated} />
-        : <TicketPanel key={id} ticketKey={id} onChanged={onChanged} onDeleted={() => onDeleted(id)} />}>
+        : <TicketPanel key={id} ticketKey={id} onChanged={onChanged} onDeleted={onDeleted} />}>
       <p className="sr-only" aria-live="polite">{plural(rows.length, 'ticket')}{paging.hasMore ? ' shown, more available' : ''}</p>
       {paging.error ? <p className="alert" role="alert">{failure(paging.error)}</p>
         : paging.loading ? <p className="list-note muted" role="status">loading…</p>
@@ -160,7 +160,7 @@ export function Docs({ data, path, filters, project, missing, backFocus, onCreat
       href={() => null}
       panel={(id, row) => id === NEW
         ? project ? <DocForm key={project.key} project={project.key} onSaved={onCreated} /> : <p className="muted">choose a project first.</p>
-        : <DocPanel key={id} docId={id} item={row} onChanged={onChanged} onDeleted={(title) => onDeleted(title)} />}>
+        : <DocPanel key={id} docId={id} item={row} onChanged={onChanged} onDeleted={onDeleted} />}>
       {!filters.project ? <p className="list-note muted">docs belong to a project. choose one above or <Link to="/tasks?view=projects">browse projects</Link>.</p>
         : missing ? <p className="list-note muted">project {filters.project} does not exist. it was deleted, or the link is wrong.</p>
         : paging.items.length === 0 && <p className="list-note muted">{filters.q ? 'no docs match.' : `no docs in ${filters.project} yet. choose new doc to write one.`}</p>}

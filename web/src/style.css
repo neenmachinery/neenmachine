@@ -1104,6 +1104,9 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .notices .notice [data-icon] svg { width: 16px; height: 16px; }
 .notices .notice[data-visible=false] { visibility: hidden; pointer-events: none; }
 .notices .notice [data-button] { flex: none; }
+/* Notice actions (undo, retry, show) meet the target size. */
+.notices .notice .button { flex: none; min-height: var(--target-pointer); }
+@media (any-pointer: coarse) { .notices .notice .button { min-height: var(--target-coarse); } }
 /* Inset, so the scrolling list does not clip the ring. */
 .picker-list button:focus-visible { outline-offset: -2px; }
 
@@ -1308,6 +1311,10 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .tasks-overview-error p { margin: 0 0 8px; }
 .tasks-audit { margin-top: 1rem; font-size: 12px; }
 .tasks-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 16px 0 0; }
+/* The item commands (edit, archive, move to trash) and the project trash confirmation meet the target size. */
+.tasks-commands { --tasks-command: var(--target-pointer); }
+@media (any-pointer: coarse) { .tasks-commands { --tasks-command: var(--target-coarse); } }
+.tasks-commands .button { min-height: var(--tasks-command); }
 .tasks-confirm { margin-top: 16px; }
 .tasks-links { margin: 1rem 0 0; padding-left: 1.25rem; overflow-wrap: anywhere; }
 .tasks-links li + li { margin-top: .2rem; }

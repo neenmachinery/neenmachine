@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRef, useState } from 'react'
+import { notice } from '../notice'
 import { ApiError, failure, get, isPage, isRestoredTask, isTicket, isTrashEntry, type Page, query, request, type RestoredTask, type Ticket, ticketPath, type TrashEntry } from './tasksApi'
 import { refreshTickets } from './tasksQuery'
 
@@ -88,4 +89,46 @@ export function useTaskTrash() {
   }
 
   return { list, results, restore, findProjectBatch }
+}
+
+// Delete moves an item to Trash as one batch; the API answers with that batch.
+export const moveToTrash = (path: string) => request<TrashEntry>('DELETE', path, isTrashEntry)
+
+const trashedName = ({ root_type, key, title }: Pick<TrashEntry, 'root_type' | 'key' | 'title'>) =>
+  root_type === 'project' ? `project ${key}` : root_type === 'arc' ? `arc ${title}` : key ?? title
+
+// The six-second undo after a delete runs the same restore as the Trash view; `restored` runs once it succeeds.
+export function offerUndo(entry: TrashEntry, restored: (task: RestoredTask) => void) {
+  notice.undo(`moved ${trashedName(entry)} to trash.`, { id: `task-trash:${entry.id}`, duration: 6000,
+    undo: () => void restoreFromTrash(entry).then((task) => task && restored(task)) })
+}
+
+async function restoreFromTrash(entry: TrashEntry) {
+  const name = trashedName(entry)
+  // A fresh id per attempt: Sonner drops a new toast that reuses a just-dismissed id.
+  const id = `task-restore:${crypto.randomUUID()}`
+  notice.loading(`restoring ${name}…`, { id })
+  try {
+    const task = await request<RestoredTask>('POST', `/trash/${entry.id}/restore`, isRestoredTask)
+    notice.success(`restored ${name}.`, { id })
+    return task
+  } catch (error) {
+    notice.error(error instanceof ApiError && error.code === 'trash_batch_not_found' ? `${name} is no longer in trash.` : failure(error), { id })
+    return null
+  }
+}
+
+// After a delete or its undo, focus goes to the first `targets` match (else the area itself) inside `area` of the page,
+// but only from where the delete or the undo left it: the page or a panel around the area, a notice, or the area. Never from where the reader went.
+export function focusIn(area: string, ...targets: string[]) {
+  // A restored row can render a frame or two after its read settles (a later list read can supersede it): wait up to ~1 s.
+  const attempt = (frames: number) => requestAnimationFrame(() => {
+    const scope = document.querySelector<HTMLElement>(`main ${area}`)
+    const active = document.activeElement
+    if (!scope || (active && !active.contains(scope) && !active.closest('[data-sonner-toaster]') && !scope.contains(active))) return
+    const target = targets.map((selector) => scope.querySelector<HTMLElement>(selector)).find(Boolean)
+    if (target || !targets.length || !frames) (target ?? scope).focus({ preventScroll: !target })
+    else attempt(frames - 1)
+  })
+  attempt(60)
 }
