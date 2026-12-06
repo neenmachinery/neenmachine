@@ -435,7 +435,7 @@ class TestCLI(unittest.TestCase):
             (output.returncode, output.stdout, output.stderr),
             (
                 0,
-                f"moved Modern design to trash. undo: tk trash restore {'e' * 32}\n",
+                f"moved “Modern design” to trash. undo: tk trash restore {'e' * 32}\n",
                 "",
             ),
         )

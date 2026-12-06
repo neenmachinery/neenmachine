@@ -90,11 +90,16 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         const overflow = async () => assert.equal(await page.evaluate(() => Math.max(document.body.scrollWidth, document.documentElement.scrollWidth)), width, `${mode}: horizontal overflow`)
         const target = async locator => {
           await locator.scrollIntoViewIfNeeded()
+          // The hit box, not the visible box: a 28px desktop command takes the pointer in a 40px box around it.
           const rect = await locator.evaluate(node => {
-            const { x, y, width: w, height: h } = node.getBoundingClientRect()
-            return { w, h, hit: [y + 2, y + h - 2].every(py => node.contains(document.elementFromPoint(x + w / 2, py))) }
+            const { x, y, width, height } = node.getBoundingClientRect()
+            const hits = (px, py) => node.contains(document.elementFromPoint(px, py))
+            const reach = (step, axis) => { let d = 0; while (d < 40 && (axis === 'y' ? hits(x + width / 2, y + height / 2 + step * (d + 1)) : hits(x + width / 2 + step * (d + 1), y + height / 2))) d++; return d }
+            return { visible: height, command: !!node.closest('.tasks-commands'), w: reach(-1, 'x') + reach(1, 'x') + 1, h: reach(-1, 'y') + reach(1, 'y') + 1 }
           })
-          assert.ok(rect.w >= minimum && rect.h >= minimum && rect.hit, `${mode} ${await locator.textContent()}: ${JSON.stringify(rect)}`)
+          assert.ok(rect.w >= minimum && rect.h >= minimum, `${mode} ${await locator.textContent()}: ${JSON.stringify(rect)}`)
+          // Panel commands look like the panel's other controls: 28px on a desktop, 44px on touch.
+          if (rect.command) assert.equal(rect.visible, minimum === 40 ? 28 : 44, `${mode} ${await locator.textContent()}: visible height`)
           measured.push(rect.h)
         }
         const focusedAt = async (selector, label) => {
@@ -148,7 +153,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         const docs = Object.fromEntries(f.docs.map(doc => [doc.title, doc]))
         for (const [label, list, id, text] of [
           ['ticket', ticketList, `${f.key}-2`, `moved ${f.key}-2 to trash.`],
-          ['doc', docList, docs['second doc'].id, 'moved second doc to trash.'],
+          ['doc', docList, docs['second doc'].id, 'moved “second doc” to trash.'],
         ]) {
           await go(`${base}${list}&id=${encodeURIComponent(id)}`)
           await trashButton.waitFor()
@@ -193,7 +198,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         await page.locator('.tasks-nested-list').getByText(f.assigned.title, { exact: true }).waitFor()
         await overflow()
         await shot('arc-trashed')
-        await undo('moved arc orchard arc to trash.', 'arc')
+        await undo('moved arc “orchard arc” to trash.', 'arc')
         const arcRow = `main a[data-panel-opener="arc-${f.arc.id}"]`
         await page.locator(arcRow).waitFor()
         await focusedAt(arcRow, 'arc undo')

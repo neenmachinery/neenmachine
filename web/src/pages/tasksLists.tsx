@@ -6,7 +6,7 @@ import { Ago } from '../Time'
 import { Glyph } from '../ui'
 import { type Arc, type Doc, failure, get, isDoc, isPage, isProject, type Page, type Project, type Ticket, type TrashEntry } from './tasksApi'
 import { NEW, validLabel, statusName, type Filters, StatusGlyph, plural } from './tasksFilters'
-import { ProjectForm, TicketForm, DocForm } from './tasksForms'
+import { ProjectForm, TicketForm, DocForm, RestoreFromTrash } from './tasksForms'
 import { ProjectPanel, TicketPanel, DocPanel } from './tasksPanels'
 
 // The loader's first page, then the "more" pages added here until the next load.
@@ -138,7 +138,7 @@ export function Tickets({ path, filters, projects, arcs, anchor, backFocus, onCr
       <p className="sr-only" aria-live="polite">{plural(rows.length, 'ticket')}{paging.hasMore ? ' shown, more available' : ''}</p>
       {paging.error ? <p className="alert" role="alert">{failure(paging.error)}</p>
         : paging.loading ? <p className="list-note muted" role="status">loading…</p>
-        : paging.missing ? <p className="list-note muted">{filters.arc && filters.arc !== 'none' ? <>arc unavailable. <Link to={`/tasks?${new URLSearchParams({ view: filters.view, ...(filters.project ? { project: filters.project } : {}) })}`}>clear arc filter</Link>.</> : <>project {filters.project} does not exist. it was deleted, or the link is wrong. <Link to="/tasks?view=tickets">all tickets</Link></>}</p>
+        : paging.missing ? <p className="list-note muted">{filters.arc && filters.arc !== 'none' ? <>arc unavailable. <Link to={`/tasks?${new URLSearchParams({ view: filters.view, ...(filters.project ? { project: filters.project } : {}) })}`}>clear arc filter</Link>.</> : <>project {filters.project} is in trash, or the link is wrong. <RestoreFromTrash q={filters.project ?? ''} />, or see <Link to="/tasks?view=tickets">all tickets</Link>.</>}</p>
         : rows.length === 0 && (filtered || projects.length
           ? <p className="list-note muted">{filtered ? 'no tickets match these filters.' : filters.view === 'history' ? 'no tickets in history yet. done and canceled tickets move here after seven days.' : 'no tickets in this queue. choose new ticket to add one.'}</p>
           : <div className="empty-state">
@@ -162,7 +162,7 @@ export function Docs({ data, path, filters, project, missing, backFocus, onCreat
         ? project ? <DocForm key={project.key} project={project.key} onSaved={onCreated} /> : <p className="muted">choose a project first.</p>
         : <DocPanel key={id} docId={id} item={row} onChanged={onChanged} onDeleted={onDeleted} />}>
       {!filters.project ? <p className="list-note muted">docs belong to a project. choose one above or <Link to="/tasks?view=projects">browse projects</Link>.</p>
-        : missing ? <p className="list-note muted">project {filters.project} does not exist. it was deleted, or the link is wrong.</p>
+        : missing ? <p className="list-note muted">project {filters.project} is in trash, or the link is wrong. <RestoreFromTrash q={filters.project} />.</p>
         : paging.items.length === 0 && <p className="list-note muted">{filters.q ? 'no docs match.' : `no docs in ${filters.project} yet. choose new doc to write one.`}</p>}
       <More left={paging.total - paging.items.length} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>

@@ -597,7 +597,10 @@ def human(args, result):
     if args.action == "delete" and args.resource == "view":
         return f"deleted {result['deleted']}"
     if args.action == "delete":
-        name = result["key"] or result["title"]
+        # The same names as the web notice: a project or ticket by its key, an arc or doc by its quoted title.
+        kind, key, title = result["root_type"], result["key"], result["title"]
+        name = {"project": f"project {key}", "arc": f"arc “{title}”"}.get(kind)
+        name = name or key or f"“{title}”"
         return f"moved {name} to trash. undo: {result['restore']}"
     if args.action == "purge":
         return f"purged {result['purged']}"

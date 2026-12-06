@@ -162,7 +162,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         // A ticket and a doc: move to trash, undo; again, then restore from the Trash view.
         for (const [list, id, rootId, text] of [
           [`/tasks?view=tickets&project=${KEY}`, f.ticket.key, f.ticket.id, `moved ${f.ticket.key} to trash.`],
-          [`/tasks?view=docs&project=${KEY}`, f.doc.id, f.doc.id, `moved ${f.doc.title} to trash.`],
+          [`/tasks?view=docs&project=${KEY}`, f.doc.id, f.doc.id, `moved “${f.doc.title}” to trash.`],
         ]) {
           for (const back of ['undo', 'trash']) {
             await page.goto(`${base}${list}&id=${encodeURIComponent(id)}`)
@@ -188,7 +188,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           assert.equal((await tasks(`/tickets/${f.assigned.key}`)).arc, null)
           const batch = await batchOf(f.arc.id)
           if (back === 'undo') {
-            await undo('moved arc live gate arc to trash.')
+            await undo('moved arc “live gate arc” to trash.')
             await page.locator(`main a[data-panel-opener="arc-${f.arc.id}"]`).waitFor()
           } else await fromTrash(batch)
           assert.equal((await tasks(`/tickets/${f.assigned.key}`)).arc?.id, f.arc.id, `${label}: arc ticket reconnected`)

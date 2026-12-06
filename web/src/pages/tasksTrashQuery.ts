@@ -94,8 +94,9 @@ export function useTaskTrash() {
 // Delete moves an item to Trash as one batch; the API answers with that batch.
 export const moveToTrash = (path: string) => request<TrashEntry>('DELETE', path, isTrashEntry)
 
+// The same names as `tk … delete`: a project by its key, a ticket by its key, an arc or doc by its quoted title.
 const trashedName = ({ root_type, key, title }: Pick<TrashEntry, 'root_type' | 'key' | 'title'>) =>
-  root_type === 'project' ? `project ${key}` : root_type === 'arc' ? `arc ${title}` : key ?? title
+  root_type === 'project' ? `project ${key}` : root_type === 'arc' ? `arc “${title}”` : key ?? `“${title}”`
 
 // The six-second undo after a delete runs the same restore as the Trash view; `restored` runs once it succeeds.
 export function offerUndo(entry: TrashEntry, restored: (task: RestoredTask) => void) {
@@ -118,12 +119,13 @@ async function restoreFromTrash(entry: TrashEntry) {
   }
 }
 
-// After a delete or its undo, focus goes to the first `targets` match (else the area itself) inside `area` of the page,
-// but only from where the delete or the undo left it: the page or a panel around the area, a notice, or the area. Never from where the reader went.
+// After a delete or its undo, focus goes to the first `targets` match (else the area itself) inside `area` of the tasks page,
+// but only from where the delete or the undo left it: the page or a panel around the area, a notice, or the area. Never from where the reader went,
+// and never into another page (an undo pressed after leaving /tasks).
 export function focusIn(area: string, ...targets: string[]) {
   // A restored row can render a frame or two after its read settles (a later list read can supersede it): wait up to ~1 s.
   const attempt = (frames: number) => requestAnimationFrame(() => {
-    const scope = document.querySelector<HTMLElement>(`main ${area}`)
+    const scope = document.querySelector<HTMLElement>(`main.tasks ${area}`)
     const active = document.activeElement
     if (!scope || (active && !active.contains(scope) && !active.closest('[data-sonner-toaster]') && !scope.contains(active))) return
     const target = targets.map((selector) => scope.querySelector<HTMLElement>(selector)).find(Boolean)

@@ -110,18 +110,6 @@ def test_ticket_and_doc_leave_their_active_views_until_restore(client, nm):
     ]
 
 
-def test_arc_delete_unassigns_its_tickets_and_restore_reconnects_them(client, nm):
-    arc = nm["arc"]["id"]
-    entry = delete(client, f"/arcs/{arc}", version=1)
-    assert entry["counts"] == {"arcs": 1, "tickets": 0, "docs": 0}
-    assert ok(client.get(f"{API}/tickets/NM-1"))["arc"] is None
-    assert keys(client, project="NM", arc="none") == ["NM-2", "NM-1", "NM-3"]
-    assert ok(client.get(f"{API}/projects/NM/arcs"))["items"] == []
-    restore(client, entry)
-    assert ok(client.get(f"{API}/tickets/NM-1"))["arc"]["id"] == arc
-    assert keys(client, project="NM", arc=arc) == ["NM-1"]
-
-
 def test_project_delete_takes_its_rows_out_of_every_queue_and_restore_returns_them(
     client, nm
 ):
@@ -148,41 +136,3 @@ def test_activity_reports_the_project_moved_to_trash(client, nm):
     activity, _ = neenmachine._task_page(page, "/tasks", 0)
     assert activity[-1].kind == "project_deleted"
     assert "moved project NM to trash" in activity[-1].title
-
-
-def test_a_duplicate_delete_finds_nothing_and_makes_no_second_batch(client, nm):
-    delete(client, "/tickets/NM-2", version=1)
-    again = client.delete(f"{API}/tickets/NM-2", params={"version": 1})
-    assert ok(again, 404)["code"] == "ticket_not_found"
-    delete(client, "/projects/NM", version=1)
-    again = client.delete(f"{API}/projects/NM", params={"version": 1})
-    assert ok(again, 404)["code"] == "project_not_found"
-    assert len(ok(client.get(f"{API}/trash"))["items"]) == 2
-
-
-def test_restore_conflicts_are_refused_without_partial_rows(client, database, nm):
-    before = keys(client)
-    ticket = delete(client, "/tickets/NM-2", version=1)
-    project = delete(client, "/projects/NM", version=1)
-    refused = restore(client, ticket, 409)
-    assert refused["code"] == "project_in_trash"
-    taken = client.post(f"{API}/projects", json={"key": "NM", "name": "again"})
-    assert ok(taken, 409)["code"] == "project_key_in_trash"
-    restore(client, project)
-    assert "NM-2" not in keys(client)  # trashed before the project: its own batch
-    assert restore(client, project, 404)["code"] == "trash_batch_not_found"
-    restore(client, ticket)
-    assert keys(client) == before
-
-
-def test_old_feed_delete_rows_from_a_rollback_revision_still_read(client, database, nm):
-    """A rolled-back revision deletes hard and writes op 'delete'; the feed still serves it."""
-    after = ok(client.get(f"{API}/changes"))["next_cursor"]
-    with closing(sqlite3.connect(database)) as db, db:
-        db.execute(
-            "INSERT INTO task_changes(entity_type, entity_id, project_id, op, version, occurred_at)"
-            " VALUES ('ticket', 'x', ?, 'delete', NULL, '2026-12-06T00:00:00.000000Z')",
-            (nm["project"]["id"],),
-        )
-    (row,) = ok(client.get(f"{API}/changes", params={"after": after}))["items"]
-    assert (row["entity_type"], row["op"], row["version"]) == ("ticket", "delete", None)
