@@ -11,6 +11,7 @@ import { type View, TaskViewSwitcher, pageSize, NEW, isTicketView, statusName, r
 import { hasTaskDraft, TaskDraftGuard } from './tasksForms'
 import { SessionDraftScope, useDraftScope } from '../sessionDraft'
 import { Projects, Tickets, Docs } from './tasksLists'
+import { TasksTrash } from './tasksTrash'
 
 // A list that cannot exist (docs without a project) or whose project is gone is null.
 async function orMissing<T>(load: Promise<T>, codes = ['project_not_found']): Promise<T | null> {
@@ -35,13 +36,14 @@ export async function loader(args: LoaderFunctionArgs) {
 async function loadTasks({ request: { url, signal } }: LoaderFunctionArgs) {
   const filters = readFilters(new URL(url).searchParams)
   const { view, project, q } = filters
+  if (view === 'trash') return { filters, trash: true as const }
   // The change feed's first cursor, read beside the loader's reads and before any ticket query of this page,
   // once per page mount (a running feed keeps its own). The feed reads it itself if this fails.
   const reading = feedRunning() ? null : get<ChangePage>('/changes', isChangePage, signal).then(({ next_cursor }) => next_cursor, () => null)
   if (view === 'projects') {
     const path = `/projects?${query({ q, archived: filters.archived ? 'all' : undefined, limit: String(pageSize) })}`
     const list = await get<Page<Project>>(path, isPage(isProject), signal)
-    return { filters, path, cursor: await reading, projects: [] as Project[], arcs: undefined as Arc[] | undefined, list }
+    return { filters, trash: false as const, path, cursor: await reading, projects: [] as Project[], arcs: undefined as Arc[] | undefined, list }
   }
   const tickets = isTicketView(view)
   const path = tickets
@@ -53,11 +55,12 @@ async function loadTasks({ request: { url, signal } }: LoaderFunctionArgs) {
     tickets || !project ? null : orMissing(get<Page<Doc>>(path, isPage(isDoc), signal)),
     tickets && project ? orMissing(get<Page<Arc>>(`${projectPath(project)}/arcs?limit=${pageSize}`, isPage(isArc), signal)) : null,
   ])
-  return { filters, path, cursor: await reading, projects: projects.items, arcs: arcs?.items, list: rows }
+  return { filters, trash: false as const, path, cursor: await reading, projects: projects.items, arcs: arcs?.items, list: rows }
 }
 
 // Moving the selection (`?id=`) keeps the loaded rows and their "more" pages; other changes reload.
 export function shouldRevalidate({ currentUrl, nextUrl, defaultShouldRevalidate }: ShouldRevalidateFunctionArgs) {
+  if (currentUrl.searchParams.get('view') === 'trash' && nextUrl.searchParams.get('view') === 'trash') return false
   const rest = (url: URL) => {
     const params = new URLSearchParams(url.search)
     params.delete('id')
@@ -67,8 +70,23 @@ export function shouldRevalidate({ currentUrl, nextUrl, defaultShouldRevalidate 
 }
 
 export function Component() {
-  const drafts = useDraftScope()
   const data = useLoaderData<typeof loader>()
+  const previousTrash = useRef(data.trash)
+  const { search } = useLocation()
+  const navigationType = useNavigationType()
+  useEffect(() => {
+    if (previousTrash.current === data.trash) return
+    previousTrash.current = data.trash
+    // Run after the old menu closes and any restored task panel takes focus.
+    if (data.trash || navigationType === 'POP' || !new URLSearchParams(search).has('id')) {
+      document.querySelector<HTMLElement>('[data-task-view-trigger]')?.focus({ preventScroll: true })
+    }
+  }, [data.trash, navigationType, search])
+  return data.trash ? <TasksTrash filters={data.filters} /> : <TaskWorkspace data={data} />
+}
+
+function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loader>>, { trash: false }> }) {
+  const drafts = useDraftScope()
   const { filters } = data
   const [, setParams] = useSearchParams()
   const navigation = useNavigation()
@@ -152,7 +170,7 @@ export function Component() {
 
   const { view, project } = filters
   const tickets = isTicketView(view)
-  const listName = tickets ? 'tickets' : view
+  const listName = view === 'projects' || view === 'docs' ? view : 'tickets'
   const current = data.projects.find(({ key }) => key === project)
   const active = data.projects.filter(({ archived }) => !archived)
   // Active projects, and the chosen one when it is archived (a direct link).
