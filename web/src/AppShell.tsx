@@ -1,6 +1,6 @@
 import { Dialog, openDialog } from './Dialog'
 import { Popover } from '@base-ui/react/popover'
-import { Fragment, type MouseEvent, type PointerEvent, type ReactElement, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, type MouseEvent, type PointerEvent, type ReactElement, type ReactNode, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useLocation, useMatch, useNavigate, useNavigation, useNavigationType, useSearchParams } from 'react-router'
 import { type intentPrefetch, useIntent } from './intentPrefetch'
 import { ariaKeys, caps, mac, type Shortcut, shortcuts } from './shortcuts'
@@ -105,13 +105,19 @@ const collapsedKey = 'nm.sidebar-collapsed'
 // The frame around every page: a sidebar with the nav, and the page beside it. On a desktop the sidebar
 // can be resized from its right edge and collapsed to an icon rail (button or `[`).
 // At phone width the sidebar is a top bar whose menu button opens the nav.
-type NavPage = { path: string; name: IconName; observe: ReturnType<typeof intentPrefetch> }
+const desktopQuery = () => window.matchMedia('(min-width: 701px)')
+const onDesktopChange = (change: () => void) => {
+  const query = desktopQuery()
+  query.addEventListener('change', change)
+  return () => query.removeEventListener('change', change)
+}
+type NavPage = { path: string; name: string; icon: IconName; observe: ReturnType<typeof intentPrefetch> }
 
 // The collapsed rail hides the label visually, so the tooltip names the link; expanded, the label is visible.
-function NavItem({ path, name, observe, collapsed }: NavPage & { collapsed: boolean }) {
-  return <Tooltip content={name} placement="right" disabled={!collapsed}>
+function NavItem({ path, name, icon, observe, rail }: NavPage & { rail: boolean }) {
+  return <Tooltip content={name} placement="right" disabled={!rail}>
     <ListRow {...useIntent(observe)} to={path} end={path === '/'} viewTransition>
-      <Icon name={name} /><span className="nav-label">{name}</span>
+      <Icon name={icon} /><span className="nav-label">{name}</span>
     </ListRow>
   </Tooltip>
 }
@@ -120,6 +126,8 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
   const [open, setOpen] = useState(false)
   const [palette, setPalette] = useState(false)
   const [collapsed, setCollapsed] = useState(() => stored(collapsedKey) === '1')
+  // The rail exists only on a desktop; at phone width the menu shows the labels, so no tooltips.
+  const desktop = useSyncExternalStore(onDesktopChange, () => desktopQuery().matches)
   const sidebar = useRef<HTMLElement>(null)
   const shortcutMenu = useRef<HTMLButtonElement>(null)
   const { pathname, key } = useLocation()
@@ -235,7 +243,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
           </Tooltip>
         </div>
         <nav id="site-nav" aria-label="pages" className={open ? 'open' : undefined}>
-          {pages.map((page) => <NavItem key={page.path} {...page} collapsed={collapsed} />)}
+          {pages.map((page) => <NavItem key={page.path} {...page} rail={collapsed && desktop} />)}
         </nav>
         <div className="sidebar-foot">
           {revision && !collapsed && <small className="revision" title="deployed git revision">deployed <code>{revision}</code></small>}
@@ -317,11 +325,11 @@ const paletteKey = (event: KeyboardEvent) =>
 
 // The palette's rows for the typed text: the pages whose name or path holds it, then, for any text,
 // a search of activity titles and of artifact names everywhere. The value is the URL to open.
-export function paletteOptions(pages: { path: string; name: IconName }[], text: string): ChoiceOption[] {
+export function paletteOptions(pages: { path: string; name: string; icon: IconName }[], text: string): ChoiceOption[] {
   const q = text.trim()
   const needle = q.toLowerCase()
   const found: ChoiceOption[] = pages.filter(({ path, name }) => `${name} ${path}`.toLowerCase().includes(needle))
-    .map(({ path, name }) => ({ value: path, label: name, icon: <Icon name={name} />, hint: path }))
+    .map(({ path, name, icon }) => ({ value: path, label: name, icon: <Icon name={icon} />, hint: path }))
   if (!q) return found
   // Built here, not imported from the pages, so the shell does not pull page code into the first download.
   return [...found,
@@ -331,14 +339,14 @@ export function paletteOptions(pages: { path: string; name: IconName }[], text: 
 }
 
 // The dialog owns dismissal; the inline combobox owns the result list and keyboard selection.
-function Palette({ open, pages, onOpenChange }: { open: boolean; pages: { path: string; name: IconName }[]; onOpenChange: (open: boolean) => void }) {
+function Palette({ open, pages, onOpenChange }: { open: boolean; pages: { path: string; name: string; icon: IconName }[]; onOpenChange: (open: boolean) => void }) {
   const navigate = useNavigate()
   return <Dialog open={open} onOpenChange={onOpenChange} title="go to a page or search" className="palette" closeLabel="close search">
     {(cancel, complete) => <PaletteSearch pages={pages} pick={(value) => complete(() => navigate(value, { viewTransition: true }))} cancel={cancel} />}
   </Dialog>
 }
 
-function PaletteSearch({ pages, pick, cancel }: { pages: { path: string; name: IconName }[]; pick: (value: string) => void; cancel: React.ReactNode }) {
+function PaletteSearch({ pages, pick, cancel }: { pages: { path: string; name: string; icon: IconName }[]; pick: (value: string) => void; cancel: React.ReactNode }) {
   const [text, setText] = useState('')
   const options = paletteOptions(pages, text)
   return <div className="palette-body" onKeyDown={(event) => {
