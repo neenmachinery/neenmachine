@@ -9,6 +9,7 @@ from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 from threading import Thread
 
+import nm_svc_artifacts.page_manifest as manifest
 import nm_svc_artifacts.pages as server_pages
 import pytest
 import uvicorn
@@ -34,6 +35,42 @@ def test_mirrored_constants_match_the_server():
         "MAX_PATH_SEGMENTS",
     ):
         assert getattr(cli, name) == getattr(server_pages, name), name
+    for name in (
+        "MANIFEST_NAME",
+        "MANIFEST_SCHEMA",
+        "MAX_MANIFEST_BYTES",
+        "PAGE_KINDS",
+        "COVER_TYPES",
+        "MAX_TAGS",
+        "TAG_PATTERN",
+        "MAX_TEXT_CHARS",
+        "MAX_INTEGERS",
+        "MANIFEST_KEYS",
+        "SNIFF_BYTES",
+    ):
+        assert getattr(cli, name) == getattr(manifest, name), name
+
+
+def ftyp(major, *compatible):
+    box = major + b"\0\0\0\0" + b"".join(compatible)
+    return (len(box) + 8).to_bytes(4, "big") + b"ftyp" + box
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        b"\x89PNG\r\n\x1a\n" + b"\0" * 8,
+        b"\xff\xd8\xff\xe0",
+        b"RIFF\0\0\0\0WEBPVP8 ",
+        ftyp(b"avif"),
+        ftyp(b"mif1", b"mif1", b"miaf", b"avis"),
+        ftyp(b"isom", b"mp41"),
+        b"<svg xmlns='http://www.w3.org/2000/svg'/>",
+    ],
+)
+def test_mirrored_raster_sniff_matches_the_server(head):
+    head = head[: manifest.SNIFF_BYTES]
+    assert cli.raster_type(head) == manifest.raster_type(head)
 
 
 @pytest.fixture
