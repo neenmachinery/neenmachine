@@ -79,7 +79,7 @@ def _matches_serve(status: dict, plan: ServePlan, port: int, target: str) -> boo
                 for child in status.get("Foreground", {}).values()
             )
         )
-    except (AttributeError, TypeError):
+    except AttributeError, TypeError:
         return False
 
 
@@ -110,7 +110,7 @@ def doctor(
         report(".env", False, "", "could not check mode")
     try:
         file_values = read_env(env_file)
-    except (OSError, ValueError):
+    except OSError, ValueError:
         file_values = {}
         report(".env", False, "", "could not load configuration")
 
@@ -140,7 +140,7 @@ def doctor(
         try:
             root = (repo / Path(artifacts_dir).expanduser()).stat()
             is_directory = stat.S_ISDIR(root.st_mode)
-        except (OSError, ValueError, RuntimeError):
+        except OSError, ValueError, RuntimeError:
             is_directory = False
         report(
             "NM_ARTIFACTS_DIR",
@@ -156,7 +156,7 @@ def doctor(
                     .stat()
                     .st_dev
                 )
-            except (OSError, ValueError, RuntimeError):
+            except OSError, ValueError, RuntimeError:
                 device = "could not compare devices"
             else:
                 device = (
@@ -209,7 +209,7 @@ def doctor(
             matches = pages["listen"] == [f"{LOOPBACK}:{plan.pages}"] and [
                 server["listen"] for name, server in servers.items() if name != "pages"
             ] == [[f"{LOOPBACK}:{plan.gateway}"]]
-        except (KeyError, TypeError, AttributeError):
+        except KeyError, TypeError, AttributeError:
             matches = False
         report(
             "Caddy gateway and pages listeners",
@@ -229,7 +229,7 @@ def doctor(
                 == [csp]
                 for routes in (pages["routes"], pages["errors"]["routes"])
             )
-        except (IndexError, KeyError, TypeError):
+        except IndexError, KeyError, TypeError:
             matches = False
         report(
             "Caddy pages origin",
@@ -264,7 +264,7 @@ def doctor(
 
     try:
         inspect_job = job_inspector()
-    except (OSError, subprocess.SubprocessError, ValueError):
+    except OSError, subprocess.SubprocessError, ValueError:
         report("launchd", False, "", "could not inspect GUI domain")
         return 1
     for name in (*manifests, "caddy"):
@@ -309,7 +309,7 @@ def doctor(
                     ):
                         raise ValueError("invalid plist environment")
                     load_env(repo, environ=settings)
-                except (OSError, ValueError, RuntimeError):
+                except OSError, ValueError, RuntimeError:
                     report(
                         f"{name} environment", False, "", "could not load configuration"
                     )

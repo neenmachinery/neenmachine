@@ -1066,14 +1066,17 @@ def test_exact_cli_file_path_beats_spa_fallback(tmp_path):
     (dist / "tasks/cli").write_bytes(script)
     html = b"<!doctype html><title>SPA fallback</title>"
     (dist / "index.html").write_bytes(html)
-    with socket.socket() as gateway_socket, socket.socket() as admin_socket:
-        gateway_socket.bind((LOOPBACK, 0))
-        admin_socket.bind((LOOPBACK, 0))
-        gateway_port = gateway_socket.getsockname()[1]
-        admin_port = admin_socket.getsockname()[1]
+    sockets = [socket.socket() for _ in range(3)]
+    for sock in sockets:
+        sock.bind((LOOPBACK, 0))
+    gateway_port, admin_port, pages_port = (s.getsockname()[1] for s in sockets)
+    for sock in sockets:
+        sock.close()
     config = tmp_path / "Caddyfile"
     env = {
         "NM_CADDY_ADMIN_PORT": str(admin_port),
+        "NM_PAGES_PORT": str(pages_port),
+        "NM_PAGES_ORIGIN": "https://example.test:10000",
         "XDG_CONFIG_HOME": str(tmp_path),
         "XDG_DATA_HOME": str(tmp_path),
     }
