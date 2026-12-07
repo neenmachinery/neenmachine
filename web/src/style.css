@@ -1326,8 +1326,9 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .tasks-project-summary a, .tasks-overview-all {
     display: inline-flex; box-sizing: border-box; min-width: var(--target); min-height: var(--target); align-items: center; justify-content: center;
   }
-  /* The project link keeps its 18px line: the target grows past it, not the header. */
-  .tasks-panel .event-kind a { display: inline-flex; min-width: var(--target); min-height: var(--target); align-items: center; margin-block: -13px; }
+  /* The header line grows to the link's 44px target so no neighbour covers it. */
+  .tasks-panel .event-kind a { display: inline-flex; min-width: var(--target); min-height: var(--target); align-items: center; }
+  .tasks-panel .event-kind a:focus-visible { outline-offset: -2px; }
   /* Tag targets match the 44px pickers on their row; the visible chip stays 20px tall. */
   .tasks-controls .tasks-tag { position: relative; display: inline-flex; box-sizing: border-box; min-height: var(--target); align-items: center; border-color: transparent; }
   .tasks-controls .tasks-tag::before {
