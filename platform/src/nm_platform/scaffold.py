@@ -26,7 +26,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan, openapi_url=None)
-install_guard(app)
+install_guard(app, manifest.name)
 
 
 @app.get(f"{{manifest.route}}/api/hello")

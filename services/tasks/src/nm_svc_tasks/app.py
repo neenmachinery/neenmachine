@@ -10,7 +10,6 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from nm_core.logging import configure_logging
 from nm_core.manifest import load_manifest
 from nm_core.scheduler import scheduled
 from nm_core.web import install_guard
@@ -47,14 +46,13 @@ manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    configure_logging("tasks")
     await to_thread(storage.initialize)
     async with scheduled(manifest):
         yield
 
 
 app = FastAPI(lifespan=lifespan, openapi_url=None, redirect_slashes=False)
-install_guard(app)
+install_guard(app, manifest.name)
 api = APIRouter(prefix="/tasks/api")
 
 

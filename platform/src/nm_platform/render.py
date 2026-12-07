@@ -71,7 +71,7 @@ def caddyfile(
         ]
     lines += [
         "\tlog {",
-        f"\t\toutput file {json.dumps(str(log_dir(environ=environ) / 'caddy.log'))} {{",
+        f"\t\toutput file {json.dumps(str(log_dir(environ=environ) / 'caddy.log'), ensure_ascii=False)} {{",
         "\t\t\troll_size 5MiB",
         "\t\t\troll_keep 3",
         "\t\t}",
