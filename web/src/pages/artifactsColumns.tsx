@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { listingQuery } from './artifactsQuery'
 import { type KeyboardEvent, type ReactNode, useId, useLayoutEffect, useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router'
+import { Link, useLocation, useNavigate } from 'react-router'
 import { Glyph, composing, listStep } from '../ui'
 import { size } from '../size'
 import { shortcuts } from '../shortcuts'
@@ -19,7 +19,13 @@ export function Columns({ listing, folder, selected, items, preview, more, overv
   onFolderCommand: (command: FolderCommand) => void; onFileTrash: () => void; onMove: (file: Artifact, to: Folder) => Promise<void>
 }) {
   const navigate = useNavigate()
-  const crumbs = [{ id: '', name: 'artifacts' }, ...listing.path]
+  const { state } = useLocation()
+  const listed = [{ id: '', name: 'artifacts' }, ...listing.path]
+  // The URL names a folder whose listing is still loading: the columns end at the one it was opened from, with it selected.
+  const listedFolder = listed.at(-1)!.id
+  const loading = listedFolder !== folder
+  const from = loading ? listed.findIndex(({ id }) => id === state?.finderParent) : -1
+  const crumbs = from >= 0 ? listed.slice(0, from + 1) : listed
   const file = selected && !selected.startsWith('folder-') ? selected : null
   const strip = useRef<HTMLDivElement>(null)
   const columns = useRef<(HTMLDivElement | null)[]>([])
@@ -29,6 +35,7 @@ export function Columns({ listing, folder, selected, items, preview, more, overv
   const last = crumbs.length - 1
 
   useLayoutEffect(() => {
+    if (loading) return
     if (strip.current) strip.current.scrollLeft = strip.current.scrollWidth
     if (focus.current !== null) {
       columns.current[Math.min(focus.current, last)]?.focus()
@@ -37,15 +44,16 @@ export function Columns({ listing, folder, selected, items, preview, more, overv
       // A file shown or a folder left (trashed from its menu): the last column holds the user's place.
       columns.current[last]?.focus()
     }
-  }, [folder, selected, last, file])
+  }, [folder, selected, last, file, loading])
 
-  function go(url: string, level: number) {
+  function go(url: string, level: number, finderParent?: string) {
     focus.current = level
-    void navigate(url, { preventScrollReset: true })
+    void navigate(url, { preventScrollReset: true, state: { finderParent } })
   }
 
   function open(level: number, row: Row) {
-    go(row.folder ? folderUrl(row.folder.id) : selectIn(crumbs[level].id, row.id), level)
+    if (row.folder) go(folderUrl(row.folder.id), level, crumbs[level].id)
+    else go(selectIn(crumbs[level].id, row.id), level)
   }
 
   function keys(event: KeyboardEvent, level: number, rows: Row[], selection: string | null) {
@@ -63,7 +71,7 @@ export function Columns({ listing, folder, selected, items, preview, more, overv
     } else if (finder.right.keys.includes(event.key) && !event.metaKey && row?.folder) {
       event.preventDefault()
       if (level < last) columns.current[level + 1]?.focus()
-      else go(folderUrl(row.folder.id), level + 1)
+      else go(folderUrl(row.folder.id), level + 1, crumbs[level].id)
     } else if (finder.preview.keys.includes(event.key) && !event.metaKey && row?.file) {
       event.preventDefault()
       void navigate(`/artifacts/${encodeURIComponent(row.id)}`)
@@ -82,8 +90,8 @@ export function Columns({ listing, folder, selected, items, preview, more, overv
       <div className="finder-main">
         <div ref={strip} className="finder-strip">
           {crumbs.map(({ id, name }, level) => (
-            <Column key={id} folder={id} name={name} revision={listing} current={level === last ? items : undefined}
-              selected={level < last ? `folder-${crumbs[level + 1].id}` : selected} more={level === last ? more : null}
+            <Column key={id} folder={id} name={name} revision={listing} current={id === listedFolder ? items : undefined}
+              selected={level < last ? `folder-${crumbs[level + 1].id}` : loading ? `folder-${folder}` : selected} more={id === listedFolder ? more : null}
               columnRef={(node) => { columns.current[level] = node }} onKeyDown={(event, rows, selection) => keys(event, level, rows, selection)}
               rowProps={(row) => ({
                 onClick: () => { columns.current[level]?.focus(); open(level, row) },
@@ -158,7 +166,7 @@ function Column({ folder, name, current, revision, selected, more, columnRef, on
         onKeyDown={(event) => onKeyDown(event, rows, selected)}>
         {rows.map((row, index) => {
           const name = row.folder ? row.folder.name : row.file.name
-          return <div key={row.id} id={`${id}-${index}`} role="option" aria-selected={index === active} title={name}
+          return <div key={row.id} id={`${id}-${index}`} data-id={row.id} role="option" aria-selected={index === active} title={name}
             className={`finder-row${over === row.id ? ' drop' : ''}`} {...rowProps(row)}>
             <Glyph name={row.folder ? 'folder' : row.file.kind} />
             <span className="finder-name">{name}</span>
