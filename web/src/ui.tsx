@@ -1,5 +1,5 @@
 import { modalSelector } from './Dialog'
-import { type ButtonHTMLAttributes, forwardRef, type InputHTMLAttributes, type KeyboardEvent as KeyEvent, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { type ButtonHTMLAttributes, forwardRef, type InputHTMLAttributes, type KeyboardEvent as KeyEvent, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Link, NavLink, type LinkProps, type NavLinkProps } from 'react-router'
 import { ariaKeys, shortcuts } from './shortcuts'
 
@@ -77,6 +77,15 @@ export function PageHeader({ title, children }: { title: ReactNode; children?: R
 export function CutStart({ className, title, children }: { className: string; title?: string; children: string }) {
   return <span className={className} dir="rtl" title={title}><bdi dir="ltr"><span>{children}</span></bdi></span>
 }
+
+// Desktop is wider than the phone layout (ListDetail's `phone` query).
+const desktopQuery = () => window.matchMedia('(min-width: 701px)')
+const onDesktopChange = (change: () => void) => {
+  const query = desktopQuery()
+  query.addEventListener('change', change)
+  return () => query.removeEventListener('change', change)
+}
+export const useDesktop = () => useSyncExternalStore(onDesktopChange, () => desktopQuery().matches)
 
 // Search results and narrow or touch layouts use a list, not Finder columns.
 export function useFinderColumns(search: string) {
@@ -274,8 +283,11 @@ export function LegacyMenu({ label, icon, text, children }: { label: string; ico
     })
     if (!focused) dialog.focus()
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || session !== requested.current || underModal()) return
+      // A modal over the menu owns Escape; a menu inside the modal (a filter sheet) closes first.
+      const modal = document.querySelector(modalSelector)
+      if (event.key !== 'Escape' || event.defaultPrevented || session !== requested.current || (modal && !modal.contains(anchor.current))) return
       event.preventDefault()
+      if (modal) event.stopPropagation()
       transition('close', true, session)
     }
     // Capture: escape closes the menu before the panel around it sees the key and closes too.

@@ -175,7 +175,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           await page.waitForURL(createUrl)
           await heading.waitFor()
         }
-        const close = page.getByRole('button', { name: 'close preview', exact: true })
+        const close = page.getByRole('button', { name: `back to ${view.startsWith('docs') ? 'docs' : view === 'projects' ? 'projects' : 'tickets'}`, exact: true })
         const actions = {
           Escape: async () => {
             if (name === 'new project' || width <= 700) await field.focus()
