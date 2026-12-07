@@ -104,7 +104,7 @@ async function check(browser, width, colorScheme) {
       const module = /^\/assets\/(dashboard|relay)-.*\.js$/.exec(new URL(request.url()).pathname)?.[1]
       if (module) hits.set(module, count(module) + 1)
     })
-    const nav = (name) => page.locator('#site-nav').getByRole('link', { name, exact: true })
+    const nav = (name) => page.getByRole('navigation', { name: 'pages' }).getByRole('link', { name, exact: true })
     const brand = page.locator('.brand')
     const go = async (name, keyboard = false) => {
       if (name === 'home') { await brand.click(); return }
@@ -169,7 +169,7 @@ async function check(browser, width, colorScheme) {
     await page.clock.install({ time: at })
     await page.clock.pauseAt(new Date(+at + 1000))
     const events = async (name, enter) => page.evaluate(([target, enter]) => {
-      const link = document.querySelector(`#site-nav a[href="/${target}"]`)
+      const link = [...document.querySelectorAll(`nav[aria-label="pages"] a[href="/${target}"]`)].at(-1)
       link.dispatchEvent(new PointerEvent(enter ? 'pointerover' : 'pointerout', { bubbles: true, pointerType: 'mouse' }))
     }, [name, enter])
     const relayModule = hold('relay')
@@ -182,7 +182,7 @@ async function check(browser, width, colorScheme) {
     assert.equal(count('relay'), 0, 'leave before deadline must not request the module')
     if (phone) await page.evaluate(() => document.querySelector('.menu-button').click())
     if (phone) await page.clock.runFor(16)
-    await page.evaluate(() => document.querySelector('#site-nav a[href="/relay"]').focus())
+    await page.evaluate(() => [...document.querySelectorAll('nav[aria-label="pages"] a[href="/relay"]')].at(-1).focus())
     await events('relay', true)
     await page.clock.runFor(79)
     await events('relay', false)

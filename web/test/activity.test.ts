@@ -174,3 +174,10 @@ test('timeline keeps the last rows while a new query loads, and drops responses 
   // An older page for the current query is appended.
   expect(timeline({ ...state, pending: { before: '1' } }, { type: 'loaded', query: 'c', before: '1', page: a }).shown!.page.events.map(({ id }) => id)).toEqual([3, 2, 1])
 })
+
+test('timeline keeps a failed load failed while it retries, so the retry button stays until a load succeeds', () => {
+  let state = timeline({ query: 'a', pending: null, failed: true }, { type: 'load', before: '5' })
+  expect(state).toEqual({ query: 'a', pending: { before: '5' }, failed: true })
+  state = timeline(state, { type: 'loaded', query: 'a', before: '5', page: { events: [], next: null } })
+  expect(state.failed).toBe(false)
+})

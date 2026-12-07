@@ -6,7 +6,7 @@ import { ListDetail } from '../ListDetail'
 import { Time } from '../Time'
 import { notice } from '../notice'
 import { size } from '../size'
-import { Glyph, PageHeader, SearchField } from '../ui'
+import { Button, Glyph, PageHeader, SearchField } from '../ui'
 import { CopyButton } from './artifactCommands'
 import { Publication, RevokePublication } from './pagePublication'
 import { pageLink, type PublishedPage } from './pagesApi'
@@ -23,7 +23,7 @@ export function Component() {
   const close = () => setDialog(undefined)
   const publishButton = (ref?: typeof publish) => <button ref={ref} type="button" className="button primary" disabled={!online}
     aria-haspopup="dialog" onClick={event => openDialog(event, () => setDialog('publish'))}><Glyph name="upload" />publish page</button>
-  const retry = <button type="button" className="button" disabled={!online || query.isFetching} onClick={() => void query.refetch()}>retry pages</button>
+  const retry = <Button disabled={!online} busy={query.isFetching} onClick={() => void query.refetch()}>retry pages</Button>
 
   return <main className={`pages${selected ? ' page-selected' : ''}`}>
     <title>pages · neenmachine</title>

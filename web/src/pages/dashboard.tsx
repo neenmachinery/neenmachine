@@ -85,7 +85,7 @@ export function storageText({ data, artifacts, shared }: Storage) {
 
 export function Component() {
   const { data, error, isFetching, isPaused, refetch } = useQuery({ ...dashboardQuery, refetchInterval: 30_000 })
-  const refresh = <Button className="ghost" onClick={() => void refetch({ cancelRefetch: false })} disabled={isFetching || isPaused}>
+  const refresh = <Button className="ghost" onClick={() => void refetch({ cancelRefetch: false })} busy={isFetching} disabled={isPaused}>
     {isPaused ? 'offline' : isFetching ? 'checking…' : error ? 'retry' : 'refresh'}
   </Button>
   if (!data && (isPaused || !error)) return <SkeletonPage name="home" shape="home" actions={refresh}

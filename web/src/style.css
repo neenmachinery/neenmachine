@@ -128,14 +128,15 @@ code, kbd { font: .9em ui-monospace, 'SF Mono', Menlo, monospace; }
   display: grid; place-items: center; width: 20px; height: 20px; border-radius: var(--radius-control);
   background: var(--fg); color: var(--bg); font-size: 12px; font-weight: 700; line-height: 1;
 }
-.sidebar nav { display: grid; gap: 1px; }
-.sidebar nav a {
+:is(.sidebar, .site-menu) nav { display: grid; gap: 1px; }
+:is(.sidebar, .site-menu) nav a {
   display: flex; align-items: center; gap: 10px; border-radius: var(--radius-control);
   color: var(--muted); font-weight: 500; text-decoration: none;
 }
-.sidebar nav a[aria-current] { background: var(--bg-selected); color: var(--fg); }
-.sidebar nav a[aria-current] .icon { color: var(--fg); }
-@media (hover: hover) { .sidebar nav a:hover:not([aria-current]) { background: var(--bg-hover); color: var(--fg); } }
+:is(.sidebar, .site-menu) nav a[aria-current] { background: var(--bg-selected); color: var(--fg); }
+:is(.sidebar, .site-menu) nav a[aria-current] .icon { color: var(--fg); }
+@media (hover: hover) { :is(.sidebar, .site-menu) nav a:hover:not([aria-current]) { background: var(--bg-hover); color: var(--fg); } }
+.site-menu nav { margin-bottom: 8px; }
 .revision { margin-top: auto; padding: 0 8px; color: var(--faint); font-size: 12px; }
 .revision code { font-size: 1em; }
 .sidebar .menu-button { display: none; }
@@ -212,7 +213,7 @@ h2 { margin: 2rem 0 .75rem; font-size: 15px; font-weight: 600; }
 /* Press, focus and disabled states, one set for every control (buttons, icon buttons, tabs, chips, crumbs, nav and
    menu rows). Hover tints only where there is a pointer that hovers. A press shows at once in the selected tint, with
    no motion, so a tap, a click and a key press look the same. Focus is the accent ring. Disabled is faded and inert. */
-.button:active:not(:disabled), .icon-button:active:not(:disabled), :is(.crumbs a, .sidebar nav a, .file-list a, :is(button, a).menu-row:not(:disabled),
+.button:active:not(:disabled), .icon-button:active:not(:disabled), :is(.crumbs a, :is(.sidebar, .site-menu) nav a, .file-list a, :is(button, a).menu-row:not(:disabled),
   .tasks-choices label, .segmented label:not(:has(:checked))):active {
   background: var(--bg-selected); color: var(--fg); transition-duration: 0s;
 }
@@ -347,16 +348,12 @@ dd { margin: 0; }
 .event-detail .button { margin-top: .5rem; }
 
 @media (max-width: 700px) {
-  /* The sidebar becomes a top bar; its menu button opens the nav as a popover. */
+  /* The sidebar becomes a top bar; its menu button opens the nav in a sheet (SiteMenu). */
   .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .sidebar { position: relative; z-index: 8; padding: calc(4px + env(safe-area-inset-top)) 8px 4px 10px; border-right: 0; border-bottom: 1px solid var(--line-soft); }
   .sidebar-top { height: var(--target); margin-right: 0; }
   .sidebar .menu-button { display: inline-grid; }
-  .sidebar nav {
-    position: absolute; top: calc(100% + 4px); right: 8px; left: 8px; display: none; padding: 6px;
-    border-radius: var(--radius-float); background: var(--bg-pop); box-shadow: var(--shadow-pop);
-  }
-  .sidebar nav.open { display: grid; }
+  .sidebar nav { display: none; }
   .revision { display: none; }
   .content > main { padding: 16px 16px 48px; }
   :root { --gutter: 16px; }
@@ -797,7 +794,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .artifact-page h2 { margin: 0 0 .35rem; font-size: 18px; font-weight: 600; letter-spacing: -.01em; }
 
 /* Activity ux round 1 (shared list and shell parts): titles keep room as the list narrows, the panel
-   overlays the list up to 1100px, the phone menu backdrop, a neutral search clear button, and the
+   overlays the list up to 1100px, a neutral search clear button, and the
    panel's close button on the event's kind line. */
 /* ListDetail keeps rows still when rows are put in front, in every browser, so scroll anchoring is off. */
 .list-column { position: relative; container-type: inline-size; overflow-anchor: none; overscroll-behavior: contain; }
@@ -821,9 +818,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   /* The rows end at the panel edge, so titles end in an ellipsis and low-value cells go (container queries). */
   .list-detail.open > .list-column { box-sizing: border-box; padding-right: var(--panel-w); }
 }
-.menu-backdrop { position: fixed; inset: 0; z-index: -1; }
 @media (min-width: 701px) {
-  .menu-backdrop { display: none; }
   .panel-bar { position: relative; }
   /* The kind line sits in the panel bar, beside the close button, in every panel (activity and artifacts). */
   .event-detail .event-kind, .panel-body > .event-kind:first-child { min-height: 28px; margin-top: -34px; padding-right: 36px; }
@@ -969,7 +964,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 :is(.dialog, .dialog-backdrop):is([data-starting-style], [data-ending-style]) { opacity: 0; }
 .dialog:not(.viewer):is([data-starting-style], [data-ending-style]) { scale: .97; }
 .dialog-title { margin: 0 0 12px; font-size: 15px; }
-:is(.palette, .viewer) > .dialog-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+:is(.palette, .viewer, .site-menu) > .dialog-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .dialog p { margin-block: 0 10px; }
 .dialog .palette-foot { margin: 0; }
 .dialog-actions { display: flex; gap: 6px; margin-top: 10px; }
