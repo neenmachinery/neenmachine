@@ -241,6 +241,15 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
     await fixture.sentinel(page).waitFor({ state: 'visible' })
     assert.equal(await page.evaluate(() => localStorage.getItem('nm.sidebar-collapsed')), '1', `${label}: collapsed state was not persisted`)
     await page.locator('.app.collapsed').waitFor()
+    // The rail shows only icons: nothing in it (brand text included) spills past its edges.
+    const spill = await page.locator('.sidebar').evaluate((rail) => {
+      const edge = rail.getBoundingClientRect()
+      return [...rail.querySelectorAll('*')].filter((node) => node.checkVisibility() && node.getClientRects().length)
+        .map((node) => [node.className, node.getBoundingClientRect()])
+        .filter(([, box]) => box.width > 1 && (box.left < edge.left - .5 || box.right > edge.right + .5))
+        .map(([name, box]) => `${name} ${Math.round(box.left)}..${Math.round(box.right)}`)
+    })
+    assert.deepEqual(spill, [], `${label}: collapsed rail content spills past the rail`)
     await inspect(page, `${label} persisted collapsed shell`, matrix.minimum, tabKey)
   }
 }

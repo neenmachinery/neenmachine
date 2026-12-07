@@ -932,7 +932,6 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .list-detail.open > .detail-panel { grid-area: 1 / 2; }
 }
 /* Collapsed: an icon rail; the labels stay for screen readers. */
-/* An icon button's tooltip (name and key), shown in the desktop sidebar. */
 .touch-label { display: none; }
 @media (max-width: 700px) and (pointer: coarse) { .sidebar .touch-label { display: inline; } }
 @media (min-width: 701px) {
@@ -942,17 +941,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .collapsed .sidebar-top { flex-direction: column; gap: 8px; height: auto; margin-right: 0; }
   .collapsed .sidebar nav a { justify-content: center; }
   .collapsed .sidebar-foot .icon-button { margin-inline: auto; }
-  /* The collapsed rail keeps the names of its links available on focus and hover. */
-  .sidebar :is(a, .icon-button) { position: relative; }
-  .collapsed .sidebar nav .nav-label {
-    position: absolute; top: 50%; left: calc(100% + 8px); z-index: 30; display: flex; align-items: center; gap: 6px;
-    padding: 4px 8px; border-radius: 4px; background: var(--bg-pop); box-shadow: var(--shadow-pop); color: var(--fg);
-    font-size: 12px; font-weight: 500; white-space: nowrap; opacity: 0; translate: 0 -50%; pointer-events: none;
-  }
-  .sidebar :is(a, .icon-button):focus-visible > .nav-label { opacity: 1; }
-  @media (hover: hover) {
-    .sidebar :is(a, .icon-button):hover > .nav-label { opacity: 1; transition: opacity .1s ease .3s; }
-  }
+  /* Every rail label (brand and links) stays only for screen readers; the nav links name themselves in a Tooltip. */
+  .collapsed .sidebar .nav-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 @media (max-width: 700px) {
   .resize-handle, .collapse-button, .sidebar-foot { display: none; }
@@ -1188,7 +1178,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 
 /* Command palette: inline results and the key hint. */
 .sidebar-top .brand { margin-right: auto; }
-.collapsed .sidebar-top .brand { margin-right: 0; }
+.collapsed .sidebar-top .brand { justify-content: center; margin-right: 0; }
 .dialog.palette { padding: 0; }
 .palette-footer { display: flex; justify-content: space-between; align-items: center; gap: 6px; border-top: 1px solid var(--line-soft); padding: 6px 12px; }
 .palette-footer .dialog-close { margin-left: auto; }

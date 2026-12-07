@@ -95,6 +95,8 @@
   transition: transform 140ms ease-out, opacity 120ms ease-out; white-space: nowrap;
 }
 .choice-tooltip-shortcut { color: var(--muted); }
+/* Keyboard focus and moves between adjacent triggers open without motion. */
+.choice-tooltip[data-instant] { transition: none; }
 .choice-check-label { display: flex; min-height: var(--target-pointer); align-items: center; gap: 8px; cursor: default; touch-action: manipulation; }
 .choice-box {
   box-sizing: border-box; display: grid; width: var(--target-pointer); height: var(--target-pointer); flex: none; place-items: center;

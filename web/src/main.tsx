@@ -7,11 +7,11 @@ import { dashboardQuery } from './pages/dashboardQuery'
 import { lazyRoute } from './intentPrefetch'
 import { type Shape, SkeletonPage } from './Skeleton'
 import { shortcuts } from './shortcuts'
-import { PageState } from './ui'
+import { type IconName, PageState } from './ui'
 import './style.css'
 import './primitives.css'
 
-type Page = { path: string; name: string; lazy: () => Promise<object>; shape?: Shape }
+type Page = { path: string; name: IconName; lazy: () => Promise<object>; shape?: Shape }
 
 // Each page module exports `Component` and an optional `loader`. `bin/nm new` appends here.
 const home: Page = { path: '/', name: 'home', shape: 'home', lazy: () => import('./pages/dashboard') }
