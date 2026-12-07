@@ -3,19 +3,13 @@ import sqlite3
 from contextlib import closing
 from datetime import datetime
 
-from nm_core.db import connect
+from nm_core.db import connect, transaction
 
 from .model import KINDS, Event, utc_timestamp
 
 
-def open_db() -> sqlite3.Connection:
-    db = connect("activity")
-    db.row_factory = sqlite3.Row
-    return db
-
-
 def initialize() -> None:
-    with closing(open_db()) as db, db:
+    with closing(connect("activity")) as db, db:
         db.executescript("""
             CREATE TABLE IF NOT EXISTS events (
                 id INTEGER PRIMARY KEY,
@@ -31,6 +25,8 @@ def initialize() -> None:
                 UNIQUE (source, external_id)
             );
             CREATE INDEX IF NOT EXISTS events_timeline ON events (occurred_at, id);
+            CREATE INDEX IF NOT EXISTS events_kind_timeline
+                ON events (source, kind, occurred_at, id);
             CREATE TABLE IF NOT EXISTS source_state (
                 name TEXT PRIMARY KEY,
                 cursor TEXT,
@@ -80,7 +76,7 @@ def upsert_events(db: sqlite3.Connection, events: list[Event]) -> None:
 
 def external_ids(source: str, kind: str, limit: int) -> list[str]:
     """The newest stored external ids of one event kind."""
-    with closing(open_db()) as db:
+    with closing(connect("activity")) as db, transaction(db):
         rows = db.execute(
             """
             SELECT external_id FROM events WHERE source = ? AND kind = ?
@@ -92,7 +88,7 @@ def external_ids(source: str, kind: str, limit: int) -> list[str]:
 
 
 def external_id(event_id: int) -> str | None:
-    with closing(open_db()) as db:
+    with closing(connect("activity")) as db, transaction(db):
         row = db.execute(
             "SELECT external_id FROM events WHERE id = ?", (event_id,)
         ).fetchone()
@@ -100,7 +96,7 @@ def external_id(event_id: int) -> str | None:
 
 
 def delete_events(source: str, external_ids: list[str]) -> None:
-    with closing(open_db()) as db, db:
+    with closing(connect("activity")) as db, transaction(db, write=True):
         db.executemany(
             "DELETE FROM events WHERE source = ? AND external_id = ?",
             [(source, external_id) for external_id in external_ids],
@@ -111,7 +107,7 @@ EVENT_COLUMNS = "id, source, kind, title, url, scope, actor, occurred_at"
 
 
 def get_event(event_id: int) -> dict | None:
-    with closing(open_db()) as db:
+    with closing(connect("activity")) as db, transaction(db):
         row = db.execute(
             f"SELECT {EVENT_COLUMNS} FROM events WHERE id = ?", (event_id,)
         ).fetchone()
@@ -127,7 +123,7 @@ def list_events(
     limit: int,
 ) -> dict:
     filters, params = [], []
-    with closing(open_db()) as db:
+    with closing(connect("activity")) as db, transaction(db):
         if source:
             filters.append("source = ?")
             params.append(source)
@@ -159,7 +155,7 @@ def list_events(
 
 
 def list_sources() -> dict:
-    with closing(open_db()) as db:
+    with closing(connect("activity")) as db, transaction(db):
         rows = db.execute(
             "SELECT name, status, last_polled_at, last_success_at, error FROM source_state ORDER BY name"
         ).fetchall()

@@ -13,7 +13,7 @@ from pathlib import Path
 
 from ._validation import service_slug
 from .config import data_dir
-from .db import connect
+from .db import connect, transaction
 from .manifest import Manifest
 
 _SUMMARY_LIMIT = 240
@@ -99,8 +99,9 @@ class Runs:
     """Run lifecycle for one manifest, backed by its service database.
 
     Only pass operator-authored labels, summaries, and log pointers. Never pass
-    payloads, exception messages, or secrets in any field. Summaries are truncated
-    to 240 characters; log pointers are optional opaque references, not log data.
+    payloads, secrets, or exception messages (except SafeError) in any field.
+    Summaries are truncated to 240 characters; log pointers are optional opaque
+    references, not log data.
     The scheduler uses a filename relative to NM_LOG_DIR. A service manifest
     sets run_retention (default 100) to cap completed receipts by finish time.
     """
@@ -134,24 +135,24 @@ class Runs:
         lifespan startup, before accepting work. The scheduler calls it at
         startup for services that use it. Never call it from request handlers.
         """
-        with closing(connect(self._service)) as db, db:
+        with closing(connect(self._service)) as db:
             _ensure_schema(db)
-            db.execute("BEGIN IMMEDIATE")
-            db.executemany(
-                _UPSERT_SCHEDULE_RUN,
+            with transaction(db, write=True):
+                db.executemany(
+                    _UPSERT_SCHEDULE_RUN,
+                    db.execute(
+                        "SELECT schedule, COALESCE(started_at, queued_at), 'error' "
+                        "FROM run_receipts WHERE status IN ('queued', 'running') "
+                        "AND schedule IS NOT NULL ORDER BY id"
+                    ),
+                )
                 db.execute(
-                    "SELECT schedule, COALESCE(started_at, queued_at), 'error' "
-                    "FROM run_receipts WHERE status IN ('queued', 'running') "
-                    "AND schedule IS NOT NULL ORDER BY id"
-                ),
-            )
-            db.execute(
-                "UPDATE run_receipts SET status = 'failed', finished_at = ?, "
-                "summary = 'interrupted: process exited' "
-                "WHERE status IN ('queued', 'running')",
-                (self._timestamp(),),
-            )
-            self._prune(db)
+                    "UPDATE run_receipts SET status = 'failed', finished_at = ?, "
+                    "summary = 'interrupted: process exited' "
+                    "WHERE status IN ('queued', 'running')",
+                    (self._timestamp(),),
+                )
+                self._prune(db)
 
     def queue(
         self,
@@ -167,21 +168,22 @@ class Runs:
                 raise ValueError("schedule trigger needs a schedule name")
         elif trigger not in {"manual", "webhook"} or schedule is not None:
             raise ValueError("expected a manual, webhook, or named schedule trigger")
-        with closing(connect(self._service)) as db, db:
+        with closing(connect(self._service)) as db:
             _ensure_schema(db)
-            cursor = db.execute(
-                "INSERT INTO run_receipts "
-                "(trigger, schedule, status, queued_at, summary, log_pointer) "
-                "VALUES (?, ?, 'queued', ?, ?, ?)",
-                (
-                    trigger,
-                    schedule,
-                    self._timestamp(),
-                    summary[:_SUMMARY_LIMIT],
-                    log_pointer,
-                ),
-            )
-            return cursor.lastrowid
+            with transaction(db, write=True):
+                cursor = db.execute(
+                    "INSERT INTO run_receipts "
+                    "(trigger, schedule, status, queued_at, summary, log_pointer) "
+                    "VALUES (?, ?, 'queued', ?, ?, ?)",
+                    (
+                        trigger,
+                        schedule,
+                        self._timestamp(),
+                        summary[:_SUMMARY_LIMIT],
+                        log_pointer,
+                    ),
+                )
+                return cursor.lastrowid
 
     def transition(
         self, run_id: int, status: str, *, summary: str | None = None
@@ -192,38 +194,42 @@ class Runs:
         finishing or canceling a run. Retention unlinks artifacts before committing
         receipt deletion, so a retry can clean up after a partial filesystem failure.
         """
-        with closing(connect(self._service)) as db, db:
+        with closing(connect(self._service)) as db:
             _ensure_schema(db)
-            db.execute("BEGIN IMMEDIATE")
-            row = db.execute(
-                "SELECT status, schedule, started_at FROM run_receipts WHERE id = ?",
-                (run_id,),
-            ).fetchone()
-            if row is None:
-                raise ValueError("unknown run receipt")
-            previous, schedule, started_at = row
-            if status not in _TRANSITIONS.get(previous, ()):
-                raise ValueError(f"invalid run transition from {previous}")
-            now = self._timestamp()
-            finished = status != "running"
-            db.execute(
-                "UPDATE run_receipts SET status = ?, started_at = ?, finished_at = ?, "
-                "summary = COALESCE(?, summary) WHERE id = ?",
-                (
-                    status,
-                    started_at if finished else now,
-                    now if finished else None,
-                    None if summary is None else summary[:_SUMMARY_LIMIT],
-                    run_id,
-                ),
-            )
-            if schedule is not None and status in {"succeeded", "failed"}:
+            with transaction(db, write=True):
+                row = db.execute(
+                    "SELECT status, schedule, started_at FROM run_receipts WHERE id = ?",
+                    (run_id,),
+                ).fetchone()
+                if row is None:
+                    raise ValueError("unknown run receipt")
+                previous, schedule, started_at = row
+                if status not in _TRANSITIONS.get(previous, ()):
+                    raise ValueError(f"invalid run transition from {previous}")
+                now = self._timestamp()
+                finished = status != "running"
                 db.execute(
-                    _UPSERT_SCHEDULE_RUN,
-                    (schedule, started_at, "ok" if status == "succeeded" else "error"),
+                    "UPDATE run_receipts SET status = ?, started_at = ?, finished_at = ?, "
+                    "summary = COALESCE(?, summary) WHERE id = ?",
+                    (
+                        status,
+                        started_at if finished else now,
+                        now if finished else None,
+                        None if summary is None else summary[:_SUMMARY_LIMIT],
+                        run_id,
+                    ),
                 )
-            if finished:
-                self._prune(db)
+                if schedule is not None and status in {"succeeded", "failed"}:
+                    db.execute(
+                        _UPSERT_SCHEDULE_RUN,
+                        (
+                            schedule,
+                            started_at,
+                            "ok" if status == "succeeded" else "error",
+                        ),
+                    )
+                if finished:
+                    self._prune(db)
 
     def _prune(self, db: sqlite3.Connection) -> None:
         expired = db.execute(

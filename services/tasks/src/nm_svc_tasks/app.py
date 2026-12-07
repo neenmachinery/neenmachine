@@ -3,18 +3,15 @@
 import logging
 import re
 from asyncio import to_thread
-from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from pathlib import Path
-from threading import Event, Thread
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from nm_core.logging import configure_logging
 from nm_core.manifest import load_manifest
-from nm_core.scheduler import run_scheduler
+from nm_core.scheduler import scheduled
 from nm_core.web import install_guard
 
 from . import storage
@@ -49,31 +46,13 @@ manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    configure_logging("tasks")
     await to_thread(storage.initialize)
-    stop = Event()
-    ready: Future[None] = Future()
-    scheduler = Thread(
-        target=run_scheduler,
-        args=(manifest, stop),
-        kwargs={"ready": ready},
-        daemon=True,
-    )
-    scheduler.start()
-    try:
-        await to_thread(ready.result, timeout=10)
-    except BaseException:
-        stop.set()
-        raise
-    try:
+    async with scheduled(manifest):
         yield
-    finally:
-        stop.set()
-        await to_thread(scheduler.join)
 
 
 app = FastAPI(lifespan=lifespan, openapi_url=None, redirect_slashes=False)
-install_guard(app)
+install_guard(app, manifest.name)
 api = APIRouter(prefix="/tasks/api")
 
 

@@ -5,6 +5,7 @@ from contextlib import closing
 
 import pytest
 from fastapi.testclient import TestClient
+from nm_core.db import connect
 from nm_svc_activity import neenmachine, store
 from nm_svc_activity.app import app
 from nm_svc_activity.model import Event
@@ -116,7 +117,7 @@ def test_upload_events_of_deleted_artifacts_are_pruned(
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
     store.initialize()
     ids = {name: name * 32 for name in "ab"}
-    with closing(store.open_db()) as db, db:
+    with closing(connect("activity")) as db, db:
         store.upsert_events(
             db,
             [
@@ -183,7 +184,8 @@ def test_upload_burst_between_polls_is_paged_back_to_the_last_seen_upload(
             self.items = files[offset : offset + int(query["limit"])]
 
         def getresponse(self):
-            response = io.BytesIO(json.dumps({"items": self.items}).encode())
+            body = {"items": self.items, "folders": []}
+            response = io.BytesIO(json.dumps(body).encode())
             response.status = 200
             return response
 
@@ -193,20 +195,68 @@ def test_upload_burst_between_polls_is_paged_back_to_the_last_seen_upload(
     monkeypatch.setattr(neenmachine.http.client, "HTTPConnection", Connection)
     # The first run takes only the newest page and does not backfill history.
     assert len(neenmachine._poll_artifacts()) == 50
-    with closing(store.open_db()) as db, db:
+    with closing(connect("activity")) as db, db:
         store.upsert_events(db, _artifact_events({"items": files[-1:]}, "/artifacts"))
 
     events = neenmachine._poll_artifacts()
-    with closing(store.open_db()) as db, db:
+    with closing(connect("activity")) as db, db:
         store.upsert_events(db, events)
     stored = store.external_ids("neenmachine", "artifact_uploaded", 1000)
     assert len(stored) == len(set(stored)) == 401
 
     # The next poll sees nothing new and adds no duplicates.
     events = neenmachine._poll_artifacts()
-    with closing(store.open_db()) as db, db:
+    with closing(connect("activity")) as db, db:
         store.upsert_events(db, events)
     assert len(store.external_ids("neenmachine", "artifact_uploaded", 1000)) == 401
+
+
+def test_scratch_uploads_stay_out_of_activity(tmp_path, monkeypatch):
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
+    store.initialize()
+    scratch = "5" * 32
+
+    def file(i, folder):
+        at = "2026-12-01T06:30:00+00:00"
+        return {"id": f"{i:032x}", "name": f"f{i}", "created_at": at, "f": folder}
+
+    # Newest first: a sync burst lands after the one real upload since last poll.
+    files = [file(i, scratch) for i in range(1502, 2, -1)]
+    files += [file(2, None), file(1, None)]
+    with closing(connect("activity")) as db, db:
+        store.upsert_events(db, _artifact_events({"items": files[-1:]}, "/artifacts"))
+
+    class Connection:
+        def __init__(self, host, port, timeout):
+            pass
+
+        def request(self, method, path):
+            query = dict(p.split("=") for p in path.split("?")[1].split("&"))
+            if "folder" in query:
+                self.body = {
+                    "items": [],
+                    "folders": [{"id": scratch, "name": "scratch"}],
+                }
+                return
+            assert query["exclude"] == scratch
+            kept = [f for f in files if f["f"] != scratch]
+            offset = int(query["offset"])
+            self.body = {"items": kept[offset : offset + int(query["limit"])]}
+
+        def getresponse(self):
+            response = io.BytesIO(json.dumps(self.body).encode())
+            response.status = 200
+            return response
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(neenmachine.http.client, "HTTPConnection", Connection)
+    events = neenmachine._poll_artifacts()
+    new = {event.external_id for event in events} - set(
+        store.external_ids("neenmachine", "artifact_uploaded", 10)
+    )
+    assert new == {f"artifact_uploaded:{2:032x}"}
 
 
 _TASK_AT = "2026-12-01T06:30:00.000000Z"
@@ -324,7 +374,7 @@ def test_task_events_migrate_cursor_map_and_deduplicate_on_retry(task_feed):
         )
         for row in rows
     ]
-    with closing(store.open_db()) as db, db:
+    with closing(connect("activity")) as db, db:
         store.upsert_events(db, events)
         retried, _ = neenmachine.poll(old_cursor)
         store.upsert_events(db, retried)

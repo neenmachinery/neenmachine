@@ -287,7 +287,9 @@ def test_failure_leaves_v1_tables_and_resumes_deterministically(
         if failure == "swap"
         else "changed during migration"
     ) in str(error.value)
-    assert board_id not in str(error.value) + capsys.readouterr().err
+    log = Path(os.environ["NM_LOG_DIR"]) / "board.log"
+    written = log.read_text() if log.exists() else ""
+    assert board_id not in str(error.value) + capsys.readouterr().err + written
     after = contents(migration._V1_TABLES)
     if failure == "source_changed":
         assert after.pop("boards")[0]["title"] == "concurrent"
@@ -506,15 +508,11 @@ def test_startup_logs_v1_cleanup_and_v2_noop_before_serving(v1, monkeypatch, cap
             statements.clear()
             token = observer.execute("PRAGMA data_version").fetchone()[0]
             with TestClient(app) as client:
-                captured = capsys.readouterr()
-                assert not captured.out
-                assert [
-                    json.loads(line)["message"] for line in captured.err.splitlines()
-                ] == [
-                    f"board startup ready: orphan_cleanup={count} schema=v2 integrity=ok foreign_keys=ok"
-                ]
+                assert capsys.readouterr() == ("", "")
                 log = (Path(os.environ["NM_LOG_DIR"]) / "board.log").read_text()
-                assert log.splitlines()[-1] == captured.err.strip()
+                assert json.loads(log.splitlines()[-1])["message"] == (
+                    f"board startup ready: orphan_cleanup={count} schema=v2 integrity=ok foreign_keys=ok"
+                )
                 assert observer.execute("PRAGMA foreign_key_check").fetchall() == []
                 assert (
                     observer.execute("SELECT id FROM boards").fetchone()[0] == board_id
@@ -574,26 +572,13 @@ def test_board_connections_enforce_foreign_keys(v1):
             db.execute("DELETE FROM board_elements WHERE element_id='new'")
 
 
-def test_board_connection_fails_closed_when_fk_cannot_be_enabled(monkeypatch):
-    db = sqlite3.connect(":memory:")
-    db.execute("PRAGMA foreign_keys = OFF")
-    db.execute("BEGIN")  # SQLite ignores a change to foreign_keys in a transaction.
-    monkeypatch.setattr(storage, "connect", lambda _: db)
-    try:
-        with pytest.raises(BoardError, match="^foreign_keys$"):
-            storage._connection()
-        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
-            db.execute("SELECT 1")
-    finally:
-        db.close()
-
-
 def test_empty_database_startup_installs_verified_v2(capsys):
     with TestClient(app) as client:
         with closing(storage._connection()) as db:
             assert migration._schema(db) == migration._known()[2]
-        entry = json.loads(capsys.readouterr().err)
-        assert entry["message"] == (
+        assert capsys.readouterr() == ("", "")
+        log = (Path(os.environ["NM_LOG_DIR"]) / "board.log").read_text()
+        assert json.loads(log.splitlines()[-1])["message"] == (
             "board startup ready: orphan_cleanup=0 schema=v2 integrity=ok foreign_keys=ok"
         )
         assert client.get("/board/healthz").status_code == 200

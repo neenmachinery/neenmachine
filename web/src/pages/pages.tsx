@@ -6,7 +6,7 @@ import { ListDetail } from '../ListDetail'
 import { Time } from '../Time'
 import { notice } from '../notice'
 import { size } from '../size'
-import { Glyph, PageHeader, SearchField } from '../ui'
+import { Button, Glyph, PageHeader, SearchField } from '../ui'
 import { CopyButton } from './artifactCommands'
 import { Publication, RevokePublication } from './pagePublication'
 import { pageLink, type PublishedPage } from './pagesApi'
@@ -23,7 +23,7 @@ export function Component() {
   const close = () => setDialog(undefined)
   const publishButton = (ref?: typeof publish) => <button ref={ref} type="button" className="button primary" disabled={!online}
     aria-haspopup="dialog" onClick={event => openDialog(event, () => setDialog('publish'))}><Glyph name="upload" />publish page</button>
-  const retry = <button type="button" className="button" disabled={!online || query.isFetching} onClick={() => void query.refetch()}>retry pages</button>
+  const retry = <Button disabled={!online} busy={query.isFetching} onClick={() => void query.refetch()}>retry pages</Button>
 
   return <main className={`pages${selected ? ' page-selected' : ''}`}>
     <title>pages · neenmachine</title>
@@ -66,12 +66,12 @@ function PageDetail({ page, online, onAction }: {
 }) {
   return <>
     <h2 className="artifact-name">{page.title}</h2>
-    <div className="actions page-link-actions">
+    <div className="actions">
       <a className="button primary" href={page.url} target="_blank" rel="noopener noreferrer">open live page</a>
-      <CopyButton text={page.url} label="copy link" className="button primary" />
+      <CopyButton text={page.url} label="copy link" className="button" />
     </div>
     <p className="meta"><span>updated <Time iso={page.updated_at} /></span><span>{page.file_count} {page.file_count === 1 ? 'file' : 'files'}</span><span>{size(page.size)}</span></p>
-    <div className="actions page-manage-actions">
+    <div className="actions">
       <button type="button" className="button" aria-haspopup="dialog" disabled={!online} onClick={event => openDialog(event, () => onAction({ replace: page }))}>replace…</button>
       <button type="button" className="button danger" aria-haspopup="dialog" disabled={!online} onClick={event => openDialog(event, () => onAction({ revoke: page }))}>revoke…</button>
     </div>

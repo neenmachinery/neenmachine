@@ -4,6 +4,8 @@ from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
+from nm_core.db import connect, transaction
+from nm_core.errors import SafeError
 from nm_core.github import GitHubError
 
 from . import detail, github, linear, neenmachine, store
@@ -29,14 +31,14 @@ def run_poll(
     Returns None when the source is not configured.
     """
     started = utc_timestamp(datetime.now(UTC))
-    with closing(store.open_db()) as db:
+    with closing(connect("activity")) as db:
         cursor = db.execute(
             "SELECT cursor FROM source_state WHERE name = ?", (source,)
         ).fetchone()[0]
         last_id = db.execute("SELECT coalesce(max(id), 0) FROM events").fetchone()[0]
         try:
             events, cursor = poll(cursor)
-            with db:
+            with transaction(db, write=True):
                 store.upsert_events(db, events)
                 db.execute(
                     """
@@ -46,7 +48,7 @@ def run_poll(
                     (cursor, started, utc_timestamp(datetime.now(UTC)), source),
                 )
         except NotConfigured:
-            with db:
+            with transaction(db, write=True):
                 db.execute(
                     "UPDATE source_state SET last_polled_at = ?, status = 'not_configured', error = NULL WHERE name = ?",
                     (started, source),
@@ -56,13 +58,13 @@ def run_poll(
             error = (
                 str(exc) if isinstance(exc, GitHubError) else f"{source} poll failed"
             )
-            with db:
+            with transaction(db, write=True):
                 db.execute(
                     "UPDATE source_state SET last_polled_at = ?, status = 'failed', error = ? WHERE name = ?",
                     (started, error, source),
                 )
             # The scheduler records a failed receipt and continues with the other jobs.
-            raise RuntimeError(error) from None
+            raise SafeError(error) from None
         rows = db.execute(
             f"SELECT {store.EVENT_COLUMNS} FROM events WHERE id > ? AND source = ? ORDER BY id DESC LIMIT ?",
             (last_id, source, _WARM_EVENTS),
@@ -77,7 +79,7 @@ def _settled_since_start(source: str) -> list[dict]:
         return []
     _settled_warmed = True
     # shortcut: newest by store order, not "stored in the last 24 h" (no stored-at column).
-    with closing(store.open_db()) as db:
+    with closing(connect("activity")) as db:
         rows = db.execute(
             f"SELECT {store.EVENT_COLUMNS} FROM events WHERE source = 'github' AND kind IN"
             f" ({','.join('?' * len(_SETTLED_KINDS))}) ORDER BY id DESC LIMIT ?",

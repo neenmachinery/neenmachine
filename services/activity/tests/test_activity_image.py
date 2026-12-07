@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from nm_core import github
+from nm_core.db import connect
 from nm_svc_activity import detail, image, linear, store
 from nm_svc_activity.app import app
 from nm_svc_activity.model import Event
@@ -41,7 +42,7 @@ def proxy(tmp_path, monkeypatch):
     gh_calls, sent, replies = [], [], {}
     pull = {"title": "t", "body": f"![shot]({_ASSET})\n![raw]({_SIGNED})\n"}
 
-    def gh_get(path, accept=None):
+    def gh_get(path, accept=None, environ=None):
         gh_calls.append((path, accept))
         if accept:
             body_html = f'<img src="{_SIGNED.replace("&", "&amp;")}">'
@@ -77,7 +78,7 @@ def proxy(tmp_path, monkeypatch):
     monkeypatch.setattr(linear, "issue_detail", lambda identifier: data)
     monkeypatch.setattr(image, "HTTPSConnection", Connection)
     store.initialize()
-    with closing(store.open_db()) as db, db:
+    with closing(connect("activity")) as db, db:
         store.upsert_events(
             db,
             [

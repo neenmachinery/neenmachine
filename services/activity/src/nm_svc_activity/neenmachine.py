@@ -58,7 +58,7 @@ def _artifact_events(body: object, route: str) -> list[Event]:
         try:
             at = utc_timestamp(datetime.fromisoformat(created_at))
             name.encode("utf-8")
-        except (ValueError, OverflowError):
+        except ValueError, OverflowError:
             continue
         events.append(
             Event(
@@ -76,6 +76,21 @@ def _artifact_events(body: object, route: str) -> list[Event]:
     return events
 
 
+def _scratch_folder(body: object) -> str | None:
+    """The id of the root folder named scratch, from a root listing."""
+    if not isinstance(body, dict) or not isinstance(body.get("folders"), list):
+        raise TypeError("invalid artifacts listing")
+    for folder in body["folders"]:
+        if isinstance(folder, dict) and folder.get("name") == "scratch":
+            folder_id = folder.get("id")
+            if not isinstance(folder_id, str) or not re.fullmatch(
+                r"[0-9a-f]{32}", folder_id
+            ):
+                raise TypeError("invalid artifacts folder")
+            return folder_id
+    return None
+
+
 def _poll_artifacts() -> list[Event]:
     seen = set(store.external_ids("neenmachine", "artifact_uploaded", _PRUNE_LIMIT))
     # The first run takes only the newest uploads; it does not backfill history.
@@ -86,10 +101,17 @@ def _poll_artifacts() -> list[Event]:
         with closing(
             http.client.HTTPConnection(LOOPBACK, manifest.port, timeout=5)
         ) as conn:
+            files = f"{manifest.route}/api/files?limit={limit}"
+            # Synced scratch files would flood the feed and push real uploads past the bound.
+            conn.request("GET", f"{manifest.route}/api/files?folder=&limit=1")
+            response = conn.getresponse()
+            if response.status != 200:
+                raise ValueError("artifacts is unavailable")
+            scratch = _scratch_folder(json.load(response))
+            if scratch:
+                files += f"&exclude={scratch}"
             for offset in range(0, _ARTIFACT_BOUND, limit):
-                conn.request(
-                    "GET", f"{manifest.route}/api/files?limit={limit}&offset={offset}"
-                )
+                conn.request("GET", f"{files}&offset={offset}")
                 response = conn.getresponse()
                 if response.status != 200:
                     raise ValueError("artifacts is unavailable")
@@ -102,7 +124,7 @@ def _poll_artifacts() -> list[Event]:
                     or any(event.external_id in seen for event in page)
                 ):
                     break
-    except (OSError, http.client.HTTPException, TypeError, ValueError):
+    except OSError, http.client.HTTPException, TypeError, ValueError:
         # A partial burst would hide its older pages behind the newer ones next poll.
         _LOG.warning("skipping artifacts activity: could not read artifacts listing")
         return []
@@ -145,7 +167,7 @@ def _prune_artifacts() -> None:
                     break
                 if gone:
                     deleted.append(external_id)
-    except (OSError, http.client.HTTPException, ValueError):
+    except OSError, http.client.HTTPException, ValueError:
         # Unchecked events wait for the next poll; only proven deletions go.
         _LOG.warning("artifact pruning stopped: could not reach artifacts")
     store.delete_events("neenmachine", deleted)

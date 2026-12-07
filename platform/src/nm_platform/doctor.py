@@ -18,6 +18,13 @@ from nm_core.github import GitHub, GitHubError
 from nm_core.manifest import LOOPBACK, Manifest
 from nm_core.pages import isolation_headers, pages_origins
 
+from .ports import (
+    ACHILLES_HTTPS,
+    GATEWAY_HTTPS,
+    PAGES_HTTPS,
+    gateway_port,
+    listener_ports,
+)
 from .render import service_args
 from .serve import ServePlan, serve_command, serve_plan
 
@@ -32,6 +39,53 @@ def _read_json(*command: str) -> dict:
 
 def _loopback(address: str) -> bool:
     return bool(re.fullmatch(rf"{re.escape(LOOPBACK)}:[0-9]+", address))
+
+
+# Tailscale Serve terminates HTTPS in its root-owned network extension, which
+# netstat names `io.tailscale.ipn` (process names are cut at 16 characters).
+# It may listen on tailnet or all addresses, but only on the Serve HTTPS ports;
+# any other port held by that name is still an offender.
+SERVE_PROCESS = "io.tailscale.ipn"
+SERVE_HTTPS = {GATEWAY_HTTPS, ACHILLES_HTTPS, PAGES_HTTPS}
+# One macOS `netstat -anv -p tcp` LISTEN row: local `<host>.<port>`, then the
+# `process:pid` column when present (an unparsed process is still checked).
+_LISTEN_ROW = re.compile(
+    r"tcp\S*\s+\d+\s+\d+\s+(?P<host>\S+)\.(?P<port>\d+)\s+\S+\s+LISTEN\b"
+    r"(?:\s+(?:\d+\s+){4}(?P<command>\S.*?):(?P<pid>\d+)\s+[0-9a-f]{5}\s)?"
+)
+
+
+def _listen_table() -> str:
+    # netstat, unlike lsof without root, also lists root-owned listeners.
+    return subprocess.run(
+        ("netstat", "-anv", "-p", "tcp"),
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    ).stdout
+
+
+def exposed_listeners(table: str, ports: set[int]) -> list[str]:
+    """Return `pid <pid> <command> <address>:<port>` for each listener on one of
+    `ports` that is not bound to loopback, from macOS `netstat -anv -p tcp`."""
+    rows = [row for line in table.splitlines() if (row := _LISTEN_ROW.match(line))]
+    if not rows:
+        # The gateway always listens, so no rows means netstat output changed.
+        raise ValueError("could not parse any TCP listener from netstat")
+    offenders = []
+    for row in rows:
+        host, port = row["host"], int(row["port"])
+        command, pid = row["command"] or "unknown", row["pid"] or "?"
+        if (
+            port not in ports
+            or host in {LOOPBACK, "::1"}
+            or (command == SERVE_PROCESS and port in SERVE_HTTPS)
+        ):
+            continue
+        host = f"[{host}]" if ":" in host else host
+        offenders.append(f"pid {pid} {command} {host}:{port}")
+    return offenders
 
 
 def _caddy_loopback(config: dict) -> bool:
@@ -61,8 +115,11 @@ def _funnel_enabled(config: dict) -> bool:
     )
 
 
+def _serve_host(plan: ServePlan) -> str:
+    return plan.pages_origin.removeprefix("https://").rsplit(":", 1)[0]
+
+
 def _matches_serve(status: dict, plan: ServePlan, port: int, target: str) -> bool:
-    host = plan.pages_origin.removeprefix("https://").rsplit(":", 1)[0]
     suffix = f":{port}"
     try:
         web = {
@@ -70,17 +127,36 @@ def _matches_serve(status: dict, plan: ServePlan, port: int, target: str) -> boo
             for address, server in status.get("Web", {}).items()
             if address.endswith(suffix)
         }
-        return (
-            status.get("TCP", {}).get(str(port)) == {"HTTPS": True}
-            and web == {host + suffix: {"Handlers": {"/": {"Proxy": target}}}}
-            and not any(
-                str(port) in child.get("TCP", {})
-                or any(address.endswith(suffix) for address in child.get("Web", {}))
-                for child in status.get("Foreground", {}).values()
-            )
-        )
-    except (AttributeError, TypeError):
+        return status.get("TCP", {}).get(str(port)) == {"HTTPS": True} and web == {
+            _serve_host(plan) + suffix: {"Handlers": {"/": {"Proxy": target}}}
+        }
+    except AttributeError, TypeError:
         return False
+
+
+def unexpected_serve(status: dict, plan: ServePlan) -> list[str]:
+    """Name each Serve entry beyond the plan's HTTPS mappings, without hosts."""
+    ports = {str(port) for _, port, _ in plan.mappings()}
+    offenders = [
+        f"TCP {port}{' forward' if 'TCPForward' in handler else ''}"
+        for port, handler in status.get("TCP", {}).items()
+        if port not in ports or "TCPForward" in handler
+    ]
+    offenders += [
+        f"Web {port}"
+        for port in (address.rsplit(":", 1)[-1] for address in status.get("Web", {}))
+        if port not in ports
+    ]
+    if status.get("Foreground"):
+        offenders.append("foreground session")
+    offenders += [f"Services {name}" for name in status.get("Services", {})]
+    # AllowFunnel is the Funnel check's; any other key is new Serve config.
+    offenders += sorted(
+        key
+        for key, value in status.items()
+        if value and key not in {"TCP", "Web", "Foreground", "Services", "AllowFunnel"}
+    )
+    return offenders
 
 
 def doctor(
@@ -110,7 +186,7 @@ def doctor(
         report(".env", False, "", "could not check mode")
     try:
         file_values = read_env(env_file)
-    except (OSError, ValueError):
+    except OSError, ValueError:
         file_values = {}
         report(".env", False, "", "could not load configuration")
 
@@ -140,7 +216,7 @@ def doctor(
         try:
             root = (repo / Path(artifacts_dir).expanduser()).stat()
             is_directory = stat.S_ISDIR(root.st_mode)
-        except (OSError, ValueError, RuntimeError):
+        except OSError, ValueError, RuntimeError:
             is_directory = False
         report(
             "NM_ARTIFACTS_DIR",
@@ -150,13 +226,8 @@ def doctor(
         )
         if is_directory:
             try:
-                data_dir = os.environ.get("NM_DATA_DIR", file_values.get("NM_DATA_DIR"))
-                data_device = (
-                    (repo / Path(data_dir or "~/.neenmachine/data").expanduser())
-                    .stat()
-                    .st_dev
-                )
-            except (OSError, ValueError, RuntimeError):
+                data_device = (repo / service_data_dir(environ=env)).stat().st_dev
+            except OSError, ValueError, RuntimeError:
                 device = "could not compare devices"
             else:
                 device = (
@@ -168,12 +239,32 @@ def doctor(
         github_status = GitHub(repo).credential_status()
     except GitHubError:
         github_status = "other"
-    report(
-        "github",
-        github_status in {"ok", "not configured"},
-        github_status,
-        github_status,
-    )
+    if github_status == "rate limited":
+        # The API budget is shared with every gh user on this host; it must not block deploys.
+        print("github: rate limited (warning)")
+    else:
+        report(
+            "github",
+            github_status in {"ok", "not configured"},
+            github_status,
+            github_status,
+        )
+
+    try:
+        offenders = exposed_listeners(
+            _listen_table(),
+            listener_ports(manifests.values(), gateway_port(env), env).reserved,
+        )
+        report(
+            "TCP listeners",
+            not offenders,
+            "neenmachine ports bound to loopback only",
+            "not loopback: " + "; ".join(offenders),
+        )
+    except ValueError as exc:
+        report("TCP listeners", False, "", str(exc))
+    except OSError, subprocess.SubprocessError:
+        report("TCP listeners", False, "", "could not read listeners")
 
     config = {}
     try:
@@ -209,7 +300,7 @@ def doctor(
             matches = pages["listen"] == [f"{LOOPBACK}:{plan.pages}"] and [
                 server["listen"] for name, server in servers.items() if name != "pages"
             ] == [[f"{LOOPBACK}:{plan.gateway}"]]
-        except (KeyError, TypeError, AttributeError):
+        except KeyError, TypeError, AttributeError:
             matches = False
         report(
             "Caddy gateway and pages listeners",
@@ -229,7 +320,7 @@ def doctor(
                 == [csp]
                 for routes in (pages["routes"], pages["errors"]["routes"])
             )
-        except (IndexError, KeyError, TypeError):
+        except IndexError, KeyError, TypeError:
             matches = False
         report(
             "Caddy pages origin",
@@ -261,10 +352,20 @@ def doctor(
                     "exact target",
                     "missing or unexpected HTTPS origin, route, or target",
                 )
+            try:
+                extra = unexpected_serve(status, plan)
+            except AttributeError, TypeError:
+                extra = ["unreadable entries"]
+            report(
+                "Serve entries",
+                not extra,
+                "expected mappings only",
+                f"unexpected: {', '.join(extra)}",
+            )
 
     try:
         inspect_job = job_inspector()
-    except (OSError, subprocess.SubprocessError, ValueError):
+    except OSError, subprocess.SubprocessError, ValueError:
         report("launchd", False, "", "could not inspect GUI domain")
         return 1
     for name in (*manifests, "caddy"):
@@ -309,7 +410,7 @@ def doctor(
                     ):
                         raise ValueError("invalid plist environment")
                     load_env(repo, environ=settings)
-                except (OSError, ValueError, RuntimeError):
+                except OSError, ValueError, RuntimeError:
                     report(
                         f"{name} environment", False, "", "could not load configuration"
                     )

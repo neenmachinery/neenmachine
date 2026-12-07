@@ -55,10 +55,6 @@ const fixtures = [
     },
   },
   {
-    label: 'hello', path: '/hello', sentinel: (page) => page.getByText('hello from neenmachine.', { exact: true }),
-    responses: { '/hello/api/status': { server_time: now, last_run: null } },
-  },
-  {
     label: 'pages', path: '/pages', sentinel: (page) => page.getByText('ux route page', { exact: true }),
     responses: {
       '/artifacts/api/pages': [publishedPage],
@@ -226,6 +222,7 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
   const palette = modal(page, 'go to a page or search')
   await palette.waitFor({ timeout: 5000 })
   await page.getByRole('option', { name: /home/ }).waitFor()
+  assert.equal(await palette.getByRole('option').first().getAttribute('data-highlighted'), '', `${label}: the palette opens with its Enter target highlighted`)
   await page.locator('.dialog[data-open]:not([data-starting-style])').evaluate((node) => Promise.all(node.getAnimations().map((animation) => animation.finished)))
   await inspect(page, `${label} command palette`, matrix.minimum, tabKey)
   await closeWithEscape(page, palette)

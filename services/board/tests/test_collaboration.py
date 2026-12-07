@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from hashlib import sha256
 from threading import Barrier, local
 
+import nm_core.db
 import pytest
 from nm_svc_board import collaboration as core
 from nm_svc_board import migration, ordering, storage
@@ -234,6 +235,23 @@ def test_move_race(board, monkeypatch, same):
     else:
         assert (ids[0], set(ids[1:-1]), ids[-1]) == ("a", {"x", "y"}, "b")
     assert [e["element"]["id"] for e in core.scene(board)["elements"]] == ids
+
+
+def test_move_rejects_edit_committed_after_its_snapshot(board, monkeypatch):
+    apply(board, *(add(rectangle(i)) for i in ("a", "x", "b")))
+    original = core._commit
+
+    def commit(snap, candidate, *args, **kwargs):
+        if candidate.moves:
+            monkeypatch.setattr(core, "_commit", original)
+            apply(board, update(rectangle("x", x=77)))
+        return original(snap, candidate, *args, **kwargs)
+
+    monkeypatch.setattr(core, "_commit", commit)
+    with pytest.raises(BoardError) as exc:
+        apply(board, move("x", "b", None, 2))
+    assert exc.value.body["code"] == "element_conflict"
+    assert snapshot(board)["x"]["element"]["x"] == 77
 
 
 CLUSTER = {
@@ -652,24 +670,15 @@ def test_rollback_is_exact(board, monkeypatch, no_write_io, failure):
         with pytest.raises(BoardError, match="forced render failure"):
             apply(board, CLUSTER, actor=AGENT)
     elif failure == "busy":
-        connection = storage._connection
-
-        def short_timeout():
-            db = connection()
-            assert db.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
-            db.execute("PRAGMA busy_timeout=5")
-            return db
-
-        monkeypatch.setattr(storage, "_connection", short_timeout)
+        monkeypatch.setattr(nm_core.db, "BUSY_TIMEOUT", 0.005)
         # Release the writer lock before draining the worker if the guard fails.
         with (
             ThreadPoolExecutor(max_workers=1) as pool,
-            pytest.raises(BoardError) as error,
+            pytest.raises(nm_core.db.DatabaseBusy),
             storage._transaction(write=True),
         ):
             future = pool.submit(apply, board, add(rectangle("fresh")))
             future.result(timeout=SYNC_TIMEOUT)
-        assert (error.value.status, error.value.body["code"]) == (503, "database_busy")
     else:
         e = {
             "extent": rectangle("distant", x=4050),

@@ -8,49 +8,25 @@ from nm_core.manifest import LOOPBACK
 
 from .render import module_name
 
-_APP = """from asyncio import to_thread
-from concurrent.futures import Future
-from contextlib import asynccontextmanager
+_APP = """from contextlib import asynccontextmanager
 from pathlib import Path
-from threading import Event, Thread
 
 from fastapi import FastAPI
-from nm_core.config import load_env
 from nm_core.manifest import load_manifest
-from nm_core.scheduler import run_scheduler
+from nm_core.scheduler import scheduled
 from nm_core.web import install_guard
 
-repo = Path(__file__).resolve().parents[4]
-load_env(repo)
-manifest = load_manifest(repo / "services" / "{name}" / "service.toml")
+manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    stop = Event()
-    ready: Future[None] = Future()
-    scheduler = Thread(
-        target=run_scheduler,
-        args=(manifest, stop),
-        kwargs={{"ready": ready}},
-        daemon=True,
-    )
-    scheduler.start()
-    try:
-        await to_thread(ready.result, timeout=10)
-    except BaseException:
-        # Startup timed out or failed; do not wait for a stuck scheduler.
-        stop.set()
-        raise
-    try:
+    async with scheduled(manifest):
         yield
-    finally:
-        stop.set()
-        await to_thread(scheduler.join)
 
 
 app = FastAPI(lifespan=lifespan, openapi_url=None)
-install_guard(app)
+install_guard(app, manifest.name)
 
 
 @app.get(f"{{manifest.route}}/api/hello")
@@ -78,17 +54,26 @@ def next_port(reserved: set[int]) -> int:
     raise ValueError("no free service port")
 
 
-_PAGE = """import {{ useLoaderData }} from 'react-router'
+_PAGE = """import {{ type LoaderFunctionArgs, useLoaderData }} from 'react-router'
+import {{ readJson }} from '../api'
+import {{ PageHeader }} from '../ui'
 
-export async function loader() {{
-  const response = await fetch('/{name}/api/hello', {{ cache: 'no-store' }})
-  if (!response.ok) throw new Error('{name} request failed')
-  return (await response.json()) as {{ message: string }}
+export async function loader({{ request }}: LoaderFunctionArgs): Promise<{{ message: string }}> {{
+  const response = await fetch('/{name}/api/hello', {{ signal: request.signal, cache: 'no-store' }})
+  return readJson(response, (body) => typeof body?.message === 'string')
 }}
 
 export function Component() {{
   const {{ message }} = useLoaderData<typeof loader>()
-  return <main><title>{name} · neenmachine</title><h1>{name}</h1><p>{{message}}</p></main>
+  return (
+    <main className="page">
+      <title>{name} · neenmachine</title>
+      <PageHeader title="{name}" />
+      <div className="page-body">
+        <p className="lede">{{message}}</p>
+      </div>
+    </main>
+  )
 }}
 """
 
@@ -120,7 +105,7 @@ def create(
         directory / "pyproject.toml": f'''[project]
 name = "{package}"
 version = "0.1.0"
-requires-python = ">=3.12"
+requires-python = ">=3.14"
 dependencies = ["neenmachine-core"]
 
 [build-system]

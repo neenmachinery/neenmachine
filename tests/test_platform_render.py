@@ -1,3 +1,4 @@
+import json
 import os
 import plistlib
 import shutil
@@ -11,10 +12,12 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
+from nm_core.config import log_dir
 from nm_core.manifest import LOOPBACK, Manifest
 from nm_platform.cli import REPO, Jobs
 from nm_platform.render import caddyfile, service_plist
 from nm_platform.scaffold import create, register
+from nm_platform.scratch import scratch_gateway
 
 
 def test_scaffold_generates_formatted_app_and_registered_page(tmp_path):
@@ -50,9 +53,17 @@ def test_gateway_proxies_only_service_api_before_web_app(tmp_path):
         8080,
         tmp_path / "checkout with spaces",
     )
+    caddy_log = json.dumps(str(log_dir() / "caddy.log"), ensure_ascii=False)
     assert config.startswith(
-        "{\n\tauto_https off\n\tadmin off\n}\n\n"
+        "{\n\tauto_https off\n\tadmin off\n"
+        f"\tlog {{\n\t\toutput file {caddy_log} {{\n"
+        "\t\t\troll_size 5MiB\n\t\t\troll_keep 3\n\t\t}\n"
+        "\t\tformat filter {\n\t\t\twrap json\n"
+        "\t\t\trequest>headers>Tailscale-User-Login delete\n"
+        "\t\t\trequest>headers>Tailscale-User-Name delete\n"
+        "\t\t\trequest>headers>Tailscale-User-Profile-Pic delete\n\t\t}\n\t}\n}\n\n"
         "http://:8080 {\n\tbind 127.0.0.1\n"
+        "\theader Content-Security-Policy \"frame-ancestors 'self'\"\n"
         "\t@encodable not path /artifacts/api/files/*/raw\n"
         "\tencode @encodable zstd gzip\n\troute {\n"
     )
@@ -123,7 +134,6 @@ CADDY = shutil.which("caddy")
 
 @pytest.mark.skipif(CADDY is None, reason="caddy is not installed")
 def test_gateway_proxies_requests_with_tailnet_host(tmp_path, monkeypatch):
-    monkeypatch.setenv("NM_CADDY_ADMIN_PORT", "off")
     monkeypatch.setenv("NM_PAGES_ORIGIN", "https://pages.test:10000")
     body = b"hello from the upstream"
     # Above Caddy's 512-byte minimum, so the gateway would compress it.
@@ -146,6 +156,8 @@ def test_gateway_proxies_requests_with_tailnet_host(tmp_path, monkeypatch):
                 return
             payload = text if self.path.endswith(("/raw", "/files")) else body
             self.send_response(200)
+            if self.path.endswith("/raw"):
+                self.send_header("Content-Security-Policy", "sandbox")
             self.send_header("Content-Type", "text/plain")
             self.send_header("Content-Length", str(len(payload)))
             self.send_header("Accept-Ranges", "bytes")
@@ -171,104 +183,67 @@ def test_gateway_proxies_requests_with_tailnet_host(tmp_path, monkeypatch):
             connection.close()
 
     with HTTPServer((LOOPBACK, 0), Upstream) as upstream:
-        with socket.socket() as listener:
-            listener.bind((LOOPBACK, 0))
-            gateway_port = listener.getsockname()[1]
-        with socket.socket() as listener:
-            listener.bind((LOOPBACK, 0))
-            pages_port = listener.getsockname()[1]
-            monkeypatch.setenv("NM_PAGES_PORT", str(pages_port))
-        config = tmp_path / "Caddyfile"
-        config.write_text(
-            caddyfile(
-                [
-                    manifest("artifacts", "/artifacts", upstream.server_port),
-                ],
-                gateway_port,
-                tmp_path,
-            )
-        )
         server = threading.Thread(target=upstream.serve_forever)
         server.start()
         try:
-            log = tmp_path / "caddy.log"
-            with (
-                log.open("w") as output,
-                subprocess.Popen(
-                    [CADDY, "run", "--config", str(config)],
-                    stdout=output,
-                    stderr=subprocess.STDOUT,
-                    env={
-                        **os.environ,
-                        "XDG_CONFIG_HOME": str(tmp_path),
-                        "XDG_DATA_HOME": str(tmp_path),
-                    },
-                ) as gateway,
-            ):
-                try:
-                    deadline = time.monotonic() + 5
-                    while True:
-                        try:
-                            status, received = request("/artifacts/api/status")
-                            break
-                        except ConnectionRefusedError:
-                            if (
-                                gateway.poll() is not None
-                                or time.monotonic() >= deadline
-                            ):
-                                pytest.fail(log.read_text())
-                            time.sleep(0.05)
-                    assert status == 200
-                    assert received == body
-                    assert request("/artifacts/healthz") == (200, body)
-                    for page in ("/artifacts", "/artifacts/apix", "/artifacts-extra"):
-                        assert request(page) == (404, b"Not found"), page
-                    gzip = {"Accept-Encoding": "gzip"}
-                    status, headers = request("/artifacts/api/files", gzip)
-                    assert (status, headers["Content-Encoding"]) == (200, "gzip")
-                    # A full raw download keeps its size and range support.
-                    status, headers = request("/artifacts/api/files/7/raw", gzip)
-                    assert status == 200 and "Content-Encoding" not in headers
-                    assert headers["Content-Length"] == str(len(text))
-                    assert headers["Accept-Ranges"] == "bytes"
-                    status, received = request(probe, denied, port=pages_port)
-                    assert status == 200
-                    assert received["Referrer-Policy"] == "no-referrer"
-                    assert len(received.get_all("Content-Security-Policy")) == 1
-                    path, forwarded = captured[-1]
-                    assert path == probe and forwarded["X-NM-Pages"] == "1"
-                    assert not any(key in forwarded for key in denied)
+            with scratch_gateway(
+                [manifest("artifacts", "/artifacts", upstream.server_port)], tmp_path
+            ) as gateway:
+                gateway_port, pages_port = gateway.port, gateway.pages_port
+                status, received = request("/artifacts/api/status")
+                assert status == 200
+                assert received == body
+                assert request("/artifacts/healthz") == (200, body)
+                for page in ("/artifacts", "/artifacts/apix", "/artifacts-extra"):
+                    assert request(page) == (404, b"Not found"), page
+                gzip = {"Accept-Encoding": "gzip"}
+                status, headers = request("/artifacts/api/files", gzip)
+                assert (status, headers["Content-Encoding"]) == (200, "gzip")
+                framing = ["frame-ancestors 'self'"]
+                assert headers.get_all("Content-Security-Policy") == framing
+                # A full raw download keeps its size and range support.
+                status, headers = request("/artifacts/api/files/7/raw", gzip)
+                assert status == 200 and "Content-Encoding" not in headers
+                assert headers["Content-Length"] == str(len(text))
+                assert headers["Accept-Ranges"] == "bytes"
+                # The upstream policy is kept next to the gateway's.
+                assert sorted(headers.get_all("Content-Security-Policy")) == [
+                    *framing,
+                    "sandbox",
+                ]
+                status, received = request(probe, denied, port=pages_port)
+                assert status == 200
+                assert received["Referrer-Policy"] == "no-referrer"
+                assert len(received.get_all("Content-Security-Policy")) == 1
+                assert "frame-ancestors 'self'" not in str(received)
+                path, forwarded = captured[-1]
+                assert path == probe and forwarded["X-NM-Pages"] == "1"
+                assert not any(key in forwarded for key in denied)
 
-                    status, _ = request("/artifacts/api/files", {"X-NM-Pages": "1"})
-                    assert status == 200 and "X-NM-Pages" not in captured[-1][1]
-                    count = len(captured)
-                    for path, method, code in [
-                        ("/artifacts/api/files", "GET", 404),
-                        (probe, "POST", 405),
-                    ]:
-                        status, headers = request(
-                            path, denied, port=pages_port, method=method
-                        )
-                        assert status == code
-                        assert (
-                            headers["Content-Security-Policy"]
-                            == received["Content-Security-Policy"]
-                        )
-                        assert headers["Cache-Control"] == "no-cache"
-                    assert len(captured) == count
-                    status, headers = request(probe + "failed", denied, port=pages_port)
-                    assert status == 502
+                status, _ = request("/artifacts/api/files", {"X-NM-Pages": "1"})
+                assert status == 200 and "X-NM-Pages" not in captured[-1][1]
+                count = len(captured)
+                for path, method, code in [
+                    ("/artifacts/api/files", "GET", 404),
+                    (probe, "POST", 405),
+                ]:
+                    status, headers = request(
+                        path, denied, port=pages_port, method=method
+                    )
+                    assert status == code
                     assert (
                         headers["Content-Security-Policy"]
                         == received["Content-Security-Policy"]
                     )
                     assert headers["Cache-Control"] == "no-cache"
-                    assert probe not in log.read_text()
-                    assert all(
-                        value not in log.read_text() for value in denied.values()
-                    )
-                finally:
-                    gateway.kill()
+                assert len(captured) == count
+                status, headers = request(probe + "failed", denied, port=pages_port)
+                assert status == 502
+                assert (
+                    headers["Content-Security-Policy"]
+                    == received["Content-Security-Policy"]
+                )
+                assert headers["Cache-Control"] == "no-cache"
         finally:
             upstream.shutdown()
             server.join()
@@ -335,3 +310,31 @@ def test_jobs_up_restarts_unchanged_running_service(tmp_path, monkeypatch):
     jobs.up("example", path, "running", content)
 
     assert calls == [("kickstart", "-k", f"gui/{os.getuid()}/{label}")]
+
+
+@pytest.mark.skipif(CADDY is None, reason="caddy is not installed")
+def test_caddy_log_omits_tailnet_identity_on_upstream_errors(tmp_path):
+    identity = {
+        "Tailscale-User-Login": "fixture-login@example.test",
+        "Tailscale-User-Name": "Fixture Name",
+        "Tailscale-User-Profile-Pic": "https://example.test/fixture-picture.png",
+    }
+    with socket.socket() as sock:  # a closed loopback port: a dead upstream
+        sock.bind((LOOPBACK, 0))
+        dead = sock.getsockname()[1]
+    with scratch_gateway([manifest("hello", "/hello", dead)], tmp_path) as gateway:
+        connection = HTTPConnection(LOOPBACK, gateway.port, timeout=2)
+        try:
+            connection.request("GET", "/hello/api/status", headers=identity)
+            assert connection.getresponse().status == 502
+        finally:
+            connection.close()
+        deadline = time.monotonic() + 5
+        while '"status":502' not in (
+            text := gateway.log.read_text() if gateway.log.exists() else ""
+        ):
+            assert time.monotonic() < deadline, text
+            time.sleep(0.05)
+    assert "/hello/api/status" in text
+    leaked = [value for value in identity.values() if value in text]
+    assert not leaked, text

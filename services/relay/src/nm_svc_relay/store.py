@@ -1,14 +1,13 @@
 """Durable presence, delivery cursors and paired message retention."""
 
 import secrets
-import sqlite3
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from hashlib import sha256
 from time import time
 from uuid import uuid4
 
-from nm_core.db import connect
+from nm_core.db import connect, transaction
 
 TTL = 86400
 LEASE = 90
@@ -92,32 +91,17 @@ class Store:
     def __init__(self, clock=time):
         self.clock = clock
 
-    @staticmethod
-    def _connect():
-        db = connect("relay")
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA foreign_keys = ON")
-        return db
-
     @contextmanager
     def _transaction(self, *, write=False, prune=False):
-        try:
-            with closing(self._connect()) as db, db:
-                if prune:
-                    with db:
-                        db.execute("BEGIN IMMEDIATE")
-                        self._prune(db, self.clock())
-                db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+        with closing(connect("relay")) as db:
+            if prune:
+                with transaction(db, write=True):
+                    self._prune(db, self.clock())
+            with transaction(db, write=write):
                 yield db, self.clock()
-        except sqlite3.OperationalError as exc:
-            if getattr(exc, "sqlite_errorname", "").startswith(
-                ("SQLITE_BUSY", "SQLITE_LOCKED")
-            ):
-                raise RelayError(503, "busy") from None
-            raise
 
     def initialize(self):
-        with closing(self._connect()) as db:
+        with closing(connect("relay")) as db:
             db.executescript(SCHEMA)
         with self._transaction(prune=True):
             pass
@@ -137,7 +121,8 @@ class Store:
         token = secrets.token_urlsafe(32)
         with self._transaction(write=True, prune=True) as (db, now):
             row = db.execute(
-                "INSERT INTO enrollment_tokens VALUES (?, ?, ?, ?) RETURNING id, created_at, expires_at",
+                "INSERT INTO enrollment_tokens (id, secret, created_at, expires_at) VALUES (?, ?, ?, ?) "
+                "RETURNING id, created_at, expires_at",
                 (uuid4().hex, digest(token), now, now + 300),
             ).fetchone()
         return record(row, token=token)
@@ -161,7 +146,7 @@ class Store:
             ).fetchone():
                 raise RelayError(409, "machine_slug_in_use")
             db.execute(
-                "INSERT INTO machines VALUES (?, ?, ?, ?, NULL)",
+                "INSERT INTO machines (id, slug, secret, created_at) VALUES (?, ?, ?, ?)",
                 (machine_id, slug, digest(bearer), now),
             )
         return {"machine_id": machine_id, "slug": slug, "bearer": bearer}
@@ -223,7 +208,8 @@ class Store:
             ).fetchone()
             join_id = uuid4().hex
             db.execute(
-                "INSERT INTO joins VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO joins (id, secret, recipient, address, lease_expires_at, highest_issued_cursor) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
                 (
                     join_id,
                     digest(bearer),

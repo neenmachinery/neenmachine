@@ -6,6 +6,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from nm_core.db import connect
+from nm_core.errors import SafeError
 from nm_svc_activity import linear, runner, store
 from nm_svc_activity.model import NotConfigured
 
@@ -251,7 +253,7 @@ def test_run_request_budget_commits_partial_poll(
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
     store.initialize()
     old_cursor = "2026-12-01T10:57:00Z"
-    with closing(store.open_db()) as db, db:
+    with closing(connect("activity")) as db, db:
         db.execute(
             "UPDATE source_state SET cursor = ? WHERE name = 'linear'", (old_cursor,)
         )
@@ -270,9 +272,9 @@ def test_run_request_budget_commits_partial_poll(
     error = None
     try:
         runner.poll_linear()
-    except RuntimeError as exc:
+    except SafeError as exc:
         error = exc  # Check the stored cursor even if the old poll raises.
-    with closing(store.open_db()) as db:
+    with closing(connect("activity")) as db:
         cursor, status = db.execute(
             "SELECT cursor, status FROM source_state WHERE name = 'linear'"
         ).fetchone()
@@ -346,13 +348,13 @@ def test_failed_linear_poll_keeps_cursor_and_stored_events(
         "hasNextPage": True,
         "endCursor": None,
     }
-    with pytest.raises(RuntimeError, match="^linear poll failed$"):
+    with pytest.raises(SafeError, match="^linear poll failed$"):
         runner.poll_linear()
     assert (
         store.list_events(source="linear", kinds=set(), q=None, before=None, limit=50)
         == before
     )
-    with closing(store.open_db()) as db:
+    with closing(connect("activity")) as db:
         state = db.execute(
             "SELECT cursor, status FROM source_state WHERE name = 'linear'"
         ).fetchone()

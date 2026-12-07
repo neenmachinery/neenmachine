@@ -17,15 +17,18 @@ _PATCH_LINES = 300
 _ITEM_LIMIT = 20
 _SHA = r"[0-9a-fA-F]{40}"
 _NUMBER = r"[1-9][0-9]{0,18}"
-# A few minutes for anything that can still change: open PRs, issues, comments, tickets.
-_CACHE_SECONDS = 300
+# The GitHub and Linear polls run */5 (service.toml) and warm details after each poll.
+_POLL_SECONDS = 300
+# Each upstream request times out after 10 s; this bounds the whole warm (scheduler thread).
+_WARM_SECONDS = 60
+# Warm refreshes entries that expire before the next poll has warmed them again.
+_WARM_AHEAD = _POLL_SECONDS + _WARM_SECONDS
+# Anything that can still change (open PRs, issues, comments, tickets) lives past the
+# next poll's warm window, so each detail is refetched every other poll, not every poll.
+_CACHE_SECONDS = 3 * _POLL_SECONDS
 # A closed or merged PR's files and a push's SHA-named commits no longer change.
 _SETTLED_SECONDS = 24 * 3600
 _CACHE_SIZE = 256
-# Warm refreshes entries that expire before the next poll (*/5) has warmed them again.
-_WARM_AHEAD = 300 + 60
-# Each upstream request times out after 10 s; this bounds the whole warm (scheduler thread).
-_WARM_SECONDS = 60
 _cache: dict[int, tuple[float, dict | None]] = {}
 _cache_lock = Lock()
 _LOG = logging.getLogger("nm_core.activity.detail")
@@ -459,6 +462,6 @@ def _fetch(event: dict, repo_root: Path) -> tuple[int, dict]:
         if exc.kind in ("config", "auth", "cli_missing"):
             return 503, dict(payload, error="GitHub is not configured")
         return 502, dict(payload, error="GitHub detail request failed")
-    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError):
+    except RuntimeError, ValueError, KeyError, TypeError, AttributeError:
         return 502, dict(payload, error=f"{provider} detail request failed")
     return 200, payload

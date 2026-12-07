@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from threading import Event, Lock
 
+import nm_core.db
 import pytest
 from fastapi.testclient import TestClient
 from nm_svc_tasks import storage
@@ -790,12 +791,14 @@ def test_outbox_failure_rolls_back_writes(client, database):
 
 
 def test_busy_timeout_maps_to_retryable_503(client, database, monkeypatch):
-    monkeypatch.setattr(storage, "BUSY_TIMEOUT_MS", 1)
+    monkeypatch.setattr(nm_core.db, "BUSY_TIMEOUT", 0.001)
     create_project(client)
     with closing(sqlite3.connect(database)) as lock:
         lock.execute("BEGIN IMMEDIATE")
-        error = result(client.post(f"{PROJECT}/tickets", json={"title": "busy"}), 503)
+        response = client.post(f"{PROJECT}/tickets", json={"title": "busy"})
+        error = result(response, 503)
         assert error["code"] == "database_busy" and "retry" in error["detail"]
+        assert response.headers["Retry-After"] == "1"
     assert create_ticket(client)["number"] == 1
 
 

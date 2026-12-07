@@ -5,6 +5,7 @@ import json
 from contextlib import aclosing
 
 from anyio import create_task_group
+from nm_core.db import DatabaseBusy
 from starlette.responses import StreamingResponse
 
 from . import collaboration
@@ -100,9 +101,7 @@ class Notifier:
             return await asyncio.to_thread(
                 collaboration.operations_after, board_id, after, 50
             )
-        except BoardError as exc:
-            if exc.body["code"] != "database_busy":
-                raise
+        except DatabaseBusy:
             return []
 
     def _delta_frames(self, batch, watch):

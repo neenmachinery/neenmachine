@@ -15,7 +15,9 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from nm_core.config import data_dir
 from nm_core.db import connect
+from nm_core.manifest import load_manifest
 from nm_core.pages import PAGES_DISPATCH, pages_origins
+from nm_core.scheduler import scheduled
 from nm_core.web import install_guard
 from pydantic import AfterValidator, BaseModel, Field
 from starlette.datastructures import MutableHeaders
@@ -54,6 +56,7 @@ _PAGES = "/artifacts/api/pages"
 _TRASH = "/artifacts/api/trash"
 _LOG = logging.getLogger(__name__)
 _PAGE_TITLE_SUFFIX = re.compile(r"\.(?:html?|zip)$", re.IGNORECASE)
+manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
 
 
 @contextmanager
@@ -87,13 +90,15 @@ async def lifespan(app: FastAPI):
             app.state.storage = publisher.storage
             app.state.pages_origin, app.state.app_origin = origins
             app.state.max_bytes = max_bytes
-            yield
+            # Jobs use the storage worker, so the scheduler stops before it closes.
+            async with scheduled(manifest):
+                yield
         finally:
             await run(stack.close)
 
 
 api = FastAPI(lifespan=lifespan, openapi_url=None)
-install_guard(api)
+install_guard(api, manifest.name)
 
 
 async def app(scope, receive, send):
@@ -250,9 +255,16 @@ async def list_files(
     offset: Annotated[int, Query(ge=0)] = 0,
     folder: str | None = None,
     everywhere: Literal["1"] | None = None,
+    exclude: str | None = None,
 ):
     rows, total, folders, path = await request.app.state.run_storage(
-        request.app.state.storage.list, q, limit, offset, folder, everywhere == "1"
+        request.app.state.storage.list,
+        q,
+        limit,
+        offset,
+        folder,
+        everywhere == "1",
+        exclude,
     )
     return {
         "folders": folders,

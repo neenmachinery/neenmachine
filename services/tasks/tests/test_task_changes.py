@@ -270,7 +270,6 @@ def test_pruning_yields_to_writers(client, database, monkeypatch):
         assert storage.prune_changes() == 0
         assert time.monotonic() - started < 1
     monkeypatch.setattr(storage, "PRUNE_BATCH", 50)
-    monkeypatch.setattr(storage, "BUSY_TIMEOUT_MS", 2000)
     pruned = []
     pruner = Thread(target=lambda: pruned.append(storage.prune_changes()))
     pruner.start()

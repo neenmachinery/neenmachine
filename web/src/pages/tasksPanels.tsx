@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ticketListQuery, ticketQuery, useServerVersion, useTicketStatusChange } from './tasksQuery'
+import { ticketListQuery, ticketQuery, useServerVersion, useTicketChange } from './tasksQuery'
 import { openDialog } from '../Dialog'
 import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
@@ -10,7 +10,8 @@ import { FilterMenu, Glyph } from '../ui'
 import { ApiError, type Arc, arcPath, type Author, type Comment, type Doc, docPath, failure, get, isArc, isComment, isCommentAdded, isDoc, isPage, isProject, isTicket, type Page, type Priority, type Project, projectPath, query, request, type Status, statuses, type Ticket, ticketPath, type TrashEntry } from './tasksApi'
 import { focusIn, moveToTrash, offerUndo } from './tasksTrashQuery'
 import { pageSize, NEW, statusName, arcValue, StatusGlyph, ArcStatusGlyph, statusOptions, priorityOptions, plural } from './tasksFilters'
-import { useWrites, RestoreFromTrash, InTrashOrWrongLink, submitKey, ArcForm, DeleteProject, ProjectForm, useProjectArcs, hasTaskDraft, requireSaved, useTaskDraft, DraftReview, type TicketFields, TicketForm, DocForm } from './tasksForms'
+import { pageLeaving, unconfirmed, useCommentDraft } from './commentDraft'
+import { useWrites, RestoreFromTrash, InTrashOrWrongLink, submitKey, ArcForm, DeleteProject, ProjectForm, useProjectArcs, hasTaskDraft, requireSaved, type TicketFields, TicketForm, DocForm } from './tasksForms'
 
 const by = ({ name, login }: Author) => (login && login !== name ? `${name} (${login})` : name)
 // A resource the panel shows: the loaded row, else fetched (a direct link, or after a save); 'gone' when it is in Trash.
@@ -265,7 +266,7 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
   const query = useQuery(ticketQuery(client, ticketKey))
   const loaded: Loaded<Ticket> = query.data === null ? 'gone' : query.data ?? (query.isError ? { error: failure(query.error) } : undefined)
   const reload = () => query.refetch().then(({ data }) => data)
-  const statusChange = useTicketStatusChange()
+  const ticketChange = useTicketChange()
   const [mode, setMode] = useState<'view' | 'edit'>(() => hasTaskDraft('ticket', ticketKey) ? 'edit' : 'view')
   // A ticket deleted elsewhere while its form is open keeps the form, so the draft is never lost.
   const last = useRef<Ticket>(null)
@@ -274,7 +275,7 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
   const ticket = deleted ? last.current! : loaded
   const writes = useWrites('ticket', () => { void reload() }, ticketKey)
   const arcs = useProjectArcs(ready(ticket) ? ticket.project.key : '')
-  const currentWrite = useRef(0)
+  const currentWrite = useRef<Record<string, number>>({})
   const serverVersion = useServerVersion(ready(ticket) ? ticket.id : '')
   // The feed left the detail alone while the form was open; read it once the form closes.
   const behind = ready(ticket) && mode !== 'edit' && serverVersion > ticket.version
@@ -282,27 +283,25 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
   if (!ready(ticket)) return <Loading value={ticket} gone={<><InTrashOrWrongLink what={ticketKey} q={ticketKey} />.</>} />
 
   const patch = (fields: TicketFields | { priority: Priority } | { status: Status }, clear?: () => void) => {
-    if (!('status' in fields)) return writes.run(async () => {
-      await request<Ticket>('PATCH', ticketPath(ticket.key), isTicket, { version: ticket.version, ...fields })
-      await reload()
-      onChanged()
-    })
-    const sequence = ++currentWrite.current
+    // A newer write of the same fields owns the outcome; an older one settling late stays silent.
+    const owner = Object.keys(fields).join()
+    const sequence = (currentWrite.current[owner] ?? 0) + 1
+    currentWrite.current[owner] = sequence
     writes.reset()
-    void statusChange.mutateAsync({ ticket, fields }).then(() => {
-      if (sequence !== currentWrite.current) return
+    void ticketChange.mutateAsync({ ticket, fields }).then(() => {
+      if (sequence !== currentWrite.current[owner]) return
       if ('title' in fields) { clear?.(); setMode('view'); onChanged() }
     }, (error) => {
-      if (sequence !== currentWrite.current) return
+      if (sequence !== currentWrite.current[owner]) return
       if (error instanceof ApiError && error.status === 409) {
         const current = isTicket(error.current) ? error.current as Ticket : undefined
         // The query already installed this authoritative conflict response; the form can review it directly.
         if (!('title' in fields) || current?.id !== ticket.id || current.version <= ticket.version) writes.setConflict('changed')
       }
       else if ('title' in fields) writes.setError(failure(error))
-      else notice.error(failure(error), { id: `ticket:${ticket.id}:status`, action: { label: 'retry', run: () => {
+      else notice.error(failure(error), { id: `ticket:${ticket.id}:${owner}`, action: { label: 'retry', run: () => {
         void reload().then((fresh) => {
-          if (fresh) void statusChange.mutateAsync({ ticket: fresh, fields }).catch((error) => writes.setError(failure(error)))
+          if (fresh) void ticketChange.mutateAsync({ ticket: fresh, fields }).catch((error) => writes.setError(failure(error)))
         })
       } } })
     })
@@ -326,7 +325,7 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
             <p className="meta">{statusName(ticket.status)} · {ticket.priority} priority{ticket.arc && ` · ${ticket.arc.title}`}{ticket.labels.length > 0 && ` · ${ticket.labels.join(', ')}`}</p>
             {ticket.body && <Markdown text={ticket.body} />}</details>
         </Conflict>}
-        <TicketForm ticket={ticket} arcs={Array.isArray(arcs) ? arcs : []} arcError={Array.isArray(arcs) ? '' : arcs.error} busy={statusChange.isPending} gone={deleted} error={writes.error} formRef={writes.form}
+        <TicketForm ticket={ticket} arcs={Array.isArray(arcs) ? arcs : []} arcError={Array.isArray(arcs) ? '' : arcs.error} busy={ticketChange.isPending} gone={deleted} error={writes.error} formRef={writes.form}
           onSubmit={patch} onCancel={() => { writes.reset(); setMode('view') }} />
         {/* After the form actions: a notice must not move or cover the field being typed in. */}
         {deleted ? <div className="tasks-conflict" role="status"><p>{ticket.key} was moved to trash elsewhere, so it cannot be saved. your draft stays in the form: <RestoreFromTrash q={ticket.key} /> to save it, or copy it into a new ticket.</p></div>
@@ -364,34 +363,39 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
 
 function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: number) => void }) {
   const [comments, setComments] = useState<Comment[] | { error: string }>()
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<ReactNode>('')
-  const draft = useTaskDraft('comment', ticket.key, ticket.version, { body: '' })
+  const textarea = useRef<HTMLTextAreaElement>(null)
+  // The draft owns the field text and every sent comment the server has not confirmed yet.
+  const draft = useCommentDraft(ticket.key)
+  const [refresh, setRefresh] = useState(0)
   useEffect(() => {
     const controller = new AbortController()
     // shortcut: the first 500 comments, oldest first; page them when a ticket has more.
     get<Page<Comment>>(`${ticketPath(ticket.key)}/comments?limit=500`, isPage(isComment), controller.signal)
-      .then((page) => setComments(page.items), (error) => controller.signal.aborted || setComments({ error: failure(error) }))
+      .then((page) => { setComments(page.items); draft.reconcile(page.items) }, (error) => controller.signal.aborted || setComments({ error: failure(error) }))
     return () => controller.abort()
     // A new version (a save, a comment, "reload current") can come with comments from elsewhere.
-  }, [ticket.key, ticket.version])
+  }, [ticket.key, ticket.version, refresh])
 
   async function add(event: FormEvent) {
     event.preventDefault()
-    if (busy || draft.stale || !draft.values.body.trim()) return
-    const confirmed = draft.submitted()
-    setBusy(true)
-    setError('')
+    const body = draft.body
+    if (!body.trim()) return
+    const sent = draft.send(Array.isArray(comments) ? comments.map(({ id }) => id) : [])
+    // The textarea keeps focus, ready for the next comment, also when the button was clicked.
+    textarea.current?.focus()
     try {
-      const added = await request<{ comment: Comment; ticket_version: number }>('POST', `${ticketPath(ticket.key)}/comments`, isCommentAdded, { body: draft.values.body })
+      const added = await request<{ comment: Comment; ticket_version: number }>('POST', `${ticketPath(ticket.key)}/comments`, isCommentAdded, { body })
       requireSaved(!!added?.comment.id && added.ticket_version > ticket.version)
-      setComments((current) => [...(Array.isArray(current) ? current : []), added.comment])
-      confirmed()
+      // A reload for an earlier comment may already list this one.
+      setComments((current) => Array.isArray(current) && current.some(({ id }) => id === added.comment.id) ? current : [...(Array.isArray(current) ? current : []), added.comment])
+      sent.confirm(added.comment.id)
       onAdded(added.ticket_version)
     } catch (error) {
-      setError(error instanceof ApiError && error.status === 404 ? <>{ticket.key} was moved to trash. copy your comment, or <RestoreFromTrash q={ticket.key} /> to add it.</> : failure(error))
+      if (!(error instanceof ApiError)) {
+        sent.unknown(failure(error))
+        if (!pageLeaving()) setRefresh(count => count + 1)
+      } else sent.fail(error.status === 404 ? `${ticket.key} was moved to trash. copy your comment, or restore it from trash to add it.` : failure(error))
     }
-    setBusy(false)
   }
 
   return (
@@ -405,13 +409,18 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
             <Markdown text={comment.body} />
           </article>
         ))}
+      {(Array.isArray(comments) ? unconfirmed(draft.outbox, comments) : draft.outbox).map((comment) => (
+        <article key={comment.id} className="comment sending">
+          <p className="meta" role="status">sending…</p>
+          <Markdown text={comment.body} />
+        </article>
+      ))}
       <form className="tasks-comment-form" onSubmit={(event) => void add(event)} onKeyDown={submitKey}>
-        <DraftReview draft={draft} />
         <label className="sr-only" htmlFor={`comment-${ticket.id}`}>comment</label>
-        <textarea id={`comment-${ticket.id}`} className="input" rows={3} required placeholder="add a comment (markdown)" disabled={busy || !!draft.stale} value={draft.values.body} onChange={(event) => draft.change({ body: event.target.value })} />
-        <p className="form-error" role="alert">{error}</p>
-        <div className="form-actions"><button type="submit" className="button" disabled={busy || !!draft.stale || !draft.values.body.trim()}>{busy ? 'sending…' : 'comment'}</button>
-          {draft.record && !draft.stale && <button type="button" className="button ghost" disabled={busy} onClick={draft.clear}>discard draft</button>}</div>
+        <textarea ref={textarea} id={`comment-${ticket.id}`} className="input" rows={3} required placeholder="add a comment (markdown)" value={draft.body} onChange={(event) => draft.change(event.target.value)} />
+        <p className="form-error" role="alert">{draft.error}</p>
+        <div className="form-actions"><button type="submit" className="button" disabled={!draft.body.trim()}>comment</button>
+          {draft.body && <button type="button" className="button ghost" onClick={() => draft.change('')}>discard draft</button>}</div>
       </form>
     </section>
   )

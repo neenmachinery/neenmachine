@@ -12,8 +12,8 @@
 .board-row-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .board-row-meta { display: flex; flex: none; gap: 12px; color: var(--muted); font-size: 12px; white-space: nowrap; }
 .boards-empty { margin: 0; padding: 16px 8px; border-block: 1px solid var(--line-soft); color: var(--muted); }
-.boards-older { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
-.boards-older > span { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.boards-list > .list-note { margin-top: 12px; padding: 0; }
+.boards-count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .boards-error { margin: 2px 0 0; color: var(--red); font-size: 12px; overflow-wrap: anywhere; }
 
 @media (hover: hover) and (pointer: fine) {

@@ -5,7 +5,7 @@ import { useLocation, useMatch, useNavigate, useNavigation, useNavigationType, u
 import { type intentPrefetch, useIntent } from './intentPrefetch'
 import { ariaKeys, caps, mac, type Shortcut, shortcuts } from './shortcuts'
 import { Toaster } from 'sonner'
-import { Combobox, composing, type ChoiceOption, Glyph, Icon, IconButton, ignoreHotkey, LinkButton, ListRow, Tooltip, underModal, useFinderColumns } from './ui'
+import { Combobox, composing, type ChoiceOption, Glyph, Icon, IconButton, type IconName, ignoreHotkey, LinkButton, ListRow, Tooltip, underModal, useDesktop, useFinderColumns } from './ui'
 
 // localStorage that may throw (blocked site data): reads give null, writes are skipped.
 const stored = (key: string) => {
@@ -105,18 +105,23 @@ const collapsedKey = 'nm.sidebar-collapsed'
 // The frame around every page: a sidebar with the nav, and the page beside it. On a desktop the sidebar
 // can be resized from its right edge and collapsed to an icon rail (button or `[`).
 // At phone width the sidebar is a top bar whose menu button opens the nav.
-type NavPage = { path: string; name: string; observe: ReturnType<typeof intentPrefetch> }
+type NavPage = { path: string; name: string; icon: IconName; observe: ReturnType<typeof intentPrefetch> }
 
-function NavItem({ path, name, observe }: NavPage) {
-  return <ListRow {...useIntent(observe)} to={path} end={path === '/'} viewTransition>
-    <Icon name={name} /><span className="nav-label">{name}</span>
-  </ListRow>
+// The collapsed rail hides the label visually, so the tooltip names the link; expanded, the label is visible.
+function NavItem({ path, name, icon, observe, rail, onClick }: NavPage & { rail: boolean; onClick?: (event: MouseEvent<HTMLAnchorElement>) => void }) {
+  return <Tooltip content={name} placement="right" disabled={!rail}>
+    <ListRow {...useIntent(observe)} to={path} end={path === '/'} viewTransition onClick={onClick}>
+      <Icon name={icon} /><span className="nav-label">{name}</span>
+    </ListRow>
+  </Tooltip>
 }
 
 export function AppShell({ pages, revision, children }: { pages: NavPage[]; revision?: string; children: ReactNode }) {
   const [open, setOpen] = useState(false)
   const [palette, setPalette] = useState(false)
   const [collapsed, setCollapsed] = useState(() => stored(collapsedKey) === '1')
+  // The rail exists only on a desktop; at phone width the menu shows the labels, so no tooltips.
+  const desktop = useDesktop()
   const sidebar = useRef<HTMLElement>(null)
   const shortcutMenu = useRef<HTMLButtonElement>(null)
   const { pathname, key } = useLocation()
@@ -151,21 +156,8 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     document.addEventListener('keydown', stop, true)
     return stop
   }, [key, navigation, pathname])
-  useEffect(() => setOpen(false), [pathname, nextPath])
-  // The open menu is the topmost layer: escape closes it first (capture runs before the list's
-  // escape handler, which skips handled keys). A tap outside lands on a backdrop that only closes it.
-  useEffect(() => {
-    if (!open) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      setOpen(false)
-    }
-    window.addEventListener('keydown', onKeyDown, true)
-    return () => {
-      window.removeEventListener('keydown', onKeyDown, true)
-    }
-  }, [open])
+  // A route change or a resize across phone width closes the phone menu, so narrowing again does not reopen it.
+  useEffect(() => setOpen(false), [pathname, nextPath, desktop])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -198,7 +190,6 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
       event.preventDefault()
       event.stopPropagation()
       if (event.repeat || underModal()) return
-      setOpen(false)
       setPalette(true)
     }
     window.addEventListener('keydown', onKeyDown, true)
@@ -208,7 +199,6 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
   return (<>
     <div className={collapsed ? 'app collapsed' : 'app'} onMouseOver={fullTextTip}>
       <aside ref={sidebar} className="sidebar">
-        {open && <div className="menu-backdrop" aria-hidden="true" onClick={() => setOpen(false)} />}
         <div className="sidebar-top">
           <LinkButton {...brandIntent} to="/" className="brand" viewTransition>
             <span className="brand-mark" aria-hidden="true">n</span><span className="nav-label">neenmachine</span>
@@ -216,13 +206,13 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
           <Tooltip content="search" shortcut={<Caps shortcut={shortcuts.everywhere.palette} />}>
             <IconButton className="search-button" aria-haspopup="dialog" aria-expanded={palette} aria-label="go to a page or search"
               aria-keyshortcuts={ariaKeys(shortcuts.everywhere.palette)}
-              onClick={(event) => openDialog(event, () => { setOpen(false); setPalette(true) })}>
+              onClick={(event) => openDialog(event, () => setPalette(true))}>
               <Icon name="search" /><span className="touch-label">search</span>
             </IconButton>
           </Tooltip>
-          <IconButton className="menu-button" aria-expanded={open} aria-controls="site-nav"
-            aria-label={open ? 'close menu' : 'open menu'} onClick={() => setOpen(!open)}>
-            <Icon name={open ? 'close' : 'menu'} />
+          <IconButton className="menu-button" aria-haspopup="dialog" aria-expanded={open} aria-label="open menu"
+            onClick={(event) => openDialog(event, () => setOpen(true))}>
+            <Icon name="menu" />
           </IconButton>
           <Tooltip content={`${collapsed ? 'expand' : 'collapse'} sidebar`} shortcut={<Caps shortcut={shortcuts.everywhere.sidebar} />}>
             <IconButton className="collapse-button" aria-expanded={!collapsed} aria-controls="site-nav"
@@ -231,20 +221,23 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
             </IconButton>
           </Tooltip>
         </div>
-        <nav id="site-nav" aria-label="pages" className={open ? 'open' : undefined}>
-          {pages.map((page) => <NavItem key={page.path} {...page} />)}
+        <nav id="site-nav" aria-label="pages">
+          {pages.map((page) => <NavItem key={page.path} {...page} rail={collapsed && desktop} />)}
         </nav>
         <div className="sidebar-foot">
-          {revision && !collapsed && <small className="revision" title="deployed git revision">deployed <code>{revision}</code></small>}
+          {/* `?` first: the home-only revision after it must not move it. */}
           <Shortcuts trigger={<IconButton ref={shortcutMenu} aria-label="keyboard shortcuts" aria-keyshortcuts={shortcuts.everywhere.help.keys[0]}><Glyph name="help" /></IconButton>} />
+          {revision && !collapsed && <small className="revision" title="deployed git revision">deployed <code>{revision}</code></small>}
         </div>
         {!collapsed && <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={180} max={() => 360} column={() => sidebar.current} />}
       </aside>
       <div className="content" ref={content}>{children}</div>
       <Palette open={palette} pages={pages} onOpenChange={setPalette} />
+      <SiteMenu open={open && !desktop} pages={pages} onOpenChange={setOpen} />
     </div>
     {/* Outside the grid: Sonner's section is in flow and would add a row. */}
-    <Toaster position="bottom-left" visibleToasts={2} gap={8} offset={16}
+    {/* Bottom right, clear of the sidebar's `?` button. */}
+    <Toaster position="bottom-right" visibleToasts={2} gap={8} offset={16}
       mobileOffset={{ left: 8, right: 8, bottom: 'calc(8px + env(safe-area-inset-bottom))' }}
       className="notices" containerAriaLabel="notifications" hotkey={['altKey', 'KeyN']}
       toastOptions={{ unstyled: true, classNames: { toast: 'notice', actionButton: 'button ghost' } }} />
@@ -314,11 +307,11 @@ const paletteKey = (event: KeyboardEvent) =>
 
 // The palette's rows for the typed text: the pages whose name or path holds it, then, for any text,
 // a search of activity titles and of artifact names everywhere. The value is the URL to open.
-export function paletteOptions(pages: { path: string; name: string }[], text: string): ChoiceOption[] {
+export function paletteOptions(pages: { path: string; name: string; icon: IconName }[], text: string): ChoiceOption[] {
   const q = text.trim()
   const needle = q.toLowerCase()
   const found: ChoiceOption[] = pages.filter(({ path, name }) => `${name} ${path}`.toLowerCase().includes(needle))
-    .map(({ path, name }) => ({ value: path, label: name, icon: <Icon name={name} />, hint: path }))
+    .map(({ path, name, icon }) => ({ value: path, label: name, icon: <Icon name={icon} />, hint: path }))
   if (!q) return found
   // Built here, not imported from the pages, so the shell does not pull page code into the first download.
   return [...found,
@@ -327,26 +320,41 @@ export function paletteOptions(pages: { path: string; name: string }[], text: st
   ]
 }
 
+// The phone nav: a modal sheet, so the page behind is dimmed and out of reach, and escape or close returns focus to
+// the menu button. A link closes the sheet first and then navigates (as the palette does), so the new page's heading
+// takes focus, not the menu button.
+function SiteMenu({ open, pages, onOpenChange }: { open: boolean; pages: NavPage[]; onOpenChange: (open: boolean) => void }) {
+  const navigate = useNavigate()
+  return <Dialog open={open} onOpenChange={onOpenChange} title="pages" className="site-menu" closeLabel="close menu">
+    {(cancel, complete) => <>
+      <nav aria-label="pages">
+        {pages.map((page) => <NavItem key={page.path} {...page} rail={false} onClick={(event) => {
+          if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+          event.preventDefault()
+          complete(() => navigate(page.path, { viewTransition: true }))
+        }} />)}
+      </nav>
+      {cancel}
+    </>}
+  </Dialog>
+}
+
 // The dialog owns dismissal; the inline combobox owns the result list and keyboard selection.
-function Palette({ open, pages, onOpenChange }: { open: boolean; pages: { path: string; name: string }[]; onOpenChange: (open: boolean) => void }) {
+function Palette({ open, pages, onOpenChange }: { open: boolean; pages: { path: string; name: string; icon: IconName }[]; onOpenChange: (open: boolean) => void }) {
   const navigate = useNavigate()
   return <Dialog open={open} onOpenChange={onOpenChange} title="go to a page or search" className="palette" closeLabel="close search">
     {(cancel, complete) => <PaletteSearch pages={pages} pick={(value) => complete(() => navigate(value, { viewTransition: true }))} cancel={cancel} />}
   </Dialog>
 }
 
-function PaletteSearch({ pages, pick, cancel }: { pages: { path: string; name: string }[]; pick: (value: string) => void; cancel: React.ReactNode }) {
+function PaletteSearch({ pages, pick, cancel }: { pages: { path: string; name: string; icon: IconName }[]; pick: (value: string) => void; cancel: React.ReactNode }) {
   const [text, setText] = useState('')
   const options = paletteOptions(pages, text)
   return <div className="palette-body" onKeyDown={(event) => {
-    if (event.defaultPrevented || composing(event) || event.key !== 'Enter' || !(event.target instanceof HTMLInputElement)) return
+    // Base UI picks the highlighted row on Enter but leaves ⌘Enter to the host; the palette accepts it like Enter.
+    if (event.defaultPrevented || composing(event) || event.key !== 'Enter' || !event.metaKey || !(event.target instanceof HTMLInputElement)) return
     const active = event.target.getAttribute('aria-activedescendant')
-    if (active) {
-      // Base UI leaves modified Enter to the host; the palette accepts it like Enter.
-      if (event.metaKey) document.getElementById(active)?.click()
-    } else if (options[0]) {
-      pick(options[0].value)
-    }
+    if (active) document.getElementById(active)?.click()
   }}>
     <Combobox label="page or search text" value="" options={options} onValueChange={pick} query={text} onQueryChange={setText}
       placeholder="go to a page or search…" inline />

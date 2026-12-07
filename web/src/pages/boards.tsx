@@ -1,5 +1,6 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { type LoaderFunctionArgs, useLoaderData, useNavigate } from 'react-router'
+import { ListMore, ListRows } from '../ListDetail'
 import { Ago } from '../Time'
 import { Button, Input, ListRow, PageHeader } from '../ui'
 import { createBoard, listBoards } from './boardApi'
@@ -21,6 +22,7 @@ export function Component() {
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [olderError, setOlderError] = useState('')
   const createErrorRef = useRef<HTMLParagraphElement>(null)
+  const list = useRef<HTMLUListElement>(null)
 
   useEffect(() => {
     if (createError) createErrorRef.current?.focus()
@@ -42,7 +44,6 @@ export function Component() {
   }
 
   async function loadOlder() {
-    if (loadingOlder) return
     setLoadingOlder(true)
     setOlderError('')
     try {
@@ -62,6 +63,7 @@ export function Component() {
 
   return (
     <main className="boards-page page">
+      <title>board · neenmachine</title>
       <PageHeader title="board" />
       <div className="boards-body">
         <form className="board-create" onSubmit={submit} aria-describedby={createError ? 'board-create-error' : undefined}>
@@ -79,7 +81,7 @@ export function Component() {
           {boards.length === 0 ? (
             <p className="boards-empty">create a board to sketch with an agent</p>
           ) : (
-            <ul>
+            <ul ref={list}>
               {boards.map((board) => (
                 <li key={board.id}>
                   <ListRow to={`/board/${encodeURIComponent(board.id)}`}>
@@ -90,11 +92,12 @@ export function Component() {
               ))}
             </ul>
           )}
-          {boards.length < total && <div className="boards-older">
-            <Button onClick={loadOlder} disabled={loadingOlder}>{loadingOlder ? 'loading…' : 'older boards'}</Button>
-            <span>{boards.length} of {total}</span>
-          </div>}
-          {olderError && <p className="boards-error" role="alert">{olderError} try loading older boards again.</p>}
+          <ListRows value={() => list.current?.querySelectorAll('a') ?? []}>
+            <ListMore label="older boards" onLoad={() => void loadOlder()}
+              more={loadingOlder ? 'loading' : olderError || (boards.length < total ? 'idle' : 'done')}>
+              <span className="boards-count">{boards.length} of {total}</span>
+            </ListMore>
+          </ListRows>
         </section>
       </div>
     </main>

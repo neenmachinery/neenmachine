@@ -1,7 +1,7 @@
 import { useTicketPages } from './tasksQuery'
-import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type RefObject, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
-import { ListDetail } from '../ListDetail'
+import { ListDetail, ListMore } from '../ListDetail'
 import { Ago } from '../Time'
 import { Glyph } from '../ui'
 import { type Arc, type Doc, failure, get, isDoc, isPage, isProject, type Page, type Project, type Ticket, type TrashEntry } from './tasksApi'
@@ -34,33 +34,8 @@ function usePaging<T extends { id: string }>(first: Page<T> | null, path: string
 }
 
 // `left` is the count still to load, or null when the list has more but does not count them.
-// The button stays focusable while loading; when the page arrives, focus moves from it to the first new row.
 function More({ left, more, loadMore }: { left: number | null; more: string; loadMore: () => void }) {
-  const button = useRef<HTMLButtonElement>(null)
-  const resume = useRef<{ list: Element; shown: number } | null>(null)
-  const loading = more === 'loading'
-  const failed = !loading && more !== 'idle'
-  useEffect(() => {
-    if (loading || !resume.current) return
-    const { list, shown } = resume.current
-    resume.current = null
-    const active = document.activeElement
-    if (!failed && (active === button.current || active === document.body)) list.querySelectorAll<HTMLElement>('[data-id]')[shown]?.focus()
-  }, [loading])
-  if (left !== null && left <= 0) return null
-  return (
-    <p className="list-note">
-      <button ref={button} type="button" className="button ghost" aria-disabled={loading} onClick={() => {
-        if (loading) return
-        const list = button.current?.closest('.list-column')
-        resume.current = list ? { list, shown: list.querySelectorAll('[data-id]').length } : null
-        loadMore()
-      }}>
-        {loading ? 'loading…' : failed ? 'retry' : left === null ? 'show more' : `show more (${left} left)`}
-      </button>
-      {failed && <span role="alert"> {more}</span>}
-    </p>
-  )
+  return <ListMore more={left !== null && left <= 0 ? 'done' : more} label={left === null ? 'show more' : `show more (${left} left)`} onLoad={loadMore} />
 }
 
 function Cell({ iso }: { iso: string }) {
@@ -74,7 +49,7 @@ export function Projects({ data, path, q, backFocus, onCreated, onDeleted, onCha
   // Projects are selected by key, so a link names the project.
   const rows = useMemo(() => paging.items.map((project) => ({ ...project, id: project.key })), [paging.items])
   return (
-    <ListDetail items={rows} backFocus={backFocus}
+    <ListDetail items={rows} backLabel="back to projects" backFocus={backFocus}
       title={(project) => <><span className="tasks-key">{project.key}</span><span className="row-title">{project.name}</span></>}
       meta={(project) => <>
         {project.archived && <span className="cell tasks-tag">archived</span>}
@@ -116,7 +91,7 @@ export function Tickets({ path, filters, projects, arcs, anchor, backFocus, onCr
     const id = (event.target as HTMLElement).closest<HTMLElement>('.rows [data-id]')?.dataset.id
     focused.current = id ? { id, index: rows.findIndex((row) => row.id === id) } : null
   }}>
-    <ListDetail items={rows} backFocus={backFocus} group={(ticket) => statusName(ticket.status)}
+    <ListDetail items={rows} backLabel="back to tickets" backFocus={backFocus} group={(ticket) => statusName(ticket.status)}
       title={(ticket) => <><span className="tasks-key">{ticket.key}</span><span className="row-title">{ticket.title}</span></>}
       meta={(ticket) => <>
         <span className="tasks-ticket-scope">
@@ -154,7 +129,7 @@ export function Docs({ data, path, filters, project, missing, backFocus, onCreat
   { data: Page<Doc> | null; path: string; filters: Filters; project?: Project; missing: boolean } & ListActions<Doc>) {
   const paging = usePaging(data, path, isDoc)
   return (
-    <ListDetail items={paging.items} backFocus={backFocus}
+    <ListDetail items={paging.items} backLabel="back to docs" backFocus={backFocus}
       title={(doc) => <><Glyph name="text" /><span className="row-title">{doc.title}</span></>}
       meta={(doc) => <Cell iso={doc.updated_at} />}
       href={() => null}

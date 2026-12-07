@@ -1,3 +1,4 @@
+import plistlib
 import re
 import sys
 from pathlib import Path
@@ -5,6 +6,7 @@ from subprocess import CalledProcessError, CompletedProcess
 from unittest.mock import Mock, call
 
 import pytest
+from nm_core import config
 from nm_core.manifest import Manifest
 from nm_platform import cli
 
@@ -33,7 +35,7 @@ def fake_serve(monkeypatch, tmp_path):
     monkeypatch.setenv("NM_HOME", str(tmp_path))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(cli, "REPO", tmp_path)
-    monkeypatch.setattr(cli, "DEPLOY", Path())
+    monkeypatch.setattr(config, "DEPLOY", Path())
     monkeypatch.setattr(cli.os, "getuid", lambda: 501)
     for key in ("NM_TAILSCALE", "NM_GATEWAY_PORT", "NM_PAGES_PORT"):
         monkeypatch.delenv(key, raising=False)
@@ -168,7 +170,7 @@ def test_up(monkeypatch, tmp_path, capsys, selected, failure, expected):
     lock.write_text("locked")
     monkeypatch.setenv("NM_PAGES_ORIGIN", "https://pages.test:10000")
     monkeypatch.setattr(cli, "REPO", repo)
-    monkeypatch.setattr(cli, "DEPLOY", Path("repo"))
+    monkeypatch.setattr(config, "DEPLOY", Path("repo"))
     monkeypatch.setattr(Path, "home", lambda: home)
     monkeypatch.setattr(cli.os, "getuid", lambda: 501)
     monkeypatch.setattr(cli, "load_env", Mock())
@@ -401,3 +403,73 @@ def test_only_the_deploy_checkout_changes_live_state(
     else:
         assert live == [], f"nm {command} changed live state from {repo}"
         assert str(deploy) in capsys.readouterr().err, "the error names the deploy path"
+
+
+def test_tool_keeps_stable_symlink_path(tmp_path, monkeypatch):
+    # A brew upgrade replaces the versioned Cellar target; the plist must name
+    # the PATH symlink so launchd keeps finding the binary.
+    cellar = tmp_path / "Cellar/caddy/1.0/bin/caddy"
+    cellar.parent.mkdir(parents=True)
+    cellar.write_text("#!/bin/sh\n")
+    cellar.chmod(0o755)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "caddy").symlink_to(cellar)
+    monkeypatch.setenv("PATH", str(bin_dir))
+
+    job = plistlib.loads(
+        cli.agent_plist("caddy", [cli.tool("caddy"), "run"], tmp_path, tmp_path, {})
+    )
+
+    assert job["ProgramArguments"][0] == str(bin_dir / "caddy"), (
+        "the caddy plist must use the PATH symlink, not the versioned target"
+    )
+
+
+def test_down_waits_for_unload_and_tolerates_stopped_jobs(monkeypatch, tmp_path):
+    agents = tmp_path / "Library/LaunchAgents"
+    agents.mkdir(parents=True)
+    path = agents / f"{cli.label('hello')}.plist"
+    job = {"Label": cli.label("hello"), "WorkingDirectory": str(cli.REPO)}
+    path.write_bytes(plistlib.dumps(job))
+    # bootout is asynchronous: launchd still lists the job for one print after it.
+    prints_after_bootout = None
+
+    def launchctl(*args, **kwargs):
+        nonlocal prints_after_bootout
+        if args[0] == "bootout":
+            prints_after_bootout = 1
+            return CompletedProcess(args, 0, "", "")
+        if args[0] == "print" and "/" in args[1].removeprefix("gui/"):
+            if prints_after_bootout is None or prints_after_bootout > 0:
+                if prints_after_bootout is not None:
+                    prints_after_bootout -= 1
+                return CompletedProcess(args, 0, f"\n\tpath = {path}\n", "")
+            return CompletedProcess(args, 113, "", "Could not find service")
+        return CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(cli.Jobs, "call", staticmethod(launchctl))
+    manifests = {"hello": Mock()}
+
+    cli._down("hello", manifests, tmp_path)
+    assert not path.exists()
+    # A second down right after the first must see the job gone, not an unowned job.
+    cli._down("hello", manifests, tmp_path)
+    assert prints_after_bootout == 0, "down must wait until launchd unloads the job"
+
+    # A job that exits between inspect and bootout is already stopped, not an error.
+    path.write_bytes(plistlib.dumps(job))
+    prints_after_bootout = None
+    exited = CompletedProcess([], 3, "", "Boot-out failed: 3: No such process")
+    real = launchctl
+
+    def exits_first(*args, **kwargs):
+        nonlocal prints_after_bootout
+        if args[0] == "bootout":
+            prints_after_bootout = 0
+            return exited
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(cli.Jobs, "call", staticmethod(exits_first))
+    cli._down("hello", manifests, tmp_path)
+    assert not path.exists()
