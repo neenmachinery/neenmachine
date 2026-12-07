@@ -71,6 +71,16 @@ _FOLDER_INDEXES = (
     "CREATE INDEX IF NOT EXISTS folders_parent_id ON folders (parent_id)",
     "CREATE INDEX IF NOT EXISTS folders_trash_batch ON folders (trash_batch_id) WHERE trash_batch_id IS NOT NULL",
 )
+PAGE_METADATA_COLUMNS = {
+    "subtitle": "TEXT",
+    "kind": "TEXT",
+    "cover_path": "TEXT",
+    "tags_json": "TEXT",
+    "duration_sec": "INTEGER",
+    "reading_time_min": "INTEGER",
+    "author": "TEXT",
+    "source_ticket": "TEXT",
+}
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS files (
     id TEXT PRIMARY KEY,
@@ -268,6 +278,15 @@ class Storage:
                 for column in ("deleted_at", "trash_batch_id"):
                     if column not in columns:
                         db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+            # Nullable page.json metadata travels with its snapshot, so replace swaps it atomically.
+            columns = {
+                row["name"] for row in db.execute("PRAGMA table_info(page_snapshots)")
+            }
+            for column, type_ in PAGE_METADATA_COLUMNS.items():
+                if column not in columns:
+                    db.execute(
+                        f"ALTER TABLE page_snapshots ADD COLUMN {column} {type_}"
+                    )
             db.execute(
                 "CREATE INDEX IF NOT EXISTS files_trash ON files (deleted_at, trash_batch_id)"
             )
