@@ -277,9 +277,15 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   }, [key])
 
   // Follow a plain click on a row link in place; modified clicks keep the browser's new tab or window.
+  const urlId = (id: string) => { const item = items.find((item) => item.id === id); return item && (detailId?.(item) ?? id) }
   const openRow = (id: string) => {
-    const item = items.find((item) => item.id === id)
-    if (item) setParams(selectId(params, detailId?.(item) ?? id), { preventScrollReset: true })
+    const to = urlId(id)
+    if (to) setParams(selectId(params, to), { preventScrollReset: true })
+  }
+  // With the panel open, j/k show the next row in it, as in single lists; the move replaces the history entry.
+  const followRow = (id: string) => {
+    const to = urlId(id)
+    if (to) { chosen.current = to; replace(to) }
   }
   // While busy the rows are stale: Enter on a focused one does nothing, like a click (the rows take no pointer events).
   const follow = (event: MouseEvent) => {
@@ -310,6 +316,8 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
     return groups
   }, [items])
 
+  // Virtual rows keep their element by item, not by place: a row added or removed above keeps the focused row's element.
+  const keys = useMemo(() => groups.flatMap(([, rows], index) => [`group ${index}`, ...rows.map(({ id }) => id)]), [groups])
   const renderRow = (item: T, index?: number) => (
     <Row key={item.id} item={item} href={multiple && !multiple.openOnClick ? undefined : link?.(item) ?? select(detailId?.(item) ?? item.id)}
       selected={bulk.ids ? bulk.ids.has(item.id) : item.id === openId} current={item.id === openId} picked={bulk.ids?.has(item.id)}
@@ -322,13 +330,14 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
         onFocus={multiple ? bulk.onFocus : (event) => { const { id } = (event.target as HTMLElement).dataset; if (id) setFocused(id) }} onBlur={multiple ? bulk.onBlur : undefined}
         onPointerDown={bulk.onPointerDown} onPointerMove={bulk.onPointerMove} onPointerUp={bulk.stopPress}
         onPointerCancel={bulk.stopPress} onContextMenu={bulk.onContextMenu}
-        onKeyDown={multiple ? (event) => bulk.keyDown(event, openRow) : undefined} onScroll={(event) => { top.current = event.currentTarget.scrollTop }}>
+        onKeyDown={multiple ? (event) => bulk.keyDown(event, openRow, multiple.openOnClick && chosen.current ? followRow : undefined) : undefined} onScroll={(event) => { top.current = event.currentTarget.scrollTop }}>
         {toolbar}
         {!detailId && bulk.bar}
         {detailId ? scroller && items.length > 0 && <Suspense fallback={null}>
           <VirtualRows ref={virtual} customScrollParent={scroller}
             className="rows" role="list" groupCounts={groups.map(([, rows]) => rows.length)}
             defaultItemHeight={window.matchMedia(phone).matches ? 70 : 36} overscan={180} endReached={loadNext}
+            computeItemKey={(index) => keys[index] ?? index}
             groupContent={(index) => <h2 className="group-label">{groups[index]?.[0]}</h2>}
             itemContent={(index) => items[index] && renderRow(items[index], index)} />
         </Suspense> : groups.map(([name, rows], index) => (

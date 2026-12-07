@@ -160,7 +160,7 @@ function BulkFailure({ error, failed, rows, ids, onRetry }:
   // Offered only while the selection is still the failed request's rows in this view.
   const retry = rest.length > 0 && rest.length === ids.size && rest.every(({ id }) => ids.has(id))
   return <div className="tasks-bulk-message">
-    <span role="alert">{failure(error)}{gone.length > 0 && ` ${gone.map(({ key }) => key).join(', ')} no longer ${gone.length === 1 ? 'matches' : 'match'} this view.`}</span>
+    <span role="alert">{failure(error)}{gone.length > 0 && ` ${gone.map(({ key }) => key).join(', ')} ${gone.length === 1 ? 'is' : 'are'} no longer in the loaded rows.`}</span>
     {retry && <Button onClick={() => onRetry(rest)}>{gone.length ? `reapply to the other ${plural(rest.length, 'ticket')}` : 'reload and reapply'}</Button>}
   </div>
 }

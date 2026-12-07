@@ -670,6 +670,8 @@ test('a bulk write with no answer and no read back keeps its overlay until a lat
     await expect(write.mutate({ tickets, edit: { status: 'done' } })).rejects.toThrow('status unknown')
     await until(() => a.client.isFetching() === 0)
     expect(a.rows()).toEqual(['NM-2 ticket 2 done v1', 'NM-1 ticket 1 done v1'])
+    // Every query showing the batch is marked stale, so the next focus or mount reads the truth.
+    expect(a.client.getQueryCache().findAll({ queryKey: ['tickets'] }).map((query) => query.state.isInvalidated)).toEqual([true, true])
     api.fail(false)
     await a.refetch()
     expect(a.rows()).toEqual(['NM-2 ticket 2 done v2', 'NM-1 ticket 1 done v2'])

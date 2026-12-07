@@ -114,8 +114,14 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         await page.goto(`${base}/tasks`)
         await row(1).waitFor()
         const loaded = (n) => page.locator('.list-column > .sr-only').getByText(`${n} tickets`, { exact: false }).waitFor()
+        // A focused row the reader scrolls away from does not pull the list back when the next page loads.
+        await row(2).focus()
         for (let n = 50; n < 1000; n += 50) {
           await loaded(n)
+          if (n > 50) {
+            await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+            assert(await scroller.evaluate(node => node.scrollTop) > 1000, `scroll stays down after page ${n / 50}`)
+          }
           await scroll(1e7)
         }
         await loaded(1000)
@@ -233,7 +239,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
             assert.equal(await button('select').getAttribute('aria-pressed'), 'false')
           } else {
             await row(200).click()
-            await page.getByRole('button', { name: 'close preview' }).waitFor()
+            await page.getByRole('button', { name: 'back to tickets' }).waitFor()
             await settle()
             // The open row and the multi-selection show together: grey plus an accent edge on the open row, accent tint on the others.
             const look = (n) => row(n).locator('..').evaluate(node => ({ classes: node.className, background: getComputedStyle(node).backgroundColor, edge: getComputedStyle(node).boxShadow }))
@@ -250,7 +256,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
             assert.notEqual(plain.background, 'rgba(0, 0, 0, 0)', 'the open row stays marked without a selection')
             assert.equal(new URL(page.url()).searchParams.get('id'), 'UX-200')
             await page.keyboard.press('Escape')
-            await page.getByRole('button', { name: 'close preview' }).waitFor({ state: 'hidden' })
+            await page.getByRole('button', { name: 'back to tickets' }).waitFor({ state: 'hidden' })
             // A feed delete of the focused row hands focus to the row that took its place, and j moves on from there.
             const active = () => page.evaluate(() => document.activeElement?.querySelector('.tasks-key')?.textContent ?? document.activeElement?.tagName)
             await row(201).focus()
@@ -261,6 +267,31 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
             assert.equal(await active(), 'UX-202', 'focus moves to the row after a feed-deleted focused row')
             await page.keyboard.press('j')
             assert.equal(await active(), 'UX-203', 'j moves on after a feed delete of the focused row')
+            // A feed delete of a row above the focused one keeps focus on the same ticket.
+            await row(205).focus()
+            rank = rank.filter(i => i !== 203)
+            events.push({ id: events.length + 1, entity_type: 'ticket', op: 'trash', entity_id: tickets[203].id, project_id: project.id, version: tickets[203].version + 1, occurred_at: time })
+            await row(204).waitFor({ state: 'detached' })
+            await page.waitForTimeout(300)
+            assert.equal(await active(), 'UX-205', 'focus stays on its row when a row above leaves')
+            // Browser Back returns focus to the ticket it shows, and Enter opens that ticket.
+            const shown = () => new URL(page.url()).searchParams.get('id')
+            await row(206).click()
+            await page.waitForFunction(() => new URL(location.href).searchParams.get('id') === 'UX-206')
+            await row(209).click()
+            await page.waitForFunction(() => new URL(location.href).searchParams.get('id') === 'UX-209')
+            await settle()
+            await page.goBack()
+            await page.waitForFunction(() => new URL(location.href).searchParams.get('id') === 'UX-206')
+            assert.equal(await active(), 'UX-206', 'Back focuses the open ticket row')
+            await page.keyboard.press('Enter')
+            await page.waitForTimeout(200)
+            assert.equal(shown(), 'UX-206', 'Enter after Back opens the shown ticket')
+            // With the panel open, j shows the next ticket in it.
+            await page.keyboard.press('j')
+            await page.waitForFunction(() => new URL(location.href).searchParams.get('id') === 'UX-207')
+            assert.equal(await active(), 'UX-207', 'j moves focus with the open ticket')
+            await settle()
           }
         }
         assert.deepEqual(errors, [])
