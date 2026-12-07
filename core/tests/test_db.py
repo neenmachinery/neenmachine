@@ -64,3 +64,19 @@ def test_transaction_rolls_back_and_names_busy(
             db.execute("INSERT INTO child VALUES (12, 1)")
     with closing(nm_db.connect_file(tmp_path / "probe/probe.db", read_only=True)) as db:
         assert [tuple(row) for row in db.execute("SELECT * FROM child")] == [(12, 1)]
+
+
+class FailingRollback(sqlite3.Connection):
+    def rollback(self):
+        raise sqlite3.OperationalError("rollback failed")
+
+
+def test_failed_rollback_keeps_the_original_error(tmp_path, caplog):
+    db = sqlite3.connect(tmp_path / "probe.db", factory=FailingRollback)
+    with (
+        closing(db),
+        pytest.raises(ValueError, match="body failed"),
+        nm_db.transaction(db, write=True),
+    ):
+        raise ValueError("body failed")
+    assert "rollback failed" in caplog.text
