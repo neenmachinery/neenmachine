@@ -1,4 +1,5 @@
 import { focusManager, QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createBrowserRouter, isRouteErrorResponse, Link, matchPath, Outlet, useLocation, useNavigation, useRouteError } from 'react-router'
 import { RouterProvider } from 'react-router/dom'
@@ -67,16 +68,27 @@ const router = createBrowserRouter([
   },
 ])
 
+const pendingDelay = 150
+
 function Layout() {
   const { pathname } = useLocation()
   const next = useNavigation().location
   const home = pathname === '/'
-  const pending = next && next.pathname !== pathname && routes.find(({ path }) => matchPath(path, next.pathname))
+  const target = next && next.pathname !== pathname ? routes.find(({ path }) => matchPath(path, next.pathname)) : undefined
+  // A fast or cached hop keeps the current page until the next one is ready; a slow one shows its skeleton after a beat.
+  // The beat starts once per pending stretch: a newer navigation keeps the shown skeleton until the router is idle.
+  const navigating = target !== undefined
+  const [late, setLate] = useState(false)
+  useEffect(() => {
+    if (!navigating) return
+    const timer = setTimeout(() => setLate(true), pendingDelay)
+    return () => { clearTimeout(timer); setLate(false) }
+  }, [navigating])
   // Share Home's snapshot without keeping its request alive on other routes.
   const { data } = useQuery({ ...dashboardQuery, subscribed: home, select: (snapshot) => snapshot.revision })
   return <AppShell pages={nav} revision={home ? data : undefined}>
     <Outlet />
-    {pending && <SkeletonPage pending name={pending.name} shape={pending.shape} search={next.search} />}
+    {late && next && target && <SkeletonPage pending name={target.name} shape={target.shape} search={next.search} />}
   </AppShell>
 }
 
