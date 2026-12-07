@@ -7,6 +7,7 @@ import { useParams } from 'react-router'
 import { boardBlockedChords, shortcuts } from '../shortcuts'
 import { classifyScene, elbowNotice, imageNotice, invalidSceneNotice, linkNotice } from '../boardScene'
 import { Dialog, openDialog } from '../Dialog'
+import { ListMore, ListRows } from '../ListDetail'
 import { renderPng, type Change } from './boardApi'
 import { BoardSession } from './boardSession'
 import { boardFont, BOARD_FONT_FAMILY } from '../boardFont'
@@ -106,6 +107,9 @@ function BoardEditor({ id }: { id: string }) {
     })
     editor.current?.updateScene({ collaborators: new Map(entries), captureUpdate: CaptureUpdateAction.NEVER })
   }, [dark, view.peers, view.ready])
+  // History items take focus (their undo button can be disabled), so a loaded older page moves focus to its first item.
+  const historyList = useRef<HTMLOListElement>(null)
+  const operations = useCallback(() => historyList.current?.querySelectorAll<HTMLElement>(':scope > li') ?? [], [])
   const changeZoom = (value: number) => editor.current?.updateScene({ appState: { zoom: { value: value as never } }, captureUpdate: CaptureUpdateAction.NEVER })
   const showElements = (ids: string[]) => {
     const api = editor.current
@@ -198,7 +202,7 @@ function BoardEditor({ id }: { id: string }) {
       {view.historyLoading && <p role="status">loading operations…</p>}
       {view.historyError && <p role="alert">{view.historyError} <button className="button" onClick={() => void session.loadHistory()}>retry</button></p>}
       {!view.historyLoading && !view.historyError && !view.history.length && <p>no operations yet</p>}
-      <ol className="board-history">{view.history.map(item => <li key={item.operation_id}>
+      <ol ref={historyList} className="board-history">{view.history.map(item => <li key={item.operation_id} tabIndex={-1}>
         <strong>{item.summary}</strong><p>{item.actor.name} · revision {item.board_revision} · <time dateTime={item.occurred_at}>{new Date(item.occurred_at).toLocaleString()}</time></p>
         <p className="board-touched">{item.touched_ids.map(touched => marks.some(e => e.id === touched && !e.isDeleted)
           ? <button className="button" key={touched} onClick={() => showElements([touched])}><code>{touched}</code></button>
@@ -206,7 +210,10 @@ function BoardEditor({ id }: { id: string }) {
         <button className="button" disabled={!item.can_undo || view.saving || view.dirty || view.transport !== 'live'} onClick={() => void session.undoOperation(item.operation_id)}>{item.can_undo ? 'undo operation' : 'undo unavailable'}</button>
         {view.undoFailure?.operation === item.operation_id && <div role="alert"><p>{view.undoFailure.message}</p><Revisions changes={view.undoFailure.changes} /><button className="button" onClick={() => showElements(view.undoFailure!.changes.map(change => change.id))}>show current elements</button><button className="button" onClick={() => void session.loadHistory()}>refresh history</button></div>}
       </li>)}</ol>
-      {view.historyNext !== null && <button className="button" disabled={view.historyLoading} onClick={() => void session.loadHistory(true)}>older operations</button>}
+      <ListRows value={operations}>
+        <ListMore label="older operations" onLoad={() => void session.loadHistory(true)}
+          more={view.historyNext === null ? 'done' : view.historyLoading ? 'loading' : 'idle'} />
+      </ListRows>
       </>}
     </Dialog>
     <Dialog open={panel === 'image'} onOpenChange={open => { if (!open) close() }} title="board image" closeLabel="close" className="board-image-dialog">

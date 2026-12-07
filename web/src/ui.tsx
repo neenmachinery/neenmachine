@@ -7,8 +7,11 @@ export { Checkbox, Combobox, Menu, MultiSelect, RadioGroup, Select, Tooltip, typ
 
 const classes = (...names: (string | undefined)[]) => names.filter(Boolean).join(' ')
 
-export const Button = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement>>(function Button({ className, type = 'button', ...props }, ref) {
-  return <button {...props} ref={ref} type={type} className={classes('button', className)} data-ui="button" />
+// `busy`: the button is working (loading, refreshing, retrying). It stays focusable and ignores presses, because a
+// `disabled` button drops keyboard focus to the page. Use `disabled` only for an action that is not available.
+export const Button = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement> & { busy?: boolean }>(function Button({ className, type = 'button', busy, onClick, ...props }, ref) {
+  return <button {...props} ref={ref} type={type} className={classes('button', className)} data-ui="button"
+    aria-disabled={busy || props['aria-disabled']} onClick={busy ? (event) => event.preventDefault() : onClick} />
 })
 
 export const IconButton = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement>>(function IconButton({ className, type = 'button', ...props }, ref) {

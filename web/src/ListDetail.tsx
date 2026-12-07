@@ -1,8 +1,8 @@
-import { type FocusEvent, memo, type MouseEvent, type ReactNode, type RefObject, useEffect, useId, useLayoutEffect, useMemo, useRef } from 'react'
+import { createContext, type FocusEvent, memo, type MouseEvent, type ReactNode, type RefObject, useEffect, useId, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router'
 import { intentPrefetch, useIntent } from './intentPrefetch'
 import { ResizeHandle } from './AppShell'
-import { Icon, ignoreHotkey, underModal } from './ui'
+import { Button, Icon, ignoreHotkey, underModal } from './ui'
 import { useListSelection, type ListSelection } from './useListSelection'
 
 export const phone = '(max-width: 700px)'
@@ -11,6 +11,9 @@ const overlay = '(max-width: 1100px)'
 
 // The list's scroll position per history entry, so browser back returns to the same place.
 const scrolled = new Map<string, number>()
+// Set while a list that had focus on a row is replaced in the same commit (see the handoff effect). This relies on
+// React running the old list's layout cleanup before the new list's layout mount within one commit.
+let handoff = false
 
 type PrefetchItem = (id: string) => Promise<unknown> | void
 
@@ -79,7 +82,7 @@ const Row = memo(function Row({ item, href, selected, tabbable, title, meta, pre
 // click adds a history entry; keyboard moves and closing replace it, so history is not flooded.
 // Keys: up/down or j/k move, enter opens the row's href, escape closes the panel.
 // The panel's left edge resizes it (one width for every page). Browser back restores the list's scroll.
-// The list is one tab stop (the selected row, else the first), so tab goes from the list to the panel.
+// The list is one tab stop (the selected row, else the last focused one, else the first), so tab goes from the list to the panel.
 // With `group`, consecutive rows with the same group name sit under one sticky heading.
 // `children` follow the rows in the list column (load more, errors). `busy` dims the rows while newer ones load; they cannot be chosen until then.
 export function ListDetail<T extends { id: string }>({ items: input, title, meta, panel, href, link, group, backLabel, backFocus, toolbar, children, prefetchItem, busy, ...selection }: {
@@ -118,6 +121,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   chosen.current = selected
   const root = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
+  const rows = useMemo(() => () => list.current?.querySelectorAll<HTMLElement>('[data-id]') ?? [], [])
   const top = useRef(0)
   const side = useRef<HTMLElement>(null)
   const titleId = useId()
@@ -139,6 +143,8 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
     replace(null)
     return true
   }
+  // The last focused row is the tab stop while no row is open (after a close, or a load moved focus to a new row).
+  const [focused, setFocused] = useState<string>()
   const row = (id: string) => list.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)
   const bulk = useListSelection(multiple, order, row)
 
@@ -161,6 +167,17 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
       target?.focus()
     }
   }, [selected])
+  // A list replaced by a new one (a new query) while focus is on a row hands focus to the new list's tab stop.
+  useLayoutEffect(() => {
+    if (handoff) list.current?.querySelector<HTMLElement>('[data-id][tabindex="0"]')?.focus({ preventScroll: true })
+    handoff = false
+    const column = list.current
+    return () => {
+      if (!column?.contains(document.activeElement) || column === document.activeElement) return
+      handoff = true
+      queueMicrotask(() => { handoff = false })
+    }
+  }, [])
   // A linked row that arrives with a later page comes into view then.
   const listed = !!selected && items.some(({ id }) => id === selected)
   useEffect(() => { if (listed) row(chosen.current!)?.scrollIntoView({ block: 'nearest' }) }, [listed])
@@ -233,7 +250,9 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   }, [key])
 
   // Follow a plain click on a row link in place; modified clicks keep the browser's new tab or window.
+  // While busy the rows are stale: Enter on a focused one does nothing, like a click (the rows take no pointer events).
   const follow = (event: MouseEvent) => {
+    if (busy) return event.preventDefault()
     const target = event.target as Element
     if (multiple) {
       const id = target.closest<HTMLButtonElement>('.list-select-row')?.dataset.id
@@ -248,7 +267,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   }
   const select = (id: string) => `${pathname}?${selectId(params, id)}`
 
-  const tabbable = multiple ? bulk.tabbable : listed ? selected : items[0]?.id
+  const tabbable = multiple ? bulk.tabbable : listed ? selected : items.some(({ id }) => id === focused) ? focused : items[0]?.id
   // Like `title` and `meta`, `group` must depend on the item alone: groups are redone only for new items.
   const groups = useMemo(() => {
     const groups: [string, T[]][] = []
@@ -263,7 +282,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   return (
     <div ref={root} className={selected ? 'list-detail open' : 'list-detail'}>
       <div ref={list} className="list-column" tabIndex={-1} onClick={follow} aria-busy={busy || undefined}
-        onFocus={multiple ? bulk.onFocus : undefined} onBlur={multiple ? bulk.onBlur : undefined}
+        onFocus={multiple ? bulk.onFocus : (event) => { const { id } = (event.target as HTMLElement).dataset; if (id) setFocused(id) }} onBlur={multiple ? bulk.onBlur : undefined}
         onKeyDown={multiple ? (event) => bulk.keyDown(event, (id) => setParams(selectId(params, id), { preventScrollReset: true })) : undefined} onScroll={(event) => { top.current = event.currentTarget.scrollTop }}>
         {toolbar}
         {bulk.bar}
@@ -280,7 +299,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
             </ul>
           </section>
         ))}
-        {children}
+        <ListRows value={rows}>{children}</ListRows>
       </div>
       {selected && (
         <ResizeHandle name="panel" label="resize preview" edge="left" min={320}
@@ -297,5 +316,40 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
         </section>
       )}
     </div>
+  )
+}
+
+// The focusable rows of the list a ListMore loads into, in order. ListDetail provides its rows; another list wraps its
+// ListMore in `<ListRows value={...}>`.
+export const ListRows = createContext<() => ArrayLike<HTMLElement>>(() => [])
+
+// The button after a list's rows that loads its next page: one button that shows the load, then a retry with the
+// error, so focus stays on it throughout. When the page arrives, focus moves from it to the first new row.
+// `more` is 'idle', 'loading', 'done' (nothing left: no button) or the last load's error. Keep ListMore mounted when
+// the last page arrives ('done'), so it still moves focus from the removed button to the first new row.
+// `children` follow the button (a count).
+export function ListMore({ more, label, loading = 'loading…', onLoad, children }: { more: string; label: string; loading?: string; onLoad: () => void; children?: ReactNode }) {
+  const rows = useContext(ListRows)
+  const button = useRef<HTMLButtonElement>(null)
+  const resume = useRef<number | null>(null)
+  const busy = more === 'loading'
+  const failed = !busy && more !== 'idle' && more !== 'done'
+  useEffect(() => {
+    if (busy || resume.current === null) return
+    const shown = resume.current
+    resume.current = null
+    const active = document.activeElement
+    if (!failed && (active === button.current || active === document.body)) rows()[shown]?.focus()
+  }, [busy])
+  if (more === 'done') return null
+  return (
+    <p className="list-note">
+      {failed && <><span role="alert">{more}</span>{' '}</>}
+      <Button ref={button} className="ghost" busy={busy} onClick={() => {
+        resume.current = rows().length
+        onLoad()
+      }}>{busy ? loading : failed ? 'retry' : label}</Button>
+      {children}
+    </p>
   )
 }

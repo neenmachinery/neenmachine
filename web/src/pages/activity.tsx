@@ -1,6 +1,6 @@
 import { type KeyboardEvent as KeyEvent, type ReactNode, useEffect, useId, useMemo, useReducer, useRef, useState } from 'react'
 import { type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useSearchParams } from 'react-router'
-import { ListDetail } from '../ListDetail'
+import { ListDetail, ListMore } from '../ListDetail'
 import { languageOf } from '../Code'
 import { Markdown } from '../Markdown'
 import type { DiffLine } from '../highlight'
@@ -150,9 +150,10 @@ export function timeline(state: TimelineState, action: TimelineAction): Timeline
   const current = state.shown?.query === state.query ? state.shown.page : undefined
   switch (action.type) {
     case 'query': return action.query === state.query ? state : { ...state, query: action.query, pending: {}, failed: false }
-    case 'load': return { ...state, pending: { before: action.before }, failed: false }
+    // `failed` stays until a load succeeds, so the retry button stays (busy) while it retries.
+    case 'load': return { ...state, pending: { before: action.before } }
     case 'loaded': return action.query !== state.query ? state : {
-      ...state, pending: null,
+      ...state, pending: null, failed: false,
       shown: { query: action.query, page: action.before && current ? { ...action.page, events: [...current.events, ...action.page.events] } : action.page },
     }
     // A failed new query drops the last query's rows: they do not match the filters on screen.
@@ -568,6 +569,13 @@ function DetailView({ detail, markdown }: { detail: Detail; markdown: Context })
   }
 }
 
+// The footer button: none while the first page loads, then show older, its load, a retry, and none at the end.
+function moreState(page: EventPage | undefined, pending: boolean, failed: boolean) {
+  if (pending) return page || failed ? 'loading' : 'done'
+  if (failed) return page ? 'older activity is unavailable.' : 'activity is unavailable.'
+  return page?.next ? 'idle' : 'done'
+}
+
 // `tick` changes once a minute while the page is visible: the newest rows are fetched again and put
 // in front of the loaded ones, so selection and scroll stay.
 function Timeline({ query, initial, tick, onClear }: { query: string; initial?: EventPage; tick: number; onClear?: () => void }) {
@@ -619,21 +627,17 @@ function Timeline({ query, initial, tick, onClear }: { query: string; initial?: 
     dispatch({ type: 'load', before })
   }, [selected, page, pending, failed])
   const footer = <>
-    {failed && <p className="list-note" role="alert">{page ? 'older activity is unavailable.' : 'activity is unavailable.'}{' '}
-      <button type="button" className="text-action" onClick={loadMore}>retry</button>
-    </p>}
-    {!page && pending && <p className="list-note muted" role="status">loading activity…</p>}
-    {page?.next && !failed && <p className="list-note"><button type="button" className="button ghost" disabled={!!pending} onClick={loadMore}>
-      {pending ? 'loading older activity…' : 'show older'}
-    </button></p>}
+    {!page && pending && !failed && <p className="list-note muted" role="status">loading activity…</p>}
+    <ListMore label="show older" loading={page ? 'loading older activity…' : 'loading activity…'} onLoad={loadMore} more={moreState(page, !!pending, failed)} />
   </>
   return <>
     {page && page.events.length === 0 ? <p className="list-note muted" role="status">
       {onClear ? <>no activity matches.{' '}<button type="button" className="text-action" onClick={onClear}>clear filters</button></>
         : query ? 'no activity matches. try a different search or filter.' : 'no activity yet. events appear here after a source polls.'}
-    </p> : shown && shown.page.events.length > 0 && <ListDetail
-      // A new query's rows start at the top; the last query's rows stay, dimmed, until they arrive.
-      key={shown.query} busy={shown.query !== state.query}
+    </p> : <ListDetail
+      // A new query's rows start at the top; the last query's rows stay, dimmed, until they arrive. The list is there
+      // while the first page loads or fails too, so its footer (and focus on its retry) stays when the rows arrive.
+      key={shown?.query ?? state.query} busy={!!shown && shown.query !== state.query}
       items={items}
       group={event => dayLabel(event.occurred_at)}
       // The glyph is decoration; screen readers hear the kind word instead.
@@ -647,7 +651,6 @@ function Timeline({ query, initial, tick, onClear }: { query: string; initial?: 
       href={event => itemHref(event.url)}
       panel={(id, event) => <EventPanel key={id} id={id} item={event && { ...event, id: Number(id) }} />}
     >{footer}</ListDetail>}
-    {!items.length && footer}
   </>
 }
 
