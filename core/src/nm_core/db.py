@@ -75,7 +75,8 @@ def connect_file(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
 def transaction(
     db: sqlite3.Connection, *, write: bool = False
 ) -> Iterator[sqlite3.Connection]:
-    """BEGIN (BEGIN IMMEDIATE when write), commit on success, roll back on any error.
+    """BEGIN (BEGIN IMMEDIATE when write), commit on success, roll back on any error,
+    including a failed commit.
 
     Raises DatabaseBusy when SQLite reports BUSY or LOCKED.
     """
@@ -83,7 +84,7 @@ def transaction(
         db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         try:
             yield db
+            db.commit()
         except BaseException:
-            db.rollback()
+            db.rollback()  # also after a failed commit, so no half transaction stays open
             raise
-        db.commit()
