@@ -53,6 +53,7 @@ def test_gateway_proxies_only_service_api_before_web_app(tmp_path):
     assert config.startswith(
         "{\n\tauto_https off\n\tadmin off\n}\n\n"
         "http://:8080 {\n\tbind 127.0.0.1\n"
+        "\theader Content-Security-Policy \"frame-ancestors 'self'\"\n"
         "\t@encodable not path /artifacts/api/files/*/raw\n"
         "\tencode @encodable zstd gzip\n\troute {\n"
     )
@@ -118,6 +119,16 @@ def test_caddy_never_uses_achilles_or_serve_ports_for_pages(
         caddyfile([manifest("artifacts", "/artifacts", 8102)], 8080, tmp_path)
 
 
+def test_only_the_main_origin_denies_cross_origin_framing(tmp_path, monkeypatch):
+    monkeypatch.setenv("NM_PAGES_PORT", "8181")
+    monkeypatch.setenv("NM_PAGES_ORIGIN", "https://pages.test:10000")
+    config = caddyfile([manifest("artifacts", "/artifacts", 8102)], 8080, tmp_path)
+    main, pages = config.split("http://:8181 {")
+    assert "\theader Content-Security-Policy \"frame-ancestors 'self'\"\n" in main
+    assert "'self'\"" not in pages
+    assert "frame-ancestors https://pages.test" in pages
+
+
 CADDY = shutil.which("caddy")
 
 
@@ -146,6 +157,8 @@ def test_gateway_proxies_requests_with_tailnet_host(tmp_path, monkeypatch):
                 return
             payload = text if self.path.endswith(("/raw", "/files")) else body
             self.send_response(200)
+            if self.path.endswith("/raw"):
+                self.send_header("Content-Security-Policy", "sandbox")
             self.send_header("Content-Type", "text/plain")
             self.send_header("Content-Length", str(len(payload)))
             self.send_header("Accept-Ranges", "bytes")
@@ -226,15 +239,23 @@ def test_gateway_proxies_requests_with_tailnet_host(tmp_path, monkeypatch):
                     gzip = {"Accept-Encoding": "gzip"}
                     status, headers = request("/artifacts/api/files", gzip)
                     assert (status, headers["Content-Encoding"]) == (200, "gzip")
+                    framing = ["frame-ancestors 'self'"]
+                    assert headers.get_all("Content-Security-Policy") == framing
                     # A full raw download keeps its size and range support.
                     status, headers = request("/artifacts/api/files/7/raw", gzip)
                     assert status == 200 and "Content-Encoding" not in headers
                     assert headers["Content-Length"] == str(len(text))
                     assert headers["Accept-Ranges"] == "bytes"
+                    # The upstream policy is kept next to the gateway's.
+                    assert sorted(headers.get_all("Content-Security-Policy")) == [
+                        *framing,
+                        "sandbox",
+                    ]
                     status, received = request(probe, denied, port=pages_port)
                     assert status == 200
                     assert received["Referrer-Policy"] == "no-referrer"
                     assert len(received.get_all("Content-Security-Policy")) == 1
+                    assert "frame-ancestors 'self'" not in str(received)
                     path, forwarded = captured[-1]
                     assert path == probe and forwarded["X-NM-Pages"] == "1"
                     assert not any(key in forwarded for key in denied)
