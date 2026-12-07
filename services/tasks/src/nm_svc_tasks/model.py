@@ -373,7 +373,7 @@ def read_ticket_cursor(value: str) -> tuple[int, int, str, str, str]:
         raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4)).decode()
         if match := _TICKET_CURSOR.fullmatch(raw):
             return int(match[1]), int(match[2]), match[3], match[4], match[5]
-    except (ValueError, binascii.Error):
+    except ValueError, binascii.Error:
         pass
     raise TaskError(
         400,

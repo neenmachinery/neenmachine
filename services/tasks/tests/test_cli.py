@@ -1,11 +1,9 @@
 import json
 import os
 import shutil
-import socket
 import stat
 import subprocess
 import sys
-import time
 import unittest
 from collections import deque
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -13,11 +11,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 from unittest.mock import patch
-from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
 
+import pytest
 from nm_core.manifest import LOOPBACK, discover
-from nm_platform.render import caddyfile
+from nm_platform.scratch import scratch_gateway
 
 ROOT = Path(__file__).resolve().parents[3]
 CLI = ROOT / "web/public/tasks/cli"
@@ -45,6 +43,24 @@ ARC = {
     "version": 2,
     "progress": {"done": 1, "total": 3},
 }
+
+
+def batch(root_type, key, title):
+    """A trash batch as DELETE returns it, and what tk prints for it."""
+    entry = {
+        "id": "e" * 32,
+        "root_type": root_type,
+        "root_id": "f" * 32,
+        "deleted_at": STAMP,
+        "deleted_by": {"name": "zeta", "login": None},
+        "title": title,
+        "key": key,
+        "project": {"id": "1" * 32, "key": "NM", "name": "Machine"},
+        "counts": {"arcs": 0, "tickets": 0, "docs": 0},
+    }
+    return entry, {**entry, "restore": f"tk trash restore {'e' * 32}"}
+
+
 COMMENT = {
     "id": "b" * 32,
     "author": {"name": "zeta", "login": None},
@@ -215,14 +231,15 @@ class TestCLI(unittest.TestCase):
             self.expect(
                 "PATCH", "/projects/NM", author="zeta", body={"version": i, **body}
             )
-        refusal = self.tk("project", "rm", "NM", flags=["--server", self.url])
+        refusal = self.tk("project", "delete", "NM", flags=["--server", self.url])
         self.assertEqual((refusal.returncode, refusal.stdout), (2, ""))
         self.assertIn("--yes", refusal.stderr)
         self.assertIn("fix:", refusal.stderr)
         self.assertFalse(self.requests)
-        self.replies.extend([(200, {**PROJECT, "version": 10}), (204, None)])
+        trashed, printed = batch("project", "NM", "Machine")
+        self.replies.extend([(200, {**PROJECT, "version": 10}), (200, trashed)])
         self.assertEqual(
-            self.json_result(self.tk("project", "rm", "NM", "--yes")), {"deleted": "NM"}
+            self.json_result(self.tk("project", "delete", "NM", "--yes")), printed
         )
         self.expect("GET", "/projects/NM")
         self.expect("DELETE", "/projects/NM?version=10", author="zeta")
@@ -313,7 +330,12 @@ class TestCLI(unittest.TestCase):
         }
         changed = {**TICKET, **edits, "version": 4}
         self.replies.extend(
-            [(200, TICKET), (200, changed), (200, changed), (204, None)]
+            [
+                (200, TICKET),
+                (200, changed),
+                (200, changed),
+                (200, batch("ticket", "NM-12", "Ship tracker")[0]),
+            ]
         )
         self.assertEqual(
             self.json_result(
@@ -351,7 +373,8 @@ class TestCLI(unittest.TestCase):
             "PATCH", "/tickets/NM-12", author="zeta", body={"version": 3, **edits}
         )
         self.assertEqual(
-            self.json_result(self.tk("ticket", "delete", "NM-12")), {"deleted": "NM-12"}
+            self.json_result(self.tk("ticket", "delete", "NM-12")),
+            batch("ticket", "NM-12", "Ship tracker")[1],
         )
         self.expect("GET", "/tickets/NM-12")
         self.expect("DELETE", "/tickets/NM-12?version=4", author="zeta")
@@ -384,7 +407,10 @@ class TestCLI(unittest.TestCase):
             "body": "",
             "updated_at": "2026-12-01T12:10:00+00:00",
         }
-        self.replies.extend([(200, DOC), (200, updated), (200, updated), (204, None)])
+        trashed = batch("doc", None, "Modern design")[0]
+        self.replies.extend(
+            [(200, DOC), (200, updated), (200, updated), (200, trashed)]
+        )
         self.assertEqual(
             self.json_result(
                 self.tk(
@@ -405,7 +431,11 @@ class TestCLI(unittest.TestCase):
         )
         self.assertEqual(
             (output.returncode, output.stdout, output.stderr),
-            (0, f"deleted {DOC['id']}\n", ""),
+            (
+                0,
+                f"moved “Modern design” to trash. undo: tk trash restore {'e' * 32}\n",
+                "",
+            ),
         )
         self.expect("GET", path)
         self.expect(
@@ -414,7 +444,7 @@ class TestCLI(unittest.TestCase):
             author="zeta",
         )
 
-    def test_trash_commands_send_the_read_precondition_and_batch_ids(self):
+    def test_trash_commands_send_batch_ids(self):
         entry = {
             "id": "e" * 32,
             "root_type": "ticket",
@@ -426,17 +456,6 @@ class TestCLI(unittest.TestCase):
             "project": {"id": "1" * 32, "key": "NM", "name": "Machine"},
             "counts": {"arcs": 0, "tickets": 1, "docs": 0},
         }
-        self.replies.extend([(200, TICKET), (200, entry), (200, DOC), (200, entry)])
-        self.assertEqual(self.json_result(self.tk("ticket", "trash", "NM-12")), entry)
-        self.expect("GET", "/tickets/NM-12")
-        self.expect("POST", "/tickets/NM-12/trash?version=3", author="zeta")
-        self.json_result(self.tk("doc", "trash", DOC["id"]))
-        self.expect("GET", f"/docs/{DOC['id']}")
-        self.expect(
-            "POST",
-            f"/docs/{DOC['id']}/trash?updated_at=2026-12-01T12%3A00%3A00.123456Z",
-            author="zeta",
-        )
         self.replies.extend([(200, page(entry)), (200, entry), (204, None)])
         output = self.tk(
             "trash", "list", "--search", "ship", flags=["--server", self.url]
@@ -546,7 +565,7 @@ class TestCLI(unittest.TestCase):
                 (200, ARC),
                 (200, {**ARC, "version": 3}),
                 (200, {**ARC, "version": 3}),
-                (204, None),
+                (200, batch("arc", None, "Hosted")[0]),
                 (200, tickets(TICKET)),
                 (201, TICKET),
                 (200, TICKET),
@@ -617,9 +636,10 @@ class TestCLI(unittest.TestCase):
             author="zeta",
             body={"title": "Hosted", "description": "New", "version": 2},
         )
-        assert self.json_result(self.tk("arc", "delete", ARC["id"], "--yes")) == {
-            "deleted": ARC["id"]
-        }
+        assert (
+            self.json_result(self.tk("arc", "delete", ARC["id"]))
+            == batch("arc", None, "Hosted")[1]
+        )
         self.expect("GET", f"/arcs/{ARC['id']}")
         self.expect("DELETE", f"/arcs/{ARC['id']}?version=3", author="zeta")
 
@@ -644,7 +664,6 @@ class TestCLI(unittest.TestCase):
         before = len(self.requests)
         for command in (
             ("arc", "edit", ARC["id"]),
-            ("arc", "delete", ARC["id"]),
             ("ticket", "edit", "NM-12", "--arc", ARC["id"], "--no-arc"),
         ):
             assert self.json_result(self.tk(*command), 2)["code"] == "usage"
@@ -1058,65 +1077,27 @@ class TestCLI(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("caddy"), "requires the Caddy binary")
-def test_exact_cli_file_path_beats_spa_fallback(tmp_path):
+@pytest.mark.parametrize("route", ["tasks", "sync"])
+def test_exact_cli_file_path_beats_spa_fallback(tmp_path, route):
     dist = tmp_path / "web/dist"
-    (dist / "tasks").mkdir(parents=True)
+    (dist / route).mkdir(parents=True)
     # Stage the public file at the location Vite copies it, with a SPA fallback.
-    script = CLI.read_bytes()
-    (dist / "tasks/cli").write_bytes(script)
+    script = (ROOT / "web/public" / route / "cli").read_bytes()
+    (dist / route / "cli").write_bytes(script)
     html = b"<!doctype html><title>SPA fallback</title>"
     (dist / "index.html").write_bytes(html)
-    with socket.socket() as gateway_socket, socket.socket() as admin_socket:
-        gateway_socket.bind((LOOPBACK, 0))
-        admin_socket.bind((LOOPBACK, 0))
-        gateway_port = gateway_socket.getsockname()[1]
-        admin_port = admin_socket.getsockname()[1]
-    config = tmp_path / "Caddyfile"
-    env = {
-        "NM_CADDY_ADMIN_PORT": str(admin_port),
-        "XDG_CONFIG_HOME": str(tmp_path),
-        "XDG_DATA_HOME": str(tmp_path),
-    }
-    with patch.dict(os.environ, env):
-        config.write_text(caddyfile(discover(ROOT), gateway_port, tmp_path))
-    log = tmp_path / "caddy.log"
-    base = f"http://{LOOPBACK}:{gateway_port}/tasks"
     opener = build_opener(ProxyHandler({}))
     with (
-        log.open("wb") as output,
-        subprocess.Popen(
-            ["caddy", "run", "--config", str(config)],
-            env={**os.environ, **env},
-            stdout=output,
-            stderr=subprocess.STDOUT,
-        ) as caddy,
+        patch.dict(os.environ, {"NM_PAGES_ORIGIN": "https://example.test:10000"}),
+        scratch_gateway(discover(ROOT), tmp_path) as gateway,
     ):
-        try:
-            deadline = time.monotonic() + 5
-            while True:
-                try:
-                    with opener.open(base + "/cli", timeout=2) as response:
-                        assert response.status == 200
-                        assert response.headers.get_content_type() != "text/html"
-                        body = response.read()
-                    break
-                except URLError as exc:
-                    if (
-                        not isinstance(exc.reason, ConnectionRefusedError)
-                        or caddy.poll() is not None
-                        or time.monotonic() >= deadline
-                    ):
-                        raise AssertionError(log.read_text()) from exc
-                    time.sleep(0.05)
-            assert body.startswith(b"#!/usr/bin/env python3\n")
-            assert body == script
-            with opener.open(base, timeout=2) as response:
-                assert response.headers.get_content_type() == "text/html"
-                assert response.read() == html
-        finally:
-            caddy.terminate()
-            try:
-                caddy.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                caddy.kill()
-                caddy.wait(timeout=3)
+        base = f"http://{LOOPBACK}:{gateway.port}/{route}"
+        with opener.open(base + "/cli", timeout=2) as response:
+            assert response.status == 200
+            assert response.headers.get_content_type() != "text/html"
+            body = response.read()
+        assert body.startswith(b"#!/usr/bin/env python3\n")
+        assert body == script
+        with opener.open(base, timeout=2) as response:
+            assert response.headers.get_content_type() == "text/html"
+            assert response.read() == html

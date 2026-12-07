@@ -8,7 +8,8 @@ const listeners = createContext<Set<ActiveDraft> | null>(null)
 export const SessionDraftScope = listeners.Provider
 
 const active = new Map<string, ActiveDraft>()
-type ActiveDraft = { matches: (snapshot: string) => boolean; dirty: () => boolean; flush: () => void; clear: () => void }
+type ActiveDraft = { matches: (snapshot: string) => boolean; dirty: () => boolean; flush: () => void; clear: () => void
+  get(): unknown; save(fields: object, version: string): void }
 
 // One slot per entity. Keep the version in the record so a stale draft is discoverable.
 export const draftKey = (scope: 'publication' | 'task', route: string, entity: string) => `nm:${scope}:${JSON.stringify([route, entity])}`
@@ -89,6 +90,19 @@ export function useSessionDraft<T extends object>(key: string, read: () => Saved
     }
   }
   return { record, ...slot, submitted }
+}
+
+// Change a draft whether or not its form is open; a request that settles after leaving the form still lands in the slot.
+export function updateSessionDraft<T extends object>(key: string, read: () => Saved<T> | undefined, version: string, next: (current: Saved<T> | undefined) => T | undefined) {
+  const open = active.get(key)
+  const current = open ? open.get() as Saved<T> | undefined : read()
+  const value = next(current)
+  if (value === current) return
+  if (open) return value ? open.save(value, version) : open.clear()
+  try {
+    if (value) sessionStorage.setItem(key, JSON.stringify({ ...value, version, savedAt: Date.now() }))
+    else sessionStorage.removeItem(key)
+  } catch {}
 }
 
 export function useDraftBlocker(dirty: () => boolean, cleanPop = false) {

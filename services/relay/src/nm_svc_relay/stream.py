@@ -5,6 +5,7 @@ import json
 from contextlib import aclosing, suppress
 
 from anyio import CancelScope
+from nm_core.db import DatabaseBusy
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import StreamingResponse
 
@@ -91,10 +92,10 @@ class Notifier:
                     return
                 try:
                     event = query.result()
-                except RelayError as exc:
-                    if exc.code != "busy":
-                        return
+                except DatabaseBusy:
                     event = None
+                except RelayError:
+                    return
                 finally:
                     query = None
                 if event is not None:

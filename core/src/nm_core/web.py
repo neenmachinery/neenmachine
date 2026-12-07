@@ -1,11 +1,15 @@
 """Shared web setup for service apps: env loading, the request guard, and the revision."""
 
 import subprocess
+from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 
 from .config import load_env
+from .db import DatabaseBusy
+from .logging import configure_logging
 from .trust import RequestGuard
 
 # The workspace installs nm_core editable, so the source tree locates the repo.
@@ -13,16 +17,35 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 def install_guard(
-    app: FastAPI, *, origin_exempt_paths: frozenset[str] = frozenset()
+    app: FastAPI, service: str, *, origin_exempt_paths: frozenset[str] = frozenset()
 ) -> None:
-    """Load the repo .env and reject cross-origin or disallowed mutations.
+    """Load the repo .env, send nm_core logs to <service>.log from startup, reject
+    cross-origin or disallowed mutations, and map DatabaseBusy to 503 with Retry-After.
 
     Call once per app. For independently authenticated webhooks only, pass
     exact full paths in origin_exempt_paths to skip the browser-origin check
     (not the login check).
     """
     load_env(REPO_ROOT)
+    inner = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        configure_logging(service)
+        async with inner(app) as state:
+            yield state
+
+    app.router.lifespan_context = lifespan
     app.add_middleware(RequestGuard, origin_exempt_paths=origin_exempt_paths)
+    app.add_exception_handler(DatabaseBusy, _database_busy)
+
+
+async def _database_busy(request: Request, exc: DatabaseBusy) -> JSONResponse:
+    return JSONResponse(
+        {"code": "database_busy", "detail": str(exc)},
+        status_code=503,
+        headers={"Retry-After": "1", "Cache-Control": "no-store"},
+    )
 
 
 def _revision() -> str:
@@ -39,7 +62,7 @@ def _revision() -> str:
             ).stdout.strip()
             or "unknown"
         )
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         return "unknown"
 
 

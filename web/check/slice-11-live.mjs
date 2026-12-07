@@ -285,7 +285,7 @@ async function cell(context, origin, escaped, state, phone) {
     await waitForArtifactFolder(page, 'artifacts', rootPath)
   }
   state.step = 'search and clear'
-  const search = target(shell, 'searchbox', phone ? 'search file names in this folder' : 'search top-level file names')
+  const search = target(shell, 'searchbox', phone ? 'search file names in this folder' : 'search all file names')
   await search.fill('no-matching-artifact')
   await shell.getByText('no matches', { exact: true }).waitFor()
   await target(shell, 'button', 'clear search').click()

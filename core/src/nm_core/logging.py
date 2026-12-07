@@ -3,6 +3,8 @@
 import json
 import logging
 from datetime import UTC, datetime
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 
 from ._validation import service_slug
 from .config import log_dir
@@ -26,25 +28,36 @@ class _JsonFormatter(logging.Formatter):
         return json.dumps(entry)
 
 
+def private_log_dir() -> Path:
+    """Create log_dir() owner-only (0700), tightening an existing one; return it."""
+    directory = log_dir()
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    directory.chmod(0o700)
+    return directory
+
+
 def configure_logging(service: str) -> logging.Logger:
-    """Set up nm_core logs to stderr and <log_dir>/<service>.log; return a service logger.
+    """Send nm_core logs to a size-rotated <log_dir>/<service>.log; return a logger.
+
+    Only this file gets them, so each line is written once. Stderr (launchd's
+    <service>.err.log) keeps what the process prints outside these loggers, such as
+    uvicorn errors and crash tracebacks.
 
     Call once per process at startup, after loading .env. Do not log secrets.
     """
     service_slug(service)
-    directory = log_dir()
-    directory.mkdir(parents=True, exist_ok=True)
-    handlers = (
-        logging.FileHandler(directory / f"{service}.log", encoding="utf-8"),
-        logging.StreamHandler(),
+    handler = RotatingFileHandler(
+        private_log_dir() / f"{service}.log",
+        maxBytes=5 * 1024 * 1024,
+        backupCount=3,
+        encoding="utf-8",
     )
+    handler.setFormatter(_JsonFormatter())
     root = logging.getLogger("nm_core")
     root.setLevel(logging.INFO)
     root.propagate = False
-    for handler in root.handlers[:]:
-        root.removeHandler(handler)
-        handler.close()
-    for handler in handlers:
-        handler.setFormatter(_JsonFormatter())
-        root.addHandler(handler)
+    for old in root.handlers[:]:
+        root.removeHandler(old)
+        old.close()
+    root.addHandler(handler)
     return root.getChild(service)

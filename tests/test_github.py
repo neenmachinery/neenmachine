@@ -265,3 +265,20 @@ def test_user_events_rejects_login_path_injection(fake_gh):
     with pytest.raises(GitHubError, match="unexpected GitHub response"):
         user_events()
     assert [call.path for call in calls] == ["user"]
+
+
+def test_dotenv_token_reaches_gh_without_process_env(fake_gh, monkeypatch, tmp_path):
+    # doctor does not load .env into os.environ; the client must still use its token.
+    for name in ("GH_TOKEN", "GITHUB_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / ".env").write_text(
+        "NM_GITHUB_REPOS=example/repo\nGH_TOKEN=dotenv-test-token\n"
+    )
+    seen = []
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *args, env, **kwargs: seen.append(env) or response({"login": "x"}),
+    )
+    assert GitHub(Path.cwd()).credential_status() == "ok"
+    assert seen[0].get("GH_TOKEN") == "dotenv-test-token"

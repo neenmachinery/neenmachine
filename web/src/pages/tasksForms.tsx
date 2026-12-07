@@ -1,16 +1,28 @@
 import { Dialog } from '../Dialog'
-import { type FormEvent, type KeyboardEvent as KeyEvent, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type FormEvent, type KeyboardEvent as KeyEvent, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router'
 import { draftKey, hasSessionDraft, readSessionDraft, useDraftScope, useDraftUnload, useSessionDraft } from '../sessionDraft'
 import { Time } from '../Time'
 import { Markdown } from '../Markdown'
-import { ApiError, type Arc, arcStatuses, type ArcStatus, type Doc, failure, formatLinks, get, invalidField, isArc, isDoc, isPage, isProject, isTicket, type Page, parseLabels, parseLinks, priorities, type Priority, type Project, projectPath, request, type Status, statuses, type Ticket } from './tasksApi'
-import { pageSize, NEW, statusName, plural } from './tasksFilters'
+import { ApiError, type Arc, arcStatuses, type ArcStatus, type Doc, failure, formatLinks, get, invalidField, isArc, isDoc, isPage, isProject, isTicket, type Page, parseLabels, parseLinks, priorities, type Priority, type Project, projectPath, request, type Status, statuses, type Ticket, type TrashEntry } from './tasksApi'
+import { moveToTrash } from './tasksTrashQuery'
+import { pageSize, NEW, statusName, plural, taskTrashPath } from './tasksFilters'
+
+// Delete moves an item to Trash, so an item the API no longer finds is there: the way back is Trash, searched for `q`.
+export function RestoreFromTrash({ q }: { q: string }) {
+  return <Link to={`${taskTrashPath}&${new URLSearchParams({ q })}`}>restore it from trash</Link>
+}
+
+// What a link that finds nothing says: a typo or a purge also gives 404, so it does not claim the item was trashed.
+export function InTrashOrWrongLink({ what, q }: { what: ReactNode; q: string }) {
+  return <>{what} is in trash, or the link is wrong. <RestoreFromTrash q={q} /></>
+}
 
 // The state of a panel's writes: one pending request at a time, its error, and a stale-version conflict.
-export function useWrites(what: string, onGone: () => void) {
+// `trashQuery` finds the item (or its project) in Trash when a write finds it gone.
+export function useWrites(what: string, onGone: () => void, trashQuery: string) {
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState<ReactNode>('')
   const [conflict, setConflict] = useState<'changed' | 'reloaded' | null>(null)
   const form = useRef<HTMLFormElement>(null)
   const refusedField = useRef<unknown>(undefined)
@@ -29,7 +41,9 @@ export function useWrites(what: string, onGone: () => void) {
       if (error instanceof ApiError && error.code === 'stale_update') setConflict('changed')
       else if (error instanceof ApiError && error.status === 404 && error.code.endsWith('_not_found') && !form.current) onGone()
       else {
-        setError(error instanceof ApiError && error.status === 404 ? `this ${what} was deleted. copy your draft if you need it.` : failure(error))
+        setError(error instanceof ApiError && error.status === 404
+          ? <>this {error.code === 'project_not_found' ? 'project' : what} was moved to trash. copy your draft, or <RestoreFromTrash q={trashQuery} /> to save it.</>
+          : failure(error))
         refusedField.current = error
       }
     }
@@ -56,7 +70,6 @@ const draftFields = {
   project: ['key', 'name', 'description'],
   arc: ['title', 'description', 'status'],
   doc: ['title', 'body'],
-  comment: ['body'],
 } as const
 
 type DraftKind = keyof typeof draftFields
@@ -117,10 +130,10 @@ export function requireSaved(expected: boolean) {
 
 type ArcFields = { title: string; description: string; status: ArcStatus }
 export function ArcForm({ arc, project, busy, error, formRef, onSubmit, onCancel, onSaved }: {
-  arc?: Arc; project: Project; busy?: boolean; error?: string; formRef?: RefObject<HTMLFormElement | null>
+  arc?: Arc; project: Project; busy?: boolean; error?: ReactNode; formRef?: RefObject<HTMLFormElement | null>
   onSubmit?: (fields: ArcFields, clear: () => void) => void; onCancel?: () => void; onSaved?: (arc: Arc) => void
 }) {
-  const writes = useWrites('arc', () => {})
+  const writes = useWrites('arc', () => {}, project.key)
   const draft = useTaskDraft('arc', arc?.id ?? `new:${project.key}`, arc?.version ?? 'new',
     { title: arc?.title ?? '', description: arc?.description ?? '', status: arc?.status ?? 'planned' })
   const { description } = draft.values
@@ -161,39 +174,38 @@ export function ArcForm({ arc, project, busy, error, formRef, onSubmit, onCancel
   </form>
 }
 
-// The permanent delete: a modal that names what goes with the project, from the loaded counts, and sends the
+// Delete moves the project to Trash: a modal that names what goes with it, from the loaded counts, and sends the
 // loaded version. When the project changed meanwhile, the API refuses; the dialog shows the new counts to confirm again.
-export function DeleteProject({ project, onClose, onDeleted, onChanged }: { project: Project; onClose: () => void; onDeleted: () => void; onChanged: (project: Project) => void }) {
+export function DeleteProject({ project, onClose, onDeleted, onChanged }: { project: Project; onClose: () => void; onDeleted: (entry: TrashEntry) => void; onChanged: (project: Project) => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [changed, setChanged] = useState(false)
-  async function remove(deleted: () => void) {
+  async function remove(complete: (afterClose: () => void) => void) {
     setBusy(true)
     setError('')
     try {
-      await request('DELETE', `${projectPath(project.key)}?version=${project.version}`, null)
-      deleted()
+      const entry = await moveToTrash(`${projectPath(project.key)}?version=${project.version}`)
+      complete(() => onDeleted(entry))
       return
     } catch (error) {
       if (error instanceof ApiError && error.code === 'stale_update' && isProject(error.current)) {
         onChanged(error.current as Project)
         setChanged(true)
-      } else if (error instanceof ApiError && error.code === 'project_not_found') return deleted()
-      else setError(failure(error))
+      } else setError(failure(error))
     }
     setBusy(false)
   }
-  return <Dialog open title={`delete project ${project.key}?`} intent="danger" onOpenChange={onClose} busy={busy}
+  return <Dialog open title={`move project ${project.key} to trash?`} intent="danger" onOpenChange={onClose} busy={busy}
     description={<>
-      <p><strong>{plural(project.ticket_count, 'ticket')}, {plural(project.arc_count, 'arc')}, and {plural(project.doc_count, 'doc')}</strong> will be permanently deleted, with their comments.</p>
-      <p className="muted">this cannot be undone. the key {project.key} cannot be used again. to hide the project but keep its content, archive it.</p>
+      <p><strong>{plural(project.ticket_count, 'ticket')}, {plural(project.arc_count, 'arc')}, and {plural(project.doc_count, 'doc')}</strong>, with their comments, move to trash with it.</p>
+      <p className="muted">you can undo this, or restore the project from trash. to hide the project but keep it in place, archive it.</p>
     </>}>
     {(cancel, complete) => <>
       {changed && <p className="tasks-conflict" role="alert">this project changed since you opened it. check the counts again.</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
-      <div className="tasks-actions">
+      <div className="tasks-actions tasks-commands">
         {cancel}
-        <button type="button" className="button danger" disabled={busy} onClick={() => void remove(() => complete(onDeleted))}>{busy ? 'deleting…' : `delete ${project.key}`}</button>
+        <button type="button" className="button danger" disabled={busy} onClick={() => void remove(complete)}>{busy ? 'moving…' : `move ${project.key} to trash`}</button>
       </div>
     </>}
   </Dialog>
@@ -201,11 +213,11 @@ export function DeleteProject({ project, onClose, onDeleted, onChanged }: { proj
 
 // Create (no `project`) or edit a project. The key is fixed once created.
 export function ProjectForm({ project, busy, error, formRef, onSubmit, onCancel, onSaved }: {
-  project?: Project; busy?: boolean; error?: string; formRef?: RefObject<HTMLFormElement | null>
+  project?: Project; busy?: boolean; error?: ReactNode; formRef?: RefObject<HTMLFormElement | null>
   onSubmit?: (fields: { name: string; description: string }, clear: () => void) => void; onCancel?: () => void; onSaved?: (project: Project) => void
 }) {
   // Create runs its own request; edit hands the fields to the panel, which owns the version.
-  const writes = useWrites('project', () => {})
+  const writes = useWrites('project', () => {}, project?.key ?? '')
   const draft = useTaskDraft('project', project?.key ?? 'new', project?.version ?? 'new',
     { key: project?.key ?? '', name: project?.name ?? '', description: project?.description ?? '' })
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -273,10 +285,10 @@ export type TicketFields = { title: string; body: string; status: Status; priori
 
 // Create (with a project choice) or edit a ticket.
 export function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, arcError, busy, gone, error, formRef, onSubmit, onCancel, onSaved }: {
-  ticket?: Ticket; projects?: Project[]; project?: string; arcs?: Arc[]; arc?: string; arcError?: string; busy?: boolean; gone?: boolean; error?: string; formRef?: RefObject<HTMLFormElement | null>
+  ticket?: Ticket; projects?: Project[]; project?: string; arcs?: Arc[]; arc?: string; arcError?: string; busy?: boolean; gone?: boolean; error?: ReactNode; formRef?: RefObject<HTMLFormElement | null>
   onSubmit?: (fields: TicketFields, clear: () => void) => void; onCancel?: () => void; onSaved?: (ticket: Ticket) => void
 }) {
-  const writes = useWrites('ticket', () => {})
+  const writes = useWrites('ticket', () => {}, project ?? '')
   const firstProject = projects?.some(({ key }) => key === project) ? project! : projects?.[0]?.key
   const initialProject = firstProject ?? ticket?.project.key ?? ''
   const startingArc = arc && arc !== 'none' && initialArcs?.some(({ id }) => id === arc) ? arc : ticket?.arc?.id ?? ''
@@ -384,10 +396,10 @@ export function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, 
 
 // Create (in `project`) or edit a doc: a title and a markdown body with a preview.
 export function DocForm({ doc, project, busy, error, formRef, onSubmit, onCancel, onSaved }: {
-  doc?: Doc; project?: string; busy?: boolean; error?: string; formRef?: RefObject<HTMLFormElement | null>
+  doc?: Doc; project?: string; busy?: boolean; error?: ReactNode; formRef?: RefObject<HTMLFormElement | null>
   onSubmit?: (fields: { title: string; body: string }, clear: () => void) => void; onCancel?: () => void; onSaved?: (doc: Doc) => void
 }) {
-  const writes = useWrites('doc', () => {})
+  const writes = useWrites('doc', () => {}, project ?? '')
   const draft = useTaskDraft('doc', doc?.id ?? `new:${project}`, doc?.updated_at ?? 'new', { title: doc?.title ?? '', body: doc?.body ?? '' })
   const { body } = draft.values
   const [preview, setPreview] = useState(false)

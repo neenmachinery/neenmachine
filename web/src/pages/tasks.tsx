@@ -4,14 +4,15 @@ import { type MouseEvent, useCallback, useEffect, useLayoutEffect, useRef } from
 import { data, Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useLocation, useNavigation, useNavigationType, useRevalidator, useSearchParams } from 'react-router'
 import { selectId } from '../ListDetail'
 import { notice } from '../notice'
-import { FilterMenu, type Option, PageHeader, SearchField, Select } from '../ui'
+import { type Option, PageHeader, SearchField, useDesktop } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
-import { ApiError, type Arc, type Doc, get, type ChangePage, isArc, isChangePage, isDoc, isPage, isProject, type Page, type Project, projectPath, query } from './tasksApi'
-import { type View, TaskViewSwitcher, pageSize, NEW, isTicketView, statusName, readFilters, ticketListPath, statusOptions, priorityOptions, plural, LabelFilter, Choices } from './tasksFilters'
+import { ApiError, type Arc, type Doc, get, type ChangePage, isArc, isChangePage, isDoc, isPage, isProject, type Page, type Project, projectPath, query, type TrashEntry } from './tasksApi'
+import { type View, TaskViewSwitcher, TicketFilters, pageSize, NEW, isTicketView, statusName, readFilters, ticketListPath, plural } from './tasksFilters'
 import { hasTaskDraft, TaskDraftGuard } from './tasksForms'
 import { SessionDraftScope, useDraftScope } from '../sessionDraft'
 import { Projects, Tickets, Docs } from './tasksLists'
 import { TasksTrash } from './tasksTrash'
+import { focusIn, offerUndo } from './tasksTrashQuery'
 
 // A list that cannot exist (docs without a project) or whose project is gone is null.
 async function orMissing<T>(load: Promise<T>, codes = ['project_not_found']): Promise<T | null> {
@@ -87,6 +88,7 @@ export function Component() {
 
 function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loader>>, { trash: false }> }) {
   const drafts = useDraftScope()
+  const desktop = useDesktop()
   const { filters } = data
   const [, setParams] = useSearchParams()
   const navigation = useNavigation()
@@ -162,10 +164,27 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
     select(id)
     void revalidate()
   }
-  const deleted = (text: string) => {
-    notice.success(text)
+  const afterClose = useRef<(() => void) | null>(null)
+  const selected = new URLSearchParams(useLocation().search).has('id')
+  useEffect(() => {
+    if (selected || !afterClose.current) return
+    const run = afterClose.current
+    afterClose.current = null
+    run()
+  }, [selected])
+  // A delete moves the item to Trash: its row leaves the list, focus goes to the row that takes its place (or the list),
+  // and undo brings the row back and focus to it.
+  const settle = () => Promise.all([refreshTickets(client), refreshRoute()])
+  const deleted = (entry: TrashEntry) => {
+    const id = entry.key ?? entry.root_id
+    const rows = [...main.current?.querySelectorAll<HTMLElement>('.list-column .rows [data-id]') ?? []]
+    const at = rows.findIndex((row) => row.dataset.id === id)
+    const next = at < 0 ? undefined : (rows[at + 1] ?? rows[at - 1])?.dataset.id
+    const row = (id?: string) => id ? [`.rows [data-id="${CSS.escape(id)}"]`] : []
+    // The refresh waits for the panel to close, so it does not read (or cancel a read of) the item it just moved.
+    afterClose.current = () => void settle().then(() => focusIn('.list-column', ...row(next)))
     select(null)
-    void revalidate()
+    offerUndo(entry, () => void settle().then(() => focusIn('.list-column', ...row(id))))
   }
 
   const { view, project } = filters
@@ -178,7 +197,7 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
   const projectOptions = pickable.map(({ key, name, archived }) => ({ value: key, label: archived ? `${name} (archived)` : name, hint: key }))
   const viewUrl = (name: View) => `/tasks?${query({ view: name, project: name === 'projects' ? undefined : project })}`
   const arcOptions: Option[] = (data.arcs ?? []).map(({ id, title, status }) => ({ value: id, label: title, hint: statusName(status) }))
-  const newLabel = { projects: 'new project', tickets: 'new ticket', docs: 'new doc' }[listName]
+  const noun = { projects: 'project', tickets: 'ticket', docs: 'doc' }[listName]
   const pending = navigation.state === 'loading' && navigation.location.pathname === '/tasks'
   const missing = view === 'docs' && project && !data.list
 
@@ -193,35 +212,18 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
           {tickets && changes.updates > 0 && <button ref={keepFocus} type="button" className="button" onClick={showUpdates}>{plural(changes.updates, 'update')}</button>}
         </span>
         <nav className="tasks-views" aria-label="views">
-          <TaskViewSwitcher filters={filters} />
+          {desktop && <TaskViewSwitcher filters={filters} />}
           {(['projects', 'docs'] as const).map(name => <Link key={name} className="button ghost" to={viewUrl(name)} aria-current={name === view ? 'page' : undefined}>{name}</Link>)}
         </nav>
         {(view !== 'docs' || (current && !missing)) && (
-          <button ref={createOpener} type="button" className="button primary" onClick={() => setParams((current) => selectId(current, NEW), { preventScrollReset: true })}>{newLabel}</button>
+          <button ref={createOpener} type="button" className="button primary" onClick={() => setParams((current) => selectId(current, NEW), { preventScrollReset: true })}
+            aria-label={`new ${noun}`}>{desktop ? `new ${noun}` : 'new'}</button>
         )}
       </PageHeader>
 
       <div className="filter-bar" role="search" aria-label={listName}>
-        {view !== 'projects' && (
-          <div className="tasks-project-filter"><Select label="project" value={project} onValueChange={(key) => setFilter({ project: key, arc: null, id: null, tab: null })}
-            placeholder={view === 'docs' ? 'choose a project' : 'all active projects'} options={tickets ? [{ value: '', label: 'all active projects' }, ...projectOptions] : projectOptions} /></div>
-        )}
-        {tickets && <>
-          <div className="tasks-ticket-choices">
-            <Choices label="status" all={statusOptions} value={filters.status} onChange={(value) => setFilter({ status: value.join(',') })} />
-            <Choices label="priority" all={priorityOptions} value={filters.priority} onChange={(value) => setFilter({ priority: value.join(',') })} />
-          </div>
-          {project && <span className="tasks-arc-filter"><FilterMenu label="arc" value={filters.arc} active={!!filters.arc}
-            onChange={(arc) => setFilter({ arc, id: null, tab: null })}
-            options={[{ value: '', label: 'all arcs' }, { value: 'none', label: 'unassigned' }, ...arcOptions]} /></span>}
-          <LabelFilter key={filters.labels.join(',')} value={filters.labels} onChange={(labels) => setFilter({ label: labels })} />
-          {(project || filters.arc || filters.status.length > 0 || filters.priority.length > 0 || filters.labels.length > 0) && (
-            <button type="button" className="button ghost filter-clear" onClick={(event) => {
-              event.currentTarget.parentElement?.querySelector('button')?.focus()
-              setFilter({ project: null, arc: null, status: null, priority: null, label: null, id: null, tab: null })
-            }}>clear</button>
-          )}
-        </>}
+        {!desktop && <TaskViewSwitcher filters={filters} />}
+        <TicketFilters filters={filters} listName={listName} projectOptions={projectOptions} arcOptions={arcOptions} setFilter={setFilter} />
         {view === 'projects' && (
           <button type="button" className="button ghost toggle" aria-pressed={filters.archived} onClick={() => setFilter({ archived: filters.archived ? null : 'all' })}>include archived</button>
         )}
@@ -231,11 +233,11 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
       </div>
 
       {view === 'projects' && <Projects backFocus={createOpener} data={data.list as Page<Project>} path={data.path} q={filters.q}
-        onCreated={(project) => created(project.key, `created project ${project.key}.`)} onDeleted={(key) => deleted(`deleted project ${key}.`)} onChanged={() => void revalidate()} />}
+        onCreated={(project) => created(project.key, `created project ${project.key}.`)} onDeleted={deleted} onChanged={() => void revalidate()} />}
       {tickets && <Tickets backFocus={createOpener} path={data.path} filters={filters} projects={active} arcs={data.arcs} anchor={anchor}
-        onCreated={(ticket) => created(ticket.key, `created ${ticket.key}.`)} onDeleted={(key) => deleted(`deleted ${key}.`)} onChanged={() => void revalidate()} />}
+        onCreated={(ticket) => created(ticket.key, `created ${ticket.key}.`)} onDeleted={deleted} onChanged={() => void revalidate()} />}
       {view === 'docs' && <Docs backFocus={createOpener} data={data.list as Page<Doc> | null} path={data.path} filters={filters} project={current} missing={!!missing}
-        onCreated={(doc) => created(doc.id, `created ${doc.title}.`)} onDeleted={(title) => deleted(`deleted ${title}.`)} onChanged={() => void revalidate()} />}
+        onCreated={(doc) => created(doc.id, `created ${doc.title}.`)} onDeleted={deleted} onChanged={() => void revalidate()} />}
     </main>
     <TaskDraftGuard {...drafts} />
     </SessionDraftScope>

@@ -4,7 +4,7 @@ import { Dialog, openDialog } from '../Dialog'
 import { ListDetail } from '../ListDetail'
 import { SkeletonBody } from '../Skeleton'
 import { Time } from '../Time'
-import { PageHeader, StateMessage } from '../ui'
+import { Button, PageHeader, StateMessage } from '../ui'
 import { CopyButton, shellQuote } from './artifactCommands'
 import { slugPattern, type Collection, type Join, type Machine, type Token } from './relayApi'
 import type { Bubble, Conversation } from './relayConversations'
@@ -52,12 +52,14 @@ const MessageBubble = memo(function MessageBubble({ bubble }: { bubble: Bubble }
   </li>
 })
 
+// One button for the load and its retry, so focus stays on it when a retry succeeds.
 function HistoryAction({ relay, name, label }: { relay: Relay; name: Collection; label?: string }) {
-  if (relay.data?.olderError === name) return <div className="relay-feedback" role="alert">
-    <span>could not load older {name === 'enrollment-tokens' ? 'tokens' : name}.</span>
-    <button type="button" className="button" disabled={!relay.canWrite || relay.fetching} onClick={() => relay.older(name)}>retry</button>
+  const failed = relay.data?.olderError === name
+  if (!failed && !label) return null
+  return <div className={failed ? 'relay-feedback' : 'relay-more'}>
+    {failed && <span role="alert">could not load older {name === 'enrollment-tokens' ? 'tokens' : name}.</span>}
+    <Button className={failed ? undefined : 'ghost'} disabled={!relay.canWrite} busy={relay.fetching} onClick={() => relay.older(name)}>{failed ? 'retry' : label}</Button>
   </div>
-  return label ? <button type="button" className="button ghost relay-more" disabled={!relay.canWrite || relay.fetching} onClick={() => relay.older(name)}>{label}</button> : null
 }
 
 function DetailStatus({ relay }: { relay: Relay }) {
@@ -236,7 +238,7 @@ export function Component() {
   const open = (action: 'enroll' | Credential) => setDialog({ action, scope: location.key })
   const unavailable = !relay.online || relay.failed
   const currentDialog = dialog?.scope === location.key && relay.data !== null ? dialog.action : undefined
-  const retry = <button type="button" className="button" disabled={!relay.online || relay.fetching} onClick={relay.retry}>refresh relay</button>
+  const retry = <Button disabled={!relay.online} busy={relay.fetching} onClick={relay.retry}>refresh relay</Button>
   const viewContent = relay.data ? view === 'conversations' ? <Conversations relay={relay} /> : view === 'joins' ? <Joins relay={relay} /> : <Machines relay={relay} onRevoke={open} /> : null
   return <main className="relay">
     <title>relay · neenmachine</title>

@@ -7,10 +7,10 @@ from urllib.parse import urlencode
 
 import httpx2
 import pytest
+from nm_core.db import DatabaseBusy
 from nm_svc_board import collaboration
 from nm_svc_board import stream as transport
 from nm_svc_board.app import app
-from nm_svc_board.model import BoardError
 from test_board import AGENT, batch, rectangle
 
 pytestmark = pytest.mark.anyio
@@ -87,6 +87,13 @@ def parse_frame(frame):
     if "data" in fields:
         fields["data"] = json.loads(fields["data"])
     return fields
+
+
+async def next_event(take, timeout=3.0):
+    async with asyncio.timeout(timeout):
+        while (frame := await take()) == ": heartbeat\n\n":
+            pass
+    return parse_frame(frame)
 
 
 async def work(client, path):
@@ -179,16 +186,12 @@ async def test_gap_replay_registration_race_and_reconnect(monkeypatch):
                 f"{path}/operations/{one['operation_id']}/undo", json={}
             )
             assert undone.status_code == 200
-            delta = parse_frame(await take())
-            if "event" not in delta:
-                delta = parse_frame(await take())
+            delta = await next_event(take)
             assert delta["data"]["elements"] == {"a": None}
             assert delta["data"]["summary"] == "undo: seed"
             done = await client.delete(path + "/presence/" + a, headers=AGENT)
             assert done.json() == {"presence_id": a, "done": True}
-            while (frame := await take()) == ": heartbeat\n\n":
-                pass
-            assert parse_frame(frame)["data"]["kind"] == "remove"
+            assert (await next_event(take))["data"]["kind"] == "remove"
             assert await take() == ""
         assert app.state.notifier.waiters == {}
 
@@ -233,7 +236,7 @@ async def test_database_busy_poll_recovers_and_disconnect_during_query_cleans(
             nonlocal attempt
             attempt += 1
             if attempt == 1:
-                raise BoardError(503, "database_busy", "busy")
+                raise DatabaseBusy("busy")
             entered.set()
             assert release.wait(5)
             return original(*args)

@@ -18,7 +18,7 @@ def schedule_zone() -> ZoneInfo:
     if (name := os.environ.get("NM_TZ")) is not None:
         try:
             return ZoneInfo(name)
-        except (ValueError, ZoneInfoNotFoundError):
+        except ValueError, ZoneInfoNotFoundError:
             raise ValueError(
                 f"NM_TZ must name an IANA time zone, got {name!r}"
             ) from None

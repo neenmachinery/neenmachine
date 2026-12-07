@@ -1,55 +1,30 @@
 from asyncio import to_thread
-from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from pathlib import Path
-from threading import Event, Thread
 
 from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.responses import JSONResponse, StreamingResponse
-from nm_core.config import load_env
-from nm_core.logging import configure_logging
 from nm_core.manifest import load_manifest
-from nm_core.scheduler import run_scheduler
-from nm_core.web import install_guard
+from nm_core.scheduler import scheduled
+from nm_core.web import REPO_ROOT, install_guard
 
 from . import detail, image, linear, store
 from .model import KINDS
 
 KNOWN_KINDS = frozenset(kind for kinds in KINDS.values() for kind in kinds)
 
-repo = Path(__file__).resolve().parents[4]
-load_env(repo)
-manifest = load_manifest(repo / "services" / "activity" / "service.toml")
+manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    configure_logging(manifest.name)
     await to_thread(store.initialize)
-    stop = Event()
-    ready: Future[None] = Future()
-    scheduler = Thread(
-        target=run_scheduler,
-        args=(manifest, stop),
-        kwargs={"ready": ready},
-        daemon=True,
-    )
-    scheduler.start()
-    try:
-        await to_thread(ready.result, timeout=10)
-    except BaseException:
-        # Startup timed out or failed; do not wait for a stuck scheduler.
-        stop.set()
-        raise
-    try:
+    async with scheduled(manifest):
         yield
-    finally:
-        stop.set()
-        await to_thread(scheduler.join)
 
 
 app = FastAPI(lifespan=lifespan, openapi_url=None)
-install_guard(app)
+install_guard(app, manifest.name)
 
 
 @app.get(f"{manifest.route}/api/events")
@@ -87,7 +62,7 @@ def event_detail(id: str):
             {"event": None, "detail": None, "error": "Activity event not found"},
         )
     else:
-        status, payload = detail.resolve(event, repo)
+        status, payload = detail.resolve(event, REPO_ROOT)
     return JSONResponse(
         payload, status_code=status, headers={"Cache-Control": "no-store"}
     )
@@ -99,7 +74,7 @@ def event_image(id: str, url: str = Query(max_length=4096)):
         event = _stored_event(id)
         if event is None:
             raise image.ImageError(404, "Activity event not found")
-        content_type, length, chunks = image.fetch(event, url, repo)
+        content_type, length, chunks = image.fetch(event, url, REPO_ROOT)
     except image.ImageError as exc:
         return JSONResponse(
             {"error": exc.message},

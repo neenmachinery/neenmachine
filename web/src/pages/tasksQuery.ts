@@ -90,14 +90,15 @@ export function useTicketPages(path: string) {
 
 export const refreshTickets = (client: QueryClient) => client.invalidateQueries({ queryKey: root })
 
-type Change = { ticket: Ticket; fields: { status: Status } & Partial<Pick<Ticket, 'title' | 'body' | 'priority' | 'labels' | 'links'> & { arc_id: string | null }>; signal?: AbortSignal }
+type Change = { ticket: Ticket; fields: Partial<Pick<Ticket, 'status' | 'title' | 'body' | 'priority' | 'labels' | 'links'> & { arc_id: string | null }>; signal?: AbortSignal }
 
-export function ticketStatusChange(client: QueryClient) {
+// Every ticket write from the detail: each sent field shows at once and rolls back if the write is refused.
+export function ticketChange(client: QueryClient) {
   const ledger = patches(client)
   const match = ({ ticket }: Change) => ({ queryKey: root, predicate: (query: { queryKey: readonly unknown[] }) => {
     const [, kind, key] = query.queryKey
     if (kind === 'ticket') return key === ticket.key
-    // A status change may add a row to a filtered list in the same project that did not previously contain it.
+    // A change may add a row to a filtered list in the same project that did not previously contain it.
     const project = new URLSearchParams(String(key).split('?')[1]).get('project')
     return !project || project === ticket.project.key
   } })
@@ -106,7 +107,10 @@ export function ticketStatusChange(client: QueryClient) {
     networkMode: 'always',
     onMutate: async (change: Change) => {
       const canceled = client.cancelQueries(match(change), { silent: true, revert: true })
-      const patch = ledger.begin(change.ticket.id, { status: { before: change.ticket.status, optimistic: change.fields.status } })
+      // arc_id is sent as an id but shown as an arc object, so it waits for the server read.
+      const { arc_id: _, ...shown } = change.fields
+      const patch = ledger.begin(change.ticket.id, Object.fromEntries(Object.entries(shown).map(([field, optimistic]) =>
+        [field, { before: change.ticket[field as keyof typeof shown], optimistic }])))
       client.setQueriesData<Cached>(match(change), (data) => remap(data, (read) => ({ ...read, shown: project(client, read.raw, read.fence) })))
       await canceled
       return { patch }
@@ -163,8 +167,8 @@ export function ticketStatusChange(client: QueryClient) {
   })
 }
 
-export function useTicketStatusChange() {
-  return useMutation(ticketStatusChange(useQueryClient()))
+export function useTicketChange() {
+  return useMutation(ticketChange(useQueryClient()))
 }
 
 export const bulkLimit = 200
@@ -358,7 +362,7 @@ function mapRows(client: QueryClient, change: <T extends TicketSummary>(row: T) 
 }
 const remove = (client: QueryClient, id: string) => mapRows(client, (row) => row.id === id ? null : row)
 
-// Delete, trash and purge all take the entity out of every list.
+// Delete (from a rollback revision, which deletes hard), trash and purge all take the entity out of every list.
 const gone = ({ op }: TaskChange) => op === 'delete' || op === 'trash' || op === 'purge'
 
 type Batch = {

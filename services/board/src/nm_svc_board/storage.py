@@ -2,64 +2,27 @@
 
 import json
 import sqlite3
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
-from nm_core.db import connect
+from nm_core.db import connect, connect_file, transaction
 
 from .model import BoardError
 from .scene import identity_claims
 
-BUSY_TIMEOUT_MS = 5000
 
-
-def _connection(
-    database: Path | None = None, *, read_only: bool = False
-) -> sqlite3.Connection:
+def _connection(database: Path | None = None, *, read_only: bool = False):
     if database is None:
-        if read_only:
-            raise ValueError("read-only board connection requires a database path")
-        db = connect("board")
-    else:
-        mode = "ro" if read_only else "rw"
-        db = sqlite3.connect(f"{database.as_uri()}?mode={mode}", uri=True)
-    try:
-        db.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
-        db.execute("PRAGMA foreign_keys = ON")
-        if db.execute("PRAGMA foreign_keys").fetchone() != (1,):
-            raise BoardError(503, "board_database_unavailable", "foreign_keys")
-        db.row_factory = sqlite3.Row
-    except BaseException:
-        db.close()
-        raise
-    return db
+        return connect("board")
+    return connect_file(database, read_only=read_only)
 
 
 @contextmanager
-def _transaction(*, write: bool = False, connection=None):
-    try:
-        with (
-            closing(_connection()) if connection is None else nullcontext(connection)
-        ) as db:
-            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-            try:
-                yield db
-            except BaseException:
-                db.rollback()
-                raise
-            else:
-                db.commit()
-    except sqlite3.OperationalError as exc:
-        if getattr(exc, "sqlite_errorcode", 0) & 0xFF in (
-            sqlite3.SQLITE_BUSY,
-            sqlite3.SQLITE_LOCKED,
-        ):
-            raise BoardError(
-                503, "database_busy", "board database is busy; retry shortly."
-            ) from exc
-        raise
+def _transaction(*, write: bool = False):
+    with closing(_connection()) as db, transaction(db, write=write):
+        yield db
 
 
 def _now(previous: str | None = None) -> str:

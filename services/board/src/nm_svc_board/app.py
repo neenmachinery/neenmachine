@@ -11,7 +11,6 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
-from nm_core.logging import configure_logging
 from nm_core.web import install_guard
 from pydantic import BaseModel, ValidationError
 
@@ -36,7 +35,6 @@ MAX_INTEGER_DIGITS = len(str(MAX_INTEGER))
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    configure_logging("board")
     await to_thread(font_manifest)
     try:
         cleanup = await to_thread(migration.migrate)
@@ -59,7 +57,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan, openapi_url=None, redirect_slashes=False)
-install_guard(app)
+install_guard(app, "board")
 api = APIRouter(prefix="/board/api")
 board = APIRouter(prefix="/boards/{board_id}")
 
@@ -73,11 +71,7 @@ async def no_store(request: Request, call_next):
 
 @app.exception_handler(BoardError)
 async def board_error(request: Request, exc: BoardError):
-    return JSONResponse(
-        exc.body,
-        status_code=exc.status,
-        headers={"Retry-After": "1"} if exc.body["code"] == "database_busy" else None,
-    )
+    return JSONResponse(exc.body, status_code=exc.status)
 
 
 def _validation_detail(errors: list[dict]) -> str:
@@ -226,7 +220,7 @@ class RenderQuery(BaseModel, extra="forbid"):
 
 
 @app.get("/board/healthz")
-def healthz():
+async def healthz():
     return {"status": "ok"}
 
 

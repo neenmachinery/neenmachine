@@ -1,6 +1,6 @@
-import { type KeyboardEvent as KeyEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent as KeyEvent, type ReactNode, useEffect, useId, useMemo, useReducer, useRef, useState } from 'react'
 import { type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useSearchParams } from 'react-router'
-import { ListDetail } from '../ListDetail'
+import { ListDetail, ListMore } from '../ListDetail'
 import { languageOf } from '../Code'
 import { Markdown } from '../Markdown'
 import type { DiffLine } from '../highlight'
@@ -128,6 +128,38 @@ export function seekMore({ selected, page, pending, failed, at, pages }: {
   if (!selected || !page?.next || pending || failed || pages >= 10 || page.events.some(({ id }) => String(id) === selected)) return
   if (at && Date.parse(page.events.at(-1)!.occurred_at) < Date.parse(at)) return
   return page.next
+}
+
+// The list for `query`. `shown` is the loaded page and the query it belongs to: while a new query loads, the last
+// query's rows stay on screen until the new first page replaces them. A response for another query is dropped, so an
+// old query can never replace a newer one.
+export type TimelineState = {
+  query: string
+  shown?: { query: string; page: EventPage }
+  pending: { before?: string } | null
+  failed: boolean
+}
+export type TimelineAction =
+  | { type: 'query'; query: string }
+  | { type: 'load'; before?: string }
+  | { type: 'loaded'; query: string; before?: string; page: EventPage }
+  | { type: 'failed'; query: string }
+  | { type: 'refreshed'; query: string; page: EventPage }
+
+export function timeline(state: TimelineState, action: TimelineAction): TimelineState {
+  const current = state.shown?.query === state.query ? state.shown.page : undefined
+  switch (action.type) {
+    case 'query': return action.query === state.query ? state : { ...state, query: action.query, pending: {}, failed: false }
+    // `failed` stays until a load succeeds, so the retry button stays (busy) while it retries.
+    case 'load': return { ...state, pending: { before: action.before } }
+    case 'loaded': return action.query !== state.query ? state : {
+      ...state, pending: null, failed: false,
+      shown: { query: action.query, page: action.before && current ? { ...action.page, events: [...current.events, ...action.page.events] } : action.page },
+    }
+    // A failed new query drops the last query's rows: they do not match the filters on screen.
+    case 'failed': return action.query !== state.query ? state : { ...state, pending: null, failed: true, shown: current && state.shown }
+    case 'refreshed': return action.query !== state.query || !current ? state : { ...state, shown: { query: state.query, page: mergeNewest(action.page, current) } }
+  }
 }
 
 async function loadSources(signal: AbortSignal) {
@@ -537,45 +569,51 @@ function DetailView({ detail, markdown }: { detail: Detail; markdown: Context })
   }
 }
 
+// The footer button: none while the first page loads, then show older, its load, a retry, and none at the end.
+function moreState(page: EventPage | undefined, pending: boolean, failed: boolean) {
+  if (pending) return page || failed ? 'loading' : 'done'
+  if (failed) return page ? 'older activity is unavailable.' : 'activity is unavailable.'
+  return page?.next ? 'idle' : 'done'
+}
+
 // `tick` changes once a minute while the page is visible: the newest rows are fetched again and put
 // in front of the loaded ones, so selection and scroll stay.
 function Timeline({ query, initial, tick, onClear }: { query: string; initial?: EventPage; tick: number; onClear?: () => void }) {
-  const [page, setPage] = useState(initial)
-  const [pending, setPending] = useState<{ before?: string } | null>(initial ? null : {})
-  const [failed, setFailed] = useState(false)
+  const [state, dispatch] = useReducer(timeline, null, () => ({ query, shown: initial && { query, page: initial }, pending: initial ? null : {}, failed: false }))
   const refreshed = useRef(tick)
+  if (state.query !== query) {
+    // The new query's first page is fetched now: the next refresh waits for the next tick.
+    refreshed.current = tick
+    dispatch({ type: 'query', query })
+  }
+  const { pending, failed, shown } = state
+  const page = shown?.query === state.query ? shown.page : undefined
 
   useEffect(() => {
     if (tick === refreshed.current || !page || pending) return
     refreshed.current = tick
     const controller = new AbortController()
     // A failed refresh keeps the loaded rows; the next tick tries again.
-    void loadEvents(query, controller.signal).then(fresh => setPage(loaded => loaded && mergeNewest(fresh, loaded)), () => {})
+    void loadEvents(state.query, controller.signal).then(fresh => dispatch({ type: 'refreshed', query: state.query, page: fresh }), () => {})
     return () => controller.abort()
-  }, [tick, query, page, pending])
+  }, [tick, state.query, page, pending])
 
   useEffect(() => {
     if (!pending) return
     const controller = new AbortController()
+    const { query } = state
     void loadEvents(query, controller.signal, pending.before).then(next => {
-      if (controller.signal.aborted) return
-      setPage(previous => pending.before && previous ? { ...next, events: [...previous.events, ...next.events] } : next)
-      setPending(null)
+      if (!controller.signal.aborted) dispatch({ type: 'loaded', query, before: pending.before, page: next })
     }).catch(() => {
-      if (controller.signal.aborted) return
-      setFailed(true)
-      setPending(null)
+      if (!controller.signal.aborted) dispatch({ type: 'failed', query })
     })
     return () => controller.abort()
-  }, [query, pending])
+  }, [state.query, pending])
 
-  function loadMore() {
-    setFailed(false)
-    setPending({ before: page?.next ?? undefined })
-  }
+  const loadMore = () => dispatch({ type: 'load', before: page?.next ?? undefined })
 
   // Same rows for a selection move, so the list does not redo its rows and day groups.
-  const items = useMemo(() => page?.events.map(event => ({ ...event, id: String(event.id) })) ?? [], [page?.events])
+  const items = useMemo(() => shown?.page.events.map(event => ({ ...event, id: String(event.id) })) ?? [], [shown?.page.events])
 
   // A link to an event below the loaded rows: load older pages until its row is in the list, so the row shows selected
   // and j/k go on from it.
@@ -586,22 +624,20 @@ function Timeline({ query, initial, tick, onClear }: { query: string; initial?: 
     const before = seekMore({ selected, page, pending: !!pending, failed, at: selected ? details.get(selected)?.event?.occurred_at : undefined, pages: seek.current.pages })
     if (!before) return
     seek.current.pages++
-    setPending({ before })
+    dispatch({ type: 'load', before })
   }, [selected, page, pending, failed])
   const footer = <>
-    {failed && <p className="list-note" role="alert">{page ? 'older activity is unavailable.' : 'activity is unavailable.'}{' '}
-      <button type="button" className="text-action" onClick={loadMore}>retry</button>
-    </p>}
-    {!page && pending && <p className="list-note muted" role="status">loading activity…</p>}
-    {page?.next && !failed && <p className="list-note"><button type="button" className="button ghost" disabled={!!pending} onClick={loadMore}>
-      {pending ? 'loading older activity…' : 'show older'}
-    </button></p>}
+    {!page && pending && !failed && <p className="list-note muted" role="status">loading activity…</p>}
+    <ListMore label="show older" loading={page ? 'loading older activity…' : 'loading activity…'} onLoad={loadMore} more={moreState(page, !!pending, failed)} />
   </>
   return <>
-    {page && (page.events.length === 0 ? <p className="list-note muted" role="status">
+    {page && page.events.length === 0 ? <p className="list-note muted" role="status">
       {onClear ? <>no activity matches.{' '}<button type="button" className="text-action" onClick={onClear}>clear filters</button></>
         : query ? 'no activity matches. try a different search or filter.' : 'no activity yet. events appear here after a source polls.'}
     </p> : <ListDetail
+      // A new query's rows start at the top; the last query's rows stay, dimmed, until they arrive. The list is there
+      // while the first page loads or fails too, so its footer (and focus on its retry) stays when the rows arrive.
+      key={shown?.query ?? state.query} busy={!!shown && shown.query !== state.query}
       items={items}
       group={event => dayLabel(event.occurred_at)}
       // The glyph is decoration; screen readers hear the kind word instead.
@@ -614,8 +650,7 @@ function Timeline({ query, initial, tick, onClear }: { query: string; initial?: 
       </>}
       href={event => itemHref(event.url)}
       panel={(id, event) => <EventPanel key={id} id={id} item={event && { ...event, id: Number(id) }} />}
-    >{footer}</ListDetail>)}
-    {!page?.events.length && footer}
+    >{footer}</ListDetail>}
   </>
 }
 
@@ -693,7 +728,7 @@ export function Component() {
       }}>clear</button>}
       <SearchField value={search} onChange={setSearch} label="search titles" placeholder="search titles" />
     </div>
-    <Timeline key={filter} query={filter} tick={tick} initial={filter === initialQuery && tick === 0 ? initial : undefined}
+    <Timeline query={filter} tick={tick} initial={filter === initialQuery ? initial : undefined}
       onClear={source || kind !== keyActivity || q ? () => {
         // The button goes away with the empty state: focus moves to the first filter, not the page.
         filterBar.current?.querySelector('button')?.focus()

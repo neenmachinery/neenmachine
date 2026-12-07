@@ -1,4 +1,5 @@
 import asyncio
+import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -11,6 +12,7 @@ from zipfile import ZipFile
 import pytest
 from fastapi.testclient import TestClient
 from nm_svc_artifacts.app import app
+from nm_svc_artifacts.page_manifest import SNIFF_BYTES, raster_type
 from nm_svc_artifacts.pages import PagePublisher
 
 _FILES = "/artifacts/api/files"
@@ -294,6 +296,31 @@ def test_folder_conflicts_and_moves(artifacts):
     assert client.delete(url).status_code == 200
 
 
+def test_exclude_drops_a_folder_subtree_from_listings(artifacts):
+    client, _ = artifacts
+    scratch = create_folder(client, "scratch")
+    parent = scratch["id"]
+    for name in "mab":
+        parent = create_folder(client, name, parent)["id"]
+    for folder in (scratch["id"], parent):
+        response = client.post(
+            _FILES, params={"folder": folder}, files={"file": ("s", b"s")}
+        )
+        assert response.status_code == 201
+    kept = [upload(client, "two", b"2"), upload(client, "one", b"1")][::-1]
+    listing = client.get(_FILES, params={"exclude": scratch["id"]}).json()
+    assert (listing["items"], listing["total"]) == (kept, 2)
+    everywhere = {"everywhere": "1", "q": "s", "exclude": scratch["id"]}
+    assert client.get(_FILES, params=everywhere).json()["total"] == 0
+
+    gone = create_folder(client, "gone")
+    assert client.delete(f"{_FOLDERS}/{gone['id']}").status_code == 200
+    for exclude in ("0" * 32, gone["id"]):
+        response = client.get(_FILES, params={"exclude": exclude})
+        assert response.status_code == 404
+        assert response.json() == {"detail": "Folder not found"}
+
+
 @pytest.mark.parametrize("extra_columns", [False, True], ids=["current", "additive"])
 def test_upload_and_move_between_folders(artifacts, extra_columns):
     client, root = artifacts
@@ -451,6 +478,176 @@ def snapshot_bytes(root, token):
         }
 
 
+_NO_METADATA = {
+    "subtitle": None,
+    "kind": None,
+    "tags": [],
+    "duration_sec": None,
+    "reading_time_min": None,
+    "author": None,
+    "source_ticket": None,
+    "cover_url": None,
+}
+_PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 24
+_JPEG = b"\xff\xd8\xff\xe0" + b"\0" * 24
+
+
+def manifest(**fields):
+    return json.dumps({"schema": 1} | fields).encode()
+
+
+def test_page_json_metadata_cover_and_replace(artifacts):
+    client, root = artifacts
+    response = client.post(
+        _PAGES,
+        files={
+            "file": page_zip(
+                ("index.html", b"lesson"),
+                ("poster.png", _PNG),
+                (
+                    "page.json",
+                    manifest(
+                        title=" Shear Proof ",
+                        subtitle="A visual proof",
+                        kind="video",
+                        cover="poster.png",
+                        tags=["Geometry", "manim", "MANIM"],
+                        duration_sec=245,
+                        reading_time_min=4,
+                        author="zeta/math-tutor",
+                        source_ticket="NM-105",
+                    ),
+                ),
+            )
+        },
+    )
+    assert response.status_code == 201, response.text
+    page = response.json()
+    id = page["id"]
+    token = page_token(root, id)
+    assert token not in response.text
+    assert page["cover_url"].startswith(f"{_PAGES}/{id}/cover?v=")
+    assert {k: v for k, v in page.items() if k in _NO_METADATA or k == "title"} == {
+        "title": "Shear Proof",
+        "subtitle": "A visual proof",
+        "kind": "video",
+        "tags": ["geometry", "manim"],
+        "duration_sec": 245,
+        "reading_time_min": 4,
+        "author": "zeta/math-tutor",
+        "source_ticket": "NM-105",
+        "cover_url": page["cover_url"],
+    }
+    assert client.get(_PAGES).json() == [page]
+    assert client.get(f"{_PAGES}/{id}").json() == page
+
+    cover = client.get(page["cover_url"])
+    assert cover.status_code == 200 and cover.content == _PNG
+    assert token not in cover.text and token not in str(cover.headers)
+    assert cover.headers["content-type"] == "image/png"
+    assert cover.headers["content-security-policy"] == "sandbox"
+    assert cover.headers["x-content-type-options"] == "nosniff"
+    assert cover.headers["cache-control"] == "private, max-age=86400"
+    assert cover.headers["etag"] == f'"{sha256(_PNG).hexdigest()}"'
+
+    # Replace swaps cover and metadata together; a page.json title renames the page.
+    replaced = client.put(
+        f"{_PAGES}/{id}",
+        files={
+            "file": page_zip(
+                ("index.html", b"v2"),
+                ("art/cover.JPG", _JPEG),
+                ("page.json", manifest(title="Second", cover="art/cover.JPG")),
+            )
+        },
+    )
+    assert replaced.status_code == 200, replaced.text
+    second = replaced.json()
+    assert second["title"] == "Second" and second["cover_url"] != page["cover_url"]
+    assert {k: second[k] for k in _NO_METADATA if k != "cover_url"} == {
+        k: v for k, v in _NO_METADATA.items() if k != "cover_url"
+    }
+    cover = client.get(second["cover_url"])
+    assert cover.content == _JPEG and cover.headers["content-type"] == "image/jpeg"
+
+    # A bundle without page.json clears metadata and keeps the title.
+    plain = client.put(f"{_PAGES}/{id}", files={"file": ("x.html", b"plain")})
+    assert plain.json() == second | _NO_METADATA | {
+        "updated_at": plain.json()["updated_at"],
+        "size": 5,
+        "file_count": 1,
+    }
+    assert client.get(f"{_PAGES}/{id}/cover").status_code == 404
+    assert client.get(f"{_PAGES}/missing/cover").status_code == 404
+
+
+def test_explicit_title_wins_over_page_json(artifacts):
+    client, _ = artifacts
+    files = {"file": page_zip(("index.html", b"x"), ("page.json", manifest(title="M")))}
+    explicit = client.post(_PAGES, data={"title": "Explicit"}, files=files)
+    assert explicit.json()["title"] == "Explicit"
+    assert client.post(_PAGES, files=files).json()["title"] == "M"
+
+
+@pytest.mark.parametrize(
+    ("entries", "detail"),
+    [
+        ((("page.json", manifest(cover="evil.svg")), ("evil.svg", b"<svg/>")), ".png"),
+        (
+            (("page.json", manifest(cover="fake.png")), ("fake.png", b"<html>")),
+            "not image/png",
+        ),
+        ((("page.json", manifest(cover="../secret.png")),), "relative path"),
+        ((("page.json", manifest(cover="/poster.png")),), "relative path"),
+        ((("page.json", manifest(cover="gone.png")),), "not in the bundle"),
+        ((("page.json", manifest(extra=1)),), "unknown key 'extra'"),
+        ((("page.json", manifest(kind="movie")),), "kind must be one of"),
+        ((("page.json", manifest(tags=[f"t{i}" for i in range(13)])),), "at most 12"),
+        ((("page.json", manifest(tags=["no spaces"])),), "must match"),
+        ((("page.json", manifest(duration_sec=True)),), "duration_sec"),
+        ((("page.json", manifest(reading_time_min=601)),), "reading_time_min"),
+        ((("page.json", manifest(subtitle="x" * 301)),), "at most 300"),
+        ((("page.json", manifest(title="  ")),), "must not be empty"),
+        ((("page.json", json.dumps({"title": "x"}).encode()),), "schema must be 1"),
+        ((("page.json", b"{not json"),), "invalid JSON"),
+        (
+            (("page.json", b'{"schema":1,"duration_sec":1' + b"0" * 5000 + b"}"),),
+            "invalid JSON",
+        ),
+        ((("page.json", manifest(author="x" * 70_000)),), "exceeds 65536 bytes"),
+    ],
+)
+def test_page_json_rejects_invalid_manifests(artifacts, entries, detail):
+    client, root = artifacts
+    response = client.post(
+        _PAGES, files={"file": page_zip(("index.html", b"x"), *entries)}
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"].startswith("page.json: ")
+    assert detail in response.json()["detail"]
+    assert client.get(_PAGES).json() == []
+    assert list(root.glob("*/*")) == []
+
+
+def _ftyp(major, *compatible):
+    body = major + b"\0\0\0\0" + b"".join(compatible)
+    return (8 + len(body)).to_bytes(4, "big") + b"ftyp" + body + b"\0" * 8
+
+
+@pytest.mark.parametrize(
+    ("head", "expected"),
+    [
+        (_PNG, "image/png"),
+        (_ftyp(b"avif", b"mif1", b"miaf"), "image/avif"),
+        (_ftyp(b"mif1", b"miaf", b"MA1B", b"avif"), "image/avif"),
+        (_ftyp(b"mif1", b"heic"), None),
+        (b"<html>", None),
+    ],
+)
+def test_raster_type_sniffs_cover_magic(head, expected):
+    assert raster_type(head[:SNIFF_BYTES]) == expected
+
+
 def test_multipart_publication_replaces_and_revokes(artifacts):
     client, root = artifacts
     response = client.post(
@@ -469,6 +666,7 @@ def test_multipart_publication_replaces_and_revokes(artifacts):
         "updated_at": page["updated_at"],
         "size": 5,
         "file_count": 1,
+        **_NO_METADATA,
     }
     assert token not in response.text
     assert snapshot_bytes(root, token) == {"index.html": b"first"}

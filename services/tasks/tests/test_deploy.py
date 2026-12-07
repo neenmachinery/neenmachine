@@ -250,14 +250,8 @@ def purge_arc(s):
     return partial(storage.purge_trash_batch, trash(s, "arc"))
 
 
-def delete_project(s):
-    trash(s, "doc")  # the delete drops this child's batch
-    return lambda: storage.delete_project(
-        "NM", storage.get_project("NM")["version"], LOCAL
-    )
-
-
 # Every public storage mutation: name -> (the seeded state -> the write made after stop).
+# A project, arc, ticket, or doc delete is its trash.
 MUTATIONS = {
     "project create": lambda s: partial(
         storage.create_project, ProjectCreate(key="OT", name="other"), LOCAL
@@ -269,7 +263,6 @@ MUTATIONS = {
             LOCAL,
         )
     ),
-    "project delete": delete_project,
     "arc create": lambda s: partial(
         storage.create_arc, "NM", ArcCreate(title="b"), LOCAL
     ),
@@ -277,9 +270,6 @@ MUTATIONS = {
         lambda: storage.update_arc(
             s.arc, ArcPatch(version=storage.get_arc(s.arc)["version"], title="b"), LOCAL
         )
-    ),
-    "arc delete": lambda s: (
-        lambda: storage.delete_arc(s.arc, storage.get_arc(s.arc)["version"])
     ),
     "ticket create": lambda s: partial(
         storage.create_ticket,
@@ -300,7 +290,6 @@ MUTATIONS = {
             LOCAL,
         )
     ),
-    "ticket delete": lambda s: lambda: storage.delete_ticket("NM-1", version("NM-1")),
     "doc create": lambda s: partial(
         storage.create_doc, "NM", DocCreate(title="b"), LOCAL
     ),
@@ -310,9 +299,6 @@ MUTATIONS = {
             DocPatch(updated_at=storage.get_doc(s.doc)["updated_at"], body="b"),
             LOCAL,
         )
-    ),
-    "doc delete": lambda s: (
-        lambda: storage.delete_doc(s.doc, storage.get_doc(s.doc)["updated_at"])
     ),
     "comment": lambda s: partial(storage.add_comment, "NM-1", "again", LOCAL),
     "bulk edit": lambda s: (

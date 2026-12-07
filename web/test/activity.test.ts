@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { diffLines } from '../src/highlight'
 import { listSkips, selectId, stepTo } from '../src/ListDetail'
-import { kindUnder, mergeNewest, prTab, readFilters, seekMore } from '../src/pages/activity'
+import { kindUnder, mergeNewest, prTab, readFilters, seekMore, timeline } from '../src/pages/activity'
 import { listStep, typeahead } from '../src/ui'
 
 test('notice imports without a document event listener', () => {
@@ -152,4 +152,32 @@ test('a linked event below the loaded rows loads older pages until it is found o
     ['event older than the loaded rows', { at: event(2, 20).occurred_at }, '4'],
   ]
   for (const [name, change, before] of cases) expect([name, seekMore({ ...seek, ...change })]).toEqual([name, before])
+})
+
+test('timeline keeps the last rows while a new query loads, and drops responses for an old query', () => {
+  const a = { events: [event(2, 20), event(1, 10)], next: '1' }
+  const b = { events: [event(3, 30)], next: null }
+  let state = timeline({ query: 'a', shown: { query: 'a', page: a }, pending: null, failed: false }, { type: 'query', query: 'b' })
+  // Loading b: a's rows stay shown, the cursor starts over.
+  expect(state).toEqual({ query: 'b', shown: { query: 'a', page: a }, pending: {}, failed: false })
+  state = timeline(state, { type: 'query', query: 'c' })
+  // A late response for b must not replace the list for c.
+  expect(timeline(state, { type: 'loaded', query: 'b', page: b })).toBe(state)
+  expect(timeline(state, { type: 'failed', query: 'b' })).toBe(state)
+  expect(timeline(state, { type: 'refreshed', query: 'c', page: b })).toBe(state)
+  // c's first page replaces a's rows; it is not appended to them.
+  state = timeline(state, { type: 'loaded', query: 'c', page: b })
+  expect(state).toEqual({ query: 'c', shown: { query: 'c', page: b }, pending: null, failed: false })
+  // A failed new query clears rows that belong to another query.
+  expect(timeline(timeline(state, { type: 'query', query: 'd' }), { type: 'failed', query: 'd' }))
+    .toEqual({ query: 'd', shown: undefined, pending: null, failed: true })
+  // An older page for the current query is appended.
+  expect(timeline({ ...state, pending: { before: '1' } }, { type: 'loaded', query: 'c', before: '1', page: a }).shown!.page.events.map(({ id }) => id)).toEqual([3, 2, 1])
+})
+
+test('timeline keeps a failed load failed while it retries, so the retry button stays until a load succeeds', () => {
+  let state = timeline({ query: 'a', pending: null, failed: true }, { type: 'load', before: '5' })
+  expect(state).toEqual({ query: 'a', pending: { before: '5' }, failed: true })
+  state = timeline(state, { type: 'loaded', query: 'a', before: '5', page: { events: [], next: null } })
+  expect(state.failed).toBe(false)
 })

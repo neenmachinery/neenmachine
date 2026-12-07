@@ -3,8 +3,10 @@
 import json
 import os
 import plistlib
+from collections.abc import Mapping
 from pathlib import Path
 
+from nm_core.config import log_dir
 from nm_core.manifest import LOOPBACK, Manifest
 from nm_core.pages import PAGES_DISPATCH, isolation_headers, pages_origins
 
@@ -47,8 +49,14 @@ def _pages_site(port, upstream, origins):
     ]
 
 
-def caddyfile(manifests: list[Manifest], port: int, repo: Path) -> str:
-    ports = listener_ports(manifests, port, os.environ)
+def caddyfile(
+    manifests: list[Manifest],
+    port: int,
+    repo: Path,
+    *,
+    environ: Mapping[str, str] = os.environ,
+) -> str:
+    ports = listener_ports(manifests, port, environ)
     admin, isolated = ports.admin, ports.pages
     lines = [
         "{",
@@ -56,20 +64,36 @@ def caddyfile(manifests: list[Manifest], port: int, repo: Path) -> str:
         f"\tadmin {'off' if admin is None else f'{LOOPBACK}:{admin}'}",
     ]
     if isolated is not None:
-        # Caddy error logs include the request URI, which can carry a token.
         lines += [
             f"\tservers {LOOPBACK}:{isolated} {{",
             "\t\tname pages",
             "\t}",
-            "\tlog {",
-            "\t\texclude http.log.error.pages",
-            "\t}",
         ]
+    lines += [
+        "\tlog {",
+        f"\t\toutput file {json.dumps(str(log_dir(environ=environ) / 'caddy.log'), ensure_ascii=False)} {{",
+        "\t\t\troll_size 5MiB",
+        "\t\t\troll_keep 3",
+        "\t\t}",
+        # Caddy error logs include request headers; keep tailnet identity out.
+        "\t\tformat filter {",
+        "\t\t\twrap json",
+        *(
+            f"\t\t\trequest>headers>Tailscale-User-{name} delete"
+            for name in ("Login", "Name", "Profile-Pic")
+        ),
+        "\t\t}",
+        # Caddy error logs include the request URI, which can carry a token.
+        *(["\t\texclude http.log.error.pages"] if isolated is not None else []),
+        "\t}",
+    ]
     lines += [
         "}",
         "",
         f"http://:{port} {{",
         f"\tbind {LOOPBACK}",
+        # Not deferred, so an upstream CSP (raw `sandbox`) is added, not replaced.
+        "\theader Content-Security-Policy \"frame-ancestors 'self'\"",
         # Caddy leaves 206 ranges unencoded; full raw artifact downloads stay unencoded
         # too, so they keep Content-Length and Accept-Ranges (size shown, resumable).
         "\t@encodable not path /artifacts/api/files/*/raw",
@@ -131,7 +155,7 @@ def caddyfile(manifests: list[Manifest], port: int, repo: Path) -> str:
             service.port for service in manifests if service.name == "artifacts"
         )
         lines += _pages_site(
-            isolated, upstream, pages_origins(os.getenv("NM_PAGES_ORIGIN", ""))
+            isolated, upstream, pages_origins(environ.get("NM_PAGES_ORIGIN", ""))
         )
     return "\n".join([*lines, ""])
 

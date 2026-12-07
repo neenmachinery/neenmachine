@@ -1,8 +1,8 @@
 import { Menu as ViewMenu } from '@base-ui/react/menu'
 import { type ReactNode, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
-import { Dialog } from '../Dialog'
-import { LegacyMenu as Menu, type Option } from '../ui'
+import { Dialog, openDialog } from '../Dialog'
+import { type ChoiceOption, FilterMenu, LegacyMenu as Menu, type Option, Select, useDesktop } from '../ui'
 import { type ArcStatus, failure, priorities, query, type Priority, type SavedView, type Status, statuses } from './tasksApi'
 import { staleView, useSavedViews, useViewWrite, type ViewWrite } from './tasksViews'
 
@@ -114,6 +114,53 @@ export function Choices({ label, all, value, onChange }: { label: string; all: O
   )
 }
 
+type SetFilter = (changes: Record<string, string | string[] | null>) => void
+// The project, status, priority, arc and label filters: inline in the filter bar, and on a phone ticket list
+// behind one `filters` button and sheet, so the list starts near the top.
+export function TicketFilters({ filters, listName, projectOptions, arcOptions, setFilter }: {
+  filters: Filters; listName: string; projectOptions: ChoiceOption[]; arcOptions: Option[]; setFilter: SetFilter
+}) {
+  const desktop = useDesktop()
+  const [filtering, setFiltering] = useState(false)
+  // A sheet left open on a phone must not come back after a trip through desktop width.
+  if (desktop && filtering) setFiltering(false)
+  const { view, project } = filters
+  const tickets = isTicketView(view)
+  const count = [project, filters.arc, filters.status.length, filters.priority.length, filters.labels.length].filter(Boolean).length
+  const controls = <div className="tasks-filters">
+    {view !== 'projects' && (
+      <div className="tasks-project-filter"><Select label="project" value={project} onValueChange={(key) => setFilter({ project: key, arc: null, id: null, tab: null })}
+        placeholder={view === 'docs' ? 'choose a project' : 'all active projects'} options={tickets ? [{ value: '', label: 'all active projects' }, ...projectOptions] : projectOptions} /></div>
+    )}
+    {tickets && <>
+      <div className="tasks-ticket-choices">
+        <Choices label="status" all={statusOptions} value={filters.status} onChange={(value) => setFilter({ status: value.join(',') })} />
+        <Choices label="priority" all={priorityOptions} value={filters.priority} onChange={(value) => setFilter({ priority: value.join(',') })} />
+      </div>
+      {project && <span className="tasks-arc-filter"><FilterMenu label="arc" value={filters.arc} active={!!filters.arc}
+        onChange={(arc) => setFilter({ arc, id: null, tab: null })}
+        options={[{ value: '', label: 'all arcs' }, { value: 'none', label: 'unassigned' }, ...arcOptions]} /></span>}
+      <LabelFilter key={filters.labels.join(',')} value={filters.labels} onChange={(labels) => setFilter({ label: labels })} />
+      {count > 0 && (
+        <button type="button" className="button ghost filter-clear" onClick={(event) => {
+          event.currentTarget.parentElement?.querySelector('button')?.focus()
+          setFilter({ project: null, arc: null, status: null, priority: null, label: null, id: null, tab: null })
+        }}>clear</button>
+      )}
+    </>}
+  </div>
+  if (desktop || !tickets) return controls
+  return <>
+    <button type="button" className="button" aria-haspopup="dialog" aria-label={count ? `filters, ${count} active` : undefined}
+      onClick={(event) => openDialog(event, () => setFiltering(true))}>
+      filters{count > 0 && <span className="tasks-filter-count" aria-hidden="true">{count}</span>}
+    </button>
+    <Dialog open={filtering} onOpenChange={setFiltering} title={`filter ${listName}`} closeLabel="done">
+      {(done) => <>{controls}<div className="dialog-actions">{done}</div></>}
+    </Dialog>
+  </>
+}
+
 const finished = ['done', 'canceled'].join(',')
 const queueName = { active: 'active', history: 'history', tickets: 'all', projects: '', docs: '', trash: 'trash' }
 const queueLabel = (filters: Filters) => filters.view === 'tickets' && filters.arc === 'none' ? 'unassigned arc'
@@ -141,7 +188,7 @@ export function TaskViewSwitcher({ filters }: { filters: Filters }) {
       }
     }}>
       <ViewMenu.Trigger ref={trigger} className="choice-trigger tasks-view-trigger" data-task-view-trigger="">
-        <span><span className="choice-trigger-label">{label ? 'view:' : 'ticket views'}</span>{label && ` ${label}`}</span>
+        <span>{label ? <><span className="choice-trigger-label tasks-view-prefix">view:</span> {label}</> : <span className="choice-trigger-label">ticket views</span>}</span>
         <svg className="choice-caret" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m5 6 3 3 3-3" /></svg>
       </ViewMenu.Trigger>
       <ViewMenu.Portal>

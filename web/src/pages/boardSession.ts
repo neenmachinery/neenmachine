@@ -9,7 +9,7 @@ type Transport = 'loading' | 'live' | 'reconnecting' | 'disconnected' | 'resync'
 type Status = {
   transport: Transport; title: string; revision: number; empty: boolean; ready: boolean
   peers: api.Presence[]; saving: boolean; dirty: boolean; issue?: string; conflict: api.Change[]; deletedConflict?: string
-  history: api.HistoryItem[]; historyLoading: boolean; historyError?: string; historyNext: number | null; undoFailure?: { operation: string; message: string; changes: api.Change[] }
+  history: api.HistoryItem[]; historyLoading: boolean; historyError?: { message: string; older: boolean }; historyNext: number | null; undoFailure?: { operation: string; message: string; changes: api.Change[] }
 }
 const initial: Status = { transport: 'loading', title: '', revision: 0, empty: true, ready: false, peers: [], saving: false, dirty: false, conflict: [], history: [], historyLoading: false, historyNext: null }
 const delay = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
@@ -476,7 +476,7 @@ export class BoardSession {
     try {
       const result = await api.history(this.board, more ? this.state.historyNext : null, signal)
       if (!signal.aborted) this.publish({ history: more ? [...this.state.history, ...result.items] : result.items, historyNext: result.next_before })
-    } catch (e) { if (!signal.aborted) this.publish({ historyError: message(e) }) }
+    } catch (e) { if (!signal.aborted) this.publish({ historyError: { message: message(e), older: more } }) }
     finally { if (!signal.aborted) this.publish({ historyLoading: false }) }
   }
   undoOperation = async (id: string) => {

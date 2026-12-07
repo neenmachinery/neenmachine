@@ -1,13 +1,18 @@
 import math
 import shutil
+import signal
 import struct
+import subprocess
+import threading
+import time
 import zlib
 from pathlib import Path
 
+import nm_core.db
 import pytest
 from fastapi.testclient import TestClient
 from nm_core.manifest import discover
-from nm_svc_board import migration, render, storage
+from nm_svc_board import bun, layout, migration, render, storage
 from nm_svc_board.app import app
 from nm_svc_board.model import BoardError
 from nm_svc_board.scene import PADDING, canonical_scene, element_bounds, scene_bounds
@@ -669,6 +674,7 @@ def test_hostile_text_renders_inert_and_raster_failures_are_stable(monkeypatch):
 def test_raster_timeout_and_output_caps_fail_closed(monkeypatch):
     class TimeoutProcess:
         returncode = None
+        pid = 4242
 
         def __init__(self, *args, **kwargs):
             self.calls = 0
@@ -678,14 +684,14 @@ def test_raster_timeout_and_output_caps_fail_closed(monkeypatch):
             if self.calls == 1:
                 raise render.subprocess.TimeoutExpired("bun", timeout)
 
-        def kill(self):
-            self.returncode = -9
-
+    killed = []
+    monkeypatch.setattr(bun.os, "killpg", lambda *args: killed.append(args))
     monkeypatch.setattr(render.shutil, "which", lambda _: "/usr/bin/bun")
     monkeypatch.setattr(render.subprocess, "Popen", TimeoutProcess)
     with pytest.raises(BoardError) as timeout:
         render.render_png([rectangle()])
     assert timeout.value.body["code"] == "render_unavailable"
+    assert killed == [(4242, signal.SIGKILL)]
 
     class LoudProcess:
         returncode = 0
@@ -903,13 +909,13 @@ def test_selective_undo_after_unrelated_and_exact_touched_conflict(client):
 
 def test_real_busy_is_exact_and_writes_no_fact(client, monkeypatch):
     path = f"{API}/{create(client)['id']}"
-    monkeypatch.setattr(storage, "BUSY_TIMEOUT_MS", 1)
+    monkeypatch.setattr(nm_core.db, "BUSY_TIMEOUT", 0.001)
     with storage._transaction(write=True):
         response = client.post(path + "/apply", json=batch([rectangle()]))
     assert response.status_code == 503 and response.headers["retry-after"] == "1"
     assert response.json() == {
         "code": "database_busy",
-        "detail": "board database is busy; retry shortly.",
+        "detail": "database is busy; retry shortly.",
     }
     assert client.get(path + "/history").json() == {"items": [], "next_before": None}
 
@@ -946,3 +952,35 @@ def test_duplicate_revision_race_has_one_winner_and_no_phantom_fact(client):
         ],
     }
     assert len(client.get(path + "/history").json()["items"]) == 1
+
+
+def test_bun_subprocesses_are_bounded_across_requests(monkeypatch):
+    lock, active, peak, sessions = threading.Lock(), [0], [0], []
+
+    class Process:
+        returncode = 0
+
+        def __init__(self, argv, *, stdout, start_new_session=False, **kwargs):
+            sessions.append(start_new_session)
+            self.stdout = stdout
+
+        def communicate(self, payload=None, timeout=None):
+            with lock:
+                active[0] += 1
+                peak[0] = max(peak[0], active[0])
+            time.sleep(0.05)
+            with lock:
+                active[0] -= 1
+            self.stdout.write(b"{}")
+
+    monkeypatch.setattr(shutil, "which", lambda name: "/bin/bun")
+    monkeypatch.setattr(subprocess, "Popen", Process)
+    threads = [
+        threading.Thread(target=layout.compose_cluster, args=({}, {})) for _ in range(8)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert peak[0] == 2
+    assert all(sessions) and len(sessions) == 8  # timeouts kill the whole group

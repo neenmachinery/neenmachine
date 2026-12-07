@@ -67,7 +67,7 @@ export function useListSelection(mode: Multiple | null, order: readonly string[]
     change({ type: 'clear' })
     setSelecting(false)
     if (bar && tabbable) focus(tabbable)
-    else bar?.querySelector('button')?.focus()
+    else (bar?.closest<HTMLElement>('.list-column') ?? bar?.querySelector('button'))?.focus()
     return true
   }
   const press = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number; id: string }>(null)
@@ -93,8 +93,8 @@ export function useListSelection(mode: Multiple | null, order: readonly string[]
       event.preventDefault()
       if (!selecting && !event.ctrlKey && !event.metaKey && !event.shiftKey) { open(); return }
     }
-    const virtualClick = event.detail === 0
-    change({ type: 'row', id, range: event.shiftKey, toggle: selecting || event.ctrlKey || event.metaKey || (!mode?.openOnClick && virtualClick) })
+    // A list without open-on-click is always selecting: a click or tap adds or removes the row; shift selects a range.
+    change({ type: 'row', id, range: event.shiftKey, toggle: selecting || event.ctrlKey || event.metaKey || !mode?.openOnClick })
     focus(id)
   }
   const keyDown = (event: KeyboardEvent, open: (id: string) => void) => {
@@ -108,7 +108,7 @@ export function useListSelection(mode: Multiple | null, order: readonly string[]
       return
     }
     if (event.metaKey || event.ctrlKey) return
-    if (event.key === 'Enter' && !selecting) {
+    if (event.key === 'Enter') {
       event.preventDefault()
       open(id)
       return
@@ -134,7 +134,7 @@ export function useListSelection(mode: Multiple | null, order: readonly string[]
     // An empty bar of an open-on-click list is for touch only: style.css hides it on fine pointers.
     <div className="list-bulk" role="group" aria-label="selection" data-idle={mode.openOnClick && !selecting && !ids.size ? '' : undefined}>
       {/* Leaving select mode drops the selection, as Escape does, so no hidden selection remains. */}
-      <Button aria-pressed={selecting} onClick={() => { if (selecting) clear(); else setSelecting(true) }}>select</Button>
+      {mode.openOnClick && <Button aria-pressed={selecting} onClick={() => { if (selecting) clear(); else setSelecting(true) }}>select</Button>}
       <span role="status">{ids.size.toLocaleString('en-US')} selected</span>
       {ids.size > 0 && <Button onClick={clear}>clear</Button>}
       {canSelectMatching && <Button onClick={() => {

@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from threading import Event, Lock
 
+import nm_core.db
 import pytest
 from fastapi.testclient import TestClient
 from nm_svc_tasks import storage
@@ -196,7 +197,7 @@ def test_arc_crud_assignment_progress_filters_and_lifecycle(client, database):
     )
     assert stale_delete["current"]["version"] == 2
     assert result(client.get(TICKET))["arc"]["id"] == planned["id"]
-    result(client.delete(f"{API}/arcs/{planned['id']}", params={"version": 2}), 204)
+    result(client.delete(f"{API}/arcs/{planned['id']}", params={"version": 2}), 200)
     kept = result(client.get(TICKET))
     assert kept["id"] == ticket["id"] and kept["arc"] is None
     assert result(client.get(PROJECT))["arc_count"] == 3
@@ -206,7 +207,7 @@ def test_arc_crud_assignment_progress_filters_and_lifecycle(client, database):
         client.delete(
             f"{TICKETS}/{temporary['key']}", params={"version": temporary["version"]}
         ),
-        204,
+        200,
     )
     assert result(client.get(f"{API}/arcs/{active['id']}"))["progress"]["total"] == 0
 
@@ -216,13 +217,15 @@ def test_arc_crud_assignment_progress_filters_and_lifecycle(client, database):
     assert result(client.get(f"{PROJECT}/arcs"))["total"] == 3
     assert len(result(client.get(TICKETS))["items"]) == 0
     before = result(client.get(EVENTS))["next_after"]
-    result(client.delete(PROJECT, params={"version": archived["version"]}), 204)
+    result(client.delete(PROJECT, params={"version": archived["version"]}), 200)
     assert (
         result(client.get(EVENTS, params={"after": before}))["events"][0]["kind"]
         == "project_deleted"
     )
     with closing(sqlite3.connect(database)) as db:
-        assert db.execute("SELECT count(1) FROM arcs").fetchone() == (0,)
+        assert db.execute(
+            "SELECT count(1) FROM arcs WHERE deleted_at IS NULL"
+        ).fetchone() == (0,)
 
 
 def test_arc_cross_project_errors_and_delete_clears_all_assignments(client):
@@ -264,7 +267,7 @@ def test_arc_cross_project_errors_and_delete_clears_all_assignments(client):
     )
     first = create_ticket(client, arc_id=arc["id"])
     second = create_ticket(client, arc_id=arc["id"])
-    result(client.delete(f"{API}/arcs/{arc['id']}", params={"version": 1}), 204)
+    result(client.delete(f"{API}/arcs/{arc['id']}", params={"version": 1}), 200)
     assert result(client.get(f"{TICKETS}/{first['key']}"))["arc"] is None
     assert result(client.get(f"{TICKETS}/{second['key']}"))["arc"] is None
 
@@ -340,20 +343,22 @@ def test_project_crud_archive_search_counts_and_retired_key(client, database):
     stale = result(client.delete(PROJECT, params={"version": 2}), 409)
     assert stale["code"] == "stale_update" and stale["current"] == restored
     feed = result(client.get(EVENTS))
-    result(client.delete(PROJECT, params={"version": 3}), 204)
+    batch = result(client.delete(PROJECT, params={"version": 3}))
     deleted = result(client.get(EVENTS, params={"after": feed["next_after"]}))
     (event,) = deleted["events"]
     assert event == {
         "id": feed["next_after"] + 1,
         "kind": "project_deleted",
         "ticket_key": None,
-        "title": "deleted project NM",
+        "title": "moved project NM to trash",
         "url": "/tasks?view=projects&q=NM",
         "project_key": "NM",
         "author": {"name": "local", "login": None},
         "occurred_at": event["occurred_at"],
     }
-    assert result(client.get(EVENTS)) == deleted
+    assert (
+        result(client.get(EVENTS))["events"][-1] == event
+    )  # history stays until purge
     for path, code in (
         (PROJECT, "project"),
         (TICKET, "ticket"),
@@ -367,6 +372,8 @@ def test_project_crud_archive_search_counts_and_retired_key(client, database):
     assert (
         result(client.get(f"{API}/projects", params={"archived": "all"}))["total"] == 0
     )
+    result(client.delete(f"{API}/trash/{batch['id']}"), 204)  # purge retires the key
+    assert result(client.get(EVENTS))["events"] == []
     retired = result(
         client.post(f"{API}/projects", json={"key": "NM", "name": "again"}), 409
     )
@@ -443,11 +450,10 @@ def test_ticket_edit_comment_stale_delete_and_number_not_reused(client, database
         "offset": 1,
     }
     assert result(client.get(f"{TICKET}/comments"))["items"] == comments
-    result(client.delete(TICKET, params={"version": current["version"]}), 204)
+    result(client.delete(TICKET, params={"version": current["version"]}), 200)
     assert result(client.get(f"{TICKET}/comments"), 404)["code"] == "ticket_not_found"
-    with closing(sqlite3.connect(database)) as db:
-        for table in ("comments", "ticket_labels", "ticket_links"):
-            assert db.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
+    with closing(sqlite3.connect(database)) as db:  # kept in Trash with the ticket
+        assert db.execute("SELECT count(*) FROM comments").fetchone() == (2,)
     assert create_ticket(client)["key"] == "NM-2"
     feed = result(client.get(EVENTS))["events"]
     assert [e["kind"] for e in feed] == [
@@ -495,7 +501,7 @@ def test_doc_updated_at_precondition_and_search(client):
     ):
         stale = result(response, 409)
         assert stale["code"] == "stale_update" and stale["current"] == edit
-    result(client.delete(url, params={"updated_at": edit["updated_at"]}), 204)
+    result(client.delete(url, params={"updated_at": edit["updated_at"]}), 200)
     assert result(client.get(url), 404)["code"] == "doc_not_found"
 
 
@@ -734,11 +740,11 @@ def test_event_cursor_drains_burst_with_deleted_gaps(client):
     first = result(client.get(EVENTS))
     assert first["has_more"] and first["next_after"] == 200
     assert [e["id"] for e in first["events"]] == list(range(1, 201))
-    result(client.delete(PROJECT, params={"version": 1}), 204)
+    batch = result(client.delete(PROJECT, params={"version": 1}))
+    result(client.delete(f"{API}/trash/{batch['id']}"), 204)  # purge takes NM's events
     second = result(client.get(EVENTS, params={"after": first["next_after"]}))
-    assert [e["id"] for e in second["events"]] == [201, 202, 204]
-    assert not second["has_more"] and second["next_after"] == 204
-    assert second["events"][-1]["kind"] == "project_deleted"
+    assert [e["id"] for e in second["events"]] == [201, 202]
+    assert not second["has_more"] and second["next_after"] == 202
     assert result(client.get(EVENTS, params={"after": 204})) == {
         "events": [],
         "next_after": 204,
@@ -773,7 +779,7 @@ def test_outbox_failure_rolls_back_writes(client, database):
                 LOCAL,
             ),
             lambda: storage.add_comment("NM-1", "uncommitted", LOCAL),
-            lambda: storage.delete_project("NM", 1, LOCAL),
+            lambda: storage.trash_project("NM", 1, LOCAL),
         ):
             with pytest.raises(sqlite3.IntegrityError, match="outbox failed"):
                 write()
@@ -785,12 +791,14 @@ def test_outbox_failure_rolls_back_writes(client, database):
 
 
 def test_busy_timeout_maps_to_retryable_503(client, database, monkeypatch):
-    monkeypatch.setattr(storage, "BUSY_TIMEOUT_MS", 1)
+    monkeypatch.setattr(nm_core.db, "BUSY_TIMEOUT", 0.001)
     create_project(client)
     with closing(sqlite3.connect(database)) as lock:
         lock.execute("BEGIN IMMEDIATE")
-        error = result(client.post(f"{PROJECT}/tickets", json={"title": "busy"}), 503)
+        response = client.post(f"{PROJECT}/tickets", json={"title": "busy"})
+        error = result(response, 503)
         assert error["code"] == "database_busy" and "retry" in error["detail"]
+        assert response.headers["Retry-After"] == "1"
     assert create_ticket(client)["number"] == 1
 
 
@@ -856,7 +864,7 @@ def test_two_connections_create_vs_project_delete(
         return storage.create_doc("NM", DocCreate(title="racing"), LOCAL)
 
     def delete():
-        return storage.delete_project("NM", project["version"], LOCAL)
+        return storage.trash_project("NM", project["version"], LOCAL)
 
     if delete_first:
         deleted, created = race_writes(monkeypatch, delete, create)
@@ -865,14 +873,16 @@ def test_two_connections_create_vs_project_delete(
     else:
         created, deleted = race_writes(monkeypatch, create, delete)
         assert created["title"] == "racing"
-    assert deleted is None
+    assert deleted["root_type"] == "project"
     assert result(client.get(PROJECT), 404)["code"] == "project_not_found"
-    assert [e["kind"] for e in result(client.get(EVENTS))["events"]] == [
-        "project_deleted"
-    ]
+    assert result(client.get(EVENTS))["events"][-1]["kind"] == "project_deleted"
+    # A child created first goes to Trash in the project's batch; none escapes it.
     with closing(sqlite3.connect(database)) as db:
-        for table in ("tickets", "docs", "ticket_labels", "ticket_links"):
-            assert db.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
+        for table in ("tickets", "docs"):
+            assert db.execute(
+                f"SELECT count(*) FROM {table} WHERE trash_batch_id IS NOT ?",
+                (deleted["id"],),
+            ).fetchone() == (0,)
 
 
 @pytest.mark.parametrize("delete_first", [False, True])
@@ -888,7 +898,7 @@ def test_two_connections_ticket_update_vs_project_delete(
         )
 
     def delete():
-        return storage.delete_project("NM", project["version"], LOCAL)
+        return storage.trash_project("NM", project["version"], LOCAL)
 
     if delete_first:
         deleted, updated = race_writes(monkeypatch, delete, update)
@@ -897,11 +907,9 @@ def test_two_connections_ticket_update_vs_project_delete(
     else:
         updated, deleted = race_writes(monkeypatch, update, delete)
         assert updated["status"] == "done" and updated["version"] == 2
-    assert deleted is None
+    assert deleted["root_type"] == "project"
     assert result(client.get(TICKET), 404)["code"] == "ticket_not_found"
-    assert [e["kind"] for e in result(client.get(EVENTS))["events"]] == [
-        "project_deleted"
-    ]
+    assert result(client.get(EVENTS))["events"][-1]["kind"] == "project_deleted"
 
 
 @pytest.mark.parametrize("delete_first", [False, True])
@@ -920,7 +928,7 @@ def test_two_connections_arc_delete_vs_ticket_assignment(
         )
 
     def delete():
-        return storage.delete_arc(arc["id"], arc["version"])
+        return storage.trash_arc(arc["id"], arc["version"], LOCAL)
 
     if delete_first:
         deleted, assigned = race_writes(monkeypatch, delete, assign)
@@ -929,7 +937,7 @@ def test_two_connections_arc_delete_vs_ticket_assignment(
     else:
         assigned, deleted = race_writes(monkeypatch, assign, delete)
         assert assigned["arc"]["id"] == arc["id"]
-    assert deleted is None
+    assert deleted["root_type"] == "arc"
     assert result(client.get(TICKET))["arc"] is None
 
 
@@ -1208,7 +1216,7 @@ def test_two_connections_bulk_edit_vs_project_delete(
     create_ticket(client)
 
     def delete():
-        return storage.delete_project("NM", project["version"], LOCAL)
+        return storage.trash_project("NM", project["version"], LOCAL)
 
     if delete_first:
         deleted, edited = race_writes(monkeypatch, delete, bulk_done(1, 1))
@@ -1217,13 +1225,14 @@ def test_two_connections_bulk_edit_vs_project_delete(
     else:
         edited, deleted = race_writes(monkeypatch, bulk_done(1, 1), delete)
         assert [i["outcome"] for i in edited["items"]] == ["updated"] * 2
-    assert deleted is None
+    assert deleted["root_type"] == "project"
     assert result(client.get(TICKET), 404)["code"] == "ticket_not_found"
-    assert [e["kind"] for e in result(client.get(EVENTS))["events"]] == [
-        "project_deleted"
-    ]
+    assert result(client.get(EVENTS))["events"][-1]["kind"] == "project_deleted"
     with closing(sqlite3.connect(database)) as db:
-        assert db.execute("SELECT count(*) FROM tickets").fetchone() == (0,)
+        assert db.execute(
+            "SELECT count(*) FROM tickets WHERE trash_batch_id IS NOT ?",
+            (deleted["id"],),
+        ).fetchone() == (0,)
 
 
 def test_bulk_edit_200_tickets_commits_all_versions_and_changes(client, database):

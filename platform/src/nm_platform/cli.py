@@ -14,7 +14,8 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from nm_core.backup import create_backup
-from nm_core.config import data_dir, load_env, log_dir
+from nm_core.config import DEPLOY, data_dir, is_deploy_checkout, load_env, log_dir
+from nm_core.logging import private_log_dir
 from nm_core.manifest import LOOPBACK, Manifest, discover
 from nm_core.runs import Runs
 
@@ -31,8 +32,6 @@ from .scaffold import create, next_port, register
 from .serve import expose, unexpose
 
 REPO = Path(__file__).resolve().parents[3]
-# The one checkout that owns the live launchd jobs, Caddy admin, and Serve config.
-DEPLOY = Path("fun/machine/.worktrees/deploy")
 # Default-deny: every other command may change live state and runs only from DEPLOY.
 READ_ONLY = {"new", "status", "doctor", "runs", "logs"}
 
@@ -60,7 +59,8 @@ def tool(name: str) -> str:
     executable = shutil.which(name)
     if not executable:
         raise ValueError(f"install {name} first")
-    return str(Path(executable).resolve())
+    # Keep the PATH symlink: a versioned target breaks on package upgrades.
+    return str(Path(executable).absolute())
 
 
 def activation_args(domain: str, name: str, path: Path, loaded: bool) -> list[str]:
@@ -148,9 +148,7 @@ class Jobs:
     ) -> None:
         if not path.exists() or path.read_bytes() != content:
             # launchd only reads changed plist settings at bootstrap.
-            if state is not None:
-                self.down(name, state)
-                self._wait_for_unload(name)
+            self.down(name, state)
             replace(path, content)
             state = None
         if state == "running" and reload is not None:
@@ -158,9 +156,16 @@ class Jobs:
         else:
             self.call(*activation_args(self.domain, name, path, state is not None))
 
-    def down(self, name: str, state: str | None):
-        if state is not None:
-            self.call("bootout", self.target(name), check=True)
+    def down(self, name: str, state: str | None) -> None:
+        if state is None:
+            return
+        result = self.call(
+            "bootout", self.target(name), check=False, capture_output=True
+        )
+        # A job unloaded after inspect is already stopped.
+        if result.returncode and self._print_job(name) is not None:
+            raise ValueError(f"could not stop {label(name)}: {result.stderr.strip()}")
+        self._wait_for_unload(name)
 
 
 def health(service: Manifest, *, timeout: float = 1) -> str:
@@ -168,7 +173,7 @@ def health(service: Manifest, *, timeout: float = 1) -> str:
     try:
         connection.request("GET", f"{service.route.rstrip('/')}/healthz")
         return "ok" if connection.getresponse().status == 200 else "failed"
-    except (OSError, HTTPException):
+    except OSError, HTTPException:
         return "failed"
     finally:
         connection.close()
@@ -264,10 +269,10 @@ def run(args: argparse.Namespace) -> int | None:
 
 
 def require_deploy_checkout(home: Path) -> None:
-    deploy = home / DEPLOY
-    if REPO != deploy.resolve():
+    if not is_deploy_checkout(REPO):
         raise ValueError(
-            f"only the deploy checkout {deploy} may change live state; this is {REPO}"
+            f"only the deploy checkout {home / DEPLOY} may change live state; "
+            f"this is {REPO}"
         )
 
 
@@ -304,7 +309,7 @@ def _new(name: str, manifests: dict[str, Manifest], services: Path) -> None:
         package = create(directory, pages, name, port, created)
         _uv("add", "--workspace", "--no-sync", package)
         replace(routes, registered.encode())
-    except (OSError, ValueError, subprocess.CalledProcessError):
+    except OSError, ValueError, subprocess.CalledProcessError:
         for path in reversed(created):
             if path.is_dir() and not path.is_symlink():
                 path.rmdir()
@@ -368,7 +373,9 @@ def _logs(name: str, follow: bool, manifests: dict[str, Manifest], home: Path) -
     if name != "caddy":
         _selected(name, manifests)
     logs = local_path(log_dir(), home)
-    paths = [local_path(path, logs) for path in log_paths(logs, name)]
+    # launchd capture (startup errors, tracebacks) first, then the app log.
+    files = (*log_paths(logs, name), logs / f"{name}.log")
+    paths = [local_path(path, logs) for path in files]
     paths = [path for path in paths if path.is_file()]
     if not paths:
         raise ValueError(f"no logs for {name!r} in {logs}")
@@ -443,8 +450,9 @@ def _up(
     }
     _uv("sync", "--locked")
     _build_web()
-    for directory in (agents, logs, data, state_dir):
+    for directory in (agents, data, state_dir):
         directory.mkdir(parents=True, exist_ok=True)
+    private_log_dir()
     if not config.exists() or config.read_bytes() != content:
         replace(config, content)
     for name, plist in plists.items():

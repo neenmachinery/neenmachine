@@ -1,6 +1,7 @@
 import { toJsxRuntime } from 'hast-util-to-jsx-runtime'
 import { type ComponentType, type JSX, type ReactNode, type Ref, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime'
+import type { MermaidConfig } from 'mermaid'
 import type { Hast } from './markdownParse'
 import { textWorker, useTextWorker } from './textWorker'
 
@@ -43,6 +44,14 @@ function Image({ src, alt, title, width, height, node, itemUrl }: { src?: string
     {alt || 'image'}{href && <> · <a href={href} target="_blank" rel="noreferrer noopener">{node?.host ? `open on ${node.host}` : 'open image'}</a></>}
   </span>
 }
+
+// Diagram source is untrusted, and a `%%{init}%%` directive or `config:` frontmatter can change mermaid's
+// config. Locking these keys (on top of mermaid's own secure list) keeps that text from adding CSS to the page
+// (themeCSS can load remote urls) or changing the theme; a failed draw also removes its scratch node from <body>.
+export const mermaidConfig = (dark: boolean): MermaidConfig => ({
+  startOnLoad: false, securityLevel: 'strict', theme: dark ? 'dark' : 'neutral', fontFamily: 'inherit',
+  suppressErrorRendering: true, secure: ['themeCSS', 'themeVariables', 'fontFamily', 'altFontFamily'],
+})
 
 let mermaidCount = 0
 let mermaidQueue: Promise<unknown> = Promise.resolve()
@@ -87,7 +96,7 @@ function Mermaid({ code, auto }: { code: string; auto: boolean }) {
       await new Promise((resolve) => setTimeout(resolve))
       if (!live) return
       const { default: mermaid } = await import('mermaid')
-      mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: dark ? 'dark' : 'neutral', fontFamily: 'inherit' })
+      mermaid.initialize(mermaidConfig(dark))
       await mermaid.parse(code)
       const drawn = await mermaid.render(`mermaid-${++mermaidCount}`, code)
       if (live) setSvg(drawn.svg)
