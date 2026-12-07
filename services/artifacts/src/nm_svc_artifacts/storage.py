@@ -196,9 +196,9 @@ class Storage:
         db.create_function("casefold", 1, str.casefold, deterministic=True)
         # The folders rebuild drops a parent table; foreign keys can only change outside a transaction.
         db.execute("PRAGMA foreign_keys=OFF")
-        with db:
-            db.executescript(f"""
-                BEGIN IMMEDIATE;
+        with transaction(db, write=True):
+            # One statement at a time: executescript would commit the open transaction.
+            for statement in f"""
                 CREATE TABLE IF NOT EXISTS files (
                     id TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
@@ -241,8 +241,9 @@ class Storage:
                 );
                 CREATE INDEX IF NOT EXISTS page_assets_sha256 ON page_assets (sha256);
                 CREATE VIEW IF NOT EXISTS blob_references AS
-                    SELECT sha256 FROM files UNION ALL SELECT sha256 FROM page_assets;
-            """)
+                    SELECT sha256 FROM files UNION ALL SELECT sha256 FROM page_assets
+            """.split(";"):
+                db.execute(statement)
             if not any(
                 row["name"] == "folder_id"
                 for row in db.execute("PRAGMA table_info(files)")
@@ -393,7 +394,7 @@ class Storage:
     @contextmanager
     def _unique_folder_write(self):
         try:
-            with self.db:
+            with transaction(self.db, write=True):
                 yield
         except sqlite3.IntegrityError as exc:
             if exc.sqlite_errorcode != sqlite3.SQLITE_CONSTRAINT_UNIQUE:
@@ -481,7 +482,7 @@ class Storage:
 
     def move_file(self, id: str, folder_id: str | None):
         self.get_folder(folder_id)
-        with self.db:
+        with transaction(self.db, write=True):
             return self.db.execute(
                 f"UPDATE files SET folder_id = ? WHERE id = ? AND deleted_at IS NULL RETURNING {_FILE_COLUMNS}",
                 (folder_id, id),
