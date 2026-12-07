@@ -1103,6 +1103,15 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .notices .notice [data-icon] svg { width: 16px; height: 16px; }
 .notices .notice[data-visible=false] { visibility: hidden; pointer-events: none; }
 .notices .notice [data-button] { flex: none; }
+/* Notice actions (undo, retry, show) meet the target size. */
+:root { --notice-action: var(--target-pointer); }
+@media (any-pointer: coarse) { :root { --notice-action: var(--target-coarse); } }
+.notices .notice .button { flex: none; min-height: var(--notice-action); }
+/* The tasks list and panel always keep room to scroll their last row and action clear of an undo notice, so nothing
+   moves when one opens or closes: one notice (action, 8px padding and border), the 16px offset, and 8px for the stack. */
+.tasks :is(.list-column, .detail-panel) {
+  box-sizing: border-box; padding-bottom: calc(var(--notice-action) + 18px + 24px + env(safe-area-inset-bottom));
+}
 /* Inset, so the scrolling list does not clip the ring. */
 .picker-list button:focus-visible { outline-offset: -2px; }
 
@@ -1338,7 +1347,12 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .tasks-overview-error p { margin: 0 0 8px; }
 .tasks-audit { margin-top: 1rem; font-size: 12px; }
 .tasks-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 16px 0 0; }
-.tasks-confirm { margin-top: 16px; }
+/* The item commands (edit, archive, move to trash) and the project trash confirmation look like the panel's other
+   controls; a 40px box around each takes the pointer, and wrapped rows keep their boxes apart. Coarse pointers get 44px. */
+.tasks-commands { row-gap: max(6px, calc(var(--target-pointer) - var(--control))); }
+.tasks-commands .button { position: relative; }
+.tasks-commands .button::after { content: ''; position: absolute; inset: min(0px, calc((var(--control) - var(--target-pointer)) / 2 - 1px)) 0; }
+@media (any-pointer: coarse) { .tasks-commands .button { min-height: var(--target-coarse); } }
 .tasks-links { margin: 1rem 0 0; padding-left: 1.25rem; overflow-wrap: anywhere; }
 .tasks-links li + li { margin-top: .2rem; }
 .tasks-hint { margin: 0; font-size: 12px; }

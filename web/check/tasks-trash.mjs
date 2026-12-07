@@ -7,7 +7,7 @@ import { chromium, webkit } from 'playwright'
 
 const [base, service, db, evidence] = process.argv.slice(2)
 for (const origin of [base, service]) assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/)
-assert.match(db, /\/23g-runtime\.[^/]+\/data\/tasks\/tasks\.db$/)
+assert.match(db, /\/[\w-]+-runtime\.[^/]+\/data\/tasks\/tasks\.db$/)
 const actor = 'longactor'.repeat(11)
 const title = 'child-needle-' + 'LongTitle'.repeat(20)
 const route = '/tasks?view=trash'
@@ -23,7 +23,7 @@ async function tasks(path, method, body, status = 200) {
   return json
 }
 const create = (path, body) => tasks(path, 'POST', body, 201)
-const trash = (path, version) => tasks(`${path}/trash?${version}`, 'POST')
+const trash = (path, version) => tasks(`${path}?${version}`, 'DELETE')
 const restore = id => `/trash/${id}/restore`
 const fixture = async () => {
   const key = `UX${randomUUID().slice(0, 6).toUpperCase()}`

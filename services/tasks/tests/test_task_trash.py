@@ -38,7 +38,7 @@ def make(client, path, **body):
 
 
 def trash(client, path, **precondition):
-    return ok(client.post(f"{API}{path}/trash", params=precondition))
+    return ok(client.delete(f"{API}{path}", params=precondition))
 
 
 def rows(database, sql, *params):
@@ -160,8 +160,8 @@ def test_project_trash_adds_one_event_and_keeps_the_rest_until_purge(client, pro
     before = events()["events"]
     assert [e["ticket_key"] for e in before] == ["NM-1", "NM-2"]
     whole = ok(
-        client.post(
-            f"{API}/projects/NM/trash",
+        client.delete(
+            f"{API}/projects/NM",
             params={"version": project["nm"]["version"]},
             headers={"X-Neenmachine-Author": "Ada"},
         )
@@ -260,8 +260,8 @@ def test_arc_trash_unassigns_its_tickets_until_restore(client, database, project
 def test_trash_lists_who_deleted_it(client, database, project):
     trash(client, "/tickets/NM-1", version=1)
     ok(
-        client.post(
-            f"{API}/tickets/NM-2/trash",
+        client.delete(
+            f"{API}/tickets/NM-2",
             params={"version": 1},
             headers={"X-Neenmachine-Author": "Ada", "Tailscale-User-Login": "ada"},
         )
@@ -281,24 +281,12 @@ def test_trash_lists_who_deleted_it(client, database, project):
 
 def test_trash_checks_the_precondition_and_hides_trashed_targets(client, project):
     assert (
-        ok(client.post(f"{API}/tickets/NM-1/trash", params={"version": 9}), 409)["code"]
+        ok(client.delete(f"{API}/tickets/NM-1", params={"version": 9}), 409)["code"]
         == "stale_update"
     )
     trash(client, "/tickets/NM-1", version=1)
-    ok(client.post(f"{API}/tickets/NM-1/trash", params={"version": 1}), 404)
+    ok(client.delete(f"{API}/tickets/NM-1", params={"version": 1}), 404)
     ok(client.post(f"{API}/trash/{'0' * 32}/restore"), 404)
-
-
-def test_hard_project_delete_takes_its_child_batches(client, database, project):
-    trash(client, "/tickets/NM-2", version=1)
-    ok(
-        client.delete(
-            f"{API}/projects/NM", params={"version": project["nm"]["version"]}
-        ),
-        204,
-    )
-    assert rows(database, "SELECT count(1) FROM task_trash_batches") == [(0,)]
-    assert ok(client.get(f"{API}/trash"))["items"] == []
 
 
 def test_purge_skips_a_batch_restored_after_its_read(

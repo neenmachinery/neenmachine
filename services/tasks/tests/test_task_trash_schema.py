@@ -339,35 +339,3 @@ def test_migration_rerun_on_an_expanded_database_changes_nothing(client, databas
         assert db.execute("SELECT title, deleted_at FROM tickets").fetchall() == [
             ("Kept", None)
         ]
-
-
-def test_deletes_stay_hard_deletes_and_create_no_trash(client, database):
-    make(client, "/projects", key="NM", name="Machine")
-    arc = make(client, "/projects/NM/arcs", title="Arc")
-    make(client, "/projects/NM/tickets", title="Assigned", arc_id=arc["id"])
-    gone = make(client, "/projects/NM/tickets", title="Gone")
-    doc = make(client, "/projects/NM/docs", title="Doc")
-    ok(client.delete(f"{API}/tickets/NM-2", params={"version": gone["version"]}), 204)
-    ok(
-        client.delete(
-            f"{API}/docs/{doc['id']}", params={"updated_at": doc["updated_at"]}
-        ),
-        204,
-    )
-    ok(client.delete(f"{API}/arcs/{arc['id']}", params={"version": 1}), 204)
-    with closing(sqlite3.connect(database)) as db:
-        assert (
-            db.execute("SELECT id FROM docs UNION ALL SELECT id FROM arcs").fetchall()
-            == []
-        )
-        assert db.execute(
-            "SELECT number, arc_id, deleted_at, trash_batch_id FROM tickets"
-        ).fetchall() == [(1, None, None, None)]
-    version = ok(client.get(f"{API}/projects/NM"))["version"]
-    ok(client.delete(f"{API}/projects/NM", params={"version": version}), 204)
-    with closing(sqlite3.connect(database)) as db:
-        assert db.execute("SELECT count(1) FROM tickets").fetchone() == (0,)
-        assert db.execute(
-            "SELECT deleted_at IS NOT NULL, trash_batch_id FROM projects"
-        ).fetchall() == [(1, None)]
-        assert db.execute("SELECT count(1) FROM task_trash_batches").fetchone() == (0,)
