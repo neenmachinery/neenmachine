@@ -81,8 +81,8 @@ const Row = memo(function Row({ item, href, selected, tabbable, title, meta, pre
 // The panel's left edge resizes it (one width for every page). Browser back restores the list's scroll.
 // The list is one tab stop (the selected row, else the first), so tab goes from the list to the panel.
 // With `group`, consecutive rows with the same group name sit under one sticky heading.
-// `children` follow the rows in the list column (load more, errors).
-export function ListDetail<T extends { id: string }>({ items: input, title, meta, panel, href, link, group, backLabel, backFocus, toolbar, children, prefetchItem, ...selection }: {
+// `children` follow the rows in the list column (load more, errors). `busy` dims the rows while newer ones load.
+export function ListDetail<T extends { id: string }>({ items: input, title, meta, panel, href, link, group, backLabel, backFocus, toolbar, children, prefetchItem, busy, ...selection }: {
   items: T[]
   title: (item: T) => ReactNode
   meta: (item: T) => ReactNode
@@ -99,6 +99,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   backFocus?: RefObject<HTMLElement | null>
   toolbar?: ReactNode
   children?: ReactNode
+  busy?: boolean
 } & ListSelection) {
   const multiple = selection.selectionMode === 'multiple' ? selection : null
   const items = useMemo(() => {
@@ -260,7 +261,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   }, [items])
 
   return (
-    <div ref={root} className={selected ? 'list-detail open' : 'list-detail'}>
+    <div ref={root} className={selected ? 'list-detail open' : 'list-detail'} aria-busy={busy || undefined}>
       <div ref={list} className="list-column" tabIndex={-1} onClick={follow}
         onFocus={multiple ? bulk.onFocus : undefined} onBlur={multiple ? bulk.onBlur : undefined}
         onKeyDown={multiple ? (event) => bulk.keyDown(event, (id) => setParams(selectId(params, id), { preventScrollReset: true })) : undefined} onScroll={(event) => { top.current = event.currentTarget.scrollTop }}>
