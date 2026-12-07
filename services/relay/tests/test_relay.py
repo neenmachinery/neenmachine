@@ -726,7 +726,7 @@ async def test_busy_database_is_a_retryable_503(db, monkeypatch):
                 lock.rollback()
     assert response.status_code == 503
     assert response.headers["retry-after"] == "1"
-    assert response.json()["code"] == "database_busy"
+    assert response.json() == {"code": "busy"}
 
 
 async def test_locked_replay_allows_heartbeats_and_other_recipient_then_resumes(
