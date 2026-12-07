@@ -60,7 +60,8 @@ def tool(name: str) -> str:
     executable = shutil.which(name)
     if not executable:
         raise ValueError(f"install {name} first")
-    return str(Path(executable).resolve())
+    # Keep the PATH symlink: a versioned target breaks on package upgrades.
+    return str(Path(executable).absolute())
 
 
 def activation_args(domain: str, name: str, path: Path, loaded: bool) -> list[str]:
