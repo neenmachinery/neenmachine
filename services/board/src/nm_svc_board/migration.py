@@ -8,6 +8,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal, TypedDict
 
+from nm_core.db import transaction
+
 from . import storage
 from .layout import canonical_ids, compose_context, materialize_cluster
 from .model import BoardError
@@ -367,7 +369,7 @@ def migrate(*, database: Path | None = None) -> list[OrphanHistory]:
     """Install the canonical schema and return the orphan keys removed by this run."""
     v1, staged, v2 = _known()
     with closing(storage._connection(database)) as db:
-        with storage._transaction(connection=db):
+        with transaction(db):
             token = db.execute("PRAGMA data_version").fetchone()[0]
             schema = _schema(db)
             if schema == v2:
@@ -389,17 +391,17 @@ def migrate(*, database: Path | None = None) -> list[OrphanHistory]:
                 raise _failed("board database changed during migration")
 
         if not schema:
-            with storage._transaction(write=True, connection=db):
+            with transaction(db, write=True):
                 recheck()
                 _run(db, storage.ELEMENT_SCHEMA)
                 _verify_v2(db, v2)
             return []
         scenes = {row["id"]: _convert(row) for row in boards}
-        with storage._transaction(write=True, connection=db):
+        with transaction(db, write=True):
             recheck()
             _stage(db, boards, events, turns, scenes)
         _validate_staged(db, scenes, len(events) + len(turns))
-        with storage._transaction(write=True, connection=db):
+        with transaction(db, write=True):
             recheck()
             cleanup = _orphan_history(db)
             for entry in cleanup:

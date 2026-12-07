@@ -2,6 +2,7 @@ from contextlib import closing
 from dataclasses import replace
 
 import pytest
+from nm_core.db import connect
 from nm_core.errors import SafeError
 from nm_svc_activity import store
 from nm_svc_activity.model import Event, NotConfigured
@@ -39,7 +40,7 @@ def test_poll_isolation_and_idempotence(monkeypatch, tmp_path):
         raise NotConfigured()
 
     def state(source):
-        with closing(store.open_db()) as db:
+        with closing(connect("activity")) as db:
             return dict(
                 db.execute(
                     "SELECT * FROM source_state WHERE name = ?", (source,)

@@ -66,11 +66,31 @@ def require_secret(name: str) -> str:
     return value
 
 
+# The one checkout that owns live state (launchd jobs, Caddy admin, Serve, and the
+# ~/.neenmachine data and logs), relative to the user's home.
+DEPLOY = Path("fun/machine/.worktrees/deploy")
+# This checkout: the workspace installs core editable from <checkout>/core/src.
+CHECKOUT = Path(__file__).resolve().parents[3]
+
+
+def is_deploy_checkout(checkout: Path) -> bool:
+    return checkout == (Path.home() / DEPLOY).resolve()
+
+
+def _state_dir(variable: str, name: str, environ: Mapping[str, str]) -> Path:
+    value = environ.get(variable)
+    if value:
+        return Path(value).expanduser()
+    # Only deploy defaults to the live state; other checkouts keep their own.
+    root = Path("~/.neenmachine") if is_deploy_checkout(CHECKOUT) else CHECKOUT / ".nm"
+    return root.expanduser() / name
+
+
 def data_dir(*, environ: Mapping[str, str] = os.environ) -> Path:
-    """Return NM_DATA_DIR, or ~/.neenmachine/data when unset or empty."""
-    return Path(environ.get("NM_DATA_DIR") or "~/.neenmachine/data").expanduser()
+    """Return NM_DATA_DIR, or the checkout's default data dir when unset or empty."""
+    return _state_dir("NM_DATA_DIR", "data", environ)
 
 
-def log_dir() -> Path:
-    """Return NM_LOG_DIR, or ~/.neenmachine/logs when unset or empty."""
-    return Path(os.environ.get("NM_LOG_DIR") or "~/.neenmachine/logs").expanduser()
+def log_dir(*, environ: Mapping[str, str] = os.environ) -> Path:
+    """Return NM_LOG_DIR, or the checkout's default log dir when unset or empty."""
+    return _state_dir("NM_LOG_DIR", "logs", environ)

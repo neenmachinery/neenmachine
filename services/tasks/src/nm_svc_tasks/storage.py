@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from time import sleep
 from uuid import uuid4
 
-from nm_core.db import connect
+from nm_core.db import DatabaseBusy, connect, transaction
 from pydantic import ValidationError
 
 from .model import (
@@ -182,25 +182,16 @@ _TRASH_COLUMNS = {
     "docs": ("deleted_at", "trash_batch_id"),
     "task_trash_batches": ("deleted_by", "deleted_login"),
 }
-BUSY_TIMEOUT_MS = 5000
 
 
 def _connection():
     db = connect("tasks")
-    try:
-        db.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
-        db.execute("PRAGMA foreign_keys = ON")
-        db.row_factory = sqlite3.Row
-        db.create_function("casefold", 1, str.casefold, deterministic=True)
-    except BaseException:
-        db.close()
-        raise
+    db.create_function("casefold", 1, str.casefold, deterministic=True)
     return db
 
 
 def initialize():
-    with closing(_connection()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+    with closing(_connection()) as db, transaction(db, write=True):
         for statement in _SCHEMA.split(";"):
             if statement.strip():
                 db.execute(statement)
@@ -230,19 +221,8 @@ def initialize():
 
 @contextmanager
 def _transaction(*, write=False):
-    try:
-        with closing(_connection()) as db, db:
-            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-            yield db
-    except sqlite3.OperationalError as exc:
-        if getattr(exc, "sqlite_errorcode", 0) & 0xFF in (
-            sqlite3.SQLITE_BUSY,
-            sqlite3.SQLITE_LOCKED,
-        ):
-            raise TaskError(
-                503, "database_busy", "tasks database is busy; retry shortly."
-            ) from exc
-        raise
+    with closing(_connection()) as db, transaction(db, write=write):
+        yield db
 
 
 def _stamp(value):
@@ -1503,7 +1483,7 @@ def purge_trash(now=None):
             try:
                 purge_trash_batch(batch_id)
                 purged += 1
-            except (TaskError, sqlite3.Error) as error:
+            except (TaskError, DatabaseBusy, sqlite3.Error) as error:
                 if getattr(error, "body", {}).get("code") == "trash_batch_not_found":
                     skipped += 1  # restored or purged since the read
                     continue
@@ -1587,27 +1567,26 @@ def prune_changes():
     deleted = 0
     try:
         while True:
-            with closing(_connection()) as db, db:
+            with closing(_connection()) as db:
                 db.execute("PRAGMA busy_timeout = 0")
-                db.execute("BEGIN IMMEDIATE")
-                through = db.execute(
-                    "SELECT max(id) FROM task_changes WHERE occurred_at < ?", (cutoff,)
-                ).fetchone()[0]
-                if through is None:
-                    return deleted
-                count = db.execute(
-                    """DELETE FROM task_changes WHERE id IN
-                        (SELECT id FROM task_changes WHERE id <= ? ORDER BY id LIMIT ?)""",
-                    (through, PRUNE_BATCH),
-                ).rowcount
+                with transaction(db, write=True):
+                    through = db.execute(
+                        "SELECT max(id) FROM task_changes WHERE occurred_at < ?",
+                        (cutoff,),
+                    ).fetchone()[0]
+                    if through is None:
+                        return deleted
+                    count = db.execute(
+                        """DELETE FROM task_changes WHERE id IN
+                            (SELECT id FROM task_changes WHERE id <= ? ORDER BY id LIMIT ?)""",
+                        (through, PRUNE_BATCH),
+                    ).rowcount
             deleted += count
             if count < PRUNE_BATCH:
                 return deleted
             # Let a waiting writer take the lock before the next batch.
             sleep(0.01)
-    except sqlite3.OperationalError as exc:
-        if getattr(exc, "sqlite_errorcode", 0) & 0xFF != sqlite3.SQLITE_BUSY:
-            raise
+    except DatabaseBusy:
         logging.getLogger(__name__).info("task change pruning yielded to a writer")
         return deleted
 

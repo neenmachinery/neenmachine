@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from fastapi.responses import JSONResponse
+from nm_core.db import DatabaseBusy
 from nm_core.web import install_guard
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -195,6 +196,13 @@ def create_app(store=None):
     @app.exception_handler(RelayError)
     async def on_error(_request, exc):
         return NoStoreJSON({"code": exc.code}, status_code=exc.status)
+
+    @app.exception_handler(DatabaseBusy)
+    async def on_busy(_request, _exc):
+        # Relay clients retry on exactly {"code": "busy"}; keep the relay error shape.
+        return NoStoreJSON(
+            {"code": "busy"}, status_code=503, headers={"Retry-After": "1"}
+        )
 
     @app.get("/relay/healthz")
     def healthz():

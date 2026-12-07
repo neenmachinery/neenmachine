@@ -6,6 +6,7 @@ from subprocess import CalledProcessError, CompletedProcess
 from unittest.mock import Mock, call
 
 import pytest
+from nm_core import config
 from nm_core.manifest import Manifest
 from nm_platform import cli
 
@@ -34,7 +35,7 @@ def fake_serve(monkeypatch, tmp_path):
     monkeypatch.setenv("NM_HOME", str(tmp_path))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(cli, "REPO", tmp_path)
-    monkeypatch.setattr(cli, "DEPLOY", Path())
+    monkeypatch.setattr(config, "DEPLOY", Path())
     monkeypatch.setattr(cli.os, "getuid", lambda: 501)
     for key in ("NM_TAILSCALE", "NM_GATEWAY_PORT", "NM_PAGES_PORT"):
         monkeypatch.delenv(key, raising=False)
@@ -169,7 +170,7 @@ def test_up(monkeypatch, tmp_path, capsys, selected, failure, expected):
     lock.write_text("locked")
     monkeypatch.setenv("NM_PAGES_ORIGIN", "https://pages.test:10000")
     monkeypatch.setattr(cli, "REPO", repo)
-    monkeypatch.setattr(cli, "DEPLOY", Path("repo"))
+    monkeypatch.setattr(config, "DEPLOY", Path("repo"))
     monkeypatch.setattr(Path, "home", lambda: home)
     monkeypatch.setattr(cli.os, "getuid", lambda: 501)
     monkeypatch.setattr(cli, "load_env", Mock())

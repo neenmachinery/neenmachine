@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from hashlib import sha256
 from threading import Barrier, local
 
+import nm_core.db
 import pytest
 from nm_svc_board import collaboration as core
 from nm_svc_board import migration, ordering, storage
@@ -652,24 +653,15 @@ def test_rollback_is_exact(board, monkeypatch, no_write_io, failure):
         with pytest.raises(BoardError, match="forced render failure"):
             apply(board, CLUSTER, actor=AGENT)
     elif failure == "busy":
-        connection = storage._connection
-
-        def short_timeout():
-            db = connection()
-            assert db.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
-            db.execute("PRAGMA busy_timeout=5")
-            return db
-
-        monkeypatch.setattr(storage, "_connection", short_timeout)
+        monkeypatch.setattr(nm_core.db, "BUSY_TIMEOUT", 0.005)
         # Release the writer lock before draining the worker if the guard fails.
         with (
             ThreadPoolExecutor(max_workers=1) as pool,
-            pytest.raises(BoardError) as error,
+            pytest.raises(nm_core.db.DatabaseBusy),
             storage._transaction(write=True),
         ):
             future = pool.submit(apply, board, add(rectangle("fresh")))
             future.result(timeout=SYNC_TIMEOUT)
-        assert (error.value.status, error.value.body["code"]) == (503, "database_busy")
     else:
         e = {
             "extent": rectangle("distant", x=4050),
