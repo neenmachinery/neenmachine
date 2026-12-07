@@ -715,13 +715,14 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .artifact-trash-view .row-where { display: block; }
 .artifact-trash-view .row-note { overflow: hidden; color: var(--muted); font-size: 12px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
 .artifact-trash-view .row > a { padding-block: 4px; }
-@media (min-width: 701px) { .artifact-trash-view .artifact-workspace > .list-detail:not(.open) { flex: 1; } }
 .uploads { flex: none; max-height: 30%; overflow: auto; display: grid; gap: 4px; margin: 0; padding: 4px var(--gutter); border-bottom: 1px solid var(--line-soft); list-style: none; }
 .uploads li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 13px; }
 .upload-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .artifacts progress { flex: 0 1 8rem; min-width: 0; height: 4px; accent-color: var(--accent); }
 @media (min-width: 701px) {
   .artifact-workspace > .list-detail:not(.open) { flex: 0 0 var(--browser-w); }
+  /* Without the overview beside it (Trash, organize), the list takes the whole width. */
+  .artifact-workspace > .list-detail:not(.open):only-child { flex: 1; }
   .artifact-workspace > .list-detail.open { grid-template-columns: var(--browser-w) minmax(0, 1fr); }
   .artifact-workspace > .list-detail.open > .list-column { grid-area: 1 / 1; padding: 0; }
   .artifact-workspace > .list-detail.open > .detail-panel { grid-area: 1 / 2; width: 100%; height: 100%; overflow: auto; box-shadow: none; border-left: 1px solid var(--line-soft); }
