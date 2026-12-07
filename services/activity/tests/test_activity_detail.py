@@ -363,7 +363,8 @@ def test_detail_cache(request_detail, monkeypatch):
         # (upstream ok, seconds later, expected status, total upstream calls)
         steps = [
             (True, 0, 200, 2),  # the 502 above was not cached
-            (False, 299, 200, 2),  # hit: no upstream call even while upstream fails
+            # hit: no upstream call even while upstream fails
+            (False, detail._CACHE_SECONDS - 1, 200, 2),
             (False, 2, 502, 3),  # expired: refetch, and the error is returned
             (True, 0, 200, 4),  # the error was not cached
             (True, 1, 200, 4),
@@ -386,7 +387,7 @@ def test_detail_cache(request_detail, monkeypatch):
         assert client.get(other.url).status_code == 200 and len(calls) == 5
 
         # Concurrent misses for one id may fetch twice; every response is complete.
-        now[0] += 301
+        now[0] += detail._CACHE_SECONDS + 1
         with ThreadPoolExecutor(8) as pool:
             responses = list(pool.map(lambda _: client.get(url), range(8)))
         assert {r.status_code for r in responses} == {200}
@@ -402,8 +403,8 @@ def test_detail_cache(request_detail, monkeypatch):
         ("pr_merged", "pull/9", "closed", 24 * 3600),
         ("pr_closed", "pull/9", "closed", 24 * 3600),
         # The PR state, not the event kind, decides: an opened PR may be merged later.
-        ("pr_opened", "pull/9", "open", 300),
-        ("issue_closed", "issues/7", "closed", 300),
+        ("pr_opened", "pull/9", "open", detail._CACHE_SECONDS),
+        ("issue_closed", "issues/7", "closed", detail._CACHE_SECONDS),
     ],
 )
 def test_detail_cache_lifetime(
@@ -448,7 +449,7 @@ def test_detail_cache_drops_expired_entries_on_store(request_detail, monkeypatch
     request_detail("github", "issue_opened", f"{_GH}/issues/7")
     request_detail("github", "issue_opened", f"{_GH}/issues/8")
     assert set(detail._cache) == {1, 2}
-    now[0] += 301
+    now[0] += detail._CACHE_SECONDS + 1
     request_detail(
         "neenmachine",
         "deploy",
@@ -573,9 +574,7 @@ def test_activity_logs_reach_the_service_log(request_detail):
     assert record["message"] == "activity detail cache evicted an entry"
 
 
-def test_warm_refreshes_entries_that_expire_before_the_next_poll(
-    request_detail, monkeypatch
-):
+def test_consecutive_polls_reuse_warm_details(request_detail, monkeypatch):
     calls, now = [], [1000.0]
 
     def get(path, accept=None):
@@ -584,32 +583,39 @@ def test_warm_refreshes_entries_that_expire_before_the_next_poll(
 
     monkeypatch.setattr(github, "_get", get)
     monkeypatch.setattr(detail, "monotonic", lambda: now[0])
+    # 20 open issues: details that can still change, so not settled.
     poll = _poll_github_with(
         monkeypatch,
         [
             Event(
                 "github",
                 "issue_opened",
-                "opened",
-                f"{_GH}/issues/7",
+                "o",
+                f"{_GH}/issues/{n}",
                 _REPO,
-                "example",
+                "e",
                 _AT,
-                "i7",
+                f"i{n}",
                 {},
             )
+            for n in range(1, 21)
         ],
     )
     poll()
-    assert len(calls) == 1
-    # The next poll runs while the 300 s entry is still valid; it would expire right after.
-    now[0] += 299
+    assert len(calls) == 20
+    # The next */5 poll reuses every warm detail instead of fetching all again.
+    now[0] += 300
     poll()
-    assert len(calls) == 2
+    assert len(calls) == 20, f"second poll made {len(calls) - 20} detail requests"
+    # A first open until the poll after that is still a cache hit.
     with closing(TestClient(app)) as client:
         now[0] += 299
         assert client.get(f"{_BASE}/1/detail").status_code == 200
-    assert len(calls) == 2
+    assert len(calls) == 20
+    # That poll refreshes them, since they would expire before the next one.
+    now[0] += 1
+    poll()
+    assert len(calls) == 40
 
 
 def test_warm_stops_at_its_deadline_when_the_upstream_hangs(
