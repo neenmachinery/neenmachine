@@ -66,12 +66,12 @@ function PageDetail({ page, online, onAction }: {
 }) {
   return <>
     <h2 className="artifact-name">{page.title}</h2>
-    <div className="actions page-link-actions">
+    <div className="actions">
       <a className="button primary" href={page.url} target="_blank" rel="noopener noreferrer">open live page</a>
-      <CopyButton text={page.url} label="copy link" className="button primary" />
+      <CopyButton text={page.url} label="copy link" className="button" />
     </div>
     <p className="meta"><span>updated <Time iso={page.updated_at} /></span><span>{page.file_count} {page.file_count === 1 ? 'file' : 'files'}</span><span>{size(page.size)}</span></p>
-    <div className="actions page-manage-actions">
+    <div className="actions">
       <button type="button" className="button" aria-haspopup="dialog" disabled={!online} onClick={event => openDialog(event, () => onAction({ replace: page }))}>replace…</button>
       <button type="button" className="button danger" aria-haspopup="dialog" disabled={!online} onClick={event => openDialog(event, () => onAction({ revoke: page }))}>revoke…</button>
     </div>

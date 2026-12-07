@@ -63,6 +63,7 @@ export function Component() {
 
   return (
     <main className="boards-page page">
+      <title>board · neenmachine</title>
       <PageHeader title="board" />
       <div className="boards-body">
         <form className="board-create" onSubmit={submit} aria-describedby={createError ? 'board-create-error' : undefined}>
