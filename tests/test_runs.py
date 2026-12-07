@@ -103,9 +103,9 @@ def test_retention_only_removes_owned_artifacts(manifest: Manifest, layout: str)
         for run in (active, latest):
             assert (store.artifact_dir(run) / "keep.txt").is_file()
     with closing(connect(manifest.name)) as db:
-        assert db.execute("SELECT name, status FROM schedule_runs").fetchall() == [
-            ("morning", "ok")
-        ]
+        assert list(
+            map(tuple, db.execute("SELECT name, status FROM schedule_runs"))
+        ) == [("morning", "ok")]
 
 
 def test_receipt_accepts_only_metadata_and_truncates_summary(manifest: Manifest):
@@ -127,7 +127,9 @@ def test_receipt_accepts_only_metadata_and_truncates_summary(manifest: Manifest)
     )
     store.transition(run, "running", summary=summary + "another tail")
     with closing(connect(manifest.name)) as db:
-        assert db.execute("SELECT summary FROM run_receipts").fetchall() == [(summary,)]
+        assert list(map(tuple, db.execute("SELECT summary FROM run_receipts"))) == [
+            (summary,)
+        ]
         assert {
             column[1] for column in db.execute("PRAGMA table_info(run_receipts)")
         } == {

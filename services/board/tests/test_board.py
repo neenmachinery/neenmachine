@@ -4,6 +4,7 @@ import struct
 import zlib
 from pathlib import Path
 
+import nm_core.db
 import pytest
 from fastapi.testclient import TestClient
 from nm_core.manifest import discover
@@ -903,13 +904,13 @@ def test_selective_undo_after_unrelated_and_exact_touched_conflict(client):
 
 def test_real_busy_is_exact_and_writes_no_fact(client, monkeypatch):
     path = f"{API}/{create(client)['id']}"
-    monkeypatch.setattr(storage, "BUSY_TIMEOUT_MS", 1)
+    monkeypatch.setattr(nm_core.db, "BUSY_TIMEOUT", 0.001)
     with storage._transaction(write=True):
         response = client.post(path + "/apply", json=batch([rectangle()]))
     assert response.status_code == 503 and response.headers["retry-after"] == "1"
     assert response.json() == {
         "code": "database_busy",
-        "detail": "board database is busy; retry shortly.",
+        "detail": "database is busy; retry shortly.",
     }
     assert client.get(path + "/history").json() == {"items": [], "next_before": None}
 

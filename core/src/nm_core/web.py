@@ -3,9 +3,11 @@
 import subprocess
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 
 from .config import load_env
+from .db import DatabaseBusy
 from .trust import RequestGuard
 
 # The workspace installs nm_core editable, so the source tree locates the repo.
@@ -15,7 +17,8 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 def install_guard(
     app: FastAPI, *, origin_exempt_paths: frozenset[str] = frozenset()
 ) -> None:
-    """Load the repo .env and reject cross-origin or disallowed mutations.
+    """Load the repo .env, reject cross-origin or disallowed mutations, and map
+    DatabaseBusy to 503 with Retry-After.
 
     Call once per app. For independently authenticated webhooks only, pass
     exact full paths in origin_exempt_paths to skip the browser-origin check
@@ -23,6 +26,15 @@ def install_guard(
     """
     load_env(REPO_ROOT)
     app.add_middleware(RequestGuard, origin_exempt_paths=origin_exempt_paths)
+    app.add_exception_handler(DatabaseBusy, _database_busy)
+
+
+async def _database_busy(request: Request, exc: DatabaseBusy) -> JSONResponse:
+    return JSONResponse(
+        {"code": "database_busy", "detail": str(exc)},
+        status_code=503,
+        headers={"Retry-After": "1", "Cache-Control": "no-store"},
+    )
 
 
 def _revision() -> str:
