@@ -8,6 +8,7 @@ from threading import Event
 from uuid import uuid4
 
 import httpx2
+import nm_core.db
 import pytest
 from nm_core.db import connect
 from nm_svc_relay import store as storage
@@ -638,7 +639,6 @@ async def test_cap_and_pair_prune_preserve_live_rows_and_replace_expired_id_outs
         )
         await send(client, sender, target, status=503, code="capacity")
         with closing(connect("relay")) as conn, conn:
-            conn.execute("PRAGMA foreign_keys = ON")
             with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
                 conn.execute("DELETE FROM messages WHERE id = ?", (original["id"],))
             ids = [f"{n:032x}" for n in range(1_001)]
@@ -663,11 +663,11 @@ async def test_cap_and_pair_prune_preserve_live_rows_and_replace_expired_id_outs
         )
         assert replacement["expires_at"] != original["expires_at"]
         with closing(connect("relay")) as conn:
-            assert set(conn.execute("SELECT id FROM messages")) == {
+            assert set(map(tuple, conn.execute("SELECT id FROM messages"))) == {
                 (ids[-1],),
                 (original["id"],),
             }
-            assert set(conn.execute("SELECT message_id FROM replay")) == {
+            assert set(map(tuple, conn.execute("SELECT message_id FROM replay"))) == {
                 (ids[-1],),
                 (original["id"],),
             }
@@ -711,6 +711,22 @@ async def test_idle_heartbeat_notify_after_commit_and_replacement(db, monkeypatc
                 notifier.close()
                 assert await frame() == ""
         assert not app.state.notifier.waiters
+
+
+async def test_busy_database_is_a_retryable_503(db, monkeypatch):
+    monkeypatch.setattr(nm_core.db, "BUSY_TIMEOUT", 0.001)
+    async with server(db) as (_, client):
+        with closing(connect("relay")) as lock:
+            lock.execute("BEGIN IMMEDIATE")
+            try:
+                response = await client.post(
+                    API + "/admin/enrollment-tokens", headers=ADMIN
+                )
+            finally:
+                lock.rollback()
+    assert response.status_code == 503
+    assert response.headers["retry-after"] == "1"
+    assert response.json()["code"] == "database_busy"
 
 
 async def test_locked_replay_allows_heartbeats_and_other_recipient_then_resumes(

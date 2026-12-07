@@ -1,14 +1,13 @@
 """Durable presence, delivery cursors and paired message retention."""
 
 import secrets
-import sqlite3
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from hashlib import sha256
 from time import time
 from uuid import uuid4
 
-from nm_core.db import connect
+from nm_core.db import connect, transaction
 
 TTL = 86400
 LEASE = 90
@@ -92,32 +91,17 @@ class Store:
     def __init__(self, clock=time):
         self.clock = clock
 
-    @staticmethod
-    def _connect():
-        db = connect("relay")
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA foreign_keys = ON")
-        return db
-
     @contextmanager
     def _transaction(self, *, write=False, prune=False):
-        try:
-            with closing(self._connect()) as db, db:
-                if prune:
-                    with db:
-                        db.execute("BEGIN IMMEDIATE")
-                        self._prune(db, self.clock())
-                db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+        with closing(connect("relay")) as db:
+            if prune:
+                with transaction(db, write=True):
+                    self._prune(db, self.clock())
+            with transaction(db, write=write):
                 yield db, self.clock()
-        except sqlite3.OperationalError as exc:
-            if getattr(exc, "sqlite_errorname", "").startswith(
-                ("SQLITE_BUSY", "SQLITE_LOCKED")
-            ):
-                raise RelayError(503, "busy") from None
-            raise
 
     def initialize(self):
-        with closing(self._connect()) as db:
+        with closing(connect("relay")) as db:
             db.executescript(SCHEMA)
         with self._transaction(prune=True):
             pass
