@@ -1,21 +1,25 @@
-import { useEffect, useRef, useState } from 'react'
-import { Link, redirect, type LoaderFunctionArgs, useNavigate } from 'react-router'
+import { type MouseEvent, useEffect, useRef, useState } from 'react'
+import { Link, replace, type LoaderFunctionArgs, useLocation, useNavigate } from 'react-router'
 import { openDialog } from '../Dialog'
 import { Ago } from '../Time'
 import { useUrlSearch } from '../useUrlSearch'
-import { Button, Glyph, PageHeader, SearchField } from '../ui'
+import { Button, Glyph, Icon, ignoreHotkey, PageHeader, SearchField } from '../ui'
 import { Publication } from './pagePublication'
 import { pageLink } from './pagesApi'
-import { lastRead, pagesOffline, usePages } from './pagesQuery'
+import { pagesOffline, usePages, type LibraryState, type ReaderState } from './pagesQuery'
 
 // Old links opened a page in a side panel with `?id=`; the reader at /pages/:id is the only way to open one now.
+// The old entry is replaced, so back from the reader does not land on it and redirect again.
 export function loader({ request }: LoaderFunctionArgs) {
   const id = new URL(request.url).searchParams.get('id')
-  return id ? redirect(pageLink(id)) : null
+  return id ? replace(pageLink(id)) : null
 }
 
 export function Component() {
   const navigate = useNavigate()
+  const location = useLocation()
+  const here = location.pathname + location.search
+  const focus = (location.state as LibraryState | null)?.focus
   const [search, setSearch] = useUrlSearch({ drop: [] })
   const [publishing, setPublishing] = useState(false)
   const publish = useRef<HTMLButtonElement>(null)
@@ -28,10 +32,33 @@ export function Component() {
   // Back from the reader lands on the row that was open. After the shell's heading focus (a layout effect), so this wins.
   const loaded = !!query.data
   useEffect(() => {
-    if (!loaded || !lastRead.id) return
-    list.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(lastRead.id)}"]`)?.focus()
-    lastRead.id = ''
-  }, [loaded])
+    if (loaded && focus) list.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(focus)}"]`)?.focus()
+  }, [loaded, focus])
+
+  // j/k and the arrows move between rows (enter opens the focused row's link); down from the search box enters the list.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const steps: Record<string, number> = { j: 1, ArrowDown: 1, k: -1, ArrowUp: -1 }
+      const step = steps[event.key]
+      const fromSearch = event.target instanceof HTMLInputElement && list.current?.contains(event.target)
+      if (!step || (fromSearch ? event.key !== 'ArrowDown' || event.metaKey || event.ctrlKey || event.altKey : ignoreHotkey(event))) return
+      const rows = [...list.current?.querySelectorAll<HTMLElement>('a[data-id]') ?? []]
+      if (!rows.length) return
+      event.preventDefault()
+      const at = rows.indexOf(document.activeElement as HTMLElement)
+      rows[at < 0 ? 0 : Math.min(Math.max(at + step, 0), rows.length - 1)].focus()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
+  // Opening a page first records it on this entry, so browser back to here focuses its row as well.
+  const read = (event: MouseEvent<HTMLAnchorElement>, id: string) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    event.preventDefault()
+    void Promise.resolve(navigate(here, { replace: true, state: { focus: id } satisfies LibraryState }))
+      .then(() => navigate(pageLink(id), { state: { library: here } satisfies ReaderState }))
+  }
 
   return <main className="pages">
     <title>pages · neenmachine</title>
@@ -44,7 +71,7 @@ export function Component() {
       </div>
       {!!items.length && <ul className="rows">
         {items.map(page => <li key={page.id} className="row">
-          <Link to={pageLink(page.id)} state={{ library: true }} data-id={page.id}><Glyph name="html" /><span className="row-title">{page.title}</span></Link>
+          <Link to={pageLink(page.id)} onClick={event => read(event, page.id)} data-id={page.id}><Icon name="page" /><span className="row-title">{page.title}</span></Link>
           <span className="cell time"><Ago iso={page.updated_at} /></span>
         </li>)}
       </ul>}
@@ -53,6 +80,6 @@ export function Component() {
       {!!query.data?.length && !items.length && <div className="empty-state"><p>no matching pages.</p>
         <button type="button" className="button" onClick={() => setSearch('')}>clear search</button></div>}
     </div>
-    {publishing && <Publication command={{ action: 'publish' }} onClose={() => setPublishing(false)} onSaved={page => void navigate(pageLink(page.id))} />}
+    {publishing && <Publication command={{ action: 'publish' }} onClose={() => setPublishing(false)} onSaved={page => void navigate(pageLink(page.id), { state: { library: here } satisfies ReaderState })} />}
   </main>
 }

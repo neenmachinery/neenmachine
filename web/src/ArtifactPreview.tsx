@@ -114,25 +114,25 @@ function InteractivePagePreview({ name, src, source }: { name: string; src: stri
         </div>}
         <a className="button" href={src} target="_blank" rel="noopener noreferrer">open live page</a>
       </div>
-      {showSource ? source : <HtmlFrame key={src} name={name} src={src} canShowSource={!!source} />}
+      {showSource ? source : <HtmlFrame key={src} title={`${name} interactive preview`} src={src} />}
     </>
   )
 }
 
-export function HtmlFrame({ name, src, canShowSource }: { name: string; src: string; canShowSource: boolean }) {
-  const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading')
-  // A frame that never loads shows a message. A failed load still fires `load`: the browser's error shows in the frame.
+// The frame shows at once: text that arrived reads while images and media still load. A frame still loading after
+// 15 s keeps loading under a quiet hint; a failed load fires `load` too, with the browser's error in the frame.
+export function HtmlFrame({ title, src }: { title: string; src: string }) {
+  const [state, setState] = useState<'loading' | 'slow' | 'loaded'>('loading')
   useEffect(() => {
-    const timeout = window.setTimeout(() => setState(current => current === 'ready' ? current : 'failed'), 15_000)
+    const timeout = window.setTimeout(() => setState(current => current === 'loading' ? 'slow' : current), 15_000)
     return () => window.clearTimeout(timeout)
-  }, [src])
+  }, [])
 
-  if (state === 'failed') return <p className="alert" role="alert">cannot load the interactive preview. {canShowSource ? 'switch to source or try opening it in a new tab.' : 'try opening it in a new tab.'}</p>
   return (
     <div className="html-preview-frame">
-      {state !== 'ready' && <p className="muted" role="status">loading interactive preview…</p>}
-      <iframe src={src} title={`${name} interactive preview`} sandbox="allow-scripts" allow="fullscreen" allowFullScreen
-        hidden={state !== 'ready'} onLoad={() => setState(current => current === 'loading' ? 'ready' : current)} />
+      {/* `*`: WebKit does not match the default 'src' allowlist to the sandboxed frame's opaque origin. */}
+      <iframe src={src} title={title} sandbox="allow-scripts" allow="fullscreen *" onLoad={() => setState('loaded')} />
+      {state === 'slow' && <p className="html-frame-hint" role="status">still loading · <a href={src} target="_blank" rel="noopener noreferrer">open in new tab</a></p>}
     </div>
   )
 }

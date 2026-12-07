@@ -24,8 +24,10 @@ export function usePages(search = '', enabled = true) {
   return { query, online, items }
 }
 
-// The page the reader showed last: the library focuses its row when it shows again.
-export const lastRead = { id: '' }
+// Navigation state between the library and the reader: the reader returns to the library entry it came from
+// (with its search), and the library focuses the row of the page that was open.
+export type ReaderState = { library: string }
+export type LibraryState = { focus: string }
 
 type Write = { source: PageSource; replace?: PublishedPage } | { revoke: PublishedPage }
 
