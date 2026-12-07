@@ -13,6 +13,8 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
+from nm_core.db import DatabaseBusy, transaction
+
 _LOG = logging.getLogger(__name__)
 _FILE_COLUMNS = "id, name, mime, size, sha256, created_at, folder_id"
 _FOLDER_COLUMNS = "id, parent_id, name, created_at"
@@ -328,18 +330,12 @@ class Storage:
         """Track installed and released digests; dispose of only unreferenced bytes."""
         affected = set()
         try:
-            with self._immediate():
+            with transaction(self.db, write=True):
                 yield affected
         finally:
             # After commit (or rollback), the surviving rows decide liveness.
             for sha in affected:
                 self._retire(sha)
-
-    @contextmanager
-    def _immediate(self):
-        self.db.execute("BEGIN IMMEDIATE")
-        with self.db:
-            yield
 
     def install_blob(self, file, sha: str):
         path = self.blob_path(sha)
@@ -513,7 +509,7 @@ class Storage:
         ).fetchone()
 
     def trash_file(self, id: str):
-        with self._immediate():
+        with transaction(self.db, write=True):
             if self.get(id) is None:
                 return None
             batch = self._new_batch("file", id)
@@ -524,7 +520,7 @@ class Storage:
         return self.trash_entry(batch["id"])
 
     def trash_folder(self, id: str):
-        with self._immediate():
+        with transaction(self.db, write=True):
             self.get_folder(id)
             batch = self._new_batch("folder", id)
             # Files first: the tree walks only folders that are still active.
@@ -597,7 +593,7 @@ class Storage:
 
     def restore(self, id: str):
         """Clear only this batch's rows; earlier batches inside it stay in Trash."""
-        with self._immediate():
+        with transaction(self.db, write=True):
             batch = self.db.execute(
                 "SELECT root_type, root_id FROM artifact_trash_batches WHERE id = ?",
                 (id,),
@@ -704,7 +700,7 @@ class Storage:
                 try:
                     self.purge(id)
                     purged += 1
-                except TrashConflict, sqlite3.Error:
+                except TrashConflict, DatabaseBusy, sqlite3.Error:
                     failed += 1
                     _LOG.exception("Cannot purge trash batch %s", id)
         _LOG.info("Purged %d trash batches; %d failed", purged, failed)

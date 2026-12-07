@@ -204,12 +204,7 @@ def doctor(
         )
         if is_directory:
             try:
-                data_dir = os.environ.get("NM_DATA_DIR", file_values.get("NM_DATA_DIR"))
-                data_device = (
-                    (repo / Path(data_dir or "~/.neenmachine/data").expanduser())
-                    .stat()
-                    .st_dev
-                )
+                data_device = (repo / service_data_dir(environ=env)).stat().st_dev
             except OSError, ValueError, RuntimeError:
                 device = "could not compare devices"
             else:
