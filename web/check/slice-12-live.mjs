@@ -399,7 +399,7 @@ async function fourStates(page, app, state) {
   const search = target(page, 'searchbox', 'search pages')
   await search.fill('missing term')
   await visible(page.getByText('no matching pages.'))
-  await click(page, 'clear search')
+  await click(page.locator('.empty-state'), 'clear search')
   await visible(row(page, 'second fixture', 'b'))
   await page.context().setOffline(true)
   await visible(page.getByText(/offline.*showing saved results/))

@@ -228,7 +228,7 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
 
   if (matrix.coarse) {
     await page.getByRole('button', { name: 'open menu' }).click()
-    await page.getByRole('navigation', { name: 'pages' }).getByRole('link', { name: 'tasks' }).waitFor()
+    await page.getByRole('navigation', { name: 'main' }).getByRole('link', { name: 'tasks' }).waitFor()
     await inspect(page, `${label} navigation menu`, matrix.minimum, tabKey)
     await page.keyboard.press('Escape')
   } else {

@@ -190,7 +190,7 @@ export function SearchField({ value, onChange, label, placeholder }: { value: st
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
   return (
-    <label className="search-field">
+    <div className="search-field">
       <Glyph name="search" />
       <input ref={input} className="input" type="search" aria-label={label} placeholder={placeholder} title={`${label} (${search.keys[0]})`} aria-keyshortcuts={ariaKeys(search)}
         autoComplete="off" spellCheck={false} value={value} onChange={(event) => onChange(event.target.value)} onKeyDown={(event) => {
@@ -202,8 +202,11 @@ export function SearchField({ value, onChange, label, placeholder }: { value: st
           } else return
           event.preventDefault()
         }} />
+      {/* The field's one clear control (the native one is hidden): a press keeps focus in the input. */}
+      {value && <IconButton className="search-clear" aria-label="clear search" onPointerDown={(event) => event.preventDefault()}
+        onClick={() => { onChange(''); input.current?.focus() }}><Icon name="close" /></IconButton>}
       <kbd aria-hidden="true">{search.keys[0]}</kbd>
-    </label>
+    </div>
   )
 }
 
