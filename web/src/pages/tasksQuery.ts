@@ -257,6 +257,7 @@ async function ownBulk(client: QueryClient, filter: QueryFilters, targets: reado
   const cancel = () => client.cancelQueries(filter, { silent: true, revert: true })
   let owners: ReturnType<FieldPatches['begin']>[] = []
   let outcome: Awaited<ReturnType<typeof sendBulk>> = {}
+  let answered = -Infinity
   try {
     await cancel()
     signal?.throwIfAborted()
@@ -266,6 +267,7 @@ async function ownBulk(client: QueryClient, filter: QueryFilters, targets: reado
     publishBulk(client, filter)
     signal?.throwIfAborted()
     outcome = await sendBulk(targets, edit, signal)
+    answered = performance.now()
   } finally {
     if (owners.length) {
       // Cancel pre-publication reads before settling the overlays. No await between
@@ -274,6 +276,9 @@ async function ownBulk(client: QueryClient, filter: QueryFilters, targets: reado
       // An unanswered write that could not be read back may have committed: its overlays stay until a later read.
       const unread = outcome.error instanceof UnknownWrite && !outcome.fresh
       for (const patch of owners) if (unread) ledger.confirm(patch); else ledger.reject(patch)
+      // Fresh rows hold every write confirmed before the answer (a later commit would have refused the batch):
+      // retire those overlays, so none shows an older value over them.
+      if (outcome.fresh) for (const id of ids) ledger.overlay(id, {}, Infinity, answered)
       // No queue reload: successful edits change fields in place, not cursor order.
       publishBulk(client, filter, outcome.fresh)
       if (unread) void client.invalidateQueries(filter)

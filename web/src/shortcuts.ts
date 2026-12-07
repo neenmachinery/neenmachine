@@ -25,7 +25,7 @@ export const shortcuts = {
     open: { keys: ['Enter'], what: 'open the focused row' },
     toggle: { keys: ['x'], what: 'select or deselect the row, in tickets' },
     all: { keys: ['a'], mod: true, what: 'select every loaded row, in tickets' },
-    close: { keys: ['Escape'], what: 'cancel the confirmation, clear the selection, else close the preview' },
+    close: { keys: ['Escape'], what: 'clear the selection, else close the preview' },
   },
   artifacts: {
     up: { keys: ['Backspace'], what: 'up one folder' },

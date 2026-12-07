@@ -1,6 +1,6 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { type LoaderFunctionArgs, useLoaderData, useNavigate } from 'react-router'
-import { ListMore, ListRows } from '../ListDetail'
+import { ListMore, ListRows, mountedRows } from '../ListDetail'
 import { Ago } from '../Time'
 import { Button, Input, ListRow, PageHeader } from '../ui'
 import { createBoard, listBoards } from './boardApi'
@@ -92,7 +92,7 @@ export function Component() {
               ))}
             </ul>
           )}
-          <ListRows value={() => list.current?.querySelectorAll('a') ?? []}>
+          <ListRows value={mountedRows(() => list.current?.querySelectorAll('a') ?? [])}>
             <ListMore label="older boards" onLoad={() => void loadOlder()}
               more={loadingOlder ? 'loading' : olderError || (boards.length < total ? 'idle' : 'done')}>
               <span className="boards-count">{boards.length} of {total}</span>

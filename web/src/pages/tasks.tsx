@@ -178,14 +178,11 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
   const deleted = (entry: TrashEntry) => {
     // Project rows carry their key; ticket and doc rows carry their id.
     const id = entry.root_type === 'project' ? entry.key : entry.root_id
-    const rows = [...main.current?.querySelectorAll<HTMLElement>('.list-column .rows [data-id]') ?? []]
-    const at = rows.findIndex((row) => row.dataset.id === id)
-    const next = at < 0 ? undefined : (rows[at + 1] ?? rows[at - 1])?.dataset.id
-    const row = (id?: string) => id ? [`.rows [data-id="${CSS.escape(id)}"]`] : []
     // The refresh waits for the panel to close, so it does not read (or cancel a read of) the item it just moved.
-    afterClose.current = () => void settle().then(() => focusIn('.list-column', ...row(next)))
+    // Closing focuses the row; when the refresh removes it, ListDetail hands focus to the row that takes its place.
+    afterClose.current = () => void settle()
     select(null)
-    offerUndo(entry, () => void settle().then(() => focusIn('.list-column', ...row(id))))
+    offerUndo(entry, () => void settle().then(() => focusIn('.list-column', `.rows [data-id="${CSS.escape(id)}"]`)))
   }
 
   const { view, project } = filters

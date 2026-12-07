@@ -677,3 +677,27 @@ test('a bulk write with no answer and no read back keeps its overlay until a lat
     expect(a.rows()).toEqual(['NM-2 ticket 2 done v2', 'NM-1 ticket 1 done v2'])
   } finally { a.close() }
 })
+
+test('a bulk edit after a confirmed single edit of the same field shows the bulk value, not the older one', async () => {
+  const api = server()
+  const tickets = [make(1), make(2)]
+  for (const ticket of tickets) api.write(ticket, 'create')
+  const a = await tab(2)
+  const single = new MutationObserver(a.client, ticketChange(a.client))
+  const write = new MutationObserver(a.client, ticketBulkChange(a.client))
+  const served = globalThis.fetch
+  try {
+    // The single edit commits but its read back fails, so its confirmed overlay outlives the last read.
+    globalThis.fetch = (async (input: string, init: RequestInit = {}) => (init.method ?? 'GET') === 'GET'
+      ? Response.json({ detail: 'unavailable' }, { status: 503 }) : served(input, init)) as typeof fetch
+    await single.mutate({ ticket: tickets[0], fields: { priority: 'high' } })
+    globalThis.fetch = served
+    expect(a.detail()?.priority).toBe('high')
+    await write.mutate({ tickets: [api.tickets.get('NM-1')!, api.tickets.get('NM-2')!], edit: { priority: 'urgent' } })
+    expect(api.tickets.get('NM-1')!.priority).toBe('urgent')
+    expect(a.detail()?.priority).toBe('urgent')
+  } finally {
+    globalThis.fetch = served
+    a.close()
+  }
+})

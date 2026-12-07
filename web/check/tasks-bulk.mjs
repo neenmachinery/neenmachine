@@ -14,7 +14,105 @@ const make = (n) => ({ ...audit, project, number: n, id: n.toString(16).padStart
 const delay = () => { let release; return { promise: new Promise(resolve => { release = resolve }), release } }
 const display = (index) => `UX-${index} ticket ${index}`
 
+// Every ListDetail focus path in one table: each row acts, then names the ticket that must have focus. The virtual
+// list mounts only a window of rows, so each path must find its row by ticket, not by URL key or mounted position.
+async function focusPaths(engine, type) {
+  const browser = await type.launch()
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
+  page.setDefaultTimeout(8000)
+  const tickets = Array.from({ length: 150 }, (_, i) => make(i + 1))
+  const events = [], errors = []
+  let rank = tickets.map((_, i) => i)
+  page.on('pageerror', error => errors.push(error.message))
+  await page.route('**/api/**', route => {
+    const request = route.request(), url = new URL(request.url()), params = url.searchParams
+    const reply = (json) => route.fulfill({ json })
+    switch (url.pathname) {
+      case '/api/services': return reply({ services: [] })
+      case '/tasks/api/projects': return reply({ items: [resource], limit: 50, offset: 0, total: 1 })
+      case '/tasks/api/views': return reply({ items: [], limit: 100, offset: 0, total: 0 })
+      case '/tasks/api/projects/UX/arcs': return reply({ items: [], limit: 50, offset: 0, total: 0 })
+      case '/tasks/api/changes': {
+        const after = Number(params.get('after') ?? events.length), items = events.slice(after)
+        return reply({ items, next_cursor: after + items.length, has_more: false, reset_required: false })
+      }
+      case '/tasks/api/tickets': {
+        const from = Number(params.get('cursor') ?? 0), limit = Number(params.get('limit')), ids = params.get('id')?.split(',')
+        const items = rank.slice(from).map(i => tickets[i]).filter(row => !ids || ids.includes(row.id)).slice(0, limit)
+        const next = !ids && from + limit < rank.length ? String(from + limit) : null
+        return reply({ items, next_cursor: next, has_more: !!next })
+      }
+    }
+    const match = /^\/tasks\/api\/tickets\/UX-(\d+)(\/comments)?$/.exec(url.pathname)
+    if (!match) { errors.push(request.url()); return route.abort() }
+    const ticket = tickets[Number(match[1]) - 1]
+    if (request.method() !== 'DELETE') return reply(match[2] ? { items: [], total: 0, limit: 50, offset: 0 } : ticket)
+    rank = rank.filter(i => i !== ticket.number - 1)
+    return reply({ id: 'b'.repeat(32), root_id: ticket.id, root_type: 'ticket', key: ticket.key, title: ticket.title, project, deleted_at: time, deleted_by: null, counts: { arcs: 0, tickets: 1, docs: 0 } })
+  })
+  const row = (n) => page.getByRole('link', { name: display(n), exact: true })
+  const button = (name) => page.getByRole('button', { name, exact: true })
+  const opened = (n) => page.waitForFunction((key) => new URL(location.href).searchParams.get('id') === key, `UX-${n}`)
+  const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 100)))))
+  const paths = [
+    ['close of a deep-linked ticket', 30, async () => { await button('back to tickets').click() }],
+    ['show more by Enter', 51, async () => {
+      await button('show more').evaluate(node => node.focus({ preventScroll: true }))
+      await page.keyboard.press('Enter')
+    }],
+    // As Safari clicks: no focus on the button, focus falls to the page. (A real click scrolls, and the list loads at its end first.)
+    ['show more by click', 101, async () => {
+      await button('show more').evaluate(node => {
+        node.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, isPrimary: true }))
+        document.activeElement?.blur()
+        node.click()
+      })
+    }],
+    ['Back', 95, async () => {
+      await row(95).click()
+      await opened(95)
+      await row(98).click()
+      await opened(98)
+      await settle()
+      await page.goBack()
+      await opened(95)
+    }],
+    ['j on the list with the panel open', 96, async () => { await page.keyboard.press('j'); await opened(96) }],
+    ['j from inside the open panel', 97, async () => {
+      await button('back to tickets').focus()
+      await page.keyboard.press('j')
+      await opened(97)
+    }],
+    ['move to trash', 98, async () => {
+      await settle()
+      await button('move to trash').click()
+      await row(97).waitFor({ state: 'detached' })
+    }],
+    ['feed delete of the focused row', 100, async () => {
+      await row(99).focus()
+      rank = rank.filter(i => i !== 98)
+      events.push({ id: events.length + 1, entity_type: 'ticket', op: 'trash', entity_id: tickets[98].id, project_id: project.id, version: 2, occurred_at: time })
+      await row(99).waitFor({ state: 'detached' })
+    }],
+  ]
+  try {
+    await page.goto(`${base}/tasks?id=UX-30`)
+    await row(1).waitFor()
+    await button('back to tickets').waitFor()
+    await settle()
+    for (const [name, expected, act] of paths) {
+      await act()
+      await settle()
+      const active = await page.evaluate(() => document.activeElement?.querySelector('.tasks-key')?.textContent ?? document.activeElement?.tagName)
+      assert.equal(active, `UX-${expected}`, `${engine}: ${name} focuses UX-${expected}`)
+    }
+    assert.deepEqual(errors, [])
+    console.log(`${engine}: focus paths ${paths.map(([name]) => name).join(', ')}`)
+  } finally { await browser.close() }
+}
+
 for (const [engine, type] of Object.entries({ chromium, webkit })) {
+  await focusPaths(engine, type)
   const browser = await type.launch()
   try {
     for (const width of [1440, 390, 320]) for (const colorScheme of ['light', 'dark']) {
@@ -257,41 +355,6 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
             assert.equal(new URL(page.url()).searchParams.get('id'), 'UX-200')
             await page.keyboard.press('Escape')
             await page.getByRole('button', { name: 'back to tickets' }).waitFor({ state: 'hidden' })
-            // A feed delete of the focused row hands focus to the row that took its place, and j moves on from there.
-            const active = () => page.evaluate(() => document.activeElement?.querySelector('.tasks-key')?.textContent ?? document.activeElement?.tagName)
-            await row(201).focus()
-            rank = rank.filter(i => i !== 200)
-            events.push({ id: events.length + 1, entity_type: 'ticket', op: 'trash', entity_id: tickets[200].id, project_id: project.id, version: tickets[200].version + 1, occurred_at: time })
-            await row(201).waitFor({ state: 'detached' })
-            await page.waitForTimeout(300)
-            assert.equal(await active(), 'UX-202', 'focus moves to the row after a feed-deleted focused row')
-            await page.keyboard.press('j')
-            assert.equal(await active(), 'UX-203', 'j moves on after a feed delete of the focused row')
-            // A feed delete of a row above the focused one keeps focus on the same ticket.
-            await row(205).focus()
-            rank = rank.filter(i => i !== 203)
-            events.push({ id: events.length + 1, entity_type: 'ticket', op: 'trash', entity_id: tickets[203].id, project_id: project.id, version: tickets[203].version + 1, occurred_at: time })
-            await row(204).waitFor({ state: 'detached' })
-            await page.waitForTimeout(300)
-            assert.equal(await active(), 'UX-205', 'focus stays on its row when a row above leaves')
-            // Browser Back returns focus to the ticket it shows, and Enter opens that ticket.
-            const shown = () => new URL(page.url()).searchParams.get('id')
-            await row(206).click()
-            await page.waitForFunction(() => new URL(location.href).searchParams.get('id') === 'UX-206')
-            await row(209).click()
-            await page.waitForFunction(() => new URL(location.href).searchParams.get('id') === 'UX-209')
-            await settle()
-            await page.goBack()
-            await page.waitForFunction(() => new URL(location.href).searchParams.get('id') === 'UX-206')
-            assert.equal(await active(), 'UX-206', 'Back focuses the open ticket row')
-            await page.keyboard.press('Enter')
-            await page.waitForTimeout(200)
-            assert.equal(shown(), 'UX-206', 'Enter after Back opens the shown ticket')
-            // With the panel open, j shows the next ticket in it.
-            await page.keyboard.press('j')
-            await page.waitForFunction(() => new URL(location.href).searchParams.get('id') === 'UX-207')
-            assert.equal(await active(), 'UX-207', 'j moves focus with the open ticket')
-            await settle()
           }
         }
         assert.deepEqual(errors, [])

@@ -1,4 +1,5 @@
 import { type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, useLayoutEffect, useRef, useState } from 'react'
+import type { RowLocator } from './ListDetail'
 import { selectRows, type SelectionGesture } from './listSelection'
 import { Button, composing, typing, underModal } from './ui'
 
@@ -19,10 +20,10 @@ export type ListSelection = {
 }
 
 type Multiple = Extract<ListSelection, { selectionMode: 'multiple' }>
-export function useListSelection(mode: Multiple | null, order: readonly string[], row: (id: string) => HTMLElement | null | undefined, reveal: (id: string, done: () => void) => void) {
+// Rows are found and focused only through ListDetail's locator, by item id.
+export function useListSelection(mode: Multiple | null, order: readonly string[], { focus, focused, owns, row }: RowLocator) {
   const anchor = useRef<string | null>(null)
   const [selecting, setSelecting] = useState(false)
-  const [focused, setFocused] = useState<string>()
   const [local, setLocal] = useState<ReadonlySet<string>>(new Set())
   const ids = mode && (mode.selectedIds ?? local)
   const setIds = mode?.onSelectedIdsChange ?? setLocal
@@ -38,27 +39,10 @@ export function useListSelection(mode: Multiple | null, order: readonly string[]
     setLeft((count) => count + local.size - remaining.length)
   }, [order, local])
   const tabbable = focused !== undefined && order.includes(focused) ? focused : order[0]
-  const ownsFocus = useRef(false)
-  const focus = (id: string) => {
-    const target = row(id)
-    target?.focus({ preventScroll: true })
-    if (target) target.scrollIntoView({ block: 'nearest' })
-    else reveal(id, () => row(id)?.focus({ preventScroll: true }))
-  }
   // Focus that fell to the body returns only to a row on screen, without scrolling: a virtual list drops rows the
   // reader scrolled away from, and pulling the list back to them would undo the scroll.
-  const refocus = (id: string) => row(id)?.focus({ preventScroll: true })
-  // A focused row deleted elsewhere (the feed) hands focus to the row that took its place, or the one before it.
-  // Runs on the new order, not on a focus loss: a virtual list removes the old row in a later render of its own.
-  const focusedAt = useRef(0)
   useLayoutEffect(() => {
-    if (focused === undefined || !ownsFocus.current || !order.length) return
-    const index = order.indexOf(focused)
-    if (index >= 0) focusedAt.current = index
-    else refocus(order[Math.min(focusedAt.current, order.length - 1)])
-  }, [order])
-  useLayoutEffect(() => {
-    if (mode && ownsFocus.current && tabbable && document.activeElement === document.body) refocus(tabbable)
+    if (mode && owns.current && document.activeElement === document.body) focus(tabbable, true)
   })
   const change = (gesture: SelectionGesture) => {
     if (!ids) return
@@ -160,16 +144,6 @@ export function useListSelection(mode: Multiple | null, order: readonly string[]
     onPointerMove: (event: PointerEvent) => {
       if (press.current && Math.hypot(event.clientX - press.current.x, event.clientY - press.current.y) > 10) stopPress()
     },
-    onContextMenu: (event: MouseEvent) => { if (press.current || held.current) event.preventDefault() },
-    onFocus: (event: React.FocusEvent) => {
-      const id = (event.target as HTMLElement).dataset.id
-      ownsFocus.current = id !== undefined
-      if (id === undefined) return
-      setFocused(id)
-      focusedAt.current = Math.max(0, order.indexOf(id))
-    },
-    onBlur: (event: React.FocusEvent) => {
-      if (event.relatedTarget) ownsFocus.current = false
-    },
+    onContextMenu: (event: MouseEvent) => { if (press.current || held.current) event.preventDefault() }
   }
 }
