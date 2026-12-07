@@ -115,8 +115,11 @@ def _funnel_enabled(config: dict) -> bool:
     )
 
 
+def _serve_host(plan: ServePlan) -> str:
+    return plan.pages_origin.removeprefix("https://").rsplit(":", 1)[0]
+
+
 def _matches_serve(status: dict, plan: ServePlan, port: int, target: str) -> bool:
-    host = plan.pages_origin.removeprefix("https://").rsplit(":", 1)[0]
     suffix = f":{port}"
     try:
         web = {
@@ -124,17 +127,36 @@ def _matches_serve(status: dict, plan: ServePlan, port: int, target: str) -> boo
             for address, server in status.get("Web", {}).items()
             if address.endswith(suffix)
         }
-        return (
-            status.get("TCP", {}).get(str(port)) == {"HTTPS": True}
-            and web == {host + suffix: {"Handlers": {"/": {"Proxy": target}}}}
-            and not any(
-                str(port) in child.get("TCP", {})
-                or any(address.endswith(suffix) for address in child.get("Web", {}))
-                for child in status.get("Foreground", {}).values()
-            )
-        )
+        return status.get("TCP", {}).get(str(port)) == {"HTTPS": True} and web == {
+            _serve_host(plan) + suffix: {"Handlers": {"/": {"Proxy": target}}}
+        }
     except AttributeError, TypeError:
         return False
+
+
+def unexpected_serve(status: dict, plan: ServePlan) -> list[str]:
+    """Name each Serve entry beyond the plan's HTTPS mappings, without hosts."""
+    ports = {str(port) for _, port, _ in plan.mappings()}
+    offenders = [
+        f"TCP {port}{' forward' if 'TCPForward' in handler else ''}"
+        for port, handler in status.get("TCP", {}).items()
+        if port not in ports or "TCPForward" in handler
+    ]
+    offenders += [
+        f"Web {port}"
+        for port in (address.rsplit(":", 1)[-1] for address in status.get("Web", {}))
+        if port not in ports
+    ]
+    if status.get("Foreground"):
+        offenders.append("foreground session")
+    offenders += [f"Services {name}" for name in status.get("Services", {})]
+    # AllowFunnel is the Funnel check's; any other key is new Serve config.
+    offenders += sorted(
+        key
+        for key, value in status.items()
+        if value and key not in {"TCP", "Web", "Foreground", "Services", "AllowFunnel"}
+    )
+    return offenders
 
 
 def doctor(
@@ -335,6 +357,16 @@ def doctor(
                     "exact target",
                     "missing or unexpected HTTPS origin, route, or target",
                 )
+            try:
+                extra = unexpected_serve(status, plan)
+            except AttributeError, TypeError:
+                extra = ["unreadable entries"]
+            report(
+                "Serve entries",
+                not extra,
+                "expected mappings only",
+                f"unexpected: {', '.join(extra)}",
+            )
 
     try:
         inspect_job = job_inspector()
