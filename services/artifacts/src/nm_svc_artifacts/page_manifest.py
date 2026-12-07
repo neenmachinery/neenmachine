@@ -24,8 +24,9 @@ MAX_TEXT_CHARS = {
     "source_ticket": 64,
 }
 MAX_INTEGERS = {"duration_sec": 24 * 60 * 60, "reading_time_min": 600}
-# Bytes a cover needs before raster_type can identify it.
-SNIFF_BYTES = 16
+# Bytes raster_type reads from a cover: enough for an AVIF ftyp box with 12
+# compatible brands. The nm-pages CLI (NM-110) mirrors this value.
+SNIFF_BYTES = 64
 MANIFEST_KEYS = ("schema", *MAX_TEXT_CHARS, "kind", "cover", "tags", *MAX_INTEGERS)
 
 
@@ -58,6 +59,8 @@ def parse_manifest(raw: bytes) -> dict:
         raise ManifestError(
             f"invalid JSON at line {exc.lineno} column {exc.colno}: {exc.msg}"
         ) from None
+    except ValueError as exc:  # e.g. an integer over the 4300-digit conversion limit
+        raise ManifestError(f"invalid JSON: {exc}") from None
     if not isinstance(data, dict):
         raise ManifestError("top level must be an object")
     for key in data:
@@ -74,7 +77,8 @@ def parse_manifest(raw: bytes) -> dict:
             raise ManifestError(f"kind must be one of {', '.join(PAGE_KINDS)}")
         fields["kind"] = data["kind"]
     if "cover" in data:
-        cover = _text("cover", data["cover"], 512)
+        # The file size bounds the length; the exact bundle lookup is the real guard.
+        cover = _text("cover", data["cover"], MAX_MANIFEST_BYTES)
         if cover.startswith(("/", "\\")) or any(
             part in {".", ".."} for part in cover.replace("\\", "/").split("/")
         ):
@@ -112,6 +116,10 @@ def raster_type(head: bytes) -> str | None:
         return "image/jpeg"
     if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
         return "image/webp"
-    if head[4:8] == b"ftyp" and head[8:12] in {b"avif", b"avis"}:
-        return "image/avif"
+    if head[4:8] == b"ftyp":
+        # ftyp box: size, "ftyp", major brand, minor version, compatible brands.
+        box = head[: int.from_bytes(head[:4], "big")]
+        brands = [box[8:12]] + [box[i : i + 4] for i in range(16, len(box) - 3, 4)]
+        if {b"avif", b"avis"} & set(brands):
+            return "image/avif"
     return None

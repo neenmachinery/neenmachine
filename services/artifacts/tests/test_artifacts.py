@@ -12,6 +12,7 @@ from zipfile import ZipFile
 import pytest
 from fastapi.testclient import TestClient
 from nm_svc_artifacts.app import app
+from nm_svc_artifacts.page_manifest import SNIFF_BYTES, raster_type
 from nm_svc_artifacts.pages import PagePublisher
 
 _FILES = "/artifacts/api/files"
@@ -609,6 +610,10 @@ def test_explicit_title_wins_over_page_json(artifacts):
         ((("page.json", manifest(title="  ")),), "must not be empty"),
         ((("page.json", json.dumps({"title": "x"}).encode()),), "schema must be 1"),
         ((("page.json", b"{not json"),), "invalid JSON"),
+        (
+            (("page.json", b'{"schema":1,"duration_sec":1' + b"0" * 5000 + b"}"),),
+            "invalid JSON",
+        ),
         ((("page.json", manifest(author="x" * 70_000)),), "exceeds 65536 bytes"),
     ],
 )
@@ -622,6 +627,25 @@ def test_page_json_rejects_invalid_manifests(artifacts, entries, detail):
     assert detail in response.json()["detail"]
     assert client.get(_PAGES).json() == []
     assert list(root.glob("*/*")) == []
+
+
+def _ftyp(major, *compatible):
+    body = major + b"\0\0\0\0" + b"".join(compatible)
+    return (8 + len(body)).to_bytes(4, "big") + b"ftyp" + body + b"\0" * 8
+
+
+@pytest.mark.parametrize(
+    ("head", "expected"),
+    [
+        (_PNG, "image/png"),
+        (_ftyp(b"avif", b"mif1", b"miaf"), "image/avif"),
+        (_ftyp(b"mif1", b"miaf", b"MA1B", b"avif"), "image/avif"),
+        (_ftyp(b"mif1", b"heic"), None),
+        (b"<html>", None),
+    ],
+)
+def test_raster_type_sniffs_cover_magic(head, expected):
+    assert raster_type(head[:SNIFF_BYTES]) == expected
 
 
 def test_multipart_publication_replaces_and_revokes(artifacts):
