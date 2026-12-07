@@ -25,6 +25,8 @@ def initialize() -> None:
                 UNIQUE (source, external_id)
             );
             CREATE INDEX IF NOT EXISTS events_timeline ON events (occurred_at, id);
+            CREATE INDEX IF NOT EXISTS events_kind_timeline
+                ON events (source, kind, occurred_at, id);
             CREATE TABLE IF NOT EXISTS source_state (
                 name TEXT PRIMARY KEY,
                 cursor TEXT,

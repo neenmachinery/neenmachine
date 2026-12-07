@@ -579,7 +579,7 @@ class Deploy:
             jobs = [(j["name"], j["cron"]) for j in tasks["schedule"]]
             tasks_manifest = {m.name: m for m in discover(self.repo)}["tasks"]
             assert jobs == [(j.name, j.cron) for j in tasks_manifest.schedule], jobs
-        err = self.log_dir / "tasks.err.log"
+        err = self.log_dir / "tasks.log"
         tail = (
             err.read_text(errors="replace").splitlines()[-200:] if err.exists() else []
         )
