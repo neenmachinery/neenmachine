@@ -29,6 +29,7 @@
   .content > main.page-reader { padding: 0 0 env(safe-area-inset-bottom); }
   /* The title keeps the room: the live link reads "open" here (its name stays "open live page"), quiet like the other controls. */
   .page-reader-wide { display: none; }
+  .page-reader-bar .button { font-size: 14px; }
   .page-reader-bar .page-reader-open { padding: 0 8px; border-color: transparent; background: none; color: var(--muted); }
   .page-reader-skip:focus { top: calc(52px + env(safe-area-inset-top)); }
   .page-reader-bar {

@@ -21,7 +21,8 @@ export function Component() {
   const back: Back = { to: (useLocation().state as ReaderState | null)?.library ?? '/pages', state: { focus: id } }
   const { query, online } = usePages()
   const more = useRef<HTMLButtonElement>(null)
-  const backLink = useRef<HTMLAnchorElement>(null)
+  const backButton = useRef<HTMLButtonElement>(null)
+  const goBack = () => void navigate(back.to, { state: back.state })
   const [dialog, setDialog] = useState<{ action: 'replace' | 'revoke'; page: PublishedPage }>()
   // A revocation drops the page from the list before its dialog closes and the route changes; the reader keeps it until then.
   const [held, setHeld] = useState<PublishedPage>()
@@ -32,13 +33,13 @@ export function Component() {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || ignoreHotkey(event)) return
       event.preventDefault()
-      void navigate(back.to, { state: back.state })
+      goBack()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   })
 
-  if (!page) return <Missing pending={query.isPending && online} online={online} error={query.isError} back={back}
+  if (!page) return <Missing pending={query.isPending && online} online={online} error={query.isError} back={back} onBack={goBack}
     retry={<Button disabled={!online} busy={query.isFetching} onClick={() => void query.refetch()}>retry</Button>} />
 
   const close = () => {
@@ -49,8 +50,8 @@ export function Component() {
   const open = (action: 'replace' | 'revoke') => () => { more.current?.focus(); setHeld(page); setDialog({ action, page }) }
   return <main className="page-reader">
     <title>{`${page.title} · neenmachine`}</title>
-    <ReaderBar title={page.title} back={back} backRef={backLink}>
-      <a className="button page-reader-open" href={page.url} target="_blank" rel="noopener noreferrer" aria-label="open live page">open<span className="page-reader-wide">live page</span></a>
+    <ReaderBar title={page.title} onBack={goBack} backRef={backButton}>
+      <a className="button page-reader-open" href={page.url} target="_blank" rel="noopener noreferrer" aria-label="open live page"><span>open<span className="page-reader-wide"> live page</span></span></a>
       <Menu label="page actions" trigger={<button ref={more} type="button" className="icon-button" aria-label="page actions" title="page actions"><Glyph name="more" /></button>}
         note={<span className="page-reader-note"><strong>{page.title}</strong><span className="page-reader-link" title={page.url}>{page.url}</span>
           <span>updated <Time iso={page.updated_at} /> · {page.file_count} {page.file_count === 1 ? 'file' : 'files'} · {size(page.size)}</span>
@@ -61,7 +62,7 @@ export function Component() {
       </Menu>
     </ReaderBar>
     {/* Shift+tab from the frame lands here and goes on to the back control; tab from the bar shows it as a way back. */}
-    <Link className="button page-reader-skip" to={back.to} state={back.state} onFocus={event => { if (!event.relatedTarget) backLink.current?.focus() }}>back to pages</Link>
+    <button type="button" className="button page-reader-skip" onClick={goBack} onFocus={event => { if (!event.relatedTarget) backButton.current?.focus() }}>back to pages</button>
     <HtmlFrame key={page.updated_at} title={page.title} src={page.url} />
     {dialog?.action === 'replace' && <Publication command={{ action: 'replace', page: dialog.page }} onClose={close} onSaved={() => {}} />}
     {dialog?.action === 'revoke' && <RevokePublication page={dialog.page} onClose={close} onRevoked={() => {
@@ -71,9 +72,10 @@ export function Component() {
   </main>
 }
 
-function ReaderBar({ title, back, backRef, loading, children }: { title: string; back: Back; backRef?: Ref<HTMLAnchorElement>; loading?: boolean; children?: ReactNode }) {
+// The way back is a button, not a link: Safari's Tab skips links by default.
+function ReaderBar({ title, onBack, backRef, loading, children }: { title: string; onBack: () => void; backRef?: Ref<HTMLButtonElement>; loading?: boolean; children?: ReactNode }) {
   return <header className="page-reader-bar">
-    <Link ref={backRef} className="button ghost page-reader-back" to={back.to} state={back.state} aria-label="back to pages" title="back to pages (esc)"><span aria-hidden="true">←</span>pages</Link>
+    <button ref={backRef} type="button" className="button ghost page-reader-back" aria-label="back to pages" title="back to pages (esc)" onClick={onBack}><span aria-hidden="true">←</span>pages</button>
     {/* No heading while loading: the shell moves focus to the page's heading once it shows. */}
     {loading ? <p className="page-reader-title muted" role="status">{title}</p> : <h1 className="page-reader-title" title={title}>{title}</h1>}
     {children}
@@ -81,8 +83,8 @@ function ReaderBar({ title, back, backRef, loading, children }: { title: string;
 }
 
 // The list is still loading, or this page is not in it.
-function Missing({ pending, online, error, back, retry }: { pending: boolean; online: boolean; error: boolean; back: Back; retry: ReactNode }) {
-  if (pending) return <main className="page-reader"><title>pages · neenmachine</title><ReaderBar title="loading page…" back={back} loading /></main>
+function Missing({ pending, online, error, back, onBack, retry }: { pending: boolean; online: boolean; error: boolean; back: Back; onBack: () => void; retry: ReactNode }) {
+  if (pending) return <main className="page-reader"><title>pages · neenmachine</title><ReaderBar title="loading page…" onBack={onBack} loading /></main>
   const message = !online ? `${pagesOffline} this page is not in the saved results.`
     : error ? 'could not load this page.' : 'the link is wrong, or the page is no longer published.'
   return <PageState title={error || !online ? 'page unavailable' : 'page not found'} page="pages" role={error ? 'alert' : undefined} message={message}
