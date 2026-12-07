@@ -1020,7 +1020,7 @@ def run(dry_run):
             ) from None
         last = None if dry_run else recent_success(db)
         if last:
-            return {"ok": True, "skipped": f"the last full success was at {last}"}
+            return {"ok": True, "recent_success": last}
         sync = Sync(config, db, server, dry_run)
         report = sync.report
         reachable = True
@@ -1257,7 +1257,11 @@ def main():
             )
         elif args.command == "run":
             result = run(args.dry_run)
-            text = result.get("skipped") or human_report(result)
+            text = (
+                f"skipped: the last full success was at {result['recent_success']}"
+                if "recent_success" in result
+                else human_report(result)
+            )
         elif args.command == "uninstall":
             result = uninstall()
             text = f"{'removed' if result['removed'] else 'not installed'}: {PLIST}"

@@ -729,8 +729,7 @@ def test_a_run_within_20_hours_of_a_full_success_sends_no_requests(sync):
     sync.install()
     sync.write("a.txt", "a")
     assert sync.run()["ok"]
-    report = sync.run(fresh=False)
-    assert report["skipped"].startswith("the last full success was at")
+    assert sync.run(fresh=False).keys() == {"ok", "recent_success"}
     assert sync.log == []
     sync.write("b.txt", "b")
     assert sync.run()["upload"]  # once the success is old, the run works again

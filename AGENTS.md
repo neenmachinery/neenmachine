@@ -189,6 +189,21 @@ tk --json ticket edit NM-12 --no-arc
 
 A `stale_update` means another writer changed the resource. Run the show command named by `tk`, merge your change with the current resource, and retry once.
 
+## scratch sync
+
+`nm-sync` (served at `/sync/cli`) runs nightly at 03:00 on each enrolled machine as the LaunchAgent `dev.nmsync.agent`. it uploads zeta scratch to artifacts under `scratch/<machine>`, frees local scratch files that are cold for 14 days and safely on the server, and removes clean, pushed agent worktrees that are idle for 7 days. it never removes the primary or deploy checkout. secret-like files are never uploaded. a run exits at once when the last full success is under 20 hours old.
+
+installing enrolls the machine and prints what the first run will do (Python 3.11+):
+
+```sh
+o=https://<machine>.<tailnet>.ts.net; curl -fsS "$o/sync/cli" -o ~/.local/bin/nm-sync && chmod 0755 ~/.local/bin/nm-sync && nm-sync install "$o"
+nm-sync status                      # last run, counts, bytes freed, skips
+nm-sync pull PATH [--from MACHINE]  # restore a freed file or directory
+nm-sync uninstall                   # remove the LaunchAgent; keep state and config
+```
+
+to update, run the curl line again. the client never updates itself from the server.
+
 ## read-only github integration
 
 use `nm_core.github` for pull requests, workflow runs, and events. services authenticate with `GH_TOKEN` from the gitignored `.env`; `gh` login is only a fallback for local development. `bin/nm doctor` reports whether the manifest's required token is present. every request uses `gh api` with GET only, even if the token has write scopes.
