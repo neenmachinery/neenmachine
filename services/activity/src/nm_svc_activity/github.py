@@ -6,9 +6,9 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
+from nm_core.db import connect, transaction
 from nm_core.github import GitHub, GitHubError, user_events
 
-from . import store
 from .model import Event, utc_timestamp
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -69,7 +69,7 @@ class _PullTitles:
         if not isinstance(title, str):
             self._failed.add(key)
             return None
-        with self._db:
+        with transaction(self._db, write=True):
             self._db.execute(
                 "INSERT OR REPLACE INTO pr_titles (repo, number, title) VALUES (?, ?, ?)",
                 (*key, title),
@@ -209,7 +209,7 @@ def _map_event(row: dict, pr_titles: _PullTitles) -> Event | None:
 
 def poll(cursor: str | None) -> tuple[list[Event], str | None]:
     rows, cursor = user_events(cursor)
-    with closing(store.open_db()) as db:
+    with closing(connect("activity")) as db:
         titles = _PullTitles(db)
         events = [e for row in rows if (e := _map_event(row, titles)) is not None]
     return events, cursor

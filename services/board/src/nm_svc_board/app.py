@@ -73,11 +73,7 @@ async def no_store(request: Request, call_next):
 
 @app.exception_handler(BoardError)
 async def board_error(request: Request, exc: BoardError):
-    return JSONResponse(
-        exc.body,
-        status_code=exc.status,
-        headers={"Retry-After": "1"} if exc.body["code"] == "database_busy" else None,
-    )
+    return JSONResponse(exc.body, status_code=exc.status)
 
 
 def _validation_detail(errors: list[dict]) -> str:
@@ -226,7 +222,7 @@ class RenderQuery(BaseModel, extra="forbid"):
 
 
 @app.get("/board/healthz")
-def healthz():
+async def healthz():
     return {"status": "ok"}
 
 

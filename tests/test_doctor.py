@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 from nm_core.pages import isolation_headers
 from nm_platform import cli
+from nm_platform.doctor import exposed_listeners
 from nm_platform.render import service_args
 
 HOST = "host.example.invalid"
@@ -68,6 +69,68 @@ def adapted_caddy(bind="127.0.0.1"):
             }
         },
     }
+
+
+# Recorded `netstat -anv -p tcp` rows (macOS 26); addresses are documentation values.
+NETSTAT_HEADER = """Active Internet connections (including servers)
+Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)          rxbytes      txbytes  rhiwat  shiwat          process:pid    state  options           gencnt    flags   flags1 usecnt rtncnt fltrs
+"""
+
+
+def netstat_row(proto, local, process):
+    return (
+        f"{proto}       0      0  {local:<22} *.*                    LISTEN"
+        f"                 0            0  131072  131072 {process:>20}  00100"
+        " 00000006 0000000000f5b0d9 00000000 00000800      1      0 000000"
+    )
+
+
+@pytest.fixture(autouse=True)
+def loopback_listeners(monkeypatch):
+    table = NETSTAT_HEADER + netstat_row("tcp4", "127.0.0.1.8080", "caddy:1")
+    monkeypatch.setattr("nm_platform.doctor._listen_table", lambda: table)
+
+
+@pytest.mark.parametrize(
+    ("proto", "local", "process", "offender"),
+    [
+        ("tcp4", "127.0.0.1.8080", "caddy:42541", None),
+        ("tcp6", "::1.2019", "caddy:42541", None),
+        ("tcp4", "*.8080", "caddy:4715", "pid 4715 caddy *:8080"),
+        ("tcp46", "*.8102", "python3.14:3618", "pid 3618 python3.14 *:8102"),
+        ("tcp4", "100.64.0.7.8080", "caddy:9", "pid 9 caddy 100.64.0.7:8080"),
+        ("tcp4", "192.168.1.20.2019", "caddy:9", "pid 9 caddy 192.168.1.20:2019"),
+        (
+            "tcp6",
+            "fd7a:115c:a1e0::.8102",
+            "Google Chrome H:7",
+            "pid 7 Google Chrome H [fd7a:115c:a1e0::]:8102",
+        ),
+        ("tcp6", "*.443", "io.tailscale.ipn:2498", None),
+        ("tcp4", "100.64.0.7.10000", "io.tailscale.ipn:2498", None),
+        ("tcp6", "fd7a:115c:a1e0::.8443", "io.tailscale.ipn:2498", None),
+        ("tcp4", "*.8080", "io.tailscale.ipn:2498", "pid 2498 io.tailscale.ipn *:8080"),
+        ("tcp4", "*.3283", "ARDAgent:68236", None),
+        ("tcp4", "127.0.0.2.8080", "caddy:9", "pid 9 caddy 127.0.0.2:8080"),
+    ],
+)
+def test_exposed_listeners(proto, local, process, offender):
+    table = NETSTAT_HEADER + netstat_row(proto, local, process) + "\n"
+    ports = {443, 8443, 10000, 8080, 2019, 8102}
+    assert exposed_listeners(table, ports) == ([offender] if offender else [])
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        "",
+        NETSTAT_HEADER,
+        NETSTAT_HEADER + "tcp4  127.0.0.1.8080  *.*  LISTEN  caddy:1\n",
+    ],
+)
+def test_exposed_listeners_fails_closed_without_rows(table):
+    with pytest.raises(ValueError, match="could not parse any TCP listener"):
+        exposed_listeners(table, {8080})
 
 
 def artifacts_fixture(repo):
@@ -179,7 +242,9 @@ def test_doctor_reports_problems_without_values(
             data = adapted_caddy(bind)
         else:
             data = serve_status()
-            data["Foreground"] = {"session": {"AllowFunnel": {f"{HOST}:443": funnel}}}
+            data["AllowFunnel"] = {f"{HOST}:443": False}
+            if funnel:
+                data["Foreground"] = {"session": {"AllowFunnel": {f"{HOST}:443": True}}}
         return subprocess.CompletedProcess(
             command, 0, stdout=json.dumps(data), stderr="dummy-stderr"
         )
@@ -363,7 +428,12 @@ def test_doctor_checks_artifacts_root(
         ("pages target", "Serve HTTPS 10000 (pages): missing or unexpected"),
         ("pages host", "Serve HTTPS 10000 (pages): missing or unexpected"),
         ("pages extra mount", "Serve HTTPS 10000 (pages): missing or unexpected"),
-        ("pages foreground", "Serve HTTPS 10000 (pages): missing or unexpected"),
+        ("pages foreground", "Serve entries: unexpected: foreground session"),
+        ("extra port", "Serve entries: unexpected: TCP 80, Web 80"),
+        ("TCP forward", "Serve entries: unexpected: TCP 2019 forward"),
+        ("forward on 443", "Serve entries: unexpected: TCP 443 forward"),
+        ("service", "Serve entries: unexpected: Services svc:other"),
+        ("Funnel elsewhere", "Serve status: Funnel enabled"),
         ("pages no TLS", "Serve HTTPS 10000 (pages): missing or unexpected"),
         ("reset", "Serve HTTPS 443 (gateway): missing or unexpected"),
         ("pages listener", "Caddy gateway and pages listeners: missing or unexpected"),
@@ -372,6 +442,8 @@ def test_doctor_checks_artifacts_root(
         ("Achilles config", "Serve configuration: set ACHILLES_HOSTED_APP_PORT"),
         ("launch origin", "artifacts launch NM_PAGES_ORIGIN: missing or differs"),
         ("Caddy launch", "Caddy launch arguments: do not use checked Caddyfile"),
+        ("github rate limit", "github: rate limited (warning)"),
+        ("exposed listener", "TCP listeners: not loopback: pid 4715 caddy *:8181"),
     ],
 )
 def test_doctor_checks_serve_and_launch_agreement(
@@ -399,6 +471,17 @@ def test_doctor_checks_serve_and_launch_agreement(
         web[pages_host]["Handlers"]["/other"] = {"Proxy": "http://127.0.0.1:8080"}
     elif drift == "pages foreground":
         status["Foreground"] = {"session": {"TCP": {"10000": {"HTTPS": True}}}}
+    elif drift == "extra port":
+        status["TCP"]["80"] = {"HTTP": True}
+        web[f"{HOST}:80"] = {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8100"}}}
+    elif drift == "TCP forward":
+        status["TCP"]["2019"] = {"TCPForward": "127.0.0.1:2019"}
+    elif drift == "forward on 443":
+        status["TCP"]["443"]["TCPForward"] = "127.0.0.1:8100"
+    elif drift == "service":
+        status["Services"] = {"svc:other": {"TCP": {"443": {"HTTPS": True}}}}
+    elif drift == "Funnel elsewhere":
+        status["AllowFunnel"] = {f"{HOST}:8443": False, f"{HOST}:80": True}
     elif drift == "pages no TLS":
         status["TCP"]["10000"] = {"HTTP": True}
     elif drift == "reset":
@@ -411,6 +494,13 @@ def test_doctor_checks_serve_and_launch_agreement(
         monkeypatch.setenv("NM_PAGES_ORIGIN", f"https://{HOST}:8081")
     elif drift == "Achilles config":
         monkeypatch.setenv("ACHILLES_HOSTED_APP_PORT", "")
+    elif drift == "github rate limit":
+        monkeypatch.setattr(
+            "nm_platform.doctor.GitHub.credential_status", lambda _: "rate limited"
+        )
+    elif drift == "exposed listener":
+        table = NETSTAT_HEADER + netstat_row("tcp4", "*.8181", "caddy:4715")
+        monkeypatch.setattr("nm_platform.doctor._listen_table", lambda: table)
     args = ["caddy", "run", "--config", str(config), "--adapter", "caddyfile"]
     if drift == "Caddy launch":
         args[3] = str(tmp_path / "other-caddyfile")
@@ -449,7 +539,7 @@ def test_doctor_checks_serve_and_launch_agreement(
         {"artifacts": artifacts},
         config,
         lambda: lambda name: (tmp_path / f"{name}.plist", "running"),
-    ) == (0 if drift is None else 1)
+    ) == (0 if drift in {None, "github rate limit"} else 1)
     output = capsys.readouterr().out
     assert diagnostic in output
     if drift is None:

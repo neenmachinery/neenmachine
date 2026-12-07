@@ -55,13 +55,15 @@ run these commands on macOS with Bun and Caddy on `PATH` and an active user GUI 
 - `bin/nm up [name]`: sync the Python workspace with `uv sync --locked`, then install locked web dependencies and build the app. a failed sync or build leaves `web/dist` unchanged. activate the selected service (all if omitted), dashboard, and Caddy. wait up to about 30 seconds for HTTP 200 from each activated service's `/healthz` route on loopback. on timeout, exit nonzero and name the services that did not respond with 200; there is no automatic rollback. the gateway uses `NM_GATEWAY_PORT` (default `8080`).
 - `bin/nm down [name]`: stop the selected service and remove its LaunchAgent. omit the name to also stop Caddy. run `down` before removing a service from the checkout.
 - `bin/nm status`: show each job's launchd state and probe service health directly on loopback.
-- `bin/nm doctor`: check secret names (present or missing), `.env` permissions, rendered loopback listeners, launchd jobs, pages origin, all three exact Serve HTTPS mappings, whether Funnel is off, and whether the newest complete SQLite backup is at most 36 hours old. read-only; exits nonzero on problems.
+- `bin/nm doctor`: check secret names (present or missing), `.env` permissions, rendered loopback listeners, live TCP listeners (any non-loopback listener on a neenmachine port fails; Serve may listen only on 443, 8443, and 10000), launchd jobs, pages origin, all three exact Serve HTTPS mappings and nothing else (any other port, TCP forward, foreground session, or Serve service fails), whether Funnel is off, and whether the newest complete SQLite backup is at most 36 hours old. read-only; exits nonzero on problems. a GitHub rate limit prints a warning and does not fail.
 - `bin/nm backup`: make a complete SQLite snapshot set now from the deploy checkout.
-- `bin/nm logs <name> [-f]`: show stdout and stderr from `NM_LOG_DIR` (`~/.neenmachine/logs` by default). use `caddy` for gateway logs.
+- `bin/nm logs <name> [-f]`: show stdout and stderr from `NM_LOG_DIR` (default below). use `caddy` for gateway logs.
 
 only the deploy checkout may talk to the live Caddy admin port (`127.0.0.1:2019`) or the `dev.neenmachine.*` launchd jobs. everywhere else, set `NM_CADDY_ADMIN_PORT` to a free loopback port and pass `--address 127.0.0.1:<that port>` to every `caddy reload` or `caddy stop`: without `--address`, both fall back to the live `localhost:2019`, even with `admin off`. use `off` only for a Caddy you never reload or stop (the test suite sets it). to change `NM_CADDY_ADMIN_PORT` on a running deploy, run `bin/nm down` and then `bin/nm up`.
 
-use absolute paths under your home directory for custom `NM_HOME`, `NM_LOG_DIR`, and `NM_DATA_DIR`. only the deploy checkout should own the `dev.neenmachine.*` LaunchAgents in your user's `~/Library/LaunchAgents`.
+only the deploy checkout uses the live `~/.neenmachine/logs` and `~/.neenmachine/data` by default. every other checkout without `NM_LOG_DIR` or `NM_DATA_DIR` uses its gitignored `.nm/logs` and `.nm/data` (`nm_core.config`), so dev and test runs never write live state. use absolute paths under your home directory for custom `NM_HOME`, `NM_LOG_DIR`, and `NM_DATA_DIR`. only the deploy checkout should own the `dev.neenmachine.*` LaunchAgents in your user's `~/Library/LaunchAgents`.
+
+tests and checks that start Caddy use `nm_platform.scratch.scratch_gateway`: it binds `127.0.0.1`, keeps config, XDG state, and log in its own directory, turns admin off, and stops Caddy on exit.
 
 ## operations
 
@@ -199,6 +201,7 @@ set `NM_GITHUB_REPOS` to a comma-separated list of `owner/name` entries in the e
 uv sync --locked
 uv run ruff check .
 uv run ruff format --check .
+(cd web && bun install --frozen-lockfile)
 uv run pytest
 ```
 
