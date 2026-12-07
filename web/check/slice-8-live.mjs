@@ -221,11 +221,10 @@ async function cell(browser, origin, paths, escaped, options) {
     await page.keyboard.press('Escape')
     await page.getByRole('heading', { name: 'detail 4' }).waitFor({ state: 'hidden' })
     if (options.hasTouch) {
-      await button('select').tap()
       await row(4).tap()
       await row(5).tap()
       await selected(5, 4)
-      for (const target of [button('select'), button('clear'), button('inspect count'), row(4)]) {
+      for (const target of [button('clear'), button('inspect count'), row(4)]) {
         const box = await target.boundingBox()
         assert.ok(box.width >= 44 && box.height >= 44, 'phone target must be 44×44')
       }
