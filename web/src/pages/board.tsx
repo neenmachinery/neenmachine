@@ -3,11 +3,12 @@ import type { Collaborator, ExcalidrawImperativeAPI, ExcalidrawProps, SocketId }
 import type { ExcalidrawElement } from '@excalidraw/excalidraw/element/types'
 import '@excalidraw/excalidraw/index.css'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { useParams } from 'react-router'
+import { Link, useParams } from 'react-router'
 import { boardBlockedChords, shortcuts } from '../shortcuts'
 import { classifyScene, elbowNotice, imageNotice, invalidSceneNotice, linkNotice } from '../boardScene'
 import { Dialog, openDialog } from '../Dialog'
 import { ListMore, ListRows } from '../ListDetail'
+import { Button } from '../ui'
 import { renderPng, type Change } from './boardApi'
 import { BoardSession } from './boardSession'
 import { boardFont, BOARD_FONT_FAMILY } from '../boardFont'
@@ -45,6 +46,25 @@ export function Component() {
 function useDark() {
   const [query] = useState(() => window.matchMedia('(prefers-color-scheme: dark)'))
   return useSyncExternalStore(callback => { query.addEventListener('change', callback); return () => query.removeEventListener('change', callback) }, () => query.matches)
+}
+const touchedShown = 4
+// An element's kind and, for text or a labelled shape, its first words.
+function elementLabel(element: ExcalidrawElement, elements: readonly ExcalidrawElement[]) {
+  const text = element.type === 'text' ? element : elements.find(e => e.type === 'text' && e.containerId === element.id && !e.isDeleted)
+  const words = text?.type === 'text' ? text.text.replace(/\s+/g, ' ').trim() : ''
+  const quoted = words.length > 24 ? `"${words.slice(0, 23)}…"` : words && `"${words}"`
+  return [element.type, quoted, element.isDeleted && '(deleted)'].filter(Boolean).join(' ')
+}
+function Touched({ ids, elements, show }: { ids: string[]; elements: readonly ExcalidrawElement[]; show: (id: string) => void }) {
+  const known = ids.flatMap(id => elements.find(e => e.id === id) ?? [])
+  const gone = ids.length - known.length
+  const rest = Math.max(0, known.length - touchedShown) + gone
+  return <p className="board-touched">
+    {known.slice(0, touchedShown).map(element => element.isDeleted
+      ? <span key={element.id}>{elementLabel(element, elements)}</span>
+      : <button className="button" key={element.id} onClick={() => show(element.id)}>{elementLabel(element, elements)}</button>)}
+    {rest > 0 && <span>{known.length ? `+${rest} more` : `${rest} removed ${rest === 1 ? 'element' : 'elements'}`}</span>}
+  </p>
 }
 function Revisions({ changes }: { changes: Change[] }) {
   return <ul className="board-revisions">{changes.map(change => <li key={change.id}><code>{change.id}</code> · revision {change.expected_revision ?? 'absent'} → {change.current_revision ?? 'absent'}</li>)}</ul>
@@ -119,8 +139,8 @@ function BoardEditor({ id }: { id: string }) {
     api.scrollToContent(found, { animate: false })
   }
   if (!view.ready) return view.transport === 'error' || view.transport === 'resync' || view.transport === 'disconnected'
-    ? <main className="board-unavailable"><h1>board unavailable</h1><p role="alert">{view.issue ?? 'the board could not connect'}</p><button className="button" onClick={session.reconnect}>retry</button></main>
-    : <main className="board-loading" aria-label="loading board"><div className="board-bar-skeleton" /><div className="board-canvas-skeleton" /></main>
+    ? <main className="board-unavailable"><title>board · neenmachine</title><h1>board unavailable</h1><p role="alert">{view.issue ?? 'the board could not connect'}</p><button className="button" onClick={session.reconnect}>retry</button></main>
+    : <main className="board-loading" aria-label="loading board"><title>board · neenmachine</title><div className="board-bar-skeleton" /><div className="board-canvas-skeleton" /></main>
   const close = () => { setPanel(null); session.showHistory(false) }
   return <main className="board-editor" onKeyDownCapture={event => {
     if (!blockedNotice || event.key !== 'Escape' || (event.target !== dismissButton.current &&
@@ -129,7 +149,9 @@ function BoardEditor({ id }: { id: string }) {
     event.stopPropagation()
     dismissBlockedNotice()
   }}>
+    <title>{`${view.title} · board · neenmachine`}</title>
     <header className="board-bar">
+      <Link className="button ghost board-back" to="/board" aria-label="back to boards"><span aria-hidden="true">←</span><span className="board-back-label">boards</span></Link>
       <div className="board-title"><h1>{view.title}</h1><p role="status"><span className={`board-connection ${view.transport}`}>{view.transport === 'resync' ? 'refresh required' : view.transport}</span><span>{view.saving ? 'saving…' : view.dirty ? 'draft unsaved' : `revision ${view.revision}`}</span></p></div>
       <div className="board-actions">
         {view.peers.length > 0 && <details className="board-peers"><summary>{view.peers.length} here</summary><ul>{view.peers.map(peer => <li key={peer.presence_id}>{peer.actor.name} · {peer.presence_id.slice(-4)} · {peer.connected ? peer.status : 'reconnecting'}</li>)}</ul></details>}
@@ -199,20 +221,20 @@ function BoardEditor({ id }: { id: string }) {
     <Dialog open={panel === 'history'} onOpenChange={open => { if (!open) close() }} title="board history" closeLabel="close" className="board-history-sheet">
       {closeButton => <>
       {closeButton}
-      {view.historyLoading && <p role="status">loading operations…</p>}
-      {view.historyError && <p role="alert">{view.historyError} <button className="button" onClick={() => void session.loadHistory()}>retry</button></p>}
+      {view.historyLoading && !view.history.length && <p role="status">loading operations…</p>}
+      {view.historyError && !view.historyError.older && <p role="alert">{view.historyError.message} <button className="button" onClick={() => void session.loadHistory()}>retry</button></p>}
       {!view.historyLoading && !view.historyError && !view.history.length && <p>no operations yet</p>}
       <ol ref={historyList} className="board-history">{view.history.map(item => <li key={item.operation_id} tabIndex={-1}>
         <strong>{item.summary}</strong><p>{item.actor.name} · revision {item.board_revision} · <time dateTime={item.occurred_at}>{new Date(item.occurred_at).toLocaleString()}</time></p>
-        <p className="board-touched">{item.touched_ids.map(touched => marks.some(e => e.id === touched && !e.isDeleted)
-          ? <button className="button" key={touched} onClick={() => showElements([touched])}><code>{touched}</code></button>
-          : <code key={touched}>{touched}</code>)}</p>
-        <button className="button" disabled={!item.can_undo || view.saving || view.dirty || view.transport !== 'live'} onClick={() => void session.undoOperation(item.operation_id)}>{item.can_undo ? 'undo operation' : 'undo unavailable'}</button>
+        <Touched ids={item.touched_ids} elements={marks} show={touched => showElements([touched])} />
+        {item.can_undo
+          ? <Button disabled={view.saving || view.dirty || view.transport !== 'live'} onClick={() => void session.undoOperation(item.operation_id)}>undo operation</Button>
+          : <p>can't undo: later edits changed these elements</p>}
         {view.undoFailure?.operation === item.operation_id && <div role="alert"><p>{view.undoFailure.message}</p><Revisions changes={view.undoFailure.changes} /><button className="button" onClick={() => showElements(view.undoFailure!.changes.map(change => change.id))}>show current elements</button><button className="button" onClick={() => void session.loadHistory()}>refresh history</button></div>}
       </li>)}</ol>
       <ListRows value={operations}>
         <ListMore label="older operations" onLoad={() => void session.loadHistory(true)}
-          more={view.historyNext === null ? 'done' : view.historyLoading ? 'loading' : 'idle'} />
+          more={view.historyNext === null ? 'done' : view.historyLoading ? 'loading' : view.historyError?.older ? view.historyError.message : 'idle'} />
       </ListRows>
       </>}
     </Dialog>
