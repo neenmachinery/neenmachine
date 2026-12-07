@@ -1,5 +1,7 @@
 import multiprocessing
+import sqlite3
 import sys
+import threading
 from concurrent.futures import Future
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
@@ -260,3 +262,60 @@ def test_scheduler_has_one_cross_process_owner(
         "owner": owner_trace.read_text().splitlines(),
         "contender": contender_trace.read_text().splitlines(),
     } == {"owner": ["reconcile", "tick 1", "tick 2"], "contender": []}
+
+
+def test_scheduler_survives_bookkeeping_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("NM_TZ", "UTC")
+    stop = Event()
+    now = datetime(2024, 1, 1, tzinfo=UTC)
+    waits, calls = [], []
+    queue = Runs.queue
+
+    def advance(seconds: float) -> bool:
+        nonlocal now
+        waits.append(seconds)
+        if len(waits) > 10:
+            stop.set()
+        now += timedelta(seconds=seconds)
+        return stop.is_set()
+
+    def locked_once(runs, *args, **kwargs):
+        if not calls and len(waits) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return queue(runs, *args, **kwargs)
+
+    def tick():
+        calls.append(now)
+        stop.set()
+
+    jobs = ModuleType("scheduler_locked_jobs")
+    jobs.tick = tick
+    monkeypatch.setitem(sys.modules, jobs.__name__, jobs)
+    monkeypatch.setattr(Runs, "queue", locked_once)
+    monkeypatch.setattr(stop, "wait", advance)
+    manifest = Manifest(
+        "digest",
+        "/digest",
+        8123,
+        tmp_path,
+        schedule=(Schedule("tick", "* * * * *", f"{jobs.__name__}:tick"),),
+    )
+    errors = []
+    monkeypatch.setattr(threading, "excepthook", errors.append)
+    thread = threading.Thread(
+        target=run_scheduler, args=(manifest, stop), kwargs={"clock": lambda: now}
+    )
+    thread.start()
+    thread.join(10)
+
+    assert calls == [datetime(2024, 1, 1, 0, 3, tzinfo=UTC)]
+    assert waits == [60, 60, 60]
+    assert not errors and not thread.is_alive()
+    assert "scheduler for digest failed: OperationalError" in caplog.text
+    assert "database is locked" not in caplog.text
+    assert [(run.schedule, run.status) for run in Runs(manifest).recent()] == [
+        ("tick", "succeeded")
+    ]
