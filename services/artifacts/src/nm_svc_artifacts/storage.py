@@ -435,10 +435,18 @@ class Storage:
         return folder
 
     def list(
-        self, q: str, limit: int, offset: int, folder: str | None, everywhere: bool
+        self,
+        q: str,
+        limit: int,
+        offset: int,
+        folder: str | None,
+        everywhere: bool,
+        exclude: str | None,
     ):
         folder_id = folder or None
         path = self._folder_path(folder_id)
+        if exclude is not None:
+            self.get_folder(exclude)
         folders = (
             []
             if everywhere
@@ -458,6 +466,13 @@ class Storage:
         if scoped:
             clauses.append("folder_id IS ?")
             params.append(folder_id)
+        if exclude is not None:
+            clauses.append(
+                "(folder_id IS NULL OR folder_id NOT IN (WITH RECURSIVE tree(id) AS ("
+                "SELECT ? UNION ALL SELECT f.id FROM folders f JOIN tree ON f.parent_id = tree.id"
+                ") SELECT id FROM tree))"
+            )
+            params.append(exclude)
         if q:
             clauses.append("casefold(name) LIKE ? ESCAPE '\\'")
             params.append(_like(q))

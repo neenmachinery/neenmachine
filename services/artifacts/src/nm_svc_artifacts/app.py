@@ -273,9 +273,16 @@ async def list_files(
     offset: Annotated[int, Query(ge=0)] = 0,
     folder: str | None = None,
     everywhere: Literal["1"] | None = None,
+    exclude: str | None = None,
 ):
     rows, total, folders, path = await request.app.state.run_storage(
-        request.app.state.storage.list, q, limit, offset, folder, everywhere == "1"
+        request.app.state.storage.list,
+        q,
+        limit,
+        offset,
+        folder,
+        everywhere == "1",
+        exclude,
     )
     return {
         "folders": folders,
