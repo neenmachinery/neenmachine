@@ -89,6 +89,13 @@ def parse_frame(frame):
     return fields
 
 
+async def next_event(take, timeout=3.0):
+    async with asyncio.timeout(timeout):
+        while (frame := await take()) == ": heartbeat\n\n":
+            pass
+    return parse_frame(frame)
+
+
 async def work(client, path):
     response = await client.post(
         path + "/presence", json={"status": "working"}, headers=AGENT
@@ -179,16 +186,12 @@ async def test_gap_replay_registration_race_and_reconnect(monkeypatch):
                 f"{path}/operations/{one['operation_id']}/undo", json={}
             )
             assert undone.status_code == 200
-            while (frame := await take()) == ": heartbeat\n\n":
-                pass
-            delta = parse_frame(frame)
+            delta = await next_event(take)
             assert delta["data"]["elements"] == {"a": None}
             assert delta["data"]["summary"] == "undo: seed"
             done = await client.delete(path + "/presence/" + a, headers=AGENT)
             assert done.json() == {"presence_id": a, "done": True}
-            while (frame := await take()) == ": heartbeat\n\n":
-                pass
-            assert parse_frame(frame)["data"]["kind"] == "remove"
+            assert (await next_event(take))["data"]["kind"] == "remove"
             assert await take() == ""
         assert app.state.notifier.waiters == {}
 
