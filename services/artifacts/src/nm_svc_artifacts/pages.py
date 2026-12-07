@@ -1,5 +1,6 @@
 """Build immutable capability snapshots on the artifacts storage worker."""
 
+import json
 import re
 import secrets
 import stat
@@ -15,8 +16,17 @@ from unicodedata import category, is_normalized
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZIP_MAX_COMMENT, ZIP_STORED, BadZipFile, ZipFile
 
+from .page_manifest import (
+    COVER_TYPES,
+    MANIFEST_NAME,
+    MAX_MANIFEST_BYTES,
+    SNIFF_BYTES,
+    ManifestError,
+    parse_manifest,
+    raster_type,
+)
 from .presentation import is_html, mime_type
-from .storage import Storage, _created_at
+from .storage import PAGE_METADATA_COLUMNS, Storage, _created_at
 
 MAX_ARCHIVE_BYTES = MAX_ASSET_BYTES = 100 * 1024**2
 MAX_SNAPSHOT_BYTES = 250 * 1024**2
@@ -27,6 +37,7 @@ _CHUNK = 64 * 1024
 _CENTRAL_ENTRY = Struct("<4s24x3H12x")
 _ZIP_FOOTER_SCAN = ZIP_MAX_COMMENT + 22
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
+_DEFAULT_TITLE_SUFFIX = re.compile(r"\.(?:html?|zip)$", re.IGNORECASE)
 _BASE = re.compile(rb"<base(?=[\t\n\f\r />])", re.IGNORECASE)
 
 
@@ -66,6 +77,7 @@ class FolderSource:
 class Snapshot:
     id: str
     token: str
+    title: str | None = None  # From page.json, if it names one.
 
 
 class _ZipInput:
@@ -154,10 +166,14 @@ def _read_asset(file: BinaryIO, size: int, html: bool, target: BinaryIO | None =
     return digest.hexdigest()
 
 
-_PAGE_FACTS = """
+_PAGE_FACTS = f"""
     SELECT p.id, p.title, p.created_at, p.updated_at,
-           SUM(a.size) AS size, COUNT(*) AS file_count
-    FROM pages p JOIN page_assets a ON a.snapshot_id = p.current_snapshot_id
+           SUM(a.size) AS size, COUNT(*) AS file_count,
+           {", ".join(f"s.{column}" for column in PAGE_METADATA_COLUMNS)},
+           (SELECT c.sha256 FROM page_assets c
+            WHERE c.snapshot_id = s.id AND c.path = s.cover_path) AS cover_sha256
+    FROM pages p JOIN page_snapshots s ON s.id = p.current_snapshot_id
+    JOIN page_assets a ON a.snapshot_id = s.id
 """
 
 
@@ -215,6 +231,10 @@ class PagePublisher:
         id = uuid4().hex
         with self.storage.write_blobs() as affected:
             snapshot = self._create_snapshot(source, affected)
+            if title is None:
+                title = snapshot.title or (
+                    _DEFAULT_TITLE_SUFFIX.sub("", source.name) or source.name
+                )
             now = _created_at()
             db.execute(
                 "INSERT INTO pages (id, title, current_snapshot_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
@@ -230,9 +250,11 @@ class PagePublisher:
         with self.storage.write_blobs() as affected:
             old = self._current_snapshot(id)
             snapshot = self._create_snapshot(source, affected)
+            # A replacement bundle's page.json title renames the page; otherwise it keeps its title.
             db.execute(
-                "UPDATE pages SET current_snapshot_id = ?, updated_at = ? WHERE id = ?",
-                (snapshot.id, _created_at(), id),
+                """UPDATE pages SET current_snapshot_id = ?, updated_at = ?,
+                   title = coalesce(?, title) WHERE id = ?""",
+                (snapshot.id, _created_at(), snapshot.title, id),
             )
             self.storage.remove_snapshot(old, affected)
             page = self.get(id)
@@ -285,16 +307,45 @@ class PagePublisher:
                     raise InvalidBundle("Snapshot exceeds bundle limits")
                 assets.append(self._stage_asset(path, size, digest, stream, affected))
         self._validate_tree(entries)
-        snapshot = Snapshot(uuid4().hex, secrets.token_urlsafe(32))
+        metadata = self._metadata({path: digest for path, _, _, digest in assets})
+        snapshot = Snapshot(
+            uuid4().hex, secrets.token_urlsafe(32), metadata.pop("title", None)
+        )
+        columns = ("id", "token", "created_at", *metadata)
         self.storage.db.execute(
-            "INSERT INTO page_snapshots (id, token, created_at) VALUES (?, ?, ?)",
-            (snapshot.id, snapshot.token, _created_at()),
+            f"INSERT INTO page_snapshots ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))})",
+            (snapshot.id, snapshot.token, _created_at(), *metadata.values()),
         )
         self.storage.db.executemany(
             "INSERT INTO page_assets (snapshot_id, path, mime, size, sha256) VALUES (?, ?, ?, ?, ?)",
             ((snapshot.id, *asset) for asset in assets),
         )
         return snapshot
+
+    def _metadata(self, digests):
+        """Validated page.json fields as page_snapshots columns, plus its title."""
+        if MANIFEST_NAME not in digests:
+            return {}
+        with self.storage.blob_path(digests[MANIFEST_NAME]).open("rb") as file:
+            raw = file.read(MAX_MANIFEST_BYTES + 1)
+        try:
+            fields = parse_manifest(raw)
+        except ManifestError as exc:
+            raise InvalidBundle(f"{MANIFEST_NAME}: {exc}") from None
+        if "tags" in fields:
+            fields["tags_json"] = json.dumps(fields.pop("tags"))
+        if cover := fields.pop("cover", None):
+            if cover not in digests:
+                raise InvalidBundle(
+                    f"{MANIFEST_NAME}: cover {cover!r} is not in the bundle"
+                )
+            with self.storage.blob_path(digests[cover]).open("rb") as file:
+                head = file.read(SNIFF_BYTES)
+            expected = COVER_TYPES[PurePosixPath(cover).suffix.lower()]
+            if raster_type(head) != expected:
+                raise InvalidBundle(f"{MANIFEST_NAME}: cover content is not {expected}")
+            fields["cover_path"] = cover
+        return fields
 
     def _stage_asset(self, path, size, digest, stream, affected):
         if not 0 <= size <= MAX_ASSET_BYTES:
@@ -443,6 +494,18 @@ class PagePublisher:
                      )""",
                 (token, path),
             ).fetchone()
+        with self.storage.pin_blob(row) as pinned:
+            yield pinned
+
+    @contextmanager
+    def open_cover(self, id: str):
+        row = self.storage.db.execute(
+            """SELECT a.path, a.size, a.sha256
+               FROM pages p JOIN page_snapshots s ON s.id = p.current_snapshot_id
+               JOIN page_assets a ON a.snapshot_id = s.id AND a.path = s.cover_path
+               WHERE p.id = ?""",
+            (id,),
+        ).fetchone()
         with self.storage.pin_blob(row) as pinned:
             yield pinned
 
