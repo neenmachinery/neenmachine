@@ -75,6 +75,14 @@ def caddyfile(
         "\t\t\troll_size 5MiB",
         "\t\t\troll_keep 3",
         "\t\t}",
+        # Caddy error logs include request headers; keep tailnet identity out.
+        "\t\tformat filter {",
+        "\t\t\twrap json",
+        *(
+            f"\t\t\trequest>headers>Tailscale-User-{name} delete"
+            for name in ("Login", "Name", "Profile-Pic")
+        ),
+        "\t\t}",
         # Caddy error logs include the request URI, which can carry a token.
         *(["\t\texclude http.log.error.pages"] if isolated is not None else []),
         "\t}",
