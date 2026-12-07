@@ -75,7 +75,7 @@ def test_scheduler_records_runs_and_continues_after_error(
         "failed",
         "scheduled job failed: RuntimeError",
     )
-    assert failing.log_pointer == "digest.err.log"
+    assert failing.log_pointer == "digest.log"
     with closing(connect(manifest.name)) as db:
         assert list(
             map(

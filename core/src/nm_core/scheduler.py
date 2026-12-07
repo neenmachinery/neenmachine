@@ -120,9 +120,7 @@ def _tick(manifest, runs, jobs, deadlines, stop, clock) -> None:
         return
 
     name, cron, callback = jobs[index]
-    run_id = runs.queue(
-        "schedule", schedule=name, log_pointer=f"{manifest.name}.err.log"
-    )
+    run_id = runs.queue("schedule", schedule=name, log_pointer=f"{manifest.name}.log")
     runs.transition(run_id, "running")
     # Consume the occurrence only now: an earlier error retries it, a later
     # error never reruns it.

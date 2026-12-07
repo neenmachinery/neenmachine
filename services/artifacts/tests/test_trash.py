@@ -1,3 +1,5 @@
+import json
+import logging
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
@@ -5,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from nm_core.config import log_dir
 from nm_core.db import connect
 from nm_core.manifest import load_manifest
 from nm_core.pages import PAGES_DISPATCH
@@ -346,3 +349,10 @@ def test_pages_stay_independent_of_artifact_trash(client, db):
     assert db.execute("SELECT count(*) FROM page_snapshots").fetchone()[0] == 1
     assert client.delete(f"{_API}/pages/{page}").status_code == 204
     assert not blob(client, source["sha256"]).exists()
+
+
+def test_scheduler_log_lines_land_in_artifacts_log(client):
+    # Receipts from `bin/nm runs` point at <service>.log for failed purges.
+    logging.getLogger("nm_core.scheduler").error("purge_trash probe")
+    lines = (log_dir() / "artifacts.log").read_text().splitlines()
+    assert json.loads(lines[-1])["message"] == "purge_trash probe"
