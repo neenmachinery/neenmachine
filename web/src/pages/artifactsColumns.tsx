@@ -14,12 +14,15 @@ export type FolderCommand = { folder: Crumb; mode: 'rename' | 'trash' }
 const finder = shortcuts['finder columns']
 const dragType = 'application/x-nm-artifact'
 
-export function Columns({ listing, folder, selected, items, preview, more, overview, online, onFolderCommand, onFileTrash, onMove }: {
-  listing: Listing; folder: string; selected: string | null; items: Artifact[]; preview: ReactNode; more: ReactNode; overview: ReactNode; online: boolean;
+export function Columns({ listing, path, folder, selected, items, preview, more, overview, online, onFolderCommand, onFileTrash, onMove }: {
+  listing: Listing; path: Crumb[]; folder: string; selected: string | null; items: Artifact[]; preview: ReactNode; more: ReactNode; overview: ReactNode; online: boolean;
   onFolderCommand: (command: FolderCommand) => void; onFileTrash: () => void; onMove: (file: Artifact, to: Folder) => Promise<void>
 }) {
   const navigate = useNavigate()
-  const crumbs = [{ id: '', name: 'artifacts' }, ...listing.path]
+  const crumbs = [{ id: '', name: 'artifacts' }, ...path]
+  // While the URL's folder loads, `listing` is the last folder listed: its column keeps its rows, and the loading
+  // folder's column shows its placeholder.
+  const listedFolder = listing.path.at(-1)?.id ?? ''
   const file = selected && !selected.startsWith('folder-') ? selected : null
   const strip = useRef<HTMLDivElement>(null)
   const columns = useRef<(HTMLDivElement | null)[]>([])
@@ -39,13 +42,17 @@ export function Columns({ listing, folder, selected, items, preview, more, overv
     }
   }, [folder, selected, last, file])
 
-  function go(url: string, level: number) {
+  // Each move names the folder path it opens, so the page knows that folder while its listing loads.
+  function go(path: Crumb[], level: number, file?: string) {
     focus.current = level
-    void navigate(url, { preventScrollReset: true })
+    const id = path.at(-1)?.id
+    void navigate(file ? selectIn(id, file) : folderUrl(id), { preventScrollReset: true, state: { finderPath: path } })
   }
+  const pathTo = (level: number) => path.slice(0, level)
 
   function open(level: number, row: Row) {
-    go(row.folder ? folderUrl(row.folder.id) : selectIn(crumbs[level].id, row.id), level)
+    if (row.folder) go([...pathTo(level), row.folder], level)
+    else go(pathTo(level), level, row.id)
   }
 
   function keys(event: KeyboardEvent, level: number, rows: Row[], selection: string | null) {
@@ -55,15 +62,15 @@ export function Columns({ listing, folder, selected, items, preview, more, overv
     const next = !event.metaKey && listStep(event.key, at, rows.length)
     if (finder.left.keys.includes(event.key) && !event.metaKey) {
       event.preventDefault()
-      if (level < last || selected) go(folderUrl(crumbs[level].id), level > 0 ? level - 1 : 0)
-      else if (level > 0) go(folderUrl(crumbs[level - 1].id), Math.max(0, level - 2))
+      if (level < last || selected) go(pathTo(level), level > 0 ? level - 1 : 0)
+      else if (level > 0) go(pathTo(level - 1), Math.max(0, level - 2))
     } else if (typeof next === 'number') {
       event.preventDefault()
       if (rows[next] && next !== at) open(level, rows[next])
     } else if (finder.right.keys.includes(event.key) && !event.metaKey && row?.folder) {
       event.preventDefault()
       if (level < last) columns.current[level + 1]?.focus()
-      else go(folderUrl(row.folder.id), level + 1)
+      else go([...pathTo(level), row.folder], level + 1)
     } else if (finder.preview.keys.includes(event.key) && !event.metaKey && row?.file) {
       event.preventDefault()
       void navigate(`/artifacts/${encodeURIComponent(row.id)}`)
@@ -82,7 +89,7 @@ export function Columns({ listing, folder, selected, items, preview, more, overv
       <div className="finder-main">
         <div ref={strip} className="finder-strip">
           {crumbs.map(({ id, name }, level) => (
-            <Column key={id} folder={id} name={name} revision={listing} current={level === last ? items : undefined}
+            <Column key={id} folder={id} name={name} revision={listing} current={id === listedFolder ? items : undefined}
               selected={level < last ? `folder-${crumbs[level + 1].id}` : selected} more={level === last ? more : null}
               columnRef={(node) => { columns.current[level] = node }} onKeyDown={(event, rows, selection) => keys(event, level, rows, selection)}
               rowProps={(row) => ({
