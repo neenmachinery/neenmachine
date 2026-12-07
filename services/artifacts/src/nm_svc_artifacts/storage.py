@@ -69,6 +69,51 @@ _FOLDER_INDEXES = (
        ON folders (coalesce(parent_id, ''), name) WHERE deleted_at IS NULL""",
     "CREATE INDEX IF NOT EXISTS folders_trash ON folders (deleted_at, trash_batch_id)",
 )
+_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS files (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    mime TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    created_at TEXT NOT NULL
+)""",
+    "CREATE INDEX IF NOT EXISTS files_sha256 ON files (sha256)",
+    f"CREATE TABLE IF NOT EXISTS folders {_FOLDERS}",
+    """CREATE TABLE IF NOT EXISTS artifact_trash_batches (
+    id TEXT PRIMARY KEY,
+    root_type TEXT,
+    root_id TEXT,
+    deleted_at TEXT
+)""",
+    """CREATE TABLE IF NOT EXISTS page_snapshots (
+    id TEXT PRIMARY KEY,
+    token TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL
+)""",
+    """CREATE TABLE IF NOT EXISTS pages (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    current_snapshot_id TEXT NOT NULL REFERENCES page_snapshots(id),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+)""",
+    """CREATE TABLE IF NOT EXISTS artifact_previews (
+    artifact_id TEXT PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+    snapshot_id TEXT NOT NULL UNIQUE REFERENCES page_snapshots(id) ON DELETE CASCADE
+)""",
+    """CREATE TABLE IF NOT EXISTS page_assets (
+    snapshot_id TEXT NOT NULL REFERENCES page_snapshots(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    mime TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    PRIMARY KEY (snapshot_id, path)
+)""",
+    "CREATE INDEX IF NOT EXISTS page_assets_sha256 ON page_assets (sha256)",
+    """CREATE VIEW IF NOT EXISTS blob_references AS
+    SELECT sha256 FROM files UNION ALL SELECT sha256 FROM page_assets""",
+)
 
 
 def folders_rebuilt(db: sqlite3.Connection):
@@ -198,51 +243,7 @@ class Storage:
         db.execute("PRAGMA foreign_keys=OFF")
         with transaction(db, write=True):
             # One statement at a time: executescript would commit the open transaction.
-            for statement in f"""
-                CREATE TABLE IF NOT EXISTS files (
-                    id TEXT PRIMARY KEY,
-                    name TEXT NOT NULL,
-                    mime TEXT NOT NULL,
-                    size INTEGER NOT NULL,
-                    sha256 TEXT NOT NULL,
-                    created_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS files_sha256 ON files (sha256);
-                CREATE TABLE IF NOT EXISTS folders {_FOLDERS};
-                CREATE TABLE IF NOT EXISTS artifact_trash_batches (
-                    id TEXT PRIMARY KEY,
-                    root_type TEXT,
-                    root_id TEXT,
-                    deleted_at TEXT
-                );
-                CREATE TABLE IF NOT EXISTS page_snapshots (
-                    id TEXT PRIMARY KEY,
-                    token TEXT NOT NULL UNIQUE,
-                    created_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS pages (
-                    id TEXT PRIMARY KEY,
-                    title TEXT NOT NULL,
-                    current_snapshot_id TEXT NOT NULL REFERENCES page_snapshots(id),
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS artifact_previews (
-                    artifact_id TEXT PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
-                    snapshot_id TEXT NOT NULL UNIQUE REFERENCES page_snapshots(id) ON DELETE CASCADE
-                );
-                CREATE TABLE IF NOT EXISTS page_assets (
-                    snapshot_id TEXT NOT NULL REFERENCES page_snapshots(id) ON DELETE CASCADE,
-                    path TEXT NOT NULL,
-                    mime TEXT NOT NULL,
-                    size INTEGER NOT NULL,
-                    sha256 TEXT NOT NULL,
-                    PRIMARY KEY (snapshot_id, path)
-                );
-                CREATE INDEX IF NOT EXISTS page_assets_sha256 ON page_assets (sha256);
-                CREATE VIEW IF NOT EXISTS blob_references AS
-                    SELECT sha256 FROM files UNION ALL SELECT sha256 FROM page_assets
-            """.split(";"):
+            for statement in _SCHEMA:
                 db.execute(statement)
             if not any(
                 row["name"] == "folder_id"
