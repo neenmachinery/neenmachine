@@ -7,6 +7,7 @@ import { size } from '../size'
 import { Button, Glyph, ignoreHotkey, Menu, PageState, underModal } from '../ui'
 import { copyText } from './artifactCommands'
 import { Publication, RevokePublication } from './pagePublication'
+import { type PublishedPage } from './pagesApi'
 import { lastRead, pagesOffline, usePages } from './pagesQuery'
 import './pageReader.css'
 
@@ -16,9 +17,10 @@ export function Component() {
   const navigate = useNavigate()
   const { state } = useLocation()
   const { query, online } = usePages()
-  const page = query.data?.find(page => page.id === id)
   const more = useRef<HTMLButtonElement>(null)
-  const [dialog, setDialog] = useState<'replace' | 'revoke'>()
+  // The dialog keeps its page: a revocation drops the page from the list before the dialog closes, and the reader stays until then.
+  const [dialog, setDialog] = useState<{ action: 'replace' | 'revoke'; page: PublishedPage }>()
+  const page = query.data?.find(page => page.id === id) ?? dialog?.page
   // From the library, back is history back, so its search and scroll come back too; from elsewhere it opens the library.
   const back = () => void (state?.library ? navigate(-1) : navigate('/pages'))
 
@@ -34,6 +36,15 @@ export function Component() {
     return () => window.removeEventListener('keydown', onKeyDown)
   })
 
+  const dialogs = <>
+    {dialog?.action === 'replace' && <Publication command={{ action: 'replace', page: dialog.page }} onClose={() => setDialog(undefined)} onSaved={() => {}} />}
+    {dialog?.action === 'revoke' && <RevokePublication page={dialog.page} onClose={() => setDialog(undefined)} onRevoked={() => {
+      lastRead.id = ''
+      notice.success('page revoked. its published link no longer works.')
+      void navigate('/pages', { replace: true })
+    }} />}
+  </>
+
   if (!page) {
     if (query.isPending && online) return <main className="page-reader"><title>pages · neenmachine</title><p className="page-reader-state muted" role="status">loading page…</p></main>
     const message = !online ? `${pagesOffline} this page is not in the saved results.`
@@ -43,7 +54,7 @@ export function Component() {
   }
 
   // A menu item gives focus to the menu button first, so a dialog it opens returns focus there.
-  const open = (next: 'replace' | 'revoke') => () => { more.current?.focus(); setDialog(next) }
+  const open = (action: 'replace' | 'revoke') => () => { more.current?.focus(); setDialog({ action, page }) }
   return <main className="page-reader">
     <title>{`${page.title} · neenmachine`}</title>
     <header className="page-reader-bar">
@@ -58,11 +69,6 @@ export function Component() {
       </Menu>
     </header>
     <HtmlFrame key={page.updated_at} name={page.title} src={page.url} canShowSource={false} />
-    {dialog === 'replace' && <Publication command={{ action: 'replace', page }} onClose={() => setDialog(undefined)} onSaved={() => {}} />}
-    {dialog === 'revoke' && <RevokePublication page={page} onClose={() => setDialog(undefined)} onRevoked={() => {
-      lastRead.id = ''
-      notice.success('page revoked. its published link no longer works.')
-      void navigate('/pages', { replace: true })
-    }} />}
+    {dialogs}
   </main>
 }
