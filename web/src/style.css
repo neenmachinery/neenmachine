@@ -438,6 +438,7 @@ dd { margin: 0; }
 .commits li { padding-block: .3rem; border-top: 1px solid var(--line-soft); overflow-wrap: anywhere; }
 .comment { margin-top: 1rem; padding-top: .75rem; border-top: 1px solid var(--line-soft); }
 .comment .markdown { margin-top: .4rem; }
+.comment.sending { color: var(--muted); }
 
 /* Slice 3 pages: home (dashboard), service pages, not found and unavailable. */
 .content > main.page, .content > main.home { max-width: none; padding: 0; }
