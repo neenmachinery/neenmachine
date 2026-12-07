@@ -3,7 +3,6 @@
 import hashlib
 import json
 import math
-import os
 import shutil
 import struct
 import subprocess
@@ -12,6 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from . import bun
 from .model import BoardError
 from .scene import PADDING, scene_bounds
 
@@ -147,12 +147,11 @@ def render_png(
 ) -> tuple[bytes, list[dict[str, Any]]]:
     check_candidate = check_candidate or bool(candidate_ids)
     export_scale = _render_scale(elements, scale)
-    bun = shutil.which("bun")
-    if bun is None:
+    executable = shutil.which("bun")
+    if executable is None:
         raise BoardError(
             503, "render_unavailable", "board renderer is unavailable; retry shortly."
         )
-    repo = Path(__file__).resolve().parents[4]
     payload = json.dumps(
         {
             "elements": elements,
@@ -171,24 +170,20 @@ def render_png(
             tempfile.TemporaryFile() as stdout_file,
             tempfile.TemporaryFile() as stderr_file,
         ):
-            process = subprocess.Popen(
-                [
-                    bun,
-                    "web/src/boardRasterCli.ts",
-                    *(["check-candidate"] if check_candidate else []),
-                    *([json.dumps(candidate_ids)] if candidate_ids else []),
-                ],
-                cwd=repo,
-                env={"PATH": os.environ.get("PATH", "")},
-                stdin=subprocess.PIPE,
-                stdout=stdout_file,
-                stderr=stderr_file,
-            )
             try:
-                process.communicate(payload, timeout=5)
+                returncode = bun.run(
+                    [
+                        executable,
+                        "web/src/boardRasterCli.ts",
+                        *(["check-candidate"] if check_candidate else []),
+                        *([json.dumps(candidate_ids)] if candidate_ids else []),
+                    ],
+                    payload,
+                    5,
+                    stdout_file,
+                    stderr_file,
+                )
             except subprocess.TimeoutExpired as exc:
-                process.kill()
-                process.communicate()
                 raise BoardError(
                     503,
                     "render_unavailable",
@@ -203,7 +198,7 @@ def render_png(
         raise BoardError(
             503, "render_unavailable", "board renderer could not start; retry shortly."
         ) from exc
-    if check_candidate and not stdout and process.returncode == 0:
+    if check_candidate and not stdout and returncode == 0:
         try:
             diagnostics = json.loads(stderr)
         except ValueError, UnicodeError:
@@ -216,7 +211,7 @@ def render_png(
                 fields=diagnostics["quality"],
             )
     if (
-        process.returncode != 0
+        returncode != 0
         or stdout_size > _MAX_STDOUT
         or stderr_size > 64 * 1024
         or len(stdout) > _MAX_PNG

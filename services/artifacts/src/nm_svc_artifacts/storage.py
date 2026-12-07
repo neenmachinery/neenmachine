@@ -68,6 +68,56 @@ _FOLDER_INDEXES = (
     """CREATE UNIQUE INDEX IF NOT EXISTS folders_root_name
        ON folders (coalesce(parent_id, ''), name) WHERE deleted_at IS NULL""",
     "CREATE INDEX IF NOT EXISTS folders_trash ON folders (deleted_at, trash_batch_id)",
+    "CREATE INDEX IF NOT EXISTS folders_parent_id ON folders (parent_id)",
+    "CREATE INDEX IF NOT EXISTS folders_trash_batch ON folders (trash_batch_id) WHERE trash_batch_id IS NOT NULL",
+)
+_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS files (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    mime TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    created_at TEXT NOT NULL
+)""",
+    "CREATE INDEX IF NOT EXISTS files_sha256 ON files (sha256)",
+    f"CREATE TABLE IF NOT EXISTS folders {_FOLDERS}",
+    """CREATE TABLE IF NOT EXISTS artifact_trash_batches (
+    id TEXT PRIMARY KEY,
+    root_type TEXT,
+    root_id TEXT,
+    deleted_at TEXT
+)""",
+    """CREATE INDEX IF NOT EXISTS artifact_trash_batches_deleted_at
+    ON artifact_trash_batches (deleted_at, id)""",
+    """CREATE TABLE IF NOT EXISTS page_snapshots (
+    id TEXT PRIMARY KEY,
+    token TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL
+)""",
+    """CREATE TABLE IF NOT EXISTS pages (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    current_snapshot_id TEXT NOT NULL REFERENCES page_snapshots(id),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+)""",
+    "CREATE INDEX IF NOT EXISTS pages_current_snapshot_id ON pages (current_snapshot_id)",
+    """CREATE TABLE IF NOT EXISTS artifact_previews (
+    artifact_id TEXT PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+    snapshot_id TEXT NOT NULL UNIQUE REFERENCES page_snapshots(id) ON DELETE CASCADE
+)""",
+    """CREATE TABLE IF NOT EXISTS page_assets (
+    snapshot_id TEXT NOT NULL REFERENCES page_snapshots(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    mime TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    PRIMARY KEY (snapshot_id, path)
+)""",
+    "CREATE INDEX IF NOT EXISTS page_assets_sha256 ON page_assets (sha256)",
+    """CREATE VIEW IF NOT EXISTS blob_references AS
+    SELECT sha256 FROM files UNION ALL SELECT sha256 FROM page_assets""",
 )
 
 
@@ -196,53 +246,10 @@ class Storage:
         db.create_function("casefold", 1, str.casefold, deterministic=True)
         # The folders rebuild drops a parent table; foreign keys can only change outside a transaction.
         db.execute("PRAGMA foreign_keys=OFF")
-        with db:
-            db.executescript(f"""
-                BEGIN IMMEDIATE;
-                CREATE TABLE IF NOT EXISTS files (
-                    id TEXT PRIMARY KEY,
-                    name TEXT NOT NULL,
-                    mime TEXT NOT NULL,
-                    size INTEGER NOT NULL,
-                    sha256 TEXT NOT NULL,
-                    created_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS files_sha256 ON files (sha256);
-                CREATE TABLE IF NOT EXISTS folders {_FOLDERS};
-                CREATE TABLE IF NOT EXISTS artifact_trash_batches (
-                    id TEXT PRIMARY KEY,
-                    root_type TEXT,
-                    root_id TEXT,
-                    deleted_at TEXT
-                );
-                CREATE TABLE IF NOT EXISTS page_snapshots (
-                    id TEXT PRIMARY KEY,
-                    token TEXT NOT NULL UNIQUE,
-                    created_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS pages (
-                    id TEXT PRIMARY KEY,
-                    title TEXT NOT NULL,
-                    current_snapshot_id TEXT NOT NULL REFERENCES page_snapshots(id),
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS artifact_previews (
-                    artifact_id TEXT PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
-                    snapshot_id TEXT NOT NULL UNIQUE REFERENCES page_snapshots(id) ON DELETE CASCADE
-                );
-                CREATE TABLE IF NOT EXISTS page_assets (
-                    snapshot_id TEXT NOT NULL REFERENCES page_snapshots(id) ON DELETE CASCADE,
-                    path TEXT NOT NULL,
-                    mime TEXT NOT NULL,
-                    size INTEGER NOT NULL,
-                    sha256 TEXT NOT NULL,
-                    PRIMARY KEY (snapshot_id, path)
-                );
-                CREATE INDEX IF NOT EXISTS page_assets_sha256 ON page_assets (sha256);
-                CREATE VIEW IF NOT EXISTS blob_references AS
-                    SELECT sha256 FROM files UNION ALL SELECT sha256 FROM page_assets;
-            """)
+        with transaction(db, write=True):
+            # One statement at a time: executescript would commit the open transaction.
+            for statement in _SCHEMA:
+                db.execute(statement)
             if not any(
                 row["name"] == "folder_id"
                 for row in db.execute("PRAGMA table_info(files)")
@@ -263,6 +270,10 @@ class Storage:
                         db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
             db.execute(
                 "CREATE INDEX IF NOT EXISTS files_trash ON files (deleted_at, trash_batch_id)"
+            )
+            # Restore and purge look rows up by batch; files_trash leads with deleted_at.
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS files_trash_batch ON files (trash_batch_id) WHERE trash_batch_id IS NOT NULL"
             )
             if not folders_rebuilt(db):
                 _rebuild_folders(db)
@@ -393,7 +404,7 @@ class Storage:
     @contextmanager
     def _unique_folder_write(self):
         try:
-            with self.db:
+            with transaction(self.db, write=True):
                 yield
         except sqlite3.IntegrityError as exc:
             if exc.sqlite_errorcode != sqlite3.SQLITE_CONSTRAINT_UNIQUE:
@@ -431,10 +442,18 @@ class Storage:
         return folder
 
     def list(
-        self, q: str, limit: int, offset: int, folder: str | None, everywhere: bool
+        self,
+        q: str,
+        limit: int,
+        offset: int,
+        folder: str | None,
+        everywhere: bool,
+        exclude: str | None,
     ):
         folder_id = folder or None
         path = self._folder_path(folder_id)
+        if exclude is not None:
+            self.get_folder(exclude)
         folders = (
             []
             if everywhere
@@ -454,6 +473,13 @@ class Storage:
         if scoped:
             clauses.append("folder_id IS ?")
             params.append(folder_id)
+        if exclude is not None:
+            clauses.append(
+                "(folder_id IS NULL OR folder_id NOT IN (WITH RECURSIVE tree(id) AS ("
+                "SELECT ? UNION ALL SELECT f.id FROM folders f JOIN tree ON f.parent_id = tree.id"
+                ") SELECT id FROM tree))"
+            )
+            params.append(exclude)
         if q:
             clauses.append("casefold(name) LIKE ? ESCAPE '\\'")
             params.append(_like(q))
@@ -481,7 +507,7 @@ class Storage:
 
     def move_file(self, id: str, folder_id: str | None):
         self.get_folder(folder_id)
-        with self.db:
+        with transaction(self.db, write=True):
             return self.db.execute(
                 f"UPDATE files SET folder_id = ? WHERE id = ? AND deleted_at IS NULL RETURNING {_FILE_COLUMNS}",
                 (folder_id, id),

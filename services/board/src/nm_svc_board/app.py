@@ -11,7 +11,6 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
-from nm_core.logging import configure_logging
 from nm_core.web import install_guard
 from pydantic import BaseModel, ValidationError
 
@@ -36,7 +35,6 @@ MAX_INTEGER_DIGITS = len(str(MAX_INTEGER))
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    configure_logging("board")
     await to_thread(font_manifest)
     try:
         cleanup = await to_thread(migration.migrate)
@@ -59,7 +57,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan, openapi_url=None, redirect_slashes=False)
-install_guard(app)
+install_guard(app, "board")
 api = APIRouter(prefix="/board/api")
 board = APIRouter(prefix="/boards/{board_id}")
 
@@ -222,7 +220,7 @@ class RenderQuery(BaseModel, extra="forbid"):
 
 
 @app.get("/board/healthz")
-def healthz():
+async def healthz():
     return {"status": "ok"}
 
 

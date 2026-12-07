@@ -38,3 +38,24 @@ def test_json_logging_preserves_tracebacks(caplog, monkeypatch):
         "logger": "test.core",
         "message": "ordinary message",
     }
+
+
+def test_service_log_line_is_written_once_and_rotates(capfd, monkeypatch, tmp_path):
+    from nm_core.logging import configure_logging
+
+    logs = tmp_path / "logs"
+    logs.mkdir(mode=0o755)
+    monkeypatch.setenv("NM_LOG_DIR", str(logs))
+    logger = configure_logging("svc")
+    assert logs.stat().st_mode & 0o777 == 0o700
+
+    logger.info("only-once-marker")
+    written = capfd.readouterr()
+    sinks = [written.out, written.err, *(p.read_text() for p in logs.iterdir())]
+    assert sum(sink.count("only-once-marker") for sink in sinks) == 1
+
+    for _ in range(60):
+        logger.info("x" * 100_000)
+    sizes = {p.name: p.stat().st_size for p in logs.iterdir()}
+    assert set(sizes) == {"svc.log", "svc.log.1"}
+    assert max(sizes.values()) <= 5 * 1024 * 1024

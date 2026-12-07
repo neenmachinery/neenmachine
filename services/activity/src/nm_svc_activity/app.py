@@ -4,7 +4,6 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.responses import JSONResponse, StreamingResponse
-from nm_core.logging import configure_logging
 from nm_core.manifest import load_manifest
 from nm_core.scheduler import scheduled
 from nm_core.web import REPO_ROOT, install_guard
@@ -19,14 +18,13 @@ manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    configure_logging(manifest.name)
     await to_thread(store.initialize)
     async with scheduled(manifest):
         yield
 
 
 app = FastAPI(lifespan=lifespan, openapi_url=None)
-install_guard(app)
+install_guard(app, manifest.name)
 
 
 @app.get(f"{manifest.route}/api/events")

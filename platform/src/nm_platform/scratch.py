@@ -43,15 +43,16 @@ def scratch_gateway(manifests: list[Manifest], root: Path) -> Iterator[ScratchGa
     port, pages_port = _free_ports(2)
     env = os.environ | {
         "NM_CADDY_ADMIN_PORT": "off",
+        "NM_LOG_DIR": str(root),
         "NM_PAGES_PORT": str(pages_port),
         "XDG_CONFIG_HOME": str(root / "caddy-config"),
         "XDG_DATA_HOME": str(root / "caddy-data"),
     }
     config = root / "Caddyfile"
     config.write_text(caddyfile(manifests, port, root, environ=env))
-    log = root / "caddy.log"
+    log, captured = root / "caddy.log", root / "caddy.err.log"
     with (
-        log.open("wb") as output,
+        captured.open("wb") as output,
         subprocess.Popen(
             ["caddy", "run", "--config", str(config), "--adapter", "caddyfile"],
             env=env,
@@ -67,7 +68,7 @@ def scratch_gateway(manifests: list[Manifest], root: Path) -> Iterator[ScratchGa
                     break
                 except ConnectionRefusedError:
                     if caddy.poll() is not None or time.monotonic() >= deadline:
-                        raise AssertionError(log.read_text()) from None
+                        raise AssertionError(captured.read_text()) from None
                     time.sleep(0.05)
             yield ScratchGateway(port, pages_port, log)
         finally:

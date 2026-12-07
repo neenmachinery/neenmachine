@@ -4,6 +4,7 @@ Connections wait up to BUSY_TIMEOUT seconds for a lock. When SQLite is still bus
 locked after that, the helpers raise DatabaseBusy, which nm_core.web maps to HTTP 503.
 """
 
+import logging
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -11,6 +12,8 @@ from pathlib import Path
 
 from ._validation import service_slug
 from .config import data_dir
+
+_LOG = logging.getLogger(__name__)
 
 BUSY_TIMEOUT = 5.0  # seconds; sqlite3.connect turns it into SQLite's busy timeout
 
@@ -86,5 +89,8 @@ def transaction(
             yield db
             db.commit()
         except BaseException:
-            db.rollback()  # also after a failed commit, so no half transaction stays open
+            try:
+                db.rollback()  # also after a failed commit, so no half transaction stays open
+            except sqlite3.Error:
+                _LOG.exception("rollback failed; raising the original error")
             raise

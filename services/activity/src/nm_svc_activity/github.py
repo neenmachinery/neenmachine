@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from nm_core.db import connect
+from nm_core.db import connect, transaction
 from nm_core.github import GitHub, GitHubError, user_events
 
 from .model import Event, utc_timestamp
@@ -69,7 +69,7 @@ class _PullTitles:
         if not isinstance(title, str):
             self._failed.add(key)
             return None
-        with self._db:
+        with transaction(self._db, write=True):
             self._db.execute(
                 "INSERT OR REPLACE INTO pr_titles (repo, number, title) VALUES (?, ?, ?)",
                 (*key, title),
