@@ -20,7 +20,6 @@ export type ListSelection = {
 type Multiple = Extract<ListSelection, { selectionMode: 'multiple' }>
 export function useListSelection(mode: Multiple | null, order: readonly string[], row: (id: string) => HTMLElement | null | undefined) {
   const anchor = useRef<string | null>(null)
-  const [selecting, setSelecting] = useState(false)
   const [focused, setFocused] = useState<string>()
   const ids = mode?.selectedIds
   const tabbable = focused !== undefined && order.includes(focused) ? focused : order[0]
@@ -39,12 +38,9 @@ export function useListSelection(mode: Multiple | null, order: readonly string[]
     anchor.current = next.anchor
     mode.onSelectedIdsChange(next.ids)
   }
-  const clear = () => {
-    change({ type: 'clear' })
-    setSelecting(false)
-  }
+  const clear = () => change({ type: 'clear' })
   useLayoutEffect(() => {
-    if (!selecting && !ids?.size) return
+    if (!ids?.size) return
     const escape = (event: globalThis.KeyboardEvent) => {
       if (event.key !== 'Escape' || event.isComposing) return
       event.preventDefault()
@@ -56,8 +52,8 @@ export function useListSelection(mode: Multiple | null, order: readonly string[]
   })
   const selectMode = (event: MouseEvent, id: string) => {
     if (event.altKey) return
-    const virtualClick = event.detail === 0
-    change({ type: 'row', id, range: event.shiftKey, toggle: selecting || event.ctrlKey || event.metaKey || virtualClick })
+    // The list is in selection mode: a click or tap adds or removes the row; shift selects a range.
+    change({ type: 'row', id, range: event.shiftKey, toggle: true })
     focus(id)
   }
   const keyDown = (event: KeyboardEvent, open: (id: string) => void) => {
@@ -71,7 +67,7 @@ export function useListSelection(mode: Multiple | null, order: readonly string[]
       return
     }
     if (event.metaKey || event.ctrlKey) return
-    if (event.key === 'Enter' && !selecting) {
+    if (event.key === 'Enter') {
       event.preventDefault()
       open(id)
       return
@@ -88,12 +84,11 @@ export function useListSelection(mode: Multiple | null, order: readonly string[]
   const canSelectMatching = matching && ids && ids.size < matching.count && order.length > 0 && order.every((id) => ids.has(id))
   const bar = mode && ids && (
     <div className="list-bulk" role="group" aria-label="selection">
-      <Button aria-pressed={selecting} onClick={() => setSelecting(!selecting)}>select</Button>
       <span role="status">{ids.size.toLocaleString('en-US')} selected</span>
       {ids.size > 0 && <Button onClick={(event) => {
         clear()
         if (tabbable) focus(tabbable)
-        else event.currentTarget.closest('.list-bulk')?.querySelector('button')?.focus()
+        else event.currentTarget.closest<HTMLElement>('.list-column')?.focus()
       }}>clear</Button>}
       {canSelectMatching && <Button onClick={() => {
         matching.select()

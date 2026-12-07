@@ -113,7 +113,8 @@ function Browser() {
   const { state } = useLocation()
   const folder = params.get('folder') ?? ''
   const q = params.get('q') ?? ''
-  const everywhere = params.get('everywhere') === '1'
+  // The top level holds few files, so a search there looks everywhere unless the user picked the top level.
+  const everywhere = (params.get('everywhere') ?? (folder ? '0' : '1')) === '1'
   const browser = useArtifactBrowser(folder, q, everywhere)
   const { listing, items, online } = browser
   const data = { folder, q, everywhere: !!q && everywhere, listing }
@@ -261,7 +262,7 @@ function Browser() {
       return next
     }, { replace: true, preventScrollReset: true })
   }
-  const setEverywhere = (on: boolean) => setSearch((params) => (on ? params.set('everywhere', '1') : params.delete('everywhere')))
+  const setEverywhere = (on: boolean) => setSearch((params) => params.set('everywhere', on ? '1' : '0'))
   // The empty result's buttons go away with it: focus goes to the search box.
   const focusSearch = () => searchBox.current?.querySelector('input')?.focus()
 
@@ -403,7 +404,7 @@ function Browser() {
           </div>}
           {moreRows}
         </ListDetail>
-        {!selected && overview}
+        {!selected && !selecting && overview}
       </div>}
 
       {batch && <Dialog open title={`move ${batch.length} selected`} description="items move one at a time. unsuccessful moves stay selected." busy={batchMoving} onOpenChange={() => setBatch(undefined)}>

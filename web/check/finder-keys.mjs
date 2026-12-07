@@ -61,7 +61,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       assert.equal(await trigger.evaluate(node => document.activeElement === node), true, `${engine}: Escape returns focus to ${name}`)
     }
 
-    const search = page.getByRole('searchbox', { name: 'search top-level file names' })
+    const search = page.getByRole('searchbox', { name: 'search all file names' })
     const navLink = page.getByRole('navigation', { name: 'pages' }).getByRole('link', { name: 'home', exact: true })
     const clickHelp = () => helpButton.click()
     const hotkey = () => page.keyboard.press('?')
