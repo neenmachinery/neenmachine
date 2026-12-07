@@ -14,12 +14,17 @@ from pathlib import Path
 from uuid import uuid4
 
 from .config import data_dir
+from .errors import SafeError
 from .manifest import Manifest
 
 _LOG = logging.getLogger(__name__)
 _STAMP = "%Y%m%dT%H%M%S.%fZ"
 _SET = re.compile(r"nm-backup-([0-9]{8}T[0-9]{6}\.[0-9]{6}Z)")
 _KEEP = 30
+
+
+class BackupError(SafeError, ValueError):
+    """Fixed text, OS strerror, or SQLite messages; never paths or data."""
 
 
 @contextmanager
@@ -123,10 +128,9 @@ def create_backup(manifests: Iterable[Manifest]) -> Path:
                 shutil.rmtree(discarded, dir_fd=fd)
             return root / completed
     except (ValueError, OSError, sqlite3.Error) as exc:
-        _LOG.error(
-            "backup failed: %s", exc.strerror if isinstance(exc, OSError) else exc
-        )
-        raise
+        reason = exc.strerror if isinstance(exc, OSError) else exc
+        _LOG.error("backup failed: %s", reason)
+        raise BackupError(reason) from None
 
 
 def _write_set(manifests: Iterable[Manifest], data: Path, root: Path, fd: int) -> str:

@@ -8,7 +8,9 @@ from threading import Event
 from types import ModuleType
 
 import pytest
+from nm_core.backup import create_backup
 from nm_core.db import connect
+from nm_core.github import GitHubError
 from nm_core.manifest import Manifest, Schedule
 from nm_core.runs import Runs
 from nm_core.scheduler import run_scheduler
@@ -69,7 +71,7 @@ def test_scheduler_records_runs_and_continues_after_error(
     assert (failing.schedule, failing.status, failing.summary) == (
         "failing",
         "failed",
-        "scheduled job failed",
+        "scheduled job failed: RuntimeError",
     )
     assert failing.log_pointer == "digest.err.log"
     with closing(connect(manifest.name)) as db:
@@ -79,6 +81,60 @@ def test_scheduler_records_runs_and_continues_after_error(
             ("failing", first.isoformat(), "error"),
             ("healthy", second.isoformat(), "ok"),
         ]
+
+
+def test_scheduler_records_only_safe_failure_reasons(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("NM_TZ", "UTC")
+    monkeypatch.delenv("NM_BACKUP_DIR", raising=False)
+    stop = Event()
+    now = datetime(2024, 1, 1, tzinfo=UTC)
+    secret = "token ghp_synthetic123 https://user:pass@example.test"
+
+    def advance(seconds: float) -> bool:
+        nonlocal now
+        now += timedelta(seconds=seconds)
+        return False
+
+    def rate_limited():
+        raise GitHubError("rate_limit", "GitHub rate limit reached", status=403)
+
+    def backup():
+        create_backup([])
+
+    def leaky():
+        stop.set()
+        raise RuntimeError(f"{secret}\nAuthorization: Bearer {secret}")
+
+    jobs = ModuleType("scheduler_reason_jobs")
+    jobs.rate_limited, jobs.backup, jobs.leaky = rate_limited, backup, leaky
+    monkeypatch.setitem(sys.modules, jobs.__name__, jobs)
+    monkeypatch.setattr(stop, "wait", advance)
+    manifest = Manifest(
+        "digest",
+        "/digest",
+        8123,
+        tmp_path,
+        schedule=(
+            Schedule("github", "1 * * * *", f"{jobs.__name__}:rate_limited"),
+            Schedule("nightly", "2 * * * *", f"{jobs.__name__}:backup"),
+            Schedule("leaky", "3 * * * *", f"{jobs.__name__}:leaky"),
+        ),
+    )
+
+    run_scheduler(manifest, stop, clock=lambda: now)
+
+    summaries = {run.schedule: run.summary for run in Runs(manifest).recent()}
+    assert summaries == {
+        "github": "scheduled job failed: GitHub rate limit reached (HTTP 403)",
+        "nightly": "scheduled job failed: set NM_BACKUP_DIR to an existing "
+        "directory on the backup SSD",
+        "leaky": "scheduled job failed: RuntimeError",
+    }
+    assert "scheduled job github failed: GitHub rate limit reached" in caplog.text
+    assert "ghp_synthetic123" not in caplog.text
 
 
 @pytest.mark.parametrize("retention", [1, 4])

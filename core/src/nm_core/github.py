@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import quote, urlencode
 
 from .config import load_env
+from .errors import SafeError
 
 _REPO = re.compile(
     r"[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9_.-]{1,100}", re.IGNORECASE | re.ASCII
@@ -21,7 +22,7 @@ _PAGE_CAP = 10
 _TIMEOUT = 10
 
 
-class GitHubError(Exception):
+class GitHubError(SafeError):
     """A safe diagnostic; child output and query arguments are never included."""
 
     def __init__(
