@@ -70,6 +70,7 @@ const fixtures = [
       '/tasks/api/projects': { ...emptyPage, items: [taskProject], total: 1 },
       '/tasks/api/tickets': { items: taskTickets, next_cursor: null, has_more: false },
       '/tasks/api/changes': { items: [], next_cursor: 0, has_more: false, reset_required: false },
+      '/tasks/api/views': { ...emptyPage, limit: 100 },
     },
   },
   {
@@ -403,14 +404,14 @@ async function exerciseProject(page, matrix, errors) {
   })
   await page.route('**/tasks/api/projects/UX/arcs?*', (route) => route.fulfill({ json: emptyPage }))
   await page.goto(new URL('/tasks?view=projects&id=UX', base).href)
-  const dialog = modal(page, 'delete project UX?')
-  const opener = button(page, 'delete')
+  const dialog = modal(page, 'move project UX to trash?')
+  const opener = button(page, 'move to trash')
   const cancel = button(dialog, 'cancel')
   await checkDismiss(page, dialog, opener, cancel, matrix)
   await opener.click()
   await focused(cancel)
-  await button(dialog, 'delete UX').click()
-  await button(dialog, 'deleting…').waitFor()
+  await button(dialog, 'move UX to trash').click()
+  await button(dialog, 'moving…').waitFor()
   await page.keyboard.press('Escape')
   await page.mouse.click(4, 4)
   assert.equal(await dialog.getAttribute('aria-busy'), 'true')

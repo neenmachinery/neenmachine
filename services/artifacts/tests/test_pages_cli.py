@@ -1,0 +1,336 @@
+import ast
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+from pathlib import Path
+from threading import Thread
+from zipfile import ZipFile
+
+import nm_svc_artifacts.page_manifest as manifest
+import nm_svc_artifacts.pages as server_pages
+import pytest
+import uvicorn
+from nm_core.manifest import LOOPBACK
+from nm_core.pages import isolation_headers
+from nm_svc_artifacts.app import app
+
+CLI = Path(__file__).resolve().parents[3] / "web/public/pages/cli"
+_loader = SourceFileLoader("nm_pages_cli", str(CLI))
+cli = module_from_spec(spec_from_loader("nm_pages_cli", _loader))
+_loader.exec_module(cli)
+
+
+def test_cli_parses_as_python_3_11():
+    # The served CLI promises 3.11+; repo tooling targets newer syntax (bare except tuples).
+    ast.parse(CLI.read_text(encoding="utf-8"), feature_version=(3, 11))
+
+
+def test_mirrored_constants_match_the_server():
+    pages, origin = "https://pages.test:10000", "https://pages.test"
+    assert cli.isolation_headers(pages, origin) == isolation_headers(pages, origin)
+    for name in (
+        "MAX_ARCHIVE_BYTES",
+        "MAX_ASSET_BYTES",
+        "MAX_SNAPSHOT_BYTES",
+        "MAX_FILES",
+        "MAX_PATH_BYTES",
+        "MAX_PATH_SEGMENTS",
+    ):
+        assert getattr(cli, name) == getattr(server_pages, name), name
+    for name in (
+        "MANIFEST_NAME",
+        "MANIFEST_SCHEMA",
+        "MAX_MANIFEST_BYTES",
+        "PAGE_KINDS",
+        "COVER_TYPES",
+        "MAX_TAGS",
+        "TAG_PATTERN",
+        "MAX_TEXT_CHARS",
+        "MAX_INTEGERS",
+        "MANIFEST_KEYS",
+        "SNIFF_BYTES",
+    ):
+        assert getattr(cli, name) == getattr(manifest, name), name
+    assert (cli._BASE.pattern, cli._BASE.flags) == (
+        server_pages._BASE.pattern,
+        server_pages._BASE.flags,
+    )
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "index.html",
+        "a b/c.txt",
+        "café.png",
+        "cafe\u0301.png",
+        "a%20b.txt",
+        "100%.txt",
+        "../evil.txt",
+        "a/./b",
+        "a//b",
+        "a\\b.txt",
+        "C:x",
+        "a\x00b",
+        "a\u200bb",
+        "/".join(["d"] * 20),
+        "/".join(["d"] * 21),
+        "x" * 512,
+        "x" * 513,
+    ],
+)
+def test_mirrored_path_rule_matches_the_server(path):
+    assert cli._valid_path(path) == server_pages._valid_path(path)
+
+
+def _manifest(**fields):
+    return json.dumps({"schema": 1, **fields}).encode()
+
+
+MANIFESTS = [
+    _manifest(),
+    _manifest(title=" T ", subtitle="s", author="a", source_ticket="NM-1"),
+    _manifest(title="x" * 200),
+    _manifest(title="x" * 201),
+    _manifest(subtitle="x" * 301),
+    _manifest(author="x" * 101),
+    _manifest(source_ticket="x" * 65),
+    _manifest(title=" "),
+    _manifest(title=5),
+    _manifest(title="a\u202eb"),
+    _manifest(kind="lesson"),
+    _manifest(kind="movie"),
+    _manifest(cover="img/c.PNG"),
+    _manifest(cover="c.svg"),
+    _manifest(cover="../c.png"),
+    _manifest(cover="/c.png"),
+    _manifest(cover="a\\..\\c.png"),
+    _manifest(tags=["A", "a", " b "]),
+    _manifest(tags=[f"t{i}" for i in range(12)]),
+    _manifest(tags=[f"t{i}" for i in range(13)]),
+    _manifest(tags=["-x"]),
+    _manifest(tags=["x" * 32]),
+    _manifest(tags=["x" * 33]),
+    _manifest(tags=[1]),
+    _manifest(tags="a"),
+    _manifest(duration_sec=0, reading_time_min=600),
+    _manifest(duration_sec=86401),
+    _manifest(reading_time_min=-1),
+    _manifest(duration_sec=True),
+    _manifest(duration_sec=1.0),
+    _manifest(extra=1),
+    b'{"schema": 2}',
+    b'{"schema": true}',
+    b"{}",
+    b"[]",
+    b"{",
+    b"\xff",
+    b'{"schema": 1, "title": "' + b"x" * 64 * 1024 + b'"}',
+    b'{"schema": 1, "duration_sec": 1' + b"0" * 5000 + b"}",
+]
+
+
+@pytest.mark.parametrize("raw", MANIFESTS)
+def test_mirrored_manifest_parser_matches_the_server(raw):
+    def outcome(parse, error):
+        try:
+            return parse(raw)
+        except error as exc:
+            return f"error: {exc}"
+
+    assert outcome(cli.parse_manifest, cli.ManifestError) == outcome(
+        manifest.parse_manifest, manifest.ManifestError
+    )
+
+
+def ftyp(major, *compatible):
+    box = major + b"\0\0\0\0" + b"".join(compatible)
+    return (len(box) + 8).to_bytes(4, "big") + b"ftyp" + box
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        b"\x89PNG\r\n\x1a\n" + b"\0" * 8,
+        b"\xff\xd8\xff\xe0",
+        b"RIFF\0\0\0\0WEBPVP8 ",
+        ftyp(b"avif"),
+        ftyp(b"mif1", b"mif1", b"miaf", b"avis"),
+        ftyp(b"isom", b"mp41"),
+        b"<svg xmlns='http://www.w3.org/2000/svg'/>",
+    ],
+)
+def test_mirrored_raster_sniff_matches_the_server(head):
+    head = head[: manifest.SNIFF_BYTES]
+    assert cli.raster_type(head) == manifest.raster_type(head)
+
+
+def fill(root):
+    """Replace the template placeholders, as an agent must before publishing."""
+    for name in ("index.html", "page.json"):
+        text = (root / name).read_text()
+        for n, placeholder in enumerate(sorted(cli.PLACEHOLDERS)):
+            text = text.replace(placeholder, f"Real text {n}")
+        (root / name).write_text(text)
+    return root
+
+
+@pytest.fixture
+def lesson(tmp_path):
+    root = tmp_path / "lesson"
+    cli.init("manim-lesson", root)
+    return fill(root)
+
+
+def problems(root, level="error"):
+    report = cli.run_check(root)[1]
+    return [p["message"] for p in report["problems"] if p["level"] == level]
+
+
+def errors(root):
+    return problems(root)
+
+
+@pytest.mark.parametrize("kind", sorted(cli.TEMPLATES))
+def test_every_template_passes_check_once_its_placeholders_are_replaced(tmp_path, kind):
+    root = tmp_path / kind
+    cli.init(kind, root)
+    assert errors(root) and all("template text" in e for e in errors(root))
+    assert cli.run_check(fill(root))[1]["problems"] == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ("<main>", '<main><base href="./">', "<base> is not allowed"),
+        ('src="lesson.mp4"', 'src="missing.mp4"', "'missing.mp4' is missing"),
+        ('href="style.css"', 'href="/style.css"', "'/style.css' is root-absolute"),
+        (' crossorigin="anonymous"', "", "<track> but no crossorigin"),
+        (
+            "</main>",
+            '<script src="https://evil.example/x.js"></script></main>',
+            "external host evil.example",
+        ),
+        ("</main>", '<script>s = "<BASE href=x>"</script></main>', "<base>"),
+        ("</main>", '<a href="sub/">s</a></main>', "'sub/' is a directory link"),
+        ("</main>", '<iframe src="poster.png"></iframe></main>', "<iframe> is blocked"),
+    ],
+)
+def test_check_flags_html_that_breaks_on_the_pages_origin(lesson, old, new, message):
+    index = lesson / "index.html"
+    index.write_text(index.read_text().replace(old, new, 1))
+    assert [e for e in errors(lesson) if message in e], errors(lesson)
+
+
+def test_check_accepts_links_that_load_and_warns_on_popups(lesson):
+    index = lesson / "index.html"
+    index.write_text(
+        index.read_text().replace(
+            "</main>",
+            '<a href="?q=1">q</a><a href="./">home</a>'
+            '<link rel="preconnect" href="https://fonts.gstatic.com">'
+            '<a href="https://example.com" target="_blank">x</a></main>',
+        )
+    )
+    assert errors(lesson) == []
+    assert [w for w in problems(lesson, "warning") if "target=" in w]
+
+
+def test_check_mirrors_server_path_rules_for_directories_and_zips(lesson, tmp_path):
+    (lesson / "a%20b.txt").write_text("x")
+    (lesson / "cafe\u0301.txt").write_text("x")
+    (lesson / ".env").write_text("SECRET=1")
+    (lesson / "node_modules").symlink_to(tmp_path)
+    report = cli.run_check(lesson)[1]["problems"]
+    unsafe = {p["path"] for p in report if "not a safe bundle path" in p["message"]}
+    assert unsafe == {"a%20b.txt", "cafe\u0301.txt"}
+    assert [p for p in report if p["path"] == ".env" and p["level"] == "warning"]
+    assert not [p for p in report if "symlink" in p["message"]]
+
+    archive = tmp_path / "bundle.zip"
+    with ZipFile(archive, "w") as zf:
+        zf.writestr("index.html", "<p>x</p>")
+        zf.writestr("../evil.txt", "x")
+        zf.writestr("a\\b.txt", "x")
+    report = cli.run_check(archive)[1]["problems"]
+    unsafe = {p["path"] for p in report if "not a safe bundle path" in p["message"]}
+    assert unsafe == {"../evil.txt", "a\\b.txt"}
+
+
+def test_check_rejects_svg_covers_by_name_and_by_content(lesson):
+    manifest = json.loads((lesson / "page.json").read_text())
+    (lesson / "cover.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>")
+    (lesson / "fake.png").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>")
+    for cover, message in (
+        ("cover.svg", "cover must be one of"),
+        ("fake.png", "is not image/png"),
+    ):
+        (lesson / "page.json").write_text(json.dumps({**manifest, "cover": cover}))
+        assert [e for e in errors(lesson) if message in e], errors(lesson)
+
+
+@pytest.fixture
+def origin(monkeypatch, tmp_path):
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("NM_PAGES_ORIGIN", "https://pages.test:10000")
+    monkeypatch.delenv("NM_ARTIFACTS_DIR", raising=False)
+    sock = socket.socket()
+    sock.bind((LOOPBACK, 0))
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning", lifespan="on"))
+    thread = Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 10
+        while not server.started:
+            assert thread.is_alive() and time.monotonic() < deadline, "no startup"
+            time.sleep(0.02)
+        yield f"http://{LOOPBACK}:{sock.getsockname()[1]}"
+    finally:
+        server.should_exit = True
+        thread.join(10)
+        sock.close()
+
+
+def run(origin, tmp_path, *args, code=0):
+    proc = subprocess.run(
+        [sys.executable, "-I", "-S", str(CLI), "--json", "--server", origin, *args],
+        env={**os.environ, "HOME": str(tmp_path), "no_proxy": "*"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == code, proc.stdout + proc.stderr
+    return json.loads(proc.stdout)
+
+
+def test_publish_and_update_keep_the_page_link(origin, tmp_path, lesson):
+    (lesson / ".git").mkdir()
+    (lesson / ".git/config").write_text("secret")
+    page = run(origin, tmp_path, "publish", str(lesson))
+    assert page["title"] == json.loads((lesson / "page.json").read_text())["title"]
+    assert page["file_count"] == 6  # .git is skipped
+
+    (lesson / "notes.txt").write_text("extra")
+    updated = run(origin, tmp_path, "update", page["id"], str(lesson))
+    assert (updated["id"], updated["url"], updated["file_count"]) == (
+        page["id"],
+        page["url"],
+        7,
+    )
+
+    (lesson / "index.html").write_text('<base href="./">')
+    failed = run(origin, tmp_path, "update", page["id"], str(lesson), code=1)
+    assert failed["code"] == "check_failed"
+    assert run(origin, tmp_path, "show", page["id"])["file_count"] == 7
+
+
+def test_publish_defaults_the_title_to_the_raw_file_name(origin, tmp_path):
+    page = tmp_path / "café notes.html"
+    page.write_text("<!doctype html><title>x</title><p>hello</p>")
+    assert run(origin, tmp_path, "publish", str(page))["title"] == "café notes"
