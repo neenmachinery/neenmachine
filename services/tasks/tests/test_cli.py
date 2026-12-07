@@ -1,11 +1,9 @@
 import json
 import os
 import shutil
-import socket
 import stat
 import subprocess
 import sys
-import time
 import unittest
 from collections import deque
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -13,11 +11,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 from unittest.mock import patch
-from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
 
 from nm_core.manifest import LOOPBACK, discover
-from nm_platform.render import caddyfile
+from nm_platform.scratch import scratch_gateway
 
 ROOT = Path(__file__).resolve().parents[3]
 CLI = ROOT / "web/public/tasks/cli"
@@ -1066,60 +1063,18 @@ def test_exact_cli_file_path_beats_spa_fallback(tmp_path):
     (dist / "tasks/cli").write_bytes(script)
     html = b"<!doctype html><title>SPA fallback</title>"
     (dist / "index.html").write_bytes(html)
-    sockets = [socket.socket() for _ in range(3)]
-    for sock in sockets:
-        sock.bind((LOOPBACK, 0))
-    gateway_port, admin_port, pages_port = (s.getsockname()[1] for s in sockets)
-    for sock in sockets:
-        sock.close()
-    config = tmp_path / "Caddyfile"
-    env = {
-        "NM_CADDY_ADMIN_PORT": str(admin_port),
-        "NM_PAGES_PORT": str(pages_port),
-        "NM_PAGES_ORIGIN": "https://example.test:10000",
-        "XDG_CONFIG_HOME": str(tmp_path),
-        "XDG_DATA_HOME": str(tmp_path),
-    }
-    with patch.dict(os.environ, env):
-        config.write_text(caddyfile(discover(ROOT), gateway_port, tmp_path))
-    log = tmp_path / "caddy.log"
-    base = f"http://{LOOPBACK}:{gateway_port}/tasks"
     opener = build_opener(ProxyHandler({}))
     with (
-        log.open("wb") as output,
-        subprocess.Popen(
-            ["caddy", "run", "--config", str(config)],
-            env={**os.environ, **env},
-            stdout=output,
-            stderr=subprocess.STDOUT,
-        ) as caddy,
+        patch.dict(os.environ, {"NM_PAGES_ORIGIN": "https://example.test:10000"}),
+        scratch_gateway(discover(ROOT), tmp_path) as gateway,
     ):
-        try:
-            deadline = time.monotonic() + 5
-            while True:
-                try:
-                    with opener.open(base + "/cli", timeout=2) as response:
-                        assert response.status == 200
-                        assert response.headers.get_content_type() != "text/html"
-                        body = response.read()
-                    break
-                except URLError as exc:
-                    if (
-                        not isinstance(exc.reason, ConnectionRefusedError)
-                        or caddy.poll() is not None
-                        or time.monotonic() >= deadline
-                    ):
-                        raise AssertionError(log.read_text()) from exc
-                    time.sleep(0.05)
-            assert body.startswith(b"#!/usr/bin/env python3\n")
-            assert body == script
-            with opener.open(base, timeout=2) as response:
-                assert response.headers.get_content_type() == "text/html"
-                assert response.read() == html
-        finally:
-            caddy.terminate()
-            try:
-                caddy.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                caddy.kill()
-                caddy.wait(timeout=3)
+        base = f"http://{LOOPBACK}:{gateway.port}/tasks"
+        with opener.open(base + "/cli", timeout=2) as response:
+            assert response.status == 200
+            assert response.headers.get_content_type() != "text/html"
+            body = response.read()
+        assert body.startswith(b"#!/usr/bin/env python3\n")
+        assert body == script
+        with opener.open(base, timeout=2) as response:
+            assert response.headers.get_content_type() == "text/html"
+            assert response.read() == html

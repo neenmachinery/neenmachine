@@ -54,7 +54,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.error import HTTPError
 
-from nm_core.config import data_dir, load_env
+from nm_core.config import data_dir, load_env, log_dir
 from nm_core.manifest import discover
 
 # The scheduler (nm_core.runs) rewrites these on every finished run and prunes old
@@ -691,7 +691,7 @@ def build(args):
         gateways=gateways,
         up=shlex.split(args.up),
         down=shlex.split(args.down),
-        log_dir=Path(env.get("NM_LOG_DIR") or "~/.neenmachine/logs").expanduser(),
+        log_dir=log_dir(environ=env),
         project=args.project,
         ticket=args.ticket,
         local=args.local,

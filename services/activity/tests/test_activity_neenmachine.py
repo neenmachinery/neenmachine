@@ -5,6 +5,7 @@ from contextlib import closing
 
 import pytest
 from fastapi.testclient import TestClient
+from nm_core.db import connect
 from nm_svc_activity import neenmachine, store
 from nm_svc_activity.app import app
 from nm_svc_activity.model import Event
@@ -116,7 +117,7 @@ def test_upload_events_of_deleted_artifacts_are_pruned(
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
     store.initialize()
     ids = {name: name * 32 for name in "ab"}
-    with closing(store.open_db()) as db, db:
+    with closing(connect("activity")) as db, db:
         store.upsert_events(
             db,
             [
@@ -193,18 +194,18 @@ def test_upload_burst_between_polls_is_paged_back_to_the_last_seen_upload(
     monkeypatch.setattr(neenmachine.http.client, "HTTPConnection", Connection)
     # The first run takes only the newest page and does not backfill history.
     assert len(neenmachine._poll_artifacts()) == 50
-    with closing(store.open_db()) as db, db:
+    with closing(connect("activity")) as db, db:
         store.upsert_events(db, _artifact_events({"items": files[-1:]}, "/artifacts"))
 
     events = neenmachine._poll_artifacts()
-    with closing(store.open_db()) as db, db:
+    with closing(connect("activity")) as db, db:
         store.upsert_events(db, events)
     stored = store.external_ids("neenmachine", "artifact_uploaded", 1000)
     assert len(stored) == len(set(stored)) == 401
 
     # The next poll sees nothing new and adds no duplicates.
     events = neenmachine._poll_artifacts()
-    with closing(store.open_db()) as db, db:
+    with closing(connect("activity")) as db, db:
         store.upsert_events(db, events)
     assert len(store.external_ids("neenmachine", "artifact_uploaded", 1000)) == 401
 
@@ -324,7 +325,7 @@ def test_task_events_migrate_cursor_map_and_deduplicate_on_retry(task_feed):
         )
         for row in rows
     ]
-    with closing(store.open_db()) as db, db:
+    with closing(connect("activity")) as db, db:
         store.upsert_events(db, events)
         retried, _ = neenmachine.poll(old_cursor)
         store.upsert_events(db, retried)

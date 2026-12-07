@@ -6,9 +6,9 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
+from nm_core.db import connect
 from nm_core.github import GitHub, GitHubError, user_events
 
-from . import store
 from .model import Event, utc_timestamp
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -209,7 +209,7 @@ def _map_event(row: dict, pr_titles: _PullTitles) -> Event | None:
 
 def poll(cursor: str | None) -> tuple[list[Event], str | None]:
     rows, cursor = user_events(cursor)
-    with closing(store.open_db()) as db:
+    with closing(connect("activity")) as db:
         titles = _PullTitles(db)
         events = [e for row in rows if (e := _map_event(row, titles)) is not None]
     return events, cursor

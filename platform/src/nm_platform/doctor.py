@@ -18,6 +18,13 @@ from nm_core.github import GitHub, GitHubError
 from nm_core.manifest import LOOPBACK, Manifest
 from nm_core.pages import isolation_headers, pages_origins
 
+from .ports import (
+    ACHILLES_HTTPS,
+    GATEWAY_HTTPS,
+    PAGES_HTTPS,
+    gateway_port,
+    listener_ports,
+)
 from .render import service_args
 from .serve import ServePlan, serve_command, serve_plan
 
@@ -32,6 +39,53 @@ def _read_json(*command: str) -> dict:
 
 def _loopback(address: str) -> bool:
     return bool(re.fullmatch(rf"{re.escape(LOOPBACK)}:[0-9]+", address))
+
+
+# Tailscale Serve terminates HTTPS in its root-owned network extension, which
+# netstat names `io.tailscale.ipn` (process names are cut at 16 characters).
+# It may listen on tailnet or all addresses, but only on the Serve HTTPS ports;
+# any other port held by that name is still an offender.
+SERVE_PROCESS = "io.tailscale.ipn"
+SERVE_HTTPS = {GATEWAY_HTTPS, ACHILLES_HTTPS, PAGES_HTTPS}
+# One macOS `netstat -anv -p tcp` LISTEN row: local `<host>.<port>`, then the
+# `process:pid` column when present (an unparsed process is still checked).
+_LISTEN_ROW = re.compile(
+    r"tcp\S*\s+\d+\s+\d+\s+(?P<host>\S+)\.(?P<port>\d+)\s+\S+\s+LISTEN\b"
+    r"(?:\s+(?:\d+\s+){4}(?P<command>\S.*?):(?P<pid>\d+)\s+[0-9a-f]{5}\s)?"
+)
+
+
+def _listen_table() -> str:
+    # netstat, unlike lsof without root, also lists root-owned listeners.
+    return subprocess.run(
+        ("netstat", "-anv", "-p", "tcp"),
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    ).stdout
+
+
+def exposed_listeners(table: str, ports: set[int]) -> list[str]:
+    """Return `pid <pid> <command> <address>:<port>` for each listener on one of
+    `ports` that is not bound to loopback, from macOS `netstat -anv -p tcp`."""
+    rows = [row for line in table.splitlines() if (row := _LISTEN_ROW.match(line))]
+    if not rows:
+        # The gateway always listens, so no rows means netstat output changed.
+        raise ValueError("could not parse any TCP listener from netstat")
+    offenders = []
+    for row in rows:
+        host, port = row["host"], int(row["port"])
+        command, pid = row["command"] or "unknown", row["pid"] or "?"
+        if (
+            port not in ports
+            or host in {LOOPBACK, "::1"}
+            or (command == SERVE_PROCESS and port in SERVE_HTTPS)
+        ):
+            continue
+        host = f"[{host}]" if ":" in host else host
+        offenders.append(f"pid {pid} {command} {host}:{port}")
+    return offenders
 
 
 def _caddy_loopback(config: dict) -> bool:
@@ -150,12 +204,7 @@ def doctor(
         )
         if is_directory:
             try:
-                data_dir = os.environ.get("NM_DATA_DIR", file_values.get("NM_DATA_DIR"))
-                data_device = (
-                    (repo / Path(data_dir or "~/.neenmachine/data").expanduser())
-                    .stat()
-                    .st_dev
-                )
+                data_device = (repo / service_data_dir(environ=env)).stat().st_dev
             except OSError, ValueError, RuntimeError:
                 device = "could not compare devices"
             else:
@@ -168,12 +217,32 @@ def doctor(
         github_status = GitHub(repo).credential_status()
     except GitHubError:
         github_status = "other"
-    report(
-        "github",
-        github_status in {"ok", "not configured"},
-        github_status,
-        github_status,
-    )
+    if github_status == "rate limited":
+        # The API budget is shared with every gh user on this host; it must not block deploys.
+        print("github: rate limited (warning)")
+    else:
+        report(
+            "github",
+            github_status in {"ok", "not configured"},
+            github_status,
+            github_status,
+        )
+
+    try:
+        offenders = exposed_listeners(
+            _listen_table(),
+            listener_ports(manifests.values(), gateway_port(env), env).reserved,
+        )
+        report(
+            "TCP listeners",
+            not offenders,
+            "neenmachine ports bound to loopback only",
+            "not loopback: " + "; ".join(offenders),
+        )
+    except ValueError as exc:
+        report("TCP listeners", False, "", str(exc))
+    except OSError, subprocess.SubprocessError:
+        report("TCP listeners", False, "", "could not read listeners")
 
     config = {}
     try:

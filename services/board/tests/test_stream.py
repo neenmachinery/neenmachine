@@ -7,10 +7,10 @@ from urllib.parse import urlencode
 
 import httpx2
 import pytest
+from nm_core.db import DatabaseBusy
 from nm_svc_board import collaboration
 from nm_svc_board import stream as transport
 from nm_svc_board.app import app
-from nm_svc_board.model import BoardError
 from test_board import AGENT, batch, rectangle
 
 pytestmark = pytest.mark.anyio
@@ -233,7 +233,7 @@ async def test_database_busy_poll_recovers_and_disconnect_during_query_cleans(
             nonlocal attempt
             attempt += 1
             if attempt == 1:
-                raise BoardError(503, "database_busy", "busy")
+                raise DatabaseBusy("busy")
             entered.set()
             assert release.wait(5)
             return original(*args)
