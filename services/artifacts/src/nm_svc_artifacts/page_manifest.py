@@ -24,15 +24,13 @@ MAX_TEXT_CHARS = {
     "source_ticket": 64,
 }
 MAX_INTEGERS = {"duration_sec": 24 * 60 * 60, "reading_time_min": 600}
+# Bytes a cover needs before raster_type can identify it.
+SNIFF_BYTES = 16
 MANIFEST_KEYS = ("schema", *MAX_TEXT_CHARS, "kind", "cover", "tags", *MAX_INTEGERS)
 
 
 class ManifestError(ValueError):
     pass
-
-
-# Bytes a cover needs before raster_type can identify it.
-SNIFF_BYTES = 16
 
 
 def _text(key, value, limit):

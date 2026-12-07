@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import re
@@ -24,6 +25,7 @@ from starlette.datastructures import MutableHeaders
 
 from .delivery import deliver
 from .file_response import SingleRangeFileResponse
+from .page_manifest import COVER_TYPES
 from .pages import (
     MAX_ARCHIVE_BYTES,
     MAX_ASSET_BYTES,
@@ -55,7 +57,6 @@ _FOLDERS = "/artifacts/api/folders"
 _PAGES = "/artifacts/api/pages"
 _TRASH = "/artifacts/api/trash"
 _LOG = logging.getLogger(__name__)
-_PAGE_TITLE_SUFFIX = re.compile(r"\.(?:html?|zip)$", re.IGNORECASE)
 manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
 
 
@@ -419,7 +420,14 @@ class FolderPageCreate(FolderInput):
 
 
 def page_facts(request, row):
-    return {**dict(row), "url": f"{request.app.state.pages_origin}/p/{row['id']}/"}
+    facts = dict(row)
+    cover_path, cover_sha = facts.pop("cover_path"), facts.pop("cover_sha256")
+    return facts | {
+        "url": f"{request.app.state.pages_origin}/p/{row['id']}/",
+        "tags": json.loads(facts.pop("tags_json") or "[]"),
+        # The digest changes with the bytes, so a replaced cover gets a fresh cached URL.
+        "cover_url": cover_path and f"{_PAGES}/{row['id']}/cover?v={cover_sha[:16]}",
+    }
 
 
 async def publish(request, operation, *args):
@@ -466,9 +474,7 @@ async def create_page(request: Request):
             request,
             request.app.state.publisher.create,
             source,
-            (_PAGE_TITLE_SUFFIX.sub("", source.name) or source.name)
-            if title is None
-            else title,
+            title,
         )
 
 
@@ -505,6 +511,40 @@ async def list_pages(request: Request):
 async def get_page(request: Request, id: str):
     state = request.app.state
     return page_facts(request, await state.run_storage(state.publisher.get, id))
+
+
+async def pin_cover(request: Request, id: str):
+    state = request.app.state
+    stack = ExitStack()
+    try:
+        try:
+            pinned = await state.run_storage(
+                stack.enter_context, state.publisher.open_cover(id)
+            )
+        except OSError:
+            _LOG.exception("Cannot read cover blob for page %s", id)
+            raise HTTPException(500, "Cover blob unavailable") from None
+        if pinned is None:
+            raise HTTPException(404, "Cover not found")
+        yield pinned
+    finally:
+        await state.run_storage(stack.close)
+
+
+@api.api_route(f"{_PAGES}/{{id}}/cover", methods=["GET", "HEAD"])
+async def page_cover(pinned: Annotated[tuple, Depends(pin_cover, scope="request")]):
+    row, path, info = pinned
+    return SingleRangeFileResponse(
+        path,
+        stat_result=info,
+        media_type=COVER_TYPES[Path(row["path"]).suffix.lower()],
+        headers={
+            "Content-Security-Policy": "sandbox",
+            "X-Content-Type-Options": "nosniff",
+            "ETag": f'"{row["sha256"]}"',
+            "Cache-Control": "private, max-age=86400",
+        },
+    )
 
 
 @api.put(f"{_PAGES}/{{id}}")
