@@ -148,9 +148,7 @@ class Jobs:
     ) -> None:
         if not path.exists() or path.read_bytes() != content:
             # launchd only reads changed plist settings at bootstrap.
-            if state is not None:
-                self.down(name, state)
-                self._wait_for_unload(name)
+            self.down(name, state)
             replace(path, content)
             state = None
         if state == "running" and reload is not None:
@@ -158,9 +156,16 @@ class Jobs:
         else:
             self.call(*activation_args(self.domain, name, path, state is not None))
 
-    def down(self, name: str, state: str | None):
-        if state is not None:
-            self.call("bootout", self.target(name), check=True)
+    def down(self, name: str, state: str | None) -> None:
+        if state is None:
+            return
+        result = self.call(
+            "bootout", self.target(name), check=False, capture_output=True
+        )
+        # A job unloaded after inspect is already stopped.
+        if result.returncode and self._print_job(name) is not None:
+            raise ValueError(f"could not stop {label(name)}: {result.stderr.strip()}")
+        self._wait_for_unload(name)
 
 
 def health(service: Manifest, *, timeout: float = 1) -> str:
