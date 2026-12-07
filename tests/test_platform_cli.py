@@ -1,3 +1,4 @@
+import plistlib
 import re
 import sys
 from pathlib import Path
@@ -401,3 +402,24 @@ def test_only_the_deploy_checkout_changes_live_state(
     else:
         assert live == [], f"nm {command} changed live state from {repo}"
         assert str(deploy) in capsys.readouterr().err, "the error names the deploy path"
+
+
+def test_tool_keeps_stable_symlink_path(tmp_path, monkeypatch):
+    # A brew upgrade replaces the versioned Cellar target; the plist must name
+    # the PATH symlink so launchd keeps finding the binary.
+    cellar = tmp_path / "Cellar/caddy/1.0/bin/caddy"
+    cellar.parent.mkdir(parents=True)
+    cellar.write_text("#!/bin/sh\n")
+    cellar.chmod(0o755)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "caddy").symlink_to(cellar)
+    monkeypatch.setenv("PATH", str(bin_dir))
+
+    job = plistlib.loads(
+        cli.agent_plist("caddy", [cli.tool("caddy"), "run"], tmp_path, tmp_path, {})
+    )
+
+    assert job["ProgramArguments"][0] == str(bin_dir / "caddy"), (
+        "the caddy plist must use the PATH symlink, not the versioned target"
+    )
