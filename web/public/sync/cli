@@ -36,6 +36,7 @@ PLIST = Path.home() / f"Library/LaunchAgents/{LABEL}.plist"
 LOG = Path.home() / "Library/Logs/nm-sync.log"
 # A run exits at once when the last full success is newer than this.
 RUN_AFTER_HOURS = 20
+PASSES = ("upload", "free", "worktrees")
 CHUNK = 1024 * 1024
 SCAN_BYTES = 8 * 1024 * 1024
 # A file is freed only when it and every entry in its unit are older than this.
@@ -116,11 +117,25 @@ def parser():
         action="store_true",
         help="adopt an existing scratch/NAME folder (reinstall on this machine)",
     )
+    install.add_argument(
+        "--no-agent",
+        action="store_true",
+        help="staged rollout: write the config but no LaunchAgent; run 'install'"
+        " again to add it",
+    )
     run = commands.add_parser(
         "run", help="upload new files, free cold ones, remove idle worktrees"
     )
     run.add_argument(
         "--dry-run", action="store_true", help="send no writes and delete nothing"
+    )
+    run.add_argument(
+        "--only",
+        action="append",
+        choices=PASSES,
+        metavar="PASS",
+        help=f"run only this pass, repeatable ({', '.join(PASSES)});"
+        " never counts as the nightly full success",
     )
     pull = commands.add_parser("pull", help="restore freed scratch files")
     pull.add_argument("path", metavar="PATH", help="a file or directory in scratch")
@@ -945,6 +960,8 @@ def install(args):
         ) from None
     # Before bootstrap: RunAtLoad starts the first real run at once.
     preview = run(dry_run=True)
+    if args.no_agent:
+        return {**config, "dry_run": preview}
     PLIST.parent.mkdir(parents=True, exist_ok=True)
     LOG.parent.mkdir(parents=True, exist_ok=True)
     PLIST.write_bytes(
@@ -1001,7 +1018,7 @@ def recent_success(db):
     return last if last and datetime.fromisoformat(last) > cutoff else None
 
 
-def run(dry_run):
+def run(dry_run, only=None):
     config = read_config()
     server = Server(config["server"])
     started = now()
@@ -1012,19 +1029,24 @@ def run(dry_run):
             raise Failure(
                 1, "busy", "another nm-sync run is in progress.", "wait for it."
             ) from None
-        last = None if dry_run else recent_success(db)
+        passes = only or PASSES
+        # The guard is for the nightly agent; --dry-run and --only are manual.
+        last = None if dry_run or only else recent_success(db)
         if last:
             return {"ok": True, "recent_success": last}
         sync = Sync(config, db, server, dry_run)
         report = sync.report
+        report["only"] = only
         reachable = True
         try:
-            status, limits = server.request("GET", "/limits")
-            if status != 200 or not isinstance(limits, dict):
-                raise Failure(
-                    1, "http_error", f"limits returned HTTP {status}.", "retry."
-                )
-            sync.upload_pass(int(limits["max_bytes"]))
+            if {"upload", "free"} & set(passes):
+                status, limits = server.request("GET", "/limits")
+                if status != 200 or not isinstance(limits, dict):
+                    raise Failure(
+                        1, "http_error", f"limits returned HTTP {status}.", "retry."
+                    )
+            if "upload" in passes:
+                sync.upload_pass(int(limits["max_bytes"]))
         except Failure as exc:
             report["error"] = exc.error["detail"]
             reachable = exc.error["code"] != "unreachable"
@@ -1032,19 +1054,21 @@ def run(dry_run):
             report["error"] = "a scratch folder vanished during the run"
         try:
             # Every free check asks the server, so skip the pass when it is down.
-            if reachable:
+            if reachable and "free" in passes:
                 sync.free_pass()
         except Failure as exc:
             report["error"] = report["error"] or exc.error["detail"]
         finally:
             server.close()
-        worktree_pass(config, dry_run, report)
+        if "worktrees" in passes:
+            worktree_pass(config, dry_run, report)
         report["ok"] = not report["error"] and not report["failed"]
         if not dry_run:
             with db:
+                # runs.ok marks a full success; only that feeds the 20-hour guard.
                 db.execute(
                     "INSERT INTO runs VALUES (?, ?, ?, ?)",
-                    (started, now(), report["ok"], json.dumps(report)),
+                    (started, now(), report["ok"] and not only, json.dumps(report)),
                 )
     return report
 
@@ -1247,10 +1271,13 @@ def main():
             text = (
                 f"installed: scratch/{result['machine']} on {result['server']},"
                 f" nightly at 03:00 ({PLIST})\nthe first run will do this:\n"
-                + human_report(result["dry_run"])
-            )
+                if not args.no_agent
+                else f"configured: scratch/{result['machine']} on {result['server']},"
+                " no LaunchAgent; run 'nm-sync install' again to add it\n"
+                "a run would do this:\n"
+            ) + human_report(result["dry_run"])
         elif args.command == "run":
-            result = run(args.dry_run)
+            result = run(args.dry_run, args.only)
             text = (
                 f"skipped: the last full success was at {result['recent_success']}"
                 if "recent_success" in result

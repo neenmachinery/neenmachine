@@ -204,6 +204,14 @@ nm-sync uninstall                   # remove the LaunchAgent; keep state and con
 
 to update, run the curl line again. the client never updates itself from the server.
 
+staged rollout on a machine with existing scratch: `install` starts a real run at once (RunAtLoad), so enroll without the agent, review each step, then add it. `--only upload|free|worktrees` runs one pass and never counts as the nightly full success:
+
+```sh
+nm-sync install "$o" --no-agent && nm-sync run --dry-run   # config only, then review
+nm-sync run --only upload && nm-sync run --dry-run          # upload, then review frees and removals
+nm-sync install "$o"                                        # add the LaunchAgent; state is kept
+```
+
 ## read-only github integration
 
 use `nm_core.github` for pull requests, workflow runs, and events. services authenticate with `GH_TOKEN` from the gitignored `.env`; `gh` login is only a fallback for local development. `bin/nm doctor` reports whether the manifest's required token is present. every request uses `gh api` with GET only, even if the token has write scopes.

@@ -734,6 +734,27 @@ def test_a_run_within_20_hours_of_a_full_success_sends_no_requests(sync):
     assert sync.run()["upload"]  # once the success is old, the run works again
 
 
+def test_an_only_run_runs_one_pass_and_is_never_a_full_success(sync):
+    sync.write("cold/a.txt", "a")
+    sync.age("cold")
+    sync.install("--no-agent")
+    assert not sync.launchctl.exists()
+    assert not (sync.home / "Library/LaunchAgents").exists()
+
+    report = sync.run("--only", "upload")
+    assert report["ok"] and report["upload"] and report["free"] == {}
+    assert (sync.scratch / "cold/a.txt").exists()
+    # Not a full success: the next plain run is not stopped by the 20-hour guard.
+    assert sync.run(fresh=False)["free"] == {"cold": {"files": 1, "bytes": 1}}
+    # The guard stops only plain runs; a manual --only run still works.
+    sync.write("b.txt", "b")
+    assert sync.run("--only", "upload", fresh=False)["upload"]
+
+    sync.install()  # adds the agent and keeps the state
+    assert "bootstrap" in sync.launchctl.read_text()
+    assert sync.cli("status")["files"] == 2
+
+
 def test_a_concurrent_run_exits_on_the_lock(sync):
     sync.install()
     sync.write("a.txt", "a")
