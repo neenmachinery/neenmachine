@@ -650,7 +650,12 @@ class Sync:
             # A directory belongs to the unit it opens; unreadable means busy.
             key = unit(path + "/") if reason == "dir" else unit(path)
             mtime = info.st_mtime_ns if info else math.inf
-            if reason in {"excluded", "name"} and info and S_ISDIR(info.st_mode):
+            if (
+                reason in {"excluded", "name"}
+                and info
+                and S_ISDIR(info.st_mode)
+                and newest.get(key, 0) <= cutoff  # a hot unit needs no deeper look
+            ):
                 try:  # walk() skips these subtrees; writes inside still count
                     mtime = max(mtime, newest_under(self.root / path))
                 except OSError:
