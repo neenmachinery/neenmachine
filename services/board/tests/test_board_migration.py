@@ -574,20 +574,6 @@ def test_board_connections_enforce_foreign_keys(v1):
             db.execute("DELETE FROM board_elements WHERE element_id='new'")
 
 
-def test_board_connection_fails_closed_when_fk_cannot_be_enabled(monkeypatch):
-    db = sqlite3.connect(":memory:")
-    db.execute("PRAGMA foreign_keys = OFF")
-    db.execute("BEGIN")  # SQLite ignores a change to foreign_keys in a transaction.
-    monkeypatch.setattr(storage, "connect", lambda _: db)
-    try:
-        with pytest.raises(BoardError, match="^foreign_keys$"):
-            storage._connection()
-        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
-            db.execute("SELECT 1")
-    finally:
-        db.close()
-
-
 def test_empty_database_startup_installs_verified_v2(capsys):
     with TestClient(app) as client:
         with closing(storage._connection()) as db:

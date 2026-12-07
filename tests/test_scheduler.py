@@ -75,9 +75,14 @@ def test_scheduler_records_runs_and_continues_after_error(
     )
     assert failing.log_pointer == "digest.err.log"
     with closing(connect(manifest.name)) as db:
-        assert db.execute(
-            "SELECT name, last_run_at, status FROM schedule_runs ORDER BY name"
-        ).fetchall() == [
+        assert list(
+            map(
+                tuple,
+                db.execute(
+                    "SELECT name, last_run_at, status FROM schedule_runs ORDER BY name"
+                ),
+            )
+        ) == [
             ("failing", first.isoformat(), "error"),
             ("healthy", second.isoformat(), "ok"),
         ]
@@ -174,9 +179,14 @@ def test_scheduler_reconciles_interrupted_runs_on_restart(
     ]
     assert runs.artifact_dir(running).is_dir() == (retention == 4)
     with closing(connect(manifest.name)) as db:
-        assert db.execute(
-            "SELECT name, last_run_at, status FROM schedule_runs ORDER BY name"
-        ).fetchall() == [
+        assert list(
+            map(
+                tuple,
+                db.execute(
+                    "SELECT name, last_run_at, status FROM schedule_runs ORDER BY name"
+                ),
+            )
+        ) == [
             ("queued-job", before.isoformat(), "error"),
             ("running-job", before.isoformat(), "error"),
         ]

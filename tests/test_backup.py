@@ -76,7 +76,10 @@ def test_snapshots_a_live_wal_database(tmp_path, separate_device, monkeypatch):
         monkeypatch.setattr(sqlite3, "connect", with_writer)
         kept = backup.create_backup(services)
         assert progress_calls == 1
-        assert writer.execute("SELECT batch FROM events").fetchall() == [(2,), (2,)]
+        assert list(map(tuple, writer.execute("SELECT batch FROM events"))) == [
+            (2,),
+            (2,),
+        ]
         assert [file.name for file in kept.iterdir()] == ["future-service.db"]
         with closing(original_connect(kept / "future-service.db")) as snapshot:
             assert snapshot.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
