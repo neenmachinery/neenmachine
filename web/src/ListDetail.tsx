@@ -81,8 +81,8 @@ const Row = memo(function Row({ item, href, selected, tabbable, title, meta, pre
 // The panel's left edge resizes it (one width for every page). Browser back restores the list's scroll.
 // The list is one tab stop (the selected row, else the first), so tab goes from the list to the panel.
 // With `group`, consecutive rows with the same group name sit under one sticky heading.
-// `children` follow the rows in the list column (load more, errors).
-export function ListDetail<T extends { id: string }>({ items: input, title, meta, panel, href, link, group, backLabel, backFocus, toolbar, children, prefetchItem, ...selection }: {
+// `children` follow the rows in the list column (load more, errors). `busy` dims the rows while newer ones load; they cannot be chosen until then.
+export function ListDetail<T extends { id: string }>({ items: input, title, meta, panel, href, link, group, backLabel, backFocus, toolbar, children, prefetchItem, busy, ...selection }: {
   items: T[]
   title: (item: T) => ReactNode
   meta: (item: T) => ReactNode
@@ -99,6 +99,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   backFocus?: RefObject<HTMLElement | null>
   toolbar?: ReactNode
   children?: ReactNode
+  busy?: boolean
 } & ListSelection) {
   const multiple = selection.selectionMode === 'multiple' ? selection : null
   const items = useMemo(() => {
@@ -175,7 +176,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') return dismissOnEscape(event)
       const target = event.target as HTMLElement
-      if (listSkips(event, side.current) || multiple) return
+      if (listSkips(event, side.current) || multiple || busy) return
       const index = items.findIndex(({ id }) => id === chosen.current)
       if (event.key === 'Enter') {
         const link = target.closest('a, button')
@@ -261,7 +262,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
 
   return (
     <div ref={root} className={selected ? 'list-detail open' : 'list-detail'}>
-      <div ref={list} className="list-column" tabIndex={-1} onClick={follow}
+      <div ref={list} className="list-column" tabIndex={-1} onClick={follow} aria-busy={busy || undefined}
         onFocus={multiple ? bulk.onFocus : undefined} onBlur={multiple ? bulk.onBlur : undefined}
         onKeyDown={multiple ? (event) => bulk.keyDown(event, (id) => setParams(selectId(params, id), { preventScrollReset: true })) : undefined} onScroll={(event) => { top.current = event.currentTarget.scrollTop }}>
         {toolbar}
@@ -269,7 +270,8 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
         {groups.map(([name, rows], index) => (
           <section key={index}>
             {group && <h2 className="group-label">{name}</h2>}
-            <ul className="rows">
+            {/* While busy the rows take no pointer events, so a press lands here: keep focus where it was. */}
+            <ul className="rows" onMouseDown={busy ? (event) => event.preventDefault() : undefined}>
               {rows.map((item) => (
                 <Row key={item.id} item={item} href={multiple ? undefined : link?.(item) ?? select(item.id)}
                   selected={bulk.ids ? bulk.ids.has(item.id) : item.id === selected}
