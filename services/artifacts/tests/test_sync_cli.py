@@ -316,7 +316,6 @@ def test_secret_names_and_contents_are_skipped_and_listed(sync):
         "Passwords.csv",
         "auth.json",
         "cookies.sqlite",
-        "Login Data",
     ]
     # Built at run time so no secret-shaped literal sits in the repo.
     contents = {
@@ -334,9 +333,12 @@ def test_secret_names_and_contents_are_skipped_and_listed(sync):
     for name, data in contents.items():
         sync.write(f"notes/{name}", f"prefix\n{data}\nsuffix")
     sync.write("notes/clean.txt", "nothing to see")
+    # Inside a folder, Login Data marks the folder a browser profile instead.
+    sync.write("Login Data", "harmless")
 
     report = sync.run()
     assert skipped(report) == {
+        "Login Data": "secret_name",
         **{f"keys/{name}": "secret_name" for name in names},
         **{f"notes/{name}": "secret_content" for name in contents},
     }
@@ -385,6 +387,42 @@ def test_excluded_data_and_files_over_max_bytes_are_skipped_and_listed(sync):
         "big/huge.log": "too_large",
     }
     assert sync.synced().keys() == {"big/fits.log"}
+
+
+def test_browser_profile_directories_are_skipped_whole(sync):
+    sync.install()
+    for path in [
+        "run/chrome/Preferences",
+        "run/chrome/Cookies",
+        "run/chrome/Local Storage/leveldb/x.log",
+        "run/chrome/History",
+        "run/newer/Preferences",
+        "run/newer/Network/Cookies",
+        "run/newer/Web Data",
+        "run/user-data/Local State",
+        "run/user-data/Default/History",
+        "run/firefox/prefs.js",
+        "run/firefox/cookies.sqlite",
+        "run/firefox/places.sqlite",
+        "run/copied/Login Data",
+        "run/copied/History",
+        "run/bare/Network/Cookies",
+        "run/bare/Web Data",
+        "notes/Preferences",
+    ]:
+        sync.write(path, "profile data")
+
+    report = sync.run()
+    profiles = [
+        "run/bare",
+        "run/chrome",
+        "run/copied",
+        "run/newer",
+        "run/user-data",
+        "run/firefox",
+    ]
+    assert skipped(report) == {path: "browser_profile" for path in profiles}
+    assert sync.synced().keys() == {"notes/Preferences"}
 
 
 def test_names_the_server_would_rewrite_are_skipped(sync):
@@ -516,6 +554,7 @@ FREE_CASES = {
     "lanes/run-1/log.txt": None,  # a lanes/<entry> unit is freed on its own
     "hot/old.txt": "2: hot unit (hot/new.txt is fresh)",
     "busybuild/a.txt": "2: hot unit (busybuild/build/new.o in an excluded dir)",
+    "busyprofile/a.txt": "2: hot unit (busyprofile/p/History in a browser profile)",
     "lanes/busy/old.txt": "2: hot lanes/<entry> unit",
     "root.txt": "3: file directly in the scratch root",
     "lanes/state.txt": "3: file directly in lanes/",
@@ -533,7 +572,7 @@ RENAMED = {"secret/.env": "secret/a.txt", "excl/build/a.txt": "excl/a.txt"}
 FRESH = {"hot/new.txt", "lanes/busy/new.txt", "young/a.txt"}
 COLD_UNITS = [
     *["cold", "lanes/run-1", "docs", "changed", "gone", "differs"],
-    *["busybuild", "secret", "excl"],
+    *["busybuild", "busyprofile", "secret", "excl"],
 ]
 
 
@@ -545,6 +584,8 @@ def test_free_pass_frees_only_files_that_pass_every_rule(sync):
         if path not in FRESH:
             sync.age(first)
     sync.write("busybuild/build/new.o", "excluded, never uploaded")
+    sync.write("busyprofile/p/Local State", "browser profile, never uploaded")
+    sync.write("busyprofile/p/History", "browser profile, never uploaded")
     # Fresh directories keep every unit hot, so the first run frees nothing.
     assert sync.run()["free"] == {}
     remote = sync.synced()
@@ -565,6 +606,7 @@ def test_free_pass_frees_only_files_that_pass_every_rule(sync):
         sync.age(name)
     os.utime(sync.scratch / "lanes", ns=(OLD, OLD))  # lanes/state.txt: rule 3 only
     os.utime(sync.scratch / "busybuild/build/new.o")  # an agent still builds here
+    os.utime(sync.scratch / "busyprofile/p/History")  # a browser still runs here
     freed = {path for path, rule in FREE_CASES.items() if rule is None}
     size = {path: len(f"data {path}") for path in freed}
     expected = {

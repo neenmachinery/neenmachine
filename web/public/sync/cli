@@ -474,6 +474,18 @@ def newest_under(top):
     return newest
 
 
+def browser_profile(path):
+    """True for a Chromium or Firefox profile or a Chromium user-data-dir root."""
+    names = set(os.listdir(path))
+    return (
+        "Local State" in names
+        or bool({"Login Data", "Cookies"} & names)
+        or (path / "Network/Cookies").exists()
+        or "prefs.js" in names
+        and bool({"cookies.sqlite", "logins.json"} & names)
+    )
+
+
 def walk(root, parts=()):
     """Yield (parts, lstat, reason) for each entry; never follows symlinks.
 
@@ -495,7 +507,10 @@ def walk(root, parts=()):
             elif matches(entry.name, EXCLUDED):
                 yield here, info, "excluded"
             elif entry.is_dir(follow_symlinks=False):
-                if folder_name_ok(entry.name):
+                # Beside its secret-named files, a profile keeps sessions and history.
+                if browser_profile(root.joinpath(*here)):
+                    yield here, info, "browser_profile"
+                elif folder_name_ok(entry.name):
                     yield here, info, "dir"
                     yield from walk(root, here)
                 else:
@@ -673,7 +688,7 @@ class Sync:
             key = unit(path + "/") if reason == "dir" else unit(path)
             mtime = info.st_mtime_ns if info else math.inf
             if (
-                reason in {"excluded", "name"}
+                reason in {"excluded", "name", "browser_profile"}
                 and info
                 and S_ISDIR(info.st_mode)
                 and newest.get(key, 0) <= cutoff  # a hot unit needs no deeper look

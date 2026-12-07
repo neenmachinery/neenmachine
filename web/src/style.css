@@ -906,11 +906,6 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
    shortcuts popover. Widths come from ResizeHandle as root variables (--sidebar-width, --panel-width). */
 .sidebar-foot { position: relative; display: flex; align-items: center; gap: 8px; margin-top: auto; }
 .sidebar-foot .revision { margin-top: 0; }
-/* The popover opens upward from the sidebar's bottom left corner. */
-.sidebar-foot .menu-anchor { position: static; margin-left: auto; }
-@media (width > 700px) {
-  .sidebar .menu { top: auto; right: auto; bottom: calc(100% + 4px); left: 0; }
-}
 
 /* A thin line shows on hover, focus and drag; the hit area is 8px wide, centered on the column edge. */
 .resize-handle { position: absolute; top: 0; right: -4px; bottom: 0; z-index: 6; width: 8px; cursor: col-resize; touch-action: none; }
@@ -1193,8 +1188,10 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 @media (pointer: coarse) {
   .palette-foot { display: none; }
 }
+/* On a phone the palette hangs from the top, so the on-screen keyboard does not cover its results. */
 @media (max-width: 700px) {
-  .dialog.palette { padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  .dialog.palette { inset: 0 0 auto; padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+    border-radius: 0 0 var(--radius-float) var(--radius-float); transform-origin: center top; }
 }
 
 
