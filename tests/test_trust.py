@@ -50,7 +50,7 @@ def test_install_guard_guards_mutations(
         )
     caplog.set_level(logging.INFO, logger="nm_core.trust")
     app = FastAPI()
-    install_guard(app, origin_exempt_paths=frozenset({"/hook"}))
+    install_guard(app, "trust", origin_exempt_paths=frozenset({"/hook"}))
     seen = []
 
     @app.api_route(
