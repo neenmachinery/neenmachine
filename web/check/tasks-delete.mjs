@@ -188,6 +188,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         // A ticket trashed elsewhere while its panel shows was on screen, so the panel says where it went; a link that
         // never loaded (a typo or a purge) says not found and does not claim Trash.
         const elsewhere = `${f.key}-3`
+        const before404 = errors.length
         await go(`${base}${ticketList}&id=${elsewhere}`)
         await trashButton.waitFor()
         await tasks(`/tickets/${elsewhere}?version=${(await tasks(`/tickets/${elsewhere}`)).version}`, 'DELETE')
@@ -200,6 +201,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         await panel.getByText(`${f.key}-999 is in trash, or the link is wrong. restore it from trash.`, { exact: true }).waitFor()
         assert.equal(await panel.locator('.event-kind').textContent(), 'not found', `${mode}: heading for a wrong link`)
         await shot('ticket-wrong-link')
+        // The browser logs the expected 404 reads of the missing tickets; nothing else here may fail.
+        errors.splice(before404, Infinity, ...errors.slice(before404).filter(error => !/status of 404/.test(error)))
 
         // An arc: its ticket shows unassigned, focus goes to the arcs list, undo reconnects it and focuses its row.
         const project = `/tasks?view=projects&id=${f.key}`
