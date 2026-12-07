@@ -137,7 +137,8 @@ class Store:
         token = secrets.token_urlsafe(32)
         with self._transaction(write=True, prune=True) as (db, now):
             row = db.execute(
-                "INSERT INTO enrollment_tokens VALUES (?, ?, ?, ?) RETURNING id, created_at, expires_at",
+                "INSERT INTO enrollment_tokens (id, secret, created_at, expires_at) VALUES (?, ?, ?, ?) "
+                "RETURNING id, created_at, expires_at",
                 (uuid4().hex, digest(token), now, now + 300),
             ).fetchone()
         return record(row, token=token)
@@ -161,7 +162,7 @@ class Store:
             ).fetchone():
                 raise RelayError(409, "machine_slug_in_use")
             db.execute(
-                "INSERT INTO machines VALUES (?, ?, ?, ?, NULL)",
+                "INSERT INTO machines (id, slug, secret, created_at) VALUES (?, ?, ?, ?)",
                 (machine_id, slug, digest(bearer), now),
             )
         return {"machine_id": machine_id, "slug": slug, "bearer": bearer}
@@ -223,7 +224,8 @@ class Store:
             ).fetchone()
             join_id = uuid4().hex
             db.execute(
-                "INSERT INTO joins VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO joins (id, secret, recipient, address, lease_expires_at, highest_issued_cursor) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
                 (
                     join_id,
                     digest(bearer),
