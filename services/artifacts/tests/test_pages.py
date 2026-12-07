@@ -18,7 +18,7 @@ from nm_svc_artifacts.pages import (
     PagePublisher,
     UploadSource,
 )
-from nm_svc_artifacts.storage import Storage
+from nm_svc_artifacts.storage import PAGE_METADATA_COLUMNS, Storage
 
 
 @pytest.fixture
@@ -279,3 +279,39 @@ def test_artifact_delete_revokes_only_its_owned_preview(store):
     assert store.trash_file(source["id"])
     assert read(publisher, preview_token) is None
     assert read(publisher, published.token) == ("text/html", b"shared")
+
+
+def test_main_schema_upgrades_and_previous_release_runs_on_new_schema(tmp_path):
+    with closing(sqlite3.connect(tmp_path / "artifacts.db")) as db:
+        store = Storage(db, tmp_path / "blobs")
+        publisher = PagePublisher(store)
+        old = publisher.create(html(b"old"), "old page")
+        # Leave exactly the page_snapshots table main created, then reopen.
+        for column in PAGE_METADATA_COLUMNS:
+            db.execute(f"ALTER TABLE page_snapshots DROP COLUMN {column}")
+        db.commit()
+        publisher = PagePublisher(Storage(db, tmp_path / "blobs"))
+        assert publisher.get(old["id"])["kind"] is None
+        page = publisher.create(
+            bundle(
+                ("index.html", b"new"),
+                ("page.json", b'{"schema": 1, "kind": "report", "tags": ["a"]}'),
+            ),
+            None,
+        )
+        assert (page["title"], page["kind"], page["tags_json"]) == (
+            "site",
+            "report",
+            '["a"]',
+        )
+        # The previous release's named-column write and read still work.
+        db.execute(
+            "INSERT INTO page_snapshots (id, token, created_at) VALUES ('s', 't', 'now')"
+        )
+        rows = db.execute(
+            """SELECT p.id, p.title, p.created_at, p.updated_at,
+                      SUM(a.size) AS size, COUNT(*) AS file_count
+               FROM pages p JOIN page_assets a ON a.snapshot_id = p.current_snapshot_id
+               GROUP BY p.id ORDER BY p.id"""
+        ).fetchall()
+        assert sorted(row["title"] for row in rows) == ["old page", "site"]
