@@ -126,12 +126,15 @@ def sync(monkeypatch, tmp_path):
     monkeypatch.delenv("NM_ARTIFACTS_DIR", raising=False)
     log = []
     tamper = set()  # (method, path) whose response sha256 is corrupted
+    before = {}  # (method, path) -> callable run before the app answers
 
     async def logged(scope, receive, send):
         if scope["type"] != "http":
             return await app(scope, receive, send)
         request = (scope["method"], scope["path"])
         log.append(request)
+        if request in before:
+            before[request]()
 
         async def send_tampered(message):
             if message["type"] == "http.response.body":
@@ -157,6 +160,7 @@ def sync(monkeypatch, tmp_path):
             time.sleep(0.02)
         harness = Harness(tmp_path, f"http://{LOOPBACK}:{sock.getsockname()[1]}", log)
         harness.tamper = tamper
+        harness.before = before
         yield harness
     finally:
         server.should_exit = True
@@ -589,6 +593,42 @@ def test_free_pass_never_unlinks_outside_the_scratch_root(sync, tmp_path):
     assert report["free"] == {}
     assert report["kept"] == [{"path": "proj/sub/f.txt", "reason": "outside"}]
     assert (outside / "f.txt").read_text() == "same bytes"
+
+
+def test_free_pass_keeps_a_file_edited_during_the_server_check(sync):
+    sync.install()
+    sync.write("cold/a.txt", "old bytes")
+    sync.run()
+    sync.age("cold")
+    artifact = sync.synced()["cold/a.txt"]["id"]
+    sync.before[("GET", f"{API}/files/{artifact}")] = lambda: (
+        sync.scratch / "cold/a.txt"
+    ).write_text("new bytes")
+
+    assert sync.run()["free"] == {}
+    assert (sync.scratch / "cold/a.txt").read_text() == "new bytes"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads chmod 000 directories")
+def test_free_pass_keeps_a_unit_with_an_unreadable_subtree(sync):
+    # The CLI runs in a subprocess, so no root-safe way to fake the OSError.
+    sync.install()
+    sync.write("plain/a.txt", "plain")
+    sync.write("plain/sub/b.txt", "walked")
+    sync.write("built/a.txt", "built")
+    sync.write("built/build/deep/c.o", "excluded")
+    sync.run()
+    sync.age("plain")
+    sync.age("built")
+    locked = [sync.scratch / "plain/sub", sync.scratch / "built/build/deep"]
+    try:
+        for folder in locked:
+            folder.chmod(0)
+        assert sync.run()["free"] == {}
+    finally:
+        for folder in locked:
+            folder.chmod(0o755)
+    assert {"plain/a.txt", "built/a.txt"} <= sync.files()
 
 
 def test_pull_restores_bytes_and_mtime_and_never_overwrites(sync):
