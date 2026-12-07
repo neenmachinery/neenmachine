@@ -41,7 +41,7 @@ def proxy(tmp_path, monkeypatch):
     gh_calls, sent, replies = [], [], {}
     pull = {"title": "t", "body": f"![shot]({_ASSET})\n![raw]({_SIGNED})\n"}
 
-    def gh_get(path, accept=None):
+    def gh_get(path, accept=None, environ=None):
         gh_calls.append((path, accept))
         if accept:
             body_html = f'<img src="{_SIGNED.replace("&", "&amp;")}">'
