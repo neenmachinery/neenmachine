@@ -49,7 +49,7 @@ export function Projects({ data, path, q, backFocus, onCreated, onDeleted, onCha
   // Projects are selected by key, so a link names the project.
   const rows = useMemo(() => paging.items.map((project) => ({ ...project, id: project.key })), [paging.items])
   return (
-    <ListDetail items={rows} backFocus={backFocus}
+    <ListDetail items={rows} backLabel="back to projects" backFocus={backFocus}
       title={(project) => <><span className="tasks-key">{project.key}</span><span className="row-title">{project.name}</span></>}
       meta={(project) => <>
         {project.archived && <span className="cell tasks-tag">archived</span>}
@@ -91,7 +91,7 @@ export function Tickets({ path, filters, projects, arcs, anchor, backFocus, onCr
     const id = (event.target as HTMLElement).closest<HTMLElement>('.rows [data-id]')?.dataset.id
     focused.current = id ? { id, index: rows.findIndex((row) => row.id === id) } : null
   }}>
-    <ListDetail items={rows} backFocus={backFocus} group={(ticket) => statusName(ticket.status)}
+    <ListDetail items={rows} backLabel="back to tickets" backFocus={backFocus} group={(ticket) => statusName(ticket.status)}
       title={(ticket) => <><span className="tasks-key">{ticket.key}</span><span className="row-title">{ticket.title}</span></>}
       meta={(ticket) => <>
         <span className="tasks-ticket-scope">
@@ -129,7 +129,7 @@ export function Docs({ data, path, filters, project, missing, backFocus, onCreat
   { data: Page<Doc> | null; path: string; filters: Filters; project?: Project; missing: boolean } & ListActions<Doc>) {
   const paging = usePaging(data, path, isDoc)
   return (
-    <ListDetail items={paging.items} backFocus={backFocus}
+    <ListDetail items={paging.items} backLabel="back to docs" backFocus={backFocus}
       title={(doc) => <><Glyph name="text" /><span className="row-title">{doc.title}</span></>}
       meta={(doc) => <Cell iso={doc.updated_at} />}
       href={() => null}

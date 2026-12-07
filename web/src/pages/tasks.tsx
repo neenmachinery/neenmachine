@@ -4,10 +4,10 @@ import { type MouseEvent, useCallback, useEffect, useLayoutEffect, useRef } from
 import { data, Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useLocation, useNavigation, useNavigationType, useRevalidator, useSearchParams } from 'react-router'
 import { selectId } from '../ListDetail'
 import { notice } from '../notice'
-import { FilterMenu, type Option, PageHeader, SearchField, Select } from '../ui'
+import { type Option, PageHeader, SearchField, useDesktop } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 import { ApiError, type Arc, type Doc, get, type ChangePage, isArc, isChangePage, isDoc, isPage, isProject, type Page, type Project, projectPath, query } from './tasksApi'
-import { type View, TaskViewSwitcher, pageSize, NEW, isTicketView, statusName, readFilters, ticketListPath, statusOptions, priorityOptions, plural, LabelFilter, Choices } from './tasksFilters'
+import { type View, TaskViewSwitcher, TicketFilters, pageSize, NEW, isTicketView, statusName, readFilters, ticketListPath, plural } from './tasksFilters'
 import { hasTaskDraft, TaskDraftGuard } from './tasksForms'
 import { SessionDraftScope, useDraftScope } from '../sessionDraft'
 import { Projects, Tickets, Docs } from './tasksLists'
@@ -87,6 +87,7 @@ export function Component() {
 
 function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loader>>, { trash: false }> }) {
   const drafts = useDraftScope()
+  const desktop = useDesktop()
   const { filters } = data
   const [, setParams] = useSearchParams()
   const navigation = useNavigation()
@@ -178,7 +179,7 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
   const projectOptions = pickable.map(({ key, name, archived }) => ({ value: key, label: archived ? `${name} (archived)` : name, hint: key }))
   const viewUrl = (name: View) => `/tasks?${query({ view: name, project: name === 'projects' ? undefined : project })}`
   const arcOptions: Option[] = (data.arcs ?? []).map(({ id, title, status }) => ({ value: id, label: title, hint: statusName(status) }))
-  const newLabel = { projects: 'new project', tickets: 'new ticket', docs: 'new doc' }[listName]
+  const noun = { projects: 'project', tickets: 'ticket', docs: 'doc' }[listName]
   const pending = navigation.state === 'loading' && navigation.location.pathname === '/tasks'
   const missing = view === 'docs' && project && !data.list
 
@@ -193,35 +194,18 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
           {tickets && changes.updates > 0 && <button ref={keepFocus} type="button" className="button" onClick={showUpdates}>{plural(changes.updates, 'update')}</button>}
         </span>
         <nav className="tasks-views" aria-label="views">
-          <TaskViewSwitcher filters={filters} />
+          {desktop && <TaskViewSwitcher filters={filters} />}
           {(['projects', 'docs'] as const).map(name => <Link key={name} className="button ghost" to={viewUrl(name)} aria-current={name === view ? 'page' : undefined}>{name}</Link>)}
         </nav>
         {(view !== 'docs' || (current && !missing)) && (
-          <button ref={createOpener} type="button" className="button primary" onClick={() => setParams((current) => selectId(current, NEW), { preventScrollReset: true })}>{newLabel}</button>
+          <button ref={createOpener} type="button" className="button primary" onClick={() => setParams((current) => selectId(current, NEW), { preventScrollReset: true })}
+            aria-label={`new ${noun}`}>{desktop ? `new ${noun}` : 'new'}</button>
         )}
       </PageHeader>
 
       <div className="filter-bar" role="search" aria-label={listName}>
-        {view !== 'projects' && (
-          <div className="tasks-project-filter"><Select label="project" value={project} onValueChange={(key) => setFilter({ project: key, arc: null, id: null, tab: null })}
-            placeholder={view === 'docs' ? 'choose a project' : 'all active projects'} options={tickets ? [{ value: '', label: 'all active projects' }, ...projectOptions] : projectOptions} /></div>
-        )}
-        {tickets && <>
-          <div className="tasks-ticket-choices">
-            <Choices label="status" all={statusOptions} value={filters.status} onChange={(value) => setFilter({ status: value.join(',') })} />
-            <Choices label="priority" all={priorityOptions} value={filters.priority} onChange={(value) => setFilter({ priority: value.join(',') })} />
-          </div>
-          {project && <span className="tasks-arc-filter"><FilterMenu label="arc" value={filters.arc} active={!!filters.arc}
-            onChange={(arc) => setFilter({ arc, id: null, tab: null })}
-            options={[{ value: '', label: 'all arcs' }, { value: 'none', label: 'unassigned' }, ...arcOptions]} /></span>}
-          <LabelFilter key={filters.labels.join(',')} value={filters.labels} onChange={(labels) => setFilter({ label: labels })} />
-          {(project || filters.arc || filters.status.length > 0 || filters.priority.length > 0 || filters.labels.length > 0) && (
-            <button type="button" className="button ghost filter-clear" onClick={(event) => {
-              event.currentTarget.parentElement?.querySelector('button')?.focus()
-              setFilter({ project: null, arc: null, status: null, priority: null, label: null, id: null, tab: null })
-            }}>clear</button>
-          )}
-        </>}
+        {!desktop && <TaskViewSwitcher filters={filters} />}
+        <TicketFilters filters={filters} listName={listName} projectOptions={projectOptions} arcOptions={arcOptions} setFilter={setFilter} />
         {view === 'projects' && (
           <button type="button" className="button ghost toggle" aria-pressed={filters.archived} onClick={() => setFilter({ archived: filters.archived ? null : 'all' })}>include archived</button>
         )}

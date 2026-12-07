@@ -1,5 +1,5 @@
 import { modalSelector } from './Dialog'
-import { type ButtonHTMLAttributes, forwardRef, type InputHTMLAttributes, type KeyboardEvent as KeyEvent, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { type ButtonHTMLAttributes, forwardRef, type InputHTMLAttributes, type KeyboardEvent as KeyEvent, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Link, NavLink, type LinkProps, type NavLinkProps } from 'react-router'
 import { ariaKeys, shortcuts } from './shortcuts'
 
@@ -44,6 +44,7 @@ const paths = {
   board: 'M2.25 2.75h11.5v8.5H2.25ZM5.5 11.25l-1 2.5M10.5 11.25l1 2.5M4.75 8.5l2-2.5 2 1.5 2.5-3',
   pages: 'M8 14.25a6.25 6.25 0 1 0 0-12.5 6.25 6.25 0 0 0 0 12.5ZM1.75 8h12.5M8 1.75c-2.25 2.5-2.25 10 0 12.5M8 1.75c2.25 2.5 2.25 10 0 12.5',
   relay: 'M2.5 5.5h10.5M10.5 3l2.5 2.5-2.5 2.5M13.5 10.5H3M5.5 8 3 10.5 5.5 13',
+  agent: 'M2.25 3.25h11.5v7.5H7.5L4.5 13.25v-2.5H2.25ZM5.5 7h.01M8 7h.01M10.5 7h.01',
   tasks: 'M2.5 4.25l1.25 1.25 2.25-2.5M2.5 10.75 3.75 12 6 9.5M8.5 4.25h5M8.5 10.75h5',
   page: 'M3.5 1.75h6l3 3v9.5h-9Z',
   menu: 'M2.5 4.5h11M2.5 8h11M2.5 11.5h11',
@@ -77,6 +78,15 @@ export function PageHeader({ title, children }: { title: ReactNode; children?: R
 export function CutStart({ className, title, children }: { className: string; title?: string; children: string }) {
   return <span className={className} dir="rtl" title={title}><bdi dir="ltr"><span>{children}</span></bdi></span>
 }
+
+// Desktop is wider than the phone layout (ListDetail's `phone` query).
+const desktopQuery = () => window.matchMedia('(min-width: 701px)')
+const onDesktopChange = (change: () => void) => {
+  const query = desktopQuery()
+  query.addEventListener('change', change)
+  return () => query.removeEventListener('change', change)
+}
+export const useDesktop = () => useSyncExternalStore(onDesktopChange, () => desktopQuery().matches)
 
 // Search results and narrow or touch layouts use a list, not Finder columns.
 export function useFinderColumns(search: string) {
@@ -274,8 +284,11 @@ export function LegacyMenu({ label, icon, text, children }: { label: string; ico
     })
     if (!focused) dialog.focus()
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || session !== requested.current || underModal()) return
+      // A modal over the menu owns Escape; a menu inside the modal (a filter sheet) closes first.
+      const modal = document.querySelector(modalSelector)
+      if (event.key !== 'Escape' || event.defaultPrevented || session !== requested.current || (modal && !modal.contains(anchor.current))) return
       event.preventDefault()
+      if (modal) event.stopPropagation()
       transition('close', true, session)
     }
     // Capture: escape closes the menu before the panel around it sees the key and closes too.
