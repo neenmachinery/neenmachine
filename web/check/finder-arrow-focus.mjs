@@ -1,7 +1,7 @@
 // Local browser regression check against Vite preview (see header-width.mjs for Playwright setup):
 // PLAYWRIGHT=/path/to/playwright/index.js node web/check/finder-arrow-focus.mjs http://localhost:4173
 // Finder columns: ArrowUp onto a folder whose listing is still loading keeps focus and scroll in its column,
-// and a folder made with `new folder` gets focus on its row.
+// ArrowLeft while a child loads goes to its parent, and a folder made with `new folder` gets focus on its row.
 import assert from 'node:assert/strict'
 
 const { chromium, webkit } = (await import(process.env.PLAYWRIGHT ?? 'playwright')).default
@@ -12,6 +12,7 @@ const file = (id, folder_id) => ({
   id, name: `${id}.txt`, kind: 'text', mime: 'text/plain', size: 7, sha256: '0'.repeat(64), created_at, folder_id,
   raw_url: `/artifacts/api/files/${id}/raw`, download_url: `/artifacts/api/files/${id}/raw?download=1`,
 })
+const child = { id: 'f0a', name: 'folder 00a', parent_id: 'f0', created_at }
 const top = [file('top0', null), file('top1', null)]
 
 for (const [engine, type] of Object.entries({ chromium, webkit })) {
@@ -33,7 +34,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         // A child listing that is still loading when the URL already names it.
         await new Promise((resolve) => setTimeout(resolve, 1000))
         const folder = folders.find((row) => row.id === id)
-        return route.fulfill({ json: { path: [folder], folders: [], items: [file(`in-${id}`, id)], total: 1 } })
+        if (id === child.id) return route.fulfill({ json: { path: [folders[0], child], folders: [], items: [], total: 0 } })
+        return route.fulfill({ json: { path: [folder], folders: id === 'f0' ? [child] : [], items: [file(`in-${id}`, id)], total: 1 } })
       }
       return route.fulfill({ json: { services: [], max_bytes: 1048576 } })
     })
@@ -66,6 +68,19 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       }
     }
     console.log(`ok ${engine}: ArrowUp x3 keeps focus and scroll in column 1`)
+
+    await page.goto(`${base}/artifacts?folder=f0`)
+    const parent = page.getByRole('listbox', { name: 'folder 00', exact: true })
+    await parent.getByRole('option', { name: /folder 00a/ }).waitFor()
+    await parent.focus()
+    await page.keyboard.press('ArrowDown')
+    await page.waitForURL((url) => url.search === '?folder=f0a')
+    assert.equal(await page.getByRole('listbox', { name: 'folder 00a', exact: true }).count(), 0, `${engine}: folder 00a is still loading`)
+    await page.keyboard.press('ArrowLeft')
+    await parent.getByRole('option', { name: /in-f0/ }).waitFor({ timeout: 3000 }).catch(() => {})
+    assert.equal(new URL(page.url()).search, '?folder=f0', `${engine}: ArrowLeft while folder 00a loads goes to folder 00`)
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'artifacts')
+    console.log(`ok ${engine}: ArrowLeft while a child loads goes to its parent`)
 
     await page.goto(`${base}/artifacts`)
     await column.getByRole('option', { name: /top0\.txt/ }).waitFor()

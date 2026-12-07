@@ -63,7 +63,8 @@ export function Columns({ listing, folder, selected, items, preview, more, overv
     const next = !event.metaKey && listStep(event.key, at, rows.length)
     if (finder.left.keys.includes(event.key) && !event.metaKey) {
       event.preventDefault()
-      if (level < last || selected) go(folderUrl(crumbs[level].id), level > 0 ? level - 1 : 0)
+      // A loading child is selected in the last column, as after its load.
+      if (level < last || selected || loading) go(folderUrl(crumbs[level].id), level > 0 ? level - 1 : 0)
       else if (level > 0) go(folderUrl(crumbs[level - 1].id), Math.max(0, level - 2))
     } else if (typeof next === 'number') {
       event.preventDefault()

@@ -130,8 +130,9 @@ function Browser() {
   const selected = params.get('id')
   const finder = useFinderColumns(q)
   // While a child folder loads, columns keep showing the last folder; unmounting them would drop focus and scroll.
+  // Only a folder listing is kept: search results are not a column's rows.
   const shownColumns = useRef<{ listing: Listing; items: Artifact[] }>(null)
-  if (listing) shownColumns.current = { listing, items }
+  if (listing && finder) shownColumns.current = { listing, items }
   const columns = listing ? { listing, items } : browser.pending ? shownColumns.current : null
   const showColumns = finder && !selecting && !!columns
   const fileTrash = useRef<(() => void)>(null)
