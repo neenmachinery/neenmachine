@@ -378,11 +378,10 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
     const controller = new AbortController()
     // shortcut: the first 500 comments, oldest first; page them when a ticket has more.
     get<Page<Comment>>(`${ticketPath(ticket.key)}/comments?limit=500`, isPage(isComment), controller.signal)
-      .then((page) => setComments(page.items), (error) => controller.signal.aborted || setComments({ error: failure(error) }))
+      .then((page) => { setComments(page.items); draft.reconcile(page.items) }, (error) => controller.signal.aborted || setComments({ error: failure(error) }))
     return () => controller.abort()
     // A new version (a save, a comment, "reload current") can come with comments from elsewhere.
   }, [ticket.key, ticket.version, refresh])
-  useEffect(() => { if (Array.isArray(comments)) draft.reconcile(comments) }, [comments])
 
   async function add(event: FormEvent) {
     event.preventDefault()
