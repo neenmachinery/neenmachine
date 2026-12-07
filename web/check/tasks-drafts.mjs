@@ -28,7 +28,8 @@ for (const [engine, type] of Object.entries(only ? { chromium } : { chromium, we
       page.on('pageerror', error => errors.push(error.message))
       page.on('dialog', dialog => dialog.accept())
       let first = { ...tickets[0] }, response = 'failed'
-      const comments = [], held = []
+      const comments = [], held = [], heldLists = []
+      let holdLists = false
       await page.route('**/api/**', async route => {
         const req = route.request(), { pathname } = new URL(req.url())
         const path = pathname.replace('/tasks/api', '')
@@ -43,7 +44,10 @@ for (const [engine, type] of Object.entries(only ? { chromium } : { chromium, we
             }
             const early = response === 'early' && save()
             // A post cut off by a reload has no page left to answer.
-            if (await new Promise(settle => held.push(settle)) === 'ok') return route.fulfill({ json: early || save() }).catch(() => {})
+            const outcome = await new Promise(settle => held.push(settle))
+            if (outcome === 'ok') return route.fulfill({ json: early || save() }).catch(() => {})
+            // Saved, but the reply is lost on the way back.
+            if (outcome === 'lost') { if (!early) save(); return route.abort('failed').catch(() => {}) }
             return route.fulfill({ status: 422, json: { detail: 'fixture refused the save' } }).catch(() => {})
           }
           if (path === '/tickets/NM-1/comments' && response === 'commented') {
@@ -64,6 +68,8 @@ for (const [engine, type] of Object.entries(only ? { chromium } : { chromium, we
           }
           return route.fulfill({ status: 422, json: { detail: 'fixture refused the save' } })
         }
+        // A held list read answers with the comments saved by the time it is released.
+        if (path === '/tickets/NM-1/comments' && holdLists) await new Promise(release => heldLists.push(release))
         const json = ({ '/changes': { items: [], has_more: false, next_cursor: 0, reset_required: false }, '/tickets': queue,
           '/projects': collection([project]), '/projects/NM': project, '/projects/NM/arcs': collection([arc]), '/projects/NM/docs': collection([doc]),
           [`/arcs/${arc.id}`]: arc, [`/docs/${doc.id}`]: doc, '/tickets/NM-1': first, '/tickets/NM-2': tickets[1], '/tickets/NM-1/comments': collection(comments), '/api/services': { services: [] } })[path] ?? collection([])
@@ -197,7 +203,7 @@ for (const [engine, type] of Object.entries(only ? { chromium } : { chromium, we
         }
         const refused = 'fixture refused the save'
         const lost = 'a comment was not saved. its text is back in the box.'
-        const mine = ['ok one', 'fail one', 'reload fail', 'reload ok', 'away fail', 'A fails', 'B sends', 'A ok', 'B fails', 'same', 'held one']
+        const mine = ['ok one', 'fail one', 'reload fail', 'reload ok', 'away fail', 'A fails', 'B sends', 'A ok', 'B fails', 'same', 'held one', 'lost reply', 'lands first']
         const clear = async () => { await field.fill(''); await field.focus() }
 
         await send('ok one')
@@ -274,6 +280,20 @@ for (const [engine, type] of Object.entries(only ? { chromium } : { chromium, we
         await settle('ok')
         await expect('typing during send', { listed: ['ok one', 'reload ok', 'B sends', 'A ok', 'same', 'same', 'held one'], value: 'typed during send', focused: true })
         await field.fill('')
+
+        // A lost reply, then another send that lands before the list read: only the server list settles the lost one.
+        holdLists = true
+        await send('lost reply')
+        await send('lands first')
+        await settle('lost')
+        await settle('ok')
+        const saved = ['ok one', 'reload ok', 'B sends', 'A ok', 'same', 'same', 'held one']
+        await expect('lost reply while the list loads', { listed: [...saved, 'lands first'], sending: ['lost reply'], value: '', focused: true })
+        holdLists = false
+        heldLists.splice(0).forEach(release => release())
+        await page.waitForTimeout(50)
+        await frames()
+        await expect('lost reply saved', { listed: [...saved, 'lost reply', 'lands first'], value: '', focused: true })
       }
       if (only === 'nm25') { await nm25(); continue }
       if (only === 'nm26') { await nm26(); continue }

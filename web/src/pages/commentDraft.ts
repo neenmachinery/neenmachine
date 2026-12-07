@@ -34,14 +34,16 @@ function read(key: string) {
 }
 
 // Each fetched comment confirms at most one sent comment, oldest first.
-export function unconfirmed(sent: Sent[], comments: Comment[]) {
-  const used = new Set<string>()
-  return sent.filter((item) => {
-    const match = comments.find(({ id, body }) => body === item.body && !item.listed.includes(id) && !used.has(id))
-    if (match) used.add(match.id)
-    return !match
+function match(sent: Sent[], comments: Comment[]) {
+  const used: string[] = []
+  const missing = sent.filter((item) => {
+    const found = comments.find(({ id, body }) => body === item.body && !item.listed.includes(id) && !used.includes(id))
+    if (found) used.push(found.id)
+    return !found
   })
+  return { missing, used }
 }
+export const unconfirmed = (sent: Sent[], comments: Comment[]) => match(sent, comments).missing
 
 // Failed bodies go back into the field in send order, ahead of anything typed since.
 function restore(draft: Stored, failed: Sent[], error: string): Stored {
@@ -82,11 +84,14 @@ export function useCommentDraft(ticket: string) {
       }
     },
     // Sends without a live request (an earlier page load, or no answer) are confirmed by the list or come back.
+    // Pass only a server read: a list with local additions can lack a saved comment whose reply was lost.
     reconcile: (comments: Comment[]) => update((current) => {
       const orphans = current.outbox.filter(item => item.page !== page)
       if (!orphans.length) return current
-      const missing = unconfirmed(orphans, comments)
-      const settled = { ...current, outbox: current.outbox.filter(item => item.page === page || missing.includes(item)) }
+      const { missing, used } = match(orphans, comments)
+      // Like `confirm`: a comment that confirmed one send cannot confirm another one later.
+      const outbox = current.outbox.filter(item => item.page === page || missing.includes(item)).map(item => ({ ...item, listed: [...item.listed, ...used] }))
+      const settled = { ...current, outbox }
       return missing.length ? restore(settled, missing, 'a comment was not saved. its text is back in the box.') : settled
     }),
   }
