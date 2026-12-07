@@ -242,7 +242,9 @@ def test_doctor_reports_problems_without_values(
             data = adapted_caddy(bind)
         else:
             data = serve_status()
-            data["Foreground"] = {"session": {"AllowFunnel": {f"{HOST}:443": funnel}}}
+            data["AllowFunnel"] = {f"{HOST}:443": False}
+            if funnel:
+                data["Foreground"] = {"session": {"AllowFunnel": {f"{HOST}:443": True}}}
         return subprocess.CompletedProcess(
             command, 0, stdout=json.dumps(data), stderr="dummy-stderr"
         )
@@ -426,7 +428,12 @@ def test_doctor_checks_artifacts_root(
         ("pages target", "Serve HTTPS 10000 (pages): missing or unexpected"),
         ("pages host", "Serve HTTPS 10000 (pages): missing or unexpected"),
         ("pages extra mount", "Serve HTTPS 10000 (pages): missing or unexpected"),
-        ("pages foreground", "Serve HTTPS 10000 (pages): missing or unexpected"),
+        ("pages foreground", "Serve entries: unexpected: foreground session"),
+        ("extra port", "Serve entries: unexpected: TCP 80, Web 80"),
+        ("TCP forward", "Serve entries: unexpected: TCP 2019 forward"),
+        ("forward on 443", "Serve entries: unexpected: TCP 443 forward"),
+        ("service", "Serve entries: unexpected: Services svc:other"),
+        ("Funnel elsewhere", "Serve status: Funnel enabled"),
         ("pages no TLS", "Serve HTTPS 10000 (pages): missing or unexpected"),
         ("reset", "Serve HTTPS 443 (gateway): missing or unexpected"),
         ("pages listener", "Caddy gateway and pages listeners: missing or unexpected"),
@@ -464,6 +471,17 @@ def test_doctor_checks_serve_and_launch_agreement(
         web[pages_host]["Handlers"]["/other"] = {"Proxy": "http://127.0.0.1:8080"}
     elif drift == "pages foreground":
         status["Foreground"] = {"session": {"TCP": {"10000": {"HTTPS": True}}}}
+    elif drift == "extra port":
+        status["TCP"]["80"] = {"HTTP": True}
+        web[f"{HOST}:80"] = {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8100"}}}
+    elif drift == "TCP forward":
+        status["TCP"]["2019"] = {"TCPForward": "127.0.0.1:2019"}
+    elif drift == "forward on 443":
+        status["TCP"]["443"]["TCPForward"] = "127.0.0.1:8100"
+    elif drift == "service":
+        status["Services"] = {"svc:other": {"TCP": {"443": {"HTTPS": True}}}}
+    elif drift == "Funnel elsewhere":
+        status["AllowFunnel"] = {f"{HOST}:8443": False, f"{HOST}:80": True}
     elif drift == "pages no TLS":
         status["TCP"]["10000"] = {"HTTP": True}
     elif drift == "reset":
