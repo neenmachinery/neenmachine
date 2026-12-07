@@ -99,8 +99,9 @@ class Runs:
     """Run lifecycle for one manifest, backed by its service database.
 
     Only pass operator-authored labels, summaries, and log pointers. Never pass
-    payloads, exception messages, or secrets in any field. Summaries are truncated
-    to 240 characters; log pointers are optional opaque references, not log data.
+    payloads, secrets, or exception messages (except SafeError) in any field.
+    Summaries are truncated to 240 characters; log pointers are optional opaque
+    references, not log data.
     The scheduler uses a filename relative to NM_LOG_DIR. A service manifest
     sets run_retention (default 100) to cap completed receipts by finish time.
     """
