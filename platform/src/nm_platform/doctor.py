@@ -18,6 +18,13 @@ from nm_core.github import GitHub, GitHubError
 from nm_core.manifest import LOOPBACK, Manifest
 from nm_core.pages import isolation_headers, pages_origins
 
+from .ports import (
+    ACHILLES_HTTPS,
+    GATEWAY_HTTPS,
+    PAGES_HTTPS,
+    gateway_port,
+    listener_ports,
+)
 from .render import service_args
 from .serve import ServePlan, serve_command, serve_plan
 
@@ -32,6 +39,48 @@ def _read_json(*command: str) -> dict:
 
 def _loopback(address: str) -> bool:
     return bool(re.fullmatch(rf"{re.escape(LOOPBACK)}:[0-9]+", address))
+
+
+# Tailscale Serve terminates HTTPS in its root-owned network extension, which
+# netstat names `io.tailscale.ipn` (process names are cut at 16 characters).
+# It may listen on tailnet or all addresses, but only on the Serve HTTPS ports;
+# any other port held by that name is still an offender.
+SERVE_PROCESS = "io.tailscale.ipn"
+SERVE_HTTPS = {GATEWAY_HTTPS, ACHILLES_HTTPS, PAGES_HTTPS}
+_PROCESS = re.compile(r"\sLISTEN\s+(?:\d+\s+){4}(\S.*?):(\d+)\s+[0-9a-f]{5}\s")
+
+
+def _listen_table() -> str:
+    # netstat, unlike lsof without root, also lists root-owned listeners.
+    return subprocess.run(
+        ("netstat", "-anv", "-p", "tcp"),
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    ).stdout
+
+
+def exposed_listeners(table: str, ports: set[int]) -> list[str]:
+    """Return `pid <pid> <command> <address>:<port>` for each listener on one of
+    `ports` that is not bound to loopback, from macOS `netstat -anv -p tcp`."""
+    offenders = []
+    for line in table.splitlines():
+        fields = line.split()
+        if len(fields) < 6 or not fields[0].startswith("tcp") or fields[5] != "LISTEN":
+            continue
+        address, _, port = fields[3].rpartition(".")
+        if not port.isdecimal() or int(port) not in ports:
+            continue
+        if address in {LOOPBACK, "::1"}:
+            continue
+        process = _PROCESS.search(line)
+        command, pid = process.groups() if process else ("unknown", "?")
+        if command == SERVE_PROCESS and int(port) in SERVE_HTTPS:
+            continue
+        host = f"[{address}]" if ":" in address else address
+        offenders.append(f"pid {pid} {command} {host}:{port}")
+    return offenders
 
 
 def _caddy_loopback(config: dict) -> bool:
@@ -168,12 +217,30 @@ def doctor(
         github_status = GitHub(repo).credential_status()
     except GitHubError:
         github_status = "other"
-    report(
-        "github",
-        github_status in {"ok", "not configured"},
-        github_status,
-        github_status,
-    )
+    if github_status == "rate limited":
+        # The API budget is shared with every gh user on this host; it must not block deploys.
+        print("github: rate limited (warning)")
+    else:
+        report(
+            "github",
+            github_status in {"ok", "not configured"},
+            github_status,
+            github_status,
+        )
+
+    try:
+        offenders = exposed_listeners(
+            _listen_table(),
+            listener_ports(manifests.values(), gateway_port(env), env).reserved,
+        )
+        report(
+            "TCP listeners",
+            not offenders,
+            "neenmachine ports bound to loopback only",
+            "not loopback: " + "; ".join(offenders),
+        )
+    except (OSError, subprocess.SubprocessError, ValueError):
+        report("TCP listeners", False, "", "could not read listeners")
 
     config = {}
     try:

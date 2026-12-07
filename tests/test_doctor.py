@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 from nm_core.pages import isolation_headers
 from nm_platform import cli
+from nm_platform.doctor import exposed_listeners
 from nm_platform.render import service_args
 
 HOST = "host.example.invalid"
@@ -68,6 +69,54 @@ def adapted_caddy(bind="127.0.0.1"):
             }
         },
     }
+
+
+@pytest.fixture(autouse=True)
+def no_listeners(monkeypatch):
+    monkeypatch.setattr("nm_platform.doctor._listen_table", lambda: "")
+
+
+# Recorded `netstat -anv -p tcp` rows (macOS 26); addresses are documentation values.
+NETSTAT_HEADER = """Active Internet connections (including servers)
+Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)          rxbytes      txbytes  rhiwat  shiwat          process:pid    state  options           gencnt    flags   flags1 usecnt rtncnt fltrs
+"""
+
+
+def netstat_row(proto, local, process):
+    return (
+        f"{proto}       0      0  {local:<22} *.*                    LISTEN"
+        f"                 0            0  131072  131072 {process:>20}  00100"
+        " 00000006 0000000000f5b0d9 00000000 00000800      1      0 000000"
+    )
+
+
+@pytest.mark.parametrize(
+    ("proto", "local", "process", "offender"),
+    [
+        ("tcp4", "127.0.0.1.8080", "caddy:42541", None),
+        ("tcp6", "::1.2019", "caddy:42541", None),
+        ("tcp4", "*.8080", "caddy:4715", "pid 4715 caddy *:8080"),
+        ("tcp46", "*.8102", "python3.14:3618", "pid 3618 python3.14 *:8102"),
+        ("tcp4", "100.64.0.7.8080", "caddy:9", "pid 9 caddy 100.64.0.7:8080"),
+        ("tcp4", "192.168.1.20.2019", "caddy:9", "pid 9 caddy 192.168.1.20:2019"),
+        (
+            "tcp6",
+            "fd7a:115c:a1e0::.8102",
+            "Google Chrome H:7",
+            "pid 7 Google Chrome H [fd7a:115c:a1e0::]:8102",
+        ),
+        ("tcp6", "*.443", "io.tailscale.ipn:2498", None),
+        ("tcp4", "100.64.0.7.10000", "io.tailscale.ipn:2498", None),
+        ("tcp6", "fd7a:115c:a1e0::.8443", "io.tailscale.ipn:2498", None),
+        ("tcp4", "*.8080", "io.tailscale.ipn:2498", "pid 2498 io.tailscale.ipn *:8080"),
+        ("tcp4", "*.3283", "ARDAgent:68236", None),
+        ("tcp4", "127.0.0.2.8080", "caddy:9", "pid 9 caddy 127.0.0.2:8080"),
+    ],
+)
+def test_exposed_listeners(proto, local, process, offender):
+    table = NETSTAT_HEADER + netstat_row(proto, local, process) + "\n"
+    ports = {443, 8443, 10000, 8080, 2019, 8102}
+    assert exposed_listeners(table, ports) == ([offender] if offender else [])
 
 
 def artifacts_fixture(repo):
@@ -372,6 +421,8 @@ def test_doctor_checks_artifacts_root(
         ("Achilles config", "Serve configuration: set ACHILLES_HOSTED_APP_PORT"),
         ("launch origin", "artifacts launch NM_PAGES_ORIGIN: missing or differs"),
         ("Caddy launch", "Caddy launch arguments: do not use checked Caddyfile"),
+        ("github rate limit", "github: rate limited (warning)"),
+        ("exposed listener", "TCP listeners: not loopback: pid 4715 caddy *:8181"),
     ],
 )
 def test_doctor_checks_serve_and_launch_agreement(
@@ -411,6 +462,13 @@ def test_doctor_checks_serve_and_launch_agreement(
         monkeypatch.setenv("NM_PAGES_ORIGIN", f"https://{HOST}:8081")
     elif drift == "Achilles config":
         monkeypatch.setenv("ACHILLES_HOSTED_APP_PORT", "")
+    elif drift == "github rate limit":
+        monkeypatch.setattr(
+            "nm_platform.doctor.GitHub.credential_status", lambda _: "rate limited"
+        )
+    elif drift == "exposed listener":
+        table = NETSTAT_HEADER + netstat_row("tcp4", "*.8181", "caddy:4715")
+        monkeypatch.setattr("nm_platform.doctor._listen_table", lambda: table)
     args = ["caddy", "run", "--config", str(config), "--adapter", "caddyfile"]
     if drift == "Caddy launch":
         args[3] = str(tmp_path / "other-caddyfile")
@@ -449,7 +507,7 @@ def test_doctor_checks_serve_and_launch_agreement(
         {"artifacts": artifacts},
         config,
         lambda: lambda name: (tmp_path / f"{name}.plist", "running"),
-    ) == (0 if drift is None else 1)
+    ) == (0 if drift in {None, "github rate limit"} else 1)
     output = capsys.readouterr().out
     assert diagnostic in output
     if drift is None:
