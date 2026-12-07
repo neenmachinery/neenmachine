@@ -137,7 +137,8 @@ code, kbd { font: .9em ui-monospace, 'SF Mono', Menlo, monospace; }
 :is(.sidebar, .site-menu) nav a[aria-current] .icon { color: var(--fg); }
 @media (hover: hover) { :is(.sidebar, .site-menu) nav a:hover:not([aria-current]) { background: var(--bg-hover); color: var(--fg); } }
 .site-menu nav { margin-bottom: 8px; }
-.site-menu .dialog-close { font-size: 14px; }
+/* The close button reads as one more row of the sheet, at the nav links' size. */
+.site-menu .dialog-close { font-size: inherit; }
 .revision { margin-top: auto; padding: 0 8px; color: var(--faint); font-size: 12px; }
 .revision code { font-size: 1em; }
 .sidebar .menu-button { display: none; }

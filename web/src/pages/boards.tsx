@@ -21,10 +21,20 @@ export function Component() {
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [olderError, setOlderError] = useState('')
   const createErrorRef = useRef<HTMLParagraphElement>(null)
+  const olderButton = useRef<HTMLButtonElement>(null)
+  const list = useRef<HTMLUListElement>(null)
+  // The count shown before an older page loaded: focus then moves from the button to the first new board, as in ListMore.
+  const resume = useRef<number | null>(null)
 
   useEffect(() => {
     if (createError) createErrorRef.current?.focus()
   }, [createError])
+  useEffect(() => {
+    const shown = resume.current
+    resume.current = null
+    const active = document.activeElement
+    if (shown !== null && (active === olderButton.current || active === document.body)) list.current?.querySelectorAll('a')[shown]?.focus()
+  }, [boards])
 
   async function submit(event: FormEvent) {
     event.preventDefault()
@@ -47,6 +57,7 @@ export function Component() {
     setOlderError('')
     try {
       const page = await listBoards(PAGE_SIZE, offset)
+      resume.current = boards.length
       setBoards((current) => {
         const ids = new Set(current.map((board) => board.id))
         return [...current, ...page.items.filter((board) => !ids.has(board.id))]
@@ -79,7 +90,7 @@ export function Component() {
           {boards.length === 0 ? (
             <p className="boards-empty">create a board to sketch with an agent</p>
           ) : (
-            <ul>
+            <ul ref={list}>
               {boards.map((board) => (
                 <li key={board.id}>
                   <ListRow to={`/board/${encodeURIComponent(board.id)}`}>
@@ -91,7 +102,7 @@ export function Component() {
             </ul>
           )}
           {boards.length < total && <div className="boards-older">
-            <Button onClick={loadOlder} busy={loadingOlder}>{loadingOlder ? 'loading…' : 'older boards'}</Button>
+            <Button ref={olderButton} onClick={loadOlder} busy={loadingOlder}>{loadingOlder ? 'loading…' : 'older boards'}</Button>
             <span>{boards.length} of {total}</span>
           </div>}
           {olderError && <p className="boards-error" role="alert">{olderError} try loading older boards again.</p>}
