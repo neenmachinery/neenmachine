@@ -120,7 +120,7 @@ if verification fails, roll back while the old copy is still intact: run `bin/nm
 
 ## publish pages
 
-agents publish with `nm-pages`, the served Python 3.11+ stdlib client at `/pages/cli`. it checks a bundle offline, previews it on loopback with the production response headers, and publishes or updates it through the API below. `publish` and `update` run `check` first and stop on errors; a directory is zipped without `.git`, `node_modules`, `__pycache__`, and `.DS_Store`.
+agents publish with `nm-pages`, the served Python 3.11+ stdlib client at `/pages/cli`. it checks a bundle offline, previews it on loopback with the production response headers, and publishes or updates it through the API below. `publish` and `update` run `check` first and stop on errors (`check` also refuses unedited template title and subtitle text); a directory is zipped without `.git`, `node_modules`, `__pycache__`, and `.DS_Store`.
 
 ```sh
 o=https://<machine>.<tailnet>.ts.net; curl -fsS "$o/pages/cli" -o ~/.local/bin/nm-pages && chmod 0755 ~/.local/bin/nm-pages && nm-pages configure "$o"
@@ -151,7 +151,7 @@ curl -fsS -X DELETE "$page"
 curl -fsS "$api/limits"
 ```
 
-artifacts startup requires `NM_PAGES_ORIGIN=https://<machine>.<tailnet>.ts.net:10000` with no trailing slash. publish a built ZIP or folder with `index.html` at its root; a standalone `.html` or `.htm` becomes `index.html`. use relative asset paths. authored `<base>`, root-absolute paths, server router fallback, and direct relative classic or module workers are unsupported. do not use external APIs, forms, popups, or persistent storage. only script and stylesheet loads from jsdelivr, unpkg, cdnjs, and esm.sh are allowed outside the pages origin.
+artifacts startup requires `NM_PAGES_ORIGIN=https://<machine>.<tailnet>.ts.net:10000` with no trailing slash. publish a built ZIP or folder with `index.html` at its root; a standalone `.html` or `.htm` becomes `index.html`. use relative asset paths. authored `<base>`, root-absolute paths, server router fallback, and direct relative classic or module workers are unsupported. do not use external APIs, forms, frames, popups (`target="_blank"` links do nothing), or persistent storage. limits: one file (and the uploaded ZIP) at most 100 MiB, one bundle at most 250 MiB, at most 2,000 files. only script and stylesheet loads from jsdelivr, unpkg, cdnjs, and esm.sh are allowed outside the pages origin.
 
 for a worker, resolve its module and assets against the document URL before passing them to a blob **classic** worker. do not set `{ type: 'module' }` on the worker:
 

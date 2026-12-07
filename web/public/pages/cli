@@ -15,7 +15,7 @@ import tempfile
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
-from unicodedata import category
+from unicodedata import category, is_normalized
 from urllib.error import HTTPError
 from urllib.parse import quote, unquote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -46,8 +46,28 @@ MAX_TEXT_CHARS = {"title": 200, "subtitle": 300, "author": 100, "source_ticket":
 MAX_INTEGERS = {"duration_sec": 24 * 60 * 60, "reading_time_min": 600}
 MANIFEST_KEYS = ("schema", *MAX_TEXT_CHARS, "kind", "cover", "tags", *MAX_INTEGERS)
 SNIFF_BYTES = 64
+_BASE = re.compile(rb"<base(?=[\t\n\f\r />])", re.IGNORECASE)
 
-CDN_HOSTS = {urlsplit(cdn).hostname for cdn in _CDNS.split()}
+
+def _valid_path(path: str) -> bool:
+    if any(category(char) in {"Cc", "Cf", "Cs"} for char in path):
+        return False
+    parts = path.split("/")
+    return (
+        len(path.encode("utf-8")) <= MAX_PATH_BYTES
+        and len(parts) <= MAX_PATH_SEGMENTS
+        and not any(part in {"", ".", ".."} for part in parts)
+        and "\\" not in path
+        and not re.search(r"%[0-9a-fA-F]{2}|^[A-Za-z]:", path)
+        and is_normalized("NFC", path)
+    )
+
+
+CDN_HOSTS = tuple(urlsplit(cdn).hostname for cdn in _CDNS.split())
+LIMITS = (
+    f"limits: {MAX_ASSET_BYTES // 1024**2} MiB per file, "
+    f"{MAX_SNAPSHOT_BYTES // 1024**2} MiB per bundle, {MAX_FILES} files"
+)
 SKIP_DIRS = {".git", "node_modules", "__pycache__", "__MACOSX"}
 SKIP_FILES = {".DS_Store"}
 PREVIEW_PREFIX = "/s/preview/"
@@ -155,7 +175,7 @@ def server(override):
                 "no server configured.",
                 "run 'nm-pages configure https://<machine>.<tailnet>.ts.net' or set NM_PAGES_SERVER.",
             ) from None
-        except (OSError, ValueError, KeyError, TypeError):
+        except OSError, ValueError, KeyError, TypeError:
             raise Failure(
                 2,
                 "invalid_config",
@@ -213,7 +233,7 @@ def api_error(response):
         exit_code, fix = 6, "check the artifacts service and retry."
     try:
         detail = json.loads(response.read()).get("detail")
-    except (ValueError, AttributeError, OSError, http.client.HTTPException):
+    except ValueError, AttributeError, OSError, http.client.HTTPException:
         detail = None
     return Failure(
         exit_code,
@@ -246,7 +266,7 @@ def request(base, method, path, *, body=None, content_type=None):
     except HTTPError as exc:
         with exc:
             raise api_error(exc) from None
-    except (OSError, http.client.HTTPException):
+    except OSError, http.client.HTTPException:
         raise Failure(
             6,
             "unreachable",
@@ -265,7 +285,7 @@ def multipart(fields, filename, data):
         )
     out.write(
         f'--{boundary}\r\nContent-Disposition: form-data; name="file"; '
-        f'filename="{quote(filename)}"\r\nContent-Type: application/zip\r\n\r\n'.encode()
+        f'filename="{filename}"\r\nContent-Type: application/zip\r\n\r\n'.encode()
     )
     out.write(data)
     out.write(f"\r\n--{boundary}--\r\n".encode())
@@ -282,42 +302,50 @@ class Entry:
         self.read = read
 
 
+def _dir_bundle(path):
+    files, problems = {}, []
+    for top, dirs, names in os.walk(path):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        for name in [*names, *[d for d in dirs if (Path(top) / d).is_symlink()]]:
+            full = Path(top) / name
+            rel = full.relative_to(path).as_posix()
+            if full.is_symlink():
+                problems.append(
+                    ("error", rel, "is a symlink; copy the file into the bundle")
+                )
+            elif name not in SKIP_FILES:
+                files[rel] = Entry(full.stat().st_size, full.read_bytes)
+    return files, problems
+
+
+def _zip_bundle(path):
+    try:
+        archive = ZipFile(path)
+    except OSError, BadZipFile:
+        raise Failure(
+            1, "invalid_zip", f"cannot read {path} as a ZIP.", "rebuild the ZIP."
+        ) from None
+    files = {}
+    for info in archive.infolist():
+        # orig_filename keeps the backslashes that ZipInfo rewrites, as the server sees them.
+        name = info.orig_filename
+        parts = name.split("/")
+        if name.endswith("/") or SKIP_DIRS & set(parts[:-1]) or parts[-1] in SKIP_FILES:
+            continue
+        files[name] = Entry(info.file_size, lambda info=info: archive.read(info))
+    return files, []
+
+
 def bundle(path):
     """Return ({bundle path: Entry}, problems), skipping what publish skips."""
     path = Path(path)
-    files, problems = {}, []
     if path.is_dir():
-        for top, dirs, names in os.walk(path):
-            links = [d for d in dirs if (Path(top) / d).is_symlink()]
-            dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and d not in links)
-            for name in names + links:
-                full = Path(top) / name
-                rel = full.relative_to(path).as_posix()
-                if full.is_symlink():
-                    problems.append(
-                        ("error", rel, "is a symlink; copy the file into the bundle")
-                    )
-                elif name not in SKIP_FILES:
-                    files[rel] = Entry(full.stat().st_size, full.read_bytes)
-        return files, problems
+        return _dir_bundle(path)
     suffix = path.suffix.lower()
     if path.is_file() and suffix in {".html", ".htm"}:
-        return {"index.html": Entry(path.stat().st_size, path.read_bytes)}, problems
+        return {"index.html": Entry(path.stat().st_size, path.read_bytes)}, []
     if path.is_file() and suffix == ".zip":
-        try:
-            archive = ZipFile(path)
-        except (OSError, BadZipFile):
-            raise Failure(
-                1, "invalid_zip", f"cannot read {path} as a ZIP.", "rebuild the ZIP."
-            ) from None
-        for info in archive.infolist():
-            parts = info.filename.split("/")
-            if info.is_dir() or SKIP_DIRS & set(parts[:-1]) or parts[-1] in SKIP_FILES:
-                continue
-            files[info.filename] = Entry(
-                info.file_size, lambda name=info.filename: archive.read(name)
-            )
-        return files, problems
+        return _zip_bundle(path)
     raise Failure(
         2,
         "invalid_path",
@@ -455,117 +483,173 @@ def manifest_check(files):
 
 
 class Refs(HTMLParser):
-    """Collect every URL an HTML file asks the browser to load."""
+    """Collect every URL an HTML file asks the browser to load, with its line."""
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.refs = []  # (tag, attrs, url)
-        self.css = []
-        self.base = False
+        self.refs = []  # (line, tag, attrs, url)
+        self.css = []  # (line, text)
+        self.texts = {}  # text of the first <title> and <h1>
+        self.blank = []  # lines with target="_blank"
         self.videos = []
         self._video = None
-        self._style = False
+        self._open = None
 
     def handle_starttag(self, tag, attrs):
+        line = self.getpos()[0]
         attrs = {key: value or "" for key, value in attrs}
-        if tag == "base":
-            self.base = True
-            return
         if tag == "video":
             self._video = {"crossorigin": "crossorigin" in attrs, "track": False}
             self.videos.append(self._video)
         elif tag == "track" and self._video is not None:
             self._video["track"] = True
-        elif tag == "style":
-            self._style = True
+        elif tag == "style" or (tag in {"title", "h1"} and tag not in self.texts):
+            self._open = tag
+            self.texts.setdefault(tag, "")
+        if attrs.get("target", "").lower() == "_blank":
+            self.blank.append(line)
         # shortcut: srcset and JS imports are not checked; add them if agents trip on them.
         for name in ("src", "href", "poster"):
             if name in attrs:
-                self.refs.append((tag, attrs, attrs[name]))
+                self.refs.append((line, tag, attrs, attrs[name]))
         if "style" in attrs:
-            self.css.append(attrs["style"])
+            self.css.append((line, attrs["style"]))
 
     def handle_endtag(self, tag):
         if tag == "video":
             self._video = None
-        elif tag == "style":
-            self._style = False
+        elif tag == self._open:
+            self._open = None
 
     def handle_data(self, data):
-        if self._style:
-            self.css.append(data)
+        if self._open == "style":
+            self.css.append((self.getpos()[0], data))
+        elif self._open:
+            self.texts[self._open] += data
 
 
 _CSS_URL = re.compile(r"""url\(\s*(['"]?)(.*?)\1\s*\)""", re.IGNORECASE | re.DOTALL)
 _FONT = re.compile(r"\.(woff2?|ttf|otf|eot)$", re.IGNORECASE)
 _FONT_CSS = re.compile(r"font|katex|icon", re.IGNORECASE)
-_ALLOWED = "cdn.jsdelivr.net, unpkg.com, cdnjs.cloudflare.com, esm.sh"
+_NO_LOAD_RELS = {"preconnect", "dns-prefetch", "canonical"}
+_FONT_BLOCKED = "is blocked (font-src allows only the pages origin and data:)"
+
+
+def external_problem(tag, attrs, url, parts):
+    """(level, message) for a URL on another host, or None when it will load."""
+    host = parts.hostname or url
+    if (
+        tag in {"script", "link"}
+        and parts.scheme.lower() == "https"
+        and host in CDN_HOSTS
+    ):
+        if "stylesheet" in attrs.get("rel", "").lower() and _FONT_CSS.search(url):
+            return (
+                "warning",
+                f"fonts this stylesheet loads from {host} {_FONT_BLOCKED}; bundle the font files",
+            )
+        return None
+    if tag == "css" and _FONT.search(parts.path):
+        return ("error", f"font from {host} {_FONT_BLOCKED}; bundle the font file")
+    return (
+        "error",
+        f"{url!r} loads from external host {host}, which is blocked; bundle the file "
+        + f"(scripts and styles may load only from {', '.join(CDN_HOSTS)})",
+    )
 
 
 def ref_problem(files, source, tag, attrs, url):
-    """One problem for a URL in `source`, or None when it will load."""
+    """(level, message) for a URL in `source`, or None when it will load."""
     url = url.strip()
     if not url or url.startswith("#"):
         return None
-    parts = urlsplit(url)
-    scheme = parts.scheme.lower()
-    if scheme in {"data", "blob", "mailto", "tel", "javascript", "about"}:
-        return None
-    if scheme or url.startswith("//"):
-        if tag == "a":
-            return None
-        host = parts.hostname or url
-        if tag in {"script", "link"} and scheme == "https" and host in CDN_HOSTS:
-            if "stylesheet" in attrs.get("rel", "").lower() and _FONT_CSS.search(url):
-                return (
-                    "warning",
-                    source,
-                    (
-                        f"fonts this stylesheet loads from {host} are blocked "
-                        "(font-src allows only the pages origin and data:); bundle the font files"
-                    ),
-                )
-            return None
-        if tag == "css" and _FONT.search(parts.path):
-            return (
-                "error",
-                source,
-                (
-                    f"font from {host} is blocked (font-src allows only the pages origin "
-                    "and data:); bundle the font file"
-                ),
-            )
+    if tag in {"iframe", "frame", "embed"}:
         return (
             "error",
-            source,
-            (
-                f"{url!r} loads from external host {host}, which is blocked; bundle the file"
-                f" (scripts and styles may load only from {_ALLOWED})"
-            ),
+            f"<{tag}> is blocked (the page sandbox allows no frames or embeds); link to it or inline its content",
         )
+    parts = urlsplit(url)
+    if parts.scheme.lower() in {"data", "blob", "mailto", "tel", "javascript", "about"}:
+        return None
+    if tag == "link" and _NO_LOAD_RELS & set(attrs.get("rel", "").lower().split()):
+        return None
+    if parts.scheme or url.startswith("//"):
+        return None if tag == "a" else external_problem(tag, attrs, url, parts)
     if url.startswith("/"):
         return (
             "error",
-            source,
-            (
-                f"{url!r} is root-absolute and breaks under the page link; use a relative "
-                f"path such as {url.lstrip('/')!r}"
-            ),
+            f"{url!r} is root-absolute and breaks under the page link; use a relative path such as {url.lstrip('/')!r}",
         )
+    if not parts.path:  # query only: the same document
+        return None
     target = posixpath.normpath(
         posixpath.join(posixpath.dirname(source), unquote(parts.path))
     )
     if target == ".." or target.startswith("../"):
-        return ("error", source, f"{url!r} points outside the bundle root")
-    if parts.path.endswith("/") or target == ".":
-        target = posixpath.join(target, "index.html").removeprefix("./")
-    if target not in files:
+        return ("error", f"{url!r} points outside the bundle root")
+    if target == ".":
+        target = "index.html"  # delivery maps only the bundle root to index.html
+    elif parts.path.endswith("/"):
         return (
             "error",
-            source,
-            f"{url!r} is missing from the bundle (expected {target}); add the file or fix the path",
+            f"{url!r} is a directory link, which does not resolve on the pages origin; link to {parts.path + 'index.html'!r}",
+        )
+    if target not in files:
+        expected = "" if target == url else f" (expected {target})"
+        return (
+            "error",
+            f"{url!r} is missing from the bundle{expected}; add the file or fix the path",
         )
     return None
+
+
+def html_problems(files, path):
+    """(problems, texts) for one HTML file; texts holds its <title> and <h1>."""
+    raw = files[path].read()
+    problems = []
+    # Same byte scan as the server: any "<base", even inside comments or strings.
+    if match := _BASE.search(raw.replace(b"\0", b"")):
+        line = raw.replace(b"\0", b"")[: match.start()].count(b"\n") + 1
+        problems.append(
+            (
+                "error",
+                f"{path}:{line}",
+                "<base> is not allowed; remove it and use relative paths",
+            )
+        )
+    refs = Refs()
+    refs.feed(raw.decode("utf-8", "replace"))
+    refs.close()
+    if any(v["track"] and not v["crossorigin"] for v in refs.videos):
+        problems.append(
+            (
+                "error",
+                path,
+                '<video> has a <track> but no crossorigin; add crossorigin="anonymous" or captions will not load',
+            )
+        )
+    for line in refs.blank:
+        problems.append(
+            (
+                "warning",
+                f"{path}:{line}",
+                'target="_blank" does nothing in the page sandbox (no popups); remove it so the link opens in place',
+            )
+        )
+    for line, tag, attrs, url in refs.refs:
+        if found := ref_problem(files, path, tag, attrs, url):
+            problems.append((found[0], f"{path}:{line}", found[1]))
+    return problems + css_problems(files, path, refs.css), refs.texts
+
+
+def css_problems(files, path, blocks):
+    problems = []
+    for start, text in blocks:
+        for match in _CSS_URL.finditer(text):
+            if found := ref_problem(files, path, "css", {}, match[2]):
+                line = start + text[: match.start()].count("\n")
+                problems.append((found[0], f"{path}:{line}", found[1]))
+    return problems
 
 
 def check_bundle(files, problems=()):
@@ -590,49 +674,68 @@ def check_bundle(files, problems=()):
                     f"is {entry.size} bytes; one file may be at most {MAX_ASSET_BYTES}",
                 )
             )
-        if len(path.encode()) > MAX_PATH_BYTES or path.count("/") >= MAX_PATH_SEGMENTS:
+        if not _valid_path(path):
             problems.append(
                 (
                     "error",
                     path,
-                    f"path exceeds {MAX_PATH_BYTES} bytes or {MAX_PATH_SEGMENTS} segments",
+                    f"is not a safe bundle path; rename it without %XX escapes, backslashes, drive letters, empty or . or .. segments, or control characters, in NFC form, within {MAX_PATH_BYTES} bytes and {MAX_PATH_SEGMENTS} segments",
                 )
             )
-    problems += manifest_check(files)[0]
+        elif any(part.startswith(".") for part in path.split("/")):
+            problems.append(
+                (
+                    "warning",
+                    path,
+                    "is a dotfile and will be published; delete it if it holds secrets",
+                )
+            )
+    found, fields = manifest_check(files)
+    problems += found
+    titles = {}
     for path in sorted(files):
-        suffix = PurePosixPath(path).suffix.lower()
-        if suffix in {".html", ".htm"}:
-            refs = Refs()
-            refs.feed(files[path].read().decode("utf-8", "replace"))
-            refs.close()
-            if refs.base:
-                problems.append(
-                    (
-                        "error",
-                        path,
-                        "<base> is not allowed; remove it and use relative paths",
-                    )
-                )
-            if any(v["track"] and not v["crossorigin"] for v in refs.videos):
-                problems.append(
-                    (
-                        "error",
-                        path,
-                        (
-                            '<video> has a <track> but no crossorigin; add crossorigin="anonymous" '
-                            "or captions will not load"
-                        ),
-                    )
-                )
-            found = [ref_problem(files, path, *ref) for ref in refs.refs]
-            css = refs.css
-        elif suffix == ".css":
-            found, css = [], [files[path].read().decode("utf-8", "replace")]
+        if PurePosixPath(path).suffix.lower() in {".html", ".htm"}:
+            found, texts = html_problems(files, path)
+            titles = texts if path == "index.html" else titles
+        elif path.endswith(".css"):
+            found = css_problems(
+                files, path, [(1, files[path].read().decode("utf-8", "replace"))]
+            )
         else:
             continue
-        urls = [m[2] for text in css for m in _CSS_URL.finditer(text)]
-        found += [ref_problem(files, path, "css", {}, url) for url in urls]
-        problems += [p for p in dict.fromkeys(found) if p]
+        problems += found
+    index = (
+        files["index.html"].read().decode("utf-8", "replace")
+        if "index.html" in files
+        else ""
+    )
+    return problems + title_problems(index, titles, fields)
+
+
+def title_problems(index, texts, fields):
+    """Template placeholders left in place, and titles that disagree."""
+    left = [p for p in PLACEHOLDERS if p in index or p in fields.values()]
+    problems = [
+        (
+            "error",
+            "",
+            f"the template text {text!r} is still in place; write this page's own title and subtitle in index.html and page.json",
+        )
+        for text in sorted(left)
+    ]
+    shown = {
+        " ".join(t.split())
+        for t in (texts.get("title"), texts.get("h1"), fields.get("title"))
+        if t is not None
+    }
+    if len(shown) > 1:
+        problems.append(
+            (
+                "warning",
+                "index.html",
+                "the <title>, <h1>, and page.json title differ; make them match",
+            )
+        )
     return problems
 
 
@@ -666,7 +769,8 @@ def checked(path):
         raise Failure(
             1,
             "check_failed",
-            "the bundle has problems:\n  " + "\n  ".join(problem_lines(report)) + "\n",
+            "the bundle has problems:\n  "
+            + "\n  ".join([*problem_lines(report), LIMITS]),
             "fix each problem, then run 'nm-pages check PATH' until it passes.",
             extra={"problems": report["problems"]},
         )
@@ -688,14 +792,15 @@ def upload(base, method, endpoint, path, files, fields):
             f"the zipped bundle is {len(data)} bytes; the limit is {MAX_ARCHIVE_BYTES}.",
             "remove or compress large files.",
         )
-    name = f"{Path(path).resolve().stem or 'page'}.zip"
+    stem = Path(path).resolve().stem or "page"
+    # The server uses the raw filename as the default title; keep the header well-formed.
+    name = stem.replace('"', "'").replace("\r", " ").replace("\n", " ") + ".zip"
     body, content_type = multipart(fields, name, data)
     return request(base, method, endpoint, body=body, content_type=content_type)
 
 
 def publish(base, path, title):
     files = checked(path)
-    title = title if title is not None else manifest_check(files)[1].get("title")
     fields = {} if title is None else {"title": title}
     return upload(base, "POST", "", path, files, fields)
 
@@ -852,12 +957,12 @@ def preview(path, port):
 STYLE = """:root {
   color-scheme: light dark;
   --bg: #fbfbfa; --fg: #1c1c1e; --muted: #66666c; --line: #e2e2df;
-  --card: #ffffff; --accent: #2557d6;
+  --card: #ffffff; --accent: #2557d6; --control: #8a8a90;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #141416; --fg: #ececee; --muted: #9b9ba3; --line: #2d2d31;
-    --card: #1c1c1f; --accent: #86a8ff;
+    --card: #1c1c1f; --accent: #86a8ff; --control: #6e6e75;
   }
 }
 * { box-sizing: border-box; }
@@ -866,13 +971,16 @@ body {
   font: 17px/1.65 system-ui, -apple-system, "Segoe UI", sans-serif;
   -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
 }
-main { max-width: 46rem; margin: 0 auto; padding: 3rem 1.25rem 5rem; }
+/* A 34rem text column sets about 70 characters per line; .wide breaks out to 52rem. */
+main { max-width: 36.5rem; margin: 0 auto; padding: 3rem 1.25rem 5rem; overflow-wrap: anywhere; }
+.wide { --w: min(100vw - 2.5rem, 52rem); width: var(--w); margin-inline: calc((var(--w) - 100%) / -2); }
 h1 { font-size: clamp(1.8rem, 5vw, 2.5rem); line-height: 1.15; letter-spacing: -0.015em; margin: 0 0 0.5rem; text-wrap: balance; }
 h2 { font-size: 1.25rem; line-height: 1.3; margin: 2.75rem 0 0.5rem; }
 p { margin: 0 0 1rem; text-wrap: pretty; }
 .subtitle { color: var(--muted); font-size: 1.125rem; margin-bottom: 2.25rem; }
 a { color: var(--accent); text-underline-offset: 0.15em; }
 code { font: 0.9em ui-monospace, SFMono-Regular, Menlo, monospace; }
+pre { overflow-x: auto; overflow-wrap: normal; }
 figure { margin: 2rem 0; }
 figcaption { color: var(--muted); font-size: 0.9rem; margin-top: 0.5rem; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 1rem 1.25rem; }
@@ -880,21 +988,30 @@ figcaption { color: var(--muted); font-size: 0.9rem; margin-top: 0.5rem; }
 button, input { font: inherit; color: inherit; }
 button {
   min-height: 44px; padding: 0.4rem 0.85rem; font-size: 0.95rem; cursor: pointer;
-  background: var(--card); border: 1px solid var(--line); border-radius: 6px;
+  background: var(--card); border: 1px solid var(--control); border-radius: 6px;
 }
-button:hover { border-color: var(--muted); }
+button:hover { border-color: var(--fg); }
+button:active { background: var(--line); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-th, td { text-align: left; padding: 0.55rem 0.75rem; border-bottom: 1px solid var(--line); }
+th, td { text-align: left; white-space: nowrap; padding: 0.55rem 0.75rem; border-bottom: 1px solid var(--line); }
+th:not(:first-child), td:not(:first-child) { text-align: right; }
+tr:last-child td { border-bottom: 0; }
 th { color: var(--muted); font-size: 0.85rem; font-weight: 600; }
-.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 0.75rem; margin: 1.5rem 0; }
-.stats strong { display: block; font-size: 1.6rem; font-variant-numeric: tabular-nums; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(6rem, 1fr)); gap: 0.75rem; margin: 1.5rem 0; }
+.stats .card { padding: 0.75rem 0.9rem; }
+.stats strong { display: block; font-size: clamp(1.25rem, 5vw, 1.6rem); font-variant-numeric: tabular-nums; }
 .stats span { color: var(--muted); font-size: 0.9rem; }
 video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: 6px; }
 .chapters { display: flex; flex-wrap: wrap; gap: 0.5rem; list-style: none; padding: 0; margin: 1rem 0 0; }
-.chapters span { color: var(--muted); font-variant-numeric: tabular-nums; margin-right: 0.4rem; }
+.chapters span { color: var(--muted); font-variant-numeric: tabular-nums; }
+.chapters [aria-current="true"] { border-color: var(--accent); color: var(--accent); }
 input[type="range"] { width: 100%; min-height: 44px; accent-color: var(--accent); }
+input[type="range"]:focus-visible { outline-offset: 0; border-radius: 6px; }
+output { font-weight: 600; font-variant-numeric: tabular-nums; }
 svg { display: block; width: 100%; height: auto; }
+/* SVG text scales with the figure; the cap keeps labels between about 14 and 18 px. */
+figure svg { max-width: 28rem; margin: 0 auto; }
 """
 
 HEAD = """<!doctype html>
@@ -970,12 +1087,12 @@ TEMPLATES = {
         )
         + """<p>Start with the question the reader has. Keep paragraphs short and concrete.</p>
 <figure>
-<svg viewBox="0 0 400 160" role="img" aria-label="Two boxes joined by an arrow">
+<svg viewBox="0 30 400 100" role="img" aria-label="Two boxes joined by an arrow">
 <rect x="20" y="40" width="130" height="80" rx="6" fill="none" stroke="currentColor"/>
 <rect x="250" y="40" width="130" height="80" rx="6" fill="none" stroke="currentColor"/>
 <path d="M160 80h80m-10-6 10 6-10 6" fill="none" stroke="currentColor"/>
-<text x="85" y="86" text-anchor="middle" fill="currentColor" font-size="14">cause</text>
-<text x="315" y="86" text-anchor="middle" fill="currentColor" font-size="14">effect</text>
+<text x="85" y="86" text-anchor="middle" fill="currentColor" font-size="16">cause</text>
+<text x="315" y="86" text-anchor="middle" fill="currentColor" font-size="16">effect</text>
 </svg>
 <figcaption>Replace with a diagram of the idea.</figcaption>
 </figure>
@@ -999,39 +1116,53 @@ TEMPLATES = {
         "index.html": HEAD.format(
             title="Lesson title", subtitle="One sentence on what this lesson shows."
         )
-        + """<video id="lesson" playsinline controls preload="metadata" crossorigin="anonymous" poster="poster.png">
+        + """<video id="lesson" class="wide" playsinline controls preload="metadata" crossorigin="anonymous" poster="poster.png">
 <source src="lesson.mp4" type="video/mp4">
 <track kind="captions" src="captions.vtt" srclang="en" label="English" default>
 </video>
+<!-- Set each data-time and shown time to the chapter start in your render (the stub clip is 1 s). -->
 <ol class="chapters" aria-label="Chapters">
-<li><button type="button" data-time="0"><span>0:00</span>Introduction</button></li>
-<li><button type="button" data-time="2"><span>0:02</span>Main idea</button></li>
-<li><button type="button" data-time="4"><span>0:04</span>Pause and ponder</button></li>
+<li><button type="button" data-time="0"><span>0:00</span> Introduction</button></li>
+<li><button type="button" data-time="0.3"><span>0:00.3</span> Main idea</button></li>
+<li><button type="button" data-time="0.6"><span>0:00.6</span> Pause and ponder</button></li>
 </ol>
 <h2>What to notice</h2>
 <p>Summarize what the animation shows and the one step worth replaying.</p>
 </main>
 <script>
 const video = document.getElementById('lesson')
-for (const button of document.querySelectorAll('[data-time]')) {
+const chapters = [...document.querySelectorAll('[data-time]')]
+for (const button of chapters) {
   button.addEventListener('click', () => {
-    video.currentTime = Number(button.dataset.time)
+    // Land just past the start: on a cue boundary Chromium keeps showing the previous caption.
+    video.currentTime = Number(button.dataset.time) + 0.01
     video.play()
   })
 }
+const markChapter = () => {
+  const current = chapters.findLast((button) => Number(button.dataset.time) <= video.currentTime)
+  for (const button of chapters) {
+    if (button === current) button.setAttribute('aria-current', 'true')
+    else button.removeAttribute('aria-current')
+  }
+}
+video.addEventListener('timeupdate', markChapter)
+video.addEventListener('seeked', markChapter)
+markChapter()
 </script>
 </body>
 </html>
 """,
-        "captions.vtt": "WEBVTT\n\n00:00.000 --> 00:02.000\nReplace with the narration for this part.\n",
+        "captions.vtt": "WEBVTT\n\n00:00.000 --> 00:01.000\nReplace with the narration for this part.\n",
         "lesson.mp4": STUB_MP4,
         "poster.png": STUB_PNG,
         "page.json": page_json(
             title="Lesson title",
             subtitle="One sentence on what this lesson shows.",
-            kind="video",
+            kind="lesson",
             cover="poster.png",
             tags=["manim"],
+            duration_sec=1,
         ),
     },
     "interactive": {
@@ -1040,12 +1171,13 @@ for (const button of document.querySelectorAll('[data-time]')) {
             subtitle="Move the slider to see how the output changes.",
         )
         + """<div class="card">
-<label for="input">Input: <output id="value">5</output></label>
+<label for="input">Input: <span id="value">5</span></label>
 <input id="input" type="range" min="0" max="10" step="1" value="5">
-<svg viewBox="0 0 400 120" role="img" aria-label="Bar showing the squared input">
-<rect id="bar" x="0" y="40" height="40" rx="4" fill="currentColor"/>
+<svg viewBox="0 0 400 24" role="img" aria-label="Bar showing the squared input">
+<rect x="0" y="11.5" width="400" height="1" style="fill: var(--line)"/>
+<rect id="bar" x="0" y="4" height="16" rx="3" style="fill: var(--accent)"/>
 </svg>
-<p>Output: <strong id="result"></strong></p>
+<p>Output: <output id="result" for="input" aria-live="polite"></output></p>
 </div>
 <h2>What is happening</h2>
 <p>Explain the rule the widget applies and what to try.</p>
@@ -1084,7 +1216,7 @@ render()
 <h2>Summary</h2>
 <p>Lead with the finding, then the evidence.</p>
 <h2>Results</h2>
-<div class="card flush">
+<div class="card flush wide">
 <table>
 <thead><tr><th>Case</th><th>Before</th><th>After</th></tr></thead>
 <tbody><tr><td>Example</td><td>0</td><td>0</td></tr></tbody>
@@ -1107,6 +1239,12 @@ render()
 }
 for _template in TEMPLATES.values():
     _template["style.css"] = STYLE
+# check refuses a page that still shows these.
+PLACEHOLDERS = {
+    json.loads(t["page.json"])[key]
+    for t in TEMPLATES.values()
+    for key in ("title", "subtitle")
+}
 
 
 def init(kind, target):
@@ -1124,7 +1262,23 @@ def init(kind, target):
             (target / name).write_bytes(content)
         else:
             (target / name).write_text(content, encoding="utf-8")
-    return {"created": str(target), "kind": kind, "files": sorted(TEMPLATES[kind])}
+    steps = [
+        "write the real title, subtitle, and text in index.html and page.json",
+        f"nm-pages check {target}",
+        f"nm-pages preview {target}",
+        f"nm-pages publish {target}",
+    ]
+    if kind == "manim-lesson":
+        steps.insert(
+            0,
+            "render with manim on this machine; replace lesson.mp4, poster.png, and captions.vtt; set the chapter times and duration_sec",
+        )
+    return {
+        "created": str(target),
+        "kind": kind,
+        "files": sorted(TEMPLATES[kind]),
+        "next": steps,
+    }
 
 
 # ---- main ----
@@ -1161,9 +1315,15 @@ def human(args, result):
         lines = problem_lines(result)
         if result["ok"]:
             lines.append(f"ok: {result['files']} files, {result['bytes']} bytes")
+        else:
+            errors = sum(p["level"] == "error" for p in result["problems"])
+            lines.append(f"failed: {errors} error(s); {LIMITS}")
         return "\n".join(lines)
     if command == "init":
-        return f"created {result['kind']} page in {result['created']}"
+        steps = [f"  {n}. {step}" for n, step in enumerate(result["next"], 1)]
+        return "\n".join(
+            [f"created {result['kind']} page in {result['created']}", "next:", *steps]
+        )
     if command == "preview":
         return f"stopped {result['stopped']}"
     if command == "delete":
@@ -1195,7 +1355,11 @@ def main():
         if json_mode:
             print(json.dumps(exc.error))
         else:
-            print(f"nm-pages: {exc.error['detail']} fix: {exc.fix}", file=sys.stderr)
+            detail = exc.error["detail"]
+            sep = (
+                "\n  " if "\n" in detail else " "
+            )  # multi-line: fix aligns with the problems
+            print(f"nm-pages: {detail}{sep}fix: {exc.fix}", file=sys.stderr)
         return exc.exit_code
     return 0
 
