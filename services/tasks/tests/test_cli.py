@@ -16,6 +16,7 @@ from unittest.mock import patch
 from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
 
+import pytest
 from nm_core.manifest import LOOPBACK, discover
 from nm_platform.render import caddyfile
 
@@ -1058,12 +1059,13 @@ class TestCLI(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("caddy"), "requires the Caddy binary")
-def test_exact_cli_file_path_beats_spa_fallback(tmp_path):
+@pytest.mark.parametrize("route", ["tasks", "sync"])
+def test_exact_cli_file_path_beats_spa_fallback(tmp_path, route):
     dist = tmp_path / "web/dist"
-    (dist / "tasks").mkdir(parents=True)
+    (dist / route).mkdir(parents=True)
     # Stage the public file at the location Vite copies it, with a SPA fallback.
-    script = CLI.read_bytes()
-    (dist / "tasks/cli").write_bytes(script)
+    script = (ROOT / "web/public" / route / "cli").read_bytes()
+    (dist / route / "cli").write_bytes(script)
     html = b"<!doctype html><title>SPA fallback</title>"
     (dist / "index.html").write_bytes(html)
     sockets = [socket.socket() for _ in range(3)]
@@ -1083,7 +1085,7 @@ def test_exact_cli_file_path_beats_spa_fallback(tmp_path):
     with patch.dict(os.environ, env):
         config.write_text(caddyfile(discover(ROOT), gateway_port, tmp_path))
     log = tmp_path / "caddy.log"
-    base = f"http://{LOOPBACK}:{gateway_port}/tasks"
+    base = f"http://{LOOPBACK}:{gateway_port}/{route}"
     opener = build_opener(ProxyHandler({}))
     with (
         log.open("wb") as output,
