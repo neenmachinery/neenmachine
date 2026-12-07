@@ -1380,7 +1380,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .tasks-view-trigger { position: relative; flex: none; }
   .tasks-view-prefix { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .tasks .filter-bar .search-field { flex: 1 1 7rem; order: 0; }
-  .tasks .filter-bar .search-field .input { width: 100%; min-width: 0; }
+  .tasks .filter-bar .search-field .input { min-width: 0; }
   .tasks-project-filter, .tasks-ticket-choices { flex: 1 1 100%; }
   .tasks-project-filter :is(.choice-trigger, .choice-input-group) { width: 100%; }
   .tasks-project-filter .choice-value { white-space: normal; overflow-wrap: anywhere; text-align: start; }

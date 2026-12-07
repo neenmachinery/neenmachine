@@ -153,8 +153,9 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   // When the panel closes (close, escape or browser back), focus returns to its row if focus was
   // in the sheet or the panel (it falls to the body when the panel goes away), or on the list column itself (a click
   // on the list's empty space, or a row click in Safari, focuses the column).
+  // A layout effect, so focus lands on the row in the commit that removes the panel, not one task later.
   const shown = useRef(selected)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const previous = shown.current
     shown.current = selected
     const onPhone = window.matchMedia(phone).matches

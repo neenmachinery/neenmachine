@@ -146,8 +146,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       await page.keyboard.press('Escape')
       await page.waitForURL(`${base}/tasks`)
       await panel.waitFor({ state: 'hidden' })
-      // ListDetail restores focus in an effect, up to a frame after the panel leaves the DOM.
-      assert.ok(await row.evaluate(node => document.activeElement === node || new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(document.activeElement === node))))), `${mode}: second Escape restores row`)
+      assert.ok(await row.evaluate(node => document.activeElement === node), `${mode}: second Escape restores row`)
       await settle()
       await row.press('Enter')
       await panel.getByRole('button', { name: 'edit', exact: true }).click()
