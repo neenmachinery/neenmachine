@@ -4,7 +4,7 @@ from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
-from nm_core.db import connect
+from nm_core.db import connect, transaction
 from nm_core.errors import SafeError
 from nm_core.github import GitHubError
 
@@ -38,7 +38,7 @@ def run_poll(
         last_id = db.execute("SELECT coalesce(max(id), 0) FROM events").fetchone()[0]
         try:
             events, cursor = poll(cursor)
-            with db:
+            with transaction(db, write=True):
                 store.upsert_events(db, events)
                 db.execute(
                     """
@@ -48,7 +48,7 @@ def run_poll(
                     (cursor, started, utc_timestamp(datetime.now(UTC)), source),
                 )
         except NotConfigured:
-            with db:
+            with transaction(db, write=True):
                 db.execute(
                     "UPDATE source_state SET last_polled_at = ?, status = 'not_configured', error = NULL WHERE name = ?",
                     (started, source),
@@ -58,7 +58,7 @@ def run_poll(
             error = (
                 str(exc) if isinstance(exc, GitHubError) else f"{source} poll failed"
             )
-            with db:
+            with transaction(db, write=True):
                 db.execute(
                     "UPDATE source_state SET last_polled_at = ?, status = 'failed', error = ? WHERE name = ?",
                     (started, error, source),

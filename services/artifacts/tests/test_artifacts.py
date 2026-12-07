@@ -294,6 +294,31 @@ def test_folder_conflicts_and_moves(artifacts):
     assert client.delete(url).status_code == 200
 
 
+def test_exclude_drops_a_folder_subtree_from_listings(artifacts):
+    client, _ = artifacts
+    scratch = create_folder(client, "scratch")
+    parent = scratch["id"]
+    for name in "mab":
+        parent = create_folder(client, name, parent)["id"]
+    for folder in (scratch["id"], parent):
+        response = client.post(
+            _FILES, params={"folder": folder}, files={"file": ("s", b"s")}
+        )
+        assert response.status_code == 201
+    kept = [upload(client, "two", b"2"), upload(client, "one", b"1")][::-1]
+    listing = client.get(_FILES, params={"exclude": scratch["id"]}).json()
+    assert (listing["items"], listing["total"]) == (kept, 2)
+    everywhere = {"everywhere": "1", "q": "s", "exclude": scratch["id"]}
+    assert client.get(_FILES, params=everywhere).json()["total"] == 0
+
+    gone = create_folder(client, "gone")
+    assert client.delete(f"{_FOLDERS}/{gone['id']}").status_code == 200
+    for exclude in ("0" * 32, gone["id"]):
+        response = client.get(_FILES, params={"exclude": exclude})
+        assert response.status_code == 404
+        assert response.json() == {"detail": "Folder not found"}
+
+
 @pytest.mark.parametrize("extra_columns", [False, True], ids=["current", "additive"])
 def test_upload_and_move_between_folders(artifacts, extra_columns):
     client, root = artifacts

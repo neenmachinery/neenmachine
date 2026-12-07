@@ -222,7 +222,7 @@ class RenderQuery(BaseModel, extra="forbid"):
 
 
 @app.get("/board/healthz")
-def healthz():
+async def healthz():
     return {"status": "ok"}
 
 
