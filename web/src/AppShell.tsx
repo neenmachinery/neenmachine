@@ -1,11 +1,11 @@
 import { Dialog, openDialog } from './Dialog'
 import { Popover } from '@base-ui/react/popover'
-import { Fragment, type MouseEvent, type PointerEvent, type ReactElement, type ReactNode, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { Fragment, type MouseEvent, type PointerEvent, type ReactElement, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useLocation, useMatch, useNavigate, useNavigation, useNavigationType, useSearchParams } from 'react-router'
 import { type intentPrefetch, useIntent } from './intentPrefetch'
 import { ariaKeys, caps, mac, type Shortcut, shortcuts } from './shortcuts'
 import { Toaster } from 'sonner'
-import { Combobox, composing, type ChoiceOption, Glyph, Icon, IconButton, type IconName, ignoreHotkey, LinkButton, ListRow, Tooltip, underModal, useFinderColumns } from './ui'
+import { Combobox, composing, type ChoiceOption, Glyph, Icon, IconButton, type IconName, ignoreHotkey, LinkButton, ListRow, Tooltip, underModal, useDesktop, useFinderColumns } from './ui'
 
 // localStorage that may throw (blocked site data): reads give null, writes are skipped.
 const stored = (key: string) => {
@@ -105,12 +105,6 @@ const collapsedKey = 'nm.sidebar-collapsed'
 // The frame around every page: a sidebar with the nav, and the page beside it. On a desktop the sidebar
 // can be resized from its right edge and collapsed to an icon rail (button or `[`).
 // At phone width the sidebar is a top bar whose menu button opens the nav.
-const desktopQuery = () => window.matchMedia('(min-width: 701px)')
-const onDesktopChange = (change: () => void) => {
-  const query = desktopQuery()
-  query.addEventListener('change', change)
-  return () => query.removeEventListener('change', change)
-}
 type NavPage = { path: string; name: string; icon: IconName; observe: ReturnType<typeof intentPrefetch> }
 
 // The collapsed rail hides the label visually, so the tooltip names the link; expanded, the label is visible.
@@ -127,7 +121,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
   const [palette, setPalette] = useState(false)
   const [collapsed, setCollapsed] = useState(() => stored(collapsedKey) === '1')
   // The rail exists only on a desktop; at phone width the menu shows the labels, so no tooltips.
-  const desktop = useSyncExternalStore(onDesktopChange, () => desktopQuery().matches)
+  const desktop = useDesktop()
   const sidebar = useRef<HTMLElement>(null)
   const shortcutMenu = useRef<HTMLButtonElement>(null)
   const { pathname, key } = useLocation()

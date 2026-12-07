@@ -154,6 +154,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         const url = new URL(response.url())
         return url.pathname === '/tasks/api/tickets' && url.searchParams.getAll('label').join(',') === 'alpha,alpha'
       })
+      // At phone width the ticket filters sit in the filters sheet.
+      if (width <= 700) await press(page.getByRole('button', { name: /^filters/ }))
       const labels = page.getByRole('searchbox', { name: 'label', exact: true })
       await labels.fill('alpha, alpha')
       await labels.press('Enter')
