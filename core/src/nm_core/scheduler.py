@@ -57,7 +57,11 @@ def _start_scheduler(
             (job.name, parse_cron(job.cron), _resolve(job.target))
             for job in manifest.schedule
         ]
-    return runs, jobs
+    # Computed here so a bad zone fails startup; None later marks a recompute.
+    deadlines: list[datetime | None] = [
+        cron.next_run(clock()).astimezone(UTC) for _, cron, _ in jobs
+    ]
+    return runs, jobs, deadlines
 
 
 def run_scheduler(
@@ -74,8 +78,9 @@ def run_scheduler(
     reconciles receipts. Other workers signal readiness and return. Setting
     stop interrupts the wait but lets any running callback finish. Callback
     and bookkeeping exceptions log an error and do not stop the loop; after a
-    bookkeeping error the loop waits a minute and the job resumes at its next
-    cron time. Each job writes a receipt.
+    bookkeeping error the loop waits a minute; a job whose callback has not
+    started retries, and one whose callback ran resumes at its next cron time.
+    Each job writes a receipt.
     The owner signals ready after reconciliation and job initialization, then
     returns immediately if there are no jobs. Startup errors are set on the
     ready future if supplied, or raised directly.
@@ -93,9 +98,7 @@ def run_scheduler(
             ready.set_result(None)
         if startup is None:
             return
-        runs, jobs = startup
-        # None marks a job whose next run time still needs computing.
-        deadlines: list[datetime | None] = [None] * len(jobs)
+        runs, jobs, deadlines = startup
         while jobs and not stop.is_set():
             try:
                 _tick(manifest, runs, jobs, deadlines, stop, clock)
@@ -116,12 +119,13 @@ def _tick(manifest, runs, jobs, deadlines, stop, clock) -> None:
         return
 
     name, cron, callback = jobs[index]
-    # Consume the occurrence first so a bookkeeping error never reruns the job.
-    deadlines[index] = None
     run_id = runs.queue(
         "schedule", schedule=name, log_pointer=f"{manifest.name}.err.log"
     )
     runs.transition(run_id, "running")
+    # Consume the occurrence only now: an earlier error retries it, a later
+    # error never reruns it.
+    deadlines[index] = None
     try:
         result = callback()
         if inspect.isawaitable(result):
