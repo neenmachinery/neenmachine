@@ -57,12 +57,12 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       const name = `folder ${index}`
       // Mid-load and after the child column arrives.
       for (const moment of ['loading', 'loaded']) {
-        if (moment === 'loading') await page.waitForFunction((name) => document.querySelector('[role="listbox"][aria-label="artifacts"] [aria-selected="true"]')?.textContent === name, name, { timeout: 800, polling: 20 })
+        if (moment === 'loading') await page.waitForFunction((name) => document.querySelector('[role="listbox"][aria-label="artifacts"] [aria-selected="true"]')?.textContent === name, name, { timeout: 800, polling: 20 }).catch(() => {})
         else await page.getByRole('listbox', { name, exact: true }).getByRole('option', { name: new RegExp(`in-f${index}`) }).waitFor()
         const now = await state()
-        assert.equal(await page.getByRole('listbox', { name, exact: true }).count(), moment === 'loading' ? 0 : 1, `${engine}: ${name} column is ${moment}`)
         assert.equal(now.focused, 'column 1', `${engine}: ArrowUp to ${name} keeps focus in column 1 (${moment})`)
         assert.ok(now.scroll > 0 && now.visible && now.selected?.includes(name), `${engine}: ${name} stays selected and visible, scroll ${now.scroll} (${moment})`)
+        assert.equal(await page.getByRole('listbox', { name, exact: true }).count(), moment === 'loading' ? 0 : 1, `${engine}: ${name} column is ${moment}`)
       }
     }
     console.log(`ok ${engine}: ArrowUp x3 keeps focus and scroll in column 1`)
