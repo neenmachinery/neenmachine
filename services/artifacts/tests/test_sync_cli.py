@@ -192,6 +192,7 @@ def test_install_writes_config_and_refuses_a_taken_machine_name(sync):
         "server": sync.url,
         "machine": "mini",
         "scratch": str(sync.scratch),
+        "repos": [],
     }
     path = sync.home / ".config/nm-sync/config.json"
     assert json.loads(path.read_text()) == config
