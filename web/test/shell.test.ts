@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import { paletteOptions } from '../src/AppShell'
+import { agentUrl, paletteOptions } from '../src/AppShell'
 import { boardBlockedChords, shortcuts, type Shortcut } from '../src/shortcuts'
 import { shellQuote } from '../src/pages/artifactCommands'
 
@@ -10,6 +10,11 @@ test('shellQuote makes any filename one inert shell word', () => {
     const out = spawnSync('sh', ['-c', `printf %s ${shellQuote(name)}`], { encoding: 'utf8' })
     expect(out.stdout).toBe(name)
   }
+})
+
+test('the agent link keeps the protocol and host and moves to Serve port 8443', () => {
+  expect(agentUrl(new URL('https://box.example.ts.net/tasks?x=1'))).toBe('https://box.example.ts.net:8443/')
+  expect(agentUrl(new URL('http://127.0.0.1:8080/'))).toBe('http://127.0.0.1:8443/')
 })
 
 const pages = [{ path: '/', name: 'home', icon: 'home' }, { path: '/activity', name: 'activity', icon: 'activity' }, { path: '/artifacts', name: 'artifacts', icon: 'artifacts' }, { path: '/relay', name: 'relay', icon: 'relay' }]
