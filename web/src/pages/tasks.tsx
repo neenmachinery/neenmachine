@@ -176,7 +176,8 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
   // and undo brings the row back and focus to it.
   const settle = () => Promise.all([refreshTickets(client), refreshRoute()])
   const deleted = (entry: TrashEntry) => {
-    const id = entry.key ?? entry.root_id
+    // Project rows carry their key; ticket and doc rows carry their id.
+    const id = entry.root_type === 'project' ? entry.key : entry.root_id
     const rows = [...main.current?.querySelectorAll<HTMLElement>('.list-column .rows [data-id]') ?? []]
     const at = rows.findIndex((row) => row.dataset.id === id)
     const next = at < 0 ? undefined : (rows[at + 1] ?? rows[at - 1])?.dataset.id

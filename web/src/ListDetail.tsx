@@ -125,6 +125,8 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   const { pathname, key } = useLocation()
   const navigation = useNavigationType()
   const selected = params.get('id')
+  // The row id for a `?id=` value: a virtual queue's URL names the item by `detailId`, its row by `id`.
+  const rowId = (value: string) => items.find((item) => (detailId?.(item) ?? item.id) === value)?.id ?? value
   const openItem = items.find((item) => (detailId?.(item) ?? item.id) === selected)
   const openId = openItem?.id ?? selected
   // Fast or repeated keys arrive before the URL change renders: move from the last chosen row.
@@ -172,10 +174,10 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   // in the sheet or the panel (it falls to the body when the panel goes away), or on the list column itself (a click
   // on the list's empty space, or a row click in Safari, focuses the column).
   // A layout effect, so focus lands on the row in the commit that removes the panel, not one task later.
-  const shown = useRef(openId)
+  const shown = useRef(selected)
   useLayoutEffect(() => {
     const previous = shown.current
-    shown.current = openId
+    shown.current = selected
     const onPhone = window.matchMedia(phone).matches
     if (selected) {
       if (openId && row(openId)) row(openId)?.scrollIntoView({ block: 'nearest' })
@@ -183,7 +185,8 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
       if (onPhone) side.current?.focus({ preventScroll: true })
     } else if (previous && (onPhone || document.activeElement === document.body || document.activeElement === list.current)) {
       const fallback = backLabel ? list.current?.querySelector<HTMLElement>('[data-id][tabindex="0"]') ?? list.current : null
-      const target = row(previous) ?? backFocus?.current ?? fallback
+      // Resolved now: the rows may have loaded after the panel opened.
+      const target = row(rowId(previous)) ?? backFocus?.current ?? fallback
       target?.focus()
     }
   }, [selected])

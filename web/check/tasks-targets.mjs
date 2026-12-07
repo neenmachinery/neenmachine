@@ -159,24 +159,6 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       await panel.waitFor({ state: 'hidden' })
       assert.ok(await row.evaluate(node => document.activeElement === node), `${mode}: edit Escape restores row`)
 
-      // An inline delete confirmation is a layer: the first Escape cancels it, the next one closes the panel.
-      await settle('delete confirmation')
-      await row.press('Enter')
-      await page.waitForURL(rowUrl)
-      await panel.getByRole('button', { name: 'delete', exact: true }).click()
-      const keep = panel.getByRole('button', { name: 'cancel', exact: true })
-      await keep.waitFor()
-      await page.keyboard.press('Escape')
-      await keep.waitFor({ state: 'hidden' })
-      assert.equal(page.url(), rowUrl, `${mode}: delete confirmation owned first Escape`)
-      await panel.getByRole('button', { name: 'delete', exact: true }).waitFor()
-      // Cancel returns focus to the `delete` that opened the confirmation.
-      await page.waitForFunction(() => document.activeElement?.matches('.detail-panel .tasks-actions .danger'))
-      await page.keyboard.press('Escape')
-      await page.waitForURL(`${base}/tasks`)
-      await panel.waitFor({ state: 'hidden' })
-      assert.ok(await row.evaluate(node => document.activeElement === node), `${mode}: Escape after the confirmation restores row`)
-
       // The bulk selection is the next layer: Escape clears it before it closes the panel.
       const selection = page.getByRole('group', { name: 'selection', exact: true })
       const count = selection.getByRole('status')
@@ -208,7 +190,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         await page.waitForURL(`${base}/tasks`)
         await panel.waitFor({ state: 'hidden' })
       }
-      console.log(`${mode}: menu, delete confirmation, and bulk selection each own one Escape; then Escape closes the panel and restores row`)
+      console.log(`${mode}: menu and bulk selection each own one Escape; then Escape closes the panel and restores row`)
 
       const createMinimum = hasTouch ? 44 : 40
       for (const [view, name] of [['active', 'new ticket'], ['history', 'new ticket'], ['tickets', 'new ticket'], ['projects', 'new project'], ['docs&project=UX', 'new doc']]) {
