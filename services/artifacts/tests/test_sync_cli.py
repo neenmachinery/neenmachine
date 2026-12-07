@@ -316,7 +316,6 @@ def test_secret_names_and_contents_are_skipped_and_listed(sync):
         "Passwords.csv",
         "auth.json",
         "cookies.sqlite",
-        "Login Data",
     ]
     # Built at run time so no secret-shaped literal sits in the repo.
     contents = {
@@ -334,9 +333,12 @@ def test_secret_names_and_contents_are_skipped_and_listed(sync):
     for name, data in contents.items():
         sync.write(f"notes/{name}", f"prefix\n{data}\nsuffix")
     sync.write("notes/clean.txt", "nothing to see")
+    # Inside a folder, Login Data marks the folder a browser profile instead.
+    sync.write("Login Data", "harmless")
 
     report = sync.run()
     assert skipped(report) == {
+        "Login Data": "secret_name",
         **{f"keys/{name}": "secret_name" for name in names},
         **{f"notes/{name}": "secret_content" for name in contents},
     }
@@ -402,12 +404,23 @@ def test_browser_profile_directories_are_skipped_whole(sync):
         "run/firefox/prefs.js",
         "run/firefox/cookies.sqlite",
         "run/firefox/places.sqlite",
+        "run/copied/Login Data",
+        "run/copied/History",
+        "run/bare/Network/Cookies",
+        "run/bare/Web Data",
         "notes/Preferences",
     ]:
         sync.write(path, "profile data")
 
     report = sync.run()
-    profiles = ["run/chrome", "run/newer", "run/user-data", "run/firefox"]
+    profiles = [
+        "run/bare",
+        "run/chrome",
+        "run/copied",
+        "run/newer",
+        "run/user-data",
+        "run/firefox",
+    ]
     assert skipped(report) == {path: "browser_profile" for path in profiles}
     assert sync.synced().keys() == {"notes/Preferences"}
 
