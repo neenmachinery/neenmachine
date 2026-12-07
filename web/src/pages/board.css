@@ -75,7 +75,8 @@
 .board-empty { position: absolute; inset: 45% 0 auto; text-align: center; pointer-events: none; color: var(--muted); font-size: 13px; }
 .board-history { margin: 0; padding: 0; list-style: none; }
 .board-history li { padding: 10px 0; border-top: 1px solid var(--line-soft); overflow-wrap: anywhere; scroll-margin: var(--focus-space); }
-.board-history .board-touched { display: flex; flex-wrap: wrap; align-items: center; gap: 24px 16px; }
+/* The chips' 44px tap areas reach 12px past the row; the bottom margin keeps them off the undo button. */
+.board-history .board-touched { display: flex; flex-wrap: wrap; align-items: center; gap: 24px 16px; margin-bottom: 16px; }
 .board-history-sheet .list-note { padding: 10px 0 0; }
 .board-history p { margin: 4px 0 8px; color: var(--muted); }
 .board-image { display: block; max-width: 100%; max-height: 65dvh; margin-bottom: 12px; object-fit: contain; }

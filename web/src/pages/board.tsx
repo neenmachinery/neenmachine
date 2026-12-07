@@ -70,7 +70,7 @@ function Touched({ ids, scene, show }: { ids: string[]; scene: Scene; show: (id:
   return <p className="board-touched">
     {known.slice(0, touchedShown).map(element => element.isDeleted
       ? <span key={element.id}>{elementLabel(element, scene)}</span>
-      : <button type="button" className="text-action" key={element.id} onClick={() => show(element.id)}>{elementLabel(element, scene)}</button>)}
+      : <button type="button" className="text-action" key={element.id} title="show on board" onClick={() => show(element.id)}>{elementLabel(element, scene)}</button>)}
     {more && <span>{more}</span>}
   </p>
 }
