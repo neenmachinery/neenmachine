@@ -175,7 +175,7 @@ def _get(
         raise GitHubError("http", "GitHub query failed", status=status)
     try:
         return json.loads(body), headers
-    except (ValueError, RecursionError):
+    except ValueError, RecursionError:
         raise _invalid_response() from None
 
 
@@ -262,7 +262,7 @@ class GitHub:
         self._env = settings = dict(os.environ)
         try:
             load_env(repo_root, environ=settings)
-        except (OSError, ValueError, RuntimeError):
+        except OSError, ValueError, RuntimeError:
             raise GitHubError("config", "could not load GitHub configuration") from None
         raw = settings.get("NM_GITHUB_REPOS", "")
         self._allowed = (

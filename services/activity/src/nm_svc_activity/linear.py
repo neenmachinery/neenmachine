@@ -98,7 +98,7 @@ _UNAVAILABLE_CODES = {"RATELIMITED", "AUTHENTICATION_ERROR"}
 def _error_codes(payload):
     try:
         return {error["extensions"]["code"] for error in payload.get("errors") or []}
-    except (AttributeError, KeyError, TypeError):
+    except AttributeError, KeyError, TypeError:
         return set()
 
 
@@ -117,7 +117,7 @@ def _query(conn, key, query, **variables):
         status, body = response.status, response.read()
     try:
         payload = json.loads(body)
-    except (ValueError, RecursionError):
+    except ValueError, RecursionError:
         if status == 200:
             raise
         payload = None

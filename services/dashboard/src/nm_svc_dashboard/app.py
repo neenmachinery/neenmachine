@@ -72,7 +72,7 @@ def probe(port: int, path: str, timeout: float = PROBE_TIMEOUT) -> dict:
         status = connection.getresponse().status
     except TimeoutError:
         return {"state": "down", "latency_ms": None, "detail": "timed out"}
-    except (OSError, http.client.HTTPException):
+    except OSError, http.client.HTTPException:
         return {"state": "down", "latency_ms": None, "detail": "not reachable"}
     finally:
         connection.close()
