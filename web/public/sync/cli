@@ -1,21 +1,27 @@
 #!/usr/bin/env python3
 """nm-sync: copy zeta scratch files to neenmachine artifacts (Python 3.11+)."""
 
+import sys
+
+if sys.version_info < (3, 11):
+    sys.exit("nm-sync: needs Python 3.11 or newer. fix: run it with a newer python3.")
+
 import argparse
+import fcntl
 import hashlib
 import http.client
 import json
 import math
 import os
+import plistlib
 import re
 import sqlite3
 import subprocess
-import sys
 import tempfile
 import time
 import unicodedata
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from fnmatch import fnmatchcase
 from pathlib import Path
 from stat import S_ISDIR, S_ISREG
@@ -24,6 +30,12 @@ from urllib.parse import quote, urlencode, urlsplit
 API = "/artifacts/api"
 CONFIG = Path.home() / ".config/nm-sync/config.json"
 STATE = Path.home() / ".local/state/nm-sync/state.sqlite3"
+LOCK = STATE.with_suffix(".lock")
+LABEL = "dev.nmsync.agent"  # outside dev.neenmachine.*, which the deploy checkout owns
+PLIST = Path.home() / f"Library/LaunchAgents/{LABEL}.plist"
+LOG = Path.home() / "Library/Logs/nm-sync.log"
+# A run exits at once when the last full success is newer than this.
+RUN_AFTER_HOURS = 20
 CHUNK = 1024 * 1024
 SCAN_BYTES = 8 * 1024 * 1024
 # A file is freed only when it and every entry in its unit are older than this.
@@ -119,6 +131,7 @@ def parser():
         help="copy from scratch/MACHINE on the server instead of the local state",
     )
     commands.add_parser("status", help="show the last run")
+    commands.add_parser("uninstall", help="remove the LaunchAgent; keep the state")
     return root
 
 
@@ -936,14 +949,78 @@ def install(args):
         raise Failure(
             2, "invalid_config", "cannot write the nm-sync config.", f"check {CONFIG}."
         ) from None
-    return config
+    # Before bootstrap: RunAtLoad starts the first real run at once.
+    preview = run(dry_run=True)
+    PLIST.parent.mkdir(parents=True, exist_ok=True)
+    LOG.parent.mkdir(parents=True, exist_ok=True)
+    PLIST.write_bytes(
+        plistlib.dumps(
+            {
+                "Label": LABEL,
+                "ProgramArguments": [
+                    sys.executable,
+                    str(Path(__file__).resolve()),
+                    "run",
+                ],
+                "StartCalendarInterval": {"Hour": 3, "Minute": 0},
+                "RunAtLoad": True,
+                "ProcessType": "Background",
+                "LowPriorityIO": True,
+                "Nice": 10,
+                "StandardOutPath": str(LOG),
+                "StandardErrorPath": str(LOG),
+            }
+        )
+    )
+    launchctl("bootout", f"gui/{os.getuid()}/{LABEL}")  # fails when not loaded
+    if launchctl("bootstrap", f"gui/{os.getuid()}", str(PLIST)):
+        raise Failure(
+            1,
+            "launchctl",
+            "launchctl bootstrap failed.",
+            f"run 'launchctl bootstrap gui/$UID {PLIST}' to see why.",
+        )
+    return {**config, "dry_run": preview}
+
+
+def launchctl(*args):
+    """Return the launchctl exit code."""
+    try:
+        return subprocess.run(["launchctl", *args], capture_output=True).returncode
+    except OSError:
+        raise Failure(
+            2, "no_launchctl", "cannot run launchctl.", "install on macOS."
+        ) from None
+
+
+def uninstall():
+    launchctl("bootout", f"gui/{os.getuid()}/{LABEL}")  # fails when not loaded
+    removed = PLIST.exists()
+    PLIST.unlink(missing_ok=True)
+    return {"plist": str(PLIST), "removed": removed}
+
+
+def recent_success(db):
+    """The last full success when it is under RUN_AFTER_HOURS old, else None."""
+    last = db.execute("SELECT max(finished_at) FROM runs WHERE ok").fetchone()[0]
+    cutoff = datetime.now(UTC) - timedelta(hours=RUN_AFTER_HOURS)
+    return last if last and datetime.fromisoformat(last) > cutoff else None
 
 
 def run(dry_run):
     config = read_config()
     server = Server(config["server"])
     started = now()
-    with open_state() as db:
+    with open_state() as db, LOCK.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Failure(
+                1, "busy", "another nm-sync run is in progress.", "wait for it."
+            ) from None
+        last = None if dry_run else recent_success(db)
+        if last:
+            return {"ok": True, "skipped": f"the last full success was at {last}"}
         sync = Sync(config, db, server, dry_run)
         report = sync.report
         reachable = True
@@ -1173,10 +1250,17 @@ def main():
         args = parser().parse_args()
         if args.command == "install":
             result = install(args)
-            text = f"installed: scratch/{result['machine']} on {result['server']}"
+            text = (
+                f"installed: scratch/{result['machine']} on {result['server']},"
+                f" nightly at 03:00 ({PLIST})\nthe first run will do this:\n"
+                + human_report(result["dry_run"])
+            )
         elif args.command == "run":
             result = run(args.dry_run)
-            text = human_report(result)
+            text = result.get("skipped") or human_report(result)
+        elif args.command == "uninstall":
+            result = uninstall()
+            text = f"{'removed' if result['removed'] else 'not installed'}: {PLIST}"
         elif args.command == "pull":
             result = pull(args.path, args.machine)
             text = "\n".join(
