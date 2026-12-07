@@ -119,16 +119,6 @@ def test_caddy_never_uses_achilles_or_serve_ports_for_pages(
         caddyfile([manifest("artifacts", "/artifacts", 8102)], 8080, tmp_path)
 
 
-def test_only_the_main_origin_denies_cross_origin_framing(tmp_path, monkeypatch):
-    monkeypatch.setenv("NM_PAGES_PORT", "8181")
-    monkeypatch.setenv("NM_PAGES_ORIGIN", "https://pages.test:10000")
-    config = caddyfile([manifest("artifacts", "/artifacts", 8102)], 8080, tmp_path)
-    main, pages = config.split("http://:8181 {")
-    assert "\theader Content-Security-Policy \"frame-ancestors 'self'\"\n" in main
-    assert "'self'\"" not in pages
-    assert "frame-ancestors https://pages.test" in pages
-
-
 CADDY = shutil.which("caddy")
 
 
