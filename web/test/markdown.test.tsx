@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { renderTree } from '../src/Markdown'
+import mermaidLib from 'mermaid'
+import { mermaidConfig, renderTree } from '../src/Markdown'
 import { previewTable, type Table } from '../src/csv'
 import { type Hast, parseMarkdown } from '../src/markdownParse'
 import { createTextWorker } from '../src/textWorker'
@@ -276,3 +277,18 @@ test('our own steps at the 64 KiB field cap stay linear', () => {
   const ratio = median(65536) / median(8192)
   expect(ratio).toBeLessThan(24)
 }, 60_000)
+
+// Diagram text is untrusted: its directive or frontmatter must not add CSS (themeCSS can load remote urls)
+// or change the theme or font; mermaid's own secure keys stay locked too.
+test.each([
+  ['directive', "%%{init: {'themeCSS': '* { background: url(http://beacon.test/) }', 'fontFamily': 'x', 'themeVariables': {'primaryColor': 'red'}, 'securityLevel': 'loose'}}%%\nflowchart LR\n  A --> B"],
+  ['frontmatter', "---\nconfig:\n  themeCSS: '* { background: url(http://beacon.test/) }'\n  fontFamily: x\n  themeVariables:\n    primaryColor: red\n  securityLevel: loose\n---\nflowchart LR\n  A --> B"],
+])('mermaid %s cannot change locked config', async (_, code) => {
+  mermaidLib.initialize(mermaidConfig(false))
+  await mermaidLib.parse(code)
+  const config = mermaidLib.mermaidAPI.getConfig()
+  expect(config.themeCSS).toBeUndefined()
+  expect(config.fontFamily).toBe('inherit')
+  expect(config.themeVariables?.primaryColor).not.toBe('red')
+  expect(config.securityLevel).toBe('strict')
+})

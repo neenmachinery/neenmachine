@@ -4,12 +4,13 @@ import json
 import os
 import re
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
 from .config import load_env
+from .errors import SafeError
 
 _REPO = re.compile(
     r"[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9_.-]{1,100}", re.IGNORECASE | re.ASCII
@@ -21,7 +22,7 @@ _PAGE_CAP = 10
 _TIMEOUT = 10
 
 
-class GitHubError(Exception):
+class GitHubError(SafeError):
     """A safe diagnostic; child output and query arguments are never included."""
 
     def __init__(
@@ -80,9 +81,11 @@ def _invalid_response() -> GitHubError:
     return GitHubError("response", "unexpected GitHub response")
 
 
-def _get(endpoint: str, accept: str | None = None) -> tuple[object, dict[bytes, bytes]]:
+def _get(
+    endpoint: str, accept: str | None = None, environ: Mapping[str, str] = os.environ
+) -> tuple[object, dict[bytes, bytes]]:
     env = {
-        key: os.environ[key]
+        key: environ[key]
         for key in (
             "PATH",
             "HOME",
@@ -96,7 +99,7 @@ def _get(endpoint: str, accept: str | None = None) -> tuple[object, dict[bytes, 
             "XDG_RUNTIME_DIR",
             "DBUS_SESSION_BUS_ADDRESS",
         )
-        if key in os.environ
+        if key in environ
     }
     env.update(
         GH_NO_UPDATE_NOTIFIER="1",
@@ -173,7 +176,7 @@ def _get(endpoint: str, accept: str | None = None) -> tuple[object, dict[bytes, 
         raise GitHubError("http", "GitHub query failed", status=status)
     try:
         return json.loads(body), headers
-    except (ValueError, RecursionError):
+    except ValueError, RecursionError:
         raise _invalid_response() from None
 
 
@@ -210,14 +213,18 @@ def _nullable[T](record: dict, key: str, expected: type[T]) -> T | None:
 
 
 def _pages(
-    endpoint: str, *, query: dict[str, str] | None = None, items_key: str | None = None
+    endpoint: str,
+    *,
+    query: dict[str, str] | None = None,
+    items_key: str | None = None,
+    environ: Mapping[str, str] = os.environ,
 ) -> Iterator[list]:
     for page in range(1, _PAGE_CAP + 1):
         try:
             params = urlencode(dict(query or {}, per_page=100, page=page))
         except UnicodeEncodeError:
             raise GitHubError("ref", "invalid GitHub branch encoding") from None
-        payload, headers = _get(f"{endpoint}?{params}")
+        payload, headers = _get(f"{endpoint}?{params}", environ=environ)
         items = _field(payload, items_key, list) if items_key else payload
         if not isinstance(items, list):
             raise _invalid_response()
@@ -252,10 +259,11 @@ class GitHub:
     """Query an allowlisted repo; raises GitHubError on rejection or query failure."""
 
     def __init__(self, repo_root: Path):
-        settings = dict(os.environ)
+        # gh runs with these settings, so callers need not load .env into os.environ.
+        self._env = settings = dict(os.environ)
         try:
             load_env(repo_root, environ=settings)
-        except (OSError, ValueError, RuntimeError):
+        except OSError, ValueError, RuntimeError:
             raise GitHubError("config", "could not load GitHub configuration") from None
         raw = settings.get("NM_GITHUB_REPOS", "")
         self._allowed = (
@@ -265,11 +273,11 @@ class GitHub:
         )
 
     def credential_status(self) -> str:
-        """Probe the current shell's gh login only when configured; return a safe category."""
+        """Probe the configured gh credential only when configured; return a safe category."""
         if not self._allowed:
             return "not configured"
         try:
-            user, _ = _get("user")
+            user, _ = _get("user", environ=self._env)
             return "ok" if _field(user, "login", str) else "other"
         except GitHubError as exc:
             if exc.status == 401:
@@ -298,7 +306,9 @@ class GitHub:
             raise GitHubError("ref", "invalid GitHub path segment")
         path = "/".join(quote(part, safe="") for part in segments)
         payload, _ = _get(
-            f"repos/{repo}/{path}" + (f"?{urlencode(query)}" if query else ""), accept
+            f"repos/{repo}/{path}" + (f"?{urlencode(query)}" if query else ""),
+            accept,
+            self._env,
         )
         return payload
 
@@ -307,7 +317,9 @@ class GitHub:
         repo = self._repo(repo)
         if type(number) is not int or number < 1:
             raise GitHubError("ref", "invalid GitHub pull request number")
-        payload, headers = _get(f"repos/{repo}/pulls/{number}/reviews?per_page=1")
+        payload, headers = _get(
+            f"repos/{repo}/pulls/{number}/reviews?per_page=1", environ=self._env
+        )
         if not isinstance(payload, list) or len(payload) > 1:
             raise _invalid_response()
         link = headers.get(b"link", b"")
@@ -321,7 +333,7 @@ class GitHub:
         repo = self._repo(repo)
         endpoint = f"repos/{repo}/pulls"
         numbers = {}
-        for page in _pages(endpoint, query={"state": "open"}):
+        for page in _pages(endpoint, query={"state": "open"}, environ=self._env):
             for pr in page:
                 _check_repo(_pull_repo(pr), "full_name", repo)
                 numbers[_field(pr, "number", int)] = None
@@ -329,7 +341,7 @@ class GitHub:
         for number in numbers:
             if number <= 0:
                 raise _invalid_response()
-            data, _ = _get(f"{endpoint}/{number}")
+            data, _ = _get(f"{endpoint}/{number}", environ=self._env)
             _check_repo(_pull_repo(data), "full_name", repo)
             if _field(data, "state", str) != "open":
                 continue
@@ -376,7 +388,9 @@ class GitHub:
         else:
             raise GitHubError("ref", "supply exactly one head SHA or branch")
         runs = []
-        for page in _pages(endpoint, query=query, items_key="workflow_runs"):
+        for page in _pages(
+            endpoint, query=query, items_key="workflow_runs", environ=self._env
+        ):
             for run in page:
                 _check_repo(_field(run, "repository", dict), "full_name", repo)
                 runs.append(
@@ -399,7 +413,7 @@ class GitHub:
         ):
             raise GitHubError("cursor", "invalid GitHub event cursor")
         seen: dict[str, RepositoryEvent] = {}
-        for page in _pages(endpoint):
+        for page in _pages(endpoint, environ=self._env):
             for row in page:
                 _check_repo(_field(row, "repo", dict), "name", repo)
                 event_id = _field(row, "id", str)

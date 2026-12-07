@@ -1,14 +1,13 @@
 [project]
 name = "neenmachine"
 version = "0.1.0"
-requires-python = ">=3.12"
+requires-python = ">=3.14"
 dependencies = [
     "neenmachine-core",
     "neenmachine-platform",
     "neenmachine-service-activity",
     "neenmachine-service-artifacts",
     "neenmachine-service-board",
-    "neenmachine-service-hello",
     "neenmachine-service-relay",
     "neenmachine-service-tasks",
     "nm-svc-dashboard",
@@ -27,7 +26,6 @@ package = false
 neenmachine-core = { workspace = true }
 neenmachine-platform = { workspace = true }
 nm-svc-dashboard = { workspace = true }
-neenmachine-service-hello = { workspace = true }
 neenmachine-service-activity = { workspace = true }
 neenmachine-service-artifacts = { workspace = true }
 neenmachine-service-board = { workspace = true }
@@ -38,4 +36,4 @@ neenmachine-service-tasks = { workspace = true }
 members = ["core", "platform", "services/*"]
 
 [tool.ruff]
-target-version = "py312"
+target-version = "py314"

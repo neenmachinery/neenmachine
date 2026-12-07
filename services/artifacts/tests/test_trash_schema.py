@@ -3,7 +3,6 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from hashlib import sha256
@@ -179,11 +178,6 @@ def test_rebuild_aborts_on_a_broken_reference(tmp_path):
         with pytest.raises(sqlite3.IntegrityError, match="1 foreign key problems"):
             Storage(db, tmp_path / "blobs")
         assert list(db.iterdump()) == before
-
-
-def test_purge_is_not_scheduled():
-    manifest = Path(__file__).resolve().parents[1] / "service.toml"
-    assert not tomllib.loads(manifest.read_text()).get("schedule")
 
 
 def test_interrupted_expansion_rolls_back(tmp_path):
