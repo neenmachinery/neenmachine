@@ -26,7 +26,7 @@ export function Component() {
 
   useEffect(() => { lastRead.id = id }, [id])
   useEffect(() => {
-    // Keys pressed inside the page's frame never reach the app; the back control is the way out from there.
+    // Keys pressed inside the page's frame never reach the app; the back control (shift+tab from the frame) is the way out from there.
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || ignoreHotkey(event) || underModal()) return
       event.preventDefault()
@@ -58,15 +58,16 @@ export function Component() {
   return <main className="page-reader">
     <title>{`${page.title} · neenmachine`}</title>
     <header className="page-reader-bar">
-      <button type="button" className="icon-button" aria-label="back to pages" title="back to pages (esc)" onClick={back}><span aria-hidden="true">←</span></button>
       <h1>{page.title}</h1>
-      <a className="button" href={page.url} target="_blank" rel="noopener noreferrer">open live page</a>
+      <a className="button" href={page.url} target="_blank" rel="noopener noreferrer" aria-label="open live page">open<span className="page-reader-wide"> live page</span></a>
       <Menu label="page actions" trigger={<button ref={more} type="button" className="icon-button" aria-label="page actions" title="page actions"><Glyph name="more" /></button>}
-        note={<>updated <Time iso={page.updated_at} /><br />{page.file_count} {page.file_count === 1 ? 'file' : 'files'} · {size(page.size)}{!online && <><br />{pagesOffline}</>}</>}>
-        <button type="button" onClick={() => void copyText(page.url, `cannot copy here. the link is ${page.url}`)}>copy link</button>
+        note={<><span className="page-reader-link">{page.url}</span><br />updated <Time iso={page.updated_at} /><br />{page.file_count} {page.file_count === 1 ? 'file' : 'files'} · {size(page.size)}{!online && <><br />{pagesOffline}</>}</>}>
+        <button type="button" onClick={() => void copyText(page.url, 'cannot copy here. open this menu again and select the link under the actions.')}>copy link</button>
         <button type="button" disabled={!online} onClick={open('replace')}>replace…</button>
         <button type="button" disabled={!online} onClick={open('revoke')}>revoke…</button>
       </Menu>
+      {/* Last in the bar, so shift+tab from the page frame (which keeps Escape) lands on it; CSS shows it first. */}
+      <button type="button" className="button ghost page-reader-back" aria-label="back to pages" title="back to pages (esc)" onClick={back}><span aria-hidden="true">←</span> pages</button>
     </header>
     <HtmlFrame key={page.updated_at} name={page.title} src={page.url} canShowSource={false} />
     {dialogs}

@@ -121,20 +121,10 @@ function InteractivePagePreview({ name, src, source }: { name: string; src: stri
 
 export function HtmlFrame({ name, src, canShowSource }: { name: string; src: string; canShowSource: boolean }) {
   const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading')
+  // A frame that never loads shows a message. A failed load still fires `load`: the browser's error shows in the frame.
   useEffect(() => {
-    const controller = new AbortController()
-    const timeout = window.setTimeout(() => {
-      controller.abort()
-      setState(current => current === 'ready' ? current : 'failed')
-    }, 15_000)
-    // Frame load events also fire on failure. Check network reachability without reading the cross-origin
-    // response, beside the frame's own load, not before it. HTTP errors are shown by the pages listener in the frame itself.
-    fetch(src, { method: 'HEAD', mode: 'no-cors', credentials: 'omit', cache: 'no-store', signal: controller.signal })
-      .catch(() => { if (!controller.signal.aborted) setState('failed') })
-    return () => {
-      window.clearTimeout(timeout)
-      controller.abort()
-    }
+    const timeout = window.setTimeout(() => setState(current => current === 'ready' ? current : 'failed'), 15_000)
+    return () => window.clearTimeout(timeout)
   }, [src])
 
   if (state === 'failed') return <p className="alert" role="alert">cannot load the interactive preview. {canShowSource ? 'switch to source or try opening it in a new tab.' : 'try opening it in a new tab.'}</p>
