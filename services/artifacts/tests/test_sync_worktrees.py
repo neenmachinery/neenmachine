@@ -134,7 +134,6 @@ def by_path(entries, key):
 
 def test_worktree_pass_removes_only_clean_pushed_idle_worktrees(repos, tmp_path):
     root = repos.repo("machine")
-    wt = root / ".worktrees"
     clean = repos.worktree(root, ".worktrees/clean")
     (clean / "build.log").write_text("ignored files do not keep a worktree\n")
     repos.idle(clean)
