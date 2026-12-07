@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import http.client
 import json
+import math
 import os
 import re
 import sqlite3
@@ -17,6 +18,7 @@ from contextlib import closing
 from datetime import UTC, datetime
 from fnmatch import fnmatchcase
 from pathlib import Path
+from stat import S_ISDIR, S_ISREG
 from urllib.parse import quote, urlencode, urlsplit
 
 API = "/artifacts/api"
@@ -24,6 +26,8 @@ CONFIG = Path.home() / ".config/nm-sync/config.json"
 STATE = Path.home() / ".local/state/nm-sync/state.sqlite3"
 CHUNK = 1024 * 1024
 SCAN_BYTES = 8 * 1024 * 1024
+# A file is freed only when it and every entry in its unit are older than this.
+FREE_AFTER_DAYS = 14
 # Heavy or rebuildable data, matched case-insensitively against every path segment.
 EXCLUDED = (
     "node_modules .venv venv __pycache__ .git .hg .pytest_cache .mypy_cache"
@@ -98,8 +102,18 @@ def parser():
         action="store_true",
         help="adopt an existing scratch/NAME folder (reinstall on this machine)",
     )
-    run = commands.add_parser("run", help="upload new and changed scratch files")
-    run.add_argument("--dry-run", action="store_true", help="send no writes")
+    run = commands.add_parser("run", help="upload new files, then free cold ones")
+    run.add_argument(
+        "--dry-run", action="store_true", help="send no writes and delete nothing"
+    )
+    pull = commands.add_parser("pull", help="restore freed scratch files")
+    pull.add_argument("path", metavar="PATH", help="a file or directory in scratch")
+    pull.add_argument(
+        "--from",
+        dest="machine",
+        metavar="MACHINE",
+        help="copy from scratch/MACHINE on the server instead of the local state",
+    )
     commands.add_parser("status", help="show the last run")
     return root
 
@@ -164,6 +178,15 @@ def file_name_ok(name):
 def matches(name, patterns):
     name = name.lower()
     return any(fnmatchcase(name, pattern) for pattern in patterns)
+
+
+def file_skip(name):
+    """Why a regular file with this name is never uploaded, or None."""
+    if matches(name, SECRET_NAMES):
+        return "secret_name"
+    if not file_name_ok(name):
+        return "name"
+    return None
 
 
 def unit(path):
@@ -252,9 +275,20 @@ class Server:
             self.connection = None
 
     def request(
-        self, method, path, *, query=None, payload=None, body=None, headers=None
+        self,
+        method,
+        path,
+        *,
+        query=None,
+        payload=None,
+        body=None,
+        headers=None,
+        sink=None,
     ):
-        """Return (status, JSON body or None); raise Failure when unreachable."""
+        """Return (status, JSON body or None); raise Failure when unreachable.
+
+        With a sink, a 200 body is passed to it in chunks instead.
+        """
         url = API + path + (f"?{urlencode(query)}" if query else "")
         headers = {"Accept": "application/json", **(headers or {})}
         if payload is not None:
@@ -268,7 +302,12 @@ class Server:
         try:
             self.connection.request(method, url, body=body, headers=headers)
             response = self.connection.getresponse()
-            raw = response.read()
+            if sink is not None and response.status == 200:
+                while chunk := response.read(CHUNK):
+                    sink(chunk)
+                raw = b""
+            else:
+                raw = response.read()
         except (OSError, http.client.HTTPException):
             self.close()
             raise Failure(
@@ -300,16 +339,22 @@ class Server:
         data = self.listing({"folder": parent_id or "", "limit": 1})
         return next((f["id"] for f in data["folders"] if f["name"] == name), None)
 
-    def files(self, folder_id):
-        """Every active file in one folder, keyed by (name, size, sha256)."""
-        found, offset = {}, 0
+    def items(self, folder_id):
+        """Every active file in one folder, newest first."""
+        offset = 0
         while True:
             data = self.listing({"folder": folder_id, "limit": 200, "offset": offset})
-            for item in data["items"]:
-                found[(item["name"], item["size"], item["sha256"])] = item["id"]
+            yield from data["items"]
             offset += len(data["items"])
             if not data["items"] or offset >= data["total"]:
-                return found
+                return
+
+    def files(self, folder_id):
+        """Every active file in one folder, keyed by (name, size, sha256)."""
+        return {
+            (item["name"], item["size"], item["sha256"]): item["id"]
+            for item in self.items(folder_id)
+        }
 
     def upload(self, folder_id, file, name, size):
         """Stream one open file as multipart with an explicit Content-Length."""
@@ -355,8 +400,54 @@ def no_follow(path, flags):
     return os.open(path, flags | os.O_NOFOLLOW)
 
 
+def digest(path):
+    """The sha256 of a local file, read without following a final symlink."""
+    sha = hashlib.sha256()
+    with open(path, "rb", opener=no_follow) as file:
+        while chunk := file.read(CHUNK):
+            sha.update(chunk)
+    return sha.hexdigest()
+
+
+def scan(file, size):
+    """The sha256 of an open file of this size, or None when its text holds a secret."""
+    sha = hashlib.sha256()
+    if size <= SCAN_BYTES:
+        data = file.read(SCAN_BYTES + 1)
+        if len(data) != size:
+            raise Changed
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            text = ""  # binary files are not scanned
+        if SECRET_CONTENT.search(text):
+            return None
+        sha.update(data)
+    else:
+        while chunk := file.read(CHUNK):
+            sha.update(chunk)
+    return sha.hexdigest()
+
+
+def newest_under(top):
+    """The newest lstat mtime of any entry under a directory; never follows links."""
+
+    def fail(exc):
+        raise exc
+
+    newest = 0
+    for folder, dirs, files in os.walk(top, onerror=fail):
+        for name in dirs + files:
+            newest = max(newest, os.lstat(os.path.join(folder, name)).st_mtime_ns)
+    return newest
+
+
 def walk(root, parts=()):
-    """Yield (parts, stat, skip reason) for each entry; never follows symlinks."""
+    """Yield (parts, lstat, reason) for each entry; never follows symlinks.
+
+    A regular file has reason None; a directory is yielded with "dir" before
+    its contents; anything else gets its skip reason.
+    """
     try:
         with os.scandir(root.joinpath(*parts)) as entries:
             entries = sorted(entries, key=lambda entry: entry.name)
@@ -366,25 +457,27 @@ def walk(root, parts=()):
     for entry in entries:
         here = (*parts, entry.name)
         try:
+            info = entry.stat(follow_symlinks=False)
             if entry.is_symlink():
-                yield here, None, "symlink"
+                yield here, info, "symlink"
             elif matches(entry.name, EXCLUDED):
-                yield here, None, "excluded"
+                yield here, info, "excluded"
             elif entry.is_dir(follow_symlinks=False):
                 if folder_name_ok(entry.name):
+                    yield here, info, "dir"
                     yield from walk(root, here)
                 else:
-                    yield here, None, "name"
+                    yield here, info, "name"
             elif entry.is_file(follow_symlinks=False):
-                yield here, entry.stat(follow_symlinks=False), None
+                yield here, info, None
             else:
-                yield here, None, "not_regular"
+                yield here, info, "not_regular"
         except OSError:
             yield here, None, "unreadable"
 
 
 class Sync:
-    """One run: the upload pass now; the free and worktree passes come later."""
+    """One run: the upload pass, then the free pass (worktrees come later)."""
 
     def __init__(self, config, db, server, dry_run):
         self.root = Path(config["scratch"])
@@ -401,6 +494,8 @@ class Sync:
             "unchanged": 0,
             "reconciled": 0,
             "replaced": 0,
+            "free": {},
+            "kept": [],
             "skipped": [],
             "failed": [],
         }
@@ -442,8 +537,8 @@ class Sync:
     def skip(self, path, reason, size=None):
         self.report["skipped"].append({"path": path, "reason": reason, "size": size})
 
-    def count_upload(self, path, size):
-        totals = self.report["upload"].setdefault(unit(path), {"files": 0, "bytes": 0})
+    def count(self, kind, path, size):
+        totals = self.report[kind].setdefault(unit(path), {"files": 0, "bytes": 0})
         totals["files"] += 1
         totals["bytes"] += size
 
@@ -457,14 +552,14 @@ class Sync:
             )
         for parts, stat, reason in walk(self.root):
             path = "/".join(parts)
+            if reason == "dir":
+                continue
             if reason:
                 self.skip(path, reason)
             elif stat.st_size > max_bytes:
                 self.skip(path, "too_large", stat.st_size)
-            elif matches(parts[-1], SECRET_NAMES):
-                self.skip(path, "secret_name", stat.st_size)
-            elif not file_name_ok(parts[-1]):
-                self.skip(path, "name", stat.st_size)
+            elif skip := file_skip(parts[-1]):
+                self.skip(path, skip, stat.st_size)
             else:
                 try:
                     try:
@@ -489,23 +584,10 @@ class Sync:
             return
         name, size = parts[-1], stat.st_size
         with open(self.root / path, "rb", opener=no_follow) as file:
-            digest = hashlib.sha256()
-            if size <= SCAN_BYTES:
-                data = file.read(SCAN_BYTES + 1)
-                if len(data) != size:
-                    raise Changed
-                try:
-                    text = data.decode("utf-8")
-                except UnicodeDecodeError:
-                    text = ""  # binary files are not scanned
-                if SECRET_CONTENT.search(text):
-                    self.skip(path, "secret_content", size)
-                    return
-                digest.update(data)
-            else:
-                while chunk := file.read(CHUNK):
-                    digest.update(chunk)
-            sha = digest.hexdigest()
+            sha = scan(file, size)
+            if sha is None:
+                self.skip(path, "secret_content", size)
+                return
             folder_id = self.folder((*self.base, *parts[:-1]))
             listing = {}
             if folder_id is not None:
@@ -516,7 +598,7 @@ class Sync:
             if artifact_id:
                 self.report["reconciled"] += 1
             elif self.dry_run:
-                return self.count_upload(path, size)
+                return self.count("upload", path, size)
             else:
                 file.seek(0)
                 status, record = self.server.upload(folder_id, file, name, size)
@@ -532,7 +614,7 @@ class Sync:
                     self.server.trash(record["id"])
                     return self.fail(path, "server copy differs")
                 artifact_id = listing[(name, size, sha)] = record["id"]
-                self.count_upload(path, size)
+                self.count("upload", path, size)
         if self.dry_run:
             return
         old = row["artifact_id"] if row else None
@@ -546,6 +628,104 @@ class Sync:
                 "INSERT OR REPLACE INTO files VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
                 (path, *local, sha, artifact_id, now()),
             )
+
+    def free_pass(self):
+        """Unlink uploaded files that pass every rule in design 4.5."""
+        cutoff = time.time_ns() - FREE_AFTER_DAYS * 86_400 * 10**9
+        newest = {}  # unit -> newest mtime of any entry in it
+        uploadable = set()  # only what the upload pass would still upload is freed
+        for parts, info, reason in walk(self.root):
+            path = "/".join(parts)
+            # A directory belongs to the unit it opens; unreadable means busy.
+            key = unit(path + "/") if reason == "dir" else unit(path)
+            mtime = info.st_mtime_ns if info else math.inf
+            if (
+                reason in {"excluded", "name"}
+                and info
+                and S_ISDIR(info.st_mode)
+                and newest.get(key, 0) <= cutoff  # a hot unit needs no deeper look
+            ):
+                try:  # walk() skips these subtrees; writes inside still count
+                    mtime = max(mtime, newest_under(self.root / path))
+                except OSError:
+                    mtime = math.inf
+            newest[key] = max(newest.get(key, mtime), mtime)
+            if reason is None and file_skip(parts[-1]) is None:
+                uploadable.add(path)
+        root = self.root.resolve()
+        rows = self.db.execute(
+            "SELECT path, size, sha256, artifact_id FROM files"
+            " WHERE artifact_id IS NOT NULL AND freed_at IS NULL ORDER BY path"
+        ).fetchall()
+        for path, size, sha, artifact_id in rows:
+            home = unit(path)
+            if (
+                home in {".", "lanes"}  # lane and handoff state
+                or matches(path.rsplit("/", 1)[-1], ["*.md"])
+                or newest.get(home, math.inf) > cutoff
+            ):
+                continue
+            target = self.root / path
+            try:
+                if target.resolve() != root.joinpath(*path.split("/")):
+                    self.report["kept"].append({"path": path, "reason": "outside"})
+                    continue
+                if path not in uploadable:
+                    continue
+                info = target.lstat()
+                if not S_ISREG(info.st_mode) or info.st_mtime_ns > cutoff:
+                    continue
+                with open(target, "rb", opener=no_follow) as file:
+                    if scan(file, info.st_size) != sha:
+                        continue
+            except (OSError, Changed):
+                continue
+            status, record = self.server.request(
+                "GET", f"/files/{quote(artifact_id, safe='')}"
+            )
+            if status == 404:
+                # Trashed on the page: keep it and upload it again next run.
+                self.report["kept"].append({"path": path, "reason": "not_on_server"})
+                if not self.dry_run:
+                    with self.db:
+                        self.db.execute(
+                            "UPDATE files SET artifact_id = NULL WHERE path = ?",
+                            (path,),
+                        )
+                continue
+            if status != 200 or not isinstance(record, dict):
+                self.report["kept"].append({"path": path, "reason": f"HTTP {status}"})
+                continue
+            if (record.get("sha256"), record.get("size")) != (sha, size):
+                self.report["kept"].append({"path": path, "reason": "server_differs"})
+                continue
+            if not self.dry_run:
+                try:
+                    # A write since the hash (during the GET) keeps the file.
+                    now_info = target.lstat()
+                    hashed = (info.st_size, info.st_mtime_ns, info.st_ino)
+                    if (
+                        now_info.st_size,
+                        now_info.st_mtime_ns,
+                        now_info.st_ino,
+                    ) != hashed:
+                        continue
+                    target.unlink()
+                except OSError as exc:
+                    self.fail(path, type(exc).__name__)
+                    continue
+                with self.db:
+                    self.db.execute(
+                        "UPDATE files SET freed_at = ? WHERE path = ?", (now(), path)
+                    )
+                folder = target.parent
+                while folder != self.root:
+                    try:
+                        folder.rmdir()  # only succeeds when empty
+                    except OSError:
+                        break
+                    folder = folder.parent
+            self.count("free", path, size)
 
 
 def install(args):
@@ -564,18 +744,19 @@ def install(args):
         previous = read_config()
     except Failure:
         previous = None
+    # Old rows point at another server or machine folder; start fresh.
+    reset = previous and (previous["server"], previous["machine"]) != (
+        server_url,
+        machine,
+    )
     with open_state() as db:
-        if previous and (previous["server"], previous["machine"]) != (
-            server_url,
-            machine,
-        ):
-            # Old rows point at another server or machine folder; start fresh.
-            with db:
-                db.execute("DELETE FROM files")
-                db.execute("DELETE FROM folders")
-        known = db.execute(
-            "SELECT folder_id FROM folders WHERE path = ?", (f"scratch/{machine}",)
-        ).fetchone()
+        known = (
+            None
+            if reset
+            else db.execute(
+                "SELECT folder_id FROM folders WHERE path = ?", (f"scratch/{machine}",)
+            ).fetchone()
+        )
         try:
             scratch_id = server.subfolder(None, "scratch")
             existing = scratch_id and server.subfolder(scratch_id, machine)
@@ -583,16 +764,20 @@ def install(args):
             existing = None  # scratch was trashed while we looked
         finally:
             server.close()
-        if existing and (known is None or known[0] != existing):
-            if not args.reuse:
-                raise Failure(
-                    4,
-                    "machine_exists",
-                    f"scratch/{machine} already exists on the server.",
-                    "pass another --machine, or --reuse when reinstalling this machine.",
-                )
-            with db:
+        adopt = existing and (known is None or known[0] != existing)
+        if adopt and not args.reuse:
+            raise Failure(
+                4,
+                "machine_exists",
+                f"scratch/{machine} already exists on the server.",
+                "pass another --machine, or --reuse when reinstalling this machine.",
+            )
+        with db:
+            if reset:
+                db.execute("DELETE FROM files")
+            if reset or adopt:
                 db.execute("DELETE FROM folders")
+            if adopt:
                 db.executemany(
                     "INSERT INTO folders VALUES (?, ?)",
                     [("scratch", scratch_id), (f"scratch/{machine}", existing)],
@@ -614,6 +799,7 @@ def run(dry_run):
     with open_state() as db:
         sync = Sync(config, db, server, dry_run)
         report = sync.report
+        reachable = True
         try:
             status, limits = server.request("GET", "/limits")
             if status != 200 or not isinstance(limits, dict):
@@ -623,8 +809,15 @@ def run(dry_run):
             sync.upload_pass(int(limits["max_bytes"]))
         except Failure as exc:
             report["error"] = exc.error["detail"]
+            reachable = exc.error["code"] != "unreachable"
         except StaleFolder:
             report["error"] = "a scratch folder vanished during the run"
+        try:
+            # Every free check asks the server, so skip the pass when it is down.
+            if reachable:
+                sync.free_pass()
+        except Failure as exc:
+            report["error"] = report["error"] or exc.error["detail"]
         finally:
             server.close()
         report["ok"] = not report["error"] and not report["failed"]
@@ -637,6 +830,126 @@ def run(dry_run):
     return report
 
 
+def pull(path, machine):
+    config = read_config()
+    root = Path(config["scratch"])
+    try:
+        rel = Path(os.path.abspath(path)).relative_to(os.path.abspath(root)).as_posix()
+    except ValueError:
+        raise Failure(
+            2, "outside", f"{path} is not under {root}.", "pass a scratch path."
+        ) from None
+    rel = "" if rel == "." else rel
+    server = Server(config["server"])
+    report = {"ok": True, "pulled": [], "failed": []}
+    with open_state() as db:
+        try:
+            if machine is None:
+                rows = db.execute(
+                    "SELECT path, sha256, artifact_id, mtime_ns FROM files"
+                    " WHERE freed_at IS NOT NULL AND (? IN ('', path)"
+                    " OR substr(path, 1, length(?) + 1) = ? || '/') ORDER BY path",
+                    (rel, rel, rel),
+                ).fetchall()
+            else:
+                rows = remote_files(server, ("scratch", machine), rel)
+            if not rows:
+                raise Failure(
+                    3,
+                    "not_found",
+                    f"nothing to pull under {path}.",
+                    "check the path, or pass --from MACHINE.",
+                )
+            for row_path, sha, artifact_id, mtime_ns in rows:
+                try:
+                    restore(server, root, row_path, sha, artifact_id, mtime_ns)
+                except (OSError, ValueError) as exc:
+                    report["failed"].append({"path": row_path, "error": str(exc)})
+                    continue
+                with db:
+                    db.execute(
+                        "UPDATE files SET freed_at = NULL WHERE path = ?", (row_path,)
+                    )
+                report["pulled"].append(row_path)
+        except StaleFolder:
+            raise Failure(
+                1, "http_error", "a scratch folder vanished during pull.", "retry."
+            ) from None
+        finally:
+            server.close()
+    report["ok"] = not report["failed"]
+    return report
+
+
+def remote_files(server, base, rel):
+    """(path, sha256, id, None) for each server file under scratch/MACHINE/rel."""
+    parts = tuple(rel.split("/")) if rel else ()
+    folder_id = None
+    for name in (*base, *parts[:-1]):
+        folder_id = server.subfolder(folder_id, name)
+        if folder_id is None:
+            return []
+    if parts:
+        sub = server.subfolder(folder_id, parts[-1])
+        if sub is None:  # rel names a file
+            item = next(
+                (i for i in server.items(folder_id) if i["name"] == parts[-1]), None
+            )
+            return [(rel, item["sha256"], item["id"], None)] if item else []
+        folder_id = sub
+    found = {}
+
+    def visit(folder_id, prefix):
+        for item in server.items(folder_id):  # newest first
+            if file_name_ok(item["name"]):  # never a name that could leave the folder
+                path = "/".join((*prefix, item["name"]))
+                found.setdefault(path, (path, item["sha256"], item["id"], None))
+        for sub in server.listing({"folder": folder_id, "limit": 1})["folders"]:
+            if folder_name_ok(sub["name"]):
+                visit(sub["id"], (*prefix, sub["name"]))
+
+    visit(folder_id, parts)
+    return list(found.values())
+
+
+def restore(server, root, path, sha, artifact_id, mtime_ns):
+    """Download one file, verify it, and link it into place; never overwrites."""
+    target = root / path
+    if target.parent.resolve() != root.resolve().joinpath(*path.split("/")[:-1]):
+        raise ValueError("outside the scratch root")
+    if target.is_symlink() or target.exists():
+        if target.is_file() and not target.is_symlink() and digest(target) == sha:
+            return
+        raise ValueError("a different local file exists")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        dir=target.parent, prefix=".nm-sync-", delete=False
+    ) as tmp:
+        try:
+            got = hashlib.sha256()
+
+            def sink(chunk):
+                got.update(chunk)
+                tmp.write(chunk)
+
+            status, _ = server.request(
+                "GET", f"/files/{quote(artifact_id, safe='')}/raw", sink=sink
+            )
+            tmp.close()
+            if status != 200:
+                raise ValueError(f"HTTP {status}")
+            if got.hexdigest() != sha:
+                raise ValueError("downloaded sha256 differs")
+            if mtime_ns is not None:
+                os.utime(tmp.name, ns=(mtime_ns, mtime_ns))
+            try:
+                os.link(tmp.name, target)  # fails instead of overwriting
+            except FileExistsError:
+                raise ValueError("a different local file exists") from None
+        finally:
+            os.unlink(tmp.name)
+
+
 def status():
     config = read_config()
     with open_state() as db:
@@ -644,11 +957,17 @@ def status():
             "SELECT count(*), coalesce(sum(size), 0) FROM files"
             " WHERE artifact_id IS NOT NULL"
         ).fetchone()
+        freed, freed_size = db.execute(
+            "SELECT count(*), coalesce(sum(size), 0) FROM files"
+            " WHERE freed_at IS NOT NULL"
+        ).fetchone()
         last = db.execute("SELECT * FROM runs ORDER BY rowid DESC LIMIT 1").fetchone()
     return {
         **config,
         "files": files,
         "bytes": size,
+        "freed_files": freed,
+        "freed_bytes": freed_size,
         "last_run": last
         and {
             "started_at": last["started_at"],
@@ -658,13 +977,20 @@ def status():
     }
 
 
+def human_totals(verb, totals):
+    return [
+        f"{verb} {sum(u['files'] for u in totals.values())} files"
+        f" ({sum(u['bytes'] for u in totals.values())} bytes)",
+        *(f"  {u['files']:>7} {u['bytes']:>13}  {name}" for name, u in totals.items()),
+    ]
+
+
 def human_report(report):
-    upload = report["upload"]
+    dry = report["dry_run"]
     lines = [
-        f"{'would upload' if report['dry_run'] else 'uploaded'}"
-        f" {sum(u['files'] for u in upload.values())} files"
-        f" ({sum(u['bytes'] for u in upload.values())} bytes)",
-        *(f"  {u['files']:>7} {u['bytes']:>13}  {name}" for name, u in upload.items()),
+        *human_totals("would upload" if dry else "uploaded", report["upload"]),
+        *human_totals("would free" if dry else "freed", report["free"]),
+        *(f"  kept {k['reason']}: {k['path']}" for k in report["kept"]),
         f"unchanged {report['unchanged']}, reconciled {report['reconciled']},"
         f" replaced {report['replaced']}, skipped {len(report['skipped'])},"
         f" failed {len(report['failed'])}",
@@ -680,7 +1006,8 @@ def human_status(result):
     last = result["last_run"]
     return (
         f"{result['files']} files ({result['bytes']} bytes) from {result['scratch']}"
-        f" in scratch/{result['machine']} on {result['server']}\nlast run: "
+        f" in scratch/{result['machine']} on {result['server']}; freed"
+        f" {result['freed_files']} files ({result['freed_bytes']} bytes)\nlast run: "
         + (f"{last['finished_at']}\n{human_report(last)}" if last else "none")
     )
 
@@ -695,6 +1022,12 @@ def main():
         elif args.command == "run":
             result = run(args.dry_run)
             text = human_report(result)
+        elif args.command == "pull":
+            result = pull(args.path, args.machine)
+            text = "\n".join(
+                [f"pulled {len(result['pulled'])} files"]
+                + [f"  failed {f['error']}: {f['path']}" for f in result["failed"]]
+            )
         else:
             result = status()
             text = human_status(result)
