@@ -67,7 +67,7 @@ const routes = [
   { path: '/pages', trigger: 'publish page', name: 'publish page', style: 'publication', initial: ['combobox', 'source kind choose…'] },
   { path: '/pages?id=ux-page', trigger: 'replace…', name: 'replace page', style: 'publication', initial: ['combobox', 'source kind choose…'], choice: true },
   { path: '/pages?id=ux-page', trigger: 'revoke…', name: 'revoke ux route page?', style: 'publication', initial: ['button', 'cancel'] },
-  { path: '/tasks?view=projects&id=UX', trigger: 'delete', name: 'delete project UX?', initial: ['button', 'cancel'] },
+  { path: '/tasks?view=projects&id=UX', trigger: 'move to trash', name: 'move project UX to trash?', initial: ['button', 'cancel'] },
   { path: `/board/${id}`, trigger: 'history', name: 'board history', style: boardHistoryStyle, initial: ['button', 'close'] },
 ]
 
