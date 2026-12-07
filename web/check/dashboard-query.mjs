@@ -24,7 +24,7 @@ const server = await preview({
     configurePreviewServer({ middlewares }) {
       middlewares.use((request, response, next) => {
         if (request.url === endpoint) serveSnapshot(response)
-        else if (request.url === '/hello/api/status') json(response, { server_time: checked_at, last_run: null })
+        else if (request.url === '/artifacts/api/pages') json(response, [])
         else next()
       })
     },
@@ -59,7 +59,7 @@ async function check(browser, options) {
   let held
   const snapshot = () => ({
     checked_at, revision, error: manifestError,
-    services: manifestError ? [] : [{ name: `${revision} service`, route: '/hello', health: { state: 'up' }, schedule: [] }],
+    services: manifestError ? [] : [{ name: `${revision} service`, route: '/pages', health: { state: 'up' }, schedule: [] }],
   })
   serveSnapshot = (response) => {
     hits++
@@ -152,9 +152,9 @@ async function check(browser, options) {
     assert.equal(await alert(a).count(), 0, 'retry must clear the previous error')
 
     await refreshPending(a)
-    await Promise.all([once(held, 'close', { signal: AbortSignal.timeout(5000) }), go(a, 'hello')])
+    await Promise.all([once(held, 'close', { signal: AbortSignal.timeout(5000) }), go(a, 'pages')])
     assert.ok(!held.writableEnded, 'navigation must cancel the pending HTTP response')
-    await a.getByRole('heading', { name: 'hello' }).waitFor()
+    await a.getByRole('heading', { name: 'pages' }).waitFor()
     await go(a, 'home')
     await row(a, 'fourth').waitFor()
     await refresh(a).waitFor()

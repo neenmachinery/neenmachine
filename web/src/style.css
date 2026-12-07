@@ -439,7 +439,7 @@ dd { margin: 0; }
 .comment { margin-top: 1rem; padding-top: .75rem; border-top: 1px solid var(--line-soft); }
 .comment .markdown { margin-top: .4rem; }
 
-/* Slice 3 pages: home (dashboard), hello, not found and unavailable. */
+/* Slice 3 pages: home (dashboard), service pages, not found and unavailable. */
 .content > main.page, .content > main.home { max-width: none; padding: 0; }
 .page-body { box-sizing: border-box; max-width: 44rem; padding: 24px var(--gutter) 64px; }
 .page-body > p { margin: 0 0 16px; }
