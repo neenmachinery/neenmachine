@@ -1,6 +1,8 @@
+import fcntl
 import hashlib
 import json
 import os
+import plistlib
 import re
 import socket
 import sqlite3
@@ -38,8 +40,16 @@ class Harness:
         self.url = url
         self.log = log
         self.data = tmp_path / "data"
+        # launchctl is a shim that records its argv; real launchd is never touched.
+        shims = tmp_path / "bin"
+        shims.mkdir()
+        self.launchctl = tmp_path / "launchctl.log"
+        shim = shims / "launchctl"
+        shim.write_text(f'#!/bin/sh\necho "$*" >> {self.launchctl}\n')
+        shim.chmod(0o755)
         self.env = {
             **os.environ,
+            "PATH": f"{shims}{os.pathsep}{os.environ['PATH']}",
             "HOME": str(self.home),
             "ZETA_HOME": str(tmp_path / "zeta"),
             "no_proxy": "*",
@@ -61,7 +71,11 @@ class Harness:
     def install(self, *args, machine="mini", code=0):
         return self.cli("install", self.url, "--machine", machine, *args, code=code)
 
-    def run(self, *args, code=0):
+    def run(self, *args, code=0, fresh=True):
+        """Run once; fresh=True first ages past runs past the 20-hour guard."""
+        if fresh and self.state.exists():
+            with closing(sqlite3.connect(self.state)) as db, db:
+                db.execute("UPDATE runs SET finished_at = '2000-01-01T00:00:00+00:00'")
         self.log.clear()
         return self.cli("run", *args, code=code)
 
@@ -187,7 +201,9 @@ TREE = {
 
 
 def test_install_writes_config_and_refuses_a_taken_machine_name(sync):
+    sync.write("a.txt", "a")
     config = sync.install()
+    assert config.pop("dry_run")["upload"]["."]["files"] == 1
     assert config == {
         "server": sync.url,
         "machine": "mini",
@@ -198,7 +214,6 @@ def test_install_writes_config_and_refuses_a_taken_machine_name(sync):
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert not sync.mutations()
     assert sync.install(machine="a/b", code=2)["code"] == "invalid_machine"
-    sync.write("a.txt", "a")
     sync.run()
 
     scratch = sync.api("GET", "/files", {"folder": "", "limit": 1})["folders"][0]
@@ -678,3 +693,73 @@ def test_pull_refuses_bytes_that_differ_from_the_state_sha(sync):
     ]
     assert sync.files() == {"cold"}  # no restored file and no temp file
     assert sync.cli("status")["freed_files"] == 1
+
+
+def test_install_bootstraps_the_agent_and_uninstall_removes_only_its_plist(sync):
+    agents = sync.home / "Library/LaunchAgents"
+    agents.mkdir(parents=True)
+    other = agents / "dev.neenmachine.dashboard.plist"
+    other.write_text("keep")
+    sync.install()
+    sync.install()  # a reinstall boots the loaded agent out first
+    plist = agents / "dev.nmsync.agent.plist"
+    agent = plistlib.loads(plist.read_bytes())
+    assert agent["Label"] == "dev.nmsync.agent"
+    assert agent["ProgramArguments"] == [sys.executable, str(CLI), "run"]
+    assert Path(sys.executable).is_absolute()
+    assert agent["StartCalendarInterval"] == {"Hour": 3, "Minute": 0}
+    assert agent["RunAtLoad"] is True
+    assert agent["StandardOutPath"] == str(sync.home / "Library/Logs/nm-sync.log")
+    domain = f"gui/{os.getuid()}"
+    assert sync.launchctl.read_text().splitlines() == 2 * [
+        f"bootout {domain}/dev.nmsync.agent",
+        f"bootstrap {domain} {plist}",
+    ]
+
+    assert sync.cli("uninstall") == {"plist": str(plist), "removed": True}
+    assert sorted(agents.iterdir()) == [other]
+    assert sync.launchctl.read_text().splitlines()[-1] == (
+        f"bootout {domain}/dev.nmsync.agent"
+    )
+    assert sync.cli("status")["machine"] == "mini"  # config and state stay
+
+
+def test_a_run_within_20_hours_of_a_full_success_sends_no_requests(sync):
+    sync.install()
+    sync.write("a.txt", "a")
+    assert sync.run()["ok"]
+    assert sync.run(fresh=False).keys() == {"ok", "recent_success"}
+    assert sync.log == []
+    sync.write("b.txt", "b")
+    assert sync.run()["upload"]  # once the success is old, the run works again
+
+
+def test_an_only_run_runs_one_pass_and_is_never_a_full_success(sync):
+    sync.write("cold/a.txt", "a")
+    sync.age("cold")
+    sync.install("--no-agent")
+    assert not sync.launchctl.exists()
+    assert not (sync.home / "Library/LaunchAgents").exists()
+
+    report = sync.run("--only", "upload")
+    assert report["ok"] and report["upload"] and report["free"] == {}
+    assert (sync.scratch / "cold/a.txt").exists()
+    # Not a full success: the next plain run is not stopped by the 20-hour guard.
+    assert sync.run(fresh=False)["free"] == {"cold": {"files": 1, "bytes": 1}}
+    # The guard stops only plain runs; a manual --only run still works.
+    sync.write("b.txt", "b")
+    assert sync.run("--only", "upload", fresh=False)["upload"]
+
+    sync.install()  # adds the agent and keeps the state
+    assert "bootstrap" in sync.launchctl.read_text()
+    assert sync.cli("status")["files"] == 2
+
+
+def test_a_concurrent_run_exits_on_the_lock(sync):
+    sync.install()
+    sync.write("a.txt", "a")
+    with (sync.state.with_suffix(".lock")).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert sync.run(code=1)["code"] == "busy"
+        assert sync.log == []
+    assert sync.run()["ok"]

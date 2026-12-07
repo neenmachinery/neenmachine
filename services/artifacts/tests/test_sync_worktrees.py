@@ -261,3 +261,13 @@ def test_an_empty_or_failed_lsof_keeps_every_worktree(repos, lsof):
     report = repos.cli("run", "--dry-run")[1]["worktrees"]
     assert by_path(report["kept"], "rule")[os.path.realpath(clean)] == "in_use"
     assert not report["removed"]
+
+
+def test_only_upload_removes_no_worktree_and_only_worktrees_needs_no_server(repos):
+    root = repos.repo("machine")
+    clean = repos.worktree(root, ".worktrees/clean")
+    repos.configure()
+    code, report = repos.cli("run", "--only", "upload")
+    assert code == 1 and clean.exists() and not report["worktrees"]["removed"]
+    code, report = repos.cli("run", "--only", "worktrees")
+    assert code == 0 and report["error"] is None and not clean.exists()
