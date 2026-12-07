@@ -1433,29 +1433,12 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 /* Publications */
 .content > main.pages { display: flex; flex-direction: column; height: 100%; max-width: none; padding: 0; }
 .pages .page-header { flex: none; }
-.pages .list-detail { flex: 1; min-height: 0; }
-.pages .list-column { height: 100%; overflow: auto; }
+.pages-list { flex: 1; min-height: 0; overflow: auto; }
 .pages-toolbar { padding: 0 var(--gutter); }
 .pages-toolbar .search-field { margin: 4px 0 12px; }
 .pages .row > a { min-height: var(--target); padding-block: 6px; }
-.row-page-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.row-page-path, .page-row-state { color: var(--muted); font-size: 12px; font-weight: 400; }
-.pages :is(.artifact-name, .meta, .pages-feedback), .publication { overflow-wrap: anywhere; }
-.pages .meta { margin: 12px 0; }
-.pages .panel-bar { justify-content: start; height: auto; min-height: var(--target); }
-.pages .preview { margin-top: 12px; }
-@media (min-width: 701px) {
-  .pages .list-detail.open { grid-template-columns: minmax(16rem, 32%) minmax(0, 1fr); }
-  .pages .list-detail.open > .list-column { grid-area: 1 / 1; padding-right: 0; }
-  .pages .list-detail.open > .detail-panel { grid-area: 1 / 2; position: relative; width: 100%; box-shadow: none; border-left: 1px solid var(--line-soft); }
-  .pages .list-detail.open > .resize-handle { display: none; }
-  .pages .detail-panel, .pages .panel-body, .pages .preview { display: flex; flex-direction: column; min-height: 0; }
-  .pages .detail-panel { overflow: hidden; }
-  .pages .panel-bar { flex: none; }
-  .pages .panel-body, .pages .preview, .pages .html-preview-frame { flex: 1; }
-  .pages .panel-body { overflow: auto; }
-  .pages .html-preview-frame { height: auto; min-height: 15rem; }
-}
+.pages .cell.time { width: auto; }
+.pages .pages-feedback, .publication { overflow-wrap: anywhere; }
 .publication .choice-trigger { margin-bottom: 10px; }
 .publication :is(p, details, .publication-picker) { margin: 0 0 10px; }
 .publication-stage { border: 0; padding: 0; margin: 12px 0; min-inline-size: 0; }

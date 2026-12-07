@@ -30,6 +30,7 @@ const pages: Page[] = [
 const details: Page[] = [
   { path: '/artifacts/:id', name: 'artifacts', lazy: () => import('./pages/artifact') },
   { path: '/board/:id', name: 'board', lazy: () => import('./pages/board') },
+  { path: '/pages/:id', name: 'pages', lazy: () => import('./pages/pageReader') },
 ]
 
 const nav = [home, ...pages].map(register)

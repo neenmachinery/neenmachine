@@ -120,19 +120,17 @@ function InteractivePagePreview({ name, src, source }: { name: string; src: stri
 }
 
 export function HtmlFrame({ name, src, canShowSource }: { name: string; src: string; canShowSource: boolean }) {
-  const [state, setState] = useState<'checking' | 'loading' | 'ready' | 'failed'>('checking')
+  const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading')
   useEffect(() => {
     const controller = new AbortController()
     const timeout = window.setTimeout(() => {
       controller.abort()
       setState(current => current === 'ready' ? current : 'failed')
     }, 15_000)
-    // Frame load events also fire on failure. Check network reachability without reading the
-    // cross-origin response. HTTP errors are shown by the pages listener in the frame itself.
+    // Frame load events also fire on failure. Check network reachability without reading the cross-origin
+    // response, beside the frame's own load, not before it. HTTP errors are shown by the pages listener in the frame itself.
     fetch(src, { method: 'HEAD', mode: 'no-cors', credentials: 'omit', cache: 'no-store', signal: controller.signal })
-      .then(() => { if (!controller.signal.aborted) setState('loading') }, () => {
-        if (!controller.signal.aborted) setState('failed')
-      })
+      .catch(() => { if (!controller.signal.aborted) setState('failed') })
     return () => {
       window.clearTimeout(timeout)
       controller.abort()
@@ -143,8 +141,8 @@ export function HtmlFrame({ name, src, canShowSource }: { name: string; src: str
   return (
     <div className="html-preview-frame">
       {state !== 'ready' && <p className="muted" role="status">loading interactive preview…</p>}
-      {state !== 'checking' && <iframe src={src} title={`${name} interactive preview`} sandbox="allow-scripts"
-        hidden={state !== 'ready'} onLoad={() => setState(current => current === 'loading' ? 'ready' : current)} />}
+      <iframe src={src} title={`${name} interactive preview`} sandbox="allow-scripts" allow="fullscreen" allowFullScreen
+        hidden={state !== 'ready'} onLoad={() => setState(current => current === 'loading' ? 'ready' : current)} />
     </div>
   )
 }

@@ -155,13 +155,15 @@ export function MultiSelect({ values, onValuesChange, summary, ...props }: Combo
   </BaseCombobox.Root>
 }
 
-export function Menu({ label, trigger, children }: { label: string; trigger: ReactElement; children: ReactNode }) {
+// `note` is quiet text under the items (metadata), not an item.
+export function Menu({ label, trigger, note, children }: { label: string; trigger: ReactElement; note?: ReactNode; children: ReactNode }) {
   return <BaseMenu.Root>
     <BaseMenu.Trigger render={trigger} />
     <BaseMenu.Portal>
       <BaseMenu.Positioner className="choice-positioner" sideOffset={4} align="start">
         <BaseMenu.Popup className="choice-popup choice-menu" aria-label={label}>
           {Children.map(children, (child) => isValidElement(child) && <BaseMenu.Item className="choice-option choice-menu-item" render={child} nativeButton />)}
+          {note && <p className="choice-menu-note">{note}</p>}
         </BaseMenu.Popup>
       </BaseMenu.Positioner>
     </BaseMenu.Portal>
