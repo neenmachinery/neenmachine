@@ -82,8 +82,8 @@ class Repos:
             self.idle(path)
         return path
 
-    def idle(self, path):
-        gitdir = Path(
+    def gitdir(self, path):
+        return Path(
             subprocess.run(
                 ["git", "-C", path, "rev-parse", "--absolute-git-dir"],
                 check=True,
@@ -91,10 +91,19 @@ class Repos:
                 text=True,
             ).stdout.strip()
         )
+
+    def idle(self, path):
+        gitdir = self.gitdir(path)
         for target in (path, gitdir / "HEAD", gitdir / "index", gitdir / "logs/HEAD"):
             os.utime(target, ns=(OLD, OLD))
 
-    def configure(self, repos=()):
+    def lsof(self, script):
+        """Put an lsof shim that runs this shell script first on PATH."""
+        shim = self.tmp / "bin/lsof"
+        shim.write_text(f"#!/bin/sh\n{script}\n")
+        shim.chmod(0o755)
+
+    def configure(self):
         config = self.home / ".config/nm-sync/config.json"
         config.parent.mkdir(parents=True)
         with socket.socket() as closed:  # the worktree pass needs no server
@@ -106,7 +115,6 @@ class Repos:
                     "server": server,
                     "machine": "mini",
                     "scratch": str(self.zeta / "scratch"),
-                    "repos": [str(r) for r in repos],
                 }
             )
         )
@@ -157,7 +165,11 @@ def test_worktree_pass_removes_only_clean_pushed_idle_worktrees(repos, tmp_path)
     deploy = repos.worktree(root, ".worktrees/deploy")
     nested = repos.worktree(root, ".worktrees/group/nested")
     outside = repos.worktree(root, "../elsewhere")
-    young = repos.worktree(root, ".worktrees/young", idle=False)
+    young = repos.worktree(root, ".worktrees/young")  # only its gitdir is recent
+    os.utime(repos.gitdir(young) / "index")
+    linked = repos.worktree(root, "../far/linked")  # listed as .worktrees/linked
+    (root / ".worktrees/linked").symlink_to(linked)
+    (repos.gitdir(linked) / "gitdir").write_text(f"{root}/.worktrees/linked/.git\n")
     busy = repos.worktree(root, ".worktrees/busy")
     submodule = repos.worktree(root, ".worktrees/submodule")
     repos.git(submodule, "submodule", "add", "-q", str(tmp_path / "machine-origin.git"))
@@ -165,11 +177,13 @@ def test_worktree_pass_removes_only_clean_pushed_idle_worktrees(repos, tmp_path)
     repos.git(submodule, "push", "-q", "origin", "HEAD:refs/heads/submodule-br")
     repos.idle(submodule)
 
-    other = repos.repo("other", scope=None)  # listed only in the config
+    other = repos.repo("other")
     other_clean = repos.worktree(other, ".worktrees/clean")
     local = repos.repo("local", scope="local")  # not a git-scoped project
     local_clean = repos.worktree(local, ".worktrees/clean")
-    repos.configure(repos=[other])
+    gone = repos.repo("gone")  # a deleted repo must not fail every run
+    shutil.rmtree(gone)
+    repos.configure()
 
     expected_kept = {
         root: "main",
@@ -182,18 +196,22 @@ def test_worktree_pass_removes_only_clean_pushed_idle_worktrees(repos, tmp_path)
         deploy: "deploy",
         nested: "not_direct_child",
         outside: "not_direct_child",
+        linked: "not_direct_child",
+        gone: "missing_repo",
         young: "young",
         busy: "in_use",
         submodule: "submodule",
     }
     expected_kept = {os.path.realpath(p): rule for p, rule in expected_kept.items()}
     candidates = {os.path.realpath(clean), os.path.realpath(other_clean)}
-    kept_dirs = [p for p in expected_kept if p != os.path.realpath(prunable)]
+    gone_paths = {os.path.realpath(prunable), os.path.realpath(gone)}
+    kept_dirs = [p for p in expected_kept if p not in gone_paths]
 
     child = subprocess.Popen(["sleep", "600"], cwd=busy)
     try:
         code, report = repos.cli("run", "--dry-run")
         assert code == 1 and "cannot reach" in report["error"]  # no server here
+        assert not report["failed"]
         dry = report["worktrees"]
         assert by_path(dry["kept"], "rule") == expected_kept
         assert by_path(dry["removed"], "bytes").keys() == candidates
@@ -228,3 +246,18 @@ def test_worktree_pass_removes_only_clean_pushed_idle_worktrees(repos, tmp_path)
     assert "clean-br" in branches  # local branches are untouched
     last = repos.cli("status")[1]["last_run"]["worktrees"]
     assert len(last["removed"]) == 2 and len(last["kept"]) == len(expected_kept)
+
+
+@pytest.mark.parametrize(
+    "lsof",
+    ["exit 0", "printf 'p1\\nn/\\n'; exit 1"],
+    ids=["empty", "failed"],
+)
+def test_an_empty_or_failed_lsof_keeps_every_worktree(repos, lsof):
+    root = repos.repo("machine")
+    clean = repos.worktree(root, ".worktrees/clean")
+    repos.configure()
+    repos.lsof(lsof)
+    report = repos.cli("run", "--dry-run")[1]["worktrees"]
+    assert by_path(report["kept"], "rule")[os.path.realpath(clean)] == "in_use"
+    assert not report["removed"]

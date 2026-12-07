@@ -219,13 +219,7 @@ def default_machine():
 def read_config():
     try:
         config = json.loads(CONFIG.read_text(encoding="utf-8"))
-        repos = config.get("repos", [])
-        if not isinstance(repos, list) or not all(isinstance(r, str) for r in repos):
-            raise TypeError
-        return {
-            **{key: str(config[key]) for key in ("server", "machine", "scratch")},
-            "repos": repos,
-        }
+        return {key: str(config[key]) for key in ("server", "machine", "scratch")}
     except FileNotFoundError:
         raise Failure(
             2,
@@ -746,7 +740,7 @@ def git(*args):
 
 
 def repo_roots(config):
-    """Zeta's git project roots, then the config repos, as unique real paths."""
+    """Zeta's git-scoped project roots, as unique real paths."""
     roots = []
     projects = Path(config["scratch"]).parent / "projects"
     for project in sorted(projects.glob("*/project.json")):
@@ -758,25 +752,27 @@ def repo_roots(config):
             root = data.get("canonical_integration_root")
             if isinstance(root, str):
                 roots.append(root)
-    return list(
-        dict.fromkeys(os.path.realpath(root) for root in roots + config["repos"])
-    )
+    return list(dict.fromkeys(os.path.realpath(root) for root in roots))
 
 
 def process_cwds():
     """The real cwd of every running process, or None when lsof cannot tell."""
     try:
-        out = subprocess.run(
+        lsof = subprocess.run(
             ["lsof", "-a", "-d", "cwd", "-Fn"],
             capture_output=True,
             text=True,
             check=False,
             timeout=120,
-        ).stdout
+        )
     except (OSError, subprocess.SubprocessError):
         return None
+    if lsof.returncode:  # partial output may miss a busy worktree
+        return None
     cwds = {
-        Path(os.path.realpath(line[1:])) for line in out.splitlines() if line[:1] == "n"
+        Path(os.path.realpath(line[1:]))
+        for line in lsof.stdout.splitlines()
+        if line[:1] == "n"
     }
     return cwds or None
 
@@ -835,6 +831,9 @@ def worktree_pass(config, dry_run, report):
     cutoff = time.time_ns() - WORKTREE_AFTER_DAYS * 86_400 * 10**9
     cwds = process_cwds()
     for root in repo_roots(config):
+        if not os.path.isdir(root):  # a deleted or moved repo
+            passed["kept"].append({"path": root, "rule": "missing_repo"})
+            continue
         try:
             listed = git("-C", root, "worktree", "list", "--porcelain", "-z")
         except (OSError, subprocess.SubprocessError) as exc:
@@ -924,12 +923,7 @@ def install(args):
                     "INSERT INTO folders VALUES (?, ?)",
                     [("scratch", scratch_id), (f"scratch/{machine}", existing)],
                 )
-    config = {
-        "server": server_url,
-        "machine": machine,
-        "scratch": str(scratch),
-        "repos": previous["repos"] if previous else [],
-    }
+    config = {"server": server_url, "machine": machine, "scratch": str(scratch)}
     try:
         write_config(config)
     except OSError:
