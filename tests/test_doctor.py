@@ -71,11 +71,6 @@ def adapted_caddy(bind="127.0.0.1"):
     }
 
 
-@pytest.fixture(autouse=True)
-def no_listeners(monkeypatch):
-    monkeypatch.setattr("nm_platform.doctor._listen_table", lambda: "")
-
-
 # Recorded `netstat -anv -p tcp` rows (macOS 26); addresses are documentation values.
 NETSTAT_HEADER = """Active Internet connections (including servers)
 Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)          rxbytes      txbytes  rhiwat  shiwat          process:pid    state  options           gencnt    flags   flags1 usecnt rtncnt fltrs
@@ -88,6 +83,12 @@ def netstat_row(proto, local, process):
         f"                 0            0  131072  131072 {process:>20}  00100"
         " 00000006 0000000000f5b0d9 00000000 00000800      1      0 000000"
     )
+
+
+@pytest.fixture(autouse=True)
+def loopback_listeners(monkeypatch):
+    table = NETSTAT_HEADER + netstat_row("tcp4", "127.0.0.1.8080", "caddy:1")
+    monkeypatch.setattr("nm_platform.doctor._listen_table", lambda: table)
 
 
 @pytest.mark.parametrize(
@@ -117,6 +118,19 @@ def test_exposed_listeners(proto, local, process, offender):
     table = NETSTAT_HEADER + netstat_row(proto, local, process) + "\n"
     ports = {443, 8443, 10000, 8080, 2019, 8102}
     assert exposed_listeners(table, ports) == ([offender] if offender else [])
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        "",
+        NETSTAT_HEADER,
+        NETSTAT_HEADER + "tcp4  127.0.0.1.8080  *.*  LISTEN  caddy:1\n",
+    ],
+)
+def test_exposed_listeners_fails_closed_without_rows(table):
+    with pytest.raises(ValueError, match="could not parse any TCP listener"):
+        exposed_listeners(table, {8080})
 
 
 def artifacts_fixture(repo):

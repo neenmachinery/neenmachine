@@ -47,7 +47,12 @@ def _loopback(address: str) -> bool:
 # any other port held by that name is still an offender.
 SERVE_PROCESS = "io.tailscale.ipn"
 SERVE_HTTPS = {GATEWAY_HTTPS, ACHILLES_HTTPS, PAGES_HTTPS}
-_PROCESS = re.compile(r"\sLISTEN\s+(?:\d+\s+){4}(\S.*?):(\d+)\s+[0-9a-f]{5}\s")
+# One macOS `netstat -anv -p tcp` LISTEN row: local `<host>.<port>`, then the
+# `process:pid` column when present (an unparsed process is still checked).
+_LISTEN_ROW = re.compile(
+    r"tcp\S*\s+\d+\s+\d+\s+(?P<host>\S+)\.(?P<port>\d+)\s+\S+\s+LISTEN\b"
+    r"(?:\s+(?:\d+\s+){4}(?P<command>\S.*?):(?P<pid>\d+)\s+[0-9a-f]{5}\s)?"
+)
 
 
 def _listen_table() -> str:
@@ -64,21 +69,21 @@ def _listen_table() -> str:
 def exposed_listeners(table: str, ports: set[int]) -> list[str]:
     """Return `pid <pid> <command> <address>:<port>` for each listener on one of
     `ports` that is not bound to loopback, from macOS `netstat -anv -p tcp`."""
+    rows = [row for line in table.splitlines() if (row := _LISTEN_ROW.match(line))]
+    if not rows:
+        # The gateway always listens, so no rows means netstat output changed.
+        raise ValueError("could not parse any TCP listener from netstat")
     offenders = []
-    for line in table.splitlines():
-        fields = line.split()
-        if len(fields) < 6 or not fields[0].startswith("tcp") or fields[5] != "LISTEN":
+    for row in rows:
+        host, port = row["host"], int(row["port"])
+        command, pid = row["command"] or "unknown", row["pid"] or "?"
+        if (
+            port not in ports
+            or host in {LOOPBACK, "::1"}
+            or (command == SERVE_PROCESS and port in SERVE_HTTPS)
+        ):
             continue
-        address, _, port = fields[3].rpartition(".")
-        if not port.isdecimal() or int(port) not in ports:
-            continue
-        if address in {LOOPBACK, "::1"}:
-            continue
-        process = _PROCESS.search(line)
-        command, pid = process.groups() if process else ("unknown", "?")
-        if command == SERVE_PROCESS and int(port) in SERVE_HTTPS:
-            continue
-        host = f"[{address}]" if ":" in address else address
+        host = f"[{host}]" if ":" in host else host
         offenders.append(f"pid {pid} {command} {host}:{port}")
     return offenders
 
@@ -239,7 +244,9 @@ def doctor(
             "neenmachine ports bound to loopback only",
             "not loopback: " + "; ".join(offenders),
         )
-    except (OSError, subprocess.SubprocessError, ValueError):
+    except ValueError as exc:
+        report("TCP listeners", False, "", str(exc))
+    except OSError, subprocess.SubprocessError:
         report("TCP listeners", False, "", "could not read listeners")
 
     config = {}
