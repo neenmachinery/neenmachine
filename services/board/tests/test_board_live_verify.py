@@ -98,7 +98,8 @@ def verifier_cli(tmp_path):
             "logs with spaces",
             "health",
         ),
-        (None, {}, ".neenmachine/logs", "health"),
+        # Only the deploy checkout defaults to the live log dir.
+        (None, {}, ".neenmachine/logs", "startup_log"),
         ('NM_LOG_DIR="{root}/private', {}, None, "live_config"),
         ('NM_LOG_DIR="{root}/missing log"', {}, None, "startup_log"),
         (None, {}, None, "startup_log"),

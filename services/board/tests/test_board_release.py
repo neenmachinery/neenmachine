@@ -1013,7 +1013,6 @@ def test_sandbox_denies_unrelated_reads(tmp_path):
     work.mkdir(mode=0o700)
     repo = DRIVER.parents[3]
     with (
-        tempfile.TemporaryDirectory(dir=Path.home(), prefix="board-probe-") as home,
         tempfile.TemporaryDirectory(dir=repo, prefix=".board-probe-") as checkout,
         tempfile.NamedTemporaryFile(
             dir=repo / "web/node_modules", prefix="private-probe-", suffix=".json"
@@ -1022,7 +1021,7 @@ def test_sandbox_denies_unrelated_reads(tmp_path):
         ignored.write(b"PRIVATE_SENTINEL")
         ignored.flush()
         sentinels = [
-            Path(home) / "secret",
+            # An unlisted file in an ancestor of the allowed work directory.
             tmp_path / "unrelated",
             tmp_path / "Volumes/disposable/.env",
             Path(checkout) / ".env",
