@@ -985,6 +985,7 @@ figure { margin: 2rem 0; }
 figcaption { color: var(--muted); font-size: 0.9rem; margin-top: 0.5rem; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 1rem 1.25rem; }
 .flush { padding: 0; overflow-x: auto; }
+.card > :last-child { margin-bottom: 0; }
 button, input { font: inherit; color: inherit; }
 button {
   min-height: 44px; padding: 0.4rem 0.85rem; font-size: 0.95rem; cursor: pointer;
