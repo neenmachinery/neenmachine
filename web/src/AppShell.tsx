@@ -231,8 +231,9 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
           {pages.map((page) => <NavItem key={page.path} {...page} rail={collapsed && desktop} />)}
         </nav>
         <div className="sidebar-foot">
-          {revision && !collapsed && <small className="revision" title="deployed git revision">deployed <code>{revision}</code></small>}
+          {/* `?` first: the home-only revision after it must not move it. */}
           <Shortcuts trigger={<IconButton ref={shortcutMenu} aria-label="keyboard shortcuts" aria-keyshortcuts={shortcuts.everywhere.help.keys[0]}><Glyph name="help" /></IconButton>} />
+          {revision && !collapsed && <small className="revision" title="deployed git revision">deployed <code>{revision}</code></small>}
         </div>
         {!collapsed && <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={180} max={() => 360} column={() => sidebar.current} />}
       </aside>
@@ -241,7 +242,8 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
       <SiteMenu open={open && !desktop} pages={pages} onOpenChange={setOpen} />
     </div>
     {/* Outside the grid: Sonner's section is in flow and would add a row. */}
-    <Toaster position="bottom-left" visibleToasts={2} gap={8} offset={16}
+    {/* Bottom right, clear of the sidebar's `?` button. */}
+    <Toaster position="bottom-right" visibleToasts={2} gap={8} offset={16}
       mobileOffset={{ left: 8, right: 8, bottom: 'calc(8px + env(safe-area-inset-bottom))' }}
       className="notices" containerAriaLabel="notifications" hotkey={['altKey', 'KeyN']}
       toastOptions={{ unstyled: true, classNames: { toast: 'notice', actionButton: 'button ghost' } }} />
@@ -355,14 +357,10 @@ function PaletteSearch({ pages, pick, cancel }: { pages: { path: string; name: s
   const [text, setText] = useState('')
   const options = paletteOptions(pages, text)
   return <div className="palette-body" onKeyDown={(event) => {
-    if (event.defaultPrevented || composing(event) || event.key !== 'Enter' || !(event.target instanceof HTMLInputElement)) return
+    // Base UI picks the highlighted row on Enter but leaves ⌘Enter to the host; the palette accepts it like Enter.
+    if (event.defaultPrevented || composing(event) || event.key !== 'Enter' || !event.metaKey || !(event.target instanceof HTMLInputElement)) return
     const active = event.target.getAttribute('aria-activedescendant')
-    if (active) {
-      // Base UI leaves modified Enter to the host; the palette accepts it like Enter.
-      if (event.metaKey) document.getElementById(active)?.click()
-    } else if (options[0]) {
-      pick(options[0].value)
-    }
+    if (active) document.getElementById(active)?.click()
   }}>
     <Combobox label="page or search text" value="" options={options} onValueChange={pick} query={text} onQueryChange={setText}
       placeholder="go to a page or search…" inline />
