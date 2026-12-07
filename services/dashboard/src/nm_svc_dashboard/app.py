@@ -6,11 +6,9 @@ import os
 import shutil
 import sqlite3
 import time
-from concurrent.futures import Future
 from contextlib import asynccontextmanager, closing
 from datetime import UTC, datetime
 from pathlib import Path
-from threading import Event, Thread
 
 from fastapi import FastAPI
 from nm_core.backup import create_backup
@@ -18,7 +16,7 @@ from nm_core.config import data_dir
 from nm_core.cron import parse_cron
 from nm_core.logging import configure_logging
 from nm_core.manifest import LOOPBACK, Manifest, ManifestError, discover, load_manifest
-from nm_core.scheduler import run_scheduler
+from nm_core.scheduler import scheduled
 from nm_core.web import REPO_ROOT, REVISION, install_guard
 
 PROBE_TIMEOUT = 1.0
@@ -30,27 +28,10 @@ def nightly_backup() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    manifest = load_manifest(REPO_ROOT / "services" / "dashboard" / "service.toml")
+    manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
     configure_logging(manifest.name)
-    stop = Event()
-    ready: Future[None] = Future()
-    scheduler = Thread(
-        target=run_scheduler,
-        args=(manifest, stop),
-        kwargs={"ready": ready},
-        daemon=True,
-    )
-    scheduler.start()
-    try:
-        await asyncio.to_thread(ready.result, timeout=10)
-    except BaseException:
-        stop.set()
-        raise
-    try:
+    async with scheduled(manifest):
         yield
-    finally:
-        stop.set()
-        await asyncio.to_thread(scheduler.join)
 
 
 app = FastAPI(

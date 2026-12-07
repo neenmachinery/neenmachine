@@ -237,6 +237,23 @@ def test_move_race(board, monkeypatch, same):
     assert [e["element"]["id"] for e in core.scene(board)["elements"]] == ids
 
 
+def test_move_rejects_edit_committed_after_its_snapshot(board, monkeypatch):
+    apply(board, *(add(rectangle(i)) for i in ("a", "x", "b")))
+    original = core._commit
+
+    def commit(snap, candidate, *args, **kwargs):
+        if candidate.moves:
+            monkeypatch.setattr(core, "_commit", original)
+            apply(board, update(rectangle("x", x=77)))
+        return original(snap, candidate, *args, **kwargs)
+
+    monkeypatch.setattr(core, "_commit", commit)
+    with pytest.raises(BoardError) as exc:
+        apply(board, move("x", "b", None, 2))
+    assert exc.value.body["code"] == "element_conflict"
+    assert snapshot(board)["x"]["element"]["x"] == 77
+
+
 CLUSTER = {
     "op": "add_cluster",
     "id": "cluster",
