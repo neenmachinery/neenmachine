@@ -45,16 +45,16 @@ export async function mutate(method: string, path: string, body?: object | FormD
 // One POSIX shell word: single quotes, each embedded quote as '\''.
 export const shellQuote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`
 
-// Copy a command; the note says whether it worked.
+// Copy text; the note says whether it worked.
+export async function copyText(text: string, failed = 'cannot copy here. select the text and copy it.') {
+  try {
+    await navigator.clipboard.writeText(text)
+    notice.success('copied.')
+  } catch {
+    notice.error(failed)
+  }
+}
+
 export function CopyButton({ text, label = 'copy', className = 'button ghost copy' }: { text: string; label?: string; className?: string }) {
-  return (
-    <button type="button" className={className} onClick={async () => {
-      try {
-        await navigator.clipboard.writeText(text)
-        notice.success('copied.')
-      } catch {
-        notice.error('cannot copy here. select the text and copy it.')
-      }
-    }}>{label}</button>
-  )
+  return <button type="button" className={className} onClick={() => void copyText(text)}>{label}</button>
 }

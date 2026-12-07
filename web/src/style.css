@@ -90,6 +90,8 @@
 body { margin: 0; overscroll-behavior: none; }
 ::selection { background: color-mix(in srgb, var(--accent) 24%, transparent); }
 :focus-visible:not([data-ui]) { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 4px; }
+/* The shell focuses a page's heading after navigation (for screen readers); WebKit would ring it as keyboard focus. */
+h1[tabindex="-1"]:focus-visible { outline: none; }
 a { color: inherit; text-underline-offset: .2em; }
 p, li { text-wrap: pretty; }
 code, kbd { font: .9em ui-monospace, 'SF Mono', Menlo, monospace; }
@@ -784,11 +786,13 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .html-preview-controls, .html-preview-modes { display: flex; flex-wrap: wrap; gap: 4px; }
 .html-preview-controls { gap: 6px 12px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .html-preview-frame {
-  display: grid; height: clamp(15rem, 55dvh, 44rem); border: 1px solid var(--line-soft); border-radius: 4px;
+  position: relative; display: grid; height: clamp(15rem, 55dvh, 44rem); border: 1px solid var(--line-soft); border-radius: 4px;
 }
-.html-preview-frame > p { align-self: center; justify-self: center; padding: 12px; text-align: center; }
+.html-frame-hint {
+  position: absolute; right: 8px; bottom: 8px; margin: 0; padding: 4px 8px; border: 1px solid var(--line-soft); border-radius: 4px;
+  background: var(--bg-pop); color: var(--muted); font-size: 12px;
+}
 .preview .html-preview-frame > iframe { height: 100%; max-height: none; outline: none; border-radius: 3px; }
-.html-preview-frame > iframe[hidden] { display: none; }
 .preview .html-preview-frame > iframe:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .preview pre {
   max-height: 70vh; margin: 0; padding: 10px 12px; overflow: auto; border: 1px solid var(--line-soft); border-radius: 4px;
@@ -1459,29 +1463,12 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 /* Publications */
 .content > main.pages { display: flex; flex-direction: column; height: 100%; max-width: none; padding: 0; }
 .pages .page-header { flex: none; }
-.pages .list-detail { flex: 1; min-height: 0; }
-.pages .list-column { height: 100%; overflow: auto; }
+.pages-list { flex: 1; min-height: 0; overflow: auto; }
 .pages-toolbar { padding: 0 var(--gutter); }
 .pages-toolbar .search-field { margin: 4px 0 12px; }
 .pages .row > a { min-height: var(--target); padding-block: 6px; }
-.row-page-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.row-page-path, .page-row-state { color: var(--muted); font-size: 12px; font-weight: 400; }
-.pages :is(.artifact-name, .meta, .pages-feedback), .publication { overflow-wrap: anywhere; }
-.pages .meta { margin: 12px 0; }
-.pages .panel-bar { justify-content: start; height: auto; min-height: var(--target); }
-.pages .preview { margin-top: 12px; }
-@media (min-width: 701px) {
-  .pages .list-detail.open { grid-template-columns: minmax(16rem, 32%) minmax(0, 1fr); }
-  .pages .list-detail.open > .list-column { grid-area: 1 / 1; padding-right: 0; }
-  .pages .list-detail.open > .detail-panel { grid-area: 1 / 2; position: relative; width: 100%; box-shadow: none; border-left: 1px solid var(--line-soft); }
-  .pages .list-detail.open > .resize-handle { display: none; }
-  .pages .detail-panel, .pages .panel-body, .pages .preview { display: flex; flex-direction: column; min-height: 0; }
-  .pages .detail-panel { overflow: hidden; }
-  .pages .panel-bar { flex: none; }
-  .pages .panel-body, .pages .preview, .pages .html-preview-frame { flex: 1; }
-  .pages .panel-body { overflow: auto; }
-  .pages .html-preview-frame { height: auto; min-height: 15rem; }
-}
+.pages .cell.time { width: auto; }
+.pages .pages-feedback, .publication { overflow-wrap: anywhere; }
 .publication .choice-trigger { margin-bottom: 10px; }
 .publication :is(p, details, .publication-picker) { margin: 0 0 10px; }
 .publication-stage { border: 0; padding: 0; margin: 12px 0; min-inline-size: 0; }
@@ -1497,9 +1484,6 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .publish-limits > summary { cursor: pointer; width: fit-content; align-content: center; }
 .publish-limits > p:first-of-type { margin-top: 8px; }
 :is(.pages, .publication) :is(.button, .input, .publication-exit, .publish-limits > summary) { min-height: var(--target); min-width: var(--target); }
-@media (max-width: 700px) {
-  .app:has(.pages .detail-panel) :is(.sidebar, .pages .page-header, .pages .list-column) { visibility: hidden; }
-}
 @media (max-width: 700px), (pointer: coarse) {
   :is(.pages, .publication) .input, .publication .choice-input { font-size: 16px; }
   .publish-trigger.button { min-height: var(--target); min-width: var(--target); }

@@ -23,12 +23,15 @@ export const shortcuts = {
   lists: {
     step: { keys: ['j', 'k', 'ArrowDown', 'ArrowUp'], what: 'next or previous row' },
     open: { keys: ['Enter'], what: 'open the selected row' },
-    close: { keys: ['Escape'], what: 'close the preview' },
+    close: { keys: ['Escape'], what: 'close the panel beside the list' },
   },
   artifacts: {
     up: { keys: ['Backspace'], what: 'up one folder' },
     file: { keys: ['j', 'k'], what: 'next or previous file, on a file page' },
     back: { keys: ['Escape'], what: 'back to the folder, on a file page' },
+  },
+  pages: {
+    back: { keys: ['Escape'], what: 'back to pages, in the page reader' },
   },
   'image viewer': {
     step: { keys: ['ArrowLeft', 'ArrowRight'], what: 'previous or next image' },

@@ -28,6 +28,9 @@ function PublishLimits() {
   </details>
 }
 
+// Server messages may lack a final period ("invalid ZIP archive"); the draft note follows as its own sentence.
+const sentence = (text: string) => /[.!?]$/.test(text) ? text : `${text}.`
+
 export function RevokePublication({ page, onClose, onRevoked }: {
   page: PublishedPage; onClose: () => void; onRevoked: () => void
 }) {
@@ -115,7 +118,7 @@ export function Publication({ command, onClose, onSaved }: {
         {!online && <p role="status">{pagesOffline}</p>}
         {missing && <p role="alert">this page is no longer published. the replacement draft was not saved to the server.</p>}
         {(write.error || unknown) && <div className="form-error" role="alert">
-          <p>{unknown ? 'status unknown. check published pages before retrying.' : conflict ? `server conflict: ${write.error?.message}` : write.error?.message} your draft is kept.</p>
+          <p>{sentence(unknown ? 'status unknown. check published pages before retrying.' : conflict ? `server conflict: ${write.error?.message}` : write.error?.message ?? '')} your draft is kept.</p>
           {uncertainServer ? <button type="button" className="button" onClick={() => void query.refetch()}>retry page refresh</button> : (conflict || unknown) && <p>{server ? <>current published page: {server.title}, updated <Time iso={server.updated_at} />.</>
             : 'the publication list shows server content, not this draft.'}</p>}
           {unknown && <button type="button" className="button" onClick={() => { write.reset(); edit({ awaitingResult: false }) }}>i checked published pages</button>}
