@@ -57,7 +57,7 @@ run these commands on macOS with Bun and Caddy on `PATH` and an active user GUI 
 - `bin/nm status`: show each job's launchd state and probe service health directly on loopback.
 - `bin/nm doctor`: check secret names (present or missing), `.env` permissions, rendered loopback listeners, live TCP listeners (any non-loopback listener on a neenmachine port fails; Serve may listen only on 443, 8443, and 10000), launchd jobs, pages origin, all three exact Serve HTTPS mappings, whether Funnel is off, and whether the newest complete SQLite backup is at most 36 hours old. read-only; exits nonzero on problems. a GitHub rate limit prints a warning and does not fail.
 - `bin/nm backup`: make a complete SQLite snapshot set now from the deploy checkout.
-- `bin/nm logs <name> [-f]`: show stdout and stderr from `NM_LOG_DIR` (default below). use `caddy` for gateway logs.
+- `bin/nm logs <name> [-f]`: tail the launchd-captured `<name>.out.log` and `<name>.err.log` (startup errors, crash tracebacks), then the app log `<name>.log` (JSON lines, rotated at 5 MB with 3 backups), from `NM_LOG_DIR` (default below; created owner-only, mode 0700). use `caddy` for gateway logs.
 
 only the deploy checkout may talk to the live Caddy admin port (`127.0.0.1:2019`) or the `dev.neenmachine.*` launchd jobs. everywhere else, set `NM_CADDY_ADMIN_PORT` to a free loopback port and pass `--address 127.0.0.1:<that port>` to every `caddy reload` or `caddy stop`: without `--address`, both fall back to the live `localhost:2019`, even with `admin off`. use `off` only for a Caddy you never reload or stop (the test suite sets it). to change `NM_CADDY_ADMIN_PORT` on a running deploy, run `bin/nm down` and then `bin/nm up`.
 

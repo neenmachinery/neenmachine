@@ -1,3 +1,4 @@
+import json
 import os
 import plistlib
 import shutil
@@ -9,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
+from nm_core.config import log_dir
 from nm_core.manifest import LOOPBACK, Manifest
 from nm_platform.cli import REPO, Jobs
 from nm_platform.render import caddyfile, service_plist
@@ -49,8 +51,11 @@ def test_gateway_proxies_only_service_api_before_web_app(tmp_path):
         8080,
         tmp_path / "checkout with spaces",
     )
+    caddy_log = json.dumps(str(log_dir() / "caddy.log"))
     assert config.startswith(
-        "{\n\tauto_https off\n\tadmin off\n}\n\n"
+        "{\n\tauto_https off\n\tadmin off\n"
+        f"\tlog {{\n\t\toutput file {caddy_log} {{\n"
+        "\t\t\troll_size 5MiB\n\t\t\troll_keep 3\n\t\t}\n\t}\n}\n\n"
         "http://:8080 {\n\tbind 127.0.0.1\n"
         "\t@encodable not path /artifacts/api/files/*/raw\n"
         "\tencode @encodable zstd gzip\n\troute {\n"

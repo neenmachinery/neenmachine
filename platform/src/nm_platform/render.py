@@ -6,6 +6,7 @@ import plistlib
 from collections.abc import Mapping
 from pathlib import Path
 
+from nm_core.config import log_dir
 from nm_core.manifest import LOOPBACK, Manifest
 from nm_core.pages import PAGES_DISPATCH, isolation_headers, pages_origins
 
@@ -63,15 +64,21 @@ def caddyfile(
         f"\tadmin {'off' if admin is None else f'{LOOPBACK}:{admin}'}",
     ]
     if isolated is not None:
-        # Caddy error logs include the request URI, which can carry a token.
         lines += [
             f"\tservers {LOOPBACK}:{isolated} {{",
             "\t\tname pages",
             "\t}",
-            "\tlog {",
-            "\t\texclude http.log.error.pages",
-            "\t}",
         ]
+    lines += [
+        "\tlog {",
+        f"\t\toutput file {json.dumps(str(log_dir(environ=environ) / 'caddy.log'))} {{",
+        "\t\t\troll_size 5MiB",
+        "\t\t\troll_keep 3",
+        "\t\t}",
+        # Caddy error logs include the request URI, which can carry a token.
+        *(["\t\texclude http.log.error.pages"] if isolated is not None else []),
+        "\t}",
+    ]
     lines += [
         "}",
         "",

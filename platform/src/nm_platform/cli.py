@@ -15,6 +15,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from nm_core.backup import create_backup
 from nm_core.config import DEPLOY, data_dir, is_deploy_checkout, load_env, log_dir
+from nm_core.logging import private_log_dir
 from nm_core.manifest import LOOPBACK, Manifest, discover
 from nm_core.runs import Runs
 
@@ -367,7 +368,9 @@ def _logs(name: str, follow: bool, manifests: dict[str, Manifest], home: Path) -
     if name != "caddy":
         _selected(name, manifests)
     logs = local_path(log_dir(), home)
-    paths = [local_path(path, logs) for path in log_paths(logs, name)]
+    # launchd capture (startup errors, tracebacks) first, then the app log.
+    files = (*log_paths(logs, name), logs / f"{name}.log")
+    paths = [local_path(path, logs) for path in files]
     paths = [path for path in paths if path.is_file()]
     if not paths:
         raise ValueError(f"no logs for {name!r} in {logs}")
@@ -442,8 +445,9 @@ def _up(
     }
     _uv("sync", "--locked")
     _build_web()
-    for directory in (agents, logs, data, state_dir):
+    for directory in (agents, data, state_dir):
         directory.mkdir(parents=True, exist_ok=True)
+    private_log_dir()
     if not config.exists() or config.read_bytes() != content:
         replace(config, content)
     for name, plist in plists.items():
