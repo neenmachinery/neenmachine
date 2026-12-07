@@ -38,7 +38,6 @@ const paths: Record<string, string> = {
   home: 'M2.5 7.25 8 2.75l5.5 4.5v6.25h-3.75V10h-3.5v3.5H2.5Z',
   activity: 'M1.75 8.25h2.75l2-5 3 9.5 2-4.5h2.75',
   artifacts: 'M1.75 4.25v8.5h12.5v-7H8l-1.5-1.5Z',
-  hello: 'M2.25 3.25h11.5v7.5H7l-3 2.5v-2.5H2.25Z',
   relay: 'M2.5 5.5h10.5M10.5 3l2.5 2.5-2.5 2.5M13.5 10.5H3M5.5 8 3 10.5 5.5 13',
   page: 'M3.5 1.75h6l3 3v9.5h-9Z',
   menu: 'M2.5 4.5h11M2.5 8h11M2.5 11.5h11',

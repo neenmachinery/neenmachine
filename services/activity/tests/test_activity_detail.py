@@ -79,7 +79,7 @@ def request_detail(tmp_path, monkeypatch):
 
 
 def _github_responses(monkeypatch, responses):
-    def get(path, accept=None):
+    def get(path, accept=None, environ=None):
         return responses[path.removeprefix(f"repos/{_REPO}/")]
 
     monkeypatch.setattr(github, "_get", get)
@@ -301,7 +301,7 @@ def test_unknown_event(request_detail):
 
 
 def test_upstream_errors_keep_the_event(request_detail, monkeypatch):
-    def failed(path, accept=None):
+    def failed(path, accept=None, environ=None):
         raise github.GitHubError(
             "http", "upstream body with fake credential", status=404
         )
@@ -327,7 +327,7 @@ def test_upstream_errors_keep_the_event(request_detail, monkeypatch):
     assert response.status_code == 403
     assert response.json()["event"]["id"] == 3 and response.json()["detail"] is None
 
-    def rejected(path, accept=None):
+    def rejected(path, accept=None, environ=None):
         raise github.GitHubError("http", "bad credentials", status=401)
 
     monkeypatch.setenv("NM_GITHUB_REPOS", _REPO)
@@ -348,7 +348,7 @@ def test_detail_cache(request_detail, monkeypatch):
     fixture = _fixture("github")
     calls, now, upstream_ok = [], [1000.0], [False]
 
-    def get(path, accept=None):
+    def get(path, accept=None, environ=None):
         calls.append(path)
         if not upstream_ok[0]:
             raise github.GitHubError("http", "upstream failed", status=500)
@@ -412,7 +412,7 @@ def test_detail_cache_lifetime(
     fixture = _fixture("github")
     calls, now = [], [1000.0]
 
-    def get(path, accept=None):
+    def get(path, accept=None, environ=None):
         calls.append(path)
         path = path.removeprefix(f"repos/{_REPO}/")
         if path.startswith("compare/"):
@@ -465,7 +465,7 @@ def test_poll_warms_newest_github_details(request_detail, monkeypatch):
 
     calls, upstream_ok, batch = [], [True], []
 
-    def get(path, accept=None):
+    def get(path, accept=None, environ=None):
         calls.append(path)
         if not upstream_ok[0]:
             raise github.GitHubError(
@@ -513,7 +513,7 @@ def _poll_github_with(monkeypatch, batch):
 def test_poll_warms_a_late_push(request_detail, monkeypatch):
     calls, batch = [], []
 
-    def get(path, accept=None):
+    def get(path, accept=None, environ=None):
         calls.append(path)
         return _fixture("github")["compare"], {}
 
@@ -537,7 +537,7 @@ def test_first_poll_after_start_warms_stored_settled_events(
 ):
     calls, batch = [], []
 
-    def get(path, accept=None):
+    def get(path, accept=None, environ=None):
         calls.append(path)
         return _fixture("github")["compare"], {}
 
@@ -578,7 +578,7 @@ def test_warm_refreshes_entries_that_expire_before_the_next_poll(
 ):
     calls, now = [], [1000.0]
 
-    def get(path, accept=None):
+    def get(path, accept=None, environ=None):
         calls.append(path)
         return _fixture("github")["issue"], {}
 
@@ -617,7 +617,8 @@ def test_warm_stops_at_its_deadline_when_the_upstream_hangs(
 ):
     calls, now = [], [1000.0]
 
-    def hang(path, accept=None):  # every request runs into its 10 s timeout
+    # every request runs into its 10 s timeout
+    def hang(path, accept=None, environ=None):
         calls.append(path)
         now[0] += 10
         raise github.GitHubError("timeout", "GitHub query timed out")

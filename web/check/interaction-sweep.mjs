@@ -55,10 +55,6 @@ const fixtures = [
     },
   },
   {
-    label: 'hello', path: '/hello', sentinel: (page) => page.getByText('hello from neenmachine.', { exact: true }),
-    responses: { '/hello/api/status': { server_time: now, last_run: null } },
-  },
-  {
     label: 'pages', path: '/pages', sentinel: (page) => page.getByText('ux route page', { exact: true }),
     responses: {
       '/artifacts/api/pages': [publishedPage],
