@@ -18,6 +18,7 @@ one platform, many services: one surface for pipelines and tools, not a separate
 - services are JSON-only FastAPI apps; all pages live in `web/`.
 - shared core provides manifest validation, config and secrets, per-service SQLite, in-process scheduling, JSON logs, log-only notifications, and `nm_core.web.install_guard` (env loading and the request guard) for every app.
 - small models load on demand and unload when idle to fit within 16 GB of ram. no local llms.
+- no coupling with the agent harness: agents use neenmachine only through its CLIs (`tk`, `nm-sync`, `bin/nm`) and HTTP APIs. neenmachine never imports or embeds the harness, and the harness never requires neenmachine. the web app's `agent` nav entry is only a link to hosted Achilles.
 
 ## add a service
 
