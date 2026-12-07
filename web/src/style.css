@@ -297,6 +297,7 @@ dd { margin: 0; }
 .cell.scope { width: 13rem; padding-right: 16px; }
 .cell.time { width: 4.75rem; }
 .list-note { margin: 0; padding: 12px var(--gutter); }
+.list-more { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 
 .detail-panel { box-sizing: border-box; border-left: 1px solid var(--line-soft); background: var(--bg); }
 /* Focused as a whole when it opens on a phone; its controls carry their own rings. */

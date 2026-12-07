@@ -343,8 +343,8 @@ export function ListMore({ more, label, loading = 'loading…', onLoad, children
   }, [busy])
   if (more === 'done') return null
   return (
-    <p className="list-note">
-      {failed && <><span role="alert">{more}</span>{' '}</>}
+    <p className="list-note list-more">
+      {failed && <span role="alert">{more}</span>}
       <Button ref={button} className="ghost" busy={busy} onClick={() => {
         resume.current = rows().length
         onLoad()
