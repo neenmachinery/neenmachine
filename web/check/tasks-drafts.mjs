@@ -28,11 +28,22 @@ for (const [engine, type] of Object.entries(only ? { chromium } : { chromium, we
       page.on('pageerror', error => errors.push(error.message))
       page.on('dialog', dialog => dialog.accept())
       let first = { ...tickets[0] }, response = 'failed'
-      const comments = []
+      const comments = [], held = []
       await page.route('**/api/**', async route => {
         const req = route.request(), { pathname } = new URL(req.url())
         const path = pathname.replace('/tasks/api', '')
         if (req.method() !== 'GET') {
+          // A held comment's reply waits until the check settles it as 'ok' or 'fail'. An early one is saved (and listed) at once.
+          if (path === '/tickets/NM-1/comments' && (response === 'held' || response === 'early')) {
+            const save = () => {
+              first = { ...first, version: first.version + 1 }
+              const comment = { id: `held-${first.version}`, body: req.postDataJSON().body, author, created_at: when }
+              comments.push(comment)
+              return { comment, ticket_version: first.version }
+            }
+            const early = response === 'early' && save()
+            if (await new Promise(settle => held.push(settle)) === 'ok') return route.fulfill({ json: early || save() })
+          }
           if (path === '/tickets/NM-1/comments' && response === 'commented') {
             first = { ...first, version: first.version + 1 }
             const comment = { id: 'fixture-comment', body: req.postDataJSON().body, author, created_at: when }
@@ -136,8 +147,71 @@ for (const [engine, type] of Object.entries(only ? { chromium } : { chromium, we
         await page.reload()
         await equals(text('ticket-body'), 'ticket draft one', 'NM-26 restored edit mode and text must survive reload')
       }
+      // Text typed while a comment sends stays an editable draft when the post bumps the ticket version.
+      const sendWhileTyping = async () => {
+        response = 'held'
+        await visit(ticket)
+        const field = page.getByRole('textbox', { name: 'comment', exact: true })
+        // Settle the oldest held post, then wait for the ticket reload a success causes and for React to render.
+        const settle = async (outcome, until) => {
+          const reloaded = outcome === 'ok' && page.waitForResponse(r => new URL(r.url()).pathname === '/tasks/api/tickets/NM-1' && r.request().method() === 'GET')
+          held.shift()(outcome)
+          await until()
+          if (reloaded) await reloaded
+          await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+        }
+        const listed = body => () => page.locator('.comment:not(.sending)').getByText(body, { exact: true }).waitFor()
+        const refused = () => page.getByText('fixture refused the save', { exact: true }).waitFor()
+        const send = async body => {
+          const count = held.length
+          await field.fill(body)
+          await field.press('ControlOrMeta+Enter')
+          for (let tries = 0; held.length === count; tries++) {
+            assert.ok(tries < 500, `${mode}: ${body} was not posted`)
+            await page.waitForTimeout(10)
+          }
+        }
+        const editable = async (expected, message) => {
+          assert.deepEqual(await field.evaluate(node => ({ value: node.value, disabled: node.disabled, focused: node === document.activeElement })),
+            { value: expected, disabled: false, focused: true }, `${mode}: ${message}`)
+          assert.equal(await page.getByText(/its server version differs/).count(), 0, `${mode}: ${message}: no stale draft review`)
+        }
+        await send('held one')
+        await page.keyboard.type('typed during send')
+        await settle('ok', listed('held one'))
+        await editable('typed during send', 'text typed during a send stays in the comment field')
+        await send('comment A')
+        await send('comment B')
+        await settle('ok', listed('comment A'))
+        await settle('fail', refused)
+        await editable('comment B', 'a failed later comment returns to the comment field')
+        await send('fail A')
+        await send('fail B')
+        await page.keyboard.type('typed after')
+        await settle('fail', refused)
+        await settle('fail', async () => {})
+        await editable('fail A\n\nfail B\n\ntyped after', 'failed comments return in send order, before text typed since')
+        // The reload after the first reply lists the second comment while its own reply is still held: it shows once.
+        response = 'early'
+        await send('early one')
+        await send('early two')
+        await page.evaluate(() => {
+          window.mostShown = 0
+          const sample = () => {
+            window.mostShown = Math.max(window.mostShown, [...document.querySelectorAll('.comment')].filter(node => node.textContent.includes('early two')).length)
+            window.sampling = requestAnimationFrame(sample)
+          }
+          sample()
+        })
+        await settle('ok', listed('early one'))
+        await settle('ok', listed('early two'))
+        assert.equal(await page.evaluate(() => { cancelAnimationFrame(window.sampling); return window.mostShown }), 1, `${mode}: a comment listed before its reply shows once`)
+        response = 'held'
+        await field.fill('')
+      }
       if (only === 'nm25') { await nm25(); continue }
       if (only === 'nm26') { await nm26(); continue }
+      if (only === 'comments') { await sendWhileTyping(); continue }
       await nm25()
       await nm26()
       await page.getByRole('link', { name: 'test project', exact: true }).click()
@@ -219,6 +293,7 @@ for (const [engine, type] of Object.entries(only ? { chromium } : { chromium, we
           await equals(text(field), '', 'new ticket drafts include arc context')
         }
       }
+      await sendWhileTyping()
       assert.deepEqual(errors, [])
       console.log(`${mode}: minimum action height ${Math.min(...sizes)}px; document width ${width}px; NM-25/NM-26 and draft flows passed`)
       await page.close()

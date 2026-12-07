@@ -370,11 +370,15 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
 function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: number) => void }) {
   const [comments, setComments] = useState<Comment[] | { error: string }>()
   // Sent comments show at once, marked as sending, until the server confirms them.
-  const [sending, setSending] = useState<{ id: number; body: string }[]>([])
+  const [sending, setSending] = useState<{ id: number; body: string; listed: Set<string> }[]>([])
   const nextSend = useRef(0)
+  // Failed sends come back to the box together, in send order, once no send is in flight.
+  const inFlight = useRef(0)
+  const failed = useRef<{ id: number; body: string }[]>([])
   const textarea = useRef<HTMLTextAreaElement>(null)
   const [error, setError] = useState('')
-  const draft = useTaskDraft('comment', ticket.key, ticket.version, { body: '' })
+  // Comments only append, so a comment draft never conflicts with a newer ticket version.
+  const draft = useTaskDraft('comment', ticket.key, 'comment', { body: '' })
   useEffect(() => {
     const controller = new AbortController()
     // shortcut: the first 500 comments, oldest first; page them when a ticket has more.
@@ -388,7 +392,9 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
     event.preventDefault()
     const body = draft.values.body
     if (draft.stale || !body.trim()) return
-    const sent = { id: ++nextSend.current, body }
+    // The comments listed at send time; a reload that lists this comment before its own reply arrives shows it once.
+    const sent = { id: ++nextSend.current, body, listed: new Set(Array.isArray(comments) ? comments.map(({ id }) => id) : []) }
+    inFlight.current++
     setSending((current) => [...current, sent])
     draft.clear()
     setError('')
@@ -401,12 +407,16 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
       setComments((current) => Array.isArray(current) && current.some(({ id }) => id === added.comment.id) ? current : [...(Array.isArray(current) ? current : []), added.comment])
       onAdded(added.ticket_version)
     } catch (error) {
-      // Put the text back without erasing anything typed since.
-      const typed = textarea.current?.value.trim()
-      draft.change({ body: typed ? `${body}\n\n${typed}` : body })
+      failed.current.push(sent)
       setError(error instanceof ApiError && error.status === 404 ? `${ticket.key} was deleted. copy your comment if you need it.` : failure(error))
     } finally {
       setSending((current) => current.filter((item) => item !== sent))
+      if (--inFlight.current === 0 && failed.current.length) {
+        // Put the text back without erasing anything typed since.
+        const restored = failed.current.sort((a, b) => a.id - b.id).map((item) => item.body)
+        failed.current = []
+        draft.change({ body: [...restored, textarea.current?.value.trim()].filter(Boolean).join('\n\n') })
+      }
     }
   }
 
@@ -421,7 +431,7 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
             <Markdown text={comment.body} />
           </article>
         ))}
-      {sending.map((comment) => (
+      {sending.filter((item) => !(Array.isArray(comments) && comments.some(({ id, body }) => body === item.body && !item.listed.has(id)))).map((comment) => (
         <article key={comment.id} className="comment sending">
           <p className="meta" role="status">sending…</p>
           <Markdown text={comment.body} />
