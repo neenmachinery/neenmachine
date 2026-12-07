@@ -3,6 +3,7 @@ from dataclasses import replace
 
 import pytest
 from nm_core.db import connect
+from nm_core.errors import SafeError
 from nm_svc_activity import store
 from nm_svc_activity.model import Event, NotConfigured
 from nm_svc_activity.runner import run_poll
@@ -52,7 +53,7 @@ def test_poll_isolation_and_idempotence(monkeypatch, tmp_path):
     assert previous["status"] == "ok" and previous["cursor"] == "2"
     assert previous["last_success_at"] is not None
 
-    with pytest.raises(RuntimeError, match="^github poll failed$"):
+    with pytest.raises(SafeError, match="^github poll failed$"):
         run_poll("github", failed)
     run_poll(
         "neenmachine",

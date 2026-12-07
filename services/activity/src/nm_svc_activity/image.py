@@ -104,7 +104,7 @@ def _request(url: str, headers: dict[str, str]):
             headers=headers,
         )
         return conn, conn.getresponse()
-    except (OSError, HTTPException):
+    except OSError, HTTPException:
         conn.close()
         raise ImageError(502, "image request failed") from None
 

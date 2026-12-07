@@ -51,7 +51,7 @@ def _revision() -> str:
             ).stdout.strip()
             or "unknown"
         )
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         return "unknown"
 
 

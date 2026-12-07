@@ -1,16 +1,19 @@
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 from nm_core.db import connect
+from nm_core.manifest import load_manifest
 from nm_core.pages import PAGES_DISPATCH
 from nm_svc_artifacts import app as artifacts_app
 from nm_svc_artifacts.storage import Storage
 
 _API = "/artifacts/api"
 _DISPATCH = {PAGES_DISPATCH: "1"}
+_MANIFEST = Path(__file__).resolve().parents[1] / "service.toml"
 
 
 @pytest.fixture
@@ -174,6 +177,29 @@ def test_nested_batches_restore_and_purge_independently(client, db):
     assert db.execute("SELECT count(*) FROM files").fetchone()[0] == 0
     for file in (kept, inside):
         assert not blob(client, file["sha256"]).exists()
+
+
+def test_scheduled_purge_frees_only_batches_past_thirty_days(client, db):
+    assert [(j.name, j.target) for j in load_manifest(_MANIFEST).schedule] == [
+        ("purge-trash", "nm_svc_artifacts.app:purge_trash")
+    ]
+    due, recent = upload(client, "due.txt", b"due"), upload(client, "new.txt", b"new")
+    now = datetime.now(UTC)
+    for file, age in (
+        (due, timedelta(days=30, minutes=1)),
+        (recent, timedelta(days=29, hours=23)),
+    ):
+        batch = trash(client, "files", file["id"])["id"]
+        with db:
+            db.execute(
+                "UPDATE artifact_trash_batches SET deleted_at = ? WHERE id = ?",
+                ((now - age).strftime("%Y-%m-%dT%H:%M:%S.%fZ"), batch),
+            )
+    assert artifacts_app.purge_trash() == {"purged": 1, "failed": 0}
+    rows = [r[0] for r in db.execute("SELECT id FROM files")]
+    assert rows == [recent["id"]], "only the batch past 30 days loses its rows"
+    assert not blob(client, due["sha256"]).exists()
+    assert blob(client, recent["sha256"]).exists(), "a recent batch keeps its blob"
 
 
 def test_purge_trash_waits_for_due_batches_and_reports_conflicts(tmp_path, caplog):

@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from nm_core.db import connect
+from nm_core.errors import SafeError
 from nm_core.github import GitHubError
 
 from . import detail, github, linear, neenmachine, store
@@ -63,7 +64,7 @@ def run_poll(
                     (started, error, source),
                 )
             # The scheduler records a failed receipt and continues with the other jobs.
-            raise RuntimeError(error) from None
+            raise SafeError(error) from None
         rows = db.execute(
             f"SELECT {store.EVENT_COLUMNS} FROM events WHERE id > ? AND source = ? ORDER BY id DESC LIMIT ?",
             (last_id, source, _WARM_EVENTS),

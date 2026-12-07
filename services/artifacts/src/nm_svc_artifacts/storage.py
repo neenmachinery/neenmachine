@@ -685,7 +685,7 @@ class Storage:
                 try:
                     self.purge(id)
                     purged += 1
-                except (TrashConflict, DatabaseBusy, sqlite3.Error):
+                except TrashConflict, DatabaseBusy, sqlite3.Error:
                     failed += 1
                     _LOG.exception("Cannot purge trash batch %s", id)
         _LOG.info("Purged %d trash batches; %d failed", purged, failed)
