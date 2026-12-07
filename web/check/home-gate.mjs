@@ -33,7 +33,7 @@ async function run() {
               response.end(JSON.stringify({
                 checked_at: new Date().toISOString(), revision: expected, error: null,
                 storage: { shared: true, data: { total: 2000, free: 1000 }, artifacts: null },
-                services: ['dashboard', 'activity', 'artifacts', 'board', 'hello', 'relay', 'tasks'].map((name) => ({
+                services: ['dashboard', 'activity', 'artifacts', 'board', 'relay', 'tasks'].map((name) => ({
                   name, route: name === 'dashboard' ? '/' : `/${name}`, schedule: [],
                   health: { state: 'up', latency_ms: 1, detail: null },
                 })),

@@ -78,17 +78,26 @@ def next_port(reserved: set[int]) -> int:
     raise ValueError("no free service port")
 
 
-_PAGE = """import {{ useLoaderData }} from 'react-router'
+_PAGE = """import {{ type LoaderFunctionArgs, useLoaderData }} from 'react-router'
+import {{ readJson }} from '../api'
+import {{ PageHeader }} from '../ui'
 
-export async function loader() {{
-  const response = await fetch('/{name}/api/hello', {{ cache: 'no-store' }})
-  if (!response.ok) throw new Error('{name} request failed')
-  return (await response.json()) as {{ message: string }}
+export async function loader({{ request }}: LoaderFunctionArgs): Promise<{{ message: string }}> {{
+  const response = await fetch('/{name}/api/hello', {{ signal: request.signal, cache: 'no-store' }})
+  return readJson(response, (body) => typeof body?.message === 'string')
 }}
 
 export function Component() {{
   const {{ message }} = useLoaderData<typeof loader>()
-  return <main><title>{name} · neenmachine</title><h1>{name}</h1><p>{{message}}</p></main>
+  return (
+    <main className="page">
+      <title>{name} · neenmachine</title>
+      <PageHeader title="{name}" />
+      <div className="page-body">
+        <p className="lede">{{message}}</p>
+      </div>
+    </main>
+  )
 }}
 """
 

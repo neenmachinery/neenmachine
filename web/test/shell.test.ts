@@ -12,12 +12,12 @@ test('shellQuote makes any filename one inert shell word', () => {
   }
 })
 
-const pages = [{ path: '/', name: 'home' }, { path: '/activity', name: 'activity' }, { path: '/artifacts', name: 'artifacts' }, { path: '/hello', name: 'hello' }]
+const pages = [{ path: '/', name: 'home' }, { path: '/activity', name: 'activity' }, { path: '/artifacts', name: 'artifacts' }, { path: '/relay', name: 'relay' }]
 
 test('the palette lists only pages for empty text and filters them by name or path', () => {
-  expect(paletteOptions(pages, '  ').map((option) => option.value)).toEqual(['/', '/activity', '/artifacts', '/hello'])
+  expect(paletteOptions(pages, '  ').map((option) => option.value)).toEqual(['/', '/activity', '/artifacts', '/relay'])
   expect(paletteOptions(pages, 'ART').filter((option) => !option.value.includes('?')).map((option) => option.value)).toEqual(['/artifacts'])
-  expect(paletteOptions(pages, '/he').filter((option) => !option.value.includes('?')).map((option) => option.value)).toEqual(['/hello'])
+  expect(paletteOptions(pages, '/re').filter((option) => !option.value.includes('?')).map((option) => option.value)).toEqual(['/relay'])
 })
 
 test('palette searches hand the exact trimmed text to activity and artifacts everywhere', () => {

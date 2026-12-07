@@ -33,9 +33,8 @@ const file = { id: 'slice6fixture', name: 'slice-6 fixture.bin', kind: 'other', 
 const paged = { items: [], offset: 0, limit: 50, total: 0, next_cursor: null }
 const api = new Map([
   ['/api/services', { revision: head, checked_at: timestamp, storage: {}, services: [
-    { name: 'slice-6 fixture service', route: '/hello', health: { state: 'up', latency_ms: 2, detail: null }, schedule: [] },
+    { name: 'slice-6 fixture service', route: '/pages', health: { state: 'up', latency_ms: 2, detail: null }, schedule: [] },
   ] }],
-  ['/hello/api/status', { server_time: timestamp, last_run: null }],
   ['/artifacts/api/pages', []],
   ['/artifacts/api/limits', { max_bytes: 1024 }],
   ['/artifacts/api/files', { folders: [], path: [], items: [file], total: 1 }],
