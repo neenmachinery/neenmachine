@@ -18,7 +18,7 @@ one platform, many services: one surface for pipelines and tools, not a separate
 - services are JSON-only FastAPI apps; all pages live in `web/`.
 - shared core provides manifest validation, config and secrets, per-service SQLite, in-process scheduling, JSON logs, log-only notifications, and `nm_core.web.install_guard` (env loading and the request guard) for every app.
 - small models load on demand and unload when idle to fit within 16 GB of ram. no local llms.
-- no coupling with the agent harness: agents use neenmachine only through its CLIs (`tk`, `nm-sync`, `bin/nm`) and HTTP APIs. neenmachine never imports or embeds the harness, and the harness never requires neenmachine. the web app's `agent` nav entry is only a link to hosted Achilles.
+- no coupling with the agent harness: agents use neenmachine only through its CLIs (`tk`, `nm-sync`, `nm-pages`, `bin/nm`) and HTTP APIs. neenmachine never imports or embeds the harness, and the harness never requires neenmachine. the web app's `agent` nav entry is only a link to hosted Achilles.
 
 ## add a service
 
@@ -120,7 +120,19 @@ if verification fails, roll back while the old copy is still intact: run `bin/nm
 
 ## publish pages
 
-send these commands to the main app, not the pages origin. replace the host and id placeholders. multipart create stores the upload only in the page-owned snapshot; it does not create an artifact. replacement keeps the page `url` and replaces the whole tree. the publication API returns the stable link, not a snapshot token. the link opens on the separate pages origin after its Serve mapping is configured.
+agents publish with `nm-pages`, the served Python 3.11+ stdlib client at `/pages/cli`. it checks a bundle offline, previews it on loopback with the production response headers, and publishes or updates it through the API below. `publish` and `update` run `check` first and stop on errors (`check` also refuses unedited template title and subtitle text); a directory is zipped without `.git`, `node_modules`, `__pycache__`, and `.DS_Store`.
+
+```sh
+o=https://<machine>.<tailnet>.ts.net; curl -fsS "$o/pages/cli" -o ~/.local/bin/nm-pages && chmod 0755 ~/.local/bin/nm-pages && nm-pages configure "$o"
+nm-pages init manim-lesson ./lesson   # or explainer, interactive, report
+nm-pages check ./lesson               # exit 0, or 1 with one line per problem
+nm-pages preview ./lesson             # http://127.0.0.1:10099/s/preview/
+nm-pages publish ./lesson [--title T] # prints the page id and stable url
+nm-pages update <page-id> ./lesson    # same id and url, new content
+nm-pages list | show <page-id> | delete <page-id>
+```
+
+the curl API below is the base contract. send these commands to the main app, not the pages origin. replace the host and id placeholders. multipart create stores the upload only in the page-owned snapshot; it does not create an artifact. replacement keeps the page `url` and replaces the whole tree. the publication API returns the stable link, not a snapshot token. the link opens on the separate pages origin after its Serve mapping is configured.
 
 ```sh
 api='https://<machine>.<tailnet>.ts.net/artifacts/api'
@@ -139,7 +151,7 @@ curl -fsS -X DELETE "$page"
 curl -fsS "$api/limits"
 ```
 
-artifacts startup requires `NM_PAGES_ORIGIN=https://<machine>.<tailnet>.ts.net:10000` with no trailing slash. publish a built ZIP or folder with `index.html` at its root; a standalone `.html` or `.htm` becomes `index.html`. use relative asset paths. authored `<base>`, root-absolute paths, server router fallback, and direct relative classic or module workers are unsupported. do not use external APIs, forms, popups, or persistent storage. only script and stylesheet loads from jsdelivr, unpkg, cdnjs, and esm.sh are allowed outside the pages origin.
+artifacts startup requires `NM_PAGES_ORIGIN=https://<machine>.<tailnet>.ts.net:10000` with no trailing slash. publish a built ZIP or folder with `index.html` at its root; a standalone `.html` or `.htm` becomes `index.html`. use relative asset paths. authored `<base>`, root-absolute paths, server router fallback, and direct relative classic or module workers are unsupported. do not use external APIs, forms, frames, popups (`target="_blank"` links do nothing), or persistent storage. limits: one file (and the uploaded ZIP) at most 100 MiB, one bundle at most 250 MiB, at most 2,000 files. only script and stylesheet loads from jsdelivr, unpkg, cdnjs, and esm.sh are allowed outside the pages origin.
 
 for a worker, resolve its module and assets against the document URL before passing them to a blob **classic** worker. do not set `{ type: 'module' }` on the worker:
 
