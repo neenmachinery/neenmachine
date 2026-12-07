@@ -162,7 +162,8 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     document.addEventListener('keydown', stop, true)
     return stop
   }, [key, navigation, pathname])
-  useEffect(() => setOpen(false), [pathname, nextPath])
+  // A route change or a resize across phone width closes the phone menu, so narrowing again does not reopen it.
+  useEffect(() => setOpen(false), [pathname, nextPath, desktop])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {

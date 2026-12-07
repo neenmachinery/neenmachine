@@ -11,7 +11,8 @@ const overlay = '(max-width: 1100px)'
 
 // The list's scroll position per history entry, so browser back returns to the same place.
 const scrolled = new Map<string, number>()
-// Set while a list that had focus on a row is replaced in the same commit (see the handoff effect).
+// Set while a list that had focus on a row is replaced in the same commit (see the handoff effect). This relies on
+// React running the old list's layout cleanup before the new list's layout mount within one commit.
 let handoff = false
 
 type PrefetchItem = (id: string) => Promise<unknown> | void
@@ -334,12 +335,12 @@ export function ListMore({ more, label, loading = 'loading…', onLoad }: { more
   }, [busy])
   return (
     <p className="list-note">
+      {failed && <><span role="alert">{more}</span>{' '}</>}
       <Button ref={button} className="ghost" busy={busy} onClick={() => {
         const list = button.current?.closest('.list-column')
         resume.current = list ? { list, shown: list.querySelectorAll('[data-id]').length } : null
         onLoad()
       }}>{busy ? loading : failed ? 'retry' : label}</Button>
-      {failed && <span role="alert"> {more}</span>}
     </p>
   )
 }

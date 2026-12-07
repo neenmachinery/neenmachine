@@ -7,6 +7,7 @@ import { useParams } from 'react-router'
 import { boardBlockedChords, shortcuts } from '../shortcuts'
 import { classifyScene, elbowNotice, imageNotice, invalidSceneNotice, linkNotice } from '../boardScene'
 import { Dialog, openDialog } from '../Dialog'
+import { Button } from '../ui'
 import { renderPng, type Change } from './boardApi'
 import { BoardSession } from './boardSession'
 import { boardFont, BOARD_FONT_FAMILY } from '../boardFont'
@@ -206,7 +207,7 @@ function BoardEditor({ id }: { id: string }) {
         <button className="button" disabled={!item.can_undo || view.saving || view.dirty || view.transport !== 'live'} onClick={() => void session.undoOperation(item.operation_id)}>{item.can_undo ? 'undo operation' : 'undo unavailable'}</button>
         {view.undoFailure?.operation === item.operation_id && <div role="alert"><p>{view.undoFailure.message}</p><Revisions changes={view.undoFailure.changes} /><button className="button" onClick={() => showElements(view.undoFailure!.changes.map(change => change.id))}>show current elements</button><button className="button" onClick={() => void session.loadHistory()}>refresh history</button></div>}
       </li>)}</ol>
-      {view.historyNext !== null && <button className="button" disabled={view.historyLoading} onClick={() => void session.loadHistory(true)}>older operations</button>}
+      {view.historyNext !== null && <Button busy={view.historyLoading} onClick={() => void session.loadHistory(true)}>{view.historyLoading ? 'loading…' : 'older operations'}</Button>}
       </>}
     </Dialog>
     <Dialog open={panel === 'image'} onOpenChange={open => { if (!open) close() }} title="board image" closeLabel="close" className="board-image-dialog">

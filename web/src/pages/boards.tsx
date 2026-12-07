@@ -91,7 +91,7 @@ export function Component() {
             </ul>
           )}
           {boards.length < total && <div className="boards-older">
-            <Button onClick={loadOlder} disabled={loadingOlder}>{loadingOlder ? 'loading…' : 'older boards'}</Button>
+            <Button onClick={loadOlder} busy={loadingOlder}>{loadingOlder ? 'loading…' : 'older boards'}</Button>
             <span>{boards.length} of {total}</span>
           </div>}
           {olderError && <p className="boards-error" role="alert">{olderError} try loading older boards again.</p>}
