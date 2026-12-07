@@ -19,6 +19,8 @@ type Loaded<T> = T | 'gone' | { error: string } | undefined
 
 function useResource<T>(path: string, valid: (body: any) => boolean, item?: T) {
   const [value, setValue] = useState<Loaded<T>>(item)
+  const seen = useRef(false)
+  if (ready(value)) seen.current = true
   const reload = async (signal?: AbortSignal) => {
     try {
       const fresh = await get<T>(path, valid, signal)
@@ -35,12 +37,17 @@ function useResource<T>(path: string, valid: (body: any) => boolean, item?: T) {
     void reload(controller.signal)
     return () => controller.abort()
   }, [path])
-  return [value, setValue, reload] as const
+  return [value, setValue, reload, seen.current] as const
 }
 
-function Loading<T>({ value, gone }: { value: Loaded<T>; gone: ReactNode }) {
+// `seen`: the panel showed the item, so it went to Trash (a write or the change feed found it gone); a link that never
+// loaded can also be a typo or a purged item.
+function Loading<T>({ value, what, q, seen }: { value: Loaded<T>; what: ReactNode; q: string; seen: boolean }) {
   if (value === undefined) return <p className="muted" role="status">loading…</p>
-  if (value === 'gone') return <><p className="event-kind">in trash</p><p className="muted">{gone}</p></>
+  // In a .tasks-panel like every loaded panel: the kind line stays under the panel bar's back button.
+  if (value === 'gone') return <div className="tasks-panel">{seen
+    ? <><p className="event-kind">in trash</p><p className="muted">{what} was moved to trash. <RestoreFromTrash q={q} />.</p></>
+    : <><p className="event-kind">not found</p><p className="muted"><InTrashOrWrongLink what={what} q={q} />.</p></>}</div>
   return <p className="alert" role="alert">{(value as { error: string }).error}</p>
 }
 const ready = <T,>(value: Loaded<T>): value is T => value !== undefined && value !== 'gone' && !(typeof value === 'object' && value && 'error' in value)
@@ -76,14 +83,14 @@ function Audit({ value }: { value: { created_at: string; updated_at: string; cre
 export function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { projectKey: string; item?: Project; onChanged: () => void; onDeleted: (entry: TrashEntry) => void }) {
   const [params, setParams] = useSearchParams()
   const nested = arcValue(params.get('arc'), 'projects')
-  const [project, setProject, reload] = useResource<Project>(projectPath(projectKey), isProject, item)
+  const [project, setProject, reload, seen] = useResource<Project>(projectPath(projectKey), isProject, item)
   const [mode, setMode] = useState<'view' | 'edit' | 'delete'>(() => hasTaskDraft('project', projectKey) ? 'edit' : 'view')
   const writes = useWrites('project', () => setProject('gone'), projectKey)
   // The overview reads the arcs again on `arcsRead` (an arc's undo); `focusAfterLoad` is where focus goes once, when they show.
   const [arcsRead, setArcsRead] = useState(0)
   const focusAfterLoad = useRef('')
 
-  if (!ready(project)) return <Loading value={project} gone={<><InTrashOrWrongLink what={`project ${projectKey}`} q={projectKey} />.</>} />
+  if (!ready(project)) return <Loading value={project} what={`project ${projectKey}`} q={projectKey} seen={seen} />
   const showProject = (replace = false) => setParams((current) => { const next = new URLSearchParams(current); next.delete('arc'); return next }, { replace, preventScrollReset: true })
   const arcTrashed = (entry: TrashEntry) => {
     // The project view that opens reads its arcs and unassigned tickets afresh; the change feed updates other lists.
@@ -197,7 +204,7 @@ function Progress({ arc }: { arc: Arc }) {
 
 function ArcPanel({ project, arcId, onBack, onMismatch, onChanged, onTrashed }: { project: Project; arcId: string; onBack: () => void; onMismatch: () => void; onChanged: () => void; onTrashed: (entry: TrashEntry) => void }) {
   const [, setParams] = useSearchParams()
-  const [arc, setArc, reload] = useResource<Arc>(arcId === NEW ? '' : arcPath(arcId), isArc)
+  const [arc, setArc, reload, seen] = useResource<Arc>(arcId === NEW ? '' : arcPath(arcId), isArc)
   const ticketList = useInfiniteQuery({ ...ticketListQuery(useQueryClient(), `/tickets?${query({ project: project.key, arc: arcId, limit: String(pageSize) })}`), enabled: arcId !== NEW })
   const tickets = ticketList.data?.[0] ?? (ticketList.isError ? { error: failure(ticketList.error) } : undefined)
   const [mode, setMode] = useState<'view' | 'edit'>(() => hasTaskDraft('arc', arcId) ? 'edit' : 'view')
@@ -211,7 +218,7 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged, onTrashed }: 
       onChanged()
     }} /></div>
   if (!ready(arc)) return <div className="tasks-panel"><button type="button" className="button ghost tasks-back" onClick={onBack}>back to project</button>
-    <Loading value={arc} gone={<><InTrashOrWrongLink what="this arc" q={project.key} />.</>} /></div>
+    <Loading value={arc} what="this arc" q={project.key} seen={seen} /></div>
 
   const patch = (fields: object, clear?: () => void) => writes.run(async () => {
     const saved = await request<Arc>('PATCH', arcPath(arc.id), isArc, { version: arc.version, ...fields })
@@ -280,7 +287,7 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
   // The feed left the detail alone while the form was open; read it once the form closes.
   const behind = ready(ticket) && mode !== 'edit' && serverVersion > ticket.version
   useEffect(() => { if (behind) void query.refetch() }, [behind])
-  if (!ready(ticket)) return <Loading value={ticket} gone={<><InTrashOrWrongLink what={ticketKey} q={ticketKey} />.</>} />
+  if (!ready(ticket)) return <Loading value={ticket} what={ticketKey} q={ticketKey} seen={!!last.current} />
 
   const patch = (fields: TicketFields | { priority: Priority } | { status: Status }, clear?: () => void) => {
     // A newer write of the same fields owns the outcome; an older one settling late stays silent.
@@ -427,7 +434,7 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
 }
 
 export function DocPanel({ docId, item, onChanged, onDeleted }: { docId: string; item?: Doc; onChanged: () => void; onDeleted: (entry: TrashEntry) => void }) {
-  const [doc, setDoc, reload] = useResource<Doc>(docPath(docId), isDoc, item)
+  const [doc, setDoc, reload, seen] = useResource<Doc>(docPath(docId), isDoc, item)
   const [mode, setMode] = useState<'view' | 'edit'>(() => hasTaskDraft('doc', docId) ? 'edit' : 'view')
   // Trash finds a doc by its title (else by the project in the route).
   const [params] = useSearchParams()
@@ -435,7 +442,7 @@ export function DocPanel({ docId, item, onChanged, onDeleted }: { docId: string;
   if (ready(doc)) title.current = doc.title
   const trashQuery = title.current ?? params.get('project') ?? ''
   const writes = useWrites('doc', () => setDoc('gone'), trashQuery)
-  if (!ready(doc)) return <Loading value={doc} gone={<><InTrashOrWrongLink what="this doc" q={trashQuery} />.</>} />
+  if (!ready(doc)) return <Loading value={doc} what="this doc" q={trashQuery} seen={seen} />
 
   const reloadCurrent = () => void reload().then((fresh) => {
     if (!fresh) return

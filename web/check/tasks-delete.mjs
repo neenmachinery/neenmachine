@@ -185,6 +185,22 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           await page.locator(`main .rows [data-id="${id}"]`).waitFor()
         }
 
+        // A ticket trashed elsewhere while its panel shows was on screen, so the panel says where it went; a link that
+        // never loaded (a typo or a purge) says not found and does not claim Trash.
+        const elsewhere = `${f.key}-3`
+        await go(`${base}${ticketList}&id=${elsewhere}`)
+        await trashButton.waitFor()
+        await tasks(`/tickets/${elsewhere}?version=${(await tasks(`/tickets/${elsewhere}`)).version}`, 'DELETE')
+        const panel = page.locator('main .detail-panel')
+        await panel.getByText(`${elsewhere} was moved to trash. restore it from trash.`, { exact: true }).waitFor({ timeout: 8000 })
+        assert.equal(await panel.locator('.event-kind').textContent(), 'in trash', `${mode}: heading for a ticket trashed elsewhere`)
+        await shot('ticket-trashed-elsewhere')
+        await tasks(`/trash/${(await lastBatch('ticket', (await tasks(`/trash?q=${elsewhere}`)).items[0].root_id)).id}/restore`, 'POST')
+        await go(`${base}${ticketList}&id=${f.key}-999`)
+        await panel.getByText(`${f.key}-999 is in trash, or the link is wrong. restore it from trash.`, { exact: true }).waitFor()
+        assert.equal(await panel.locator('.event-kind').textContent(), 'not found', `${mode}: heading for a wrong link`)
+        await shot('ticket-wrong-link')
+
         // An arc: its ticket shows unassigned, focus goes to the arcs list, undo reconnects it and focuses its row.
         const project = `/tasks?view=projects&id=${f.key}`
         await go(`${base}${project}&arc=${f.arc.id}`)
