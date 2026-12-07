@@ -179,9 +179,9 @@ async def test_gap_replay_registration_race_and_reconnect(monkeypatch):
                 f"{path}/operations/{one['operation_id']}/undo", json={}
             )
             assert undone.status_code == 200
-            delta = parse_frame(await take())
-            if "event" not in delta:
-                delta = parse_frame(await take())
+            while (frame := await take()) == ": heartbeat\n\n":
+                pass
+            delta = parse_frame(frame)
             assert delta["data"]["elements"] == {"a": None}
             assert delta["data"]["summary"] == "undo: seed"
             done = await client.delete(path + "/presence/" + a, headers=AGENT)
