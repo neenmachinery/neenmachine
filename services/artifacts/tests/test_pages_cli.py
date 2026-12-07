@@ -1,3 +1,4 @@
+import ast
 import json
 import os
 import socket
@@ -22,6 +23,11 @@ CLI = Path(__file__).resolve().parents[3] / "web/public/pages/cli"
 _loader = SourceFileLoader("nm_pages_cli", str(CLI))
 cli = module_from_spec(spec_from_loader("nm_pages_cli", _loader))
 _loader.exec_module(cli)
+
+
+def test_cli_parses_as_python_3_11():
+    # The served CLI promises 3.11+; repo tooling targets newer syntax (bare except tuples).
+    ast.parse(CLI.read_text(encoding="utf-8"), feature_version=(3, 11))
 
 
 def test_mirrored_constants_match_the_server():

@@ -175,7 +175,7 @@ def server(override):
                 "no server configured.",
                 "run 'nm-pages configure https://<machine>.<tailnet>.ts.net' or set NM_PAGES_SERVER.",
             ) from None
-        except OSError, ValueError, KeyError, TypeError:
+        except (OSError, ValueError, KeyError, TypeError):
             raise Failure(
                 2,
                 "invalid_config",
@@ -233,7 +233,7 @@ def api_error(response):
         exit_code, fix = 6, "check the artifacts service and retry."
     try:
         detail = json.loads(response.read()).get("detail")
-    except ValueError, AttributeError, OSError, http.client.HTTPException:
+    except (ValueError, AttributeError, OSError, http.client.HTTPException):
         detail = None
     return Failure(
         exit_code,
@@ -266,7 +266,7 @@ def request(base, method, path, *, body=None, content_type=None):
     except HTTPError as exc:
         with exc:
             raise api_error(exc) from None
-    except OSError, http.client.HTTPException:
+    except (OSError, http.client.HTTPException):
         raise Failure(
             6,
             "unreachable",
@@ -321,7 +321,7 @@ def _dir_bundle(path):
 def _zip_bundle(path):
     try:
         archive = ZipFile(path)
-    except OSError, BadZipFile:
+    except (OSError, BadZipFile):
         raise Failure(
             1, "invalid_zip", f"cannot read {path} as a ZIP.", "rebuild the ZIP."
         ) from None
