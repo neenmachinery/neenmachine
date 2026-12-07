@@ -223,7 +223,7 @@ def test_scratch_uploads_stay_out_of_activity(tmp_path, monkeypatch):
     # Newest first: a sync burst lands after the one real upload since last poll.
     files = [file(i, scratch) for i in range(1502, 2, -1)]
     files += [file(2, None), file(1, None)]
-    with closing(store.open_db()) as db, db:
+    with closing(connect("activity")) as db, db:
         store.upsert_events(db, _artifact_events({"items": files[-1:]}, "/artifacts"))
 
     class Connection:
