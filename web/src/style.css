@@ -1278,7 +1278,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
    tracks, so rows keep their height and the columns line up. Narrower lists drop the age, then the priority. */
 @media (min-width: 701px) {
   @container (max-width: 700px) {
-    .tasks-tickets .list-detail.open .row { grid: auto / minmax(0, 1fr) 4rem 13rem; gap: 0 8px; padding: 0; min-height: 36px; }
+    .tasks-tickets .list-detail.open .row { grid: auto / minmax(0, 1fr) 5rem 13rem; gap: 0 8px; padding: 0; min-height: 36px; }
     .tasks-tickets .list-detail.open .row > :is(a, .list-select-row) { grid-column: auto; min-height: 35px; padding: 0 0 0 var(--gutter); }
     .tasks-tickets .list-detail.open .tasks-key { width: 6.5rem; }
     .tasks-tickets .list-detail.open :is(.tasks-ticket-scope, .tasks-ticket-dot, .tasks-ticket-status) { display: none; }
@@ -1286,9 +1286,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
     .tasks-tickets .list-detail.open .cell.time { display: block; }
   }
   @container (max-width: 520px) {
-    .tasks-tickets .list-detail.open .row { grid-template-columns: minmax(0, 1fr) 4rem; }
+    .tasks-tickets .list-detail.open .row { grid-template-columns: minmax(0, 1fr) 5rem; padding-right: var(--gutter); }
     .tasks-tickets .list-detail.open .cell.time { display: none; }
-    .tasks-tickets .list-detail.open .tasks-priority { padding-right: var(--gutter); }
   }
   /* A strip beside the overlaid panel (a window under 1100px) keeps only the key and title. */
   @container (max-width: 300px) {
