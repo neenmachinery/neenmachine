@@ -129,11 +129,15 @@ function Browser() {
   const [batchMoving, setBatchMoving] = useState(false)
   const selected = params.get('id')
   const finder = useFinderColumns(q)
-  // While a child folder loads, columns keep showing the last folder; unmounting them would drop focus and scroll.
+  // The shown folder's path, also while a folder opened from a Finder column loads: that column names its path.
+  const shown: Crumb[] | undefined = listing?.path ?? (finder && browser.pending ? state?.finderPath : undefined)
+  const path = shown ?? []
+  const current = path.at(-1)
+  // While the next folder loads, columns keep the last folder listing; unmounting them would drop focus and scroll.
   // Only a folder listing is kept: search results are not a column's rows.
   const shownColumns = useRef<{ listing: Listing; items: Artifact[] }>(null)
   if (listing && finder) shownColumns.current = { listing, items }
-  const columns = listing ? { listing, items } : browser.pending ? shownColumns.current : null
+  const columns = listing ? { listing, items } : shown && shownColumns.current
   const showColumns = finder && !selecting && !!columns
   const fileTrash = useRef<(() => void)>(null)
   const [publishFolder, setPublishFolder] = useState<Crumb>()
@@ -149,8 +153,6 @@ function Browser() {
   const canUpload = online && !!limits.data && !!listing
   const [dragging, setDragging] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
-  const path = listing?.path ?? []
-  const current = path.at(-1)
   const upload = (files: File[]) => { if (canUpload) owner.add(files, folder, limits.data!.max_bytes) }
   // Leaving a trashed folder goes to its parent; a trashed row hands its selection to the next row.
   const trashFolder = (target: Crumb) => void moveToTrash(client, 'folder', target, (url) => void navigate(url), () => {
@@ -162,16 +164,13 @@ function Browser() {
 
   useEffect(() => {
     if (focusRow.current === null) return
-    const id = focusRow.current && CSS.escape(focusRow.current)
-    const target = document.querySelector<HTMLElement>(id ? `.list-column a[data-id="${id}"], .finder-row[data-id="${id}"]` : '.list-column')
-    // A Finder column has one focus target, its listbox; the selected row is its active option.
-    const row = target?.classList.contains('finder-row') ? target.closest<HTMLElement>('.finder-rows') : target
+    const row = document.querySelector<HTMLElement>(focusRow.current ? `.list-column a[data-id="${CSS.escape(focusRow.current)}"]` : '.list-column')
     if (!row) return
     // Not on a fresh page load (a deep link: no ring before the user did anything), nor when the user has moved on to
     // another control; the panel's controls were replaced with the row's next file. Browsers without userActivation
     // (Safari < 16.4, Firefox < 120) focus as before. A row still hidden behind a phone's open panel waits for it to
     // close; a closing panel may hand focus to its own row, which is the row that just left.
-    if (navigator.userActivation?.hasBeenActive !== false && (document.activeElement === document.body || document.activeElement?.closest('.detail-panel, .list-column, .finder-rows'))) {
+    if (navigator.userActivation?.hasBeenActive !== false && (document.activeElement === document.body || document.activeElement?.closest('.detail-panel, .list-column'))) {
       row.focus()
       if (document.activeElement !== row) return
     }
@@ -245,7 +244,7 @@ function Browser() {
   }
 
   async function dragMove(file: Artifact, target: Folder) {
-    const run = () => moveFile(file, target.id, target.name, [...(data.listing?.path.slice(0, data.listing.path.findIndex(({ id }) => id === target.parent_id) + 1) ?? []), target])
+    const run = () => moveFile(file, target.id, target.name, [...path.slice(0, path.findIndex(({ id }) => id === target.parent_id) + 1), target])
     try { await run() } catch (error) {
       const retry = () => void dragMove(file, target)
       notice.error(failure(error), { id: `artifact:${file.id}:move`, action: { label: 'retry', run: retry } })
@@ -323,13 +322,13 @@ function Browser() {
           </div>}
         </Menu>
         <Menu key={data.folder} label="new folder" icon="folder-plus" text="new folder">
-          {(close) => <NewFolder disabled={!online || !listing} parent={data.folder} onCreated={(folder) => {
+          {(close) => <NewFolder disabled={!online || !shown} parent={data.folder} onCreated={(folder) => {
             // Focus goes to the new row, not back to this button; a search shows no folder rows, so it stays on the button.
             close(!!q)
             if (q) return
             focusRow.current = `folder-${folder.id}`
-            // A Finder column shows its focused row as the selected one.
-            if (showColumns) setParams((next) => { const copy = new URLSearchParams(next); copy.set('id', `folder-${folder.id}`); return copy }, { replace: true, preventScrollReset: true })
+            // A Finder column shows its focused row as the selected one; `state` keeps the path of a folder still loading.
+            if (showColumns) setParams((next) => { const copy = new URLSearchParams(next); copy.set('id', `folder-${folder.id}`); return copy }, { replace: true, preventScrollReset: true, state })
           }} />}
         </Menu>
         <button type="button" className="button artifact-select" aria-pressed={selecting} disabled={!listing && !selecting} onClick={() => {
@@ -359,7 +358,7 @@ function Browser() {
       </ul>}
 
       {showColumns && columns ? (
-        <Columns listing={columns.listing} folder={folder} selected={selected} items={columns.items} more={moreRows} overview={overview} online={online}
+        <Columns listing={columns.listing} path={path} folder={folder} selected={selected} items={columns.items} more={listing && moreRows} overview={listing && overview} online={online}
           onFolderCommand={onFolderCommand} onFileTrash={() => fileTrash.current?.()} onMove={dragMove}
           preview={selected && !selected.startsWith('folder-') && (
             <Panel key={selected} id={selected} item={items.find(({ id }) => id === selected)} trashTrigger={fileTrash}
