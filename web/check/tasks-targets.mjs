@@ -79,16 +79,22 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       const minimum = hasTouch || width <= 700 ? 44 : 40
       const mode = `${engine}/${width}/${hasTouch ? 'coarse' : 'fine'}/${colorScheme}`
       assert.ok(await page.evaluate(pointer => matchMedia(`(pointer: ${pointer})`).matches, hasTouch ? 'coarse' : 'fine'), `${mode}: expected primary pointer`)
+      const filters = [
+        page.getByRole('combobox', { name: 'project all active projects', exact: true }),
+        ...['any status', 'any priority'].map(name => page.getByRole('button', { name, exact: true })),
+        page.getByRole('searchbox', { name: 'label', exact: true }),
+      ]
+      // At phone width the ticket filters sit in the filters sheet: measure its button, then the sheet's controls.
+      const sheet = width <= 700 ? page.getByRole('button', { name: 'filters', exact: true }) : null
       const targets = [
         ...await page.getByRole('navigation', { name: 'views' }).getByRole('link').all(),
         page.getByRole('button', { name: 'view: active', exact: true }),
-        page.getByRole('combobox', { name: 'project all active projects', exact: true }),
-        ...['any status', 'any priority'].map(name => page.getByRole('button', { name, exact: true })),
-        ...['label', 'search tickets'].map(name => page.getByRole('searchbox', { name, exact: true })),
+        page.getByRole('searchbox', { name: 'search tickets', exact: true }),
+        ...sheet ? [sheet] : filters,
       ]
       if (minimum === 44) targets.push(row, page.getByRole('link', { name: /UX-2 ticket 2/ }))
       else assert.equal(await row.evaluate(node => node.closest('li').getBoundingClientRect().height), 36, `${mode}: dense ticket row`)
-      for (const target of targets) {
+      const measure = async target => {
         const { name, height, hit } = await target.evaluate(node => {
           const { left, width, top, bottom, height } = node.getBoundingClientRect()
           return {
@@ -98,6 +104,17 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         }, undefined, { timeout: 5000 })
         if (height < minimum) failures.push(`${mode}: ${name} hit height ${height}px; expected at least ${minimum}px`)
         else if (!hit) failures.push(`${mode}: ${name} is not hittable at both edges`)
+      }
+      for (const target of targets) await measure(target)
+      if (sheet) {
+        await sheet.click()
+        const done = page.getByRole('dialog', { name: 'filter tickets' }).getByRole('button', { name: 'done', exact: true })
+        await done.waitFor()
+        // Measure the settled sheet, not its opening scale.
+        await page.waitForFunction(() => document.getAnimations().every(animation => animation.playState !== 'running'))
+        for (const target of [...filters, done]) await measure(target)
+        await done.click()
+        await done.waitFor({ state: 'hidden' })
       }
       assert.equal(await page.evaluate(() => Math.max(document.body.scrollWidth, document.documentElement.scrollWidth)), width, `${mode}: no horizontal overflow`)
       if (width === 320) {
@@ -129,7 +146,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       await page.keyboard.press('Escape')
       await page.waitForURL(`${base}/tasks`)
       await panel.waitFor({ state: 'hidden' })
-      assert.ok(await row.evaluate(node => document.activeElement === node), `${mode}: second Escape restores row`)
+      // ListDetail restores focus in an effect, up to a frame after the panel leaves the DOM.
+      assert.ok(await row.evaluate(node => document.activeElement === node || new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(document.activeElement === node))))), `${mode}: second Escape restores row`)
       await settle()
       await row.press('Enter')
       await panel.getByRole('button', { name: 'edit', exact: true }).click()

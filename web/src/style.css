@@ -1261,13 +1261,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .tasks .tasks-count { width: auto; padding-right: var(--gutter); }
   .tasks .tasks-count + .cell.time { display: none; }
 }
-/* A desktop list narrowed by the open panel keeps one line per ticket: title, priority, age. */
+/* A narrow list shows two lines per ticket: key and title, then project, arc, status and priority. */
 @container (max-width: 700px) {
-  .tasks-tickets .row { grid-template-columns: minmax(0, 1fr) 4rem auto; }
-  .tasks-ticket-scope, .tasks-tickets .cell.tasks-labels { display: none; }
-}
-/* A phone list shows two lines per ticket: key and title, then project, arc, status and priority. */
-@media (max-width: 700px) {
   .tasks-tickets .row { grid: auto auto / minmax(0, 1fr) auto; gap: 2px 8px; padding: 0 var(--gutter) 6px; min-height: var(--target); }
   .tasks-tickets .row > :is(a, .list-select-row) { grid-column: 1 / -1; min-height: 0; padding: 0; }
   .tasks-tickets .tasks-key { width: auto; }
@@ -1275,6 +1270,29 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .tasks-ticket-dot, .tasks-ticket-status { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; }
   .tasks-ticket-state { gap: 8px; }
   .tasks-tickets .cell:is(.tasks-labels, .time) { display: none; }
+}
+/* On a desktop the open panel narrows the list: it keeps one line per ticket (title, priority, age) in fixed
+   tracks, so rows keep their height and the columns line up. Narrower lists drop the age, then the priority. */
+@media (min-width: 701px) {
+  @container (max-width: 700px) {
+    .tasks-tickets .list-detail.open .row { grid: auto / minmax(0, 1fr) 4rem 13rem; gap: 0 8px; padding: 0; min-height: 36px; }
+    .tasks-tickets .list-detail.open .row > :is(a, .list-select-row) { grid-column: auto; min-height: 35px; padding: 0 0 0 var(--gutter); }
+    .tasks-tickets .list-detail.open .tasks-key { width: 6.5rem; }
+    .tasks-tickets .list-detail.open :is(.tasks-ticket-scope, .tasks-ticket-dot, .tasks-ticket-status) { display: none; }
+    .tasks-tickets .list-detail.open .tasks-ticket-state { display: contents; }
+    .tasks-tickets .list-detail.open .cell.time { display: block; }
+  }
+  @container (max-width: 520px) {
+    .tasks-tickets .list-detail.open .row { grid-template-columns: minmax(0, 1fr) 4rem; }
+    .tasks-tickets .list-detail.open .cell.time { display: none; }
+    .tasks-tickets .list-detail.open .tasks-priority { padding-right: var(--gutter); }
+  }
+  /* A strip beside the overlaid panel (a window under 1100px) keeps only the key and title. */
+  @container (max-width: 300px) {
+    .tasks-tickets .list-detail.open .row { grid-template-columns: minmax(0, 1fr); }
+    .tasks-tickets .list-detail.open .tasks-priority { display: none; }
+    .tasks-tickets .list-detail.open .tasks-key { width: auto; }
+  }
 }
 @media (max-width: 700px), (any-pointer: coarse) {
   :is(.tasks-views, .tasks .filter-bar, .tasks-filters) { --tasks-target: var(--target); }
@@ -1348,17 +1366,17 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .tasks-comments .comment .meta { gap: 0 1ch; }
 .tasks-comment-form { display: grid; gap: 8px; margin-top: 1rem; }
 @media (max-width: 700px) {
-  /* One header line: title, feed, views and `new`; the filter bar under it holds search and `filters`. */
+  /* One header line: title, feed, projects, docs and `new`; the filter bar under it holds the view, `filters` and search. */
   .tasks .page-header { flex-wrap: nowrap; height: auto; padding-block: 6px; gap: 6px; }
   .tasks .page-actions { display: contents; }
   /* The feed status takes the free space and truncates, so it never wraps the header. */
   .tasks .page-header h1 { flex: none; }
   .tasks-feed { flex: 1 1 0; justify-content: flex-end; }
-  .tasks-views { flex: 0 1 auto; min-width: 0; }
   .tasks-views a { padding-inline: 4px; }
-  .tasks-view-trigger { max-width: 100%; }
-  .tasks-view-trigger > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .tasks .filter-bar .search-field { flex: 1 1 8rem; order: 0; }
+  /* The view name never shrinks (its `view:` prefix is read, not shown); search takes the rest of the line, or a line of its own. */
+  .tasks-view-trigger { position: relative; flex: none; }
+  .tasks-view-prefix { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .tasks .filter-bar .search-field { flex: 1 1 7rem; order: 0; }
   .tasks .filter-bar .search-field .input { width: 100%; min-width: 0; }
   .tasks-project-filter, .tasks-ticket-choices { flex: 1 1 100%; }
   .tasks-project-filter :is(.choice-trigger, .choice-input-group) { width: 100%; }

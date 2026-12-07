@@ -1,14 +1,13 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { feedRunning, refreshTickets, useTaskChanges } from './tasksQuery'
-import { type MouseEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type MouseEvent, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { data, Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useLocation, useNavigation, useNavigationType, useRevalidator, useSearchParams } from 'react-router'
 import { selectId } from '../ListDetail'
 import { notice } from '../notice'
-import { Dialog, openDialog } from '../Dialog'
-import { FilterMenu, type Option, PageHeader, SearchField, Select, useDesktop } from '../ui'
+import { type Option, PageHeader, SearchField, useDesktop } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 import { ApiError, type Arc, type Doc, get, type ChangePage, isArc, isChangePage, isDoc, isPage, isProject, type Page, type Project, projectPath, query } from './tasksApi'
-import { type View, TaskViewSwitcher, pageSize, NEW, isTicketView, statusName, readFilters, ticketListPath, statusOptions, priorityOptions, plural, LabelFilter, Choices } from './tasksFilters'
+import { type View, TaskViewSwitcher, TicketFilters, pageSize, NEW, isTicketView, statusName, readFilters, ticketListPath, plural } from './tasksFilters'
 import { hasTaskDraft, TaskDraftGuard } from './tasksForms'
 import { SessionDraftScope, useDraftScope } from '../sessionDraft'
 import { Projects, Tickets, Docs } from './tasksLists'
@@ -89,7 +88,6 @@ export function Component() {
 function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loader>>, { trash: false }> }) {
   const drafts = useDraftScope()
   const desktop = useDesktop()
-  const [filtering, setFiltering] = useState(false)
   const { filters } = data
   const [, setParams] = useSearchParams()
   const navigation = useNavigation()
@@ -185,31 +183,6 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
   const pending = navigation.state === 'loading' && navigation.location.pathname === '/tasks'
   const missing = view === 'docs' && project && !data.list
 
-  const filterCount = [project, filters.arc, filters.status.length, filters.priority.length, filters.labels.length].filter(Boolean).length
-  // On a phone the ticket filters wait behind one `filters` button, so the list starts near the top.
-  const secondaryFilters = <div className="tasks-filters">
-    {view !== 'projects' && (
-      <div className="tasks-project-filter"><Select label="project" value={project} onValueChange={(key) => setFilter({ project: key, arc: null, id: null, tab: null })}
-        placeholder={view === 'docs' ? 'choose a project' : 'all active projects'} options={tickets ? [{ value: '', label: 'all active projects' }, ...projectOptions] : projectOptions} /></div>
-    )}
-    {tickets && <>
-      <div className="tasks-ticket-choices">
-        <Choices label="status" all={statusOptions} value={filters.status} onChange={(value) => setFilter({ status: value.join(',') })} />
-        <Choices label="priority" all={priorityOptions} value={filters.priority} onChange={(value) => setFilter({ priority: value.join(',') })} />
-      </div>
-      {project && <span className="tasks-arc-filter"><FilterMenu label="arc" value={filters.arc} active={!!filters.arc}
-        onChange={(arc) => setFilter({ arc, id: null, tab: null })}
-        options={[{ value: '', label: 'all arcs' }, { value: 'none', label: 'unassigned' }, ...arcOptions]} /></span>}
-      <LabelFilter key={filters.labels.join(',')} value={filters.labels} onChange={(labels) => setFilter({ label: labels })} />
-      {filterCount > 0 && (
-        <button type="button" className="button ghost filter-clear" onClick={(event) => {
-          event.currentTarget.parentElement?.querySelector('button')?.focus()
-          setFilter({ project: null, arc: null, status: null, priority: null, label: null, id: null, tab: null })
-        }}>clear</button>
-      )}
-    </>}
-  </div>
-
   return (
     <SessionDraftScope value={drafts.slots}>
     <main ref={main} className="tasks" aria-busy={pending || undefined} onClickCapture={rememberPanelOpener}>
@@ -221,7 +194,7 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
           {tickets && changes.updates > 0 && <button ref={keepFocus} type="button" className="button" onClick={showUpdates}>{plural(changes.updates, 'update')}</button>}
         </span>
         <nav className="tasks-views" aria-label="views">
-          <TaskViewSwitcher filters={filters} />
+          {desktop && <TaskViewSwitcher filters={filters} />}
           {(['projects', 'docs'] as const).map(name => <Link key={name} className="button ghost" to={viewUrl(name)} aria-current={name === view ? 'page' : undefined}>{name}</Link>)}
         </nav>
         {(view !== 'docs' || (current && !missing)) && (
@@ -231,15 +204,8 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
       </PageHeader>
 
       <div className="filter-bar" role="search" aria-label={listName}>
-        {tickets && !desktop ? <>
-          <button type="button" className="button" aria-haspopup="dialog" aria-label={filterCount ? `filters, ${filterCount} active` : undefined}
-            onClick={(event) => openDialog(event, () => setFiltering(true))}>
-            filters{filterCount > 0 && <span className="tasks-filter-count" aria-hidden="true">{filterCount}</span>}
-          </button>
-          <Dialog open={filtering} onOpenChange={setFiltering} title={`filter ${listName}`} closeLabel="done">
-            {(done) => <>{secondaryFilters}<div className="dialog-actions">{done}</div></>}
-          </Dialog>
-        </> : secondaryFilters}
+        {!desktop && <TaskViewSwitcher filters={filters} />}
+        <TicketFilters filters={filters} listName={listName} projectOptions={projectOptions} arcOptions={arcOptions} setFilter={setFilter} />
         {view === 'projects' && (
           <button type="button" className="button ghost toggle" aria-pressed={filters.archived} onClick={() => setFilter({ archived: filters.archived ? null : 'all' })}>include archived</button>
         )}
