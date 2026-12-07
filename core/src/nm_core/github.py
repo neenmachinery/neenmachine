@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import quote, urlencode
 
 from .config import load_env
+from .errors import SafeError
 
 _REPO = re.compile(
     r"[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9_.-]{1,100}", re.IGNORECASE | re.ASCII
@@ -21,7 +22,7 @@ _PAGE_CAP = 10
 _TIMEOUT = 10
 
 
-class GitHubError(Exception):
+class GitHubError(SafeError):
     """A safe diagnostic; child output and query arguments are never included."""
 
     def __init__(
@@ -173,7 +174,7 @@ def _get(endpoint: str, accept: str | None = None) -> tuple[object, dict[bytes, 
         raise GitHubError("http", "GitHub query failed", status=status)
     try:
         return json.loads(body), headers
-    except (ValueError, RecursionError):
+    except ValueError, RecursionError:
         raise _invalid_response() from None
 
 
@@ -255,7 +256,7 @@ class GitHub:
         settings = dict(os.environ)
         try:
             load_env(repo_root, environ=settings)
-        except (OSError, ValueError, RuntimeError):
+        except OSError, ValueError, RuntimeError:
             raise GitHubError("config", "could not load GitHub configuration") from None
         raw = settings.get("NM_GITHUB_REPOS", "")
         self._allowed = (

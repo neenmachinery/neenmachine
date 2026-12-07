@@ -206,7 +206,7 @@ def render_png(
     if check_candidate and not stdout and process.returncode == 0:
         try:
             diagnostics = json.loads(stderr)
-        except (ValueError, UnicodeError):
+        except ValueError, UnicodeError:
             diagnostics = {}
         if isinstance(diagnostics, dict) and "quality" in diagnostics:
             raise BoardError(

@@ -459,6 +459,6 @@ def _fetch(event: dict, repo_root: Path) -> tuple[int, dict]:
         if exc.kind in ("config", "auth", "cli_missing"):
             return 503, dict(payload, error="GitHub is not configured")
         return 502, dict(payload, error="GitHub detail request failed")
-    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError):
+    except RuntimeError, ValueError, KeyError, TypeError, AttributeError:
         return 502, dict(payload, error=f"{provider} detail request failed")
     return 200, payload

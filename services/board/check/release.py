@@ -1621,5 +1621,5 @@ if __name__ == "__main__":
         sys.exit(main())
     except CheckFailed as exc:
         sys.exit(f"release check failed: {exc}")
-    except (Exception, KeyboardInterrupt):  # noqa: BLE001 - Fail closed without private diagnostics.
+    except Exception, KeyboardInterrupt:  # noqa: BLE001 - Fail closed without private diagnostics.
         sys.exit(f"release check failed: {_UNEXPECTED}")

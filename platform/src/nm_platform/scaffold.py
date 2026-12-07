@@ -120,7 +120,7 @@ def create(
         directory / "pyproject.toml": f'''[project]
 name = "{package}"
 version = "0.1.0"
-requires-python = ">=3.12"
+requires-python = ">=3.14"
 dependencies = ["neenmachine-core"]
 
 [build-system]
