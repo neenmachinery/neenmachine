@@ -28,11 +28,24 @@ for (const [engine, type] of Object.entries(only ? { chromium } : { chromium, we
       page.on('pageerror', error => errors.push(error.message))
       page.on('dialog', dialog => dialog.accept())
       let first = { ...tickets[0] }, response = 'failed'
-      const comments = []
+      const comments = [], held = []
       await page.route('**/api/**', async route => {
         const req = route.request(), { pathname } = new URL(req.url())
         const path = pathname.replace('/tasks/api', '')
         if (req.method() !== 'GET') {
+          // A held comment's reply waits until the check settles it as 'ok' or 'fail'. An early one is saved (and listed) at once.
+          if (path === '/tickets/NM-1/comments' && (response === 'held' || response === 'early')) {
+            const save = () => {
+              first = { ...first, version: first.version + 1 }
+              const comment = { id: `held-${first.version}`, body: req.postDataJSON().body, author, created_at: when }
+              comments.push(comment)
+              return { comment, ticket_version: first.version }
+            }
+            const early = response === 'early' && save()
+            // A post cut off by a reload has no page left to answer.
+            if (await new Promise(settle => held.push(settle)) === 'ok') return route.fulfill({ json: early || save() }).catch(() => {})
+            return route.fulfill({ status: 422, json: { detail: 'fixture refused the save' } }).catch(() => {})
+          }
           if (path === '/tickets/NM-1/comments' && response === 'commented') {
             first = { ...first, version: first.version + 1 }
             const comment = { id: 'fixture-comment', body: req.postDataJSON().body, author, created_at: when }
@@ -136,8 +149,135 @@ for (const [engine, type] of Object.entries(only ? { chromium } : { chromium, we
         await page.reload()
         await equals(text('ticket-body'), 'ticket draft one', 'NM-26 restored edit mode and text must survive reload')
       }
+      // Every sent comment ends listed once or back in the field, also across a reload or a visit to another ticket.
+      const commentRows = async () => {
+        response = 'held'
+        await visit('/tasks')
+        const field = page.getByRole('textbox', { name: 'comment', exact: true })
+        const openFirst = async () => {
+          await page.getByRole('link', { name: /NM-1.*ticket 1/ }).click()
+          await wait(ticket)
+          await field.waitFor()
+        }
+        await openFirst()
+        const frames = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+        // Settle the oldest held post; a success waits for the ticket reload it causes.
+        const settle = async outcome => {
+          const reloaded = outcome === 'ok' && page.waitForResponse(r => new URL(r.url()).pathname === '/tasks/api/tickets/NM-1' && r.request().method() === 'GET')
+          held.shift()(outcome)
+          if (reloaded) await reloaded
+          await page.waitForTimeout(50)
+          await frames()
+        }
+        const send = async body => {
+          const count = held.length
+          await field.fill(body)
+          await field.press('ControlOrMeta+Enter')
+          for (let tries = 0; held.length === count; tries++) {
+            assert.ok(tries < 500, `${mode}: ${body} was not posted`)
+            await page.waitForTimeout(10)
+          }
+        }
+        const reload = async () => {
+          await page.reload()
+          await page.locator('.comment:not(.sending)').first().waitFor()
+          await frames()
+        }
+        // The confirmed list, the pending list, the field and its focus, compared to one row of the table.
+        const expect = async (row, { listed, sending = [], value, focused, error }) => {
+          await page.locator('.markdown[aria-busy=true]').first().waitFor({ state: 'detached' })
+          const shown = selector => page.locator(selector).evaluateAll(nodes => nodes.map(node => node.querySelector('.markdown').textContent.trim()))
+          const state = {
+            listed: (await shown('.comment:not(.sending)')).filter(body => listed.includes(body) || mine.includes(body)),
+            sending: await shown('.comment.sending'),
+            ...await field.evaluate(node => ({ value: node.value, disabled: node.disabled, focused: node === document.activeElement })),
+            error: error === undefined ? undefined : await page.getByText(error, { exact: true }).count() > 0,
+          }
+          assert.deepEqual(state, { listed, sending, value, disabled: false, focused, error: error === undefined ? undefined : true }, `${mode}: comments, ${row}`)
+        }
+        const refused = 'fixture refused the save'
+        const lost = 'a comment was not saved. its text is back in the box.'
+        const mine = ['ok one', 'fail one', 'reload fail', 'reload ok', 'away fail', 'A fails', 'B sends', 'A ok', 'B fails', 'same', 'held one']
+        const clear = async () => { await field.fill(''); await field.focus() }
+
+        await send('ok one')
+        await settle('ok')
+        await expect('success', { listed: ['ok one'], value: '', focused: true })
+
+        await send('fail one')
+        await settle('fail')
+        await expect('failure', { listed: ['ok one'], value: 'fail one', focused: true, error: refused })
+        await clear()
+
+        await send('reload fail')
+        assert.equal(await page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))), true, `${mode}: comments, an unconfirmed comment guards reload`)
+        await reload()
+        await expect('failure after reload mid-send', { listed: ['ok one'], value: 'reload fail', focused: false, error: lost })
+        held.shift()('fail')
+        await clear()
+
+        response = 'early'
+        await send('reload ok')
+        await reload()
+        await expect('success after reload mid-send', { listed: ['ok one', 'reload ok'], value: '', focused: false })
+        held.shift()('ok')
+        response = 'held'
+
+        await field.focus()
+        await send('away fail')
+        await back()
+        await choose('leave and keep draft', false)
+        await wait('/tasks')
+        await page.getByRole('link', { name: /NM-2.*ticket 2/ }).click()
+        await wait(panel('id=NM-2'))
+        await settle('fail')
+        await back()
+        await wait('/tasks')
+        await openFirst()
+        await expect('failure after opening another ticket and returning', { listed: ['ok one', 'reload ok'], value: 'away fail', focused: false, error: refused })
+        await clear()
+
+        await send('A fails')
+        await send('B sends')
+        await settle('fail')
+        await expect('A fails while B sends', { listed: ['ok one', 'reload ok'], sending: ['B sends'], value: 'A fails', focused: true, error: refused })
+        await settle('ok')
+        await expect('B lands after A failed', { listed: ['ok one', 'reload ok', 'B sends'], value: 'A fails', focused: true, error: refused })
+        await clear()
+
+        await send('A ok')
+        await send('B fails')
+        await settle('ok')
+        await settle('fail')
+        await expect('A ok + B fails', { listed: ['ok one', 'reload ok', 'B sends', 'A ok'], value: 'B fails', focused: true, error: refused })
+        await clear()
+
+        // The reload after the first reply lists the first one while the second still sends; every frame shows both.
+        const before = await page.locator('.comment').count()
+        await send('same')
+        await send('same')
+        await page.evaluate(() => {
+          window.fewest = Infinity
+          const sample = () => {
+            window.fewest = Math.min(window.fewest, document.querySelectorAll('.comment').length)
+            window.sampling = requestAnimationFrame(sample)
+          }
+          sample()
+        })
+        await settle('ok')
+        await settle('ok')
+        assert.equal(await page.evaluate(() => { cancelAnimationFrame(window.sampling); return window.fewest }), before + 2, `${mode}: comments, same text twice never hides one`)
+        await expect('same text twice', { listed: ['ok one', 'reload ok', 'B sends', 'A ok', 'same', 'same'], value: '', focused: true })
+
+        await send('held one')
+        await page.keyboard.type('typed during send')
+        await settle('ok')
+        await expect('typing during send', { listed: ['ok one', 'reload ok', 'B sends', 'A ok', 'same', 'same', 'held one'], value: 'typed during send', focused: true })
+        await field.fill('')
+      }
       if (only === 'nm25') { await nm25(); continue }
       if (only === 'nm26') { await nm26(); continue }
+      if (only === 'comments') { await commentRows(); continue }
       await nm25()
       await nm26()
       await page.getByRole('link', { name: 'test project', exact: true }).click()
@@ -219,6 +359,7 @@ for (const [engine, type] of Object.entries(only ? { chromium } : { chromium, we
           await equals(text(field), '', 'new ticket drafts include arc context')
         }
       }
+      await commentRows()
       assert.deepEqual(errors, [])
       console.log(`${mode}: minimum action height ${Math.min(...sizes)}px; document width ${width}px; NM-25/NM-26 and draft flows passed`)
       await page.close()

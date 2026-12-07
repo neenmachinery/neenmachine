@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { InfiniteQueryObserver, MutationObserver, QueryClient, QueryObserver } from '@tanstack/react-query'
 import { UnknownWrite } from '../src/api'
 import { artifactChange, artifactQuery, listingQuery, trashQuery, uploadLimits } from '../src/pages/artifactsQuery'
-import { ticketListQuery, ticketQuery, ticketStatusChange } from '../src/pages/tasksQuery'
+import { ticketListQuery, ticketQuery, ticketChange } from '../src/pages/tasksQuery'
 import type { Artifact, Folder } from '../src/pages/artifactsApi'
 import type { Ticket } from '../src/pages/tasksApi'
 
@@ -114,7 +114,7 @@ test('409 installs the current ticket version and unowned fields beneath a newer
     return url.pathname.endsWith('/tickets') ? json({ items: [stored], next_cursor: null, has_more: false }) : json(stored)
   })
   await Promise.all([cache.fetchQuery(detail), cache.fetchInfiniteQuery(list)])
-  const write = (status: Ticket['status']) => observe(new MutationObserver(cache, ticketStatusChange(cache)).mutate({ ticket, fields: { status } }))
+  const write = (status: Ticket['status']) => observe(new MutationObserver(cache, ticketChange(cache)).mutate({ ticket, fields: { status } }))
   const first = write('in_progress')
   const second = write('done')
   try {
@@ -172,6 +172,37 @@ for (const phase of ['before dispatch', 'during request', 'after commit', 'durin
   } finally { abort.abort(); hold.resolve(); await result; cache.clear() }
 })
 
+test('priority shows before its write lands and a refused priority rolls back without touching a pending status', async () => {
+  const cache = client()
+  const detail = ticketQuery(cache, ticket.key)
+  const list = ticketListQuery(cache, '/tickets?limit=50')
+  const requests = new Map<string, ReturnType<typeof gate<Response>>>()
+  transport((url, init) => {
+    if (init.method === 'PATCH') {
+      const body = JSON.parse(String(init.body))
+      const request = gate<Response>()
+      requests.set('priority' in body ? 'priority' : 'status', request)
+      return request.promise
+    }
+    return url.pathname.endsWith('/tickets') ? json({ items: [ticket], next_cursor: null, has_more: false }) : json(ticket)
+  })
+  await Promise.all([cache.fetchQuery(detail), cache.fetchInfiniteQuery(list)])
+  const shown = () => [cache.getQueryData(detail.queryKey)?.shown.value, cache.getQueryData(list.queryKey)?.pages[0].shown.value?.items[0]]
+  const write = (fields: Partial<Ticket>) => observe(new MutationObserver(cache, ticketChange(cache)).mutate({ ticket, fields }))
+  const priority = write({ priority: 'high' })
+  const status = write({ status: 'done' })
+  try {
+    await until(() => requests.size === 2)
+    for (const row of shown()) expect(row).toMatchObject({ priority: 'high', status: 'done' })
+    requests.get('priority')!.resolve(json({ code: 'invalid' }, 400))
+    expect(await priority).toHaveProperty('status', 400)
+    for (const row of shown()) expect(row).toMatchObject({ priority: 'none', status: 'done' })
+  } finally {
+    requests.forEach((request) => request.resolve(json({}, 500)))
+    await Promise.all([priority, status]); cache.clear()
+  }
+})
+
 for (const kind of ['400', '500', 'timeout', 'malformed commit']) test(`${kind}: status converges to an authoritative read`, async () => {
   const cache = client()
   const query = ticketQuery(cache, ticket.key)
@@ -183,7 +214,7 @@ for (const kind of ['400', '500', 'timeout', 'malformed commit']) test(`${kind}:
     return json({ code: 'refused' }, Number(kind))
   })
   await cache.fetchQuery(query)
-  const result = observe(new MutationObserver(cache, ticketStatusChange(cache)).mutate({ ticket, fields: { status: 'done' } }))
+  const result = observe(new MutationObserver(cache, ticketChange(cache)).mutate({ ticket, fields: { status: 'done' } }))
   try {
     expect(cache.getQueryData(query.queryKey)?.shown.value?.status).toBe('done')
     expect(await result).toBeInstanceOf(Error)
@@ -330,7 +361,7 @@ for (const domain of ['artifact', 'ticket'] as const) {
       await read()
       const result = isArtifact
         ? observe(new MutationObserver(cache, artifactChange(cache)).mutate({ entity: { file, kind: 'file' }, folder: 'target' }))
-        : observe(new MutationObserver(cache, ticketStatusChange(cache)).mutate({ ticket, fields: { status: 'done' } }))
+        : observe(new MutationObserver(cache, ticketChange(cache)).mutate({ ticket, fields: { status: 'done' } }))
       try {
         const error = await result
         const shown = () => isArtifact ? cache.getQueryData(artifact.queryKey)?.shown.value : cache.getQueryData(task.queryKey)?.shown.value
