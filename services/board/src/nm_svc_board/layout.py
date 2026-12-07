@@ -1,14 +1,13 @@
 """Bounded subprocess bridge to the board compositor."""
 
 import json
-import os
 import shutil
 import subprocess
 import tempfile
 from hashlib import sha256
 from itertools import chain
-from pathlib import Path
 
+from . import bun
 from .model import BoardError
 from .scene import element_bounds, identity_claims
 
@@ -48,12 +47,11 @@ def _invalid_output():
 
 
 def _invoke(entry, value):
-    bun = shutil.which("bun")
-    if bun is None:
+    executable = shutil.which("bun")
+    if executable is None:
         raise BoardError(
             503, "layout_unavailable", "board layout is unavailable; retry shortly."
         )
-    repo = Path(__file__).resolve().parents[4]
     payload = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
     if len(payload) > _MAX_OUTPUT:
         raise BoardError(
@@ -64,19 +62,15 @@ def _invoke(entry, value):
             tempfile.TemporaryFile() as stdout_file,
             tempfile.TemporaryFile() as stderr_file,
         ):
-            process = subprocess.Popen(
-                [bun, f"web/src/{entry}.ts"],
-                cwd=repo,
-                env={"PATH": os.environ.get("PATH", "")},
-                stdin=subprocess.PIPE,
-                stdout=stdout_file,
-                stderr=stderr_file,
-            )
             try:
-                process.communicate(payload, timeout=3)
+                returncode = bun.run(
+                    [executable, f"web/src/{entry}.ts"],
+                    payload,
+                    3,
+                    stdout_file,
+                    stderr_file,
+                )
             except subprocess.TimeoutExpired as exc:
-                process.kill()
-                process.communicate()
                 raise BoardError(
                     503, "layout_unavailable", "board layout timed out; retry shortly."
                 ) from exc
@@ -87,7 +81,7 @@ def _invoke(entry, value):
         raise BoardError(
             503, "layout_unavailable", "board layout failed; retry shortly."
         ) from exc
-    if process.returncode or stdout_size > _MAX_OUTPUT or stderr_size > 64 * 1024:
+    if returncode or stdout_size > _MAX_OUTPUT or stderr_size > 64 * 1024:
         raise BoardError(
             503, "layout_unavailable", "board layout failed; retry shortly."
         )

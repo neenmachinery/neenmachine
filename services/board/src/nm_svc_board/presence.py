@@ -8,6 +8,8 @@ from secrets import token_urlsafe
 from .model import Author, BoardError
 
 GRACE = 45
+ENDED = 1024  # recent done presence IDs kept so a repeated done stays idempotent
+BACKLOG = 256  # undelivered presence events before a slow watch is closed
 
 
 def _owner(author):
@@ -64,9 +66,15 @@ class Presence:
             "presence": session.view(identifier),
         }
         for peer in self.sessions.values():
-            if peer.board_id == session.board_id and peer.watch is not None:
-                peer.watch.events.append(event)
-                peer.watch.wake.set()
+            watch = peer.watch
+            if peer.board_id != session.board_id or watch is None or watch.done:
+                continue
+            watch.events.append(event)
+            if len(watch.events) > BACKLOG:
+                # Close a reader that fell behind; its reconnect gets a fresh snapshot.
+                watch.events.clear()
+                watch.done = True
+            watch.wake.set()
 
     def _remove(self, identifier, session):
         if session.timer is not None:
@@ -76,6 +84,8 @@ class Presence:
             session.watch.done = True
         del self.sessions[identifier]
         self.ended[identifier] = (session.board_id, _owner(session.author))
+        if len(self.ended) > ENDED:
+            del self.ended[next(iter(self.ended))]
 
     def _expire(self, identifier, generation):
         session = self.sessions.get(identifier)
