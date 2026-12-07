@@ -3,6 +3,7 @@
 import json
 import os
 import plistlib
+from collections.abc import Mapping
 from pathlib import Path
 
 from nm_core.manifest import LOOPBACK, Manifest
@@ -47,8 +48,14 @@ def _pages_site(port, upstream, origins):
     ]
 
 
-def caddyfile(manifests: list[Manifest], port: int, repo: Path) -> str:
-    ports = listener_ports(manifests, port, os.environ)
+def caddyfile(
+    manifests: list[Manifest],
+    port: int,
+    repo: Path,
+    *,
+    environ: Mapping[str, str] = os.environ,
+) -> str:
+    ports = listener_ports(manifests, port, environ)
     admin, isolated = ports.admin, ports.pages
     lines = [
         "{",
@@ -133,7 +140,7 @@ def caddyfile(manifests: list[Manifest], port: int, repo: Path) -> str:
             service.port for service in manifests if service.name == "artifacts"
         )
         lines += _pages_site(
-            isolated, upstream, pages_origins(os.getenv("NM_PAGES_ORIGIN", ""))
+            isolated, upstream, pages_origins(environ.get("NM_PAGES_ORIGIN", ""))
         )
     return "\n".join([*lines, ""])
 

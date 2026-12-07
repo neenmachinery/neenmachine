@@ -14,7 +14,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from nm_core.backup import create_backup
-from nm_core.config import data_dir, load_env, log_dir
+from nm_core.config import DEPLOY, data_dir, is_deploy_checkout, load_env, log_dir
 from nm_core.manifest import LOOPBACK, Manifest, discover
 from nm_core.runs import Runs
 
@@ -31,8 +31,6 @@ from .scaffold import create, next_port, register
 from .serve import expose, unexpose
 
 REPO = Path(__file__).resolve().parents[3]
-# The one checkout that owns the live launchd jobs, Caddy admin, and Serve config.
-DEPLOY = Path("fun/machine/.worktrees/deploy")
 # Default-deny: every other command may change live state and runs only from DEPLOY.
 READ_ONLY = {"new", "status", "doctor", "runs", "logs"}
 
@@ -265,10 +263,10 @@ def run(args: argparse.Namespace) -> int | None:
 
 
 def require_deploy_checkout(home: Path) -> None:
-    deploy = home / DEPLOY
-    if REPO != deploy.resolve():
+    if not is_deploy_checkout(REPO):
         raise ValueError(
-            f"only the deploy checkout {deploy} may change live state; this is {REPO}"
+            f"only the deploy checkout {home / DEPLOY} may change live state; "
+            f"this is {REPO}"
         )
 
 
