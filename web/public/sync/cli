@@ -350,6 +350,11 @@ class Server:
         return status in {200, 404}
 
 
+def no_follow(path, flags):
+    """Open opener: a path swapped to a symlink after the walk is not followed."""
+    return os.open(path, flags | os.O_NOFOLLOW)
+
+
 def walk(root, parts=()):
     """Yield (parts, stat, skip reason) for each entry; never follows symlinks."""
     try:
@@ -483,7 +488,7 @@ class Sync:
             self.report["unchanged"] += 1
             return
         name, size = parts[-1], stat.st_size
-        with open(self.root / path, "rb") as file:
+        with open(self.root / path, "rb", opener=no_follow) as file:
             digest = hashlib.sha256()
             if size <= SCAN_BYTES:
                 data = file.read(SCAN_BYTES + 1)
@@ -555,7 +560,19 @@ def install(args):
         )
     scratch = Path(os.environ.get("ZETA_HOME") or Path.home() / ".zeta") / "scratch"
     server = Server(server_url)
+    try:
+        previous = read_config()
+    except Failure:
+        previous = None
     with open_state() as db:
+        if previous and (previous["server"], previous["machine"]) != (
+            server_url,
+            machine,
+        ):
+            # Old rows point at another server or machine folder; start fresh.
+            with db:
+                db.execute("DELETE FROM files")
+                db.execute("DELETE FROM folders")
         known = db.execute(
             "SELECT folder_id FROM folders WHERE path = ?", (f"scratch/{machine}",)
         ).fetchone()

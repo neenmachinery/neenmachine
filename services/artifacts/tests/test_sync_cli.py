@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import re
 import socket
 import sqlite3
 import stat
@@ -108,11 +109,25 @@ def sync(monkeypatch, tmp_path):
     monkeypatch.setenv("NM_ARTIFACTS_MAX_BYTES", str(MAX_BYTES))
     monkeypatch.delenv("NM_ARTIFACTS_DIR", raising=False)
     log = []
+    tamper = []  # set to [True] to corrupt the sha256 in upload responses
 
     async def logged(scope, receive, send):
-        if scope["type"] == "http":
-            log.append((scope["method"], scope["path"]))
-        await app(scope, receive, send)
+        if scope["type"] != "http":
+            return await app(scope, receive, send)
+        log.append((scope["method"], scope["path"]))
+        upload = (scope["method"], scope["path"]) == ("POST", f"{API}/files")
+
+        async def send_tampered(message):
+            if message["type"] == "http.response.body":
+                # Same length, so Content-Length stays valid.
+                message["body"] = re.sub(
+                    rb'"sha256":"[0-9a-f]{64}"',
+                    b'"sha256":"' + b"0" * 64 + b'"',
+                    message["body"],
+                )
+            await send(message)
+
+        await app(scope, receive, send_tampered if upload and tamper else send)
 
     sock = socket.socket()
     sock.bind((LOOPBACK, 0))
@@ -124,7 +139,9 @@ def sync(monkeypatch, tmp_path):
         while not server.started:
             assert thread.is_alive() and time.monotonic() < deadline, "no startup"
             time.sleep(0.02)
-        yield Harness(tmp_path, f"http://{LOOPBACK}:{sock.getsockname()[1]}", log)
+        harness = Harness(tmp_path, f"http://{LOOPBACK}:{sock.getsockname()[1]}", log)
+        harness.tamper = tamper
+        yield harness
     finally:
         server.should_exit = True
         thread.join(10)
@@ -406,3 +423,33 @@ def test_a_folder_trashed_on_the_page_is_resolved_again(sync):
     report = sync.run()
     assert report["ok"] and report["upload"] == {"project": {"files": 1, "bytes": 1}}
     assert sync.synced().keys() == {"project/b.txt"}
+
+
+def test_reinstall_with_another_machine_uploads_into_the_new_folder(sync):
+    sync.install()
+    sync.write("project/a.txt", "a")
+    sync.run()
+    sync.install(machine="laptop")
+    report = sync.run()
+    assert report["ok"] and report["upload"] == {"project": {"files": 1, "bytes": 1}}
+    assert sync.tree().keys() == {
+        "scratch/mini/project/a.txt",
+        "scratch/laptop/project/a.txt",
+    }
+
+
+def test_a_server_copy_that_differs_is_trashed_and_reported(sync):
+    sync.install()
+    sync.write("a.txt", "a")
+    sync.tamper.append(True)
+    report = sync.run(code=1)
+    assert not report["ok"]
+    assert report["failed"] == [{"path": "a.txt", "error": "server copy differs"}]
+    files = [entry for entry in sync.mutations() if entry[1].startswith(f"{API}/files")]
+    [(_, upload), (method, trashed)] = files
+    assert upload == f"{API}/files" and method == "DELETE"
+    assert sync.tree() == {}
+    assert trashed.startswith(f"{API}/files/")
+    trash = sync.api("GET", "/trash")["items"]
+    assert [(t["root_type"], t["name"]) for t in trash] == [("file", "a.txt")]
+    assert sync.cli("status")["files"] == 0
