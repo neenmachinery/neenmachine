@@ -318,14 +318,15 @@ dd { margin: 0; }
   position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px var(--gutter);
   border-bottom: 1px solid var(--line-soft);
 }
-.search-field { position: relative; display: flex; align-items: center; }
+/* The field carries the width, so the / key cap sits inside the input's right edge. */
+.search-field { position: relative; display: flex; align-items: center; width: 16rem; max-width: 100%; }
 .filter-bar .search-field { margin-left: auto; }
 .activity .filter-bar { flex-wrap: nowrap; }
 .activity .filter-menu, .activity .search-field, .activity .search-field .input { min-width: 0; }
 .activity :is(.button.filter, .filter-clear) { height: auto; min-width: var(--control); min-height: var(--control); overflow-wrap: anywhere; }
 .activity .button.filter .filter-value { overflow: visible; white-space: normal; }
 .search-field > .glyph { position: absolute; left: 8px; width: 14px; height: 14px; color: var(--faint); pointer-events: none; }
-.search-field .input { width: 16rem; padding-left: 28px; }
+.search-field .input { width: 100%; padding-left: 28px; }
 .search-field kbd { position: absolute; right: 6px; pointer-events: none; }
 .search-field:is(:focus-within, :has(input:not(:placeholder-shown))) kbd { display: none; }
 @media (pointer: coarse) { .search-field kbd { display: none; } }
@@ -363,7 +364,7 @@ dd { margin: 0; }
   /* Phone: only failed sources stay in the header. */
   .poll-status span:not(:has(.failed)) { display: none; }
   .filter-bar .search-field { flex: 1 1 100%; margin-left: 0; order: -1; }
-  .search-field .input { flex: 1; width: auto; }
+  .search-field { width: auto; }
   .filter-bar .filter-menu { flex: 1 1 0; min-width: 0; }
   .filter-bar .filter-menu .filter { flex: 1; min-width: 0; }
   /* Keep Clear beside both activity chips; wrap the labels inside their tracks. */
@@ -375,7 +376,8 @@ dd { margin: 0; }
     min-height: max(var(--control), calc(2lh + 2px)); line-height: 1.25; text-align: start;
   }
   .activity .filter-name { grid-column: 1; }
-  .activity .filter-value { grid-column: 1 / -1; }
+  /* The value takes its own line only under a shown name; alone it sits beside the chevron. */
+  .activity .filter-name + .filter-value { grid-column: 1 / -1; }
   .activity .button.filter > .glyph { grid-area: 1 / 2; }
   .cell.scope { display: none; }
   .list-detail.open { grid-template-columns: minmax(0, 1fr); }
@@ -515,7 +517,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .artifacts .page-header :is(.page-actions > .button, .menu-anchor > .button) { white-space: nowrap; }
 .artifact-search { display: flex; flex: 0 1 auto; align-items: center; gap: 4px; min-width: 0; }
 .artifact-search .search-field { flex: 0 1 15rem; min-width: 8rem; }
-.artifact-search .search-field .input { width: 100%; min-width: 0; }
+.artifact-search .search-field .input { min-width: 0; }
 @container artifacts (max-width: 999px) {
   .artifacts .page-actions :not(.artifact-upload) > .label { display: none; }
   .artifacts .page-actions .button:not(.artifact-upload):has(> .label) { width: var(--control); padding: 0; }
@@ -588,6 +590,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .empty-state { padding: 16px var(--gutter); color: var(--muted); }
 .empty-state p { margin: 0 0 10px; }
 .empty-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .pr-tabs {
   position: sticky; top: var(--sticky-bar); z-index: 1; display: flex; gap: 4px; box-sizing: border-box; height: var(--pr-tabs-height);
   margin: .5rem -28px 0; padding: 6px 28px; border-bottom: 1px solid var(--line-soft); background: var(--bg);
@@ -745,7 +748,6 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .artifacts .event-kind .glyph { color: var(--muted); }
 .artifact-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 16px 0 0; }
 .folder-actions { margin-top: 12px; }
-.folder-actions .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .menu .folder-actions { margin: 0; }
 .confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .confirm > span:first-child { margin-right: 4px; font-size: 13px; }
@@ -1073,7 +1075,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 
 /* Outside a menu, curl commands keep one line and scroll. */
 .curl pre { white-space: pre; overflow-x: auto; overflow-wrap: normal; }
-.button.copy { margin-top: 4px; height: 24px; padding: 0 6px; font-size: 12px; }
+:is(.curl, .curl-help) .button.copy { margin-top: 4px; }
+.button.copy { height: 24px; padding: 0 6px; font-size: 12px; }
 @media (pointer: coarse) { .button.copy { height: var(--target); padding: 0 12px; font-size: 15px; } }
 .artifacts .name-limit { margin: 0; font-size: 12px; flex-basis: 100%; }
 .artifact-page .artifact-name:focus { outline: none; }
@@ -1109,7 +1112,6 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .relay-detail-status { display: none; }
 .relay-more { margin: 6px var(--gutter); }
 .relay-dialog form, .relay-dialog label { display: grid; gap: 8px; }
-.relay-dialog .actions { justify-content: flex-end; }
 .chat-start { flex: none; min-height: 1px; }
 @media (max-width: 700px), (pointer: coarse) {
   :is(.relay, .relay-dialog) { --relay-target: var(--target-coarse); }
@@ -1405,7 +1407,6 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .row-page-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-page-path, .page-row-state { color: var(--muted); font-size: 12px; font-weight: 400; }
 .pages :is(.artifact-name, .meta, .pages-feedback), .publication { overflow-wrap: anywhere; }
-.pages :is(.page-link-actions, .page-manage-actions), .publication .actions { flex-wrap: wrap; gap: 8px; }
 .pages .meta { margin: 12px 0; }
 .pages .panel-bar { justify-content: start; height: auto; min-height: var(--target); }
 .pages .preview { margin-top: 12px; }
