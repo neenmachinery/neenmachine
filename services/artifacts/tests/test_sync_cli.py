@@ -496,6 +496,7 @@ FREE_CASES = {
     "cold/sub/deep/b.bin": None,
     "lanes/run-1/log.txt": None,  # a lanes/<entry> unit is freed on its own
     "hot/old.txt": "2: hot unit (hot/new.txt is fresh)",
+    "busybuild/a.txt": "2: hot unit (busybuild/build/new.o in an excluded dir)",
     "lanes/busy/old.txt": "2: hot lanes/<entry> unit",
     "root.txt": "3: file directly in the scratch root",
     "lanes/state.txt": "3: file directly in lanes/",
@@ -504,21 +505,38 @@ FREE_CASES = {
     "changed/a.txt": "5: changed bytes with the same mtime",
     "gone/a.txt": "6: server 404",
     "differs/a.txt": "6: server sha mismatch",
+    "secret/.env": "4.1: the name is now a secret name",
+    "excl/build/a.txt": "4.1: the file is now in an excluded dir",
 }
+# Uploaded under the first name, then renamed with its state row: the server
+# copy still matches, so only the current classification keeps the file.
+RENAMED = {"secret/.env": "secret/a.txt", "excl/build/a.txt": "excl/a.txt"}
 FRESH = {"hot/new.txt", "lanes/busy/new.txt", "young/a.txt"}
-COLD_UNITS = ["cold", "lanes/run-1", "docs", "changed", "gone", "differs"]
+COLD_UNITS = [
+    *["cold", "lanes/run-1", "docs", "changed", "gone", "differs"],
+    *["busybuild", "secret", "excl"],
+]
 
 
 def test_free_pass_frees_only_files_that_pass_every_rule(sync):
     sync.install()
     for path in [*FREE_CASES, *FRESH]:
-        sync.write(path, f"data {path}")
+        first = RENAMED.get(path, path)
+        sync.write(first, f"data {path}")
         if path not in FRESH:
-            sync.age(path)
+            sync.age(first)
+    sync.write("busybuild/build/new.o", "excluded, never uploaded")
     # Fresh directories keep every unit hot, so the first run frees nothing.
     assert sync.run()["free"] == {}
     remote = sync.synced()
-    assert remote.keys() == FREE_CASES.keys() | FRESH
+    remote = {path: remote[RENAMED.get(path, path)] for path in FREE_CASES} | {
+        path: remote[path] for path in FRESH
+    }
+    with closing(sqlite3.connect(sync.state)) as db, db:
+        for path, first in RENAMED.items():
+            (sync.scratch / path).parent.mkdir(exist_ok=True)
+            (sync.scratch / first).rename(sync.scratch / path)
+            db.execute("UPDATE files SET path = ? WHERE path = ?", (path, first))
 
     sync.api("DELETE", f"/files/{remote['gone/a.txt']['id']}")
     sync.tamper.add(("GET", f"{API}/files/{remote['differs/a.txt']['id']}"))
@@ -526,6 +544,8 @@ def test_free_pass_frees_only_files_that_pass_every_rule(sync):
     changed.write_bytes(b"X" * changed.stat().st_size)
     for name in COLD_UNITS:
         sync.age(name)
+    os.utime(sync.scratch / "lanes", ns=(OLD, OLD))  # lanes/state.txt: rule 3 only
+    os.utime(sync.scratch / "busybuild/build/new.o")  # an agent still builds here
     freed = {path for path, rule in FREE_CASES.items() if rule is None}
     size = {path: len(f"data {path}") for path in freed}
     expected = {
@@ -600,3 +620,21 @@ def test_pull_restores_bytes_and_mtime_and_never_overwrites(sync):
     result = sync.cli("pull", "--from", "mini", str(sync.scratch / "cold"))
     assert result["pulled"] == ["cold/a.txt", "cold/sub/b.bin"]
     assert (sync.scratch / "cold/sub/b.bin").read_bytes() == bytes(range(256))
+
+
+def test_pull_refuses_bytes_that_differ_from_the_state_sha(sync):
+    sync.install()
+    sync.write("cold/a.txt", "alpha")
+    sync.run()
+    sync.age("cold")
+    assert sync.run()["free"] == {"cold": {"files": 1, "bytes": 5}}
+    (sync.data / "artifacts/blobs" / sha("alpha")[:2] / sha("alpha")).write_text(
+        "bravo"
+    )
+
+    result = sync.cli("pull", str(sync.scratch / "cold"), code=1)
+    assert result["failed"] == [
+        {"path": "cold/a.txt", "error": "downloaded sha256 differs"}
+    ]
+    assert sync.files() == {"cold"}  # no restored file and no temp file
+    assert sync.cli("status")["freed_files"] == 1

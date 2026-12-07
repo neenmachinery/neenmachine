@@ -18,7 +18,7 @@ from contextlib import closing
 from datetime import UTC, datetime
 from fnmatch import fnmatchcase
 from pathlib import Path
-from stat import S_ISREG
+from stat import S_ISDIR, S_ISREG
 from urllib.parse import quote, urlencode, urlsplit
 
 API = "/artifacts/api"
@@ -178,6 +178,15 @@ def file_name_ok(name):
 def matches(name, patterns):
     name = name.lower()
     return any(fnmatchcase(name, pattern) for pattern in patterns)
+
+
+def file_skip(name):
+    """Why a regular file with this name is never uploaded, or None."""
+    if matches(name, SECRET_NAMES):
+        return "secret_name"
+    if not file_name_ok(name):
+        return "name"
+    return None
 
 
 def unit(path):
@@ -400,6 +409,39 @@ def digest(path):
     return sha.hexdigest()
 
 
+def scan(file, size):
+    """The sha256 of an open file of this size, or None when its text holds a secret."""
+    sha = hashlib.sha256()
+    if size <= SCAN_BYTES:
+        data = file.read(SCAN_BYTES + 1)
+        if len(data) != size:
+            raise Changed
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            text = ""  # binary files are not scanned
+        if SECRET_CONTENT.search(text):
+            return None
+        sha.update(data)
+    else:
+        while chunk := file.read(CHUNK):
+            sha.update(chunk)
+    return sha.hexdigest()
+
+
+def newest_under(top):
+    """The newest lstat mtime of any entry under a directory; never follows links."""
+
+    def fail(exc):
+        raise exc
+
+    newest = 0
+    for folder, dirs, files in os.walk(top, onerror=fail):
+        for name in dirs + files:
+            newest = max(newest, os.lstat(os.path.join(folder, name)).st_mtime_ns)
+    return newest
+
+
 def walk(root, parts=()):
     """Yield (parts, lstat, reason) for each entry; never follows symlinks.
 
@@ -516,10 +558,8 @@ class Sync:
                 self.skip(path, reason)
             elif stat.st_size > max_bytes:
                 self.skip(path, "too_large", stat.st_size)
-            elif matches(parts[-1], SECRET_NAMES):
-                self.skip(path, "secret_name", stat.st_size)
-            elif not file_name_ok(parts[-1]):
-                self.skip(path, "name", stat.st_size)
+            elif skip := file_skip(parts[-1]):
+                self.skip(path, skip, stat.st_size)
             else:
                 try:
                     try:
@@ -544,23 +584,10 @@ class Sync:
             return
         name, size = parts[-1], stat.st_size
         with open(self.root / path, "rb", opener=no_follow) as file:
-            digest = hashlib.sha256()
-            if size <= SCAN_BYTES:
-                data = file.read(SCAN_BYTES + 1)
-                if len(data) != size:
-                    raise Changed
-                try:
-                    text = data.decode("utf-8")
-                except UnicodeDecodeError:
-                    text = ""  # binary files are not scanned
-                if SECRET_CONTENT.search(text):
-                    self.skip(path, "secret_content", size)
-                    return
-                digest.update(data)
-            else:
-                while chunk := file.read(CHUNK):
-                    digest.update(chunk)
-            sha = digest.hexdigest()
+            sha = scan(file, size)
+            if sha is None:
+                self.skip(path, "secret_content", size)
+                return
             folder_id = self.folder((*self.base, *parts[:-1]))
             listing = {}
             if folder_id is not None:
@@ -606,12 +633,20 @@ class Sync:
         """Unlink uploaded files that pass every rule in design 4.5."""
         cutoff = time.time_ns() - FREE_AFTER_DAYS * 86_400 * 10**9
         newest = {}  # unit -> newest mtime of any entry in it
+        uploadable = set()  # only what the upload pass would still upload is freed
         for parts, info, reason in walk(self.root):
             path = "/".join(parts)
             # A directory belongs to the unit it opens; unreadable means busy.
             key = unit(path + "/") if reason == "dir" else unit(path)
             mtime = info.st_mtime_ns if info else math.inf
+            if reason in {"excluded", "name"} and info and S_ISDIR(info.st_mode):
+                try:  # walk() skips these subtrees; writes inside still count
+                    mtime = max(mtime, newest_under(self.root / path))
+                except OSError:
+                    mtime = math.inf
             newest[key] = max(newest.get(key, mtime), mtime)
+            if reason is None and file_skip(parts[-1]) is None:
+                uploadable.add(path)
         root = self.root.resolve()
         rows = self.db.execute(
             "SELECT path, size, sha256, artifact_id FROM files"
@@ -630,14 +665,15 @@ class Sync:
                 if target.resolve() != root.joinpath(*path.split("/")):
                     self.report["kept"].append({"path": path, "reason": "outside"})
                     continue
-                info = target.lstat()
-                if (
-                    not S_ISREG(info.st_mode)
-                    or info.st_mtime_ns > cutoff
-                    or digest(target) != sha
-                ):
+                if path not in uploadable:
                     continue
-            except OSError:
+                info = target.lstat()
+                if not S_ISREG(info.st_mode) or info.st_mtime_ns > cutoff:
+                    continue
+                with open(target, "rb", opener=no_follow) as file:
+                    if scan(file, info.st_size) != sha:
+                        continue
+            except (OSError, Changed):
                 continue
             status, record = self.server.request(
                 "GET", f"/files/{quote(artifact_id, safe='')}"
@@ -660,6 +696,15 @@ class Sync:
                 continue
             if not self.dry_run:
                 try:
+                    # A write since the hash (during the GET) keeps the file.
+                    now_info = target.lstat()
+                    hashed = (info.st_size, info.st_mtime_ns, info.st_ino)
+                    if (
+                        now_info.st_size,
+                        now_info.st_mtime_ns,
+                        now_info.st_ino,
+                    ) != hashed:
+                        continue
                     target.unlink()
                 except OSError as exc:
                     self.fail(path, type(exc).__name__)
