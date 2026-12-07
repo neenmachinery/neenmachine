@@ -28,6 +28,8 @@ CHUNK = 1024 * 1024
 SCAN_BYTES = 8 * 1024 * 1024
 # A file is freed only when it and every entry in its unit are older than this.
 FREE_AFTER_DAYS = 14
+# A clean, pushed worktree is removed only after this many idle days.
+WORKTREE_AFTER_DAYS = 7
 # Heavy or rebuildable data, matched case-insensitively against every path segment.
 EXCLUDED = (
     "node_modules .venv venv __pycache__ .git .hg .pytest_cache .mypy_cache"
@@ -102,7 +104,9 @@ def parser():
         action="store_true",
         help="adopt an existing scratch/NAME folder (reinstall on this machine)",
     )
-    run = commands.add_parser("run", help="upload new files, then free cold ones")
+    run = commands.add_parser(
+        "run", help="upload new files, free cold ones, remove idle worktrees"
+    )
     run.add_argument(
         "--dry-run", action="store_true", help="send no writes and delete nothing"
     )
@@ -215,7 +219,13 @@ def default_machine():
 def read_config():
     try:
         config = json.loads(CONFIG.read_text(encoding="utf-8"))
-        return {key: str(config[key]) for key in ("server", "machine", "scratch")}
+        repos = config.get("repos", [])
+        if not isinstance(repos, list) or not all(isinstance(r, str) for r in repos):
+            raise TypeError
+        return {
+            **{key: str(config[key]) for key in ("server", "machine", "scratch")},
+            "repos": repos,
+        }
     except FileNotFoundError:
         raise Failure(
             2,
@@ -477,7 +487,7 @@ def walk(root, parts=()):
 
 
 class Sync:
-    """One run: the upload pass, then the free pass (worktrees come later)."""
+    """The upload pass, then the free pass."""
 
     def __init__(self, config, db, server, dry_run):
         self.root = Path(config["scratch"])
@@ -498,6 +508,7 @@ class Sync:
             "kept": [],
             "skipped": [],
             "failed": [],
+            "worktrees": {"removed": [], "kept": []},
         }
 
     def folder(self, parts):
@@ -723,6 +734,137 @@ class Sync:
             self.count("free", path, size)
 
 
+def git(*args):
+    return subprocess.run(
+        ["git", *args], capture_output=True, text=True, check=False, timeout=600
+    )
+
+
+def repo_roots(config):
+    """Zeta's git project roots, then the config repos, as unique real paths."""
+    roots = []
+    projects = Path(config["scratch"]).parent / "projects"
+    for project in sorted(projects.glob("*/project.json")):
+        try:
+            data = json.loads(project.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and data.get("scope") == "git":
+            root = data.get("canonical_integration_root")
+            if isinstance(root, str):
+                roots.append(root)
+    return list(
+        dict.fromkeys(os.path.realpath(root) for root in roots + config["repos"])
+    )
+
+
+def process_cwds():
+    """The real cwd of every running process, or None when lsof cannot tell."""
+    try:
+        out = subprocess.run(
+            ["lsof", "-a", "-d", "cwd", "-Fn"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    cwds = {
+        Path(os.path.realpath(line[1:])) for line in out.splitlines() if line[:1] == "n"
+    }
+    return cwds or None
+
+
+def worktree_keep(root, first, path, attrs, cwds, cutoff):
+    """The first 4.7 rule that keeps this worktree, or None to remove it."""
+    real = Path(os.path.realpath(path))
+    if first:
+        return "main"
+    if real.parent != Path(root) / ".worktrees":
+        return "not_direct_child"
+    if real.name == "deploy":
+        return "deploy"
+    if "locked" in attrs:
+        return "locked"
+    if "prunable" in attrs:
+        return "prunable"
+    # No optional locks: a status must not refresh the index and reset its age.
+    status = git(
+        "--no-optional-locks",
+        "-C",
+        real,
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+    )
+    if status.returncode or status.stdout:
+        return "dirty"
+    pushed = git(
+        "-C", real, "for-each-ref", "--contains", "HEAD", "--count=1", "refs/remotes"
+    )
+    if pushed.returncode or not pushed.stdout.strip():
+        return "unpushed"
+    gitdir = git("-C", real, "rev-parse", "--absolute-git-dir")
+    if gitdir.returncode:
+        return "unreadable"
+    gitdir = Path(gitdir.stdout.strip())
+    touched = [real.stat().st_mtime_ns]
+    for name in ("HEAD", "index", "logs/HEAD"):
+        try:
+            touched.append((gitdir / name).stat().st_mtime_ns)
+        except FileNotFoundError:
+            pass
+    if max(touched) > cutoff:
+        return "young"
+    if cwds is None or any(cwd == real or real in cwd.parents for cwd in cwds):
+        return "in_use"
+    if (real / ".gitmodules").exists() or (gitdir / "modules").exists():
+        return "submodule"
+    return None
+
+
+def worktree_pass(config, dry_run, report):
+    """Remove clean, pushed, idle worktrees; never with --force."""
+    passed = report["worktrees"]
+    cutoff = time.time_ns() - WORKTREE_AFTER_DAYS * 86_400 * 10**9
+    cwds = process_cwds()
+    for root in repo_roots(config):
+        try:
+            listed = git("-C", root, "worktree", "list", "--porcelain", "-z")
+        except (OSError, subprocess.SubprocessError) as exc:
+            report["failed"].append({"path": root, "error": type(exc).__name__})
+            continue
+        if listed.returncode:
+            report["failed"].append({"path": root, "error": "worktree list failed"})
+            continue
+        blocks = [b for b in listed.stdout.split("\0\0") if b.strip("\0")]
+        for index, block in enumerate(blocks):
+            fields = block.strip("\0").split("\0")
+            path = fields[0].removeprefix("worktree ")
+            attrs = {field.split(" ", 1)[0] for field in fields[1:]}
+            try:
+                rule = worktree_keep(root, index == 0, path, attrs, cwds, cutoff)
+                if rule:
+                    passed["kept"].append({"path": path, "rule": rule})
+                    continue
+                size = subprocess.run(
+                    ["du", "-sk", path], capture_output=True, text=True, check=False
+                ).stdout.split()
+                size = int(size[0]) * 1024 if size else None
+                code, error = 0, ""
+                if not dry_run:
+                    removed = git("-C", root, "worktree", "remove", path)
+                    code, error = removed.returncode, removed.stderr.strip()
+            except (OSError, subprocess.SubprocessError) as exc:
+                code, error = 1, type(exc).__name__
+            if code:
+                report["failed"].append({"path": path, "error": error or "failed"})
+                passed["kept"].append({"path": path, "rule": "failed"})
+            else:
+                passed["removed"].append({"path": path, "bytes": size})
+
+
 def install(args):
     server_url = origin(args.server)
     machine = args.machine if args.machine is not None else default_machine()
@@ -777,7 +919,12 @@ def install(args):
                     "INSERT INTO folders VALUES (?, ?)",
                     [("scratch", scratch_id), (f"scratch/{machine}", existing)],
                 )
-    config = {"server": server_url, "machine": machine, "scratch": str(scratch)}
+    config = {
+        "server": server_url,
+        "machine": machine,
+        "scratch": str(scratch),
+        "repos": previous["repos"] if previous else [],
+    }
     try:
         write_config(config)
     except OSError:
@@ -815,6 +962,7 @@ def run(dry_run):
             report["error"] = report["error"] or exc.error["detail"]
         finally:
             server.close()
+        worktree_pass(config, dry_run, report)
         report["ok"] = not report["error"] and not report["failed"]
         if not dry_run:
             with db:
@@ -991,6 +1139,13 @@ def human_report(report):
         f" failed {len(report['failed'])}",
         *(f"  skipped {s['reason']}: {s['path']}" for s in report["skipped"]),
         *(f"  failed {f['error']}: {f['path']}" for f in report["failed"]),
+    ]
+    removed, kept = report["worktrees"]["removed"], report["worktrees"]["kept"]
+    lines += [
+        f"{'would remove' if dry else 'removed'} {len(removed)} worktrees"
+        f" ({sum(w['bytes'] or 0 for w in removed)} bytes), kept {len(kept)}",
+        *(f"  {w['bytes']!s:>13}  {w['path']}" for w in removed),
+        *(f"  kept {w['rule']}: {w['path']}" for w in kept),
     ]
     if report["error"]:
         lines.append(f"stopped: {report['error']}")
