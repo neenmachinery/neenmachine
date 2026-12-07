@@ -258,7 +258,8 @@ dd { margin: 0; }
   padding: 0 var(--gutter); border-bottom: 1px solid var(--line-soft); background: var(--bg-group); font-size: 12px; font-weight: 600;
 }
 .rows { margin: 0; padding: 0; list-style: none; }
-.list-detail[aria-busy="true"] .rows { opacity: 0.55; }
+.list-column[aria-busy="true"] .rows { opacity: 0.55; }
+.list-column[aria-busy="true"] .row { pointer-events: none; }
 .row {
   position: relative; display: grid; grid-auto-flow: column; grid-template-columns: minmax(0, 1fr); align-items: center;
   min-height: var(--row-height); border-bottom: 1px solid var(--line-soft); font-size: 13px;
