@@ -32,6 +32,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/caddy"
           tar -xzf "$CADDY" -C "$RUNNER_TEMP/caddy" caddy
           echo "$RUNNER_TEMP/caddy" >> "$GITHUB_PATH"
+      # board tests render through bun over web/src.
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.5"
@@ -39,7 +40,18 @@ jobs:
         working-directory: web
       - run: uv run ruff check .
       - run: uv run ruff format --check .
-      - run: uv run pytest -rs
+      - run: uv run pytest -rs -n auto
+
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+        working-directory: web
       - run: bun run typecheck
         working-directory: web
       - run: bun run lint
