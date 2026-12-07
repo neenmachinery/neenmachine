@@ -1,7 +1,7 @@
 [project]
 name = "neenmachine"
 version = "0.1.0"
-requires-python = ">=3.12"
+requires-python = ">=3.14"
 dependencies = [
     "neenmachine-core",
     "neenmachine-platform",
@@ -38,4 +38,4 @@ neenmachine-service-tasks = { workspace = true }
 members = ["core", "platform", "services/*"]
 
 [tool.ruff]
-target-version = "py312"
+target-version = "py314"

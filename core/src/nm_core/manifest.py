@@ -77,7 +77,7 @@ def load_manifest(path: Path) -> Manifest:
     try:
         with path.open("rb") as file:
             data = tomllib.load(file)
-    except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+    except OSError, UnicodeError, tomllib.TOMLDecodeError:
         raise ManifestError(f"{path}: cannot read manifest as UTF-8 TOML") from None
 
     try:
