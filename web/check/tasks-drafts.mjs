@@ -42,7 +42,9 @@ for (const [engine, type] of Object.entries(only ? { chromium } : { chromium, we
               return { comment, ticket_version: first.version }
             }
             const early = response === 'early' && save()
-            if (await new Promise(settle => held.push(settle)) === 'ok') return route.fulfill({ json: early || save() })
+            // A post cut off by a reload has no page left to answer.
+            if (await new Promise(settle => held.push(settle)) === 'ok') return route.fulfill({ json: early || save() }).catch(() => {})
+            return route.fulfill({ status: 422, json: { detail: 'fixture refused the save' } }).catch(() => {})
           }
           if (path === '/tickets/NM-1/comments' && response === 'commented') {
             first = { ...first, version: first.version + 1 }
@@ -147,21 +149,26 @@ for (const [engine, type] of Object.entries(only ? { chromium } : { chromium, we
         await page.reload()
         await equals(text('ticket-body'), 'ticket draft one', 'NM-26 restored edit mode and text must survive reload')
       }
-      // Text typed while a comment sends stays an editable draft when the post bumps the ticket version.
-      const sendWhileTyping = async () => {
+      // Every sent comment ends listed once or back in the field, also across a reload or a visit to another ticket.
+      const commentRows = async () => {
         response = 'held'
-        await visit(ticket)
+        await visit('/tasks')
         const field = page.getByRole('textbox', { name: 'comment', exact: true })
-        // Settle the oldest held post, then wait for the ticket reload a success causes and for React to render.
-        const settle = async (outcome, until) => {
+        const openFirst = async () => {
+          await page.getByRole('link', { name: /NM-1.*ticket 1/ }).click()
+          await wait(ticket)
+          await field.waitFor()
+        }
+        await openFirst()
+        const frames = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+        // Settle the oldest held post; a success waits for the ticket reload it causes.
+        const settle = async outcome => {
           const reloaded = outcome === 'ok' && page.waitForResponse(r => new URL(r.url()).pathname === '/tasks/api/tickets/NM-1' && r.request().method() === 'GET')
           held.shift()(outcome)
-          await until()
           if (reloaded) await reloaded
-          await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+          await page.waitForTimeout(50)
+          await frames()
         }
-        const listed = body => () => page.locator('.comment:not(.sending)').getByText(body, { exact: true }).waitFor()
-        const refused = () => page.getByText('fixture refused the save', { exact: true }).waitFor()
         const send = async body => {
           const count = held.length
           await field.fill(body)
@@ -171,47 +178,106 @@ for (const [engine, type] of Object.entries(only ? { chromium } : { chromium, we
             await page.waitForTimeout(10)
           }
         }
-        const editable = async (expected, message) => {
-          assert.deepEqual(await field.evaluate(node => ({ value: node.value, disabled: node.disabled, focused: node === document.activeElement })),
-            { value: expected, disabled: false, focused: true }, `${mode}: ${message}`)
-          assert.equal(await page.getByText(/its server version differs/).count(), 0, `${mode}: ${message}: no stale draft review`)
+        const reload = async () => {
+          await page.reload()
+          await page.locator('.comment:not(.sending)').first().waitFor()
+          await frames()
         }
-        await send('held one')
-        await page.keyboard.type('typed during send')
-        await settle('ok', listed('held one'))
-        await editable('typed during send', 'text typed during a send stays in the comment field')
-        await send('comment A')
-        await send('comment B')
-        await settle('ok', listed('comment A'))
-        await settle('fail', refused)
-        await editable('comment B', 'a failed later comment returns to the comment field')
-        await send('fail A')
-        await send('fail B')
-        await page.keyboard.type('typed after')
-        await settle('fail', refused)
-        await settle('fail', async () => {})
-        await editable('fail A\n\nfail B\n\ntyped after', 'failed comments return in send order, before text typed since')
-        // The reload after the first reply lists the second comment while its own reply is still held: it shows once.
+        // The confirmed list, the pending list, the field and its focus, compared to one row of the table.
+        const expect = async (row, { listed, sending = [], value, focused, error }) => {
+          await page.locator('.markdown[aria-busy=true]').first().waitFor({ state: 'detached' })
+          const shown = selector => page.locator(selector).evaluateAll(nodes => nodes.map(node => node.querySelector('.markdown').textContent.trim()))
+          const state = {
+            listed: (await shown('.comment:not(.sending)')).filter(body => listed.includes(body) || mine.includes(body)),
+            sending: await shown('.comment.sending'),
+            ...await field.evaluate(node => ({ value: node.value, disabled: node.disabled, focused: node === document.activeElement })),
+            error: error === undefined ? undefined : await page.getByText(error, { exact: true }).count() > 0,
+          }
+          assert.deepEqual(state, { listed, sending, value, disabled: false, focused, error: error === undefined ? undefined : true }, `${mode}: comments, ${row}`)
+        }
+        const refused = 'fixture refused the save'
+        const lost = 'a comment was not saved. its text is back in the box.'
+        const mine = ['ok one', 'fail one', 'reload fail', 'reload ok', 'away fail', 'A fails', 'B sends', 'A ok', 'B fails', 'same', 'held one']
+        const clear = async () => { await field.fill(''); await field.focus() }
+
+        await send('ok one')
+        await settle('ok')
+        await expect('success', { listed: ['ok one'], value: '', focused: true })
+
+        await send('fail one')
+        await settle('fail')
+        await expect('failure', { listed: ['ok one'], value: 'fail one', focused: true, error: refused })
+        await clear()
+
+        await send('reload fail')
+        assert.equal(await page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))), true, `${mode}: comments, an unconfirmed comment guards reload`)
+        await reload()
+        await expect('failure after reload mid-send', { listed: ['ok one'], value: 'reload fail', focused: false, error: lost })
+        held.shift()('fail')
+        await clear()
+
         response = 'early'
-        await send('early one')
-        await send('early two')
+        await send('reload ok')
+        await reload()
+        await expect('success after reload mid-send', { listed: ['ok one', 'reload ok'], value: '', focused: false })
+        held.shift()('ok')
+        response = 'held'
+
+        await field.focus()
+        await send('away fail')
+        await back()
+        await choose('leave and keep draft', false)
+        await wait('/tasks')
+        await page.getByRole('link', { name: /NM-2.*ticket 2/ }).click()
+        await wait(panel('id=NM-2'))
+        await settle('fail')
+        await back()
+        await wait('/tasks')
+        await openFirst()
+        await expect('failure after opening another ticket and returning', { listed: ['ok one', 'reload ok'], value: 'away fail', focused: false, error: refused })
+        await clear()
+
+        await send('A fails')
+        await send('B sends')
+        await settle('fail')
+        await expect('A fails while B sends', { listed: ['ok one', 'reload ok'], sending: ['B sends'], value: 'A fails', focused: true, error: refused })
+        await settle('ok')
+        await expect('B lands after A failed', { listed: ['ok one', 'reload ok', 'B sends'], value: 'A fails', focused: true, error: refused })
+        await clear()
+
+        await send('A ok')
+        await send('B fails')
+        await settle('ok')
+        await settle('fail')
+        await expect('A ok + B fails', { listed: ['ok one', 'reload ok', 'B sends', 'A ok'], value: 'B fails', focused: true, error: refused })
+        await clear()
+
+        // The reload after the first reply lists the first one while the second still sends; every frame shows both.
+        const before = await page.locator('.comment').count()
+        await send('same')
+        await send('same')
         await page.evaluate(() => {
-          window.mostShown = 0
+          window.fewest = Infinity
           const sample = () => {
-            window.mostShown = Math.max(window.mostShown, [...document.querySelectorAll('.comment')].filter(node => node.textContent.includes('early two')).length)
+            window.fewest = Math.min(window.fewest, document.querySelectorAll('.comment').length)
             window.sampling = requestAnimationFrame(sample)
           }
           sample()
         })
-        await settle('ok', listed('early one'))
-        await settle('ok', listed('early two'))
-        assert.equal(await page.evaluate(() => { cancelAnimationFrame(window.sampling); return window.mostShown }), 1, `${mode}: a comment listed before its reply shows once`)
-        response = 'held'
+        await settle('ok')
+        await settle('ok')
+        assert.equal(await page.evaluate(() => { cancelAnimationFrame(window.sampling); return window.fewest }), before + 2, `${mode}: comments, same text twice never hides one`)
+        await expect('same text twice', { listed: ['ok one', 'reload ok', 'B sends', 'A ok', 'same', 'same'], value: '', focused: true })
+
+        await send('held one')
+        await page.keyboard.type('typed during send')
+        await settle('ok')
+        await expect('typing during send', { listed: ['ok one', 'reload ok', 'B sends', 'A ok', 'same', 'same', 'held one'], value: 'typed during send', focused: true })
         await field.fill('')
       }
       if (only === 'nm25') { await nm25(); continue }
       if (only === 'nm26') { await nm26(); continue }
-      if (only === 'comments') { await sendWhileTyping(); continue }
+      if (only === 'comments') { await commentRows(); continue }
       await nm25()
       await nm26()
       await page.getByRole('link', { name: 'test project', exact: true }).click()
@@ -293,7 +359,7 @@ for (const [engine, type] of Object.entries(only ? { chromium } : { chromium, we
           await equals(text(field), '', 'new ticket drafts include arc context')
         }
       }
-      await sendWhileTyping()
+      await commentRows()
       assert.deepEqual(errors, [])
       console.log(`${mode}: minimum action height ${Math.min(...sizes)}px; document width ${width}px; NM-25/NM-26 and draft flows passed`)
       await page.close()

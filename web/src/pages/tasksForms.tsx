@@ -56,7 +56,6 @@ const draftFields = {
   project: ['key', 'name', 'description'],
   arc: ['title', 'description', 'status'],
   doc: ['title', 'body'],
-  comment: ['body'],
 } as const
 
 type DraftKind = keyof typeof draftFields

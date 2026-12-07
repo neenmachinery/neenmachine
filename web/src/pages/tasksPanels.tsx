@@ -9,7 +9,8 @@ import { notice } from '../notice'
 import { FilterMenu, Glyph } from '../ui'
 import { ApiError, type Arc, arcPath, type Author, type Comment, type Doc, docPath, failure, get, isArc, isComment, isCommentAdded, isDoc, isPage, isProject, isTicket, type Page, type Priority, type Project, projectPath, query, request, type Status, statuses, type Ticket, ticketPath } from './tasksApi'
 import { pageSize, NEW, statusName, arcValue, StatusGlyph, ArcStatusGlyph, statusOptions, priorityOptions, plural } from './tasksFilters'
-import { useWrites, submitKey, ArcForm, DeleteProject, ProjectForm, useProjectArcs, hasTaskDraft, requireSaved, useTaskDraft, DraftReview, type TicketFields, TicketForm, DocForm } from './tasksForms'
+import { pageLeaving, unconfirmed, useCommentDraft } from './commentDraft'
+import { useWrites, submitKey, ArcForm, DeleteProject, ProjectForm, useProjectArcs, hasTaskDraft, requireSaved, type TicketFields, TicketForm, DocForm } from './tasksForms'
 
 const by = ({ name, login }: Author) => (login && login !== name ? `${name} (${login})` : name)
 // A resource the panel shows: the loaded row, else fetched (a direct link, or after a save); 'gone' when it was deleted.
@@ -369,16 +370,10 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
 
 function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: number) => void }) {
   const [comments, setComments] = useState<Comment[] | { error: string }>()
-  // Sent comments show at once, marked as sending, until the server confirms them.
-  const [sending, setSending] = useState<{ id: number; body: string; listed: Set<string> }[]>([])
-  const nextSend = useRef(0)
-  // Failed sends come back to the box together, in send order, once no send is in flight.
-  const inFlight = useRef(0)
-  const failed = useRef<{ id: number; body: string }[]>([])
   const textarea = useRef<HTMLTextAreaElement>(null)
-  const [error, setError] = useState('')
-  // Comments only append, so a comment draft never conflicts with a newer ticket version.
-  const draft = useTaskDraft('comment', ticket.key, 'comment', { body: '' })
+  // The draft owns the field text and every sent comment the server has not confirmed yet.
+  const draft = useCommentDraft(ticket.key)
+  const [refresh, setRefresh] = useState(0)
   useEffect(() => {
     const controller = new AbortController()
     // shortcut: the first 500 comments, oldest first; page them when a ticket has more.
@@ -386,18 +381,14 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
       .then((page) => setComments(page.items), (error) => controller.signal.aborted || setComments({ error: failure(error) }))
     return () => controller.abort()
     // A new version (a save, a comment, "reload current") can come with comments from elsewhere.
-  }, [ticket.key, ticket.version])
+  }, [ticket.key, ticket.version, refresh])
+  useEffect(() => { if (Array.isArray(comments)) draft.reconcile(comments) }, [comments])
 
   async function add(event: FormEvent) {
     event.preventDefault()
-    const body = draft.values.body
-    if (draft.stale || !body.trim()) return
-    // The comments listed at send time; a reload that lists this comment before its own reply arrives shows it once.
-    const sent = { id: ++nextSend.current, body, listed: new Set(Array.isArray(comments) ? comments.map(({ id }) => id) : []) }
-    inFlight.current++
-    setSending((current) => [...current, sent])
-    draft.clear()
-    setError('')
+    const body = draft.body
+    if (!body.trim()) return
+    const sent = draft.send(Array.isArray(comments) ? comments.map(({ id }) => id) : [])
     // The textarea keeps focus, ready for the next comment, also when the button was clicked.
     textarea.current?.focus()
     try {
@@ -405,18 +396,13 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
       requireSaved(!!added?.comment.id && added.ticket_version > ticket.version)
       // A reload for an earlier comment may already list this one.
       setComments((current) => Array.isArray(current) && current.some(({ id }) => id === added.comment.id) ? current : [...(Array.isArray(current) ? current : []), added.comment])
+      sent.confirm(added.comment.id)
       onAdded(added.ticket_version)
     } catch (error) {
-      failed.current.push(sent)
-      setError(error instanceof ApiError && error.status === 404 ? `${ticket.key} was deleted. copy your comment if you need it.` : failure(error))
-    } finally {
-      setSending((current) => current.filter((item) => item !== sent))
-      if (--inFlight.current === 0 && failed.current.length) {
-        // Put the text back without erasing anything typed since.
-        const restored = failed.current.sort((a, b) => a.id - b.id).map((item) => item.body)
-        failed.current = []
-        draft.change({ body: [...restored, textarea.current?.value.trim()].filter(Boolean).join('\n\n') })
-      }
+      if (!(error instanceof ApiError)) {
+        sent.unknown(failure(error))
+        if (!pageLeaving()) setRefresh(count => count + 1)
+      } else sent.fail(error.status === 404 ? `${ticket.key} was deleted. copy your comment if you need it.` : failure(error))
     }
   }
 
@@ -431,19 +417,18 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
             <Markdown text={comment.body} />
           </article>
         ))}
-      {sending.filter((item) => !(Array.isArray(comments) && comments.some(({ id, body }) => body === item.body && !item.listed.has(id)))).map((comment) => (
+      {(Array.isArray(comments) ? unconfirmed(draft.outbox, comments) : draft.outbox).map((comment) => (
         <article key={comment.id} className="comment sending">
           <p className="meta" role="status">sending…</p>
           <Markdown text={comment.body} />
         </article>
       ))}
       <form className="tasks-comment-form" onSubmit={(event) => void add(event)} onKeyDown={submitKey}>
-        <DraftReview draft={draft} />
         <label className="sr-only" htmlFor={`comment-${ticket.id}`}>comment</label>
-        <textarea ref={textarea} id={`comment-${ticket.id}`} className="input" rows={3} required placeholder="add a comment (markdown)" disabled={!!draft.stale} value={draft.values.body} onChange={(event) => draft.change({ body: event.target.value })} />
-        <p className="form-error" role="alert">{error}</p>
-        <div className="form-actions"><button type="submit" className="button" disabled={!!draft.stale || !draft.values.body.trim()}>comment</button>
-          {draft.record && !draft.stale && <button type="button" className="button ghost" onClick={draft.clear}>discard draft</button>}</div>
+        <textarea ref={textarea} id={`comment-${ticket.id}`} className="input" rows={3} required placeholder="add a comment (markdown)" value={draft.body} onChange={(event) => draft.change(event.target.value)} />
+        <p className="form-error" role="alert">{draft.error}</p>
+        <div className="form-actions"><button type="submit" className="button" disabled={!draft.body.trim()}>comment</button>
+          {draft.body && <button type="button" className="button ghost" onClick={() => draft.change('')}>discard draft</button>}</div>
       </form>
     </section>
   )
