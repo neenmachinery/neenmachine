@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from nm_core import github
 from nm_core.config import log_dir
+from nm_core.db import connect
 from nm_svc_activity import detail, linear, runner, store
 from nm_svc_activity.app import app
 from nm_svc_activity.model import Event
@@ -51,7 +52,7 @@ def request_detail(tmp_path, monkeypatch):
             external_id=None,
         ):
             if source is not None:
-                with closing(store.open_db()) as db, db:
+                with closing(connect("activity")) as db, db:
                     event_id = db.execute("SELECT count(*) + 1 FROM events").fetchone()[
                         0
                     ]
@@ -547,7 +548,7 @@ def test_first_poll_after_start_warms_stored_settled_events(
 
     # Stored before this process started: a late push with an hours-old time, then
     # 20 newer-by-time events, so the push is not among the newest 20.
-    with closing(store.open_db()) as db, db:
+    with closing(connect("activity")) as db, db:
         store.upsert_events(db, [push(99, "2026-11-30T22:00:00Z")])
         store.upsert_events(db, [push(n) for n in range(1, 21)])
     monkeypatch.setattr(github, "_get", get)
@@ -659,7 +660,7 @@ def test_poll_warms_linear_details(request_detail, monkeypatch):
         url = f"https://linear.app/example/issue/ENG-{n}/title"
         return Event("linear", "comment", "c", url, "ENG", "example", _AT, f"l{n}", {})
 
-    with closing(store.open_db()) as db, db:  # a GitHub event is not warmed here
+    with closing(connect("activity")) as db, db:  # a GitHub event is not warmed here
         store.upsert_events(
             db, [Event("github", "push", "p", _GH, _REPO, None, _AT, "g1", {})]
         )

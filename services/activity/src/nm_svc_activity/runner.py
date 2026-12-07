@@ -4,6 +4,7 @@ from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
+from nm_core.db import connect
 from nm_core.github import GitHubError
 
 from . import detail, github, linear, neenmachine, store
@@ -29,7 +30,7 @@ def run_poll(
     Returns None when the source is not configured.
     """
     started = utc_timestamp(datetime.now(UTC))
-    with closing(store.open_db()) as db:
+    with closing(connect("activity")) as db:
         cursor = db.execute(
             "SELECT cursor FROM source_state WHERE name = ?", (source,)
         ).fetchone()[0]
@@ -77,7 +78,7 @@ def _settled_since_start(source: str) -> list[dict]:
         return []
     _settled_warmed = True
     # shortcut: newest by store order, not "stored in the last 24 h" (no stored-at column).
-    with closing(store.open_db()) as db:
+    with closing(connect("activity")) as db:
         rows = db.execute(
             f"SELECT {store.EVENT_COLUMNS} FROM events WHERE source = 'github' AND kind IN"
             f" ({','.join('?' * len(_SETTLED_KINDS))}) ORDER BY id DESC LIMIT ?",

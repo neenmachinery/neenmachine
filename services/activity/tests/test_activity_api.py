@@ -1,6 +1,7 @@
 from contextlib import closing
 
 from fastapi.testclient import TestClient
+from nm_core.db import connect
 from nm_svc_activity import store
 from nm_svc_activity.app import app
 from nm_svc_activity.model import Event
@@ -10,7 +11,7 @@ def test_kind_list_combines_with_search_source_and_cursor(tmp_path, monkeypatch)
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
     at = "2026-12-01T01:00:00Z"
     store.initialize()
-    with closing(store.open_db()) as db, db:
+    with closing(connect("activity")) as db, db:
         store.upsert_events(
             db,
             [
