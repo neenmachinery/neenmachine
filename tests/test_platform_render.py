@@ -1,14 +1,18 @@
+import json
 import os
 import plistlib
 import shutil
+import socket
 import subprocess
 import sys
 import threading
+import time
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
+from nm_core.config import log_dir
 from nm_core.manifest import LOOPBACK, Manifest
 from nm_platform.cli import REPO, Jobs
 from nm_platform.render import caddyfile, service_plist
@@ -49,8 +53,15 @@ def test_gateway_proxies_only_service_api_before_web_app(tmp_path):
         8080,
         tmp_path / "checkout with spaces",
     )
+    caddy_log = json.dumps(str(log_dir() / "caddy.log"), ensure_ascii=False)
     assert config.startswith(
-        "{\n\tauto_https off\n\tadmin off\n}\n\n"
+        "{\n\tauto_https off\n\tadmin off\n"
+        f"\tlog {{\n\t\toutput file {caddy_log} {{\n"
+        "\t\t\troll_size 5MiB\n\t\t\troll_keep 3\n\t\t}\n"
+        "\t\tformat filter {\n\t\t\twrap json\n"
+        "\t\t\trequest>headers>Tailscale-User-Login delete\n"
+        "\t\t\trequest>headers>Tailscale-User-Name delete\n"
+        "\t\t\trequest>headers>Tailscale-User-Profile-Pic delete\n\t\t}\n\t}\n}\n\n"
         "http://:8080 {\n\tbind 127.0.0.1\n"
         "\theader Content-Security-Policy \"frame-ancestors 'self'\"\n"
         "\t@encodable not path /artifacts/api/files/*/raw\n"
@@ -233,10 +244,6 @@ def test_gateway_proxies_requests_with_tailnet_host(tmp_path, monkeypatch):
                     == received["Content-Security-Policy"]
                 )
                 assert headers["Cache-Control"] == "no-cache"
-                assert probe not in gateway.log.read_text()
-                assert all(
-                    value not in gateway.log.read_text() for value in denied.values()
-                )
         finally:
             upstream.shutdown()
             server.join()
@@ -303,3 +310,31 @@ def test_jobs_up_restarts_unchanged_running_service(tmp_path, monkeypatch):
     jobs.up("example", path, "running", content)
 
     assert calls == [("kickstart", "-k", f"gui/{os.getuid()}/{label}")]
+
+
+@pytest.mark.skipif(CADDY is None, reason="caddy is not installed")
+def test_caddy_log_omits_tailnet_identity_on_upstream_errors(tmp_path):
+    identity = {
+        "Tailscale-User-Login": "fixture-login@example.test",
+        "Tailscale-User-Name": "Fixture Name",
+        "Tailscale-User-Profile-Pic": "https://example.test/fixture-picture.png",
+    }
+    with socket.socket() as sock:  # a closed loopback port: a dead upstream
+        sock.bind((LOOPBACK, 0))
+        dead = sock.getsockname()[1]
+    with scratch_gateway([manifest("hello", "/hello", dead)], tmp_path) as gateway:
+        connection = HTTPConnection(LOOPBACK, gateway.port, timeout=2)
+        try:
+            connection.request("GET", "/hello/api/status", headers=identity)
+            assert connection.getresponse().status == 502
+        finally:
+            connection.close()
+        deadline = time.monotonic() + 5
+        while '"status":502' not in (
+            text := gateway.log.read_text() if gateway.log.exists() else ""
+        ):
+            assert time.monotonic() < deadline, text
+            time.sleep(0.05)
+    assert "/hello/api/status" in text
+    leaked = [value for value in identity.values() if value in text]
+    assert not leaked, text

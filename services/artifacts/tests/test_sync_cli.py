@@ -23,6 +23,7 @@ CLI = Path(__file__).resolve().parents[3] / "web/public/sync/cli"
 API = "/artifacts/api"
 MAX_BYTES = 4096
 MUTATING = {"POST", "PUT", "PATCH", "DELETE"}
+OLD = time.time_ns() - 30 * 86_400 * 10**9  # older than the CLI's FREE_AFTER_DAYS
 
 
 class Harness:
@@ -101,6 +102,21 @@ class Harness:
     def mutations(self):
         return [entry for entry in self.log if entry[0] in MUTATING]
 
+    def age(self, path):
+        """Set OLD as the mtime of a scratch path and everything under it."""
+        top = self.scratch / path
+        for folder, dirs, files in os.walk(top):
+            for name in dirs + files:
+                os.utime(Path(folder, name), ns=(OLD, OLD), follow_symlinks=False)
+        os.utime(top, ns=(OLD, OLD), follow_symlinks=False)
+
+    def files(self):
+        """Every regular file and directory left under the scratch root."""
+        return {
+            path.relative_to(self.scratch).as_posix()
+            for path in self.scratch.rglob("*")
+        }
+
 
 @pytest.fixture
 def sync(monkeypatch, tmp_path):
@@ -109,13 +125,16 @@ def sync(monkeypatch, tmp_path):
     monkeypatch.setenv("NM_ARTIFACTS_MAX_BYTES", str(MAX_BYTES))
     monkeypatch.delenv("NM_ARTIFACTS_DIR", raising=False)
     log = []
-    tamper = []  # set to [True] to corrupt the sha256 in upload responses
+    tamper = set()  # (method, path) whose response sha256 is corrupted
+    before = {}  # (method, path) -> callable run before the app answers
 
     async def logged(scope, receive, send):
         if scope["type"] != "http":
             return await app(scope, receive, send)
-        log.append((scope["method"], scope["path"]))
-        upload = (scope["method"], scope["path"]) == ("POST", f"{API}/files")
+        request = (scope["method"], scope["path"])
+        log.append(request)
+        if request in before:
+            before[request]()
 
         async def send_tampered(message):
             if message["type"] == "http.response.body":
@@ -127,7 +146,7 @@ def sync(monkeypatch, tmp_path):
                 )
             await send(message)
 
-        await app(scope, receive, send_tampered if upload and tamper else send)
+        await app(scope, receive, send_tampered if request in tamper else send)
 
     sock = socket.socket()
     sock.bind((LOOPBACK, 0))
@@ -141,6 +160,7 @@ def sync(monkeypatch, tmp_path):
             time.sleep(0.02)
         harness = Harness(tmp_path, f"http://{LOOPBACK}:{sock.getsockname()[1]}", log)
         harness.tamper = tamper
+        harness.before = before
         yield harness
     finally:
         server.should_exit = True
@@ -178,17 +198,21 @@ def test_install_writes_config_and_refuses_a_taken_machine_name(sync):
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert not sync.mutations()
     assert sync.install(machine="a/b", code=2)["code"] == "invalid_machine"
+    sync.write("a.txt", "a")
+    sync.run()
 
-    scratch = sync.api("POST", "/folders", payload={"name": "scratch"})
+    scratch = sync.api("GET", "/files", {"folder": "", "limit": 1})["folders"][0]
     taken = sync.api(
         "POST", "/folders", payload={"name": "laptop", "parent_id": scratch["id"]}
     )
     assert sync.install(machine="laptop", code=4)["code"] == "machine_exists"
+    # A refused install keeps the state of the current machine.
+    assert sync.cli("status")["files"] == 1
     assert sync.install("--reuse", machine="laptop")["machine"] == "laptop"
     sync.write("one.txt", "one")
     sync.run()
     assert ("POST", f"{API}/folders") not in sync.log
-    assert sync.tree(taken["id"]).keys() == {"one.txt"}
+    assert sync.tree(taken["id"]).keys() == {"a.txt", "one.txt"}
     # The state now knows the folder, so a plain reinstall is not refused.
     assert sync.install(machine="laptop")["machine"] == "laptop"
 
@@ -397,32 +421,47 @@ def test_symlinks_are_not_followed(sync, tmp_path):
     assert "private.txt" not in names
 
 
-def test_unreachable_server_fails_the_run_and_writes_nothing(sync):
+def test_unreachable_server_fails_the_run_and_frees_nothing(sync):
     sync.install()
     sync.write("a.txt", "a")
+    sync.write("cold/b.txt", "b")
+    sync.run()
+    sync.age("cold")
     config = sync.home / ".config/nm-sync/config.json"
     data = json.loads(config.read_text())
     with socket.socket() as closed:
         closed.bind((LOOPBACK, 0))
         data["server"] = f"http://{LOOPBACK}:{closed.getsockname()[1]}"
     config.write_text(json.dumps(data))
+    sync.write("a.txt", "changed")
     report = sync.run(code=1)
     assert not report["ok"] and "cannot reach" in report["error"]
-    assert sync.cli("status")["files"] == 0
+    assert report["free"] == {} and (sync.scratch / "cold/b.txt").exists()
+    status = sync.cli("status")
+    assert status["freed_files"] == 0
+    assert sync.synced()["a.txt"]["sha256"] == sha("a")
 
 
 def test_a_folder_trashed_on_the_page_is_resolved_again(sync):
     sync.install()
     sync.write("project/a.txt", "a")
+    sync.age("project/a.txt")
     sync.run()
     scratch = sync.api("GET", "/files", {"folder": "", "limit": 1})["folders"][0]
     machine = sync.api("GET", "/files", {"folder": scratch["id"], "limit": 1})
     sync.api("DELETE", f"/folders/{machine['folders'][0]['id']}")
 
-    sync.write("project/b.txt", "b")
+    # New files resolve the folders again; the free check finds a.txt trashed.
+    sync.write("other/b.txt", "b")
+    sync.age("project")
     report = sync.run()
-    assert report["ok"] and report["upload"] == {"project": {"files": 1, "bytes": 1}}
-    assert sync.synced().keys() == {"project/b.txt"}
+    assert report["ok"] and report["upload"] == {"other": {"files": 1, "bytes": 1}}
+    assert (sync.scratch / "project/a.txt").read_text() == "a"
+
+    # Local data wins: the next run uploads the unchanged file again.
+    report = sync.run()
+    assert report["upload"] == {"project": {"files": 1, "bytes": 1}}
+    assert sync.synced().keys() == {"project/a.txt", "other/b.txt"}
 
 
 def test_reinstall_with_another_machine_uploads_into_the_new_folder(sync):
@@ -441,7 +480,7 @@ def test_reinstall_with_another_machine_uploads_into_the_new_folder(sync):
 def test_a_server_copy_that_differs_is_trashed_and_reported(sync):
     sync.install()
     sync.write("a.txt", "a")
-    sync.tamper.append(True)
+    sync.tamper.add(("POST", f"{API}/files"))
     report = sync.run(code=1)
     assert not report["ok"]
     assert report["failed"] == [{"path": "a.txt", "error": "server copy differs"}]
@@ -453,3 +492,189 @@ def test_a_server_copy_that_differs_is_trashed_and_reported(sync):
     trash = sync.api("GET", "/trash")["items"]
     assert [(t["root_type"], t["name"]) for t in trash] == [("file", "a.txt")]
     assert sync.cli("status")["files"] == 0
+
+
+# Free pass table: path -> the design 4.5 rule that keeps it, or None when freed.
+FREE_CASES = {
+    "cold/a.txt": None,
+    "cold/sub/deep/b.bin": None,
+    "lanes/run-1/log.txt": None,  # a lanes/<entry> unit is freed on its own
+    "hot/old.txt": "2: hot unit (hot/new.txt is fresh)",
+    "busybuild/a.txt": "2: hot unit (busybuild/build/new.o in an excluded dir)",
+    "lanes/busy/old.txt": "2: hot lanes/<entry> unit",
+    "root.txt": "3: file directly in the scratch root",
+    "lanes/state.txt": "3: file directly in lanes/",
+    "docs/plan.md": "3: *.md",
+    "young/a.txt": "4: young file",
+    "changed/a.txt": "5: changed bytes with the same mtime",
+    "gone/a.txt": "6: server 404",
+    "differs/a.txt": "6: server sha mismatch",
+    "secret/.env": "4.1: the name is now a secret name",
+    "excl/build/a.txt": "4.1: the file is now in an excluded dir",
+}
+# Uploaded under the first name, then renamed with its state row: the server
+# copy still matches, so only the current classification keeps the file.
+RENAMED = {"secret/.env": "secret/a.txt", "excl/build/a.txt": "excl/a.txt"}
+FRESH = {"hot/new.txt", "lanes/busy/new.txt", "young/a.txt"}
+COLD_UNITS = [
+    *["cold", "lanes/run-1", "docs", "changed", "gone", "differs"],
+    *["busybuild", "secret", "excl"],
+]
+
+
+def test_free_pass_frees_only_files_that_pass_every_rule(sync):
+    sync.install()
+    for path in [*FREE_CASES, *FRESH]:
+        first = RENAMED.get(path, path)
+        sync.write(first, f"data {path}")
+        if path not in FRESH:
+            sync.age(first)
+    sync.write("busybuild/build/new.o", "excluded, never uploaded")
+    # Fresh directories keep every unit hot, so the first run frees nothing.
+    assert sync.run()["free"] == {}
+    remote = sync.synced()
+    remote = {path: remote[RENAMED.get(path, path)] for path in FREE_CASES} | {
+        path: remote[path] for path in FRESH
+    }
+    with closing(sqlite3.connect(sync.state)) as db, db:
+        for path, first in RENAMED.items():
+            (sync.scratch / path).parent.mkdir(exist_ok=True)
+            (sync.scratch / first).rename(sync.scratch / path)
+            db.execute("UPDATE files SET path = ? WHERE path = ?", (path, first))
+
+    sync.api("DELETE", f"/files/{remote['gone/a.txt']['id']}")
+    sync.tamper.add(("GET", f"{API}/files/{remote['differs/a.txt']['id']}"))
+    changed = sync.scratch / "changed/a.txt"
+    changed.write_bytes(b"X" * changed.stat().st_size)
+    for name in COLD_UNITS:
+        sync.age(name)
+    os.utime(sync.scratch / "lanes", ns=(OLD, OLD))  # lanes/state.txt: rule 3 only
+    os.utime(sync.scratch / "busybuild/build/new.o")  # an agent still builds here
+    freed = {path for path, rule in FREE_CASES.items() if rule is None}
+    size = {path: len(f"data {path}") for path in freed}
+    expected = {
+        "cold": {"files": 2, "bytes": size["cold/a.txt"] + size["cold/sub/deep/b.bin"]},
+        "lanes/run-1": {"files": 1, "bytes": size["lanes/run-1/log.txt"]},
+    }
+    kept = {"gone/a.txt": "not_on_server", "differs/a.txt": "server_differs"}
+    before = sync.files()
+
+    # 7: a dry run reports what it would free and deletes nothing.
+    report = sync.run("--dry-run")
+    assert report["free"] == expected
+    assert {k["path"]: k["reason"] for k in report["kept"]} == kept
+    assert sync.files() == before and not sync.mutations()
+
+    report = sync.run()
+    assert report["ok"] and report["free"] == expected
+    assert {k["path"]: k["reason"] for k in report["kept"]} == kept
+    # Freed files go, then only the directories that became empty.
+    assert sync.files() == before - freed - {
+        "cold",
+        "cold/sub",
+        "cold/sub/deep",
+        "lanes/run-1",
+    }
+    status = sync.cli("status")
+    assert (status["freed_files"], status["freed_bytes"]) == (3, sum(size.values()))
+
+
+def test_free_pass_never_unlinks_outside_the_scratch_root(sync, tmp_path):
+    sync.install()
+    sync.write("proj/sub/f.txt", "same bytes")
+    sync.run()
+    outside = tmp_path / "outside"
+    (sync.scratch / "proj/sub").rename(outside)
+    (sync.scratch / "proj/sub").symlink_to(outside, target_is_directory=True)
+    sync.age("proj")
+    os.utime(outside / "f.txt", ns=(OLD, OLD))
+
+    report = sync.run()
+    assert report["free"] == {}
+    assert report["kept"] == [{"path": "proj/sub/f.txt", "reason": "outside"}]
+    assert (outside / "f.txt").read_text() == "same bytes"
+
+
+def test_free_pass_keeps_a_file_edited_during_the_server_check(sync):
+    sync.install()
+    sync.write("cold/a.txt", "old bytes")
+    sync.run()
+    sync.age("cold")
+    artifact = sync.synced()["cold/a.txt"]["id"]
+    sync.before[("GET", f"{API}/files/{artifact}")] = lambda: (
+        sync.scratch / "cold/a.txt"
+    ).write_text("new bytes")
+
+    assert sync.run()["free"] == {}
+    assert (sync.scratch / "cold/a.txt").read_text() == "new bytes"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads chmod 000 directories")
+def test_free_pass_keeps_a_unit_with_an_unreadable_subtree(sync):
+    # The CLI runs in a subprocess, so no root-safe way to fake the OSError.
+    sync.install()
+    sync.write("plain/a.txt", "plain")
+    sync.write("plain/sub/b.txt", "walked")
+    sync.write("built/a.txt", "built")
+    sync.write("built/build/deep/c.o", "excluded")
+    sync.run()
+    sync.age("plain")
+    sync.age("built")
+    locked = [sync.scratch / "plain/sub", sync.scratch / "built/build/deep"]
+    try:
+        for folder in locked:
+            folder.chmod(0)
+        assert sync.run()["free"] == {}
+    finally:
+        for folder in locked:
+            folder.chmod(0o755)
+    assert {"plain/a.txt", "built/a.txt"} <= sync.files()
+
+
+def test_pull_restores_bytes_and_mtime_and_never_overwrites(sync):
+    sync.install()
+    sync.write("cold/a.txt", "alpha")
+    sync.write("cold/sub/b.bin", bytes(range(256)))
+    sync.run()
+    sync.age("cold")
+    assert sync.run()["free"] == {"cold": {"files": 2, "bytes": 5 + 256}}
+    assert not (sync.scratch / "cold").exists()
+
+    result = sync.cli("pull", str(sync.scratch / "cold/a.txt"))
+    assert result == {"ok": True, "pulled": ["cold/a.txt"], "failed": []}
+    restored = sync.scratch / "cold/a.txt"
+    assert restored.read_text() == "alpha" and restored.stat().st_mtime_ns == OLD
+    assert sync.cli("status")["freed_files"] == 1
+
+    sync.write("cold/sub/b.bin", "local edit")
+    result = sync.cli("pull", str(sync.scratch / "cold"), code=1)
+    assert result["failed"] == [
+        {"path": "cold/sub/b.bin", "error": "a different local file exists"}
+    ]
+    assert (sync.scratch / "cold/sub/b.bin").read_text() == "local edit"
+    assert sync.cli("status")["freed_files"] == 1
+
+    # Without state, --from walks the server folder instead.
+    sync.state.unlink()
+    (sync.scratch / "cold/sub/b.bin").unlink()
+    result = sync.cli("pull", "--from", "mini", str(sync.scratch / "cold"))
+    assert result["pulled"] == ["cold/a.txt", "cold/sub/b.bin"]
+    assert (sync.scratch / "cold/sub/b.bin").read_bytes() == bytes(range(256))
+
+
+def test_pull_refuses_bytes_that_differ_from_the_state_sha(sync):
+    sync.install()
+    sync.write("cold/a.txt", "alpha")
+    sync.run()
+    sync.age("cold")
+    assert sync.run()["free"] == {"cold": {"files": 1, "bytes": 5}}
+    (sync.data / "artifacts/blobs" / sha("alpha")[:2] / sha("alpha")).write_text(
+        "bravo"
+    )
+
+    result = sync.cli("pull", str(sync.scratch / "cold"), code=1)
+    assert result["failed"] == [
+        {"path": "cold/a.txt", "error": "downloaded sha256 differs"}
+    ]
+    assert sync.files() == {"cold"}  # no restored file and no temp file
+    assert sync.cli("status")["freed_files"] == 1

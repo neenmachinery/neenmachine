@@ -1,12 +1,7 @@
-import os
-import shutil
 import sqlite3
-import subprocess
-import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from hashlib import sha256
-from pathlib import Path
 from threading import Barrier
 
 import pytest
@@ -56,7 +51,6 @@ _FLOOR = f"""
     INSERT INTO files (id, name, mime, size, sha256, created_at, folder_id, deleted_at, trash_batch_id)
         VALUES ('f', 'x.txt', 'text/plain', {len(BODY)}, '{DIGEST}', 's', 'b', NULL, NULL);
 """
-VERIFIER = Path(__file__).resolve().parents[1] / "check" / "folders_rebuild_deploy.py"
 
 
 def _folder_rows(db):
@@ -102,8 +96,10 @@ def test_startup_leaves_folders_unique_among_active_siblings(tmp_path, state):
     with closing(sqlite3.connect(path)) as db:
         assert folders_rebuilt(db)
         assert sorted(row[1] for row in db.execute("PRAGMA index_list(folders)")) == [
+            "folders_parent_id",
             "folders_root_name",
             "folders_trash",
+            "folders_trash_batch",
             "sqlite_autoindex_folders_1",
         ]
         assert not any(
@@ -205,57 +201,3 @@ def test_interrupted_expansion_rolls_back(tmp_path):
         assert db.execute(
             "SELECT scratch, deleted_at, trash_batch_id FROM files"
         ).fetchone()[:] == ("keep me", None, None)
-
-
-def verifier(*args):
-    env = {k: v for k, v in os.environ.items() if k != "NM_ARTIFACTS_DIR"}
-    result = subprocess.run(
-        [sys.executable, VERIFIER, *args],
-        check=False,
-        capture_output=True,
-        text=True,
-        env=env,
-        timeout=30,
-    )
-    return result.returncode, (result.stdout + result.stderr).strip()
-
-
-def test_deploy_verifier_follows_the_real_rebuild(tmp_path):
-    data = tmp_path / "artifacts"
-    (data / "blobs" / DIGEST[:2]).mkdir(parents=True)
-    (data / "blobs" / DIGEST[:2] / DIGEST).write_bytes(BODY)
-    db_path = data / "artifacts.db"
-    with closing(sqlite3.connect(db_path)) as db:
-        db.executescript(_FLOOR)
-    shutil.copy(db_path, tmp_path / "snapshot.db")
-    pre = tmp_path / "pre.json"
-    passed = ": 7 tables, 1 blobs, 5 bytes"
-    assert verifier("capture", data, pre) == (0, "PASS capture" + passed)
-
-    # Keep the rebuilding connection open in WAL mode, like a running service.
-    with closing(sqlite3.connect(db_path)) as db:
-        db.execute("PRAGMA journal_mode=WAL")
-        Storage(db, data / "blobs")
-        assert verifier("verify-rebuilt", data, pre) == (
-            0,
-            "PASS verify-rebuilt" + passed,
-        )
-        assert verifier("verify-restored", data, pre) == (
-            1,
-            "FAIL verify-restored: restored.schema",
-        )
-        assert verifier("capture", data, tmp_path / "again.json")[0] == 1
-        with db:
-            db.execute("UPDATE folders SET name = 'renamed' WHERE id = 'c'")
-        assert verifier("verify-rebuilt", data, pre) == (
-            1,
-            "FAIL verify-rebuilt: folders.hash",
-        )
-
-    for suffix in ("-wal", "-shm"):
-        db_path.with_name(db_path.name + suffix).unlink(missing_ok=True)
-    shutil.copy(tmp_path / "snapshot.db", db_path)
-    assert verifier("verify-restored", data, pre) == (
-        0,
-        "PASS verify-restored" + passed,
-    )

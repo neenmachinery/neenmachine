@@ -14,7 +14,6 @@ from fastapi import FastAPI
 from nm_core.backup import create_backup
 from nm_core.config import data_dir
 from nm_core.cron import parse_cron
-from nm_core.logging import configure_logging
 from nm_core.manifest import LOOPBACK, Manifest, ManifestError, discover, load_manifest
 from nm_core.scheduler import scheduled
 from nm_core.web import REPO_ROOT, REVISION, install_guard
@@ -29,7 +28,6 @@ def nightly_backup() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
-    configure_logging(manifest.name)
     async with scheduled(manifest):
         yield
 
@@ -41,7 +39,7 @@ app = FastAPI(
     redoc_url=None,
     openapi_url=None,
 )
-install_guard(app)
+install_guard(app, "dashboard")
 
 
 def probe(port: int, path: str, timeout: float = PROBE_TIMEOUT) -> dict:

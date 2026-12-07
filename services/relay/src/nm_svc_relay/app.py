@@ -189,7 +189,7 @@ def create_app(store=None):
         default_response_class=NoStoreJSON,
         redirect_slashes=False,
     )
-    install_guard(app)
+    install_guard(app, "relay")
     api = APIRouter(prefix="/relay/api")
     admin = APIRouter(prefix="/admin", dependencies=[Depends(admin_identity)])
 

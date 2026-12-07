@@ -98,7 +98,7 @@ async def lifespan(app: FastAPI):
 
 
 api = FastAPI(lifespan=lifespan, openapi_url=None)
-install_guard(api)
+install_guard(api, manifest.name)
 
 
 async def app(scope, receive, send):
