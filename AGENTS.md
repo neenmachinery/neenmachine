@@ -198,7 +198,12 @@ tk --json ticket create NM 'Ship slice' --arc <arc-id>
 tk --json ticket show NM-12
 tk --json ticket edit NM-12 --arc <arc-id>
 tk --json ticket edit NM-12 --no-arc
+tk --json ticket delete NM-12
+tk --json trash list --search NM-12
+tk --json trash restore <batch-id>
 ```
+
+`delete` on a project, arc, ticket, or doc moves it to Trash as one batch and returns that batch with its `tk trash restore <batch-id>` command; a project takes its active arcs, tickets, and docs with it and needs `--yes`. Trashed arcs leave their tickets unassigned until restored. Restore a project before items trashed inside it. `tk trash purge` and `view delete` are permanent.
 
 A `stale_update` means another writer changed the resource. Run the show command named by `tk`, merge your change with the current resource, and retry once.
 
