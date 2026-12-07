@@ -1074,7 +1074,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 
 /* Outside a menu, curl commands keep one line and scroll. */
 .curl pre { white-space: pre; overflow-x: auto; overflow-wrap: normal; }
-.button.copy { margin-top: 4px; height: 24px; padding: 0 6px; font-size: 12px; }
+.curl .button.copy { margin-top: 4px; }
+.button.copy { height: 24px; padding: 0 6px; font-size: 12px; }
 @media (pointer: coarse) { .button.copy { height: var(--target); padding: 0 12px; font-size: 15px; } }
 .artifacts .name-limit { margin: 0; font-size: 12px; flex-basis: 100%; }
 .artifact-page .artifact-name:focus { outline: none; }
@@ -1110,7 +1111,6 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .relay-detail-status { display: none; }
 .relay-more { margin: 6px var(--gutter); }
 .relay-dialog form, .relay-dialog label { display: grid; gap: 8px; }
-.relay-dialog .actions { justify-content: flex-end; }
 .chat-start { flex: none; min-height: 1px; }
 @media (max-width: 700px), (pointer: coarse) {
   :is(.relay, .relay-dialog) { --relay-target: var(--target-coarse); }
