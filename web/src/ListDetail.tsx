@@ -1,4 +1,4 @@
-import { type FocusEvent, memo, type MouseEvent, type ReactNode, type RefObject, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createContext, type FocusEvent, memo, type MouseEvent, type ReactNode, type RefObject, useEffect, useId, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router'
 import { intentPrefetch, useIntent } from './intentPrefetch'
 import { ResizeHandle } from './AppShell'
@@ -121,6 +121,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   chosen.current = selected
   const root = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
+  const rows = useMemo(() => () => list.current?.querySelectorAll<HTMLElement>('[data-id]') ?? [], [])
   const top = useRef(0)
   const side = useRef<HTMLElement>(null)
   const titleId = useId()
@@ -298,7 +299,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
             </ul>
           </section>
         ))}
-        {children}
+        <ListRows value={rows}>{children}</ListRows>
       </div>
       {selected && (
         <ResizeHandle name="panel" label="resize preview" edge="left" min={320}
@@ -318,29 +319,37 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   )
 }
 
+// The focusable rows of the list a ListMore loads into, in order. ListDetail provides its rows; another list wraps its
+// ListMore in `<ListRows value={...}>`.
+export const ListRows = createContext<() => ArrayLike<HTMLElement>>(() => [])
+
 // The button after a list's rows that loads its next page: one button that shows the load, then a retry with the
 // error, so focus stays on it throughout. When the page arrives, focus moves from it to the first new row.
-// `more` is 'idle', 'loading' or the last load's error.
-export function ListMore({ more, label, loading = 'loading…', onLoad }: { more: string; label: string; loading?: string; onLoad: () => void }) {
+// `more` is 'idle', 'loading', 'done' (nothing left: no button) or the last load's error. Keep ListMore mounted when
+// the last page arrives ('done'), so it still moves focus from the removed button to the first new row.
+// `children` follow the button (a count).
+export function ListMore({ more, label, loading = 'loading…', onLoad, children }: { more: string; label: string; loading?: string; onLoad: () => void; children?: ReactNode }) {
+  const rows = useContext(ListRows)
   const button = useRef<HTMLButtonElement>(null)
-  const resume = useRef<{ list: Element; shown: number } | null>(null)
+  const resume = useRef<number | null>(null)
   const busy = more === 'loading'
-  const failed = !busy && more !== 'idle'
+  const failed = !busy && more !== 'idle' && more !== 'done'
   useEffect(() => {
-    if (busy || !resume.current) return
-    const { list, shown } = resume.current
+    if (busy || resume.current === null) return
+    const shown = resume.current
     resume.current = null
     const active = document.activeElement
-    if (!failed && (active === button.current || active === document.body)) list.querySelectorAll<HTMLElement>('[data-id]')[shown]?.focus()
+    if (!failed && (active === button.current || active === document.body)) rows()[shown]?.focus()
   }, [busy])
+  if (more === 'done') return null
   return (
     <p className="list-note">
       {failed && <><span role="alert">{more}</span>{' '}</>}
       <Button ref={button} className="ghost" busy={busy} onClick={() => {
-        const list = button.current?.closest('.list-column')
-        resume.current = list ? { list, shown: list.querySelectorAll('[data-id]').length } : null
+        resume.current = rows().length
         onLoad()
       }}>{busy ? loading : failed ? 'retry' : label}</Button>
+      {children}
     </p>
   )
 }

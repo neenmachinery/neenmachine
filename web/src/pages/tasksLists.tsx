@@ -35,8 +35,7 @@ function usePaging<T extends { id: string }>(first: Page<T> | null, path: string
 
 // `left` is the count still to load, or null when the list has more but does not count them.
 function More({ left, more, loadMore }: { left: number | null; more: string; loadMore: () => void }) {
-  if (left !== null && left <= 0) return null
-  return <ListMore more={more} label={left === null ? 'show more' : `show more (${left} left)`} onLoad={loadMore} />
+  return <ListMore more={left !== null && left <= 0 ? 'done' : more} label={left === null ? 'show more' : `show more (${left} left)`} onLoad={loadMore} />
 }
 
 function Cell({ iso }: { iso: string }) {

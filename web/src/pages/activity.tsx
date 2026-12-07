@@ -569,6 +569,13 @@ function DetailView({ detail, markdown }: { detail: Detail; markdown: Context })
   }
 }
 
+// The footer button: none while the first page loads, then show older, its load, a retry, and none at the end.
+function moreState(page: EventPage | undefined, pending: boolean, failed: boolean) {
+  if (pending) return page || failed ? 'loading' : 'done'
+  if (failed) return page ? 'older activity is unavailable.' : 'activity is unavailable.'
+  return page?.next ? 'idle' : 'done'
+}
+
 // `tick` changes once a minute while the page is visible: the newest rows are fetched again and put
 // in front of the loaded ones, so selection and scroll stay.
 function Timeline({ query, initial, tick, onClear }: { query: string; initial?: EventPage; tick: number; onClear?: () => void }) {
@@ -621,8 +628,7 @@ function Timeline({ query, initial, tick, onClear }: { query: string; initial?: 
   }, [selected, page, pending, failed])
   const footer = <>
     {!page && pending && !failed && <p className="list-note muted" role="status">loading activity…</p>}
-    {(page?.next || failed) && <ListMore label="show older" loading={page ? 'loading older activity…' : 'loading activity…'} onLoad={loadMore}
-      more={pending ? 'loading' : failed ? page ? 'older activity is unavailable.' : 'activity is unavailable.' : 'idle'} />}
+    <ListMore label="show older" loading={page ? 'loading older activity…' : 'loading activity…'} onLoad={loadMore} more={moreState(page, !!pending, failed)} />
   </>
   return <>
     {page && page.events.length === 0 ? <p className="list-note muted" role="status">
