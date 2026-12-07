@@ -523,6 +523,8 @@ class Candidate:
 
 def _context(snap, candidate, after):
     ids = closure(candidate.seeds, snap.elements, after)
+    # A move writes the snapshot's element JSON, so it must still be current.
+    ids.update(move["id"] for move in candidate.moves)
     if candidate.clusters:
         # A transient add/delete can change the allocator inventory without leaving live context.
         ids.update(snap.revisions)

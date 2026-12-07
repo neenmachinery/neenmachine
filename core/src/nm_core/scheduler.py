@@ -3,12 +3,13 @@
 import fcntl
 import inspect
 import logging
-from collections.abc import Callable
+from asyncio import to_thread
+from collections.abc import AsyncIterator, Callable
 from concurrent.futures import Future
-from contextlib import ExitStack
+from contextlib import ExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from importlib import import_module
-from threading import Event
+from threading import Event, Thread
 
 from ._validation import service_slug
 from .config import data_dir
@@ -137,3 +138,32 @@ def _tick(manifest, runs, jobs, deadlines, stop, clock) -> None:
     else:
         runs.transition(run_id, "succeeded", summary="scheduled job succeeded")
     deadlines[index] = cron.next_run(clock()).astimezone(UTC)
+
+
+@asynccontextmanager
+async def scheduled(manifest: Manifest) -> AsyncIterator[None]:
+    """Run the manifest's schedule on a daemon thread while the body runs.
+
+    Enter waits up to 10 seconds for scheduler startup and raises its error or
+    the timeout. Exit stops the loop and waits for any running job to finish.
+    """
+    stop = Event()
+    ready: Future[None] = Future()
+    scheduler = Thread(
+        target=run_scheduler,
+        args=(manifest, stop),
+        kwargs={"ready": ready},
+        daemon=True,
+    )
+    scheduler.start()
+    try:
+        await to_thread(ready.result, timeout=10)
+    except BaseException:
+        # Startup timed out or failed; do not wait for a stuck scheduler.
+        stop.set()
+        raise
+    try:
+        yield
+    finally:
+        stop.set()
+        await to_thread(scheduler.join)

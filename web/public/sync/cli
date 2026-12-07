@@ -1,0 +1,712 @@
+#!/usr/bin/env python3
+"""nm-sync: copy zeta scratch files to neenmachine artifacts (Python 3.11+)."""
+
+import argparse
+import hashlib
+import http.client
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import unicodedata
+from contextlib import closing
+from datetime import UTC, datetime
+from fnmatch import fnmatchcase
+from pathlib import Path
+from urllib.parse import quote, urlencode, urlsplit
+
+API = "/artifacts/api"
+CONFIG = Path.home() / ".config/nm-sync/config.json"
+STATE = Path.home() / ".local/state/nm-sync/state.sqlite3"
+CHUNK = 1024 * 1024
+SCAN_BYTES = 8 * 1024 * 1024
+# Heavy or rebuildable data, matched case-insensitively against every path segment.
+EXCLUDED = (
+    "node_modules .venv venv __pycache__ .git .hg .pytest_cache .mypy_cache"
+    " .ruff_cache .cache *cache* .worktrees dist build target .next browsers vm"
+    " *.app *.framework .trash *.img *.iso *.dmg *.qcow2 *.vmdk *.ipsw *.tart*"
+    " .ds_store *.sock *.lock"
+).split()
+SECRET_NAMES = [
+    *(
+        ".env .env.* *.pem *.key *.p12 *.pfx *.keychain* *.kdbx id_rsa* id_ecdsa*"
+        " id_ed25519* .netrc .npmrc .pypirc .ghtoken *token* *secret* *credential*"
+        " *password* auth.json cookies*"
+    ).split(),
+    "login data",
+]
+SECRET_CONTENT = re.compile(
+    "|".join(
+        (
+            r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+            r"gh[pousr]_[A-Za-z0-9]{36}",
+            r"github_pat_[A-Za-z0-9_]{20,}",
+            r"sk-ant-[A-Za-z0-9_-]{20,}",
+            r"sk-[A-Za-z0-9]{32,}",
+            r"AKIA[0-9A-Z]{16}",
+            r"xox[abprs]-[A-Za-z0-9-]{10,}",
+            r"AIza[0-9A-Za-z_-]{35}",
+        )
+    )
+)
+SLASHES = "/\\／∕⁄⧸＼﹨∖⧵"  # every character the server's sanitize_name splits on
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS files (
+    path TEXT PRIMARY KEY, size INTEGER, mtime_ns INTEGER, ino INTEGER,
+    sha256 TEXT, artifact_id TEXT, uploaded_at TEXT, freed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS folders (path TEXT PRIMARY KEY, folder_id TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS runs (
+    started_at TEXT, finished_at TEXT, ok INTEGER, report_json TEXT
+);
+"""
+
+
+class Failure(Exception):
+    def __init__(self, exit_code, code, detail, fix):
+        self.exit_code = exit_code
+        self.fix = fix
+        self.error = {"ok": False, "code": code, "detail": detail}
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise Failure(2, "usage", message, f"run '{self.prog} --help'.")
+
+
+class StaleFolder(Exception):
+    """A cached folder id is gone on the server (trashed on the page)."""
+
+
+class Changed(Exception):
+    """The local file changed while it was read."""
+
+
+def parser():
+    root = Parser(prog="nm-sync", description=__doc__, allow_abbrev=False)
+    root.add_argument("--json", action="store_true", help="write one JSON value")
+    commands = root.add_subparsers(dest="command", required=True)
+    install = commands.add_parser("install", help="enroll this machine")
+    install.add_argument("server", metavar="SERVER_URL")
+    install.add_argument("--machine", metavar="NAME", help="default: LocalHostName")
+    install.add_argument(
+        "--reuse",
+        action="store_true",
+        help="adopt an existing scratch/NAME folder (reinstall on this machine)",
+    )
+    run = commands.add_parser("run", help="upload new and changed scratch files")
+    run.add_argument("--dry-run", action="store_true", help="send no writes")
+    commands.add_parser("status", help="show the last run")
+    return root
+
+
+def now():
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def origin(value):
+    try:
+        url = urlsplit(value)
+        if (
+            url.hostname
+            and (url.port is None or url.port > 0)
+            and url.username is None
+            and url.path in {"", "/"}
+            and not any(c in value for c in "?#\\")
+            and not any(c.isspace() or not c.isprintable() for c in value)
+            and (
+                url.scheme == "https"
+                or (url.scheme == "http" and url.hostname in {"localhost", "127.0.0.1"})
+            )
+        ):
+            return value.rstrip("/")
+    except ValueError:
+        pass
+    raise Failure(
+        2,
+        "invalid_server",
+        "invalid server origin.",
+        "use an HTTPS origin without a path, or HTTP on localhost/127.0.0.1.",
+    )
+
+
+def folder_name_ok(name):
+    """The artifacts folder rule, for a name the server must store unchanged."""
+    return (
+        unicodedata.normalize("NFC", name) == name
+        and 1 <= len(name) <= 100
+        and name == name.strip()
+        and name not in {".", ".."}
+        and "/" not in name
+        and not any(unicodedata.category(c) in {"Cc", "Cf", "Cs"} for c in name)
+    )
+
+
+def file_name_ok(name):
+    """True when the server's sanitize_name keeps the name, so restore is exact."""
+    try:
+        size = len(name.encode("utf-8"))
+    except UnicodeEncodeError:
+        return False
+    return (
+        size <= 255
+        and name == name.strip()
+        and name not in {"", ".", ".."}
+        and not any(c in SLASHES for c in name)
+        and not any(unicodedata.category(c) in {"Cc", "Cf"} for c in name)
+    )
+
+
+def matches(name, patterns):
+    name = name.lower()
+    return any(fnmatchcase(name, pattern) for pattern in patterns)
+
+
+def unit(path):
+    """The report group: the top-level entry, or lanes/<entry> under lanes."""
+    parts = path.split("/")
+    if len(parts) == 1:
+        return "."
+    return "/".join(parts[:2]) if parts[0] == "lanes" and len(parts) > 2 else parts[0]
+
+
+def default_machine():
+    try:
+        name = subprocess.run(
+            ["scutil", "--get", "LocalHostName"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        name = ""
+    if not name:
+        raise Failure(2, "no_machine", "cannot read LocalHostName.", "pass --machine.")
+    return name.lower()
+
+
+def read_config():
+    try:
+        config = json.loads(CONFIG.read_text(encoding="utf-8"))
+        return {key: str(config[key]) for key in ("server", "machine", "scratch")}
+    except FileNotFoundError:
+        raise Failure(
+            2,
+            "not_installed",
+            "nm-sync is not installed.",
+            "run 'nm-sync install https://<machine>.<tailnet>.ts.net'.",
+        ) from None
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Failure(
+            2, "invalid_config", "cannot read the nm-sync config.", "rerun install."
+        ) from None
+
+
+def write_config(config):
+    CONFIG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Replace atomically, even if the old file has wider permissions.
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=CONFIG.parent, delete=False
+    ) as tmp:
+        staged = Path(tmp.name)
+        try:
+            json.dump(config, tmp)
+            tmp.write("\n")
+            tmp.close()
+            staged.chmod(0o600)
+            staged.replace(CONFIG)
+        finally:
+            staged.unlink(missing_ok=True)
+
+
+def open_state():
+    STATE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    db = sqlite3.connect(STATE)
+    db.row_factory = sqlite3.Row
+    db.executescript(SCHEMA)
+    return closing(db)
+
+
+class Server:
+    """One keep-alive connection to the artifacts API."""
+
+    def __init__(self, server):
+        url = urlsplit(server)
+        self.server = server
+        self.connection_class = (
+            http.client.HTTPSConnection
+            if url.scheme == "https"
+            else http.client.HTTPConnection
+        )
+        self.host, self.port = url.hostname, url.port
+        self.connection = None
+        self.last_used = 0.0
+
+    def close(self):
+        if self.connection is not None:
+            self.connection.close()
+            self.connection = None
+
+    def request(
+        self, method, path, *, query=None, payload=None, body=None, headers=None
+    ):
+        """Return (status, JSON body or None); raise Failure when unreachable."""
+        url = API + path + (f"?{urlencode(query)}" if query else "")
+        headers = {"Accept": "application/json", **(headers or {})}
+        if payload is not None:
+            body = json.dumps(payload).encode()
+            headers["Content-Type"] = "application/json"
+        # Servers close idle keep-alive sockets (uvicorn after 5 s); never write to one.
+        if self.connection is not None and time.monotonic() - self.last_used > 2:
+            self.close()
+        if self.connection is None:
+            self.connection = self.connection_class(self.host, self.port, timeout=120)
+        try:
+            self.connection.request(method, url, body=body, headers=headers)
+            response = self.connection.getresponse()
+            raw = response.read()
+        except (OSError, http.client.HTTPException):
+            self.close()
+            raise Failure(
+                6,
+                "unreachable",
+                f"cannot reach {self.server}.",
+                "connect to the tailnet and retry.",
+            ) from None
+        except Changed:
+            self.close()
+            raise
+        self.last_used = time.monotonic()
+        if response.will_close:
+            self.close()
+        try:
+            return response.status, json.loads(raw) if raw else None
+        except ValueError:
+            return response.status, None
+
+    def listing(self, query):
+        status, data = self.request("GET", "/files", query=query)
+        if status == 404:
+            raise StaleFolder
+        if status != 200 or not isinstance(data, dict):
+            raise Failure(1, "http_error", f"listing returned HTTP {status}.", "retry.")
+        return data
+
+    def subfolder(self, parent_id, name):
+        data = self.listing({"folder": parent_id or "", "limit": 1})
+        return next((f["id"] for f in data["folders"] if f["name"] == name), None)
+
+    def files(self, folder_id):
+        """Every active file in one folder, keyed by (name, size, sha256)."""
+        found, offset = {}, 0
+        while True:
+            data = self.listing({"folder": folder_id, "limit": 200, "offset": offset})
+            for item in data["items"]:
+                found[(item["name"], item["size"], item["sha256"])] = item["id"]
+            offset += len(data["items"])
+            if not data["items"] or offset >= data["total"]:
+                return found
+
+    def upload(self, folder_id, file, name, size):
+        """Stream one open file as multipart with an explicit Content-Length."""
+        boundary = os.urandom(16).hex()
+        head = (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="name"\r\n\r\n'
+            f"{name}\r\n--{boundary}\r\n"
+            'Content-Disposition: form-data; name="file"; filename="upload"\r\n'
+            "Content-Type: application/octet-stream\r\n\r\n"
+        ).encode()
+        tail = f"\r\n--{boundary}--\r\n".encode()
+
+        def body():
+            yield head
+            left = size
+            while left:
+                chunk = file.read(min(CHUNK, left))
+                if not chunk:
+                    raise Changed
+                left -= len(chunk)
+                yield chunk
+            yield tail
+
+        return self.request(
+            "POST",
+            "/files",
+            query={"folder": folder_id},
+            body=body(),
+            headers={
+                "Content-Type": f"multipart/form-data; boundary={boundary}",
+                "Content-Length": str(len(head) + size + len(tail)),
+            },
+        )
+
+    def trash(self, artifact_id):
+        """Move one file to Trash; True when it is gone (404: already gone)."""
+        status, _ = self.request("DELETE", f"/files/{quote(artifact_id, safe='')}")
+        return status in {200, 404}
+
+
+def no_follow(path, flags):
+    """Open opener: a path swapped to a symlink after the walk is not followed."""
+    return os.open(path, flags | os.O_NOFOLLOW)
+
+
+def walk(root, parts=()):
+    """Yield (parts, stat, skip reason) for each entry; never follows symlinks."""
+    try:
+        with os.scandir(root.joinpath(*parts)) as entries:
+            entries = sorted(entries, key=lambda entry: entry.name)
+    except OSError:
+        yield parts, None, "unreadable"
+        return
+    for entry in entries:
+        here = (*parts, entry.name)
+        try:
+            if entry.is_symlink():
+                yield here, None, "symlink"
+            elif matches(entry.name, EXCLUDED):
+                yield here, None, "excluded"
+            elif entry.is_dir(follow_symlinks=False):
+                if folder_name_ok(entry.name):
+                    yield from walk(root, here)
+                else:
+                    yield here, None, "name"
+            elif entry.is_file(follow_symlinks=False):
+                yield here, entry.stat(follow_symlinks=False), None
+            else:
+                yield here, None, "not_regular"
+        except OSError:
+            yield here, None, "unreadable"
+
+
+class Sync:
+    """One run: the upload pass now; the free and worktree passes come later."""
+
+    def __init__(self, config, db, server, dry_run):
+        self.root = Path(config["scratch"])
+        self.base = ("scratch", config["machine"])
+        self.db = db
+        self.server = server
+        self.dry_run = dry_run
+        self.listings = {}
+        self.report = {
+            "dry_run": dry_run,
+            "ok": True,
+            "error": None,
+            "upload": {},
+            "unchanged": 0,
+            "reconciled": 0,
+            "replaced": 0,
+            "skipped": [],
+            "failed": [],
+        }
+
+    def folder(self, parts):
+        """The folder id for remote path parts; None only when a dry run finds none."""
+        key = "/".join(parts)
+        row = self.db.execute(
+            "SELECT folder_id FROM folders WHERE path = ?", (key,)
+        ).fetchone()
+        if row:
+            return row[0]
+        parent = self.folder(parts[:-1]) if len(parts) > 1 else None
+        if len(parts) > 1 and parent is None:
+            return None
+        found = self.server.subfolder(parent, parts[-1])
+        if found is None and not self.dry_run:
+            status, data = self.server.request(
+                "POST", "/folders", payload={"name": parts[-1], "parent_id": parent}
+            )
+            if status == 201 and isinstance(data, dict):
+                found = data["id"]
+            elif status == 409:  # another client created it first
+                found = self.server.subfolder(parent, parts[-1])
+            elif status == 404:
+                raise StaleFolder
+            if found is None:
+                raise Failure(1, "http_error", f"cannot create folder {key}.", "retry.")
+        if found is not None:
+            with self.db:
+                self.db.execute("INSERT INTO folders VALUES (?, ?)", (key, found))
+        return found
+
+    def forget_folders(self):
+        with self.db:
+            self.db.execute("DELETE FROM folders")
+        self.listings.clear()
+
+    def skip(self, path, reason, size=None):
+        self.report["skipped"].append({"path": path, "reason": reason, "size": size})
+
+    def count_upload(self, path, size):
+        totals = self.report["upload"].setdefault(unit(path), {"files": 0, "bytes": 0})
+        totals["files"] += 1
+        totals["bytes"] += size
+
+    def fail(self, path, error):
+        self.report["failed"].append({"path": path, "error": error})
+
+    def upload_pass(self, max_bytes):
+        if not self.root.is_dir():
+            raise Failure(
+                2, "no_scratch", f"{self.root} is not a directory.", "rerun install."
+            )
+        for parts, stat, reason in walk(self.root):
+            path = "/".join(parts)
+            if reason:
+                self.skip(path, reason)
+            elif stat.st_size > max_bytes:
+                self.skip(path, "too_large", stat.st_size)
+            elif matches(parts[-1], SECRET_NAMES):
+                self.skip(path, "secret_name", stat.st_size)
+            elif not file_name_ok(parts[-1]):
+                self.skip(path, "name", stat.st_size)
+            else:
+                try:
+                    try:
+                        self.upload_file(parts, stat)
+                    except StaleFolder:
+                        # A cached folder was trashed on the page: resolve again once.
+                        self.forget_folders()
+                        self.upload_file(parts, stat)
+                except (OSError, Changed) as exc:
+                    self.fail(path, type(exc).__name__)
+
+    def upload_file(self, parts, stat):
+        path = "/".join(parts)
+        row = self.db.execute("SELECT * FROM files WHERE path = ?", (path,)).fetchone()
+        local = (stat.st_size, stat.st_mtime_ns, stat.st_ino)
+        if (
+            row
+            and row["artifact_id"]
+            and (row["size"], row["mtime_ns"], row["ino"]) == local
+        ):
+            self.report["unchanged"] += 1
+            return
+        name, size = parts[-1], stat.st_size
+        with open(self.root / path, "rb", opener=no_follow) as file:
+            digest = hashlib.sha256()
+            if size <= SCAN_BYTES:
+                data = file.read(SCAN_BYTES + 1)
+                if len(data) != size:
+                    raise Changed
+                try:
+                    text = data.decode("utf-8")
+                except UnicodeDecodeError:
+                    text = ""  # binary files are not scanned
+                if SECRET_CONTENT.search(text):
+                    self.skip(path, "secret_content", size)
+                    return
+                digest.update(data)
+            else:
+                while chunk := file.read(CHUNK):
+                    digest.update(chunk)
+            sha = digest.hexdigest()
+            folder_id = self.folder((*self.base, *parts[:-1]))
+            listing = {}
+            if folder_id is not None:
+                if folder_id not in self.listings:
+                    self.listings[folder_id] = self.server.files(folder_id)
+                listing = self.listings[folder_id]
+            artifact_id = listing.get((name, size, sha))
+            if artifact_id:
+                self.report["reconciled"] += 1
+            elif self.dry_run:
+                return self.count_upload(path, size)
+            else:
+                file.seek(0)
+                status, record = self.server.upload(folder_id, file, name, size)
+                if status == 404:
+                    raise StaleFolder
+                if status != 201 or not isinstance(record, dict):
+                    return self.fail(path, f"HTTP {status}")
+                if (record["sha256"], record["size"], record["name"]) != (
+                    sha,
+                    size,
+                    name,
+                ):
+                    self.server.trash(record["id"])
+                    return self.fail(path, "server copy differs")
+                artifact_id = listing[(name, size, sha)] = record["id"]
+                self.count_upload(path, size)
+        if self.dry_run:
+            return
+        old = row["artifact_id"] if row else None
+        if old and old != artifact_id:
+            if self.server.trash(old):
+                self.report["replaced"] += 1
+            else:
+                self.fail(path, "cannot trash the old version")
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO files VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
+                (path, *local, sha, artifact_id, now()),
+            )
+
+
+def install(args):
+    server_url = origin(args.server)
+    machine = args.machine if args.machine is not None else default_machine()
+    if not folder_name_ok(machine):
+        raise Failure(
+            2,
+            "invalid_machine",
+            "the machine name is not a valid artifacts folder name.",
+            "pass --machine with 1-100 characters and no slashes.",
+        )
+    scratch = Path(os.environ.get("ZETA_HOME") or Path.home() / ".zeta") / "scratch"
+    server = Server(server_url)
+    try:
+        previous = read_config()
+    except Failure:
+        previous = None
+    with open_state() as db:
+        if previous and (previous["server"], previous["machine"]) != (
+            server_url,
+            machine,
+        ):
+            # Old rows point at another server or machine folder; start fresh.
+            with db:
+                db.execute("DELETE FROM files")
+                db.execute("DELETE FROM folders")
+        known = db.execute(
+            "SELECT folder_id FROM folders WHERE path = ?", (f"scratch/{machine}",)
+        ).fetchone()
+        try:
+            scratch_id = server.subfolder(None, "scratch")
+            existing = scratch_id and server.subfolder(scratch_id, machine)
+        except StaleFolder:
+            existing = None  # scratch was trashed while we looked
+        finally:
+            server.close()
+        if existing and (known is None or known[0] != existing):
+            if not args.reuse:
+                raise Failure(
+                    4,
+                    "machine_exists",
+                    f"scratch/{machine} already exists on the server.",
+                    "pass another --machine, or --reuse when reinstalling this machine.",
+                )
+            with db:
+                db.execute("DELETE FROM folders")
+                db.executemany(
+                    "INSERT INTO folders VALUES (?, ?)",
+                    [("scratch", scratch_id), (f"scratch/{machine}", existing)],
+                )
+    config = {"server": server_url, "machine": machine, "scratch": str(scratch)}
+    try:
+        write_config(config)
+    except OSError:
+        raise Failure(
+            2, "invalid_config", "cannot write the nm-sync config.", f"check {CONFIG}."
+        ) from None
+    return config
+
+
+def run(dry_run):
+    config = read_config()
+    server = Server(config["server"])
+    started = now()
+    with open_state() as db:
+        sync = Sync(config, db, server, dry_run)
+        report = sync.report
+        try:
+            status, limits = server.request("GET", "/limits")
+            if status != 200 or not isinstance(limits, dict):
+                raise Failure(
+                    1, "http_error", f"limits returned HTTP {status}.", "retry."
+                )
+            sync.upload_pass(int(limits["max_bytes"]))
+        except Failure as exc:
+            report["error"] = exc.error["detail"]
+        except StaleFolder:
+            report["error"] = "a scratch folder vanished during the run"
+        finally:
+            server.close()
+        report["ok"] = not report["error"] and not report["failed"]
+        if not dry_run:
+            with db:
+                db.execute(
+                    "INSERT INTO runs VALUES (?, ?, ?, ?)",
+                    (started, now(), report["ok"], json.dumps(report)),
+                )
+    return report
+
+
+def status():
+    config = read_config()
+    with open_state() as db:
+        files, size = db.execute(
+            "SELECT count(*), coalesce(sum(size), 0) FROM files"
+            " WHERE artifact_id IS NOT NULL"
+        ).fetchone()
+        last = db.execute("SELECT * FROM runs ORDER BY rowid DESC LIMIT 1").fetchone()
+    return {
+        **config,
+        "files": files,
+        "bytes": size,
+        "last_run": last
+        and {
+            "started_at": last["started_at"],
+            "finished_at": last["finished_at"],
+            **json.loads(last["report_json"]),
+        },
+    }
+
+
+def human_report(report):
+    upload = report["upload"]
+    lines = [
+        f"{'would upload' if report['dry_run'] else 'uploaded'}"
+        f" {sum(u['files'] for u in upload.values())} files"
+        f" ({sum(u['bytes'] for u in upload.values())} bytes)",
+        *(f"  {u['files']:>7} {u['bytes']:>13}  {name}" for name, u in upload.items()),
+        f"unchanged {report['unchanged']}, reconciled {report['reconciled']},"
+        f" replaced {report['replaced']}, skipped {len(report['skipped'])},"
+        f" failed {len(report['failed'])}",
+        *(f"  skipped {s['reason']}: {s['path']}" for s in report["skipped"]),
+        *(f"  failed {f['error']}: {f['path']}" for f in report["failed"]),
+    ]
+    if report["error"]:
+        lines.append(f"stopped: {report['error']}")
+    return "\n".join(lines)
+
+
+def human_status(result):
+    last = result["last_run"]
+    return (
+        f"{result['files']} files ({result['bytes']} bytes) from {result['scratch']}"
+        f" in scratch/{result['machine']} on {result['server']}\nlast run: "
+        + (f"{last['finished_at']}\n{human_report(last)}" if last else "none")
+    )
+
+
+def main():
+    json_mode = "--json" in sys.argv[1:]
+    try:
+        args = parser().parse_args()
+        if args.command == "install":
+            result = install(args)
+            text = f"installed: scratch/{result['machine']} on {result['server']}"
+        elif args.command == "run":
+            result = run(args.dry_run)
+            text = human_report(result)
+        else:
+            result = status()
+            text = human_status(result)
+        print(json.dumps(result) if args.json else text)
+        return 0 if result.get("ok", True) else 1
+    except Failure as exc:
+        if json_mode:
+            print(json.dumps(exc.error))
+        else:
+            print(f"nm-sync: {exc.error['detail']} fix: {exc.fix}", file=sys.stderr)
+        return exc.exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

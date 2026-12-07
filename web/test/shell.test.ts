@@ -12,7 +12,7 @@ test('shellQuote makes any filename one inert shell word', () => {
   }
 })
 
-const pages = [{ path: '/', name: 'home' }, { path: '/activity', name: 'activity' }, { path: '/artifacts', name: 'artifacts' }, { path: '/relay', name: 'relay' }]
+const pages = [{ path: '/', name: 'home', icon: 'home' }, { path: '/activity', name: 'activity', icon: 'activity' }, { path: '/artifacts', name: 'artifacts', icon: 'artifacts' }, { path: '/relay', name: 'relay', icon: 'relay' }]
 
 test('the palette lists only pages for empty text and filters them by name or path', () => {
   expect(paletteOptions(pages, '  ').map((option) => option.value)).toEqual(['/', '/activity', '/artifacts', '/relay'])

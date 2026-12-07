@@ -111,3 +111,29 @@ def test_expired_agent_routes_do_not_access_collaboration(client, monkeypatch): 
     ]
     assert all(r.status_code == 404 and r.json() == results[0].json() for r in results)
     assert app.state.notifier.waiters == {}
+
+
+def test_ended_presence_record_is_capped():
+    clock = Clock()
+    presence = Presence(lambda: clock.now, clock.schedule)
+    owner = Author("same", "owner", "agent")
+    for _ in range(3000):
+        identifier = presence.create("board", owner, {})["presence_id"]
+        presence.done("board", identifier, owner)
+    assert len(presence.ended) <= 1024
+    # The newest ended presence still answers done idempotently.
+    assert presence.done("board", identifier, owner)["done"]
+
+
+def test_slow_watch_is_closed_instead_of_buffering_forever():
+    clock = Clock()
+    presence = Presence(lambda: clock.now, clock.schedule)
+    owner = Author("same", "owner", "agent")
+    slow = presence.create("board", owner, {})["presence_id"]
+    watch = Watch(asyncio.Event())
+    presence.attach("board", slow, owner, watch)
+    busy = presence.create("board", owner, {"focus": []})["presence_id"]
+    for step in range(5000):
+        presence.update("board", busy, owner, {"focus": [str(step)]})
+    assert len(watch.events) <= 256
+    assert watch.done and watch.wake.is_set()

@@ -13,6 +13,7 @@ from threading import Thread
 from unittest.mock import patch
 from urllib.request import ProxyHandler, build_opener
 
+import pytest
 from nm_core.manifest import LOOPBACK, discover
 from nm_platform.scratch import scratch_gateway
 
@@ -1055,12 +1056,13 @@ class TestCLI(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("caddy"), "requires the Caddy binary")
-def test_exact_cli_file_path_beats_spa_fallback(tmp_path):
+@pytest.mark.parametrize("route", ["tasks", "sync"])
+def test_exact_cli_file_path_beats_spa_fallback(tmp_path, route):
     dist = tmp_path / "web/dist"
-    (dist / "tasks").mkdir(parents=True)
+    (dist / route).mkdir(parents=True)
     # Stage the public file at the location Vite copies it, with a SPA fallback.
-    script = CLI.read_bytes()
-    (dist / "tasks/cli").write_bytes(script)
+    script = (ROOT / "web/public" / route / "cli").read_bytes()
+    (dist / route / "cli").write_bytes(script)
     html = b"<!doctype html><title>SPA fallback</title>"
     (dist / "index.html").write_bytes(html)
     opener = build_opener(ProxyHandler({}))
@@ -1068,7 +1070,7 @@ def test_exact_cli_file_path_beats_spa_fallback(tmp_path):
         patch.dict(os.environ, {"NM_PAGES_ORIGIN": "https://example.test:10000"}),
         scratch_gateway(discover(ROOT), tmp_path) as gateway,
     ):
-        base = f"http://{LOOPBACK}:{gateway.port}/tasks"
+        base = f"http://{LOOPBACK}:{gateway.port}/{route}"
         with opener.open(base + "/cli", timeout=2) as response:
             assert response.status == 200
             assert response.headers.get_content_type() != "text/html"

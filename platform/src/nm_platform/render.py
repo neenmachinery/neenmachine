@@ -84,6 +84,8 @@ def caddyfile(
         "",
         f"http://:{port} {{",
         f"\tbind {LOOPBACK}",
+        # Not deferred, so an upstream CSP (raw `sandbox`) is added, not replaced.
+        "\theader Content-Security-Policy \"frame-ancestors 'self'\"",
         # Caddy leaves 206 ranges unencoded; full raw artifact downloads stay unencoded
         # too, so they keep Content-Length and Accept-Ranges (size shown, resumable).
         "\t@encodable not path /artifacts/api/files/*/raw",
