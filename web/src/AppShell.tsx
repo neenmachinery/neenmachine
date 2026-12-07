@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query'
 import { Dialog, openDialog } from './Dialog'
 import { Popover } from '@base-ui/react/popover'
 import { Fragment, type MouseEvent, type PointerEvent, type ReactElement, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -315,9 +316,9 @@ function fullTextTip(event: MouseEvent) {
 const paletteKey = (event: KeyboardEvent) =>
   (mac() ? event.metaKey : event.ctrlKey) && !event.altKey && !event.shiftKey && shortcuts.everywhere.palette.keys.includes(event.key.toLowerCase())
 
-// The palette's rows for the typed text: the pages whose name or path holds it, then, for any text,
-// a search of activity titles and of artifact names everywhere. The value is the URL to open.
-export function paletteOptions(pages: { path: string; name: string; icon: IconName }[], text: string): ChoiceOption[] {
+// The palette's rows for the typed text: the app pages whose name or path holds it, the published pages whose
+// title holds it, then, for any text, a search of pages, of activity titles and of artifact names everywhere. The value is the URL to open.
+export function paletteOptions(pages: { path: string; name: string; icon: IconName }[], text: string, published: { id: string; title: string }[] = []): ChoiceOption[] {
   const q = text.trim()
   const needle = q.toLowerCase()
   const found: ChoiceOption[] = pages.filter(({ path, name }) => `${name} ${path}`.toLowerCase().includes(needle))
@@ -325,6 +326,9 @@ export function paletteOptions(pages: { path: string; name: string; icon: IconNa
   if (!q) return found
   // Built here, not imported from the pages, so the shell does not pull page code into the first download.
   return [...found,
+    ...published.filter(({ title }) => title.toLowerCase().includes(needle)).slice(0, 8)
+      .map(({ id, title }) => ({ value: `/pages/${encodeURIComponent(id)}`, label: title, icon: <Icon name="page" />, hint: 'page' })),
+    { value: `/pages?${new URLSearchParams({ q })}`, label: `search pages for “${q}”`, icon: <Icon name="search" /> },
     { value: `/activity?${new URLSearchParams({ q })}`, label: `search activity for “${q}”`, icon: <Icon name="search" /> },
     { value: `/artifacts?${new URLSearchParams({ q, everywhere: '1' })}`, label: `search artifacts for “${q}”`, icon: <Icon name="search" /> },
   ]
@@ -359,7 +363,12 @@ function Palette({ open, pages, onOpenChange }: { open: boolean; pages: { path: 
 
 function PaletteSearch({ pages, pick, cancel }: { pages: { path: string; name: string; icon: IconName }[]; pick: (value: string) => void; cancel: React.ReactNode }) {
   const [text, setText] = useState('')
-  const options = paletteOptions(pages, text)
+  // The pages library's own query (same key), loaded on the first typed text; its module loads only then.
+  const published = useQuery({
+    queryKey: ['pages'], enabled: !!text.trim(), staleTime: 15_000, retry: false,
+    queryFn: async ({ signal }) => (await import('./pages/pagesApi')).listPages(signal),
+  })
+  const options = paletteOptions(pages, text, published.data)
   return <div className="palette-body" onKeyDown={(event) => {
     // Base UI picks the highlighted row on Enter but leaves ⌘Enter to the host; the palette accepts it like Enter.
     if (event.defaultPrevented || composing(event) || event.key !== 'Enter' || !event.metaKey || !(event.target instanceof HTMLInputElement)) return

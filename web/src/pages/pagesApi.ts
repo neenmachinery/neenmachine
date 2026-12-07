@@ -19,7 +19,7 @@ export async function listPages(signal: AbortSignal) {
     (body) => Array.isArray(body) && body.every(isPage))
 }
 
-export const pageLink = (id: string) => `/pages?${new URLSearchParams({ id })}`
+export const pageLink = (id: string) => `/pages/${encodeURIComponent(id)}`
 
 export type PageSource = FormData | { kind: SourceKind; id: string; title?: string }
 

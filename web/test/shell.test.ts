@@ -34,6 +34,12 @@ test('palette searches hand the exact trimmed text to activity and artifacts eve
   expect([...artifacts.searchParams]).toEqual([['q', 'a&b #1 ü+?'], ['everywhere', '1']])
 })
 
+test('the palette offers published pages by title, then a search of pages', () => {
+  const published = [{ id: 'a b', title: 'Manim spike' }, { id: 'c', title: 'graph theory' }]
+  const options = paletteOptions(pages, ' manim ', published).map((option) => [option.value, option.label])
+  expect(options.slice(0, 2)).toEqual([['/pages/a%20b', 'Manim spike'], ['/pages?q=manim', 'search pages for “manim”']])
+})
+
 // Every compared key has an owner; blocked canvas chords are not advertised as help.
 // Tab, Home, End and Space are the standard keys of menus, tabs and the resize handle; `=` is `+` without shift.
 test('every bound key is in the shortcut table', () => {

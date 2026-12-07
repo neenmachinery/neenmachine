@@ -14,16 +14,20 @@ const pages = queryOptions({
   refetchOnReconnect: 'always',
 })
 
-export const pagePath = (page: PublishedPage) => new URL(page.url).pathname
 export const pagesOffline = 'offline. reconnect to publish, replace, or revoke a page.'
 
 export function usePages(search = '', enabled = true) {
   const query = useQuery({ ...pages, enabled })
   const online = useArtifactsOnline()
   const needle = search.trim().toLowerCase()
-  const items = query.data?.filter(page => `${page.title} ${pagePath(page)}`.toLowerCase().includes(needle)) ?? []
+  const items = query.data?.filter(page => page.title.toLowerCase().includes(needle)) ?? []
   return { query, online, items }
 }
+
+// Navigation state between the library and the reader: the reader returns to the library entry it came from
+// (with its search), and the library focuses the row of the page that was open.
+export type ReaderState = { library: string }
+export type LibraryState = { focus: string }
 
 type Write = { source: PageSource; replace?: PublishedPage } | { revoke: PublishedPage }
 
