@@ -1,12 +1,12 @@
 import logging
 import os
 import re
-from asyncio import CancelledError, create_task, get_running_loop
-from concurrent.futures import ThreadPoolExecutor
+from asyncio import CancelledError, create_task, get_running_loop, to_thread
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack, asynccontextmanager, closing, contextmanager, suppress
 from functools import partial
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
 from typing import Annotated, Literal
 from unicodedata import category, normalize
 
@@ -15,7 +15,9 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from nm_core.config import data_dir
 from nm_core.db import connect
+from nm_core.manifest import load_manifest
 from nm_core.pages import PAGES_DISPATCH, pages_origins
+from nm_core.scheduler import run_scheduler
 from nm_core.web import install_guard
 from pydantic import AfterValidator, BaseModel, Field
 from starlette.datastructures import MutableHeaders
@@ -54,6 +56,7 @@ _PAGES = "/artifacts/api/pages"
 _TRASH = "/artifacts/api/trash"
 _LOG = logging.getLogger(__name__)
 _PAGE_TITLE_SUFFIX = re.compile(r"\.(?:html?|zip)$", re.IGNORECASE)
+manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
 
 
 @contextmanager
@@ -87,7 +90,27 @@ async def lifespan(app: FastAPI):
             app.state.storage = publisher.storage
             app.state.pages_origin, app.state.app_origin = origins
             app.state.max_bytes = max_bytes
-            yield
+            # Jobs use the storage worker, so the scheduler stops before it closes.
+            stop = Event()
+            ready: Future[None] = Future()
+            scheduler = Thread(
+                target=run_scheduler,
+                args=(manifest, stop),
+                kwargs={"ready": ready},
+                daemon=True,
+            )
+            scheduler.start()
+            try:
+                await to_thread(ready.result, timeout=10)
+            except BaseException:
+                # Startup timed out or failed; do not wait for a stuck scheduler.
+                stop.set()
+                raise
+            try:
+                yield
+            finally:
+                stop.set()
+                await to_thread(scheduler.join)
         finally:
             await run(stack.close)
 

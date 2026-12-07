@@ -13,10 +13,12 @@ from threading import Event
 from ._validation import service_slug
 from .config import data_dir
 from .cron import parse_cron
+from .errors import SafeError
 from .manifest import Manifest
 from .runs import Runs
 
 _LOG = logging.getLogger(__name__)
+_REASON_LIMIT = 200
 
 
 def _resolve(target: str):
@@ -26,6 +28,12 @@ def _resolve(target: str):
         raise ValueError(f"schedule target {target!r} must be a synchronous callable")
     inspect.signature(callback).bind()
     return callback
+
+
+def _reason(exc: Exception) -> str:
+    # Only SafeError messages are free of secrets; anything else may leak them.
+    message = " ".join(str(exc).split()) if isinstance(exc, SafeError) else ""
+    return message[:_REASON_LIMIT] or type(exc).__name__
 
 
 def _start_scheduler(
@@ -107,8 +115,11 @@ def run_scheduler(
                         result.close()
                     raise TypeError("schedule target returned an awaitable")
             except Exception as exc:  # noqa: BLE001 - isolate service callbacks
-                _LOG.error("scheduled job %s failed (%s)", name, type(exc).__name__)
-                runs.transition(run_id, "failed", summary="scheduled job failed")
+                reason = _reason(exc)
+                _LOG.error("scheduled job %s failed: %s", name, reason)
+                runs.transition(
+                    run_id, "failed", summary=f"scheduled job failed: {reason}"
+                )
             else:
                 runs.transition(run_id, "succeeded", summary="scheduled job succeeded")
             deadlines[index] = cron.next_run(clock()).astimezone(UTC)

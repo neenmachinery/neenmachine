@@ -190,7 +190,7 @@ def _map_event(row: dict, pr_titles: _PullTitles) -> Event | None:
         if not isinstance(actor, str) or not actor:
             return None
         occurred_at = utc_timestamp(datetime.fromisoformat(row["created_at"]))
-    except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+    except KeyError, TypeError, ValueError, AttributeError, OverflowError:
         # A malformed item must not stall the entire user's activity feed.
         return None
     return Event(

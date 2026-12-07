@@ -58,7 +58,7 @@ def _artifact_events(body: object, route: str) -> list[Event]:
         try:
             at = utc_timestamp(datetime.fromisoformat(created_at))
             name.encode("utf-8")
-        except (ValueError, OverflowError):
+        except ValueError, OverflowError:
             continue
         events.append(
             Event(
@@ -102,7 +102,7 @@ def _poll_artifacts() -> list[Event]:
                     or any(event.external_id in seen for event in page)
                 ):
                     break
-    except (OSError, http.client.HTTPException, TypeError, ValueError):
+    except OSError, http.client.HTTPException, TypeError, ValueError:
         # A partial burst would hide its older pages behind the newer ones next poll.
         _LOG.warning("skipping artifacts activity: could not read artifacts listing")
         return []
@@ -145,7 +145,7 @@ def _prune_artifacts() -> None:
                     break
                 if gone:
                     deleted.append(external_id)
-    except (OSError, http.client.HTTPException, ValueError):
+    except OSError, http.client.HTTPException, ValueError:
         # Unchecked events wait for the next poll; only proven deletions go.
         _LOG.warning("artifact pruning stopped: could not reach artifacts")
     store.delete_events("neenmachine", deleted)

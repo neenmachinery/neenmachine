@@ -168,7 +168,7 @@ def health(service: Manifest, *, timeout: float = 1) -> str:
     try:
         connection.request("GET", f"{service.route.rstrip('/')}/healthz")
         return "ok" if connection.getresponse().status == 200 else "failed"
-    except (OSError, HTTPException):
+    except OSError, HTTPException:
         return "failed"
     finally:
         connection.close()
@@ -304,7 +304,7 @@ def _new(name: str, manifests: dict[str, Manifest], services: Path) -> None:
         package = create(directory, pages, name, port, created)
         _uv("add", "--workspace", "--no-sync", package)
         replace(routes, registered.encode())
-    except (OSError, ValueError, subprocess.CalledProcessError):
+    except OSError, ValueError, subprocess.CalledProcessError:
         for path in reversed(created):
             if path.is_dir() and not path.is_symlink():
                 path.rmdir()
