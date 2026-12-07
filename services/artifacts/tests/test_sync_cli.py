@@ -1,0 +1,455 @@
+import hashlib
+import json
+import os
+import re
+import socket
+import sqlite3
+import stat
+import subprocess
+import sys
+import time
+from contextlib import closing
+from pathlib import Path
+from threading import Thread
+from urllib.parse import urlencode
+from urllib.request import ProxyHandler, Request, build_opener
+
+import pytest
+import uvicorn
+from nm_core.manifest import LOOPBACK
+from nm_svc_artifacts.app import app
+
+CLI = Path(__file__).resolve().parents[3] / "web/public/sync/cli"
+API = "/artifacts/api"
+MAX_BYTES = 4096
+MUTATING = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+class Harness:
+    """The real artifacts app on loopback, a temp HOME, and a temp scratch root."""
+
+    def __init__(self, tmp_path, url, log):
+        self.home = tmp_path / "home"
+        self.scratch = tmp_path / "zeta/scratch"
+        self.scratch.mkdir(parents=True)
+        self.home.mkdir()
+        self.state = self.home / ".local/state/nm-sync/state.sqlite3"
+        self.url = url
+        self.log = log
+        self.data = tmp_path / "data"
+        self.env = {
+            **os.environ,
+            "HOME": str(self.home),
+            "ZETA_HOME": str(tmp_path / "zeta"),
+            "no_proxy": "*",
+        }
+        self.opener = build_opener(ProxyHandler({}))
+
+    def cli(self, *args, code=0):
+        proc = subprocess.run(
+            [sys.executable, "-I", "-S", str(CLI), "--json", *args],
+            check=False,
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert proc.returncode == code, proc.stdout + proc.stderr
+        return json.loads(proc.stdout)
+
+    def install(self, *args, machine="mini", code=0):
+        return self.cli("install", self.url, "--machine", machine, *args, code=code)
+
+    def run(self, *args, code=0):
+        self.log.clear()
+        return self.cli("run", *args, code=code)
+
+    def api(self, method, path, query=None, payload=None):
+        request = Request(
+            self.url + API + path + (f"?{urlencode(query)}" if query else ""),
+            data=None if payload is None else json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json"},
+            method=method,
+        )
+        with self.opener.open(request, timeout=10) as response:
+            return json.loads(response.read())
+
+    def tree(self, folder="", prefix=""):
+        """Every active file under a server folder, keyed by relative path."""
+        page = self.api("GET", "/files", {"folder": folder, "limit": 200})
+        found = {prefix + item["name"]: item for item in page["items"]}
+        for sub in page["folders"]:
+            found.update(self.tree(sub["id"], f"{prefix}{sub['name']}/"))
+        return found
+
+    def synced(self, machine="mini"):
+        return {
+            path.removeprefix(f"scratch/{machine}/"): item
+            for path, item in self.tree().items()
+        }
+
+    def rows(self):
+        with closing(sqlite3.connect(self.data / "artifacts/artifacts.db")) as db:
+            return db.execute("SELECT count(*) FROM files").fetchone()[0]
+
+    def write(self, path, data):
+        target = self.scratch / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data if isinstance(data, bytes) else data.encode())
+        return target
+
+    def mutations(self):
+        return [entry for entry in self.log if entry[0] in MUTATING]
+
+
+@pytest.fixture
+def sync(monkeypatch, tmp_path):
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("NM_PAGES_ORIGIN", "https://pages.test:10000")
+    monkeypatch.setenv("NM_ARTIFACTS_MAX_BYTES", str(MAX_BYTES))
+    monkeypatch.delenv("NM_ARTIFACTS_DIR", raising=False)
+    log = []
+    tamper = []  # set to [True] to corrupt the sha256 in upload responses
+
+    async def logged(scope, receive, send):
+        if scope["type"] != "http":
+            return await app(scope, receive, send)
+        log.append((scope["method"], scope["path"]))
+        upload = (scope["method"], scope["path"]) == ("POST", f"{API}/files")
+
+        async def send_tampered(message):
+            if message["type"] == "http.response.body":
+                # Same length, so Content-Length stays valid.
+                message["body"] = re.sub(
+                    rb'"sha256":"[0-9a-f]{64}"',
+                    b'"sha256":"' + b"0" * 64 + b'"',
+                    message["body"],
+                )
+            await send(message)
+
+        await app(scope, receive, send_tampered if upload and tamper else send)
+
+    sock = socket.socket()
+    sock.bind((LOOPBACK, 0))
+    server = uvicorn.Server(uvicorn.Config(logged, log_level="warning", lifespan="on"))
+    thread = Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 10
+        while not server.started:
+            assert thread.is_alive() and time.monotonic() < deadline, "no startup"
+            time.sleep(0.02)
+        harness = Harness(tmp_path, f"http://{LOOPBACK}:{sock.getsockname()[1]}", log)
+        harness.tamper = tamper
+        yield harness
+    finally:
+        server.should_exit = True
+        thread.join(10)
+        sock.close()
+
+
+def sha(data):
+    return hashlib.sha256(data.encode() if isinstance(data, str) else data).hexdigest()
+
+
+def skipped(report):
+    return {entry["path"]: entry["reason"] for entry in report["skipped"]}
+
+
+TREE = {
+    "notes.md": "root note",
+    "lanes/nm-ux.md": "lane",
+    "lanes/run-1/log.txt": "x" * 3000,
+    "project/a/b/c/deep.json": '{"deep": true}',
+    "project/a/bin.dat": bytes(range(256)),
+    "naïve dir/file.txt": "unicode folder",
+}
+
+
+def test_install_writes_config_and_refuses_a_taken_machine_name(sync):
+    config = sync.install()
+    assert config == {
+        "server": sync.url,
+        "machine": "mini",
+        "scratch": str(sync.scratch),
+    }
+    path = sync.home / ".config/nm-sync/config.json"
+    assert json.loads(path.read_text()) == config
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert not sync.mutations()
+    assert sync.install(machine="a/b", code=2)["code"] == "invalid_machine"
+
+    scratch = sync.api("POST", "/folders", payload={"name": "scratch"})
+    taken = sync.api(
+        "POST", "/folders", payload={"name": "laptop", "parent_id": scratch["id"]}
+    )
+    assert sync.install(machine="laptop", code=4)["code"] == "machine_exists"
+    assert sync.install("--reuse", machine="laptop")["machine"] == "laptop"
+    sync.write("one.txt", "one")
+    sync.run()
+    assert ("POST", f"{API}/folders") not in sync.log
+    assert sync.tree(taken["id"]).keys() == {"one.txt"}
+    # The state now knows the folder, so a plain reinstall is not refused.
+    assert sync.install(machine="laptop")["machine"] == "laptop"
+
+
+def test_nested_tree_uploads_once_and_dry_run_never_writes(sync):
+    sync.install()
+    for path, data in TREE.items():
+        sync.write(path, data)
+
+    # (h) a dry run reports the work but sends no mutating request.
+    report = sync.run("--dry-run")
+    assert sync.log and not sync.mutations()
+    assert report["dry_run"] and report["upload"] == {
+        ".": {"files": 1, "bytes": 9},
+        "lanes": {"files": 1, "bytes": 4},
+        "lanes/run-1": {"files": 1, "bytes": 3000},
+        "project": {"files": 2, "bytes": 14 + 256},
+        "naïve dir": {"files": 1, "bytes": 14},
+    }
+    assert sync.tree() == {}
+
+    # (a) every file lands in scratch/<machine>/... with the local sha256.
+    report = sync.run()
+    assert report["ok"] and not report["skipped"] and not report["failed"]
+    remote = sync.tree()
+    assert {path: item["sha256"] for path, item in remote.items()} == {
+        f"scratch/mini/{path}": sha(data) for path, data in TREE.items()
+    }
+    assert sync.state.exists() and not sync.state.is_relative_to(sync.scratch)
+
+    # (b) a second run sends zero POSTs.
+    report = sync.run()
+    assert report["unchanged"] == len(TREE) and not report["upload"]
+    assert not [entry for entry in sync.log if entry[0] == "POST"]
+    assert not sync.mutations()
+
+    status = sync.cli("status")
+    assert status["files"] == len(TREE) and status["last_run"]["unchanged"] == len(TREE)
+
+    # (h) after a change, the dry run still trashes nothing and uploads nothing.
+    sync.write("notes.md", "changed root note")
+    assert sync.run("--dry-run")["upload"] == {".": {"files": 1, "bytes": 17}}
+    assert not sync.mutations()
+
+
+def test_changed_file_uploads_once_and_trashes_the_old_version(sync):
+    sync.install()
+    sync.write("project/plan.md", "v1")
+    sync.write("project/other.md", "same")
+    sync.run()
+    old = sync.synced()["project/plan.md"]
+
+    sync.write("project/plan.md", "version two")
+    report = sync.run()
+    assert report["replaced"] == 1 and report["unchanged"] == 1
+    assert sync.mutations() == [
+        ("POST", f"{API}/files"),
+        ("DELETE", f"{API}/files/{old['id']}"),
+    ]
+    assert sync.synced()["project/plan.md"]["sha256"] == sha("version two")
+    trash = sync.api("GET", "/trash")["items"]
+    assert [(t["root_type"], t["name"]) for t in trash] == [("file", "plan.md")]
+
+
+def test_secret_names_and_contents_are_skipped_and_listed(sync):
+    sync.install()
+    names = [
+        ".env",
+        ".env.local",
+        "server.pem",
+        "tls.key",
+        "cert.p12",
+        "cert.pfx",
+        "login.keychain-db",
+        "vault.kdbx",
+        "id_rsa",
+        "id_ecdsa.pub",
+        "id_ed25519",
+        ".netrc",
+        ".npmrc",
+        ".pypirc",
+        ".ghtoken",
+        "API_TOKEN.txt",
+        "client-secret.json",
+        "credentials.json",
+        "Passwords.csv",
+        "auth.json",
+        "cookies.sqlite",
+        "Login Data",
+    ]
+    # Built at run time so no secret-shaped literal sits in the repo.
+    contents = {
+        "private-key.txt": "-----BEGIN " + "OPENSSH PRIVATE KEY-----\nabc",
+        "gh.txt": "token gh" + "p_" + "A" * 36,
+        "pat.txt": "github_" + "pat_" + "B" * 22,
+        "anthropic.txt": "sk-" + "ant-" + "C" * 24,
+        "openai.txt": "sk-" + "D" * 40,
+        "aws.txt": "AKIA" + "E" * 16,
+        "slack.txt": "xox" + "b-" + "1" * 12,
+        "google.txt": "AIza" + "F" * 35,
+    }
+    for name in names:
+        sync.write(f"keys/{name}", "harmless")
+    for name, data in contents.items():
+        sync.write(f"notes/{name}", f"prefix\n{data}\nsuffix")
+    sync.write("notes/clean.txt", "nothing to see")
+
+    report = sync.run()
+    assert skipped(report) == {
+        **{f"keys/{name}": "secret_name" for name in names},
+        **{f"notes/{name}": "secret_content" for name in contents},
+    }
+    assert sync.synced().keys() == {"notes/clean.txt"}
+    status = sync.cli("status")
+    assert skipped(status["last_run"]) == skipped(report)
+
+
+def test_excluded_data_and_files_over_max_bytes_are_skipped_and_listed(sync):
+    sync.install()
+    for path in [
+        "web/node_modules/pkg/index.js",
+        "tool/.venv/bin/python",
+        "tool/__pycache__/m.pyc",
+        "repo/.git/HEAD",
+        "cu/Chrome.app/Contents/Info.plist",
+        "cu/browsers/chromium/chrome",
+        "cu/vm/disk.raw",
+        "Caches/blob",
+        "build/out.o",
+        ".worktrees/wt/file.txt",
+    ]:
+        sync.write(path, "rebuildable")
+    for path in ["vm.img", "installer.dmg", "notes/.DS_Store", "app.sock", "uv.lock"]:
+        sync.write(path, "heavy")
+    sync.write("big/huge.log", "z" * (MAX_BYTES + 1))
+    sync.write("big/fits.log", "z" * MAX_BYTES)
+
+    report = sync.run()
+    assert skipped(report) == {
+        "web/node_modules": "excluded",
+        "tool/.venv": "excluded",
+        "tool/__pycache__": "excluded",
+        "repo/.git": "excluded",
+        "cu/Chrome.app": "excluded",
+        "cu/browsers": "excluded",
+        "cu/vm": "excluded",
+        "Caches": "excluded",
+        "build": "excluded",
+        ".worktrees": "excluded",
+        "vm.img": "excluded",
+        "installer.dmg": "excluded",
+        "notes/.DS_Store": "excluded",
+        "app.sock": "excluded",
+        "uv.lock": "excluded",
+        "big/huge.log": "too_large",
+    }
+    assert sync.synced().keys() == {"big/fits.log"}
+
+
+def test_names_the_server_would_rewrite_are_skipped(sync):
+    sync.install()
+    bad_files = ["trailing.txt ", " leading.txt", "back\\slash.txt", "bell\x07.txt"]
+    for name in bad_files:
+        sync.write(f"names/{name}", "data")
+    sync.write("x" * 101 + "/inside.txt", "long folder name")
+    sync.write("names/fine name.txt", "data")
+
+    report = sync.run()
+    assert skipped(report) == {
+        **{f"names/{name}": "name" for name in bad_files},
+        "x" * 101: "name",
+    }
+    assert sync.synced().keys() == {"names/fine name.txt"}
+
+
+def test_lost_state_reconciles_without_new_rows(sync):
+    sync.install()
+    for path, data in TREE.items():
+        sync.write(path, data)
+    sync.run()
+    before = sync.rows()
+
+    sync.state.unlink()
+    report = sync.run()
+    assert report["ok"] and report["reconciled"] == len(TREE)
+    assert not sync.mutations()
+    assert sync.rows() == before
+    assert sync.run()["unchanged"] == len(TREE)
+
+
+def test_symlinks_are_not_followed(sync, tmp_path):
+    sync.install()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "private.txt").write_text("outside the root")
+    (sync.scratch / "linked-dir").symlink_to(outside, target_is_directory=True)
+    (sync.scratch / "linked-file.txt").symlink_to(outside / "private.txt")
+    sync.write("real.txt", "inside")
+
+    report = sync.run()
+    assert skipped(report) == {"linked-dir": "symlink", "linked-file.txt": "symlink"}
+    assert sync.synced().keys() == {"real.txt"}
+    names = {
+        item["name"] for item in sync.api("GET", "/files", {"everywhere": "1"})["items"]
+    }
+    assert "private.txt" not in names
+
+
+def test_unreachable_server_fails_the_run_and_writes_nothing(sync):
+    sync.install()
+    sync.write("a.txt", "a")
+    config = sync.home / ".config/nm-sync/config.json"
+    data = json.loads(config.read_text())
+    with socket.socket() as closed:
+        closed.bind((LOOPBACK, 0))
+        data["server"] = f"http://{LOOPBACK}:{closed.getsockname()[1]}"
+    config.write_text(json.dumps(data))
+    report = sync.run(code=1)
+    assert not report["ok"] and "cannot reach" in report["error"]
+    assert sync.cli("status")["files"] == 0
+
+
+def test_a_folder_trashed_on_the_page_is_resolved_again(sync):
+    sync.install()
+    sync.write("project/a.txt", "a")
+    sync.run()
+    scratch = sync.api("GET", "/files", {"folder": "", "limit": 1})["folders"][0]
+    machine = sync.api("GET", "/files", {"folder": scratch["id"], "limit": 1})
+    sync.api("DELETE", f"/folders/{machine['folders'][0]['id']}")
+
+    sync.write("project/b.txt", "b")
+    report = sync.run()
+    assert report["ok"] and report["upload"] == {"project": {"files": 1, "bytes": 1}}
+    assert sync.synced().keys() == {"project/b.txt"}
+
+
+def test_reinstall_with_another_machine_uploads_into_the_new_folder(sync):
+    sync.install()
+    sync.write("project/a.txt", "a")
+    sync.run()
+    sync.install(machine="laptop")
+    report = sync.run()
+    assert report["ok"] and report["upload"] == {"project": {"files": 1, "bytes": 1}}
+    assert sync.tree().keys() == {
+        "scratch/mini/project/a.txt",
+        "scratch/laptop/project/a.txt",
+    }
+
+
+def test_a_server_copy_that_differs_is_trashed_and_reported(sync):
+    sync.install()
+    sync.write("a.txt", "a")
+    sync.tamper.append(True)
+    report = sync.run(code=1)
+    assert not report["ok"]
+    assert report["failed"] == [{"path": "a.txt", "error": "server copy differs"}]
+    files = [entry for entry in sync.mutations() if entry[1].startswith(f"{API}/files")]
+    [(_, upload), (method, trashed)] = files
+    assert upload == f"{API}/files" and method == "DELETE"
+    assert sync.tree() == {}
+    assert trashed.startswith(f"{API}/files/")
+    trash = sync.api("GET", "/trash")["items"]
+    assert [(t["root_type"], t["name"]) for t in trash] == [("file", "a.txt")]
+    assert sync.cli("status")["files"] == 0
