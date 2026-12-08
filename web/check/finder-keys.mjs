@@ -62,7 +62,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     }
 
     const search = page.getByRole('searchbox', { name: 'search all file names' })
-    const navLink = page.getByRole('navigation', { name: 'pages' }).getByRole('link', { name: 'home', exact: true })
+    const navLink = page.getByRole('navigation', { name: 'main' }).getByRole('link', { name: 'home', exact: true })
     const clickHelp = () => helpButton.click()
     const hotkey = () => page.keyboard.press('?')
     const folderActions = page.getByRole('button', { name: 'nested folder actions', exact: true })

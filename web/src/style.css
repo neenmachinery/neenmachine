@@ -343,6 +343,20 @@ dd { margin: 0; }
 /* A long placeholder ends in "…", clear of the / key cap. */
 .search-field .input { text-overflow: ellipsis; }
 @media (pointer: fine) { .search-field .input:placeholder-shown { padding-right: 30px; } }
+/* A plain search input keeps the native clear, themed. SearchField draws its own clear button instead. */
+.input[type=search]::-webkit-search-cancel-button {
+  appearance: none; width: 12px; height: 12px; margin-right: -2px; background: var(--muted); cursor: pointer;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M3 3l6 6M9 3 3 9' stroke='black' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.search-field .input::-webkit-search-cancel-button { display: none; }
+/* The clear button sits inside the input's right edge, and the input keeps its text clear of the glyph.
+   Fine pointer: a compact 24px button (the input can be 28px). Touch: the 44px hit area keeps the glyph at its right
+   edge and reaches over the end of the text, so a narrow field keeps its text room. */
+.search-clear { --target-pointer: 24px; position: absolute; right: 2px; }
+.search-clear .icon { width: 12px; height: 12px; }
+.search-field:has(.search-clear) .input { padding-right: 28px; }
+/* .search-field raises this over the icon-button primitive's padding: 0, which loads later. */
+@media (pointer: coarse) { .search-field .search-clear { right: 0; justify-items: end; padding-right: 9px; } }
 .poll-status { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 16px; color: var(--muted); font-size: 12px; }
 .poll-status span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .poll-status .failed { color: var(--red); }
@@ -841,10 +855,6 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .panel-bar { position: relative; }
   /* The kind line sits in the panel bar, beside the close button, in every panel (activity and artifacts). */
   .event-detail .event-kind, .panel-body > .event-kind:first-child { min-height: 28px; margin-top: -34px; padding-right: 36px; }
-}
-.input[type=search]::-webkit-search-cancel-button {
-  appearance: none; width: 12px; height: 12px; margin-right: -2px; background: var(--muted); cursor: pointer;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M3 3l6 6M9 3 3 9' stroke='black' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 /* A failed source in the poll status: a plain-text button whose popover gives the reason. */
 .poll-status .menu-anchor > .button { width: auto; height: auto; padding: 0; border: 0; background: none; color: inherit; font: inherit; }
