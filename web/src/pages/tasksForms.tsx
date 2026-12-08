@@ -13,9 +13,9 @@ export function RestoreFromTrash({ q }: { q: string }) {
   return <Link to={`${taskTrashPath}&${new URLSearchParams({ q })}`}>restore it from trash</Link>
 }
 
-// What a link that finds nothing says: a typo or a purge also gives 404, so it does not claim the item was trashed.
+// What a key or link that finds nothing says: a typo or a purge also gives 404, so it does not claim the item was trashed.
 export function InTrashOrWrongLink({ what, q }: { what: ReactNode; q: string }) {
-  return <>{what} is in trash, or the link is wrong. <RestoreFromTrash q={q} /></>
+  return <>{what} does not exist. it may be in trash, or the key or link is wrong. <RestoreFromTrash q={q} /></>
 }
 
 // The state of a panel's writes: one pending request at a time, its error, and a stale-version conflict.
