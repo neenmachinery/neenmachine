@@ -69,11 +69,12 @@ async function focusPaths(engine, type) {
     return node?.dataset.id === undefined ? node?.tagName : node.querySelector('.tasks-key')?.textContent
   })
   // The row is mounted and wholly inside the list column.
-  const shown = (n) => page.evaluate((name) => {
-    const list = document.querySelector('.tasks-tickets .list-column').getBoundingClientRect()
+  const inView = (name) => {
+    const list = document.querySelector('.tasks-tickets .list-column')?.getBoundingClientRect()
     const box = [...document.querySelectorAll('.tasks-tickets .rows [data-id]')].find(row => row.textContent.startsWith(name))?.getBoundingClientRect()
-    return box ? box.top >= list.top && box.bottom <= list.bottom : 'not mounted'
-  }, `UX-${n}`)
+    return box && list ? box.top >= list.top && box.bottom <= list.bottom : 'not mounted'
+  }
+  const shown = (n) => page.evaluate(inView, `UX-${n}`)
   // Waits until a wheel scroll has stopped moving the list.
   const scrolledStill = () => page.waitForFunction(() => new Promise(resolve => {
     const list = document.querySelector('.tasks-tickets .list-column'), top = list.scrollTop
@@ -85,8 +86,7 @@ async function focusPaths(engine, type) {
     ['deep link to a far ticket', 30, async () => {
       await page.goto(`${base}/tasks?id=UX-30`)
       await button('back to tickets').waitFor()
-      await page.locator('.tasks-tickets .rows [data-id]').first().waitFor()
-      await page.waitForTimeout(500)
+      await page.waitForFunction(`(${inView})('UX-30') === true`, null, { timeout: 2000 }).catch(() => {})
     }, shown],
     ['close of a deep-linked ticket', 30, async () => { await button('back to tickets').click() }],
     // Focus leaves the list and comes back to the last focused row, not the first.
@@ -180,6 +180,22 @@ async function focusPaths(engine, type) {
       await row(6).waitFor({ state: 'detached' })
       await scrolledStill()
       await page.keyboard.press('Tab')
+    }],
+    // x and Enter from the list column act on the remembered row and bring focus back to it.
+    ['x after the focused row scrolled away', 6, async () => {
+      for (let i = 0; i < 4; i++) await page.mouse.wheel(0, 1500)
+      await row(6).waitFor({ state: 'detached' })
+      await scrolledStill()
+      await page.keyboard.press('x')
+      await page.getByRole('status').getByText('1 selected', { exact: true }).waitFor()
+    }],
+    ['Enter after the focused row scrolled away', 6, async () => {
+      await page.keyboard.press('x')
+      for (let i = 0; i < 4; i++) await page.mouse.wheel(0, 1500)
+      await row(6).waitFor({ state: 'detached' })
+      await scrolledStill()
+      await page.keyboard.press('Enter')
+      await opened(6)
     }],
     // A status edit moves the open ticket to the in-progress group at the top, out of the window: closing still finds it.
     ['close after a status edit moved the ticket', 40, async () => {
