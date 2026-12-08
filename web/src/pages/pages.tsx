@@ -4,7 +4,7 @@ import { openDialog } from '../Dialog'
 import { store, stored } from '../storage'
 import { Ago } from '../Time'
 import { useUrlSearch } from '../useUrlSearch'
-import { Button, Glyph, holdsFocus, ignoreHotkey, PageHeader, SearchField, Segmented, Select } from '../ui'
+import { Button, focusLanding, Glyph, holdsFocus, ignoreHotkey, PageHeader, SearchField, Segmented, Select } from '../ui'
 import { type FilterChoice, pageFilters } from './pageFilters'
 import { Publication } from './pagePublication'
 import { pageLink, type PublishedPage } from './pagesApi'
@@ -107,7 +107,10 @@ export function Component() {
     if (!loaded || !focus || holdsFocus()) return
     const row = list.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(focus)}"]`)
     if (row) row.focus()
-    else document.querySelector<HTMLElement>('main.pages h1')?.focus({ preventScroll: true })
+    else {
+      const heading = document.querySelector<HTMLElement>('main.pages h1')
+      if (heading) focusLanding(heading)
+    }
   }, [loaded, focus])
 
   // Touch has no hover prefetch: load the reader once the library is idle, so a first tap opens it at once. Safari has no requestIdleCallback.

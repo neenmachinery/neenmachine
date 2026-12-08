@@ -93,14 +93,14 @@ export function Component() {
   </main>
 }
 
-// The way back is a button with tabIndex 0: Safari's default Tab skips links and buttons without one.
+// The way back is a button with tabIndex 0: Safari's default Tab skips links and buttons without one. It is the page's
+// landing, so the first key acts on it and Tab goes on to the page's actions (the heading after it would skip it).
 // `cue` is a slow frame's FrameLoading, on the bar's bottom edge.
 function ReaderBar({ title, onBack, backRef, loading, cue, children }: {
   title: string; onBack: () => void; backRef?: Ref<HTMLButtonElement>; loading?: boolean; cue?: ReactNode; children?: ReactNode
 }) {
   return <header className="page-reader-bar">
-    <button ref={backRef} type="button" tabIndex={0} className="button ghost page-reader-back" aria-label="back to pages" title="back to pages (esc)" onClick={onBack}><span aria-hidden="true">←</span>pages</button>
-    {/* No heading while loading: the shell moves focus to the page's heading once it shows. */}
+    <button ref={backRef} type="button" tabIndex={0} data-landing className="button ghost page-reader-back" aria-label="back to pages" title="back to pages (esc)" onClick={onBack}><span aria-hidden="true">←</span>pages</button>
     {loading ? <p className="page-reader-title muted" role="status">{title}</p> : <h1 className="page-reader-title" title={title}>{title}</h1>}
     {children}
     {cue}

@@ -113,6 +113,15 @@ try {
             await page.waitForTimeout(ms)
             return focus()
           }
+          // The focused element with a ring only where one is drawn (focus-visible and an outline), headings included.
+          const ringed = async (expected, ms) => {
+            await settle(expected, ms)
+            return page.evaluate(() => {
+              const el = document.activeElement
+              const drawn = el.matches(':focus-visible') && getComputedStyle(el).outlineStyle !== 'none'
+              return `${window.focused().replace(/ ring$/, '')}${drawn ? ' ring' : ''}`
+            })
+          }
           const load = async (path, ready = page.locator('.content main h1').first()) => {
             slow = false
             await page.goto(base + path)
@@ -310,24 +319,24 @@ try {
               await page.keyboard.press('r')
               return `${typed}, escape -> ${after}, r = ${await tool()}`
             }],
-            ['/board -> board', 'Tab during the load keeps focus', /^kept$/, async () => {
+            ['/board -> board', 'Shift+Tab during the load keeps focus', /^kept$/, async () => {
+              // Shift+Tab goes from the heading to the shell; Tab has no control after it while the board loads.
               await openBoardSlow()
               await page.locator('.board-loading').waitFor()
-              await page.keyboard.press('Tab')
+              await page.keyboard.press('Shift+Tab')
               const tabbed = await focus()
+              if (tabbed === 'body') return 'Shift+Tab left focus on the body'
               await canvas.waitFor({ timeout: 15000 })
               await page.waitForTimeout(800)
               const after = await focus()
               return after === tabbed ? 'kept' : `${tabbed} -> ${after}`
             }, { desktop: true }],
-            ['/board -> board', 'press during the load keeps focus', /^kept$/, async () => {
+            ['/board -> board', 'press on the loading area (focus on the body) lands on the canvas', /^body -> page canvas$/, async () => {
               await openBoardSlow()
               await page.locator('.board-loading').click()
               const pressed = await focus()
               await canvas.waitFor({ timeout: 15000 })
-              await page.waitForTimeout(800)
-              const after = await focus()
-              return after === pressed ? 'kept' : `${pressed} -> ${after}`
+              return `${pressed} -> ${await settle(/^page canvas$/, 800)}`
             }],
             ['/activity -> file', 'palette opened during a slow file load, typing across the load, Escape', /^dialog input .* = activity, escape -> page h2 "focus\.txt"( ring)?$/, async () => {
               // The file page used to focus its name when the file loaded, behind the open palette.
@@ -343,17 +352,17 @@ try {
               const typed = `${await focus()} = ${await page.evaluate(() => document.activeElement?.value)}`
               return `${typed}, escape -> ${await closePalette('escape') ?? await settle(/^page h2 "focus\.txt"/)}`
             }],
-            ['/pages -> reader', 'open a page, Back, Forward, reload', /^page h1 "focus page" -> page a ".*focus page.*" -> page h1 "focus page" -> page h1 "focus page"$/, async () => {
+            ['/pages -> reader', 'open a page, Back, Forward, reload', /^page button "back to pages" -> page a ".*focus page.*" -> page button "back to pages" -> page button "back to pages"$/, async () => {
               await load('/pages', page.locator('.content a[data-id]'))
               await page.locator('.content a[data-id]').click()
               await page.waitForURL(`**/pages/${published.id}`)
-              const open = await settle(/^page h1 "focus page"$/)
+              const open = await settle(/^page button "back to pages"$/)
               await page.goBack()
               const back = (await settle(/^page a .*focus page/)).replace(/ ring$/, '')
               await page.goForward()
-              const forward = await settle(/^page h1 "focus page"$/)
+              const forward = await settle(/^page button "back to pages"$/)
               await page.reload()
-              return `${open} -> ${back} -> ${forward} -> ${await settle(/^page h1 "focus page"$/)}`
+              return `${open} -> ${back} -> ${forward} -> ${await settle(/^page button "back to pages"$/)}`
             }],
             ['/pages <- reader', 'reload, palette opened during the slow load, typing across the load, Escape', /^dialog input .* = activity, escape -> page h1 "pages"$/, async () => {
               // Back from the reader leaves the row to focus in history state; a reload keeps it.
@@ -378,6 +387,62 @@ try {
               const after = await settle(/^page canvas$/)
               await page.keyboard.press('r')
               return `${after}, r = ${await tool()}`
+            }],
+            // The landing's ring: drawn after a key, never after a press or on load. The reader lands on its back control,
+            // which comes before its heading, so the first key acts on it.
+            ['/activity', 'first load: no ring', /^page h1 "activity"$/, async () => {
+              await load('/activity')
+              return ringed(/^page h1 "activity"/)
+            }],
+            ['/ -> /activity', 'keyboard nav: ring on the heading', /^page h1 "activity" ring$/, async () => {
+              await load('/')
+              await page.locator('#site-nav').getByRole('link', { name: 'activity', exact: true }).press('Enter')
+              await page.waitForURL('**/activity')
+              return ringed(/^page h1 "activity"/)
+            }, { desktop: true }],
+            ['/ -> /activity', 'pointer nav: no ring', /^page h1 "activity"$/, async () => {
+              await load('/')
+              await page.locator('#site-nav').getByRole('link', { name: 'activity', exact: true }).click()
+              await page.waitForURL('**/activity')
+              return ringed(/^page h1 "activity"/)
+            }, { desktop: true }],
+            ['/pages -> reader', 'keyboard open: ring on the back control, the first control', /^page button "back to pages" ring, first control$/, async () => {
+              await load('/pages', page.locator('.content a[data-id]'))
+              await page.locator('.content a[data-id]').press('Enter')
+              await page.waitForURL(`**/pages/${published.id}`)
+              const landed = await ringed(/^page button "back to pages"/)
+              // Nothing focusable comes before the landing in the reader.
+              const first = await page.evaluate(() => {
+                const landing = document.activeElement
+                const before = [...document.querySelectorAll('.content main a[href], .content main button, .content main [tabindex]')]
+                  .filter((el) => el.tabIndex >= 0 && el.compareDocumentPosition(landing) & Node.DOCUMENT_POSITION_FOLLOWING)
+                return before.length ? `skips ${before.map((el) => el.getAttribute('aria-label') ?? el.textContent).join(', ')}` : 'first control'
+              })
+              return `${landed}, ${first}`
+            }],
+            ['/pages -> reader', 'pointer open: no ring', /^page button "back to pages"$/, async () => {
+              await load('/pages', page.locator('.content a[data-id]'))
+              await page.locator('.content a[data-id]').click()
+              await page.waitForURL(`**/pages/${published.id}`)
+              return ringed(/^page button "back to pages"/)
+            }],
+            // A key or press that leaves focus on the body does not stop the landing.
+            ['/pages/<id>', 'key on the body during a slow list load', /^page button "back to pages" ring$/, async () => {
+              slow = true
+              await page.goto(`${base}/pages/${published.id}`)
+              await page.getByText('loading page…').waitFor()
+              await page.evaluate(() => document.activeElement?.blur())
+              await page.keyboard.press('Shift')
+              await page.getByRole('heading', { name: 'focus page' }).waitFor({ timeout: 15000 })
+              return ringed(/^page button "back to pages"/, 800)
+            }],
+            ['/board -> board', 'key on the body during the load', /^page canvas$/, async () => {
+              await openBoardSlow()
+              await page.locator('.board-loading').waitFor()
+              await page.evaluate(() => document.activeElement?.blur())
+              await page.keyboard.press('Shift')
+              await canvas.waitFor({ timeout: 15000 })
+              return settle(/^page canvas$/, 800)
             }],
           ]
           if (index === rows.length) {

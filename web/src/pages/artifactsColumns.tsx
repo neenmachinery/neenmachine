@@ -90,7 +90,7 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
         <div ref={strip} className="finder-strip">
           {crumbs.map(({ id, name }, level) => (
             <Column key={id} folder={id} name={name} revision={listing} current={id === listedFolder ? items : undefined}
-              selected={level < last ? `folder-${crumbs[level + 1].id}` : selected} more={level === last ? more : null}
+              selected={level < last ? `folder-${crumbs[level + 1].id}` : selected} last={level === last} more={level === last ? more : null}
               columnRef={(node) => { columns.current[level] = node }} onKeyDown={(event, rows, selection) => keys(event, level, rows, selection)}
               rowProps={(row) => ({
                 onClick: () => { columns.current[level]?.focus(); open(level, row) },
@@ -138,8 +138,8 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
   )
 }
 
-function Column({ folder, name, current, revision, selected, more, columnRef, onKeyDown, rowProps, over }: {
-  folder: string; name: string; current?: Artifact[]; revision: Listing; selected: string | null; more: ReactNode;
+function Column({ folder, name, current, revision, selected, last, more, columnRef, onKeyDown, rowProps, over }: {
+  folder: string; name: string; current?: Artifact[]; revision: Listing; selected: string | null; last: boolean; more: ReactNode;
   columnRef: React.Ref<HTMLDivElement>; onKeyDown: (event: KeyboardEvent, rows: Row[], selected: string | null) => void;
   rowProps: (row: Row) => React.HTMLAttributes<HTMLDivElement>; over: string | null
 }) {
@@ -160,7 +160,7 @@ function Column({ folder, name, current, revision, selected, more, columnRef, on
       {(!local && error) ? <p className="finder-note" role="alert">cannot load this folder.</p>
         : listing == null ? <p className="finder-note" role="status">{listing === null ? 'folder not found.' : 'loading…'}</p>
         : !rows.length && <p className="finder-note">empty folder</p>}
-      <div ref={columnRef} className="finder-rows" role="listbox" aria-label={name} aria-activedescendant={activeId} tabIndex={0}
+      <div ref={columnRef} className="finder-rows" data-current={last || undefined} role="listbox" aria-label={name} aria-activedescendant={activeId} tabIndex={0}
         onFocus={() => { if (activeId) document.getElementById(activeId)?.scrollIntoView({ block: 'nearest', inline: 'nearest' }) }}
         onKeyDown={(event) => onKeyDown(event, rows, selected)}>
         {rows.map((row, index) => {

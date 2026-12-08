@@ -8,7 +8,7 @@ import { dashboardQuery } from './pages/dashboardQuery'
 import { lazyRoute } from './intentPrefetch'
 import { type Shape, SkeletonPage } from './Skeleton'
 import { shortcuts } from './shortcuts'
-import { type IconName, PageState } from './ui'
+import { type IconName, PageState, watchInputKind } from './ui'
 import './style.css'
 import './primitives.css'
 
@@ -111,6 +111,7 @@ function NotFound() {
     <Caps shortcut={shortcuts.everywhere.palette} /> to find one.</span></>} action={<Link className="button" to="/">go to home</Link>} />
 }
 
+watchInputKind()
 createRoot(document.getElementById('root')!).render(
   <QueryClientProvider client={queryClient}><RouterProvider router={router} /></QueryClientProvider>,
 )
