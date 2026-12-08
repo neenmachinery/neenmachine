@@ -8,6 +8,7 @@ import { Select as BaseSelect } from '@base-ui/react/select'
 import { Tooltip as BaseTooltip } from '@base-ui/react/tooltip'
 import { Children, type ComponentProps, isValidElement, type KeyboardEvent, lazy, type ReactElement, type ReactNode, type RefObject, Suspense, useEffect, useId, useRef } from 'react'
 import type { VirtuosoHandle } from 'react-virtuoso'
+import { modalSelector } from './Dialog'
 
 const VirtualChoiceRows = lazy(() => import('react-virtuoso').then(({ Virtuoso }) => ({ default: Virtuoso<ChoiceOption> })))
 
@@ -205,7 +206,26 @@ export function useClosable() {
 // popup and above every layer a trigger can live in (page, header, top bar, sheet, dialog), so the press that closes
 // the popup only closes it and never presses what is under it.
 export function DismissLayer({ of: Backdrop }: { of: typeof BaseSelect.Backdrop | typeof BaseMenu.Backdrop | typeof BasePopover.Backdrop }) {
-  return <Backdrop className="choice-backdrop" />
+  return <Backdrop className="choice-backdrop" onPointerDown={swallowTap} />
+}
+
+// The whole tap on the layer only closes: WebKit's touch adjustment can send its mouse events and click to the nearest
+// option a few px away, which would pick it. They are dropped, up to the tap's click, unless they hit the layer itself.
+const tapEvents = ['mousedown', 'mouseup', 'click']
+function swallowTap() {
+  const swallow = (event: Event) => {
+    if (event.type === 'click') done()
+    if ((event.target as Element).closest?.('.choice-backdrop')) return
+    event.preventDefault()
+    event.stopImmediatePropagation()
+  }
+  const done = () => {
+    clearTimeout(timer)
+    for (const type of tapEvents) window.removeEventListener(type, swallow, true)
+  }
+  for (const type of tapEvents) window.addEventListener(type, swallow, true)
+  // A pointerdown with no click (a drag, a cancelled touch) stops swallowing soon.
+  const timer = setTimeout(done, 1000)
 }
 
 function MenuFrame({ label, trigger, note, children }: { label: string; trigger: ReactElement; note?: ReactNode; children: ReactNode }) {
@@ -287,6 +307,8 @@ export function Popover({ label, trigger, side = 'bottom', initialFocusId, child
       <DismissLayer of={BasePopover.Backdrop} />
       <BasePopover.Positioner className="choice-positioner" side={side} sideOffset={4} align="start" collisionPadding={8}>
         <BasePopover.Popup className="choice-popup choice-pop" aria-label={label} initialFocus={initialFocusId ? () => document.getElementById(initialFocusId) : undefined} finalFocus={() => {
+          // Closed by another layer that took focus (the palette, through closePopups): focus stays there.
+          if (document.activeElement?.closest(modalSelector)) return false
           const to = focusTo.current?.()
           to?.scrollIntoView({ block: 'nearest' })
           return to ?? true
