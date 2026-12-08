@@ -1,6 +1,7 @@
 // After `bun run build`, run `node check/pending-focus.mjs [shots-dir]`. Starts and stops its own Vite preview.
 // A slow route shows the pending skeleton, which hides the current page. Focus inside that page moves to the
 // skeleton's heading, then to the new page's heading on commit; focus outside the page (shell, nav) stays put.
+// The palette's close returns focus to its opener; Back/Forward and a slow board load end on the page heading.
 import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -15,6 +16,16 @@ const services = {
   services: [{ name: 'tasks', route: '/tasks', health: { state: 'up', latency_ms: 1, detail: null }, schedule: [] }],
 }
 const empty = { items: [], next_cursor: null, has_more: false, total: 0, limit: 50, offset: 0, events: [], next: null, sources: [], kinds: {} }
+const now = '2026-12-07T12:00:00Z'
+const board = 'a'.repeat(32)
+const boardTitle = 'focus board'
+const presence = { presence_id: 'focus', actor: { kind: 'human', name: 'focus', login: null }, connected: false, status: 'editing', focus: [], target: null }
+const boards = {
+  '/board/api/boards': { items: [{ id: board, title: boardTitle, revision: 0, updated_at: now }], total: 1, limit: 50, offset: 0 },
+  [`/board/api/boards/${board}/scene`]: { id: board, title: boardTitle, revision: 0, cursor: 0, updated_at: now, elements: [], tombstones: [], presence: [] },
+  [`/board/api/boards/${board}/presence`]: { presence_id: 'focus', cursor: 0, presence },
+  [`/board/api/boards/${board}/presence/focus`]: {},
+}
 const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url)), preview: { host: '127.0.0.1', port: 0 } })
 const base = `http://127.0.0.1:${server.httpServer.address().port}`
 
@@ -39,11 +50,29 @@ try {
         let slow = false
         await context.route('**/api/**', async (route) => {
           const { pathname } = new URL(route.request().url())
-          if (route.request().method() !== 'GET') return route.abort()
+          // The open board's presence is its only write.
+          if (route.request().method() !== 'GET' && !pathname.startsWith(`/board/api/boards/${board}/presence`)) return route.abort()
           if (pathname === '/api/services') return route.fulfill({ json: services })
           if (slow) await new Promise((resolve) => setTimeout(resolve, loader))
-          return route.fulfill({ json: pathname === '/tasks/api/changes' ? { items: [], next_cursor: 0, has_more: false } : empty })
+          return route.fulfill({ json: boards[pathname] ?? (pathname === '/tasks/api/changes' ? { items: [], next_cursor: 0, has_more: false } : empty) })
         })
+        // A cold page chunk is what makes a route without a loader (the board editor) show the skeleton.
+        await context.route('**/assets/*.js', async (route) => {
+          if (slow) await new Promise((resolve) => setTimeout(resolve, loader))
+          return route.continue()
+        })
+        // The board's live stream: one snapshot, then open until the page leaves.
+        await context.addInitScript(({ board, title }) => {
+          const fetchRequest = window.fetch
+          window.fetch = (url, options) => {
+            if (!String(url).startsWith(`/board/api/boards/${board}/watch?`)) return fetchRequest(url, options)
+            return Promise.resolve(new Response(new ReadableStream({ start(controller) {
+              controller.enqueue(new TextEncoder().encode(`event: snapshot\ndata: ${JSON.stringify({ cursor: 0, title, presence: [] })}\n\n`))
+              options.signal.addEventListener('abort', () => controller.close(), { once: true })
+            } }), { headers: { 'Content-Type': 'text/event-stream' } }))
+          }
+        }, { board, title: boardTitle })
+        await context.addInitScript(`window.focused = ${focused}`)
         const page = await context.newPage()
         const label = `${engine.name()} ${width}${touch ? ' touch' : ''}`
         const run = async (name, start, act, expectDuring, expectAfter) => {
@@ -89,6 +118,57 @@ try {
             await page.keyboard.press('Enter')
           }
         }, touch ? /^shell button "go to a page or search"$/ : /^shell a "activity"$/)
+        // Without a skeleton: the focus that stays once the route and the page have settled.
+        const rest = async (name, expected) => {
+          await page.waitForFunction((source) => new RegExp(source).test(window.focused()), expected.source, { timeout: 3000 }).catch(() => {})
+          await page.waitForTimeout(300)
+          const after = await page.evaluate(() => window.focused())
+          results.push({ case: `${label} ${name}`, after })
+          if (!expected.test(after)) failures.push(`${label} ${name}: focus is ${after}`)
+        }
+        const palette = page.getByRole('dialog', { name: 'go to a page or search' })
+        const openPalette = async () => {
+          await page.getByRole('link', { name: 'open /tasks' }).focus()
+          await page.keyboard.press(await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta+k' : 'Control+k'))
+          await page.getByRole('combobox', { name: 'page or search text' }).and(page.locator(':focus')).waitFor()
+        }
+        // The palette's own close returns focus to the element that opened it.
+        slow = false
+        await page.goto(base + '/?id=tasks')
+        await openPalette()
+        await page.keyboard.press('Escape')
+        await palette.waitFor({ state: 'detached' })
+        await rest('palette escape', /^page a "open \/tasks"$/)
+        // The palette's pick closes it first: focus goes back into the page, so the skeleton then holds it.
+        await run('palette pick', '/?id=tasks', async () => {
+          await openPalette()
+          await page.keyboard.type('activity')
+          await page.getByRole('option', { name: /^activity/ }).waitFor()
+          await page.keyboard.press('Enter')
+        }, /^skeleton h1 "activity"$/, /^page h1 "activity"$/)
+        // Back and Forward to another page end on its heading, slow or not.
+        slow = false
+        await page.goto(base + '/activity')
+        await page.locator('#site-nav a[href="/tasks"]').evaluate((link) => link.click())
+        await page.waitForURL('**/tasks')
+        await rest('push', /^page h1 "tasks"$/)
+        slow = true
+        await page.goBack()
+        await rest('slow back', /^page h1 "activity"$/)
+        slow = false
+        await page.goForward()
+        await rest('forward', /^page h1 "tasks"$/)
+        // The board editor's chunk loads on first use; its title and canvas mount after the scene loads.
+        await run('slow board', '/board', async () => {
+          await page.getByRole('link', { name: boardTitle }).focus()
+          await page.keyboard.press('Enter')
+        }, /^skeleton h1 "board"$/)
+        // Then the editor's own loading view holds focus until the scene arrives; the canvas may take it from the title.
+        await page.locator('.board-loading').waitFor()
+        await rest('board loading', /^page h1 "board"$/)
+        await page.locator('.board-editor').waitFor()
+        await rest('board loaded', /^page (h1 "focus board"|div .*Drawing canvas")$/)
+        slow = false
         await context.close()
       }
     } finally {

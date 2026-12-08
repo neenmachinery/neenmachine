@@ -60,13 +60,15 @@ type Props = {
   description?: ReactNode
   intent?: 'default' | 'danger'
   initialFocus?: 'first' | 'cancel' | RefObject<HTMLElement | null>
+  // Default: Base UI returns focus to the element focused before open. A function moves focus itself.
+  finalFocus?: () => false
   busy?: boolean
   closeLabel?: string
   className?: string
   children: (cancel: ReactNode, complete: (afterClose?: () => void) => void) => ReactNode
 }
 
-export function Dialog({ open, onOpenChange, title, description, intent, initialFocus = 'first',
+export function Dialog({ open, onOpenChange, title, description, intent, initialFocus = 'first', finalFocus,
   busy = false, closeLabel = 'cancel', className = '', children }: Props) {
   const cancel = useRef<HTMLButtonElement>(null)
   const [closing, setClosing] = useState(false)
@@ -108,7 +110,7 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
         onKeyUp={(event) => {
           if (event.key === 'Tab' && !event.currentTarget.ownerDocument.activeElement?.matches(mediaControls)) setEdges(event.currentTarget, -1)
         }}
-        initialFocus={intent === 'danger' || initialFocus === 'cancel' ? cancel : initialFocus === 'first' ? true : initialFocus}>
+        initialFocus={intent === 'danger' || initialFocus === 'cancel' ? cancel : initialFocus === 'first' ? true : initialFocus} finalFocus={finalFocus}>
         {edge(true)}
         <Base.Title className="dialog-title">{title}</Base.Title>
         {description && <Base.Description render={<div />}>{description}</Base.Description>}

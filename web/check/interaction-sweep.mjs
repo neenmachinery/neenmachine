@@ -228,10 +228,14 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
   await closeWithEscape(page, palette)
 
   if (matrix.coarse) {
+    const menu = modal(page, 'main')
     await page.getByRole('button', { name: 'open menu' }).click()
-    await page.getByRole('navigation', { name: 'main' }).getByRole('link', { name: 'tasks' }).waitFor()
+    // Base UI moves focus into the sheet a frame after it opens; a Tab before that starts from the opener behind it.
+    await focused(menu.getByRole('link', { name: 'home' }))
+    await page.locator('.dialog[data-open]:not([data-starting-style])').evaluate((node) => Promise.all(node.getAnimations().map((animation) => animation.finished)))
     await inspect(page, `${label} navigation menu`, matrix.minimum, tabKey)
-    await page.keyboard.press('Escape')
+    // The scroll lock lasts until the sheet's exit ends; later dismiss checks compare against the unlocked page.
+    await closeWithEscape(page, menu)
   } else {
     await page.getByRole('button', { name: 'keyboard shortcuts' }).click()
     await page.getByRole('dialog', { name: 'keyboard shortcuts' }).waitFor()
