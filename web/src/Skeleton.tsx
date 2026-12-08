@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { type ReactNode, useLayoutEffect, useRef } from 'react'
 import { PageHeader, useFinderColumns } from './ui'
 import './skeleton.css'
 
@@ -49,9 +49,18 @@ export function SkeletonBody({ shape, search = '', status = 'loading…' }: { sh
 export function SkeletonPage({ name, shape, search, actions, pending, status = `loading ${name}…`, error }: {
   name: string; shape: Shape; search?: string; actions?: ReactNode; pending?: boolean; status?: string; error?: ReactNode
 }) {
-  return <main className={`skeleton-page${pending ? ' route-pending' : ''}${shape === 'tasks' ? ' tasks' : shape === 'finder' ? ' artifacts' : ''}`}>
+  const main = useRef<HTMLElement>(null)
+  // The pending skeleton hides the page it replaces (skeleton.css). Focus held in that page moves to this heading, not
+  // the body; the shell moves it on to the new page's heading at commit. Focus in the shell stays put.
+  useLayoutEffect(() => {
+    const skeleton = main.current!
+    const held = document.activeElement
+    if (!pending || !held || !skeleton.parentElement!.contains(held) || skeleton.contains(held)) return
+    skeleton.querySelector('h1')!.focus({ preventScroll: true })
+  }, [pending])
+  return <main ref={main} className={`skeleton-page${pending ? ' route-pending' : ''}${shape === 'tasks' ? ' tasks' : shape === 'finder' ? ' artifacts' : ''}`}>
     <title>{`${name} · neenmachine`}</title>
-    <PageHeader title={name}>
+    <PageHeader title={name} focusable={pending}>
       {actions ?? <>
         {shape === 'tasks' && <div className="tasks-views skeleton-actions" aria-hidden="true"><i /><i /><i /></div>}
         {shape === 'finder' && <div className="artifact-search skeleton-actions" aria-hidden="true"><i /></div>}
