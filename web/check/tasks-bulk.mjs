@@ -74,6 +74,11 @@ async function focusPaths(engine, type) {
     const box = [...document.querySelectorAll('.tasks-tickets .rows [data-id]')].find(row => row.textContent.startsWith(name))?.getBoundingClientRect()
     return box ? box.top >= list.top && box.bottom <= list.bottom : 'not mounted'
   }, `UX-${n}`)
+  // Waits until a wheel scroll has stopped moving the list.
+  const scrolledStill = () => page.waitForFunction(() => new Promise(resolve => {
+    const list = document.querySelector('.tasks-tickets .list-column'), top = list.scrollTop
+    setTimeout(() => resolve(list.scrollTop === top), 150)
+  }))
   let left = 0
   const paths = [
     // Row 30 is past the first window: the list scrolls to it once the tickets and the lazy virtual list load.
@@ -166,11 +171,13 @@ async function focusPaths(engine, type) {
       for (let i = 0; i < 4; i++) await page.mouse.wheel(0, 1500)
       await page.waitForFunction(() => document.querySelector('.tasks-tickets .list-column').scrollTop > 1000)
       await row(5).waitFor({ state: 'detached' })
+      await scrolledStill()
       await page.keyboard.press('j')
     }],
     ['Tab after the focused row scrolled away', 6, async () => {
       for (let i = 0; i < 4; i++) await page.mouse.wheel(0, 1500)
       await row(6).waitFor({ state: 'detached' })
+      await scrolledStill()
       await page.keyboard.press('Tab')
     }],
     // A status edit moves the open ticket to the in-progress group at the top, out of the window: closing still finds it.
@@ -391,12 +398,17 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         held = delay()
         const start = performance.now()
         await choosePriority()
-        await page.getByRole('status').getByText('applying changes to 200 tickets.', { exact: true }).waitFor()
-        assert.equal(await labelOf(200), 'urgent')
+        // The rows change at apply, while the dialog is still closing.
+        const atApply = await page.waitForFunction(() => {
+          const link = [...document.querySelectorAll('.tasks-tickets a[data-id]')].find(node => node.textContent.startsWith('UX-200'))
+          return link?.parentElement.querySelector('.tasks-priority')?.textContent === 'urgent' && { dialog: !!document.querySelector('.tasks-bulk-dialog') }
+        }).then(handle => handle.jsonValue())
         const optimistic = Math.round(performance.now() - start)
+        await page.getByRole('status').getByText('applying changes to 200 tickets.', { exact: true }).waitFor()
         assert.equal(batches.length, 1)
         assert.equal(batches[0].length, 200)
         // A dimmed action is inert while the write is pending (force: Playwright waits for aria-disabled to clear).
+        await page.getByRole('dialog').waitFor({ state: 'detached' })
         await button(touch ? 'edit' : 'status').click({ force: true })
         assert.equal(await page.getByRole('dialog').count(), 0, 'pending bulk action opens nothing')
         held.release()
@@ -451,7 +463,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           }
         }
         assert.deepEqual(errors, [])
-        console.log(`${engine}/${width}/${colorScheme}: rows=1000 selected=200 transition=${trail.join('→')} mounted=${visible} row=${height}px min-target=${Math.min(...target.map(([w, h]) => Math.min(w,h)))}px optimistic=${optimistic}ms (includes chooser interaction); conflict rollback + reload-reapply + Escape layers; no unexpected errors`)
+        console.log(`${engine}/${width}/${colorScheme}: rows=1000 selected=200 transition=${trail.join('→')} mounted=${visible} row=${height}px min-target=${Math.min(...target.map(([w, h]) => Math.min(w,h)))}px optimistic=${optimistic}ms (includes chooser interaction, dialog still shown: ${atApply.dialog}); conflict rollback + reload-reapply + Escape layers; no unexpected errors`)
       } finally { held?.release(); await page.close() }
     }
   } finally { await browser.close() }

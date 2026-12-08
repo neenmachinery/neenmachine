@@ -69,9 +69,12 @@ function useRowLocator(ids: readonly string[], list: RefObject<HTMLElement | nul
   const [attached, setAttached] = useState(false)
   const attach = useCallback((handle: VirtuosoHandle | null) => { virtual.current = handle; setAttached(!!handle) }, [])
   const row = (id: string) => list.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)
+  // Scrolls a virtual row into view, then runs `done` once the row is mounted (the list can render it a few frames later).
   const reveal = (id: string, done: () => void) => {
     const index = ids.indexOf(id)
-    if (index >= 0) virtual.current?.scrollIntoView({ index, done: () => requestAnimationFrame(done) })
+    let frames = 30
+    const mounted = () => { if (row(id)) done(); else if (frames-- > 0) requestAnimationFrame(mounted) }
+    if (index >= 0) virtual.current?.scrollIntoView({ index, done: () => requestAnimationFrame(mounted) })
   }
   // Scrolls the item's row into view without focus: now, or once the item is listed and its virtual list exists (a deep link
   // opens before both). On a phone the list scrolls under the sheet, so the row is in place when the sheet closes.
