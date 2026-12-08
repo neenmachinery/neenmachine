@@ -6,7 +6,7 @@ import { useUrlSearch } from '../useUrlSearch'
 import { Button, Glyph, Icon, ignoreHotkey, PageHeader, SearchField } from '../ui'
 import { Publication } from './pagePublication'
 import { pageLink } from './pagesApi'
-import { pagesOffline, usePages, type LibraryState, type ReaderState } from './pagesQuery'
+import { pagesOffline, readerState, usePages, type LibraryState } from './pagesQuery'
 
 // Old links opened a page in a side panel with `?id=`; the reader at /pages/:id is the only way to open one now.
 // The old entry is replaced, so back from the reader does not land on it and redirect again.
@@ -18,9 +18,10 @@ export function loader({ request }: LoaderFunctionArgs) {
 export function Component() {
   const navigate = useNavigate()
   const location = useLocation()
-  const here = location.pathname + location.search
   const focus = (location.state as LibraryState | null)?.focus
   const [search, setSearch] = useUrlSearch({ drop: [] })
+  // From the search box, not the URL: the URL takes the latest search 250 ms after the last key.
+  const here = location.pathname + (search ? `?${new URLSearchParams({ q: search })}` : '')
   const [publishing, setPublishing] = useState(false)
   const publish = useRef<HTMLButtonElement>(null)
   const list = useRef<HTMLDivElement>(null)
@@ -57,7 +58,7 @@ export function Component() {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     event.preventDefault()
     void Promise.resolve(navigate(here, { replace: true, state: { focus: id } satisfies LibraryState }))
-      .then(() => navigate(pageLink(id), { state: { library: here } satisfies ReaderState }))
+      .then(() => navigate(pageLink(id), { state: readerState(here) }))
   }
 
   return <main className="pages">
@@ -80,6 +81,6 @@ export function Component() {
       {!!query.data?.length && !items.length && <div className="empty-state"><p>no matching pages.</p>
         <button type="button" className="button" onClick={() => setSearch('')}>clear search</button></div>}
     </div>
-    {publishing && <Publication command={{ action: 'publish' }} onClose={() => setPublishing(false)} onSaved={page => void navigate(pageLink(page.id), { state: { library: here } satisfies ReaderState })} />}
+    {publishing && <Publication command={{ action: 'publish' }} onClose={() => setPublishing(false)} onSaved={page => void navigate(pageLink(page.id), { state: readerState(here) })} />}
   </main>
 }

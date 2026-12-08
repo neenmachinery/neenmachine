@@ -31,7 +31,7 @@ export function PublicationFile({ file, previous, onFile, disabled }: {
         if (!disabled) choose(event.dataTransfer.files)
       }}><Glyph name="upload" />{file ? 'choose a different file' : 'choose an HTML or ZIP file'}</button>
     {error && <p className="form-error" role="alert">{error}</p>}
-    {file ? <p className="publication-file" role="status"><Glyph name="html" /><strong>{file.name}</strong><span className="muted">selected</span></p>
+    {file ? <p className="publication-file" role="status"><Glyph name={/\.zip$/i.test(file.name) ? 'other' : 'html'} /><strong>{file.name}</strong><span className="muted">selected</span></p>
       : previous ? <p role="status">reselect {previous}. the draft saved its name, not the file.</p> : <p className="muted">or drop one file on the choose button.</p>}
   </>
 }

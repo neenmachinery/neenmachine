@@ -119,20 +119,24 @@ function InteractivePagePreview({ name, src, source }: { name: string; src: stri
   )
 }
 
-// The frame shows at once: text that arrived reads while images and media still load. A frame still loading after
-// 15 s keeps loading under a quiet hint; a failed load fires `load` too, with the browser's error in the frame.
+// The frame shows at once: text that arrived reads while images and media still load. A frame not loaded after
+// 1.5 s keeps loading under a quiet hint with retry; a failed load fires `load` too, with the browser's error in the frame.
 export function HtmlFrame({ title, src }: { title: string; src: string }) {
+  const [attempt, setAttempt] = useState(0)
   const [state, setState] = useState<'loading' | 'slow' | 'loaded'>('loading')
   useEffect(() => {
-    const timeout = window.setTimeout(() => setState(current => current === 'loading' ? 'slow' : current), 15_000)
+    const timeout = window.setTimeout(() => setState(current => current === 'loading' ? 'slow' : current), 1_500)
     return () => window.clearTimeout(timeout)
-  }, [])
+  }, [attempt])
+  const retry = () => { setState('loading'); setAttempt(attempt + 1) }
 
   return (
     <div className="html-preview-frame">
       {/* `*`: WebKit does not match the default 'src' allowlist to the sandboxed frame's opaque origin. */}
-      <iframe src={src} title={title} sandbox="allow-scripts" allow="fullscreen *" onLoad={() => setState('loaded')} />
-      {state === 'slow' && <p className="html-frame-hint" role="status">still loading · <a href={src} target="_blank" rel="noopener noreferrer">open in new tab</a></p>}
+      <iframe key={attempt} src={src} title={title} sandbox="allow-scripts" allow="fullscreen *" onLoad={() => setState('loaded')} />
+      {state === 'slow' && <div className="html-frame-hint" role="status"><span>loading…</span>
+        <button type="button" className="button ghost" onClick={retry}>retry</button>
+        <a className="button ghost" href={src} target="_blank" rel="noopener noreferrer">open in new tab</a></div>}
     </div>
   )
 }
