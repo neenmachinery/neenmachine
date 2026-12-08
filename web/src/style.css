@@ -1520,7 +1520,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .page-cover[data-kind="report"] { --kind-tone: #0f766e; }
 .page-cover:not([data-kind="page"]):has(> .page-cover-fallback) { background: color-mix(in srgb, var(--kind-tone) 9%, var(--bg-group)); }
 /* Loading: the shelf's shape in quiet blocks, so the cards do not jump in. A card has a block per line of a typical
-   card (title, two subtitle lines, meta, tags), each on its loaded line height. */
+   card (title, two subtitle lines, meta, tags), each on its loaded line height (a tag chip is 18px plus its border). */
 .page-skeleton i { display: block; --bar: linear-gradient(var(--line-soft), var(--line-soft)); }
 .page-skeleton .row { align-items: center; gap: 16px; min-height: var(--row-height); padding-inline: var(--gutter); }
 .page-skeleton .row i { width: 70%; height: 10px; border-radius: var(--radius-control); background: var(--line-soft); }
@@ -1528,14 +1528,15 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .page-skeleton .page-card i { height: 1lh; background: var(--bar) 0 50% / 70% 10px no-repeat; }
 .page-skeleton i.page-card-subtitle { height: 2lh; background: var(--bar) 0 25% / 90% 8px no-repeat, var(--bar) 0 75% / 60% 8px no-repeat; }
 .page-skeleton i.page-meta { background-size: 40% 8px; }
-.page-skeleton i.page-tags { width: 48px; height: 18px; border-radius: var(--radius-control); background: var(--line-soft); }
+.page-skeleton i.page-tags { width: 48px; height: 20px; border-radius: var(--radius-control); background: var(--line-soft); }
 .page-card-title { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
 .page-card-subtitle { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--muted); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
 .page-meta { display: flex; flex-wrap: wrap; gap: 0 6px; color: var(--muted); font-size: 12px; white-space: nowrap; }
 .page-meta > * + *::before { content: '·'; margin-right: 6px; color: var(--faint); }
 .page-card .page-meta { margin-top: 2px; }
 .page-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
-.page-tag, .page-tag-more { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: var(--radius-control); font-size: 11px; font-weight: 500; }
+/* A long tag is cut to the card's width, not wrapped inside its chip. */
+.page-tag, .page-tag-more { box-sizing: border-box; max-width: 100%; height: 20px; padding: 0 6px; overflow: hidden; border-radius: var(--radius-control); font-size: 11px; font-weight: 500; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
 .page-tag { border: 1px solid var(--line-soft); color: var(--muted); }
 .page-tag-more { color: var(--faint); }
 @media (hover: hover) {
