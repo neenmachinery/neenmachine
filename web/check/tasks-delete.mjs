@@ -157,15 +157,13 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         ]) {
           await go(`${base}${list}&id=${encodeURIComponent(id)}`)
           await trashButton.waitFor()
-          // The URL names a ticket by key; its row carries the ticket's id.
-          const row = label === 'ticket' ? (await tasks(`/tickets/${id}`)).id : id
-          await page.locator(`main .rows [data-id="${row}"]`).waitFor()
+          await page.locator(`main .rows [data-id="${id}"]`).waitFor()
           const before = await rowIds()
-          const at = before.indexOf(row)
+          const at = before.indexOf(id)
           const next = before[at + 1] ?? before[at - 1]
           await target(trashButton)
           await press(trashButton)
-          await page.locator(`main .rows [data-id="${row}"]`).waitFor({ state: 'detached' })
+          await page.locator(`main .rows [data-id="${id}"]`).waitFor({ state: 'detached' })
           assert.ok(!new URL(page.url()).searchParams.has('id'), `${mode} ${label}: panel stays open`)
           await focusedAt(`main .list-column .rows [data-id="${next}"]`, `${label} delete`)
           await rows()
@@ -174,19 +172,17 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           await overflow()
           await shot(`${label}-trashed`)
           await undo(text, label)
-          await page.locator(`main .rows [data-id="${row}"]`).waitFor()
-          await focusedAt(`main .list-column .rows [data-id="${row}"]`, `${label} undo`)
+          await page.locator(`main .rows [data-id="${id}"]`).waitFor()
+          await focusedAt(`main .list-column .rows [data-id="${id}"]`, `${label} undo`)
           assert.deepEqual(await rowIds(), before, `${mode} ${label}: restored order`)
           await rows()
           // Again, then back from the Trash view.
           await go(`${base}${list}&id=${encodeURIComponent(id)}`)
-          // Virtual ticket rows mount a frame after the list: wait for the row, so its detach below is the trash.
-          await page.locator(`main .rows [data-id="${row}"]`).waitFor()
           await press(trashButton)
-          await page.locator(`main .rows [data-id="${row}"]`).waitFor({ state: 'detached' })
+          await page.locator(`main .rows [data-id="${id}"]`).waitFor({ state: 'detached' })
           await restoreFromTrash(await lastBatch(label, entry.root_id), label)
           await go(`${base}${list}`)
-          await page.locator(`main .rows [data-id="${row}"]`).waitFor()
+          await page.locator(`main .rows [data-id="${id}"]`).waitFor()
         }
 
         // A ticket trashed elsewhere while its panel shows was on screen, so the panel says where it went; a link that

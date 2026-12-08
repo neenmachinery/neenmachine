@@ -1,18 +1,15 @@
 import { bulkLimit, type BulkEdit, ticketBulkChange, useTicketPages } from './tasksQuery'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Dialog, openDialog } from '../Dialog'
-import { type RefObject, useMemo, useRef, useState } from 'react'
+import { type RefObject, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
-import { ListDetail, ListMore, loadVirtualRows } from '../ListDetail'
+import { ListDetail, ListMore } from '../ListDetail'
 import { Ago } from '../Time'
 import { Button, Glyph, Input, Select } from '../ui'
 import { type Arc, type Doc, failure, get, isArc, isDoc, isPage, isProject, parseLabels, projectPath, type Page, type Priority, type Project, type Status, type Ticket, type TicketSummary, type TrashEntry } from './tasksApi'
 import { NEW, validLabel, statusName, type Filters, StatusGlyph, plural, statusOptions, priorityOptions } from './tasksFilters'
 import { ProjectForm, TicketForm, DocForm, InTrashOrWrongLink } from './tasksForms'
 import { ProjectPanel, TicketPanel, DocPanel } from './tasksPanels'
-
-// The tickets queue is virtual: its list loads with this module, before its first page arrives.
-void loadVirtualRows()
 
 // The loader's first page, then the "more" pages added here until the next load.
 function usePaging<T extends { id: string }>(first: Page<T> | null, path: string, valid: (body: any) => boolean) {
@@ -74,12 +71,21 @@ export function Projects({ data, path, q, backFocus, onCreated, onDeleted, onCha
 export function Tickets({ path, filters, projects, arcs, anchor, backFocus, onCreated, onDeleted, onChanged }:
   { path: string; filters: Filters; projects: Project[]; arcs?: Arc[]; anchor: RefObject<{ id: string; top: number } | null> } & ListActions<Ticket>) {
   const paging = useTicketPages(path)
-  const rows = paging.items
+  const box = useRef<HTMLDivElement>(null)
+  // Tickets are selected by their human key, so `?id=NM-12` opens even when NM-12 is not loaded.
+  // Pages arrive in queue order (status group, most urgent, newest), so new rows append below the reader.
+  const rows = useMemo(() => paging.items.map((ticket) => ({ ...ticket, id: ticket.key })), [paging.items])
+  const rowAt = (id: string) => box.current?.querySelector<HTMLElement>(`.rows [data-id="${CSS.escape(id)}"]`)
+  useLayoutEffect(() => {
+    // After `N updates`, the row that was first on screen returns to the same place (after ListDetail's own adjustment).
+    const list = box.current?.querySelector<HTMLElement>('.list-column')
+    const row = anchor.current && rowAt(anchor.current.id)
+    if (list && row) list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top - anchor.current!.top
+  }, [paging.items])
   const filtered = filters.arc || filters.status.length || filters.priority.length || filters.labels.some(validLabel) || filters.q
-  return (<div className="tasks-tickets">
-    <ListDetail items={rows} detailId={(ticket) => ticket.key} backLabel="back to tickets" backFocus={backFocus} group={(ticket) => statusName(ticket.queueStatus)}
-      scrollAnchor={anchor} loadNext={paging.hasMore && paging.more === 'idle' ? paging.loadMore : undefined}
-      selectionMode="multiple" openOnClick bulkActions={(ids) => <TicketBulk ids={ids} rows={rows} />}
+  return (<div ref={box} className="tasks-tickets">
+    <ListDetail items={rows} backLabel="back to tickets" backFocus={backFocus} group={(ticket) => statusName(ticket.queueStatus)}
+      selectionMode="multiple" openOnClick bulkActions={(keys) => <TicketBulk keys={keys} rows={paging.items} />}
       title={(ticket) => <><span className="tasks-key">{ticket.key}</span><span className="row-title">{ticket.title}</span></>}
       meta={(ticket) => <>
         <span className="tasks-ticket-scope">
@@ -131,11 +137,12 @@ function bulkEdit(action: BulkAction, value: string, remove: boolean, arcs: Arc[
 
 // One command for the whole selection: one request, one announcement, and on refusal one retry against fresh versions.
 // A phone shows one `edit` action (the dialog asks for the field), so the bar stays one row.
-function TicketBulk({ ids, rows }: { ids: ReadonlySet<string>; rows: TicketSummary[] }) {
+// The selection names rows by ticket key, as the list does.
+function TicketBulk({ keys, rows }: { keys: ReadonlySet<string>; rows: TicketSummary[] }) {
   const write = useMutation(ticketBulkChange(useQueryClient()))
   const [action, setAction] = useState<BulkAction | 'edit' | null>(null)
   const [notice, setNotice] = useState({ text: '', sequence: 0 })
-  const selected = rows.filter(({ id }) => ids.has(id))
+  const selected = rows.filter(({ key }) => keys.has(key))
   const allowed = selected.length > 0 && selected.length <= bulkLimit
   const start = (tickets: readonly TicketSummary[], edit: BulkEdit, reload = false) => {
     setNotice(({ sequence }) => ({ sequence: sequence + 1, text: `applying changes to ${plural(tickets.length, 'ticket')}.` }))
@@ -148,20 +155,20 @@ function TicketBulk({ ids, rows }: { ids: ReadonlySet<string>; rows: TicketSumma
         if (allowed && !write.isPending) openDialog(event, () => setAction(name))
       }}>{name}</Button>)}
     {!allowed && <p className="tasks-bulk-message">edit up to {bulkLimit} tickets at once.</p>}
-    {write.isError && <BulkFailure error={write.error} failed={write.variables.tickets} rows={rows} ids={ids}
+    {write.isError && <BulkFailure error={write.error} failed={write.variables.tickets} rows={rows} keys={keys}
       onRetry={(tickets) => start(tickets, write.variables.edit, true)} />}
     {action && <BulkDialog action={action} tickets={selected} onClose={() => setAction(null)} onApply={(edit) => start(selected, edit)} />}
   </>
 }
 
 // The retry is built from the failed request. A refused ticket that has since left this view is named, and the reapply covers the rest.
-function BulkFailure({ error, failed, rows, ids, onRetry }:
-  { error: Error; failed: readonly TicketSummary[]; rows: TicketSummary[]; ids: ReadonlySet<string>; onRetry: (tickets: readonly TicketSummary[]) => void }) {
+function BulkFailure({ error, failed, rows, keys, onRetry }:
+  { error: Error; failed: readonly TicketSummary[]; rows: TicketSummary[]; keys: ReadonlySet<string>; onRetry: (tickets: readonly TicketSummary[]) => void }) {
   const shown = new Set(rows.map(({ id }) => id))
   const gone = failed.filter(({ id }) => !shown.has(id))
   const rest = failed.filter(({ id }) => shown.has(id))
   // Offered only while the selection is still the failed request's rows in this view.
-  const retry = rest.length > 0 && rest.length === ids.size && rest.every(({ id }) => ids.has(id))
+  const retry = rest.length > 0 && rest.length === keys.size && rest.every(({ key }) => keys.has(key))
   return <div className="tasks-bulk-message">
     <span role="alert">{failure(error)}{gone.length > 0 && ` ${gone.map(({ key }) => key).join(', ')} ${gone.length === 1 ? 'is' : 'are'} no longer in the loaded rows.`}</span>
     {retry && <Button onClick={() => onRetry(rest)}>{gone.length ? `reapply to the other ${plural(rest.length, 'ticket')}` : 'reload and reapply'}</Button>}

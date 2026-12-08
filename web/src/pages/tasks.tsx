@@ -176,8 +176,7 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
   // and undo brings the row back and focus to it.
   const settle = () => Promise.all([refreshTickets(client), refreshRoute()])
   const deleted = (entry: TrashEntry) => {
-    // Project rows carry their key; ticket and doc rows carry their id.
-    const id = entry.root_type === 'project' ? entry.key : entry.root_id
+    const id = entry.key ?? entry.root_id
     // The refresh waits for the panel to close, so it does not read (or cancel a read of) the item it just moved.
     // Closing focuses the row; when the refresh removes it, ListDetail hands focus to the row that takes its place.
     afterClose.current = () => void settle()

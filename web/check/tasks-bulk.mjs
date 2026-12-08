@@ -7,7 +7,7 @@ assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/)
 const time = '2026-12-02T00:00:00Z'
 const author = { name: 'fixture', login: null }
 const audit = { created_at: time, updated_at: time, created_by: author, updated_by: author }
-const project = { id: 'a'.repeat(32), key: 'UX', name: 'virtual queue' }
+const project = { id: 'a'.repeat(32), key: 'UX', name: 'ticket queue' }
 const resource = { ...project, ...audit, description: '', archived: false, version: 1, ticket_count: 1000, open_ticket_count: 1000, doc_count: 0, arc_count: 0 }
 const make = (n) => ({ ...audit, project, number: n, id: n.toString(16).padStart(32, '0'), key: `UX-${n}`, title: `ticket ${n}`, status: 'todo',
   version: 1, priority: 'none', labels: [], body: '', links: [], arc: null, comment_count: 0 })
@@ -15,8 +15,7 @@ const delay = () => { let release; return { promise: new Promise(resolve => { re
 const display = (index) => `UX-${index} ticket ${index}`
 
 // Every ListDetail focus path in one table: each row acts, then names the ticket that must have focus (or, for a
-// deep link, be in view). The virtual list mounts only a window of rows, so each path must find its row by ticket, not
-// by URL key or mounted position.
+// deep link, be in view). Each path finds its row through ListDetail's row locator, by ticket.
 async function focusPaths(engine, type) {
   const browser = await type.launch()
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
@@ -74,11 +73,11 @@ async function focusPaths(engine, type) {
     const node = document.activeElement
     return node?.dataset.id === undefined ? node?.tagName : node.querySelector('.tasks-key')?.textContent
   })
-  // The row is mounted and wholly inside the list column.
+  // The row is wholly inside the list column.
   const inView = (name) => {
     const list = document.querySelector('.tasks-tickets .list-column')?.getBoundingClientRect()
     const box = [...document.querySelectorAll('.tasks-tickets .rows [data-id]')].find(row => row.textContent.startsWith(name))?.getBoundingClientRect()
-    return box && list ? box.top >= list.top && box.bottom <= list.bottom : 'not mounted'
+    return box && list ? box.top >= list.top && box.bottom <= list.bottom : 'not rendered'
   }
   const shown = (n) => page.evaluate(inView, `UX-${n}`)
   // Waits until a wheel scroll has stopped moving the list.
@@ -88,11 +87,10 @@ async function focusPaths(engine, type) {
   }))
   let left = 0, before
   const paths = [
-    // Row 30 is past the first window: the list scrolls to it once the tickets and the lazy virtual list load.
+    // Row 30 is below the fold: the list scrolls it into view once the tickets load.
     ['deep link to a far ticket', 30, async () => {
       await page.goto(`${base}/tasks?id=UX-30`)
       await button('back to tickets').waitFor()
-      await page.waitForFunction(`(${inView})('UX-30') === true`, null, { timeout: 2000 }).catch(() => {})
     }, shown],
     ['close of a deep-linked ticket', 30, async () => { await button('back to tickets').click() }],
     // Focus leaves the list and comes back to the last focused row, not the first.
@@ -170,40 +168,7 @@ async function focusPaths(engine, type) {
       await page.goBack()
       await page.waitForFunction(() => !new URL(location.href).searchParams.has('id'))
     }],
-    // A wheel scroll takes the focused row out of the virtual window: j and Tab still go on from it.
-    ['j after the focused row scrolled away', 6, async () => {
-      await row(5).focus()
-      await page.mouse.move(700, 450)
-      for (let i = 0; i < 4; i++) await page.mouse.wheel(0, 1500)
-      await page.waitForFunction(() => document.querySelector('.tasks-tickets .list-column').scrollTop > 1000)
-      await row(5).waitFor({ state: 'detached' })
-      await scrolledStill()
-      assert.ok(await scrollTop() > 1000 && await row(5).count() === 0, `${engine}: the list stays where the wheel left it`)
-      await page.keyboard.press('j')
-    }],
-    ['Tab after the focused row scrolled away', 6, async () => {
-      for (let i = 0; i < 4; i++) await page.mouse.wheel(0, 1500)
-      await row(6).waitFor({ state: 'detached' })
-      await scrolledStill()
-      await page.keyboard.press('Tab')
-    }],
-    // x and Enter from the list column act on the remembered row and bring focus back to it.
-    ['x after the focused row scrolled away', 6, async () => {
-      for (let i = 0; i < 4; i++) await page.mouse.wheel(0, 1500)
-      await row(6).waitFor({ state: 'detached' })
-      await scrolledStill()
-      await page.keyboard.press('x')
-      await page.getByRole('status').getByText('1 selected', { exact: true }).waitFor()
-    }],
-    ['Enter after the focused row scrolled away', 6, async () => {
-      await page.keyboard.press('x')
-      for (let i = 0; i < 4; i++) await page.mouse.wheel(0, 1500)
-      await row(6).waitFor({ state: 'detached' })
-      await scrolledStill()
-      await page.keyboard.press('Enter')
-      await opened(6)
-    }],
-    // A status edit moves the open ticket to the in-progress group at the top, out of the window: closing still finds it.
+    // A status edit moves the open ticket to the in-progress group at the top: closing finds its row there.
     ['close after a status edit moved the ticket', 40, async () => {
       await page.goto(`${base}/tasks?id=UX-40`)
       await button('back to tickets').waitFor()
@@ -212,16 +177,23 @@ async function focusPaths(engine, type) {
       await settle()
       await page.locator('.detail-panel').getByRole('button', { name: 'status todo', exact: true }).click()
       await page.getByRole('listbox', { name: 'status', exact: true }).getByRole('option', { name: 'in progress' }).click()
-      await page.waitForFunction(() => document.querySelector('.tasks-tickets .rows [data-id]') && !document.querySelector('.tasks-tickets .list-column [data-id="' + (40).toString(16).padStart(32, '0') + '"]'))
+      await page.waitForFunction(() => document.querySelector('.tasks-tickets .rows [data-id]')?.dataset.id === 'UX-40')
       await settle()
       await page.keyboard.press('Escape')
       await page.waitForFunction(() => !new URL(location.href).searchParams.has('id'))
     }],
-    // Another view replaces the list; Back mounts it again at the row that was first on screen, where it was.
+    // Another view replaces the list; Back shows it again at the row that was first on screen, where it was.
     ['Back from another view', 0, async () => {
-      for (const step of [1200, 1200, 317]) await page.mouse.wheel(0, step)
+      await page.mouse.move(700, 450)
+      for (const step of [400, 317]) await page.mouse.wheel(0, step)
       await scrolledStill()
       before = await firstRow()
+      // Rows line up with the column top at some offsets: move a little more, so the first row is cut.
+      if (Math.abs(before.top) <= 2) {
+        await page.mouse.wheel(0, 15)
+        await scrolledStill()
+        before = await firstRow()
+      }
       assert.ok(Math.abs(before.top) > 2, `${engine}: the wheel leaves the first row part hidden (${before.key} at ${before.top})`)
       await page.getByRole('link', { name: 'projects', exact: true }).click()
       await page.locator('.tasks-tickets').waitFor({ state: 'detached' })
@@ -234,66 +206,23 @@ async function focusPaths(engine, type) {
     }],
   ]
   try {
+    // Every row runs, in order, so one run names each path that fails (a later row can fail because an earlier one did).
+    const failures = []
     for (const [name, expected, act, check] of paths) {
-      await act()
-      await settle()
-      if (check) assert.equal(await check(expected), true, `${engine}: ${name} shows UX-${expected}`)
-      else {
-        // A row out of the window is revealed first, then focused.
-        await page.waitForFunction((key) => document.activeElement?.querySelector(':scope[data-id] .tasks-key')?.textContent === key, `UX-${expected}`, { timeout: 2000 }).catch(() => {})
-        assert.equal(await focused(), `UX-${expected}`, `${engine}: ${name} focuses UX-${expected}`)
-      }
+      try {
+        await act()
+        await settle()
+        if (check) assert.equal(await check(expected), true, `${engine}: ${name} shows UX-${expected}`)
+        else assert.equal(await focused(), `UX-${expected}`, `${engine}: ${name} focuses UX-${expected}`)
+      } catch (error) { failures.push(error.message.split('\n')[0]) }
     }
+    assert.deepEqual(failures, [])
     assert.deepEqual(errors, [])
     console.log(`${engine}: focus paths ${paths.map(([name]) => name).join(', ')}`)
   } finally { await browser.close() }
 }
 
-// The tickets list paints its rows within a frame or two of its first page, not after a Suspense reveal (about 330 ms).
-async function firstPaint(engine, type) {
-  const browser = await type.launch()
-  try {
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
-    page.setDefaultTimeout(8000)
-    await page.addInitScript(() => {
-      const fetch = window.fetch
-      window.fetch = async (...args) => {
-        const response = await fetch(...args)
-        if (String(args[0]).includes('/tasks/api/tickets?')) window.ticketsAt ??= performance.now()
-        return response
-      }
-      const frame = () => {
-        if (document.querySelector('.tasks-tickets .rows [data-id]')) window.rowsAt = performance.now()
-        else requestAnimationFrame(frame)
-      }
-      requestAnimationFrame(frame)
-    })
-    await page.route('**/api/**', async route => {
-      const url = new URL(route.request().url())
-      const reply = (json) => route.fulfill({ json })
-      switch (url.pathname) {
-        case '/api/services': return reply({ services: [] })
-        case '/tasks/api/projects': return reply({ items: [resource], limit: 50, offset: 0, total: 1 })
-        case '/tasks/api/views': return reply({ items: [], limit: 100, offset: 0, total: 0 })
-        case '/tasks/api/projects/UX/arcs': return reply({ items: [], limit: 50, offset: 0, total: 0 })
-        case '/tasks/api/changes': return reply({ items: [], next_cursor: 0, has_more: false, reset_required: false })
-        // Late enough that the route's modules are loaded first, as on a real load.
-        case '/tasks/api/tickets':
-          await new Promise(resolve => setTimeout(resolve, 300))
-          return reply({ items: Array.from({ length: 50 }, (_, i) => make(i + 1)), next_cursor: '50', has_more: true })
-      }
-      return route.abort()
-    })
-    await page.goto(`${base}/tasks`)
-    await page.waitForFunction(() => window.rowsAt !== undefined && window.ticketsAt !== undefined)
-    const gap = await page.evaluate(() => window.rowsAt - window.ticketsAt)
-    assert.ok(gap < 150, `${engine}: rows paint ${Math.round(gap)} ms after the tickets arrive (want under 150)`)
-    console.log(`${engine}: rows paint ${Math.round(gap)} ms after the tickets arrive`)
-  } finally { await browser.close() }
-}
-
 for (const [engine, type] of Object.entries({ chromium, webkit })) {
-  await firstPaint(engine, type)
   await focusPaths(engine, type)
   const browser = await type.launch()
   try {
@@ -403,14 +332,14 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
             assert(await scroller.evaluate(node => node.scrollTop) > 1000, `scroll stays down after page ${n / 50}`)
           }
           await scroll(1e7)
+          // A click that does not take focus, so the focused row stays row 2 while the page loads.
+          if (n < 1000) await button('show more').evaluate(node => node.click())
         }
         await loaded(1000)
         assert.equal(seen.size, 20)
         const last = row(1000)
         await scroll(1e7)
         await last.waitFor()
-        const visible = await page.locator('.tasks-tickets .rows li').count()
-        assert(visible < 60, `virtual rows mounted: ${visible}`)
         await scroll(0)
         await row(1).waitFor()
         // A fine pointer shows the bar only with a selection; touch keeps `select`.
@@ -444,11 +373,10 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           await row(1).focus()
           await page.keyboard.press('x')
         }
-        // Shift-click another logical endpoint after the anchor row has been recycled.
+        // Shift-click a row far below the anchor, scrolled out of view.
         const step = await row(1).locator('..').evaluate(node => node.getBoundingClientRect().height)
         await scroll(step * 194)
         await row(200).waitFor()
-        assert.equal(await row(1).count(), 0)
         await row(200).click({ modifiers: ['Shift'] })
         await selected(200)
         const bar = page.getByRole('group', { name: 'selection', exact: true })
@@ -545,7 +473,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           }
         }
         assert.deepEqual(errors, [])
-        console.log(`${engine}/${width}/${colorScheme}: rows=1000 selected=200 transition=${trail.join('→')} mounted=${visible} row=${height}px min-target=${Math.min(...target.map(([w, h]) => Math.min(w,h)))}px optimistic=${optimistic}ms (includes chooser interaction, dialog still shown: ${atApply.dialog}); conflict rollback + reload-reapply + Escape layers; no unexpected errors`)
+        console.log(`${engine}/${width}/${colorScheme}: rows=1000 selected=200 transition=${trail.join('→')} row=${height}px min-target=${Math.min(...target.map(([w, h]) => Math.min(w,h)))}px optimistic=${optimistic}ms (includes chooser interaction, dialog still shown: ${atApply.dialog}); conflict rollback + reload-reapply + Escape layers; no unexpected errors`)
       } finally { held?.release(); await page.close() }
     }
   } finally { await browser.close() }

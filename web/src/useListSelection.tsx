@@ -88,15 +88,8 @@ export function useListSelection(mode: Multiple | null, order: readonly string[]
   const keyDown = (event: KeyboardEvent, open: (id: string) => void, follow?: (id: string) => void) => {
     if (event.defaultPrevented || composing(event) || typing(event.nativeEvent) || underModal() || event.altKey) return
     const target = event.target as HTMLElement
-    const id = target.dataset.id ?? (target === event.currentTarget ? tabbable : undefined)
+    const id = target.dataset.id
     if (!id) return
-    // A key on the column (its row scrolled out of the window) acts on the list's tab stop and brings focus back to it.
-    const away = target === event.currentTarget && !row(id)
-    if (event.key === 'Tab' && !event.shiftKey && away) {
-      event.preventDefault()
-      focus(id)
-      return
-    }
     if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === 'a') {
       event.preventDefault()
       change({ type: 'loaded' })
@@ -106,7 +99,6 @@ export function useListSelection(mode: Multiple | null, order: readonly string[]
     if (event.key === 'Enter' && !selecting) {
       event.preventDefault()
       open(id)
-      if (away) focus(id)
       return
     }
     // Shift+J is `J`: letters match in lower case, named keys as they are.
@@ -114,7 +106,6 @@ export function useListSelection(mode: Multiple | null, order: readonly string[]
     if (key === 'x') {
       event.preventDefault()
       change({ type: 'row', id, toggle: true })
-      if (away) focus(id)
       return
     }
     const step = ({ ArrowDown: 1, j: 1, ArrowUp: -1, k: -1 } as Record<string, 1 | -1 | undefined>)[key]

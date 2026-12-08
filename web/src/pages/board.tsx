@@ -7,7 +7,7 @@ import { Link, useParams } from 'react-router'
 import { boardBlockedChords, shortcuts } from '../shortcuts'
 import { classifyScene, elbowNotice, imageNotice, invalidSceneNotice, linkNotice } from '../boardScene'
 import { Dialog, openDialog } from '../Dialog'
-import { ListMore, ListRows, mountedRows } from '../ListDetail'
+import { ListMore, ListRows } from '../ListDetail'
 import { Button } from '../ui'
 import { renderPng, type Change } from './boardApi'
 import { BoardSession } from './boardSession'
@@ -137,7 +137,7 @@ function BoardEditor({ id }: { id: string }) {
   }, [dark, view.peers, view.ready])
   // History items take focus (their undo button can be disabled), so a loaded older page moves focus to its first item.
   const historyList = useRef<HTMLOListElement>(null)
-  const operations = useMemo(() => mountedRows(() => historyList.current?.querySelectorAll<HTMLElement>(':scope > li') ?? []), [])
+  const operations = useCallback(() => historyList.current?.querySelectorAll<HTMLElement>(':scope > li') ?? [], [])
   const changeZoom = (value: number) => editor.current?.updateScene({ appState: { zoom: { value: value as never } }, captureUpdate: CaptureUpdateAction.NEVER })
   const showElements = (ids: string[]) => {
     const api = editor.current
