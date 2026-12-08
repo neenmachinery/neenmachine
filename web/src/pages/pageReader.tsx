@@ -1,6 +1,6 @@
 import { type ReactNode, type Ref, useEffect, useRef, useState } from 'react'
-import { Link, useLocation, useNavigate, useParams } from 'react-router'
-import { HtmlFrame } from '../ArtifactPreview'
+import { Link, useLocation, useNavigate, useNavigationType, useParams } from 'react-router'
+import { FrameLoading, HtmlFrame } from '../ArtifactPreview'
 import { notice } from '../notice'
 import { Time } from '../Time'
 import { size } from '../size'
@@ -14,19 +14,47 @@ import './pageReader.css'
 // Where back goes: the library entry the reader was opened from (with its search), else the library, focusing this page's row.
 type Back = { to: string; state: LibraryState }
 
+// Back to the library entry the reader was opened from, past any history the page's frame added (anchor jumps), so
+// browser back afterwards leaves the library instead of re-entering the reader. A deep link replaces itself with the
+// library. Without the Navigation API (or when that entry is gone, even mid-traversal) it opens the library as a new entry.
+function leave(navigate: ReturnType<typeof useNavigate>, reader: ReaderState | null, back: Back) {
+  const open = () => void navigate(back.to, { replace: !reader, state: back.state })
+  const entry = reader?.entry && 'navigation' in window ? navigation.entries().find(entry => entry.key === reader.entry) : undefined
+  if (!entry) return open()
+  const { committed, finished } = navigation.traverseTo(entry.key)
+  // An abort means the user navigated elsewhere meanwhile: do not push the library over that.
+  committed?.catch((error: unknown) => { if (!(error instanceof DOMException && error.name === 'AbortError')) open() })
+  // WebKit, after forward presses over the frame's stale entries, shows the library URL but keeps the reader's entry and
+  // state: write the library state onto it, so the library still focuses this page's row.
+  finished?.then(() => { if (navigation.currentEntry?.key !== entry.key) void navigate(back.to, { replace: true, state: back.state }) }, () => {})
+}
+
 // One published page, full width under one slim bar. The page runs in its sandboxed frame; this bar is the only app chrome.
 export function Component() {
   const { id = '' } = useParams()
   const navigate = useNavigate()
-  const back: Back = { to: (useLocation().state as ReaderState | null)?.library ?? '/pages', state: { focus: id } }
+  const location = useLocation()
+  const reader = location.state as ReaderState | null
+  const back: Back = { to: reader?.library ?? '/pages', state: { focus: id } }
+  const navigationType = useNavigationType()
   const { query, online } = usePages()
   const more = useRef<HTMLButtonElement>(null)
   const backButton = useRef<HTMLButtonElement>(null)
-  const goBack = () => void navigate(back.to, { state: back.state })
+  const heading = useRef<HTMLHeadingElement>(null)
+  const goBack = () => leave(navigate, reader, back)
   const [dialog, setDialog] = useState<{ action: 'replace' | 'revoke'; page: PublishedPage }>()
   // A revocation drops the page from the list before its dialog closes and the route changes; the reader keeps it until then.
   const [held, setHeld] = useState<PublishedPage>()
+  const [slow, setSlow] = useState(false)
+  // `reload page` mounts a new frame: the page loads again from the start.
+  const [reloads, setReloads] = useState(0)
   const page = query.data?.find(page => page.id === id) ?? held
+
+  // The shell focuses the heading after a link; a reload or back/forward into the reader focuses it here.
+  const shown = !!page
+  useEffect(() => {
+    if (shown && navigationType === 'POP' && document.activeElement === document.body) heading.current?.focus({ preventScroll: true })
+  }, [shown, navigationType, location.key])
 
   useEffect(() => {
     // Keys pressed inside the page's frame never reach the app; shift+tab from the frame reaches the back control.
@@ -50,35 +78,40 @@ export function Component() {
   const open = (action: 'replace' | 'revoke') => () => { more.current?.focus(); setHeld(page); setDialog({ action, page }) }
   return <main className="page-reader">
     <title>{`${page.title} · neenmachine`}</title>
-    <ReaderBar title={page.title} onBack={goBack} backRef={backButton}>
+    <ReaderBar title={page.title} onBack={goBack} backRef={backButton} headingRef={heading} cue={<FrameLoading slow={slow} />}>
       <a className="button page-reader-open" href={page.url} target="_blank" rel="noopener noreferrer" aria-label="open live page"><span>open<span className="page-reader-wide"> live page</span></span></a>
       <Menu label="page actions" trigger={<button ref={more} type="button" className="icon-button" aria-label="page actions" title="page actions"><Glyph name="more" /></button>}
         note={<span className="page-reader-note"><strong>{page.title}</strong><span className="page-reader-link" title={page.url}>{page.url}</span>
-          <span>updated <Time iso={page.updated_at} /> · {page.file_count} {page.file_count === 1 ? 'file' : 'files'} · {size(page.size)}</span>
+          <span>updated <Time iso={page.updated_at} />&nbsp;· {page.file_count}&nbsp;{page.file_count === 1 ? 'file' : 'files'} · {size(page.size)}</span>
           {!online && <span>{pagesOffline}</span>}</span>}>
         <button type="button" onClick={() => void copyText(page.url, 'cannot copy here. open this menu again and select the link under the actions.')}>copy link</button>
+        <button type="button" onClick={() => setReloads(reloads => reloads + 1)}>reload page</button>
         <button type="button" disabled={!online} onClick={open('replace')}>replace…</button>
         <button type="button" className="danger" disabled={!online} onClick={open('revoke')}>revoke…</button>
       </Menu>
     </ReaderBar>
-    {/* Shift+tab from the frame lands here and goes on to the back control; tab from the bar shows it as a way back. */}
-    <button type="button" className="button page-reader-skip" onClick={goBack} onFocus={event => { if (!event.relatedTarget) backButton.current?.focus() }}>back to pages</button>
-    <HtmlFrame key={page.updated_at} title={page.title} src={page.url} />
+    {/* Shift+tab from the frame lands here and goes on to the back control; tab from the bar shows it as a way out. */}
+    <button type="button" tabIndex={0} className="button page-reader-skip" onClick={goBack} onFocus={event => { if (!event.relatedTarget) backButton.current?.focus() }}>close page</button>
+    <HtmlFrame key={`${page.updated_at} ${reloads}`} title={page.title} src={page.url} onSlow={setSlow} />
     {dialog?.action === 'replace' && <Publication command={{ action: 'replace', page: dialog.page }} onClose={close} onSaved={() => {}} />}
     {dialog?.action === 'revoke' && <RevokePublication page={dialog.page} onClose={close} onRevoked={() => {
       notice.success('page revoked. its published link no longer works.')
-      void navigate(back.to, { replace: true })
+      goBack()
     }} />}
   </main>
 }
 
-// The way back is a button, not a link: Safari's Tab skips links by default.
-function ReaderBar({ title, onBack, backRef, loading, children }: { title: string; onBack: () => void; backRef?: Ref<HTMLButtonElement>; loading?: boolean; children?: ReactNode }) {
+// The way back is a button with tabIndex 0: Safari's default Tab skips links and buttons without one.
+// `cue` is a slow frame's FrameLoading, on the bar's bottom edge.
+function ReaderBar({ title, onBack, backRef, headingRef, loading, cue, children }: {
+  title: string; onBack: () => void; backRef?: Ref<HTMLButtonElement>; headingRef?: Ref<HTMLHeadingElement>; loading?: boolean; cue?: ReactNode; children?: ReactNode
+}) {
   return <header className="page-reader-bar">
-    <button ref={backRef} type="button" className="button ghost page-reader-back" aria-label="back to pages" title="back to pages (esc)" onClick={onBack}><span aria-hidden="true">←</span>pages</button>
+    <button ref={backRef} type="button" tabIndex={0} className="button ghost page-reader-back" aria-label="back to pages" title="back to pages (esc)" onClick={onBack}><span aria-hidden="true">←</span>pages</button>
     {/* No heading while loading: the shell moves focus to the page's heading once it shows. */}
-    {loading ? <p className="page-reader-title muted" role="status">{title}</p> : <h1 className="page-reader-title" title={title}>{title}</h1>}
+    {loading ? <p className="page-reader-title muted" role="status">{title}</p> : <h1 ref={headingRef} tabIndex={-1} className="page-reader-title" title={title}>{title}</h1>}
     {children}
+    {cue}
   </header>
 }
 

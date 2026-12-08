@@ -51,7 +51,7 @@ export function RevokePublication({ page, onClose, onRevoked }: {
 }
 
 export function Publication({ command, onClose, onSaved }: {
-  command: Command; onClose: () => void; onSaved?: (page: PublishedPage) => void
+  command: Command; onClose: () => void; onSaved?: (page: PublishedPage) => string | void
 }) {
   const navigate = useNavigate()
   const replace = command.action === 'replace' ? command.page : undefined
@@ -123,9 +123,9 @@ export function Publication({ command, onClose, onSaved }: {
       closeLabel={dirty ? 'close and keep draft' : 'cancel'} description={replace && <>replace the files for <strong>{replace.title}</strong>. the published link stays the same.
         a page.json title in the new files renames the page.</>}>
       {(cancel, complete) => <form onSubmit={event => submit(event, page => complete(() => {
-        notice.success(replace ? 'page replaced. the published link is unchanged.' : 'page published.')
-        if (onSaved) onSaved(page)
-        else void navigate(pageLink(page.id))
+        // The owner may add one sentence to the notice, for example why the library changed.
+        const note = onSaved ? onSaved(page) : void navigate(pageLink(page.id))
+        notice.success(`${replace ? 'page replaced. the published link is unchanged.' : 'page published.'}${note ? ` ${note}` : ''}`)
       }))}>
         {!online && <p role="status">{pagesOffline}</p>}
         {missing && <p role="alert">this page is no longer published. the replacement draft was not saved to the server.</p>}

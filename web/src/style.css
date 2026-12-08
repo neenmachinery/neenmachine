@@ -803,10 +803,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .html-preview-frame {
   position: relative; display: grid; height: clamp(15rem, 55dvh, 44rem); border: 1px solid var(--line-soft); border-radius: 4px;
 }
-.html-frame-hint {
-  position: absolute; right: 8px; bottom: 8px; margin: 0; padding: 4px 8px; border: 1px solid var(--line-soft); border-radius: 4px;
-  background: var(--bg-pop); color: var(--muted); font-size: 12px;
-}
+/* A slow frame's line lies on the box's top border. */
+.html-preview-frame > .frame-loading { top: -1px; right: -1px; left: -1px; border-radius: 4px 4px 0 0; }
 .preview .html-preview-frame > iframe { height: 100%; max-height: none; outline: none; border-radius: 3px; }
 .preview .html-preview-frame > iframe:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .preview pre {
@@ -1076,15 +1074,15 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 
 /* ==== artifacts ux round 2 (/artifacts, /artifacts/:id, toasts) ==== */
 
-/* A folder or search on its way: a thin moving line under the header; the old list dims after a beat. */
-.nav-progress { position: relative; z-index: 6; flex: none; height: 2px; margin-top: -2px; overflow: hidden; }
-.nav-progress::after {
+/* Something on its way: a thin moving line, laid on an edge by its owner (which places it), so it takes no room. */
+.progress-line { position: absolute; height: 2px; overflow: hidden; pointer-events: none; }
+.progress-line::after {
   content: ''; position: absolute; inset: 0 auto 0 0; width: 30%; background: var(--accent);
-  animation: nav-progress 1s ease-in-out infinite, nav-progress-in .15s .15s both;
+  animation: progress-line 1s ease-in-out infinite, progress-line-in .15s .15s both;
 }
-@keyframes nav-progress { from { translate: -100% 0; } to { translate: 340% 0; } }
-@keyframes nav-progress-in { from { opacity: 0; } }
-@media (prefers-reduced-motion: reduce) { .nav-progress::after { width: 100%; animation: nav-progress-in .15s .15s both; } }
+@keyframes progress-line { from { translate: -100% 0; } to { translate: 340% 0; } }
+@keyframes progress-line-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .progress-line::after { width: 100%; animation: progress-line-in .15s .15s both; } }
 
 /* Search everywhere: the folder path is cut at its start, so the nearest folder shows. */
 .cell.where { text-align: right; }
@@ -1608,6 +1606,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .publication .publication-drop { width: 100%; min-height: 64px; border: 1px dashed var(--line-strong); margin-bottom: 8px; }
 .publication-file { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .publication-file > strong { min-width: 0; }
+.publication .form-error { margin: 8px 0 12px; }
+.publication .form-error > :last-child { margin-bottom: 0; }
 /* The default title wraps as one piece, so a short name does not break at its hyphens; a name wider than the line still wraps. */
 .publication-default-title { overflow-wrap: anywhere; }
 .publish-limits { color: var(--muted); }
