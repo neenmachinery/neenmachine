@@ -172,6 +172,7 @@ async function focusPaths(engine, type) {
       await page.waitForFunction(() => document.querySelector('.tasks-tickets .list-column').scrollTop > 1000)
       await row(5).waitFor({ state: 'detached' })
       await scrolledStill()
+      assert.ok(await scrollTop() > 1000 && await row(5).count() === 0, `${engine}: the list stays where the wheel left it`)
       await page.keyboard.press('j')
     }],
     ['Tab after the focused row scrolled away', 6, async () => {
@@ -184,7 +185,7 @@ async function focusPaths(engine, type) {
     ['close after a status edit moved the ticket', 40, async () => {
       await page.goto(`${base}/tasks?id=UX-40`)
       await button('back to tickets').waitFor()
-      await row(40).waitFor()
+      await page.locator('.tasks-tickets .rows [data-id]').first().waitFor()
       await page.locator('.tasks-tickets .list-column').evaluate(node => { node.scrollTop = 1400 })
       await settle()
       await page.locator('.detail-panel').getByRole('button', { name: 'status todo', exact: true }).click()
