@@ -58,16 +58,29 @@ function BoardTitle({ title, rename, notices }: { title: string; rename: (title:
   const field = useRef<HTMLInputElement>(null)
   const refocus = useRef(false)
   const editing = useRef(false)
+  const closedByPress = useRef(false)
   const open = draft !== null
   useLayoutEffect(() => { if (!open && refocus.current) { refocus.current = false; trigger.current?.focus() } }, [open])
   // Excalidraw keeps focus on a canvas press (touch above all), so any press outside the field leaves it. Any press
-  // dismisses a failure; the press still reaches what is under the message.
+  // dismisses a failure; the press still reaches what is under the message. WebKit touch can send the click of the
+  // press that closed the field to the title button that replaces it; that click must not reopen the field.
   useEffect(() => {
     if (!open && !failure) return
     const press = (event: PointerEvent) => {
       const target = event.target instanceof Element ? event.target : null
-      if (open) { if (!field.current?.contains(target)) field.current?.blur() }
-      else setFailure(null)
+      if (open) {
+        if (field.current?.contains(target)) return
+        closedByPress.current = true
+        // Cleared after this press's own click, or by the next press when no click follows (a drag).
+        const reset = () => {
+          closedByPress.current = false
+          window.removeEventListener('click', reset)
+          window.removeEventListener('pointerdown', reset, true)
+        }
+        window.addEventListener('click', reset)
+        window.addEventListener('pointerdown', reset, true)
+        field.current?.blur()
+      } else setFailure(null)
     }
     document.addEventListener('pointerdown', press, true)
     return () => document.removeEventListener('pointerdown', press, true)
@@ -108,7 +121,7 @@ function BoardTitle({ title, rename, notices }: { title: string; rename: (title:
     }} /></h1>{error}</>
   return <><h1 aria-label={title}><button type="button" ref={trigger} className="button ghost board-title-button" title={title} aria-label="rename board"
     aria-describedby={message ? 'board-title-error' : undefined}
-    onClick={() => { editing.current = true; setFailure(null); setTried(kept.current !== null); setDraft(kept.current ?? title) }}><span className="board-title-text">{title}</span><Icon name="edit" /></button></h1>{error}</>
+    onClick={() => { if (closedByPress.current) return; editing.current = true; setFailure(null); setTried(kept.current !== null); setDraft(kept.current ?? title) }}><span className="board-title-text">{title}</span><Icon name="edit" /></button></h1>{error}</>
 }
 
 export function Component() {
