@@ -186,7 +186,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
       event.stopPropagation()
       if (event.repeat || underModal()) return
       // An open list or menu closes first (Escape closes it), so the palette's first click acts.
-      document.activeElement?.closest('.choice-popup')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      for (const popup of document.querySelectorAll('.choice-popup[data-open]')) popup.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
       setPalette(true)
     }
     window.addEventListener('keydown', onKeyDown, true)
