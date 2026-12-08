@@ -124,7 +124,7 @@ async function liveSmoke() {
       assert.equal((await page.goto(live.href))?.status(), 200)
       const home = page.locator('main.home')
       await home.getByRole('heading', { name: 'home', exact: true }).waitFor()
-      await page.getByRole('navigation', { name: 'pages' }).waitFor()
+      await page.getByRole('navigation', { name: 'main' }).waitFor()
       const dashboard = home.locator('.list-column a[data-id="dashboard"]')
       await dashboard.click()
       const detail = home.locator('.detail-panel')

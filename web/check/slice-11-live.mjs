@@ -288,7 +288,7 @@ async function cell(context, origin, escaped, state, phone) {
   const search = target(shell, 'searchbox', phone ? 'search file names in this folder' : 'search all file names')
   await search.fill('no-matching-artifact')
   await shell.getByText('no matches', { exact: true }).waitFor()
-  await target(shell, 'button', 'clear search').click()
+  await target(shell, 'button', 'show all').click()
   const restored = phone ? uploaded : row(0)
   await restored.waitFor()
   state.step = 'go offline'

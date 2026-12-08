@@ -394,7 +394,7 @@ function Browser() {
         >
           {!rows.length && !!listing && !hasUploads && <div className="empty-state">
             <p>{q ? 'no matches' : current ? 'this folder is empty' : 'no artifacts yet'}</p>
-            {q ? <button type="button" className="button" onClick={() => { setSearch((next) => next.delete('q')); focusSearch() }}>clear search</button>
+            {q ? <button type="button" className="button" onClick={() => { setSearch((next) => next.delete('q')); focusSearch() }}>show all</button>
               : <button type="button" className="button" disabled={!canUpload} onClick={() => picker.current?.click()}>upload files</button>}
           </div>}
           {moreRows}
