@@ -58,8 +58,6 @@ export function Select({ label, value, options, onValueChange, placeholder, disa
   const id = useId()
   if (options.length > 100) return <Combobox label={label} value={value} options={options} onValueChange={onValueChange} placeholder={placeholder} disabled={disabled} />
   const selected = options.find((option) => option.value === value)
-  // Modal (Base UI's default) with a dismiss layer above every app layer: the press that dismisses the open list only
-  // closes it, never presses what is under it, wherever the Select is (page, header, top bar, sheet, dialog).
   return (
     <BaseSelect.Root items={options} value={selected?.value ?? null} onValueChange={(next) => next !== null && onValueChange(next)} disabled={disabled}>
       <BaseSelect.Trigger className="choice-trigger" data-ui="choice-trigger" aria-labelledby={`${id}-label ${id}-value`}>
@@ -67,7 +65,7 @@ export function Select({ label, value, options, onValueChange, placeholder, disa
         <BaseSelect.Icon className="choice-caret">{caret}</BaseSelect.Icon>
       </BaseSelect.Trigger>
       <BaseSelect.Portal>
-        <BaseSelect.Backdrop className="choice-backdrop" />
+        <DismissLayer of={BaseSelect.Backdrop} />
         <BaseSelect.Positioner className="choice-positioner" sideOffset={4} align="start" alignItemWithTrigger={false}>
           <BaseSelect.Popup className="choice-popup">
             <BaseSelect.List className="choice-list" onKeyDownCapture={skipDisabled}><SelectItems options={options} /></BaseSelect.List>
@@ -171,12 +169,20 @@ export function MultiSelect({ values, onValuesChange, summary, ...props }: Combo
   </BaseCombobox.Root>
 }
 
+// The dismiss layer of a modal popup (a Select list, a Menu; Base UI's default is modal): a fixed layer on the popup
+// token, under the popup and above every layer a trigger can live in (page, header, top bar, sheet, dialog), so the
+// press that closes the popup only closes it and never presses what is under it.
+export function DismissLayer({ of: Backdrop }: { of: typeof BaseSelect.Backdrop | typeof BaseMenu.Backdrop }) {
+  return <Backdrop className="choice-backdrop" />
+}
+
 // `note` is quiet text under the items (metadata), not an item; it describes the menu, so screen readers read it too.
 export function Menu({ label, trigger, note, children }: { label: string; trigger: ReactElement; note?: ReactNode; children: ReactNode }) {
   const noteId = useId()
   return <BaseMenu.Root>
     <BaseMenu.Trigger render={trigger} />
     <BaseMenu.Portal>
+      <DismissLayer of={BaseMenu.Backdrop} />
       <BaseMenu.Positioner className="choice-positioner" sideOffset={4} align="start">
         <BaseMenu.Popup className="choice-popup choice-menu" aria-label={label} aria-describedby={note ? noteId : undefined}>
           {Children.map(children, (child) => isValidElement(child) && <BaseMenu.Item className="choice-option choice-menu-item" render={child} nativeButton />)}

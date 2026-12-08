@@ -392,9 +392,7 @@ dd { margin: 0; }
   .sidebar nav { display: none; }
   .revision { display: none; }
   .content > main { padding: 16px 16px 48px; }
-  /* The top bar (4px padding each side, a target-high row, a 1px rule) and the page's header or reader bar below it:
-     phone notices start under both, so they never cover a header action. */
-  :root { --gutter: 16px; --phone-bars: calc(env(safe-area-inset-top) + 9px + var(--target) + var(--header-height)); }
+  :root { --gutter: 16px; }
   /* Phone: only failed sources stay in the header. */
   .poll-status span:not(:has(.failed)) { display: none; }
   .filter-bar .search-field { flex: 1 1 100%; margin-left: 0; order: -1; }

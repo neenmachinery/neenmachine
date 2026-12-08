@@ -39,8 +39,8 @@
   [data-ui="icon-button"] { width: var(--target-coarse); height: var(--target-coarse); }
 }
 .choice-positioner { z-index: var(--layer-popup); outline: 0; }
-/* An open Select's dismiss layer: on the popup's layer, before the positioner, so it is above every layer the trigger
-   can live in (header, top bar, sheet, dialog) and below the list. The press on it only closes the list. */
+/* DismissLayer (an open Select list or Menu): on the popup's layer, before the positioner, so it is above every layer the
+   trigger can live in (header, top bar, sheet, dialog) and below the popup. The press on it only closes the popup. */
 .choice-backdrop { position: fixed; inset: 0; z-index: var(--layer-popup); }
 .choice-trigger, .choice-input-group {
   position: relative; isolation: isolate; box-sizing: border-box; display: inline-flex; min-width: var(--target-pointer); min-height: var(--target-pointer);

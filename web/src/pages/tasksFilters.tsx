@@ -2,7 +2,7 @@ import { Menu as ViewMenu } from '@base-ui/react/menu'
 import { type ReactNode, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { Dialog, openDialog } from '../Dialog'
-import { type ChoiceOption, FilterMenu, LegacyMenu as Menu, type Option, Select, useDesktop } from '../ui'
+import { type ChoiceOption, DismissLayer, FilterMenu, LegacyMenu as Menu, type Option, Select, useDesktop } from '../ui'
 import { type ArcStatus, failure, priorities, query, type Priority, type SavedView, type Status, statuses } from './tasksApi'
 import { staleView, useSavedViews, useViewWrite, type ViewWrite } from './tasksViews'
 
@@ -192,6 +192,7 @@ export function TaskViewSwitcher({ filters }: { filters: Filters }) {
         <svg className="choice-caret" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m5 6 3 3 3-3" /></svg>
       </ViewMenu.Trigger>
       <ViewMenu.Portal>
+        <DismissLayer of={ViewMenu.Backdrop} />
         <ViewMenu.Positioner className="choice-positioner" align="start" sideOffset={4}>
           <ViewMenu.Popup className="choice-popup choice-menu tasks-view-menu" aria-label="ticket views" finalFocus={trigger}>
             {queues.map(({ name, search }) => <ViewMenu.Item key={name} className="choice-option choice-menu-item"
