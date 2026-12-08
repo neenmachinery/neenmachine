@@ -641,6 +641,8 @@ async function blockedMatrix(page, { stored }) {
 
 async function feedbackNoSteal(page, { stored }) {
   const focus = page.getByRole('button', { name: 'history', exact: true })
+  // A loaded board lands on its title, not the canvas; the user's own focus on the canvas comes first.
+  await page.locator('.board-canvas .excalidraw').first().focus()
   await canvasFocus(page)
   await unchanged(page, stored, () => page.keyboard.press('9'), imageNotice, () => focus.focus())
   assert(await focus.evaluate(node => node === document.activeElement))

@@ -150,20 +150,6 @@ try {
           await page.getByRole('option', { name: /^activity/ }).waitFor()
           await page.keyboard.press('Enter')
         }, /^skeleton h1 "activity"$/, /^page h1 "activity"$/)
-        // A second Enter just after a pick must not open the old page's opener (a board row).
-        slow = false
-        await page.goto(base + '/board')
-        slow = true
-        await page.getByRole('link', { name: boardTitle }).focus()
-        await pressPalette()
-        await page.keyboard.type('activity')
-        await page.getByRole('option', { name: /^activity/ }).waitFor()
-        await page.keyboard.press('Enter')
-        await page.waitForTimeout(200)
-        await page.keyboard.press('Enter')
-        await page.waitForURL('**/activity')
-        await rest('palette pick, second enter', /^page h1 "activity"$/, 1500)
-        if (!page.url().endsWith('/activity')) failures.push(`${label} palette pick, second enter: url is ${page.url()}`)
         // Back and Forward to another page end on its heading, slow or not.
         slow = false
         await page.goto(base + '/activity')
@@ -200,8 +186,21 @@ try {
         const typed = await page.evaluate(() => `${document.activeElement?.getAttribute('role') ?? window.focused()} = ${document.activeElement?.value}`)
         results.push({ case: `${label} palette during board load`, after: typed })
         if (typed !== 'combobox = artifacts search') failures.push(`${label} palette during board load: ${typed}`)
-        await page.keyboard.press('Escape')
-        await palette.waitFor({ state: 'detached' })
+        // A second Enter just after a pick must not open the old page's opener (a board row). Here the palette's exit
+        // ends about 30 ms after the pick and the skeleton takes focus at about 180 ms; the Enter lands between them.
+        slow = false
+        await page.goto(base + '/board')
+        slow = true
+        await page.getByRole('link', { name: boardTitle }).focus()
+        await pressPalette()
+        await page.keyboard.type('activity')
+        await page.getByRole('option', { name: /^activity/ }).waitFor()
+        await page.keyboard.press('Enter')
+        await page.waitForTimeout(100)
+        await page.keyboard.press('Enter')
+        await page.waitForURL('**/activity').catch(() => {})
+        await rest('palette pick, second enter', /^page h1 "activity"$/, 1500)
+        if (!page.url().endsWith('/activity')) failures.push(`${label} palette pick, second enter: url is ${page.url()}`)
         slow = false
         await context.close()
       }
