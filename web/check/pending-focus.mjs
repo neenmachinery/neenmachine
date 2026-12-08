@@ -69,7 +69,16 @@ try {
         await run('in-page', '/?id=tasks', async () => {
           await page.getByRole('link', { name: 'open /tasks' }).focus()
           await page.keyboard.press('Enter')
-        }, /^skeleton h1 "loading tasks"$/, /^page h1 "tasks"$/)
+        }, /^skeleton h1 "tasks"$/, /^page h1 "tasks"$/)
+        // Retarget: a second slow hop starts while the first one's skeleton holds focus. The focused heading names
+        // the second destination.
+        await run('retarget', '/?id=tasks', async () => {
+          await page.getByRole('link', { name: 'open /tasks' }).focus()
+          await page.keyboard.press('Enter')
+          await page.locator('.skeleton-page.route-pending').waitFor()
+          await page.locator('#site-nav a[href="/activity"]').evaluate((link) => link.click())
+          await page.locator('.skeleton-page.route-pending h1', { hasText: 'activity' }).waitFor()
+        }, /^skeleton h1 "activity"$/, /^page h1 "activity"$/)
         // Outside: a nav link (desktop) or the shell's search button (phone) holds focus during a slow hop to activity.
         await run('outside', '/', async () => {
           if (touch) {

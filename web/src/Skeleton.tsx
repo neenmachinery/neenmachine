@@ -56,14 +56,11 @@ export function SkeletonPage({ name, shape, search, actions, pending, status = `
     const skeleton = main.current!
     const held = document.activeElement
     if (!pending || !held || !skeleton.parentElement!.contains(held) || skeleton.contains(held)) return
-    const heading = skeleton.querySelector('h1')!
-    heading.tabIndex = -1
-    heading.setAttribute('aria-label', `loading ${name}`)
-    heading.focus({ preventScroll: true })
-  }, [pending, name])
+    skeleton.querySelector('h1')!.focus({ preventScroll: true })
+  }, [pending])
   return <main ref={main} className={`skeleton-page${pending ? ' route-pending' : ''}${shape === 'tasks' ? ' tasks' : shape === 'finder' ? ' artifacts' : ''}`}>
     <title>{`${name} · neenmachine`}</title>
-    <PageHeader title={name}>
+    <PageHeader title={name} focusable={pending}>
       {actions ?? <>
         {shape === 'tasks' && <div className="tasks-views skeleton-actions" aria-hidden="true"><i /><i /><i /></div>}
         {shape === 'finder' && <div className="artifact-search skeleton-actions" aria-hidden="true"><i /></div>}

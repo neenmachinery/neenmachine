@@ -63,10 +63,10 @@ export function Icon({ name }: { name: IconName }) {
 }
 
 // The page's slim top bar: the title on the left, the page's actions on the right.
-export function PageHeader({ title, children }: { title: ReactNode; children?: ReactNode }) {
+export function PageHeader({ title, focusable, children }: { title: ReactNode; focusable?: boolean; children?: ReactNode }) {
   return (
     <header className="page-header">
-      <h1>{title}</h1>
+      <h1 tabIndex={focusable ? -1 : undefined}>{title}</h1>
       {children && <div className="page-actions">{children}</div>}
     </header>
   )
