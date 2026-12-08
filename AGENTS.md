@@ -82,6 +82,7 @@ tests and checks that start Caddy use `nm_platform.scratch.scratch_gateway`: it 
 - check from deploy: `bin/nm status`. from a tailnet client: `curl https://<machine>.<tailnet>.ts.net/`, replacing the placeholders.
 - rollback: from deploy, `git checkout --detach <previous-sha> && bin/nm up`. if rolling back removes a service, run `bin/nm down <name>` before changing revisions.
 - the artifacts rollback floor is the merge commit of the artifact trash release (PR #151); until it ships, the floor is `af58a0e`. never roll back below the floor: older code does not match the artifacts schema. forward-fix instead.
+- the board rollback floor is `ce793a4` (board trash release). never roll back below it: older code does not accept the board trash schema. forward-fix instead.
 - stop: `bin/nm unexpose` resets the entire host's Serve configuration, removing the gateway, hosted Achilles, and pages mappings together. `bin/nm expose` restores all three from the same settings. use `bin/nm down` separately to stop neenmachine processes. neither exposure command starts or stops hosted Achilles.
 - after an approved exposure change, run `bin/nm doctor` from deploy. verify the gateway, hosted Achilles, and an approved published pages URL from a tailnet client; verify the pages upstream receives no Tailscale identity headers. testing reset and restoration interrupts all three endpoints and needs separate approval.
 

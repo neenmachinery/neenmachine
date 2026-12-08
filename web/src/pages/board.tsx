@@ -4,14 +4,16 @@ import type { ExcalidrawElement } from '@excalidraw/excalidraw/element/types'
 import '@excalidraw/excalidraw/index.css'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
-import { Link, useParams } from 'react-router'
+import { Link, useNavigate, useParams } from 'react-router'
 import { boardBlockedChords, shortcuts } from '../shortcuts'
 import { classifyScene, elbowNotice, imageNotice, invalidSceneNotice, linkNotice } from '../boardScene'
 import { Dialog, openDialog } from '../Dialog'
 import { ListMore, ListRows } from '../ListDetail'
-import { composing, Button, Icon } from '../ui'
+import { composing, Button, Icon, PageState } from '../ui'
 import { BoardFailure, renderPng, type Change } from './boardApi'
 import { BoardSession } from './boardSession'
+import { boardTrashPath, moveBoardToTrash } from './boardTrash'
+import { notice } from '../notice'
 import { boardFont, BOARD_FONT_FAMILY } from '../boardFont'
 import './board.css'
 
@@ -50,22 +52,39 @@ const trimTitle = (name: string) => name.replace(/^\p{White_Space}+|\p{White_Spa
 function BoardTitle({ title, rename, notices }: { title: string; rename: (title: string) => Promise<void>; notices: HTMLElement | null }) {
   const [draft, setDraft] = useState<string | null>(null)
   const [tried, setTried] = useState(false)
-  const [failure, setFailure] = useState<{ reason: string; trashed: boolean } | null>(null)
+  const [failure, setFailure] = useState<string | null>(null)
   const kept = useRef<string | null>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const field = useRef<HTMLInputElement>(null)
   const refocus = useRef(false)
   const editing = useRef(false)
+  const closedByPress = useRef(false)
   const open = draft !== null
   useLayoutEffect(() => { if (!open && refocus.current) { refocus.current = false; trigger.current?.focus() } }, [open])
-  // Excalidraw keeps focus on a canvas press (touch above all), so any press outside the field leaves it. A press
-  // anywhere but the message's link dismisses a failure; the press still reaches what is under the message.
+  // Excalidraw keeps focus on a canvas press (touch above all), so any press outside the field leaves it. Any press
+  // dismisses a failure; the press still reaches what is under the message. WebKit touch can send the click of the
+  // press that closed the field to the title button that replaces it; that click must not reopen the field.
   useEffect(() => {
     if (!open && !failure) return
     const press = (event: PointerEvent) => {
       const target = event.target instanceof Element ? event.target : null
-      if (open) { if (!field.current?.contains(target)) field.current?.blur() }
-      else if (!target?.closest('.board-title-error a')) setFailure(null)
+      if (open) {
+        if (field.current?.contains(target)) return
+        closedByPress.current = true
+        // Cleared after this press's own click (bubble, so the title button still sees the flag). When no click follows
+        // (a drag, a touch the canvas cancels), the next press or key clears it, or the click window after the press ends.
+        let timer = 0
+        const done = new AbortController()
+        const reset = () => { closedByPress.current = false; window.clearTimeout(timer); done.abort() }
+        const ended = () => { timer = window.setTimeout(reset, 400) }
+        const early = { capture: true, signal: done.signal }
+        window.addEventListener('click', reset, { signal: done.signal })
+        window.addEventListener('pointerdown', reset, early)
+        window.addEventListener('keydown', reset, early)
+        window.addEventListener('pointerup', ended, early)
+        window.addEventListener('pointercancel', ended, early)
+        field.current?.blur()
+      } else setFailure(null)
     }
     document.addEventListener('pointerdown', press, true)
     return () => document.removeEventListener('pointerdown', press, true)
@@ -75,8 +94,7 @@ function BoardTitle({ title, rename, notices }: { title: string; rename: (title:
   const invalid = draft !== null && (length > TITLE_LIMIT || (tried && !length))
   const message = invalid ? (length ? `a name can have up to ${TITLE_LIMIT} characters; this one has ${length}. shorten it to save.` : 'a board needs a name.')
     : !failure ? null
-    : failure.trashed ? <>this board is in trash. <Link to="/board?view=trash">restore it from the trash view.</Link></>
-    : `the name was not saved (${failure.reason}). select the title to try again.`
+    : `the name was not saved (${failure}). select the title to try again.`
   const close = (focusTitle: boolean) => { editing.current = false; refocus.current = focusTitle; setTried(false); setDraft(null) }
   const save = (focusTitle: boolean) => {
     if (!editing.current || draft === null) return
@@ -86,7 +104,7 @@ function BoardTitle({ title, rename, notices }: { title: string; rename: (title:
     close(focusTitle)
     if (next !== title) rename(next).catch(e => {
       kept.current = next
-      setFailure(e instanceof BoardFailure ? { reason: e.message.replace(/\.$/, ''), trashed: e.code === 'board_trashed' } : { reason: 'no connection', trashed: false })
+      setFailure(e instanceof BoardFailure ? e.message.replace(/\.$/, '') : 'no connection')
     })
   }
   const leave = () => {
@@ -107,12 +125,15 @@ function BoardTitle({ title, rename, notices }: { title: string; rename: (title:
     }} /></h1>{error}</>
   return <><h1 aria-label={title}><button type="button" ref={trigger} className="button ghost board-title-button" title={title} aria-label="rename board"
     aria-describedby={message ? 'board-title-error' : undefined}
-    onClick={() => { editing.current = true; setFailure(null); setTried(kept.current !== null); setDraft(kept.current ?? title) }}><span className="board-title-text">{title}</span><Icon name="edit" /></button></h1>{error}</>
+    onClick={() => { if (closedByPress.current) return; editing.current = true; setFailure(null); setTried(kept.current !== null); setDraft(kept.current ?? title) }}><span className="board-title-text">{title}</span><Icon name="edit" /></button></h1>{error}</>
 }
 
 export function Component() {
   const { id = '' } = useParams()
-  return <BoardEditor key={id} id={id} />
+  // A navigation to the open board keeps its session and unsaved edits. Only an undo of this board's own trash starts a
+  // new one, also when it comes before /board opens.
+  const [opened, setOpened] = useState(0)
+  return <BoardEditor key={`${id}:${opened}`} id={id} reopen={() => setOpened(n => n + 1)} />
 }
 function useDark() {
   const [query] = useState(() => window.matchMedia('(prefers-color-scheme: dark)'))
@@ -148,7 +169,7 @@ function Touched({ ids, scene, show }: { ids: string[]; scene: Scene; show: (id:
 function Revisions({ changes }: { changes: Change[] }) {
   return <ul className="board-revisions">{changes.map(change => <li key={change.id}><code>{change.id}</code> · revision {change.expected_revision ?? 'absent'} → {change.current_revision ?? 'absent'}</li>)}</ul>
 }
-function BoardEditor({ id }: { id: string }) {
+function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
   const [session] = useState(() => new BoardSession(id, restoreElements))
   const view = useSyncExternalStore(session.subscribe, session.getSnapshot)
   const dark = useDark()
@@ -174,6 +195,8 @@ function BoardEditor({ id }: { id: string }) {
   }, [blockedNotice, dismissBlockedNotice])
   const [marks, setMarks] = useState<readonly ExcalidrawElement[]>([])
   const [zoom, setZoom] = useState(1)
+  const [trashing, setTrashing] = useState(false)
+  const navigate = useNavigate()
   const fitted = useRef(false)
   const attach = useCallback((api: ExcalidrawImperativeAPI) => { editor.current = api; session.attach({ getSceneElementsIncludingDeleted: api.getSceneElementsIncludingDeleted, replace: elements => api.updateScene({ elements, captureUpdate: CaptureUpdateAction.NEVER }) }) }, [session])
   useEffect(() => {
@@ -218,10 +241,24 @@ function BoardEditor({ id }: { id: string }) {
     api.updateScene({ appState: { selectedElementIds: Object.fromEntries(found.map(e => [e.id, true])) }, captureUpdate: CaptureUpdateAction.NEVER })
     api.scrollToContent(found, { animate: false })
   }
+  // This tab's own move to trash ends its watch too; it stays on the editor until /board opens.
+  if (view.transport === 'trashed' && !trashing) return <PageState title="board in trash" header={view.title || 'board'} role="alert"
+    message={<>{view.title ? `${view.title} was` : 'this board was'} moved to trash, from another tab or by an agent.{view.dirty && ' your unsaved changes were not saved.'} restore it from trash to keep working.</>}
+    action={<div className="actions"><Link className="button primary" to={boardTrashPath}>open trash</Link><Link className="button ghost" to="/board">all boards</Link></div>} />
   if (!view.ready) return view.transport === 'error' || view.transport === 'resync' || view.transport === 'disconnected'
     ? <main className="board-unavailable"><title>board · neenmachine</title><h1>board unavailable</h1><p role="alert">{view.issue ?? 'the board could not connect'}</p><button className="button" onClick={session.reconnect}>retry</button></main>
     : <main className="board-loading" aria-label="loading board"><title>board · neenmachine</title><div className="board-bar-skeleton" /><div className="board-canvas-skeleton" /></main>
   const close = () => { setPanel(null); session.showHistory(false) }
+  // An open edit conflict holds unsaved edits that a save cannot send; trash waits until it is resolved.
+  const conflicted = view.conflict.length > 0
+  const moveToTrash = async () => {
+    if (conflicted) return
+    setTrashing(true)
+    // Unsaved edits reach the server first, so undo brings them back.
+    const saved = await session.flush()
+    if (!saved) notice.error('your changes could not be saved, so the board was not moved to trash.')
+    if (!saved || !await moveBoardToTrash({ id, title: view.title }, () => navigate('/board'), () => { reopen(); navigate(`/board/${encodeURIComponent(id)}`) })) setTrashing(false)
+  }
   const scene = panel === 'history' ? sceneIndex(marks) : null
   const olderMore = view.historyNext === null ? 'done' : view.historyLoading ? 'loading' : view.historyError?.older ? view.historyError.message : 'idle'
   return <main className="board-editor" onKeyDownCapture={event => {
@@ -239,6 +276,8 @@ function BoardEditor({ id }: { id: string }) {
         {view.peers.length > 0 && <details className="board-peers"><summary>{view.peers.length} here</summary><ul>{view.peers.map(peer => <li key={peer.presence_id}>{peer.actor.name} · {peer.presence_id.slice(-4)} · {peer.connected ? peer.status : 'reconnecting'}</li>)}</ul></details>}
         <button className="button" onClick={event => openDialog(event, () => { setPanel('history'); void session.showHistory(true) })}>history</button>
         <button className="button" onClick={event => openDialog(event, () => setPanel('image'))}>view board image</button>
+        <Button className="danger" busy={trashing} aria-disabled={conflicted || undefined} aria-describedby={conflicted ? 'board-trash-blocked' : undefined} onClick={() => void moveToTrash()}>{trashing ? 'moving to trash…' : 'move to trash'}</Button>
+        {conflicted && <span id="board-trash-blocked" className="board-trash-blocked">resolve the conflict to move to trash</span>}
       </div>
     </header>
     {view.conflict.length > 0 ? <section className="board-recovery" aria-label="edit conflict">

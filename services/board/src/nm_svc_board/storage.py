@@ -63,7 +63,7 @@ def trashed(board_id: str) -> BoardError:
     return BoardError(
         410,
         "board_trashed",
-        f"board {board_id} is in trash; restore it at /board?view=trash.",
+        f"board {board_id} is in trash; restore it at /board/trash.",
     )
 
 
