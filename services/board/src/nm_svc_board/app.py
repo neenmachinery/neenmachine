@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse, Response
 from nm_core.web import install_guard
 from pydantic import BaseModel, ValidationError
 
-from . import collaboration, migration
+from . import collaboration, migration, storage, trash
 from .model import (
     MAX_INTEGER,
     Apply,
@@ -46,7 +46,7 @@ async def lifespan(app: FastAPI):
     app.state.presence = Presence(loop.time, loop.call_later)
     app.state.notifier = Notifier(app.state.presence)
     logger.info(
-        "board startup ready: orphan_cleanup=%d schema=v2 integrity=ok foreign_keys=ok",
+        "board startup ready: orphan_cleanup=%d schema=v3 integrity=ok foreign_keys=ok",
         len(cleanup),
     )
     try:
@@ -241,6 +241,31 @@ async def create_board(request: Request, author: Actor, content_type: JsonOnly):
     return await to_thread(collaboration.create, payload.title, author)
 
 
+@api.delete("/boards/{board_id}")
+async def trash_board(board_id: str):
+    entry = await to_thread(trash.trash, board_id)
+    app.state.presence.end_board(board_id, storage.trashed(board_id))
+    return entry
+
+
+@api.get("/trash", dependencies=[Depends(_single_query)])
+def trash_entries(
+    q: Annotated[str, Query(max_length=200)] = "", limit: Limit = 50, offset: Offset = 0
+):
+    return trash.entries(q, limit, offset)
+
+
+@api.post("/trash/{board_id}/restore")
+def restore_board(board_id: str):
+    return trash.restore(board_id)
+
+
+@api.delete("/trash/{board_id}", status_code=204)
+def purge_board(board_id: str):
+    trash.purge(board_id)
+    return Response(status_code=204)
+
+
 @board.get("/scene")
 async def scene(board_id: str):
     return await to_thread(
@@ -263,7 +288,7 @@ async def _accepted(board_id, write, *args):
 @board.post("/apply")
 async def apply(board_id: str, request: Request, author: Actor, content_type: JsonOnly):
     payload = await _mutation_payload(request, Apply)
-    _agent_presence(board_id, payload.presence_id, author)
+    await _agent_presence(board_id, payload.presence_id, author)
     return await _accepted(
         board_id, collaboration.apply, author, payload.operations, payload.summary
     )
@@ -278,7 +303,7 @@ async def undo(
     content_type: JsonOnly,
 ):
     payload = await _mutation_payload(request, Undo)
-    _agent_presence(board_id, payload.presence_id, author)
+    await _agent_presence(board_id, payload.presence_id, author)
     return await _accepted(board_id, collaboration.undo, author, operation_id)
 
 
@@ -306,9 +331,20 @@ def render(board_id: str, query: Annotated[RenderQuery, Query()]):
     )
 
 
-def _agent_presence(board_id, identifier, author):
+def _gate(board_id: str) -> None:
+    with storage._transaction() as db:
+        storage._board(db, board_id)
+
+
+async def _require_presence(board_id, identifier, author):
+    # Trash drops a board's presence; name the trashed board, not the lost presence.
+    await to_thread(_gate, board_id)
+    app.state.presence.require(board_id, identifier, author)
+
+
+async def _agent_presence(board_id, identifier, author):
     if author.kind == "agent":
-        app.state.presence.require(board_id, identifier, author)
+        await _require_presence(board_id, identifier, author)
 
 
 async def _metadata(board_id, request):
@@ -341,7 +377,7 @@ async def update_presence(
     author: Actor,
     content_type: JsonOnly,
 ):
-    app.state.presence.require(board_id, presence_id, author)
+    await _require_presence(board_id, presence_id, author)
     metadata, _ = await _metadata(board_id, request)
     return app.state.presence.update(board_id, presence_id, author, metadata)
 
@@ -369,7 +405,7 @@ async def watch(board_id: str, request: Request, author: Actor):
     after = _after(request)
     _single_query(request)
     identifier = request.query_params.get("presence_id")
-    app.state.presence.require(board_id, identifier, author)
+    await _require_presence(board_id, identifier, author)
     current = await to_thread(collaboration.watch_cursor, board_id, after)
     return app.state.notifier.connect(board_id, identifier, author, after, current)
 

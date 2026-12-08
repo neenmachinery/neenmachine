@@ -24,6 +24,10 @@ def _frame(event, data, cursor=None):
     )
 
 
+def _error_frame(exc):
+    return _frame("error", {"status": exc.status, **exc.body})
+
+
 class EventStream(StreamingResponse):
     def __init__(self, events, release):
         super().__init__(events, media_type="text/event-stream")
@@ -140,11 +144,15 @@ class Notifier:
             watch.wake.clear()
             try:
                 batch = await self._replay_batch(board_id, after, watch)
-            except BoardError:
+            except BoardError as exc:
+                yield _error_frame(exc)
                 return
             for cursor, delta in self._delta_frames(batch, watch):
                 after = cursor
                 yield delta
+            if watch.error is not None:
+                yield _error_frame(watch.error)
+                return
             for presence in self._presence_frames(watch):
                 yield presence
             if self._watch_ended(watch):
