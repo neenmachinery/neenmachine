@@ -165,7 +165,10 @@ try {
         }, /^skeleton h1 "board"$/)
         // Then the editor's own loading view holds focus until the scene arrives; the canvas may take it from the title.
         await page.locator('.board-loading').waitFor()
-        await rest('board loading', /^page h1 "board"$/)
+        await page.waitForTimeout(100)
+        const loading = await page.evaluate(() => `${window.focused()}${document.querySelector('.board-loading') ? '' : ' (loaded)'}`)
+        results.push({ case: `${label} board loading`, after: loading })
+        if (loading !== 'page h1 "board"') failures.push(`${label} board loading: focus is ${loading}`)
         await page.locator('.board-editor').waitFor()
         await rest('board loaded', /^page (h1 "focus board"|div .*Drawing canvas")$/)
         slow = false
