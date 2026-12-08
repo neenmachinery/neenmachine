@@ -361,6 +361,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           assert.equal(room, 0, `the idle bar takes no list height (${room}px)`)
           assert.ok(inside, 'the idle select floats over the list')
           await selected(0)
+          // The empty count stays rendered, so screen readers have the live region before its first change.
+          assert.ok(await page.locator('.list-bulk [role=status]').evaluate(node => node.getClientRects().length > 0), 'the empty count stays in the accessibility tree')
           await button('select').tap()
           await selected(0)
           await row(1).tap()
