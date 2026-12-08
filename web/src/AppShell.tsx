@@ -6,7 +6,7 @@ import { type intentPrefetch, useIntent } from './intentPrefetch'
 import { ariaKeys, caps, mac, type Shortcut, shortcuts } from './shortcuts'
 import { Toaster } from 'sonner'
 import { store, stored } from './storage'
-import { closePopups, Combobox, composing, type ChoiceOption, Glyph, Icon, IconButton, type IconName, ignoreHotkey, LinkButton, ListRow, Popover, popupsOpen, Tooltip, underModal, useDesktop, useFinderColumns } from './ui'
+import { closePopups, Combobox, composing, type ChoiceOption, expandedTrigger, Glyph, handledKey, holdsFocus, Icon, IconButton, type IconName, ignoreHotkey, LinkButton, ListRow, Popover, Tooltip, underModal, useDesktop, useFinderColumns } from './ui'
 
 // Where focus lands on a page: the first focusable element in the part the page marks `data-landing` once it is
 // ready (the board's canvas editor), else its heading, made focusable; null while the page has neither. Never a
@@ -19,11 +19,6 @@ function pageLanding(region: HTMLElement) {
   if (heading && !heading.hasAttribute('tabindex')) heading.tabIndex = -1
   return heading
 }
-
-// An open list or menu marks its trigger expanded; a tooltip's trigger is marked open, not expanded.
-const expandedTrigger = '[aria-haspopup][aria-expanded="true"]'
-// A dialog, list or menu holds focus while it is open; landing never takes focus from it.
-const holdsFocus = () => underModal() || popupsOpen() || document.querySelector(expandedTrigger) !== null
 
 // A drag handle on one edge of a resizable column (the sidebar, the preview panel). The width is the
 // root CSS variable `--<name>-width`, saved in localStorage; CSS clamps it and places the column.
@@ -194,9 +189,12 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== shortcuts.everywhere.help.keys[0] || ignoreHotkey(event)) return
+      const trigger = document.querySelector<HTMLElement>('[data-shortcuts-trigger]')
+      // From inside its own open popover, `?` closes it; other popups keep their keys.
+      const own = trigger?.getAttribute('aria-expanded') === 'true'
+      if (event.key !== shortcuts.everywhere.help.keys[0] || (own ? handledKey(event) : ignoreHotkey(event))) return
       event.preventDefault()
-      document.querySelector<HTMLElement>('[data-shortcuts-trigger]')?.click()
+      trigger?.click()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)

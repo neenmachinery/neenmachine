@@ -2,6 +2,7 @@ import { modalSelector } from './Dialog'
 import { type ButtonHTMLAttributes, forwardRef, type InputHTMLAttributes, type KeyboardEvent as KeyEvent, type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Link, NavLink, type LinkProps, type NavLinkProps } from 'react-router'
 import { ariaKeys, shortcuts } from './shortcuts'
+import { popupsOpen } from './choices'
 
 export { CheckGroup, CheckMenu, Checkbox, closePopups, Combobox, DismissLayer, Menu, MultiSelect, Popover, popupsOpen, RadioGroup, Select, Tooltip, type ChoiceOption, useClosable } from './choices'
 
@@ -113,11 +114,16 @@ export function useFinderColumns(search: string) {
   return wide && !search
 }
 
-// Keys typed into a text field are text, and keys in an open menu (move picker, curl help) belong to it: not shortcuts.
-export const typing = (event: KeyboardEvent) => (event.target as HTMLElement).closest('input, textarea, select, [contenteditable=true], .menu') !== null
+// Keys typed into a text field are text, and keys in an open list, menu or popover belong to it: not shortcuts.
+export const typing = (event: KeyboardEvent) => (event.target as HTMLElement).closest('input, textarea, select, [contenteditable=true], .choice-popup') !== null
 
 // Shared dialogs own Escape; page layers and global shortcuts yield while one is open.
 export const underModal = () => document.querySelector(modalSelector) !== null
+
+// An open list or menu marks its trigger expanded; a tooltip's trigger is marked open, not expanded.
+export const expandedTrigger = '[aria-haspopup][aria-expanded="true"]'
+// A dialog, list or menu holds focus while it is open; nothing that lands focus takes it from one.
+export const holdsFocus = () => underModal() || popupsOpen() || document.querySelector(expandedTrigger) !== null
 
 // A key another layer handled, with unexpected modifiers, or under a modal is not a window hotkey.
 export const handledKey = (event: KeyboardEvent, metaKey = false) =>

@@ -63,6 +63,21 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       assert.equal(await trigger.evaluate(node => document.activeElement === node), true, `${engine}: Escape returns focus to ${name}`)
     }
 
+    // NM-130: `/` and `?` inside an open popover are its keys, not the page's: no jump to search, no shortcuts list.
+    const curl = page.getByRole('dialog', { name: 'upload with curl', exact: true })
+    const copy = curl.getByRole('button', { name: 'copy', exact: true })
+    await page.getByRole('button', { name: 'upload with curl', exact: true }).press('Enter')
+    await copy.and(page.locator(':focus')).waitFor({ timeout: 2000 })
+    for (const key of ['/', '?']) {
+      await page.keyboard.press(key)
+      await page.waitForTimeout(100)
+      const state = await page.evaluate(() => ({ focus: document.activeElement?.textContent?.trim(), dialogs: [...document.querySelectorAll('[role="dialog"]')].map(node => node.getAttribute('aria-label')) }))
+      assert.deepEqual(state, { focus: 'copy', dialogs: ['upload with curl'] }, `${engine}: ${key} inside the open curl popover acts on the page`)
+    }
+    await page.keyboard.press('Escape')
+    await curl.waitFor({ state: 'hidden' })
+    console.log(`ok ${engine}: / and ? inside the curl popover leave the page alone`)
+
     const search = page.getByRole('searchbox', { name: 'search all file names' })
     const clickHelp = () => helpButton.click()
     // A press while the popover is open lands on its dismiss layer: it only closes the popover.
@@ -148,8 +163,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     await page.goto(`${base}/artifacts?folder=nested`)
     await opener.getByRole('option', { name: 'nested', selected: true }).waitFor()
     await opener.focus()
-    await page.keyboard.press('Meta+Backspace')
-    await page.waitForTimeout(300)
+    await Promise.all([page.waitForRequest(request => request.method() === 'DELETE'), page.keyboard.press('Meta+Backspace')])
     assert.deepEqual(writes, ['DELETE /artifacts/api/folders/nested'], `${engine}: ⌘⌫ sends one move to Trash`)
     assert.equal(await page.getByRole('dialog').count(), 0, `${engine}: ⌘⌫ opens no dialog`)
     writes.length = 0
@@ -172,6 +186,35 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       assert.equal(new URL(page.url()).search, expected, label)
       console.log(`ok ${label}: ${expected}`)
     }
+
+    // NM-130: a folder made from the new folder popover takes focus in its Finder column, by keyboard and by mouse.
+    await page.route('**/artifacts/api/folders', async (route) => {
+      const { name, parent_id } = route.request().postDataJSON()
+      const made = { id: `made-${folders.length}`, name, parent_id, created_at }
+      folders.push(made)
+      await route.fulfill({ json: made })
+    })
+    for (const mode of ['keyboard', 'mouse']) {
+      await page.goto(`${base}/artifacts?folder=parent`)
+      const column = page.getByRole('listbox', { name: 'parent', exact: true })
+      await column.getByRole('option', { name: 'nested' }).waitFor()
+      const trigger = page.getByRole('button', { name: 'new folder', exact: true })
+      const form = page.getByRole('dialog', { name: 'new folder', exact: true })
+      const name = `ux-test-${mode}`
+      if (mode === 'keyboard') await trigger.press('Enter')
+      else await trigger.click()
+      await form.getByRole('textbox', { name: 'folder name' }).and(page.locator(':focus')).waitFor({ timeout: 2000 })
+      await page.keyboard.type(name)
+      if (mode === 'keyboard') await page.keyboard.press('Enter')
+      else await form.getByRole('button', { name: 'create folder', exact: true }).click()
+      await form.waitFor({ state: 'hidden' })
+      await column.getByRole('option', { name, selected: true }).waitFor()
+      const inColumn = await page.waitForFunction((node) => node.contains(document.activeElement), await column.elementHandle(), { timeout: 2000 })
+        .then(() => 'column', () => page.evaluate(() => document.activeElement?.tagName))
+      assert.equal(inColumn, 'column', `${engine} ${mode}: focus after creating a folder (active: ${inColumn})`)
+      console.log(`ok ${engine} ${mode}: a new folder takes focus in its column`)
+    }
+    folders.splice(2)
   } finally { await browser.close() }
 }
 

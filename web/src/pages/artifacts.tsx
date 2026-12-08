@@ -308,8 +308,7 @@ function Browser() {
           // The key resets the menu when the folder changes: it must not stay open, mid-confirm, on the parent.
           <Menu key={current.id} label={`${current.name} folder actions`} trigger={<button type="button" className="icon-button" aria-label={`${current.name} folder actions`} title={`${current.name} folder actions`}><Glyph name="more" /></button>}>
             <button type="button" disabled={!online} onClick={() => setPublishFolder(current)}>publish folder</button>
-            <button type="button" aria-haspopup="dialog" disabled={!online} onClick={() => onFolderCommand({ folder: current, mode: 'rename' })}>rename</button>
-            <button type="button" disabled={!online} onClick={() => onFolderCommand({ folder: current, mode: 'trash' })}>move to trash</button>
+            {folderButtons((mode) => onFolderCommand({ folder: current, mode }), !online)}
           </Menu>
         )}
       </>}>
@@ -332,10 +331,12 @@ function Browser() {
         </Popover>
         <Popover key={data.folder} label="new folder" trigger={<button type="button" className="button ghost" title="new folder"><Glyph name="folder-plus" /><span className="label">new folder</span></button>}>
           {(close) => <NewFolder disabled={!online || !shown} parent={data.folder} onCreated={(folder) => {
-            // Focus goes to the new row, not back to this button; a search shows no folder rows, so it stays on the button.
-            close(!!q)
-            if (q) return
+            // Focus goes to the new row (the list, or the folder's Finder column, until the row renders), not back to
+            // this button; a search shows no folder rows, so it stays on the button.
+            if (q) return close()
             focusRow.current = `folder-${folder.id}`
+            close(() => document.querySelector<HTMLElement>(`.list-column a[data-id="folder-${folder.id}"]`)
+              ?? [...document.querySelectorAll<HTMLElement>('.list-column, .finder-rows')].at(-1) ?? null)
             // A Finder column shows its focused row as the selected one; `state` keeps the path of a folder still loading.
             if (showColumns) setParams((next) => { const copy = new URLSearchParams(next); copy.set('id', `folder-${folder.id}`); return copy }, { replace: true, preventScrollReset: true, state })
           }} />}
@@ -516,13 +517,16 @@ function RenameFolderDialog({ folder, onClose }: { folder: Crumb; onClose: () =>
   </Dialog>
 }
 
+// A folder's commands: the same buttons in the folder actions menu and in a folder row's panel.
+function folderButtons(onCommand: (mode: FolderCommand['mode']) => void, disabled: boolean, className?: string) {
+  return [
+    <button key="rename" type="button" className={className} aria-haspopup="dialog" disabled={disabled} onClick={() => onCommand('rename')}>rename</button>,
+    <button key="trash" type="button" className={className} disabled={disabled} onClick={() => onCommand('trash')}>move to trash</button>,
+  ]
+}
+
 function FolderCommands({ onCommand, disabled }: { disabled: boolean; onCommand: (mode: FolderCommand['mode']) => void }) {
-  return <div className="folder-actions">
-    <div className="actions">
-      <button type="button" className="button" aria-haspopup="dialog" disabled={disabled} onClick={() => onCommand('rename')}>rename</button>
-      <button type="button" className="button" disabled={disabled} onClick={() => onCommand('trash')}>move to trash</button>
-    </div>
-  </div>
+  return <div className="folder-actions"><div className="actions">{folderButtons(onCommand, disabled, 'button')}</div></div>
 }
 
 // The selected file: from the loaded rows, else fetched by id (a reload on a later page, or a shared link).

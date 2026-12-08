@@ -113,7 +113,7 @@ test('list keys reach the list from the panel tabs and buttons, not from its med
     expect(listSkips(clicked as unknown as KeyboardEvent, focused)).toBe(false)
     caret = null
     expect(listSkips(keyOn('j', 'input'), null)).toBe(true)
-    expect(listSkips(keyOn('j', '.menu'), null)).toBe(true)
+    expect(listSkips(keyOn('j', '.choice-popup'), null)).toBe(true)
     // An open modal dialog (the image viewer) takes every key.
     globalThis.document = { querySelector: () => ({}) } as unknown as Document
     expect(listSkips(keyOn('j'), null)).toBe(true)

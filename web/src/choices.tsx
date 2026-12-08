@@ -79,7 +79,7 @@ export function Select({ label, value, options, onValueChange, placeholder, disa
   if (options.length > 100) return <Combobox label={label} value={value} options={options} onValueChange={onValueChange} placeholder={placeholder} disabled={disabled} />
   const selected = options.find((option) => option.value === value)
   return (
-    <BaseSelect.Root {...closable} items={options} value={selected?.value ?? null} onValueChange={(next) => next !== null && onValueChange(next)} disabled={disabled}>
+    <BaseSelect.Root {...closable} items={options} value={selected?.value ?? null} onValueChange={(next) => next !== null && next !== selected?.value && onValueChange(next)} disabled={disabled}>
       <BaseSelect.Trigger className="choice-trigger" data-ui="choice-trigger" data-active={active || undefined} aria-labelledby={`${id}-label ${id}-value`}>
         <span id={`${id}-label`} className="choice-trigger-label">{label}</span><BaseSelect.Value id={`${id}-value`} className="choice-value">{selected ? selected.group ? `${selected.group} ${selected.label}` : selected.label : placeholder ?? 'choose…'}</BaseSelect.Value>
         <BaseSelect.Icon className="choice-caret">{caret}</BaseSelect.Icon>
@@ -263,28 +263,28 @@ export function CheckGroup({ label, options, values, onValuesChange }: {
   </div></fieldset>
 }
 
-// Content that is not a list of choices (a short form, a note, a command to copy, the shortcut list). `close(false)`
-// leaves focus where the caller puts it next, not on the trigger. A function `trigger` gets the trigger props, so the
-// caller can wrap its button (in a Tooltip).
+// Content that is not a list of choices (a short form, a note, a command to copy, the shortcut list). `close()`
+// returns focus to the trigger; `close(to)` sends it to the element `to` finds as the popup goes (the row a form made).
+// A function `trigger` gets the trigger props, so the caller can wrap its button (in a Tooltip).
 export function Popover({ label, trigger, side = 'bottom', children }: {
   label: string; trigger: NonNullable<ComponentProps<typeof BasePopover.Trigger>['render']>; side?: 'top' | 'bottom'
-  children: (close: (refocus?: boolean) => void) => ReactNode
+  children: (close: (to?: () => HTMLElement | null) => void) => ReactNode
 }) {
   const closable = useClosable()
-  const refocus = useRef(true)
-  const close = (again = true) => {
-    refocus.current = again
+  const focusTo = useRef<() => HTMLElement | null>(undefined)
+  const close = (to?: () => HTMLElement | null) => {
+    focusTo.current = to
     closable.actionsRef.current?.close()
   }
   return <BasePopover.Root {...closable} modal onOpenChange={(open) => {
-    if (open) refocus.current = true
+    if (open) focusTo.current = undefined
     closable.onOpenChange(open)
   }}>
     <BasePopover.Trigger render={trigger} />
     <BasePopover.Portal>
       <DismissLayer of={BasePopover.Backdrop} />
       <BasePopover.Positioner className="choice-positioner" side={side} sideOffset={4} align="start" collisionPadding={8}>
-        <BasePopover.Popup className="choice-popup choice-pop" aria-label={label} finalFocus={() => refocus.current}>{children(close)}</BasePopover.Popup>
+        <BasePopover.Popup className="choice-popup choice-pop" aria-label={label} finalFocus={() => focusTo.current?.() ?? true}>{children(close)}</BasePopover.Popup>
       </BasePopover.Positioner>
     </BasePopover.Portal>
   </BasePopover.Root>

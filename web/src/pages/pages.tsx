@@ -4,7 +4,7 @@ import { openDialog } from '../Dialog'
 import { store, stored } from '../storage'
 import { Ago } from '../Time'
 import { useUrlSearch } from '../useUrlSearch'
-import { Button, Glyph, ignoreHotkey, PageHeader, SearchField, Segmented, Select, underModal } from '../ui'
+import { Button, Glyph, holdsFocus, ignoreHotkey, PageHeader, SearchField, Segmented, Select } from '../ui'
 import { type FilterChoice, pageFilters } from './pageFilters'
 import { Publication } from './pagePublication'
 import { pageLink, type PublishedPage } from './pagesApi'
@@ -47,7 +47,7 @@ function Meta({ page }: { page: PublishedPage }) {
 }
 
 // A library filter: the trigger shows the active value; options show counts, and those with no match are disabled.
-function FilterMenu({ label, value, all, choices, glyphs = false, onChange }: {
+function LibraryFilter({ label, value, all, choices, glyphs = false, onChange }: {
   label: string; value: string; all: string; choices: FilterChoice[]; glyphs?: boolean; onChange: (value: string) => void
 }) {
   return <span className="pages-filter-select">
@@ -104,7 +104,7 @@ export function Component() {
   // heading focus (a layout effect), so this wins. A reload keeps the state: a palette opened during the load keeps focus.
   const loaded = !!query.data
   useEffect(() => {
-    if (!loaded || !focus || underModal()) return
+    if (!loaded || !focus || holdsFocus()) return
     const row = list.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(focus)}"]`)
     if (row) row.focus()
     else document.querySelector<HTMLElement>('main.pages h1')?.focus({ preventScroll: true })
@@ -125,7 +125,7 @@ export function Component() {
       const target = event.target as HTMLElement
       const fromSearch = target instanceof HTMLInputElement && target.type === 'search' && !!list.current?.contains(target)
       if (fromSearch ? event.key !== 'ArrowDown' || event.metaKey || event.ctrlKey || event.altKey
-        : ignoreHotkey(event) || !!target.closest?.('.pages-toolbar, .choice-popup')) return
+        : ignoreHotkey(event) || !!target.closest?.('.pages-toolbar')) return
       const rows = [...list.current?.querySelectorAll<HTMLElement>('a[data-id]') ?? []]
       if (!rows.length) return
       const grid = !!list.current?.querySelector('.page-cards')
@@ -169,8 +169,8 @@ export function Component() {
         </div>}
         {/* One fixed row, kept while loading so the shelf does not jump down. */}
         {(query.isPending || kinds.length > 0 || tagMenu.length > 0) && <div className="pages-filter-row">
-          {kinds.length > 0 && <FilterMenu label="kind" value={kind} all="all kinds" choices={kinds} glyphs onChange={value => filter({ kind: value })} />}
-          {tagMenu.length > 0 && <FilterMenu label="tags" value={tag} all="all tags" choices={tagMenu} onChange={value => filter({ tag: value })} />}
+          {kinds.length > 0 && <LibraryFilter label="kind" value={kind} all="all kinds" choices={kinds} glyphs onChange={value => filter({ kind: value })} />}
+          {tagMenu.length > 0 && <LibraryFilter label="tags" value={tag} all="all tags" choices={tagMenu} onChange={value => filter({ tag: value })} />}
         </div>}
         {!online && <p className="muted" role="status">{pagesOffline}{query.data && ' showing saved results.'}</p>}
         {query.isError && <div className="pages-feedback" role="alert"><p>{query.data ? 'could not refresh pages. showing saved results.' : 'could not load pages.'}</p>{retry}</div>}

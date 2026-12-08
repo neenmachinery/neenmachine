@@ -1358,8 +1358,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .tasks-project-filter, .tasks-ticket-choices { flex: 1 1 100%; }
   .tasks-project-filter :is(.choice-trigger, .choice-input-group) { width: 100%; }
   .tasks-project-filter .choice-value { white-space: normal; overflow-wrap: anywhere; text-align: start; }
-  .tasks-ticket-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
-  .tasks-ticket-choices > .button { width: 100%; min-width: 0; overflow: hidden; }
+  /* Status takes its longest value's width ("in progress" on one line at 320); priority gets the rest. */
+  .tasks-ticket-choices { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; }
   .tasks-label-filter { flex: 1 1 6rem; width: auto; }
   .tasks-arc-filter { display: block; flex: 1 1 100%; }
   .tasks-arc-filter .choice-trigger { width: 100%; }

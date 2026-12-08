@@ -721,7 +721,7 @@ export function Component() {
         const nextKind = !next && kind === operational ? keyActivity : kindUnder(next, kind)
         setFilter({ source: next, kind: nextKind === keyActivity ? null : nextKind })
       }} />
-      <Select label="kind" value={kind} options={kindOptions} active={kind !== keyActivity} fit onValueChange={next => setFilter({ kind: next === keyActivity ? null : next })} />
+      <Select label="kind" value={kind} options={kindOptions} active={kind !== keyActivity} onValueChange={next => setFilter({ kind: next === keyActivity ? null : next })} />
       {(source || kind !== keyActivity) && <button type="button" className="button ghost filter-clear" onClick={e => {
         // The button goes away: focus moves to the first filter, not the page.
         e.currentTarget.parentElement?.querySelector('button')?.focus()

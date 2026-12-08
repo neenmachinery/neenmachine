@@ -460,12 +460,12 @@ async function replayDismissPress(browser, browserName, matrix) {
           await page.route('**/tasks/api/projects/UX', (route) => route.fulfill({ json: taskProject }))
           await page.route('**/tasks/api/projects/UX/arcs?*', (route) => route.fulfill({ json: emptyPage }))
         },
-        opener: (page) => named(page, 'combobox', 'arc all arcs'), popup: (page) => page.getByRole('listbox'),
+        opener: (page) => either(page, ['combobox', 'button'], 'arc all arcs'), popup: (page) => page.getByRole('listbox'),
         // The arc list opens down over the label field, so the press goes to the project picker above it.
-        under: (page) => named(page, 'combobox', 'project interaction sweep') }
+        under: (page) => either(page, ['combobox', 'button'], 'project interaction sweep') }
       : { fixture: 'tasks', what: 'tasks status filter → project list',
-        opener: (page) => named(page, 'button', 'any status'), popup: (page) => named(page, 'menu', 'filter by status'),
-        under: (page) => named(page, 'combobox', 'project all active projects') },
+        opener: (page) => named(page, 'button', 'any status'), popup: (page) => either(page, ['menu', 'dialog'], 'filter by status'),
+        under: (page) => either(page, ['combobox', 'button'], 'project all active projects') },
     { fixture: 'activity', what: 'activity source filter → kind filter',
       opener: (page) => either(page, ['combobox', 'button'], 'source all sources'), popup: (page) => page.getByRole('listbox'),
       under: (page) => either(page, ['combobox', 'button'], 'kind key activity') },
@@ -526,6 +526,35 @@ async function replayDismissPress(browser, browserName, matrix) {
   }
 }
 
+// NM-130: picking the value a list already has is no change: the ticket panel sends no write.
+async function replaySameValue(browser) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
+  try {
+    const page = await context.newPage()
+    const label = `NM-130 ${browser.browserType().name()} ticket status: picking the current value`
+    const ticket = { ...taskTickets[0], body: '', links: [], created_by: { name: 'sweep', login: null }, updated_by: { name: 'sweep', login: null } }
+    const fixture = fixtures.find(({ label }) => label === 'tasks')
+    const writes = []
+    await installFixture(page, { ...fixture, responses: { ...fixture.responses,
+      '/tasks/api/tickets/UX-1': ticket, '/tasks/api/tickets/UX-1/comments': { ...emptyPage, limit: 500 },
+      '/tasks/api/projects/UX/arcs': emptyPage } })
+    await page.route('**/tasks/api/tickets/UX-1', (route) => {
+      if (route.request().method() === 'GET') return route.fallback()
+      writes.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`)
+      return route.abort()
+    })
+    await page.goto(new URL('/tasks?id=UX-1', base).href)
+    const status = page.locator('.detail-panel').getByRole('combobox', { name: 'status todo', exact: true })
+    await status.click()
+    await page.getByRole('option', { name: 'todo', exact: true }).click()
+    await page.getByRole('listbox').waitFor({ state: 'hidden', timeout: 5000 })
+    await page.waitForTimeout(300)
+    assert.deepEqual(writes, [], `${label}: sent a write`)
+  } finally {
+    await context.close()
+  }
+}
+
 // NM-130: every popup trigger marks itself open (aria-haspopup, aria-expanded="true"), so ⌘K over its open popup
 // takes the trigger as the palette's opener and Escape from the palette returns focus to it.
 async function replayPaletteOverPopup(browser) {
@@ -570,6 +599,7 @@ for (const [browserName, browserType] of browsers) {
   try {
     await replayPopupTab(browser)
     await replayPaletteOverPopup(browser)
+    await replaySameValue(browser)
     for (const matrix of matrices.slice(0, 2)) await replayDismissPress(browser, browserName, matrix)
     for (const matrix of matrices) for (const colorScheme of themes) for (const fixture of fixtures) {
       const context = await browser.newContext({ viewport: matrix.viewport, colorScheme, hasTouch: matrix.coarse, isMobile: matrix.coarse, serviceWorkers: 'block' })
