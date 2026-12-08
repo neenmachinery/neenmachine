@@ -4,7 +4,7 @@ import { openDialog } from '../Dialog'
 import { store, stored } from '../storage'
 import { Ago } from '../Time'
 import { useUrlSearch } from '../useUrlSearch'
-import { Button, Glyph, ignoreHotkey, PageHeader, SearchField, Segmented, Select } from '../ui'
+import { Button, Glyph, ignoreHotkey, PageHeader, SearchField, Segmented, Select, underModal } from '../ui'
 import { type FilterChoice, pageFilters } from './pageFilters'
 import { Publication } from './pagePublication'
 import { keptPublication } from './publicationDraft'
@@ -103,10 +103,10 @@ export function Component() {
   const retry = <Button disabled={!online} busy={query.isFetching} onClick={() => void query.refetch()}>retry pages</Button>
 
   // Back from the reader lands on the page that was open, or on the heading when it was revoked. After the shell's
-  // heading focus (a layout effect), so this wins.
+  // heading focus (a layout effect), so this wins. A reload keeps the state: a palette opened during the load keeps focus.
   const loaded = !!query.data
   useEffect(() => {
-    if (!loaded || !focus) return
+    if (!loaded || !focus || underModal()) return
     const row = list.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(focus)}"]`)
     if (row) row.focus()
     else document.querySelector<HTMLElement>('main.pages h1')?.focus({ preventScroll: true })

@@ -7,18 +7,24 @@ import { type intentPrefetch, useIntent } from './intentPrefetch'
 import { ariaKeys, caps, mac, type Shortcut, shortcuts } from './shortcuts'
 import { Toaster } from 'sonner'
 import { store, stored } from './storage'
-import { closePopups, Combobox, composing, type ChoiceOption, Glyph, Icon, IconButton, type IconName, ignoreHotkey, LinkButton, ListRow, Tooltip, underModal, useClosable, useDesktop, useFinderColumns } from './ui'
+import { closePopups, Combobox, composing, type ChoiceOption, Glyph, Icon, IconButton, type IconName, ignoreHotkey, LinkButton, ListRow, popupsOpen, Tooltip, underModal, useClosable, useDesktop, useFinderColumns } from './ui'
 
-// Where focus lands on a page: the element the page marks `data-landing` once it is ready (the board's canvas), else
-// its heading, made focusable; null while the page has neither. Never a loading skeleton's.
+// Where focus lands on a page: the first focusable element in the part the page marks `data-landing` once it is
+// ready (the board's canvas editor), else its heading, made focusable; null while the page has neither. Never a
+// loading skeleton's.
 function pageLanding(region: HTMLElement) {
   const page = 'main:not(.skeleton-page:has([role=status]))'
-  const landing = region.querySelector<HTMLElement>(`${page} [data-landing]`)
+  const landing = region.querySelector<HTMLElement>(`${page} [data-landing][tabindex], ${page} [data-landing] [tabindex]`)
   if (landing) return landing
   const heading = region.querySelector<HTMLElement>(`${page} h1`)
   if (heading && !heading.hasAttribute('tabindex')) heading.tabIndex = -1
   return heading
 }
+
+// An open list or menu marks its trigger expanded; a tooltip's trigger is marked open, not expanded.
+const expandedTrigger = '[aria-haspopup][aria-expanded="true"]'
+// A dialog, list or menu holds focus while it is open; landing never takes focus from it.
+const holdsFocus = () => underModal() || popupsOpen() || document.querySelector(expandedTrigger) !== null
 
 // A drag handle on one edge of a resizable column (the sidebar, the preview panel). The width is the
 // root CSS variable `--<name>-width`, saved in localStorage; CSS clamps it and places the column.
@@ -133,51 +139,54 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
   const navigation = useNavigationType()
   const nextPath = useNavigation().location?.pathname
   const content = useRef<HTMLDivElement>(null)
-  const previousPath = useRef(pathname)
+  const previousPath = useRef<string>(null)
   // The palette's input takes focus as it mounts, before Base UI records the opener, so the shell keeps it.
   const paletteOpener = useRef<Element | null>(null)
   // An open list or menu holds focus in its popup; its trigger is the real opener, and the popup closes first so the
   // palette's first click acts. Only an expanded trigger counts: a tooltip's trigger is marked open too.
   const openPalette = () => {
-    paletteOpener.current = document.querySelector('[aria-haspopup][aria-expanded="true"]') ?? document.activeElement
+    paletteOpener.current = document.querySelector(expandedTrigger) ?? document.activeElement
     closePopups()
     setPalette(true)
   }
-  // A close without a pick returns focus to the opener, or to the page's landing when the opener is gone.
+  // A close without a pick returns focus to the opener, or to the page's landing when the opener is gone. The shell
+  // focuses it itself, in a microtask as Base UI does, once the dialog has released the page: Base UI would move focus
+  // from a heading that is not tabbable to its first tabbable child (the board's rename button).
   const paletteReturn = () => {
     const opener = paletteOpener.current
-    if (opener instanceof HTMLElement && opener.isConnected && opener !== document.body) return opener
-    // Base UI would focus the heading's first tabbable child (the board's rename button), so the shell focuses the
-    // landing itself, in a microtask as Base UI does, once the dialog has released the page.
-    const landing = pageLanding(content.current!)
-    queueMicrotask(() => landing?.focus({ preventScroll: true }))
-    return false
+    const target = opener instanceof HTMLElement && opener.isConnected && opener !== document.body ? opener : pageLanding(content.current!)
+    queueMicrotask(() => target?.focus({ preventScroll: true }))
   }
   const brandIntent = useIntent(pages[0].observe)
   const links = [...pages, { path: agentUrl(location), name: 'agent', icon: 'agent' } as const]
+  // The first load and each route change land focus on the page. Back/Forward to a page that restored its own focus
+  // (a list's selected row) keeps it. Until the user's first key or press, a later landing (the heading a query-backed
+  // page mounts, then the board's canvas) takes focus while it is still where the shell put it, or on the body.
   useLayoutEffect(() => {
     const changed = previousPath.current !== pathname
     previousPath.current = pathname
     // Leave search-only navigation to the list/dialog owners.
     if (!changed) return
     const region = content.current!
-    const focusLanding = () => {
-      const active = document.activeElement
-      // Back/Forward: a page that restored its own focus (a list's selected row) keeps it.
-      if (navigation === 'POP' && region.contains(active) && !active!.closest('.route-pending')) return true
+    const active = document.activeElement
+    if (navigation === 'POP' && region.contains(active) && !active!.closest('.route-pending')) return
+    let placed = active
+    const land = () => {
+      const now = document.activeElement
+      if (holdsFocus() || (now !== placed && now !== document.body)) return
       const landing = pageLanding(region)
-      landing?.focus({ preventScroll: true })
-      return landing !== null
+      if (!landing || landing === now) return
+      landing.focus({ preventScroll: true })
+      placed = landing
     }
-    if (focusLanding()) return
-    // Query-backed pages and the board can mount their final heading after commit.
+    land()
+    const observer = new MutationObserver(land)
+    observer.observe(region, { childList: true, subtree: true })
     const stop = () => {
       observer.disconnect()
       document.removeEventListener('pointerdown', stop, true)
       document.removeEventListener('keydown', stop, true)
     }
-    const observer = new MutationObserver(() => { if (focusLanding()) stop() })
-    observer.observe(region, { childList: true, subtree: true })
     document.addEventListener('pointerdown', stop, true)
     document.addEventListener('keydown', stop, true)
     return stop
@@ -385,15 +394,15 @@ function SiteMenu({ open, pages, onOpenChange }: { open: boolean; pages: NavPage
 }
 
 // The dialog owns dismissal; the inline combobox owns the result list and keyboard selection.
-function Palette({ open, pages, onOpenChange, returnFocus }: { open: boolean; pages: { path: string; name: string; icon: IconName }[]; onOpenChange: (open: boolean) => void; returnFocus: () => HTMLElement | false }) {
+function Palette({ open, pages, onOpenChange, returnFocus }: { open: boolean; pages: { path: string; name: string; icon: IconName }[]; onOpenChange: (open: boolean) => void; returnFocus: () => void }) {
   const go = useGo()
   // A pick that leaves this page hands focus to the navigation (the pending skeleton or the new page's heading), not
   // the opener. A pick on this page (a search) changes only the query, so its opener keeps focus.
   const leaving = useRef(false)
   const finalFocus = () => {
-    const left = leaving.current
+    if (!leaving.current) returnFocus()
     leaving.current = false
-    return !left && returnFocus()
+    return false as const
   }
   const pick = (value: string, complete: (afterClose: () => void) => void) => {
     const to = new URL(value, location.href)
