@@ -337,7 +337,7 @@ class PagePublisher:
         if cover := fields.pop("cover", None):
             if cover not in digests:
                 raise InvalidBundle(
-                    f"{MANIFEST_NAME}: cover {cover!r} is not in the bundle"
+                    f"{MANIFEST_NAME}: cover {cover[:64]!r} is not in the bundle"
                 )
             with self.storage.blob_path(digests[cover]).open("rb") as file:
                 head = file.read(SNIFF_BYTES)

@@ -600,6 +600,10 @@ def test_explicit_title_wins_over_page_json(artifacts):
         ((("page.json", manifest(cover="../secret.png")),), "relative path"),
         ((("page.json", manifest(cover="/poster.png")),), "relative path"),
         ((("page.json", manifest(cover="gone.png")),), "not in the bundle"),
+        (
+            (("page.json", manifest(cover="a" * 300 + ".png")),),
+            f"cover {'a' * 64!r} is not in the bundle",
+        ),
         ((("page.json", manifest(extra=1)),), "unknown key 'extra'"),
         ((("page.json", manifest(kind="movie")),), "kind must be one of"),
         ((("page.json", manifest(tags=[f"t{i}" for i in range(13)])),), "at most 12"),
