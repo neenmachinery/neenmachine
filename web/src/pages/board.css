@@ -70,6 +70,7 @@
 .board-revisions { max-height: 9rem; overflow: auto; padding-inline-start: 1.35em; }
 .board-peers { position: relative; z-index: 5; font-size: 12px; }
 .board-peers summary { display: flex; align-items: center; min-height: 32px; padding: 0 8px; color: var(--muted); cursor: pointer; }
+.board-trash-blocked { color: var(--muted); font-size: 12px; }
 .board-peers ul { position: absolute; right: 0; min-width: 190px; margin: 0; padding: 8px; list-style: none; border: 1px solid var(--line-control); border-radius: 4px; background: var(--bg-pop); }
 .board-peers li { padding: 4px; overflow-wrap: anywhere; }
 .board-empty { position: absolute; inset: 45% 0 auto; text-align: center; pointer-events: none; color: var(--muted); font-size: 13px; }

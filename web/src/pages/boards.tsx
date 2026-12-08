@@ -79,7 +79,7 @@ function Boards({ initial }: { initial: Page<BoardSummary> }) {
 
         <section className="boards-list" aria-labelledby="boards-heading">
           <h2 id="boards-heading">your boards</h2>
-          {pages.items.length === 0 ? (
+          {pages.total === 0 ? (
             <p className="boards-empty">create a board to sketch with an agent</p>
           ) : (
             <ul ref={list}>

@@ -2,7 +2,7 @@ import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 're
 import { Link, useNavigate } from 'react-router'
 import { Dialog } from '../Dialog'
 import { ListMore, ListRows } from '../ListDetail'
-import { notice } from '../notice'
+import { focusLost, notice } from '../notice'
 import { Ago } from '../Time'
 import { Button, PageHeader } from '../ui'
 import { BoardFailure, type BoardSummary, listTrash, purgeBoard, restoreBoard, type TrashedBoard, trashBoard } from './boardApi'
@@ -13,7 +13,7 @@ export type Page<T> = { items: T[]; total: number; offset: number }
 export const failure = (error: unknown) => error instanceof Error && !(error instanceof TypeError) ? error.message : 'the board service did not answer. try again.'
 const goneFromTrash = (error: unknown) => error instanceof BoardFailure && error.status === 404
 
-// Server-first, like artifacts: the notice acknowledges at once, then offers undo through the trash restore.
+// Server-first, like artifacts: the notice acknowledges at once, then offers undo through the trash restore. False when the move failed.
 export async function moveBoardToTrash(board: { id: string; title: string }, onTrashed: () => void, onRestored: (board: BoardSummary) => void) {
   const id = `board-trash:${board.id}`
   notice.loading(`moving ${board.title} to trash…`, { id })
@@ -21,54 +21,47 @@ export async function moveBoardToTrash(board: { id: string; title: string }, onT
     await trashBoard(board.id)
   } catch (error) {
     notice.error(failure(error), { id })
-    return
+    return false
   }
   onTrashed()
   notice.undo(`moved ${board.title} to trash.`, { id, duration: 6000, undo: () => void restoreBoard(board.id).then(onRestored,
     (error) => notice.error(`could not restore ${board.title}. ${failure(error)}`, { id })) })
+  return true
 }
 
 // One page of a board list, older pages on demand. Rows that leave or come back keep the next page's offset right.
 export function usePages<T extends { id: string }>(initial: Page<T>, load: (offset: number) => Promise<Page<T>>) {
-  const [items, setItems] = useState(initial.items)
-  const [total, setTotal] = useState(initial.total)
-  const [offset, setOffset] = useState(initial.offset + initial.items.length)
+  const [page, setPage] = useState({ items: initial.items, total: initial.total, offset: initial.offset + initial.items.length })
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const loadOlder = async () => {
     setLoading(true)
     setError('')
     try {
-      const page = await load(offset)
-      setItems((current) => {
-        const ids = new Set(current.map((item) => item.id))
-        return [...current, ...page.items.filter((item) => !ids.has(item.id))]
+      const next = await load(page.offset)
+      setPage((current) => {
+        const ids = new Set(current.items.map((item) => item.id))
+        return { items: [...current.items, ...next.items.filter((item) => !ids.has(item.id))], total: next.total, offset: next.offset + next.items.length }
       })
-      setOffset(page.offset + page.items.length)
-      setTotal(page.total)
     } catch (error) {
       setError(failure(error))
     } finally {
       setLoading(false)
     }
   }
-  const remove = (id: string) => {
-    setItems((current) => current.filter((item) => item.id !== id))
-    setTotal((count) => count - 1)
-    setOffset((count) => count - 1)
-  }
-  const insert = (item: T, at: number) => {
-    setItems((current) => {
-      const rest = current.filter(({ id }) => id !== item.id)
-      return [...rest.slice(0, at), item, ...rest.slice(at)]
-    })
-    setTotal((count) => count + 1)
-    setOffset((count) => count + 1)
-  }
+  // Every loaded row left but older pages remain: show them instead of an empty list.
+  useEffect(() => { if (!page.items.length && page.total > 0) void loadOlder() }, [page.items.length, page.total])
+  // A row that already left (a second restore, a race with another tab) changes nothing.
+  const remove = (id: string) => setPage((current) => current.items.some((item) => item.id === id)
+    ? { items: current.items.filter((item) => item.id !== id), total: current.total - 1, offset: current.offset - 1 } : current)
+  const insert = (item: T, at: number) => setPage((current) => {
+    const rest = current.items.filter(({ id }) => id !== item.id)
+    const added = rest.length === current.items.length ? 1 : 0
+    return { items: [...rest.slice(0, at), item, ...rest.slice(at)], total: current.total + added, offset: current.offset + added }
+  })
+  const { items, total } = page
   return { items, total, remove, insert, loadOlder, more: loading ? 'loading' : error || (items.length < total ? 'idle' : 'done') }
 }
-
-const lost = () => !document.activeElement || document.activeElement === document.body || !!document.activeElement.closest('[data-sonner-toaster]')
 
 // Focus for rows that leave or come back: a row that leaves while it holds focus hands it to the next row (the previous
 // at the end, `fallback` when none is left); a row that comes back takes focus when focus was lost or in the list.
@@ -87,11 +80,11 @@ export function useRowFocus(list: RefObject<HTMLUListElement | null>, rows: { id
     // `held`: the row's own control had focus, even if a dialog it opened has it now.
     leaving(id: string, held = false) {
       const at = shown.current.findIndex((item) => item.id === id)
-      if (at >= 0 && (held || lost() || row(id)?.contains(document.activeElement))) target.current = (shown.current[at + 1] ?? shown.current[at - 1])?.id ?? null
+      if (at >= 0 && (held || focusLost() || row(id)?.contains(document.activeElement))) target.current = (shown.current[at + 1] ?? shown.current[at - 1])?.id ?? null
       return at
     },
     arriving(id: string) {
-      if (lost() || list.current?.contains(document.activeElement)) target.current = id
+      if (focusLost() || list.current?.contains(document.activeElement)) target.current = id
     },
   }
 }
@@ -109,7 +102,7 @@ export function BoardTrash({ initial }: { initial: Page<TrashedBoard> }) {
   const list = useRef<HTMLUListElement>(null)
   const close = useRef<HTMLAnchorElement>(null)
   const focus = useRowFocus(list, pages.items, () => close.current)
-  const [busy, setBusy] = useState<string>()
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set())
   const [purging, setPurging] = useState<TrashedBoard>()
   const gone = (board: TrashedBoard, held = false) => {
     focus.leaving(board.id, held)
@@ -117,7 +110,8 @@ export function BoardTrash({ initial }: { initial: Page<TrashedBoard> }) {
   }
 
   const restore = async (board: TrashedBoard) => {
-    setBusy(board.id)
+    if (busy.has(board.id)) return
+    setBusy((current) => new Set(current).add(board.id))
     try {
       await restoreBoard(board.id)
       gone(board)
@@ -128,7 +122,7 @@ export function BoardTrash({ initial }: { initial: Page<TrashedBoard> }) {
         notice.error(`${board.title} was already restored or deleted.`)
       } else notice.error(`could not restore ${board.title}. ${failure(error)}`)
     } finally {
-      setBusy(undefined)
+      setBusy((current) => { const next = new Set(current); next.delete(board.id); return next })
     }
   }
 
@@ -141,7 +135,7 @@ export function BoardTrash({ initial }: { initial: Page<TrashedBoard> }) {
       <div className="boards-body">
         <section className="boards-list" aria-labelledby="trash-heading">
           <h2 id="trash-heading">in trash</h2>
-          {pages.items.length === 0 ? (
+          {pages.total === 0 ? (
             <div className="boards-empty"><p>trash is empty</p><p>boards you move to trash stay here for 30 days.</p></div>
           ) : (<>
             <p className="boards-note">boards in trash are deleted permanently after 30 days.</p>
@@ -153,10 +147,10 @@ export function BoardTrash({ initial }: { initial: Page<TrashedBoard> }) {
                     <span className="board-row-meta"><span>deleted <Ago iso={board.deleted_at} /></span><span>{purges(board.purge_at)}</span></span>
                   </span>
                   <span className="board-trash-actions">
-                    <Button busy={busy === board.id} aria-label={`restore ${board.title}`} onClick={() => void restore(board)}>
-                      {busy === board.id ? 'restoring…' : 'restore'}</Button>
+                    <Button busy={busy.has(board.id)} aria-label={`restore ${board.title}`} onClick={() => void restore(board)}>
+                      {busy.has(board.id) ? 'restoring…' : 'restore'}</Button>
                     <Button className="danger" aria-haspopup="dialog" aria-label={`delete ${board.title} permanently`}
-                      disabled={busy === board.id} onClick={() => setPurging(board)}>delete permanently</Button>
+                      disabled={busy.has(board.id)} onClick={() => setPurging(board)}>delete permanently</Button>
                   </span>
                 </li>
               ))}

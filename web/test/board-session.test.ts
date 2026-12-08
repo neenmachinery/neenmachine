@@ -309,3 +309,82 @@ test('watch activity renews the deadline; a silent stream aborts once and a new 
     globalThis.fetch = originalFetch
   }
 })
+
+// The watch ends with an error frame (board moved to trash or purged) or closes and the next watch is refused.
+for (const [name, ends, transport] of [
+  ['a board_trashed error frame', ['event: error\ndata: {"status":410,"code":"board_trashed","detail":"board is in trash"}\n\n'], 'trashed'],
+  ['a close, then 410 on the next watch', ['', 410], 'trashed'],
+  ['a board_not_found error frame', ['event: error\ndata: {"status":404,"code":"board_not_found","detail":"board not found"}\n\n'], 'error'],
+] as const) test(`watch ended by ${name} stops the session as ${transport}`, async () => {
+  const { BoardSession } = await import('../src/pages/boardSession')
+  const originalFetch = globalThis.fetch
+  const session = new BoardSession('board', input => [...input ?? []])
+  const peer = { presence_id: 'me', actor: human, status: 'editing', connected: true, focus: [], target: null }
+  let watches = 0
+  globalThis.fetch = Object.assign(async (url: string | URL | Request) => {
+    const path = String(url).replace('/board/api/boards/board', '')
+    if (path === '/presence') return Response.json({ cursor: 10, presence_id: 'me', presence: peer })
+    if (path === '/scene') return Response.json(head)
+    if (path.startsWith('/watch?')) {
+      const end = ends[watches++]
+      if (typeof end === 'number') return Response.json({ code: 'board_trashed', detail: 'board is in trash' }, { status: end })
+      return new Response(new ReadableStream({ start(controller) {
+        controller.enqueue(new TextEncoder().encode('event: snapshot\ndata: {"cursor":10,"presence":[]}\n\n'))
+        setTimeout(() => { if (end) controller.enqueue(new TextEncoder().encode(end)); controller.close() }, 20)
+      } }), { headers: { 'Content-Type': 'text/event-stream' } })
+    }
+    return Response.json(peer)
+  }, { preconnect: originalFetch.preconnect }) as typeof fetch
+  try {
+    session.start()
+    const deadline = Date.now() + 2000
+    while (session.getSnapshot().transport !== transport && Date.now() < deadline) await Bun.sleep(5)
+    expect(session.getSnapshot().transport).toBe(transport)
+    await Bun.sleep(300)
+    expect(watches).toBe(ends.length)
+  } finally {
+    session.stop()
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('flush saves a pending draft at once and resolves when the server holds it', async () => {
+  const { BoardSession } = await import('../src/pages/boardSession')
+  const originalFetch = globalThis.fetch
+  const session = new BoardSession('board', input => [...input ?? []])
+  const peer = { presence_id: 'me', actor: human, status: 'editing', connected: true, focus: [], target: null }
+  let attached!: ReadableStreamDefaultController<Uint8Array>
+  let applied = 0
+  globalThis.fetch = Object.assign(async (url: string | URL | Request) => {
+    const path = String(url).replace('/board/api/boards/board', '')
+    if (path === '/presence') return Response.json({ cursor: 10, presence_id: 'me', presence: peer })
+    if (path === '/scene') return Response.json(head)
+    if (path === '/apply') {
+      applied++
+      setTimeout(() => attached.enqueue(new TextEncoder().encode(`id: 20\nevent: delta\ndata: ${JSON.stringify({ board_revision: 3, operation_id: 'op', actor: human, summary: 'edit board', occurred_at: head.updated_at, elements: { a: mark('a', 140) }, element_revisions: { a: 3 }, created_ids: [], moves: [] })}\n\n`)), 10)
+      return Response.json({ operation_id: 'op', board_revision: 3, cursor: 20, element_revisions: { a: 3 }, created_ids: [] })
+    }
+    if (path.startsWith('/watch?')) return new Response(new ReadableStream({ start(controller) {
+      attached = controller
+      controller.enqueue(new TextEncoder().encode('event: snapshot\ndata: {"cursor":10,"presence":[]}\n\n'))
+    } }), { headers: { 'Content-Type': 'text/event-stream' } })
+    return Response.json(peer)
+  }, { preconnect: originalFetch.preconnect }) as typeof fetch
+  try {
+    session.start()
+    const deadline = Date.now() + 2000
+    while (session.getSnapshot().transport !== 'live' && Date.now() < deadline) await Bun.sleep(5)
+    let displayed = session.getInitial()
+    session.attach({ getSceneElementsIncludingDeleted: () => displayed, replace: elements => { displayed = elements } })
+    session.changed(displayed.map(e => e.id === 'a' ? { ...e, x: 140 } : e), { selectedElementIds: {} } as AppState)
+    expect(session.getSnapshot().dirty).toBe(true)
+    const started = Date.now()
+    expect(await session.flush()).toBe(true)
+    expect(Date.now() - started).toBeLessThan(300) // not the 350 ms edit delay
+    expect(applied).toBe(1)
+    expect(session.getSnapshot()).toMatchObject({ dirty: false, saving: false, revision: 3 })
+  } finally {
+    session.stop()
+    globalThis.fetch = originalFetch
+  }
+})

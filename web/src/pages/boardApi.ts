@@ -168,7 +168,7 @@ export async function watch(board: string, p: string, after: number, link: Abort
             const match = /^(?:id: (\d+)\n)?event: ([a-z]+)\ndata: (.+)$/.exec(frame)
             if (!match || (match[2] === 'delta') !== (match[1] !== undefined)) return invalid()
             // The service ends a stream with an error frame, for example when the board moves to trash.
-            if (match[2] === 'error') { const body = obj(JSON.parse(match[3])); throw new BoardFailure(body.code === 'board_trashed' ? 410 : 500, body) }
+            if (match[2] === 'error') { const body = obj(JSON.parse(match[3])); throw new BoardFailure(integer(body.status, 400), body) }
             event(parseWatchEvent(match[2], JSON.parse(match[3]), match[1] ?? ''))
             signal.throwIfAborted()
           }

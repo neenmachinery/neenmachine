@@ -413,8 +413,22 @@ export class BoardSession {
     this.saveTimer = setTimeout(() => {
       try { this.drain() } catch (e) { this.lastError = message(e); this.stream?.abort(); return }
       void this.save()
-    }, this.state.dirty ? 350 : 0)
+    }, this.state.dirty && !this.flushing ? 350 : 0)
   }
+  private flushing = false
+  // Saves the draft at once. True when the server holds every edit; false when a save cannot finish (conflict, failure, offline).
+  flush = () => new Promise<boolean>(resolve => {
+    this.flushing = true
+    const done = (saved: boolean) => { this.flushing = false; unsubscribe(); clearTimeout(timer); resolve(saved) }
+    const check = () => {
+      if (!this.state.dirty && !this.state.saving) done(true)
+      else if (this.state.conflict.length || this.deferred || this.state.transport !== 'live') done(false)
+    }
+    const unsubscribe = this.subscribe(check)
+    const timer = setTimeout(() => done(false), 10_000)
+    check()
+    if (this.flushing) this.schedule()
+  })
   private async save() {
     if (this.gesture || this.busy || this.deferred || this.state.transport !== 'live' || !this.base || !this.draft || this.state.conflict.length || this.localWrite || !this.state.dirty || !this.life) return
     const desired = this.draft
