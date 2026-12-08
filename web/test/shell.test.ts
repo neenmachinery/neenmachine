@@ -51,7 +51,7 @@ test('a ticket key is a project key, a dash and a number; anything else is not',
 
 test('a typed ticket key is the first row and opens that ticket in all tickets', () => {
   const [first] = paletteOptions(pages, ' nm-12 ')
-  expect([first.value, first.label]).toEqual(['/tasks?view=tickets&id=NM-12', 'open ticket NM-12'])
+  expect([first.value, first.label, first.hint]).toEqual(['/tasks?view=tickets&id=NM-12', 'open ticket NM-12', undefined])
   expect(paletteOptions(pages, 'NM 12').some((option) => option.label.startsWith('open ticket'))).toBe(false)
 })
 

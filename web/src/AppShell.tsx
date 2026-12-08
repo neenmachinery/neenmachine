@@ -338,7 +338,7 @@ export function paletteOptions(pages: { path: string; name: string; icon: IconNa
   const titled = (items: Named[], limit: number) => items.filter(({ title }) => title.toLowerCase().includes(needle)).slice(0, limit)
   // Built here, not imported from the pages, so the shell does not pull page code into the first download.
   return [
-    ...key ? [{ value: `/tasks?${new URLSearchParams({ view: 'tickets', id: key })}`, label: `open ticket ${key}`, icon: <Icon name="tasks" />, hint: 'ticket' }] : [],
+    ...key ? [{ value: `/tasks?${new URLSearchParams({ view: 'tickets', id: key })}`, label: `open ticket ${key}`, icon: <Icon name="tasks" /> }] : [],
     ...found,
     ...titled(boards, 5).map(({ id, title }) => ({ value: `/board/${encodeURIComponent(id)}`, label: title, icon: <Icon name="board" />, hint: 'board' })),
     ...titled(published, 8).map(({ id, title }) => ({ value: `/pages/${encodeURIComponent(id)}`, label: title, icon: <Icon name="page" />, hint: 'page' })),
