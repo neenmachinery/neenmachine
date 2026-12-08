@@ -69,10 +69,12 @@ export function Publication({ command, onClose, onSaved }: {
   const [file, setFile] = useState<File>()
   const step = draft.kind === 'upload' && !file ? 1 : draft.step
   const stage = useRef<HTMLHeadingElement>(null)
+  const titleField = useRef<HTMLInputElement>(null)
   const leaving = useRef(false)
   const lastStep = useRef(step)
+  // The title step starts in its one field (Enter publishes with the default); back to the source starts at its heading.
   useEffect(() => {
-    if (step !== lastStep.current) stage.current?.focus()
+    if (step !== lastStep.current) (step === 2 ? titleField : stage).current?.focus()
     lastStep.current = step
   }, [step])
 
@@ -84,7 +86,9 @@ export function Publication({ command, onClose, onSaved }: {
   const refusedSource = (error: unknown) => error instanceof ArtifactRefusal && [413, 422, ...(replace ? [] : [404])].includes(error.status)
   const sourceError = refusedSource(write.error)
   // The title the server gives a page when none is typed: page.json's title, else the source name without its extension.
+  // Only an HTML file has no page.json, so only there is the default known here.
   const derivedTitle = draft.name.replace(/\.(html?|zip)$/i, '') || draft.name
+  const plainHtml = /\.html?$/i.test(draft.name)
   const missing = !!replace && !!query.data && !server
   const uncertainServer = conflict && !!replace && query.isError
   const blocked = !online || write.isPending || stale || missing || unknown || uncertainServer
@@ -112,7 +116,8 @@ export function Publication({ command, onClose, onSaved }: {
 
   return <>
     <Dialog open={!closeForHistory} title={label} onOpenChange={() => { if (cleanHistory) blocker.reset(); flush(); onClose() }} busy={write.isPending} className="publication"
-      closeLabel={dirty ? 'close and keep draft' : 'cancel'} description={replace && <>replace the files for <strong>{replace.title}</strong>. the published link stays the same.</>}>
+      closeLabel={dirty ? 'close and keep draft' : 'cancel'} description={replace && <>replace the files for <strong>{replace.title}</strong>. the published link stays the same.
+        a page.json title in the new files renames the page.</>}>
       {(cancel, complete) => <form onSubmit={event => submit(event, page => complete(() => {
         notice.success(replace ? 'page replaced. the published link is unchanged.' : 'page published.')
         if (onSaved) onSaved(page)
@@ -148,20 +153,21 @@ export function Publication({ command, onClose, onSaved }: {
           {step === 1 && sourceError && <p className="form-error" role="alert">{sentence(write.error?.message ?? '')} choose a different {draft.kind === 'folder' ? 'folder' : 'file'}.</p>}
           {step === 2 && <>
             <p className="publication-file"><span className="muted">from</span><strong>{draft.name}</strong></p>
-            <label><span>title <span className="muted">(optional)</span></span><input className="input" name="title" autoComplete="off" value={draft.title}
-              placeholder={derivedTitle} aria-describedby="publication-title-hint" onChange={event => edit({ title: event.currentTarget.value })} /></label>
-            <p id="publication-title-hint" className="muted">{/\.html?$/i.test(draft.name) ? `leave empty to use “${derivedTitle}”.`
+            <label><span>title <span className="muted">(optional)</span></span><input ref={titleField} className="input" name="title" autoComplete="off" value={draft.title}
+              placeholder={plainHtml ? derivedTitle : 'from page.json or file name'} aria-describedby="publication-title-hint" onChange={event => edit({ title: event.currentTarget.value })} /></label>
+            <p id="publication-title-hint" className="muted">{plainHtml ? `leave empty to use “${derivedTitle}”.`
               : `leave empty to use the title in its page.json, or “${derivedTitle}” if it has none.`}</p>
           </>}
         </fieldset>}
         {step === 1 && !stale && <PublishLimits />}
         <div className="actions">
           {cancel}
-          {step === 2 && !stale && <button type="button" className="button" disabled={write.isPending} onClick={() => edit({ step: 1 })}>back</button>}
+          {step === 2 && !stale && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => edit({ step: 1 })}>back</button>}
           {step === 1 && dirty && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => {
             setFile(undefined); write.reset(); clear(true)
           }}>discard draft</button>}
-          {!stale && <button type="submit" className="button primary" disabled={blocked || !sourceReady}>
+          {/* A refused source stays refused: choose another before trying again. */}
+          {!stale && <button type="submit" className="button primary" disabled={blocked || !sourceReady || (step === 1 && sourceError)}>
             {write.isPending ? replace ? 'replacing…' : 'publishing…' : step === 1 && !replace ? 'continue' : label}
           </button>}
         </div>

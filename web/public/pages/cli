@@ -494,7 +494,7 @@ def manifest_check(files):
                 (
                     "error",
                     MANIFEST_NAME,
-                    f"cover {cover!r} is cut off (no end marker); export it again",
+                    f"cover {cover!r} does not end with its image end marker (cut off, or data after it); export it again",
                 )
             )
     return problems, fields

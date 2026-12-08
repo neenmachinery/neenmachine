@@ -646,11 +646,11 @@ def test_source_publication_title_fallback(artifacts):
         ),
         (
             (("page.json", manifest(cover="cut.png")), ("cut.png", _PNG[:-12])),
-            "cover is cut off",
+            "image end marker (cut off",
         ),
         (
             (("page.json", manifest(cover="cut.jpg")), ("cut.jpg", _JPEG[:-2])),
-            "cover is cut off",
+            "image end marker (cut off",
         ),
         ((("page.json", manifest(cover="../secret.png")),), "relative path"),
         ((("page.json", manifest(cover="/poster.png")),), "relative path"),

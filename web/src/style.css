@@ -1470,19 +1470,15 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .pages-toolbar > * + * { margin-top: 8px; }
 .pages-toolbar-row { display: flex; align-items: center; gap: 8px; }
 .pages-toolbar-row .segmented { margin-left: auto; }
-/* One filter row: the kind switch, then tag chips. It scrolls sideways (no wrap), fades an edge that hides more,
-   and keeps the `more tags` menu outside the strip so it never scrolls away. */
-.pages-filter-row { display: flex; align-items: center; gap: 4px; min-width: 0; margin-inline: -4px; }
-.pages-filters { display: flex; flex: 0 1 auto; align-items: center; gap: 8px; min-width: 0; padding-inline: 4px; overflow-x: auto; scrollbar-width: none; }
-.pages-filters::-webkit-scrollbar { display: none; }
-.pages-filters[data-edges="start"] { mask-image: linear-gradient(to right, transparent, #000 24px); }
-.pages-filters[data-edges="end"] { mask-image: linear-gradient(to left, transparent, #000 24px); }
-.pages-filters[data-edges="start end"] { mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent); }
-.pages-filters .segmented label { gap: 6px; }
-.pages-filters .segmented .glyph { width: 14px; height: 14px; color: var(--faint); }
-.pages-filters .segmented label:has(:checked) .glyph { color: inherit; }
+/* The filter row: the kind switch, then the tag chips. Wide screens wrap it; the tags take the rest of the kind
+   switch's line, or a line of their own when less than 20rem is left (decided by width alone, never by a filter). */
+.pages-filter-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-width: 0; min-height: var(--target-pointer); margin-inline: -4px; padding-inline: 4px; }
+.pages-filter-row .segmented label { gap: 6px; }
+.pages-filter-row .segmented label:has(:disabled) { color: var(--faint); cursor: default; }
+.pages-filter-row .segmented .glyph { width: 14px; height: 14px; color: var(--faint); }
+.pages-filter-row .segmented label:has(:checked) .glyph { color: inherit; }
+.pages-chips { display: flex; flex: 1 1 0; flex-wrap: wrap; gap: 0 4px; min-width: min(100%, 20rem); margin-inline: -4px; }
 /* Filter chips: a 26px chip drawn inside a full-size target, like the choice triggers. */
-.pages-chips { display: flex; flex: none; gap: 0 4px; }
 .pages-chip {
   position: relative; isolation: isolate; box-sizing: border-box; display: inline-flex; flex: none; align-items: center; gap: 6px;
   min-width: var(--target-pointer); min-height: var(--target-pointer); padding: 0 12px; border: 0; background: none;
@@ -1493,8 +1489,10 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   content: ''; position: absolute; inset: 7px 4px; z-index: -1; border: 1px solid var(--line-control); border-radius: var(--radius-control);
   background: var(--bg); transition: background-color .12s ease, border-color .12s ease;
 }
-.pages-chip .glyph { width: 14px; height: 14px; color: var(--faint); }
-.pages-chip-count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.pages-chip-count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; text-align: end; }
+.pages-chip:disabled { color: var(--faint); cursor: default; }
+.pages-chip:disabled::before { border-color: var(--line-soft); }
+.pages-chip:disabled .pages-chip-count { color: inherit; }
 /* The active tag is filled solid (inverted), so it reads as on in both themes. */
 .pages-chip[aria-pressed="true"] { color: var(--bg); }
 .pages-chip[aria-pressed="true"]::before { border-color: var(--fg); background: var(--fg); }
@@ -1504,9 +1502,11 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .pages-more { flex: none; }
 .pages-more::before { border-style: dashed; }
 .choice-menu-item .pages-chip-count { margin-left: auto; padding-left: 16px; }
+.choice-menu-item[aria-current] { font-weight: 600; }
+.choice-menu-item[aria-current]::after { content: '✓'; margin-left: 8px; }
 @media (hover: hover) {
-  .pages-chip:hover:not([aria-pressed="true"]) { color: var(--fg); }
-  .pages-chip:hover:not([aria-pressed="true"])::before { background: var(--bg-hover); border-color: var(--line-strong); }
+  .pages-chip:hover:not([aria-pressed="true"], :disabled) { color: var(--fg); }
+  .pages-chip:hover:not([aria-pressed="true"], :disabled)::before { background: var(--bg-hover); border-color: var(--line-strong); }
 }
 /* The card grid: covers on the page background with the text under them, no box around each card. */
 .page-cards {
@@ -1553,8 +1553,20 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .page-row-subtitle { flex: 1 1 0; min-width: 0; overflow: hidden; color: var(--muted); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .page-rows .row > .page-meta { flex-wrap: nowrap; padding-left: 12px; }
 @media (max-width: 700px) {
-  .pages-filter-row { margin-inline: calc(-1 * var(--gutter)); padding-right: calc(var(--gutter) - 4px); }
-  .pages-filters { padding-inline: var(--gutter); }
+  /* A phone: the kind menu, then the tags as one sideways strip that snaps to chip edges and fades an edge that
+     hides more, then the `more` menu, which stays outside the strip so it never scrolls away. */
+  .pages-filter-row { flex-wrap: nowrap; gap: 4px; }
+  .pages-filter-row > .filter-menu { flex: none; }
+  .pages-chips {
+    flex-wrap: nowrap; min-width: 0; margin-inline: 0; padding-inline: 4px; overflow-x: auto; scrollbar-width: none;
+    scroll-snap-type: x mandatory; scroll-padding-inline: 4px; overscroll-behavior-x: contain;
+  }
+  .pages-chips::-webkit-scrollbar { display: none; }
+  .pages-chips .pages-chip { scroll-snap-align: start; }
+  .pages-chips[data-edges="start"] { mask-image: linear-gradient(to right, transparent, #000 24px); }
+  .pages-chips[data-edges="end"] { mask-image: linear-gradient(to left, transparent, #000 24px); }
+  .pages-chips[data-edges="start end"] { mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent); }
+  .pages-more-word { display: none; }
   /* A phone row keeps the title and the time; the glyph names the kind. */
   .page-row-subtitle, .page-rows .page-meta > :not(:last-child) { display: none; }
   .page-rows .page-meta > :last-child::before { content: none; }
@@ -1565,7 +1577,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .page-cover { grid-row: 1 / span 4; margin: 0; }
 }
 @media (pointer: coarse) {
-  .pages-chip { min-height: var(--target-coarse); }
+  .pages-chip, .pages-filter-row { min-height: var(--target-coarse); }
   .pages .row > a { min-height: var(--target-coarse); }
 }
 @media (prefers-reduced-motion: reduce) { .pages-chip, .pages-chip::before { transition: none; } }
@@ -1588,7 +1600,10 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .publication .choice-radio-field legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .publication-picker .actions:not(:empty) { margin-bottom: 8px; }
 .publication-picker .choice-field { display: flex; width: 100%; margin-bottom: 10px; }
-.publication-picker .publication-path { font-size: 12px; }
+.publication-picker .publication-path { flex-wrap: wrap; margin: 0 0 8px -6px; overflow: visible; white-space: normal; }
+.publication-path button { padding: 2px 6px; border: 0; border-radius: 4px; background: none; color: var(--muted); font: inherit; cursor: pointer; }
+@media (hover: hover) { .publication-path button:hover { background: var(--bg-hover); color: var(--fg); } }
+@media (pointer: coarse) { .publication-path button { min-height: var(--target); } }
 .publication .publication-drop { width: 100%; min-height: 64px; border: 1px dashed var(--line-strong); margin-bottom: 8px; }
 .publication-file { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .publication-file > strong { min-width: 0; }
@@ -1596,6 +1611,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .publish-limits > summary { cursor: pointer; width: fit-content; align-content: center; }
 .publish-limits > p:first-of-type { margin-top: 8px; }
 .publication :is(.button, .input, .publish-limits > summary) { min-height: var(--target); min-width: var(--target); }
+/* The dialog keeps its top edge while its steps change height, so its controls do not jump. */
+@media (min-width: 701px) { .dialog.publication { margin-top: min(12vh, 96px); } }
 /* A phone footer: secondary buttons share one row, the primary takes its own full row under them (DOM order kept). */
 @media (max-width: 700px) {
   .publication form > .actions > .button { flex: 1 1 0; }

@@ -357,7 +357,8 @@ class PagePublisher:
                 raise InvalidBundle(f"{MANIFEST_NAME}: cover content is not {expected}")
             if cut_off(tail, expected):
                 raise InvalidBundle(
-                    f"{MANIFEST_NAME}: cover is cut off (no end marker)"
+                    f"{MANIFEST_NAME}: cover does not end with its image end marker"
+                    " (cut off, or data after it); export it again"
                 )
             fields["cover_path"] = cover
         return fields
