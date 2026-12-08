@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { artifactQuery, listingQuery } from './pages/artifactsQuery'
 import { failure } from './pages/artifactCommands'
-import { Fragment, type ReactNode, useEffect, useRef, useState } from 'react'
+import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { Code, languageOf } from './Code'
 import type { Table } from './csv'
@@ -135,7 +135,8 @@ export function HtmlFrame({ title, src, onSlow }: { title: string; src: string; 
     const timeout = window.setTimeout(() => setState(current => current === 'loading' ? 'slow' : current), 8_000)
     return () => window.clearTimeout(timeout)
   }, [attempt])
-  useEffect(() => {
+  // A layout effect, so the owner's hint shows and hides in the same paint as this state.
+  useLayoutEffect(() => {
     if (state !== 'slow') return
     // The hint and its retry button go away on retry: focus moves to the frame, not to the page body.
     onSlow({ retry: () => { box.current?.focus(); setState('loading'); setAttempt(attempt => attempt + 1) } })
