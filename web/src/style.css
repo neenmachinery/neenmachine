@@ -1473,7 +1473,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .publication-file { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .publication-file > strong { min-width: 0; }
 .publication-exit { display: inline-flex; align-items: center; }
-.publication .form-error { margin: 8px 0 0; }
+.publication .form-error { margin: 8px 0 12px; }
 .publication .form-error > :last-child { margin-bottom: 0; }
 .publish-limits { color: var(--muted); }
 .publish-limits > summary { cursor: pointer; width: fit-content; align-content: center; }
