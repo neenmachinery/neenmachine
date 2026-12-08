@@ -128,9 +128,11 @@ function ComboField({ label, placeholder, inline, listRef, popupClassName = '', 
   </>
 }
 
+// Base UI's change details: why a value, query or open state changes, and how a caller can stop it.
+type ChangeDetails = { reason: string; cancel: () => void; allowPropagation: () => void }
 type ComboProps = {
   label: string; options: ChoiceOption[]; virtualizeAfter?: number; disabled?: boolean
-  query?: string; onQueryChange?: (query: string, details: { reason: string }) => void
+  query?: string; onQueryChange?: (query: string, details: ChangeDetails) => void
 }
 
 function useCombo({ options, virtualizeAfter = 100, query, onQueryChange, disabled }: ComboProps) {
@@ -154,19 +156,22 @@ function useCombo({ options, virtualizeAfter = 100, query, onQueryChange, disabl
 
 // `popupClassName` styles one list's options (the publish dialog's two-line file results). `empty` names an empty list
 // (a server search names its pending state); `onClear`, when set, adds a clear button.
-export function Combobox({ value, onValueChange, placeholder = 'search…', inline, popupClassName, empty, onClear, ...props }: ComboProps & {
-  value: string; onValueChange: (value: string) => void; placeholder?: string; inline?: boolean; popupClassName?: string
-  empty?: string; onClear?: () => void
+// `onOpenChange` follows the list opening and closing (with Base UI's reason); `details.cancel()` in `onValueChange`
+// keeps the list open and the value unchanged (an action row such as `show more`).
+export function Combobox({ value, onValueChange, placeholder = 'search…', inline, popupClassName, empty, onClear, onOpenChange, ...props }: ComboProps & {
+  value: string; onValueChange: (value: string, details: ChangeDetails) => void; placeholder?: string; inline?: boolean; popupClassName?: string
+  empty?: string; onClear?: () => void; onOpenChange?: (open: boolean, details: ChangeDetails) => void
 }) {
   const { root, listRef } = useCombo(props)
   return <BaseCombobox.Root {...root} value={props.options.find((option) => option.value === value) ?? null}
+    onOpenChange={(open, details) => { root.onOpenChange(open); onOpenChange?.(open, details) }}
     inline={inline} open={inline || undefined}
     // A caller that owns the query (the palette, a server search) also owns the filtering.
     filteredItems={props.onQueryChange ? props.options : undefined}
     // Inline (the palette): Enter always has a visible target, from the moment it opens.
     // shortcut: 'always' is typed only on Autocomplete in Base UI 1.9.0, but ComboboxRoot passes it through; recheck on upgrade (the interaction sweep asserts it).
     autoHighlight={(inline ? 'always' : true) as boolean}
-    onValueChange={(option) => { if (option) onValueChange(option.value) }}>
+    onValueChange={(option, details) => { if (option) onValueChange(option.value, details) }}>
     <ComboField label={props.label} placeholder={placeholder} inline={inline} listRef={listRef} popupClassName={popupClassName} empty={empty} onClear={onClear} />
   </BaseCombobox.Root>
 }

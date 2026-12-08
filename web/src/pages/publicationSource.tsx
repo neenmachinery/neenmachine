@@ -1,8 +1,9 @@
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
+import { type InfiniteData, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { type ChoiceOption, Combobox, Glyph } from '../ui'
 import { type Crumb, type Listing, list, pageSize } from './artifactsApi'
 import { failure } from './artifactCommands'
+import { type FieldEvent, passesEscape, type Results, shown, start, step } from './artifactSearch'
 import { listingQuery } from './artifactsQuery'
 import { type SourceKind } from './pagesApi'
 
@@ -52,64 +53,77 @@ export function PublicationSource({ kind, source, onSource }: {
 }
 
 
-// Every HTML and ZIP file in artifacts, newest first; typing searches them all by name on the server.
-// Select-like: out of editing, the field names the chosen file, which stays among the options (checked).
+// Every HTML and ZIP file in artifacts, newest first; typing searches them all by name on the server. The field's state
+// (text, chosen file, query and its results) lives in `artifactSearch`; this component renders it and sends it events.
 function ArtifactSearch({ source, onSource }: { source?: Crumb; onSource: (source?: Crumb) => void }) {
-  const [text, setText] = useState(source?.name ?? '')
-  // The field showing the chosen name lists the newest files, not only that one.
-  const search = text === source?.name ? '' : text.trim()
-  const [q, setQ] = useState(search)
-  useEffect(() => {
-    const timer = setTimeout(() => setQ(search), 200)
-    return () => clearTimeout(timer)
-  }, [search])
-  const query = useQuery({
-    queryKey: ['artifacts', 'publishable', q], placeholderData: keepPreviousData, retry: false,
-    queryFn: ({ signal }) => list('', q, true, 0, pageSize, signal, true),
-  })
-  const data = query.data
-  // Results belong to their query: until the field's own results arrive there is nothing to pick, so Enter has no stale target.
-  const fresh = !!data && q === search && !query.isPlaceholderData
-  const [picked, setPicked] = useState<ChoiceOption>()
-  const options: ChoiceOption[] = fresh ? data.items.map(({ id, name, folder_path = [] }) => ({ value: id, label: name,
-    // Isolated left to right: the right-to-left box cuts the path at its start without moving a trailing bracket.
-    hint: `\u2066${['artifacts', ...folder_path.map(folder => folder.name)].join(' › ')}\u2069` })) : []
-  if (fresh && source && !options.some(option => option.value === source.id)) {
-    options.push(picked?.value === source.id ? picked : { value: source.id, label: source.name })
+  const client = useQueryClient()
+  const cached = (q: string) => hitsOf(client.getQueryData<InfiniteData<Listing | null>>(publishableKey(q)))
+  const [field, setField] = useState(() => start(source, cached))
+  const current = useRef(field)
+  const send = (event: FieldEvent) => {
+    const before = current.current
+    const after = current.current = step(before, event, cached)
+    setField(after)
+    if (after.selected !== before.selected) onSource(after.selected && { id: after.selected.id, name: after.selected.name })
   }
-  // Leaving the field without a pick names the chosen file again (or nothing). Base UI's own clear on close is ignored:
-  // Enter with nothing to pick keeps the typed query, and so does the retry button.
+  // A new query waits for typing to pause, unless its results are already loaded.
+  const [requested, setRequested] = useState(field.query)
+  useEffect(() => {
+    if (cached(field.query)) return setRequested(field.query)
+    const timer = setTimeout(() => setRequested(field.query), 200)
+    return () => clearTimeout(timer)
+  }, [field.query])
+  const query = useInfiniteQuery({
+    queryKey: publishableKey(requested), retry: false, initialPageParam: 0,
+    queryFn: ({ pageParam, signal }) => list('', requested, true, pageParam, pageSize, signal, true),
+    getNextPageParam: (last, pages) => last && pages.length * pageSize < last.total ? pages.length * pageSize : undefined,
+  })
+  const results = hitsOf(query.data)
+  useEffect(() => { if (results) send({ type: 'results', query: requested, results }) }, [query.data])
+  useEffect(() => {
+    if (query.isError) send({ type: 'fail', query: requested, error: failure(query.error) })
+    else if (query.isPaused && !query.data) send({ type: 'fail', query: requested, error: 'offline. reconnect to find files.' })
+  }, [query.errorUpdatedAt, query.isPaused])
+  const view = shown(field)
+  const options: ChoiceOption[] = view.hits.map(({ id, name, path }) => ({ value: id, label: name, hint: path }))
+  if (view.more) options.push({ value: more, label: query.isFetchingNextPage ? 'loading more…' : 'show more', hint: `${view.hits.length} of ${field.results!.total} shown` })
+  // Enter while the query's results are on the way neither picks nor submits.
   return <div className="publication-picker" onBlur={event => {
-    if (!event.currentTarget.contains(event.relatedTarget)) setText(source?.name ?? '')
+    if (!event.currentTarget.contains(event.relatedTarget)) send({ type: 'blur' })
   }} onKeyDownCapture={event => {
-    // Enter while searching neither picks nor submits, and the typed query keeps its highlight request for its results.
-    if (event.key === 'Enter' && !fresh && event.target instanceof HTMLInputElement) { event.preventDefault(); event.stopPropagation() }
+    if (event.key === 'Enter' && !view.ready && event.target instanceof HTMLInputElement) { event.preventDefault(); event.stopPropagation() }
   }}>
-    <Combobox label="artifact file" placeholder="search HTML and ZIP files…" popupClassName="publication-files" options={options} value={source?.id ?? ''}
-      empty={fresh ? undefined : 'searching…'} query={text} onQueryChange={(next, { reason }) => { if (reason !== 'input-clear') setText(next) }}
-      onValueChange={id => {
-        const option = options.find(option => option.value === id)!
-        setPicked(option)
-        onSource({ id, name: option.label })
+    <Combobox label="artifact file" placeholder="search HTML and ZIP files…" popupClassName="publication-files" options={options} value={field.selected?.id ?? ''}
+      empty={view.empty} query={field.text} onQueryChange={(text, details) => {
+        // Only typing edits the text; Base UI's own writes (on pick, close, Escape) are events of the model.
+        if (details.reason === 'input-change') send({ type: 'type', text })
+        else if (details.reason === 'escape-key' && passesEscape(current.current)) details.allowPropagation()
       }}
-      onClear={source && (() => { setText(''); onSource(undefined) })} />
-    {query.isError ? <><p role="alert" className="form-error">{failure(query.error)}</p><button type="button" className="button" onMouseDown={event => event.preventDefault()} onClick={event => {
-      // The field keeps focus and its query (a press does not blur it; a keyboard retry returns to it), so leaving it
-      // later names the chosen file again.
+      onOpenChange={(open, { reason }) => send({ type: open ? 'open' : reason === 'escape-key' ? 'escape' : 'close' })}
+      onValueChange={(id, details) => {
+        if (id !== more) return send({ type: 'pick', id })
+        details.cancel()
+        if (!query.isFetchingNextPage) void query.fetchNextPage()
+      }}
+      onClear={field.selected && (() => send({ type: 'clear' }))} />
+    {field.status === 'failed' ? <><p role="alert" className="form-error">{field.error}</p><button type="button" className="button" onMouseDown={event => event.preventDefault()} onClick={event => {
+      // The field keeps focus and its query (a press does not blur it; a keyboard retry returns to it).
       event.currentTarget.parentElement?.querySelector('input')?.focus()
+      send({ type: 'retry' })
       void query.refetch()
     }}>retry files</button></>
-      : <p className="muted" role="status">{fileStatus(query, q, fresh)}</p>}
+      : <p className="muted" role="status">{view.status}</p>}
   </div>
 }
 
-function fileStatus({ data, isPaused }: { data?: Listing | null; isPaused: boolean }, q: string, fresh: boolean) {
-  if (!data) return isPaused ? 'offline. reconnect to find files.' : 'loading files…'
-  if (!fresh) return 'searching…'
-  const shown = data.items.length
-  if (!data.total) return q ? `no HTML or ZIP files match “${q}”.` : 'no HTML or ZIP files in artifacts yet.'
-  if (data.total > shown) return `${q ? 'first' : 'newest'} ${shown} of ${data.total}. type a name to narrow.`
-  return `${data.total} ${data.total === 1 ? 'file' : 'files'}${q ? ' match' : ''}.`
+const more = '\u0000more'
+const publishableKey = (q: string) => ['artifacts', 'publishable', q]
+// Each file's folder path, isolated left to right: the right-to-left box cuts the path at its start without moving a
+// trailing bracket.
+const hitsOf = (data?: InfiniteData<Listing | null>): Results | undefined => data && {
+  total: data.pages.at(-1)?.total ?? 0,
+  hits: data.pages.flatMap(page => page?.items ?? []).map(({ id, name, folder_path = [] }) => ({
+    id, name, path: `\u2066${['artifacts', ...folder_path.map(folder => folder.name)].join(' › ')}\u2069` })),
 }
 
 function FolderBrowser({ source, onSource }: { source?: Crumb; onSource: (source: Crumb) => void }) {
