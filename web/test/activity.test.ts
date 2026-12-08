@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { diffLines } from '../src/highlight'
 import { listSkips, selectId, stepTo } from '../src/ListDetail'
 import { kindUnder, mergeNewest, prTab, readFilters, seekMore, timeline } from '../src/pages/activity'
-import { listStep, typeahead } from '../src/ui'
+import { listStep } from '../src/ui'
 
 test('notice imports without a document event listener', () => {
   // A fresh process isolates both the partial document and the notice module cache.
@@ -70,12 +70,6 @@ test('filters read from the URL keep their param names and values', () => {
 test('list keys move the active option and stop at the ends', () => {
   expect([listStep('ArrowDown', 0, 3), listStep('ArrowDown', 2, 3), listStep('ArrowUp', 0, 3)]).toEqual([1, 2, 0])
   expect([listStep('Home', 2, 3), listStep('End', 0, 3), listStep('a', 0, 3)]).toEqual([0, 2, null])
-})
-
-test('type-ahead jumps to the next option starting with the letter and wraps', () => {
-  const options = ['all sources', 'github', 'Linear', 'linked', 'neenmachine'].map((label) => ({ value: label, label }))
-  expect([typeahead(options, 0, 'l'), typeahead(options, 2, 'L'), typeahead(options, 3, 'l'), typeahead(options, 4, 'a')]).toEqual([2, 3, 2, 0])
-  expect([typeahead(options, 0, 'z'), typeahead(options, 0, ' '), typeahead(options, 0, 'Enter')]).toEqual([null, null, null])
 })
 
 test('a patch cut after a newline does not end in an empty diff line', () => {

@@ -233,6 +233,8 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
   if (matrix.coarse) {
     await page.getByRole('button', { name: 'open menu' }).click()
     await page.getByRole('navigation', { name: 'main' }).getByRole('link', { name: 'tasks' }).waitFor()
+    // Measure the sheet at rest: mid-slide its scaled rows read under 44px and focus can still be outside it.
+    await page.locator('.dialog[data-open]:not([data-starting-style])').evaluate((node) => Promise.all(node.getAnimations({ subtree: true }).map((animation) => animation.finished)))
     await inspect(page, `${label} navigation menu`, matrix.minimum, tabKey)
     await page.keyboard.press('Escape')
   } else {
@@ -465,23 +467,41 @@ async function replayDismissPress(browser, browserName, matrix) {
       await installFixture(page, fixture)
       await page.goto(new URL(fixture.path, base).href)
       await fixture.sentinel(page).waitFor({ state: 'visible' })
+      // A point of the target well clear of any open popup (touch adjustment snaps a tap near an edge onto it): on a
+      // phone the popup can open over part of the target.
       const press = async (target) => {
-        const box = await target.boundingBox()
-        const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
+        const [x, y] = await target.evaluate((node) => {
+          const box = node.getBoundingClientRect()
+          const popups = [...document.querySelectorAll('.choice-popup, .menu')].map((popup) => popup.getBoundingClientRect())
+          const clear = (px, py) => popups.every((rect) => px < rect.left - 24 || px > rect.right + 24 || py < rect.top - 24 || py > rect.bottom + 24)
+          for (const fy of [.5, .25, .75]) for (const fx of [.5, .75, .9, .25, .1]) {
+            const [px, py] = [box.left + box.width * fx, box.top + box.height * fy]
+            if (clear(px, py)) return [px, py]
+          }
+          throw new Error('the open popup covers the whole target')
+        })
         if (matrix.coarse) await page.touchscreen.tap(x, y)
         else await page.mouse.click(x, y)
       }
-      if (spec.sheet) await press(named(page, 'button', 'filters'))
+      // Presses land where a person would press: after the sheet and the popup have finished moving in.
+      const settle = (target) => target.first().evaluate((node) => Promise.all(node.getAnimations({ subtree: true }).map((animation) => animation.finished)))
+      if (spec.sheet) {
+        await press(named(page, 'button', 'filters'))
+        await settle(page.locator('.dialog[data-open]'))
+      }
       const under = spec.under(page)
       await under.waitFor()
       const url = page.url()
+      const popups = page.getByRole('listbox').or(page.getByRole('menu'))
+      const shown = await popups.count()
       await press(spec.opener(page))
       await spec.popup(page).waitFor()
+      await settle(spec.popup(page))
       await press(under)
       await spec.popup(page).first().waitFor({ state: 'hidden', timeout: 5000 })
       // Give a leaked press time to open its popup, follow its link or take focus.
       await page.waitForTimeout(300)
-      assert.equal(await page.getByRole('listbox').or(page.getByRole('menu')).count(), 0, `${label}: the closing press opened the control under it`)
+      assert.equal(await popups.count(), shown, `${label}: the closing press opened the control under it`)
       assert.equal(page.url(), url, `${label}: the closing press followed a link under it`)
       assert.equal(await under.evaluate((node) => (node.closest('a, button, [role="combobox"], [role="option"]') ?? node).contains(document.activeElement)), false, `${label}: the closing press focused the control under it`)
       await page.close()
