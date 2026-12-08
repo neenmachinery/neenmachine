@@ -11,7 +11,7 @@ if (typeof globalThis.document?.addEventListener === 'function') document.addEve
 const focusBack = () => (beforeNotices?.isConnected ? beforeNotices : document.querySelector<HTMLElement>('main .list-column, main .finder-rows'))?.focus()
 // Focus that an undo left with nothing: the page itself, or the leaving notice (WebKit does not focus a clicked button,
 // and a second click lands on the notice as it animates out).
-const focusLost = () => !document.activeElement || document.activeElement === document.body || !!document.activeElement.closest('[data-sonner-toaster]')
+export const focusLost = () => !document.activeElement || document.activeElement === document.body || !!document.activeElement.closest('[data-sonner-toaster]')
 
 export const notice = {
   success(message: string, { id, duration = 2500, action }: Id & { duration?: number; action?: { label: string; run: () => void } } = {}) {

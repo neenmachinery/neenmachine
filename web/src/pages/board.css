@@ -12,7 +12,7 @@
 .board-recovery { flex: none; }
 .board-canvas { flex: 1; }
 .board-bar {
-  position: relative; z-index: 5; display: flex; align-items: center; gap: 8px; min-width: 0;
+  z-index: 5; display: flex; align-items: center; gap: 8px; min-width: 0;
   padding: 0 12px 0 8px; border-bottom: 1px solid var(--line-soft); background: var(--bg);
 }
 .board-title { flex: 1; min-width: 0; }
@@ -40,13 +40,12 @@
   .board-title:has(.board-title-input) > p[role=status] { display: none; }
 }
 /* Over the canvas below the header and any recovery banner, so showing it moves nothing; presses pass through to the
-   canvas controls under it, except on its link. */
+   canvas controls under it. */
 .board-notices { position: relative; z-index: 6; flex: none; height: 0; }
 .board-title-error {
   position: absolute; top: 4px; left: 12px; box-sizing: border-box; max-width: min(48ch, calc(100% - 24px)); margin: 0; padding: 4px 8px;
   border: 1px solid var(--line-control); border-radius: 4px; background: var(--bg-pop); color: var(--red); font-size: 12px; pointer-events: none;
 }
-.board-title-error a { color: inherit; text-decoration: underline; pointer-events: auto; }
 .board-title p[role=status] { display: flex; gap: 8px; min-width: 0; margin: 2px 0 0; padding-left: 11px; color: var(--muted); font-size: 12px; line-height: 14px; }
 .board-connection { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .board-connection::before { display: inline-block; width: 6px; height: 6px; margin: 0 5px 1px 0; border-radius: 50%; background: var(--yellow); content: ""; }
@@ -98,6 +97,7 @@
 .board-revisions { max-height: 9rem; overflow: auto; padding-inline-start: 1.35em; }
 .board-peers { position: relative; z-index: 5; font-size: 12px; }
 .board-peers summary { display: flex; align-items: center; min-height: 32px; padding: 0 8px; color: var(--muted); cursor: pointer; }
+.board-trash-blocked { color: var(--muted); font-size: 12px; }
 .board-peers ul { position: absolute; right: 0; min-width: 190px; margin: 0; padding: 8px; list-style: none; border: 1px solid var(--line-control); border-radius: 4px; background: var(--bg-pop); }
 .board-peers li { padding: 4px; overflow-wrap: anywhere; }
 .board-empty { position: absolute; inset: 45% 0 auto; text-align: center; pointer-events: none; color: var(--muted); font-size: 13px; }
@@ -130,6 +130,8 @@
   .board-canvas .excalidraw .App-menu_bottom { right: auto; bottom: calc(14px + env(safe-area-inset-bottom)); left: 156px; width: auto; }
   .board-zoom { top: 8px; bottom: auto; left: 8px; }
   .board-minimap { top: 8px; right: 8px; width: 88px; height: 60px; }
+  /* Notices sit below the zoom island and the minimap (both 8px from the top), not over them. */
+  .board-title-error { top: 76px; left: 8px; max-width: calc(100% - 16px); }
 }
 @media (prefers-reduced-motion: reduce) {
   .board-editor *, .board-history-sheet *, .board-image-dialog * { animation-duration: 0s !important; transition-duration: 0s !important; }

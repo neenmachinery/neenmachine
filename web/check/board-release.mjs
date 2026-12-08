@@ -459,6 +459,34 @@ async function libraryAdd(page, board) {
 
 const canvasFocus = page => page.locator('.board-canvas :focus').elementHandle({ timeout })
 
+// Opening the board that is already open (here from the palette) keeps its session, so an edit the server does not
+// hold yet (a failed save) stays and is saved later.
+async function reopenKeepsDraft(page, { id, stored }) {
+  const title = `reopen check ${id}`
+  const renamed = await fetch(new URL(`/board/api/boards/${id}`, page.url()), { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title }) })
+  assert(renamed.ok)
+  await page.locator('.board-title').getByText(title, { exact: true }).waitFor()
+  const save = `**/board/api/boards/${id}/apply`
+  await page.route(save, route => route.abort())
+  const box = await canvas(page).boundingBox()
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+  await page.keyboard.press('ArrowRight')
+  const draft = page.locator('.board-title').getByText('draft unsaved', { exact: true })
+  await draft.waitFor()
+  const palette = page.getByRole('dialog', { name: 'go to a page or search' })
+  await page.keyboard.press('Meta+k')
+  await palette.waitFor()
+  await page.keyboard.type(title)
+  await palette.getByRole('option', { name: new RegExp(`^${title}`) }).click()
+  await palette.waitFor({ state: 'hidden' })
+  await page.waitForTimeout(500)
+  assert.equal(await draft.count(), 1, 'opening the open board must keep its unsaved draft')
+  await page.unroute(save)
+  await page.getByRole('button', { name: 'retry', exact: true }).click()
+  await revision(page, 2)
+  assert.equal((await stored()).elements[0].element.x, rect.x + 1)
+  console.log('  palette pick of the open board: unsaved draft kept, then saved')
+}
 async function pressAtBoard(page, key, code, { meta = false, ctrl = false, shift = false, alt = false } = {}) {
   const active = await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 160))
   assert(await page.locator('.board-canvas :focus').count(), `${key}: focus outside canvas: ${active}`)
@@ -981,6 +1009,7 @@ for module in (db, migration, storage, scene, render, layout):
       await checkBoard(browser, origin, [rect, { ...rect, id: 'overlap', x: 180, backgroundColor: '#ffc9c9' }], false, blockedMatrix)
       await checkBoard(browser, origin, [rect, { ...rect, id: 'overlap', x: 180, backgroundColor: '#ffc9c9' }], false, layerOrder)
       await checkBoard(browser, origin, [rect], false, feedbackNoSteal)
+      await checkBoard(browser, origin, [rect], false, reopenKeepsDraft)
       await checkBoard(browser, origin, [rect], false, (page, board) => elbowConversion(page, board, false))
       await checkBoard(browser, origin, [rect], true, (page, board) => elbowConversion(page, board, true))
       for (let i = 0; i < (engine === webkit ? 5 : 1); i++) {

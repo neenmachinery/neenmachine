@@ -259,7 +259,7 @@ def unique_keys(pairs):
 
 FIX_PRESENCE = "create a new presence with work, start watch, then read the board again before retrying."
 FIX_CURSOR = "read the board again and restart watch with the returned cursor."
-FIX_TRASHED = "the board is in trash; ask a human to restore it at /board?view=trash, then read it again."
+FIX_TRASHED = "the board is in trash; ask a human to restore it at /board/trash, then read it again."
 
 
 def api_error(response):
