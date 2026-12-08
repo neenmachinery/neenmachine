@@ -93,7 +93,12 @@ function ArtifactSearch({ source, onSource }: { source?: Crumb; onSource: (sourc
         onSource({ id, name: option.label })
       }}
       onClear={source && (() => { setText(''); onSource(undefined) })} />
-    {query.isError ? <><p role="alert" className="form-error">{failure(query.error)}</p><button type="button" className="button" onClick={() => void query.refetch()}>retry files</button></>
+    {query.isError ? <><p role="alert" className="form-error">{failure(query.error)}</p><button type="button" className="button" onMouseDown={event => event.preventDefault()} onClick={event => {
+      // The field keeps focus and its query (a press does not blur it; a keyboard retry returns to it), so leaving it
+      // later names the chosen file again.
+      event.currentTarget.parentElement?.querySelector('input')?.focus()
+      void query.refetch()
+    }}>retry files</button></>
       : <p className="muted" role="status">{fileStatus(query, q, fresh)}</p>}
   </div>
 }

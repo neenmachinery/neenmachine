@@ -26,7 +26,8 @@ function Harness() {
     <h1>choice primitive states</h1>
     <p data-loaded="true">loaded {count} choices</p>
     <Select label="select choice" value={selected} options={options} onValueChange={setSelected} disabled={disabled} />
-    <Combobox label="find choice" value={selected} options={options} onValueChange={setSelected} query={query} onQueryChange={setQuery} disabled={disabled} />
+    {/* A caller that owns the query also filters. */}
+    <Combobox label="find choice" value={selected} options={options.filter((option) => option.label.toLowerCase().includes(query.trim().toLowerCase()))} onValueChange={setSelected} query={query} onQueryChange={setQuery} disabled={disabled} />
     <MultiSelect label="choose several" values={many} options={options} onValuesChange={setMany} summary="choices" disabled={disabled} />
     <Checkbox label="include archived" checked={checked} onCheckedChange={setChecked} disabled={disabled} />
     <RadioGroup label="display density" value={radio} options={[{ value: 'one', label: 'comfortable' }, { value: 'two', label: 'compact', disabled }]} onValueChange={setRadio} />

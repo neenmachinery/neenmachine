@@ -1609,7 +1609,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .publication-file { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .publication-file > strong { min-width: 0; }
 /* The default title wraps as one piece, so a short name does not break at its hyphens; a name wider than the line still wraps. */
-.publication-default-title { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
+.publication-default-title { overflow-wrap: anywhere; }
 .publish-limits { color: var(--muted); }
 .publish-limits > summary { cursor: pointer; width: fit-content; align-content: center; }
 .publish-limits > p:first-of-type { margin-top: 8px; }
