@@ -214,7 +214,7 @@ async function focusPaths(engine, type) {
         await settle()
         if (check) assert.equal(await check(expected), true, `${engine}: ${name} shows UX-${expected}`)
         else assert.equal(await focused(), `UX-${expected}`, `${engine}: ${name} focuses UX-${expected}`)
-      } catch (error) { failures.push(error.message.split('\n')[0]) }
+      } catch (error) { failures.push(`${name}: ${error.message.split('\n')[0]}`) }
     }
     assert.deepEqual(failures, [])
     assert.deepEqual(errors, [])
