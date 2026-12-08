@@ -1485,7 +1485,6 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .pages-filter-row .segmented label { gap: 6px; }
 .pages-filter-row .segmented .glyph { width: 14px; height: 14px; color: var(--faint); }
 .pages-filter-row .segmented label:has(:checked) .glyph { color: inherit; }
-.pages-filter-row .segmented .pages-chip-count { margin-left: -1px; }
 /* Disabled controls fade as a whole, so they read as off in both themes, not as a slightly lighter label. */
 .pages-filter-row .segmented label:has(:disabled), .pages-chip:disabled { opacity: .4; cursor: default; }
 .pages-filter-select .choice-trigger { width: 100%; }

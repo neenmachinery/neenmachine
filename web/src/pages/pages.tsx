@@ -90,14 +90,14 @@ export function Component() {
 
   // j/k and the arrows move between pages (enter opens the focused one); down from the search box enters the list.
   // In the card grid, left and right move by one card, up and down by one grid row. Keys on the other toolbar
-  // controls (view switch, filters) belong to those controls.
+  // controls (view switch, filters) and their open menus belong to those controls.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (!navKeys.includes(event.key)) return
       const target = event.target as HTMLElement
       const fromSearch = target instanceof HTMLInputElement && target.type === 'search' && !!list.current?.contains(target)
       if (fromSearch ? event.key !== 'ArrowDown' || event.metaKey || event.ctrlKey || event.altKey
-        : ignoreHotkey(event) || !!target.closest?.('.pages-toolbar')) return
+        : ignoreHotkey(event) || !!target.closest?.('.pages-toolbar, .choice-popup')) return
       const rows = [...list.current?.querySelectorAll<HTMLElement>('a[data-id]') ?? []]
       if (!rows.length) return
       const grid = !!list.current?.querySelector('.page-cards')
