@@ -11,6 +11,7 @@ from pathlib import Path
 import nm_core.db
 import pytest
 from fastapi.testclient import TestClient
+from nm_core import runs
 from nm_core.manifest import discover
 from nm_svc_board import bun, layout, migration, render, storage
 from nm_svc_board.app import app
@@ -805,7 +806,7 @@ def test_canonical_surface_and_schema(client, monkeypatch):
             for r in db.execute(
                 "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'"
             )
-        } == set(storage.ELEMENT_TABLES)
+        } - set(runs.SCHEMA_OBJECTS) == set(storage.ELEMENT_TABLES)
 
 
 @pytest.mark.parametrize(

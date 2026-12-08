@@ -2,3 +2,8 @@ name = "board"
 route = "/board"
 port = 8106
 public = false
+
+[[schedule]]
+name = "purge-trash"
+cron = "30 4 * * *"
+target = "nm_svc_board.trash:purge_expired"

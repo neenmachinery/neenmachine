@@ -1,12 +1,15 @@
 import asyncio
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from threading import Event
 
 import pytest
 from fastapi.testclient import TestClient
-from nm_core.scheduler import _resolve
+from nm_core import runs
+from nm_core.runs import Runs
+from nm_core.scheduler import _resolve, run_scheduler
 from nm_svc_board import storage, trash
-from nm_svc_board.app import app
+from nm_svc_board.app import app, manifest
 from test_board import AGENT, batch, rectangle
 from test_stream import create, next_event, parse_frame, server, sse, work
 
@@ -156,6 +159,41 @@ def test_purge_expired_deletes_only_boards_trashed_over_30_days(client):
     assert counts(old) == [0, 0, 0]
     assert counts(recent) == [1, 1, 1] and counts(active) == [1, 1, 1]
     assert trash.purge_expired() == 0
+
+
+def test_scheduled_purge_runs_at_0430_and_board_restarts(monkeypatch):
+    assert [(j.name, j.cron, j.target) for j in manifest.schedule] == [
+        ("purge-trash", "30 4 * * *", "nm_svc_board.trash:purge_expired")
+    ]
+    # The app's own scheduler holds the lock; stop it before driving one by hand.
+    with TestClient(app) as client:
+        old = new_board(client, "old", ["a"])
+        client.delete(f"{API}/boards/{old}")
+    with storage._transaction(write=True) as db:
+        db.execute("UPDATE boards SET deleted_at='2000-01-01T00:00:00.000Z'")
+
+    monkeypatch.setenv("NM_TZ", "UTC")
+    stop, now = Event(), datetime(2026, 12, 8, 4, 29, tzinfo=UTC)
+
+    def advance(seconds):
+        nonlocal now
+        if now.minute == 30:
+            stop.set()  # the job ran; end the loop on its next wait
+        now += timedelta(seconds=seconds)
+        return stop.is_set()
+
+    monkeypatch.setattr(stop, "wait", advance)
+    run_scheduler(manifest, stop, clock=lambda: now)
+
+    [receipt] = Runs(manifest).recent()
+    assert (receipt.schedule, receipt.status) == ("purge-trash", "succeeded")
+    assert counts(old) == [0, 0, 0]
+    with closing(storage._connection()) as db:
+        names = {row[0] for row in db.execute("SELECT name FROM sqlite_schema")}
+    assert set(runs.SCHEMA_OBJECTS) <= names
+    # The board shape check accepts the run tables on the next start.
+    with TestClient(app) as again:
+        assert again.get(f"{API}/boards").status_code == 200
 
 
 @pytest.mark.anyio
