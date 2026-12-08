@@ -26,7 +26,7 @@ const chevron = <svg className="pages-more-caret" viewBox="0 0 16 16" width="12"
 // What the row's width holds, from library-wide sizes only (labels, count widths, tags), never from the selection or
 // the query, so a click or a keystroke cannot switch it. `room` is how many tag chips fit; `narrow` is true when the
 // kind switch does not fit on one line, or not even one chip and `more` do.
-function measure(row: HTMLElement, extra: boolean) {
+function measure(row: HTMLElement, overflow: boolean) {
   const width = row.clientWidth
   const wide = row.querySelector<HTMLElement>('.pages-filters-wide')!
   const kinds = wide.querySelector<HTMLElement>('.segmented')?.offsetWidth ?? 0
@@ -36,9 +36,9 @@ function measure(row: HTMLElement, extra: boolean) {
   const gap = parseFloat(style.columnGap), inset = parseFloat(style.marginLeft) + parseFloat(style.marginRight)
   const chips = [...tags.querySelectorAll<HTMLElement>('[data-tag]')].map(chip => chip.offsetWidth)
   const more = tags.querySelector<HTMLElement>('.pages-more')!.offsetWidth
-    // One line of tags: the first `count` chips, then `more` when any tag is left over.
+  // One line of tags: the first `count` chips, then `more` when any tag is left over.
   const line = (count: number) => {
-    const items = [...chips.slice(0, count), ...(count < chips.length || extra ? [more] : [])]
+    const items = [...chips.slice(0, count), ...(count < chips.length || overflow ? [more] : [])]
     return items.reduce((sum, item) => sum + item, 0) + gap * Math.max(items.length - 1, 0) + inset
   }
   const all = chips.length
