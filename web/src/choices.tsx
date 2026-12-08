@@ -22,7 +22,7 @@ const check = <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"
 const caret = <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m5 6 3 3 3-3" /></svg>
 
 function OptionCopy({ option }: { option: ChoiceOption }) {
-  return <>{option.icon && <span className="choice-icon">{option.icon}</span>}<span className="choice-copy"><span>{option.label}</span>{option.hint && <span className="choice-hint">{option.hint}</span>}</span></>
+  return <>{option.icon && <span className="choice-icon">{option.icon}</span>}<span className="choice-copy"><span className="choice-label">{option.label}</span>{option.hint && <span className="choice-hint">{option.hint}</span>}</span></>
 }
 
 // The arrow keys, Home and End skip disabled options, like a native select. (Base UI keeps them reachable.)
@@ -47,13 +47,15 @@ function SelectItems({ options }: { options: ChoiceOption[] }) {
   )) : <div className="choice-empty">no options</div>
 }
 
-export function Select({ label, value, options, onValueChange, placeholder, disabled = false }: {
+// `fit`: the list is as wide as the trigger; a long label is cut to one line and shows in full on hover.
+export function Select({ label, value, options, onValueChange, placeholder, disabled = false, fit = false }: {
   label: string
   value: string
   options: ChoiceOption[]
   onValueChange: (value: string) => void
   placeholder?: string
   disabled?: boolean
+  fit?: boolean
 }) {
   const id = useId()
   if (options.length > 100) return <Combobox label={label} value={value} options={options} onValueChange={onValueChange} placeholder={placeholder} disabled={disabled} />
@@ -67,7 +69,7 @@ export function Select({ label, value, options, onValueChange, placeholder, disa
       <BaseSelect.Portal>
         <DismissLayer of={BaseSelect.Backdrop} />
         <BaseSelect.Positioner className="choice-positioner" sideOffset={4} align="start" alignItemWithTrigger={false}>
-          <BaseSelect.Popup className="choice-popup">
+          <BaseSelect.Popup className="choice-popup" data-fit={fit || undefined}>
             <BaseSelect.List className="choice-list" onKeyDownCapture={skipDisabled}><SelectItems options={options} /></BaseSelect.List>
           </BaseSelect.Popup>
         </BaseSelect.Positioner>

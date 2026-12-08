@@ -146,7 +146,7 @@ export function Publication({ command, onClose, onSaved }: {
           {step === 1 && (draft.kind === 'upload' ? <PublicationFile file={file} previous={draft.name} disabled={write.isPending} onFile={next => {
             setFile(next)
             write.reset()
-            edit({ step: 1, name: next.name })
+            edit({ step: 1, name: next?.name ?? '' })
           }} /> : <PublicationSource key={draft.kind} kind={draft.kind} source={draft.source ? { id: draft.source, name: draft.name } : undefined}
             onSource={({ id, name }) => { write.reset(); edit({ source: id, name }) }} />)}
           {step === 1 && sourceError && <p className="form-error" role="alert">{sentence(write.error?.message ?? '')} choose a different {draft.kind === 'folder' ? 'folder' : 'file'}.</p>}

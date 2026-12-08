@@ -49,7 +49,7 @@ function FilterMenu({ label, value, all, choices, glyphs = false, onChange }: {
   label: string; value: string; all: string; choices: FilterChoice[]; glyphs?: boolean; onChange: (value: string) => void
 }) {
   return <span className="pages-filter-select" data-active={value ? '' : undefined}>
-    <Select label={label} value={value} onValueChange={onChange} options={choices.map(choice => ({ value: choice.value, label: choice.value || all,
+    <Select label={label} value={value} onValueChange={onChange} fit options={choices.map(choice => ({ value: choice.value, label: choice.value || all,
       hint: String(choice.count), disabled: choice.disabled,
       // `all …` keeps an empty glyph slot, so every label starts at the same edge.
       icon: glyphs ? choice.value ? <Glyph name={choice.value} /> : <svg className="glyph" width="16" height="16" aria-hidden="true" /> : undefined }))} />
@@ -70,7 +70,6 @@ export function Component() {
   const library = query.data ?? []
   const { items, kind, tag, kinds, tagMenu } = pageFilters(library, { query: search, kind: params.get('kind') ?? '', tag: params.get('tag') ?? '' })
 
-  // A count shows only while a search or filter narrows the library.
   const narrowed = !!(search.trim() || kind || tag)
   const filter = (changes: Record<string, string>) => setParams(current => {
     const next = new URLSearchParams(current)
@@ -139,6 +138,8 @@ export function Component() {
       <div className="pages-toolbar">
         {(!!library.length || query.isPending) && <div className="pages-toolbar-row">
           <SearchField label="search pages" placeholder="search pages…" value={search} onChange={setSearch} />
+          {/* While a search or filter narrows the library, a quiet count beside the search; in the row, so the list does not move. */}
+          <p className="pages-count" role="status">{narrowed && !!items.length && `${items.length} ${items.length === 1 ? 'page' : 'pages'}`}</p>
           <Segmented label="show pages as" name="pages-view" value={view} onChange={showView}
             options={[{ value: 'cards', label: 'cards' }, { value: 'list', label: 'list' }]} />
         </div>}
@@ -150,8 +151,6 @@ export function Component() {
         {!online && <p className="muted" role="status">{pagesOffline}{query.data && ' showing saved results.'}</p>}
         {query.isError && <div className="pages-feedback" role="alert"><p>{query.data ? 'could not refresh pages. showing saved results.' : 'could not load pages.'}</p>{retry}</div>}
       </div>
-      {/* While a search or filter narrows the library, a quiet count heads the results. */}
-      <p className="pages-count" role="status">{narrowed && !!items.length && `${items.length} ${items.length === 1 ? 'page' : 'pages'}`}</p>
       {!!items.length && (view === 'cards'
         ? <ul className="page-cards">{items.map(page => <li key={page.id}>
           <Link {...open(page)} className="page-card">
@@ -171,7 +170,9 @@ export function Component() {
       {query.isPending && online && <>
         <span className="sr-only" role="status">loading pages…</span>
         <ul className={`page-skeleton ${view === 'cards' ? 'page-cards' : 'rows page-rows'}`} aria-hidden="true">
-          {[0, 1, 2, 3, 4, 5].map(at => <li key={at} className={view === 'cards' ? 'page-card' : 'row'}>{view === 'cards' && <span className="page-cover" />}<i /><i /></li>)}
+          {[0, 1, 2, 3, 4, 5].map(at => <li key={at} className={view === 'cards' ? 'page-card' : 'row'}>{view === 'cards'
+            ? <><span className="page-cover" /><i className="page-card-title" /><i className="page-card-subtitle" /><i className="page-meta" /><i className="page-tags" /></>
+            : <><i /><i /></>}</li>)}
         </ul>
       </>}
       {!query.data?.length && query.data && <div className="empty-state"><p>no published pages yet. publish from an artifact, a folder, or an HTML or ZIP file.</p>{publishButton}</div>}

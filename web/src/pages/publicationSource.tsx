@@ -7,19 +7,25 @@ import { listingQuery } from './artifactsQuery'
 import { type SourceKind } from './pagesApi'
 
 const publishable = (name: string) => /\.(html?|zip)$/i.test(name)
+const blank = [9, 10, 11, 12, 13, 32]
 export const canPublish = ({ name }: { name: string }) => publishable(name)
 
 export function PublicationFile({ file, previous, onFile, disabled }: {
-  file?: File; previous: string; onFile: (file: File) => void; disabled: boolean
+  file?: File; previous: string; onFile: (file?: File) => void; disabled: boolean
 }) {
   const input = useRef<HTMLInputElement>(null)
   const [error, setError] = useState('')
   async function choose(files: FileList | null) {
     if (!files?.length) return
     const [chosen] = files
-    if (files.length !== 1 || !publishable(chosen.name)) return setError('choose one HTML or ZIP file.')
-    // A blank HTML file would publish a blank page; say so here, at the source (the server refuses it too).
-    if (/\.html?$/i.test(chosen.name) && chosen.size < 65536 && !(await chosen.text()).trim()) return setError(`${chosen.name} is empty. choose a file with content.`)
+    // A refused choice replaces the previous file, so only its own refusal shows.
+    const refuse = (message: string) => { setError(message); onFile(undefined) }
+    if (files.length !== 1 || !publishable(chosen.name)) return refuse('choose one HTML or ZIP file.')
+    // A blank HTML file would publish a blank page; say so here, at the source. The rule is the server's and the CLI's:
+    // under 64 KiB and only ASCII whitespace bytes.
+    if (/\.html?$/i.test(chosen.name) && chosen.size < 65536 && new Uint8Array(await chosen.arrayBuffer()).every(byte => blank.includes(byte))) {
+      return refuse(`${chosen.name} is empty. choose a file with content.`)
+    }
     setError('')
     onFile(chosen)
   }

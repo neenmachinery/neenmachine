@@ -185,6 +185,8 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
       event.preventDefault()
       event.stopPropagation()
       if (event.repeat || underModal()) return
+      // An open list or menu closes first (Escape closes it), so the palette's first click acts.
+      document.activeElement?.closest('.choice-popup')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
       setPalette(true)
     }
     window.addEventListener('keydown', onKeyDown, true)
@@ -284,12 +286,12 @@ function Shortcuts({ trigger }: { trigger: ReactElement }) {
   )
 }
 
-// A cut-off row title or breadcrumb shows its full text on hover. Checked on hover, so only the
+// A cut-off row title, breadcrumb, or fitted list label shows its full text on hover. Checked on hover, so only the
 // hovered element is measured.
 function fullTextTip(event: MouseEvent) {
-  const target = (event.target as Element).closest<HTMLElement>('.row > a, .crumbs a, .crumbs [aria-current]')
+  const target = (event.target as Element).closest<HTMLElement>('.row > a, .crumbs a, .crumbs [aria-current], .choice-popup[data-fit] .choice-option')
   if (!target) return
-  const text = target.querySelector<HTMLElement>('.row-title') ?? target
+  const text = target.querySelector<HTMLElement>('.row-title, .choice-label') ?? target
   const clip = target.closest('.crumbs')?.getBoundingClientRect()
   const cut = text.scrollWidth > text.clientWidth || text.scrollHeight > text.clientHeight + 1 || (clip !== undefined && target.getBoundingClientRect().right > clip.right + 1)
   if (cut) target.title = text.textContent ?? ''

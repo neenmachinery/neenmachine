@@ -89,6 +89,8 @@
 .choice-icon { display: flex; flex: none; }
 .choice-copy, .choice-item-text { display: flex; min-width: 0; flex: 1; align-items: baseline; justify-content: space-between; gap: 12px; }
 .choice-copy > span:first-child { overflow-wrap: anywhere; }
+.choice-popup[data-fit] { width: var(--anchor-width); min-width: 0; max-width: var(--anchor-width); }
+.choice-popup[data-fit] .choice-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .choice-hint { overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .choice-empty { padding: 12px; color: var(--muted); }
 .choice-field { display: inline-flex; flex-direction: column; gap: 3px; }
