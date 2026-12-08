@@ -349,7 +349,8 @@ dd { margin: 0; }
 .search-clear { --target-pointer: 24px; position: absolute; right: 2px; }
 .search-clear .icon { width: 12px; height: 12px; }
 .search-field:has(.search-clear) .input { padding-right: 28px; }
-@media (pointer: coarse) { .search-clear { right: 0; justify-items: end; padding-right: 9px; } }
+/* .search-field raises this over the icon-button primitive's padding: 0, which loads later. */
+@media (pointer: coarse) { .search-field .search-clear { right: 0; justify-items: end; padding-right: 9px; } }
 .poll-status { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 16px; color: var(--muted); font-size: 12px; }
 .poll-status span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .poll-status .failed { color: var(--red); }
