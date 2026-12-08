@@ -42,8 +42,7 @@ function Cover({ page }: { page: PublishedPage }) {
   const [failed, setFailed] = useState(false)
   // The title is the link's name, so the cover adds nothing for a screen reader. A tone per kind tells fallbacks apart.
   return <span className="page-cover" data-kind={page.kind ?? 'page'}>{page.cover_url && !failed
-    ? <img src={page.cover_url} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)}
-      onLoad={event => { if (!event.currentTarget.naturalWidth) setFailed(true) }} />
+    ? <img src={page.cover_url} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} />
     : <span className="page-cover-fallback"><Glyph name={page.kind ?? 'page'} /></span>}</span>
 }
 

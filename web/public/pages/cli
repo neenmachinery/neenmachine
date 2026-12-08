@@ -449,12 +449,16 @@ def raster_type(head):
     return None
 
 
-def truncated_raster(data, mime):
-    """A cut-off PNG or JPEG still sniffs as an image, but browsers draw it as a broken band."""
+# Bytes cut_off reads from the end of a cover.
+TAIL_BYTES = 64
+
+
+def cut_off(tail, mime):
+    """True when a PNG or JPEG lacks its end marker: a cut-off file still sniffs as an image, but browsers draw it broken."""
     if mime == "image/png":
-        return not data.endswith(b"IEND\xaeB`\x82")
+        return not tail.endswith(b"IEND\xaeB`\x82")
     if mime == "image/jpeg":
-        return not data.rstrip(b"\0").endswith(b"\xff\xd9")
+        return not tail.rstrip(b"\0").endswith(b"\xff\xd9")
     return False
 
 
@@ -485,7 +489,7 @@ def manifest_check(files):
                     f"cover {cover!r} content is not {expected}; export a real raster image",
                 )
             )
-        elif truncated_raster(data, expected):
+        elif cut_off(data[-TAIL_BYTES:], expected):
             problems.append(
                 (
                     "error",

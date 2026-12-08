@@ -488,8 +488,8 @@ _NO_METADATA = {
     "source_ticket": None,
     "cover_url": None,
 }
-_PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 24
-_JPEG = b"\xff\xd8\xff\xe0" + b"\0" * 24
+_PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 24 + b"\0\0\0\0IEND\xaeB`\x82"
+_JPEG = b"\xff\xd8\xff\xe0" + b"\0" * 24 + b"\xff\xd9"
 
 
 def manifest(**fields):
@@ -643,6 +643,14 @@ def test_source_publication_title_fallback(artifacts):
         (
             (("page.json", manifest(cover="fake.png")), ("fake.png", b"<html>")),
             "not image/png",
+        ),
+        (
+            (("page.json", manifest(cover="cut.png")), ("cut.png", _PNG[:-12])),
+            "cover is cut off",
+        ),
+        (
+            (("page.json", manifest(cover="cut.jpg")), ("cut.jpg", _JPEG[:-2])),
+            "cover is cut off",
         ),
         ((("page.json", manifest(cover="../secret.png")),), "relative path"),
         ((("page.json", manifest(cover="/poster.png")),), "relative path"),

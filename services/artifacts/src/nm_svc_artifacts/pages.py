@@ -21,7 +21,9 @@ from .page_manifest import (
     MANIFEST_NAME,
     MAX_MANIFEST_BYTES,
     SNIFF_BYTES,
+    TAIL_BYTES,
     ManifestError,
+    cut_off,
     parse_manifest,
     raster_type,
 )
@@ -348,9 +350,15 @@ class PagePublisher:
                 )
             with self.storage.blob_path(digests[cover]).open("rb") as file:
                 head = file.read(SNIFF_BYTES)
+                file.seek(max(file.seek(0, 2) - TAIL_BYTES, 0))
+                tail = file.read()
             expected = COVER_TYPES[PurePosixPath(cover).suffix.lower()]
             if raster_type(head) != expected:
                 raise InvalidBundle(f"{MANIFEST_NAME}: cover content is not {expected}")
+            if cut_off(tail, expected):
+                raise InvalidBundle(
+                    f"{MANIFEST_NAME}: cover is cut off (no end marker)"
+                )
             fields["cover_path"] = cover
         return fields
 

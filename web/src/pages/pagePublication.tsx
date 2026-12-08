@@ -148,7 +148,7 @@ export function Publication({ command, onClose, onSaved }: {
           {step === 1 && sourceError && <p className="form-error" role="alert">{sentence(write.error?.message ?? '')} choose a different {draft.kind === 'folder' ? 'folder' : 'file'}.</p>}
           {step === 2 && <>
             <p className="publication-file"><span className="muted">from</span><strong>{draft.name}</strong></p>
-            <label>title <span className="muted">(optional)</span><input className="input" name="title" autoComplete="off" value={draft.title}
+            <label><span>title <span className="muted">(optional)</span></span><input className="input" name="title" autoComplete="off" value={draft.title}
               placeholder={derivedTitle} aria-describedby="publication-title-hint" onChange={event => edit({ title: event.currentTarget.value })} /></label>
             <p id="publication-title-hint" className="muted">{/\.html?$/i.test(draft.name) ? `leave empty to use “${derivedTitle}”.`
               : `leave empty to use the title in its page.json, or “${derivedTitle}” if it has none.`}</p>

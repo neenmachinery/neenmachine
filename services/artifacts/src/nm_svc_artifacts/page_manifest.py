@@ -123,3 +123,16 @@ def raster_type(head: bytes) -> str | None:
         if {b"avif", b"avis"} & set(brands):
             return "image/avif"
     return None
+
+
+# Bytes cut_off reads from the end of a cover.
+TAIL_BYTES = 64
+
+
+def cut_off(tail: bytes, mime: str) -> bool:
+    """True when a PNG or JPEG lacks its end marker: a cut-off file still sniffs as an image, but browsers draw it broken."""
+    if mime == "image/png":
+        return not tail.endswith(b"IEND\xaeB`\x82")
+    if mime == "image/jpeg":
+        return not tail.rstrip(b"\0").endswith(b"\xff\xd9")
+    return False

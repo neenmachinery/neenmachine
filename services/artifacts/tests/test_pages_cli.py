@@ -170,6 +170,14 @@ def test_mirrored_raster_sniff_matches_the_server(head):
     assert cli.raster_type(head) == manifest.raster_type(head)
 
 
+@pytest.mark.parametrize("mime", ["image/png", "image/jpeg", "image/webp"])
+@pytest.mark.parametrize(
+    "tail", [b"\0\0\0\0IEND\xaeB`\x82", b"x\xff\xd9", b"x\xff\xd9\0\0", b"x\xff", b""]
+)
+def test_mirrored_cut_off_check_matches_the_server(mime, tail):
+    assert cli.cut_off(tail, mime) == manifest.cut_off(tail, mime)
+
+
 def fill(root):
     """Replace the template placeholders, as an agent must before publishing."""
     for name in ("index.html", "page.json"):
