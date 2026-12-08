@@ -154,7 +154,9 @@ export function Combobox({ value, onValueChange, placeholder = 'search…', inli
 }) {
   const { root, listRef } = useCombo(props)
   return <BaseCombobox.Root {...root} value={props.options.find((option) => option.value === value) ?? null}
-    inline={inline} open={inline || undefined} filteredItems={inline ? props.options : undefined}
+    inline={inline} open={inline || undefined}
+    // A caller that owns the query (the palette, a server search) also owns the filtering.
+    filteredItems={props.onQueryChange ? props.options : undefined}
     // Inline (the palette): Enter always has a visible target, from the moment it opens.
     // shortcut: 'always' is typed only on Autocomplete in Base UI 1.9.0, but ComboboxRoot passes it through; recheck on upgrade (the interaction sweep asserts it).
     autoHighlight={(inline ? 'always' : true) as boolean}

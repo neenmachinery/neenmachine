@@ -50,7 +50,8 @@ function FilterMenu({ label, value, all, choices, glyphs = false, onChange }: {
 }) {
   return <span className="pages-filter-select" data-active={value ? '' : undefined}>
     <Select label={label} value={value} onValueChange={onChange} fit options={choices.map(choice => ({ value: choice.value, label: choice.value || all,
-      hint: String(choice.count), disabled: choice.disabled,
+      // No count on `all …`: pages with no kind or several tags keep the counts from adding up to it.
+      hint: choice.value ? String(choice.count) : undefined, disabled: choice.disabled,
       // `all …` keeps an empty glyph slot, so every label starts at the same edge.
       icon: glyphs ? choice.value ? <Glyph name={choice.value} /> : <svg className="glyph" width="16" height="16" aria-hidden="true" /> : undefined }))} />
   </span>

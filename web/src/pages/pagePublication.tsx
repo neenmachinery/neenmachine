@@ -6,7 +6,7 @@ import { Time } from '../Time'
 import { notice } from '../notice'
 import { RadioGroup } from '../ui'
 import { ArtifactRefusal } from './artifactCommands'
-import { type Crumb } from './artifactsApi'
+import { api, type Crumb } from './artifactsApi'
 import { pageLink, type PageSource, type PublishedPage, type SourceKind } from './pagesApi'
 import { pagesOffline, usePages, usePageWrite } from './pagesQuery'
 import { usePublicationDraft } from './publicationDraft'
@@ -86,8 +86,13 @@ export function Publication({ command, onClose, onSaved }: {
   const refusedSource = (error: unknown) => error instanceof ArtifactRefusal && [413, 422, ...(replace ? [] : [404])].includes(error.status)
   const sourceError = refusedSource(write.error)
   // The title the server gives a page when none is typed: page.json's title, else the <title> in index.html, else the
-  // source name without its extension. The dialog does not read the files, so it names the last fallback only.
+  // source name without its extension. A single HTML file has no page.json, so its own <title> is read here.
   const derivedTitle = draft.name.replace(/\.(html?|zip)$/i, '') || draft.name
+  const html = step === 2 && /\.html?$/i.test(draft.name)
+  const ownTitle = useHtmlTitle(html ? file ?? (draft.kind === 'artifact' ? draft.source : undefined) : undefined)
+  const sourceErrorRef = useRef<HTMLParagraphElement>(null)
+  // A refused source disables submit; focus moves to the refusal, not to the page body.
+  useEffect(() => { if (sourceError) sourceErrorRef.current?.focus() }, [sourceError])
   const missing = !!replace && !!query.data && !server
   const uncertainServer = conflict && !!replace && query.isError
   const blocked = !online || write.isPending || stale || missing || unknown || uncertainServer
@@ -149,19 +154,20 @@ export function Publication({ command, onClose, onSaved }: {
             edit({ step: 1, name: next?.name ?? '' })
           }} /> : <PublicationSource key={draft.kind} kind={draft.kind} source={draft.source ? { id: draft.source, name: draft.name } : undefined}
             onSource={({ id, name }) => { write.reset(); edit({ source: id, name }) }} />)}
-          {step === 1 && sourceError && <p className="form-error" role="alert">{sentence(write.error?.message ?? '')} choose a different {draft.kind === 'folder' ? 'folder' : 'file'}.</p>}
+          {step === 1 && sourceError && <p ref={sourceErrorRef} tabIndex={-1} className="form-error" role="alert">{sentence(write.error?.message ?? '')} choose a different {draft.kind === 'folder' ? 'folder' : 'file'}.</p>}
           {step === 2 && <>
             <p className="publication-file"><span className="muted">from</span><strong>{draft.name}</strong></p>
             <label><span>title <span className="muted">(optional)</span></span><input ref={titleField} className="input" name="title" autoComplete="off" value={draft.title}
-              placeholder="the page's own title" aria-describedby="publication-title-hint" onChange={event => edit({ title: event.currentTarget.value })} /></label>
-            <p id="publication-title-hint" className="muted">leave empty to use the page's own title, or <span className="publication-default-title">“{derivedTitle}”</span> if it has none.</p>
+              placeholder={html ? ownTitle ?? derivedTitle : 'from page.json, index.html, or the name'} aria-describedby="publication-title-hint" onChange={event => edit({ title: event.currentTarget.value })} /></label>
+            <p id="publication-title-hint" className="muted">{html ? 'leave empty to use this title.'
+              : <>leave empty to use the title in page.json or index.html, or <span className="publication-default-title">“{derivedTitle}”</span> if neither has one.</>}</p>
           </>}
         </fieldset>}
         {step === 1 && !stale && <PublishLimits />}
         <div className="actions">
           {cancel}
           {step === 2 && !stale && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => edit({ step: 1 })}>back</button>}
-          {step === 1 && dirty && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => {
+          {dirty && !stale && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => {
             setFile(undefined); write.reset(); clear(true)
           }}>discard draft</button>}
           {/* A refused source stays refused: choose another before trying again. */}
@@ -179,6 +185,22 @@ export function Publication({ command, onClose, onSaved }: {
       </>}</div>}
     </Dialog>}
   </>
+}
+
+// The <title> of an HTML file (a chosen file, or an artifact by id) from its first 64 KiB, as the server reads it.
+// undefined while it loads or when there is none.
+function useHtmlTitle(source?: File | string) {
+  const [title, setTitle] = useState<{ source: File | string; text?: string }>()
+  useEffect(() => {
+    if (!source) return
+    const controller = new AbortController()
+    const head = typeof source === 'string'
+      ? fetch(`${api}/files/${encodeURIComponent(source)}/raw`, { headers: { Range: 'bytes=0-65535' }, signal: controller.signal }).then(response => response.ok ? response.text() : '')
+      : source.slice(0, 65536).text()
+    void head.then(text => setTitle({ source, text: new DOMParser().parseFromString(text, 'text/html').title || undefined }), () => {})
+    return () => controller.abort()
+  }, [source])
+  return title && title.source === source ? title.text : undefined
 }
 
 function uploadSource(file: File, title?: string): PageSource {

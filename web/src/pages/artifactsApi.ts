@@ -33,9 +33,11 @@ const isListing = (body: any) => Array.isArray(body?.items) && body.items.every(
 
 // The listing of one folder ('' is the root). A search everywhere looks in every folder instead.
 // null when the folder does not exist.
-export async function list(folder: string, q: string, everywhere: boolean, offset: number, limit = pageSize, signal?: AbortSignal): Promise<Listing | null> {
+// `publishable` keeps only the files a page can be published from (HTML, ZIP).
+export async function list(folder: string, q: string, everywhere: boolean, offset: number, limit = pageSize, signal?: AbortSignal, publishable = false): Promise<Listing | null> {
   const params = new URLSearchParams({ folder, q, limit: String(limit), offset: String(offset) })
   if (everywhere) params.set('everywhere', '1')
+  if (publishable) params.set('publishable', '1')
   const response = await fetch(`${api}/files?${params}`, { signal, cache: 'no-store' })
   return response.status === 404 ? null : readJson(response, isListing)
 }
