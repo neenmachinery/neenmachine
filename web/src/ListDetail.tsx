@@ -16,11 +16,9 @@ const overlay = '(max-width: 1100px)'
 let VirtualRows: typeof GroupedVirtuoso | undefined
 export const loadVirtualRows = () => import('react-virtuoso').then((module) => { VirtualRows = module.GroupedVirtuoso })
 
-// The list's scroll position per history entry, so browser back returns to the same place. A virtual list mounted again
-// starts from its first rows, so it also keeps the row first on screen, with the offset Virtuoso returns it to its place by.
-const scrolled = new Map<string, { top: number; first?: { id: string; offset: number } }>()
-// Virtuoso's `start` puts a row below the sticky group label, so a row's place in the column is offset by the label.
-const labelHeight = (column: HTMLElement) => column.querySelector<HTMLElement>('.group-label')?.offsetHeight ?? 0
+// The list's scroll position per history entry, so browser back returns to the same place, and for a virtual list the row
+// first on screen and its top: mounted again, it renders the rows down to that one at once and puts it back in place.
+const scrolled = new Map<string, { top: number; first?: { id: string; top: number } }>()
 // The virtual queue's first rows, rendered in the commit that brings the data (also as plain rows while it loads).
 const firstRows = 30
 // Set while a list that had focus on a row is replaced in the same commit (see the handoff effect). This relies on
@@ -99,15 +97,38 @@ function useRowLocator(ids: readonly string[], list: RefObject<HTMLElement | nul
     pending.current = { id, cancel: () => mounted.disconnect() }
     virtual.current.scrollIntoView({ index, align: 'center' })
   }
+  // Puts the item's mounted row `top` px below the column's top. A virtual list lays out the rows it rendered at once again
+  // by its own sizes (a few px apart), so the row is kept there through those layouts until the reader acts or 500 ms pass.
+  const place = (id: string, top: number) => {
+    const column = list.current
+    const put = () => {
+      const target = row(id)
+      if (target && column) column.scrollTop += target.getBoundingClientRect().top - column.getBoundingClientRect().top - top
+    }
+    put()
+    if (!column || !virtual.current) return
+    const layouts = new MutationObserver(put)
+    layouts.observe(column, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] })
+    const inputs = ['wheel', 'touchstart', 'pointerdown', 'keydown']
+    const stop = () => {
+      layouts.disconnect()
+      clearTimeout(timer)
+      for (const type of inputs) window.removeEventListener(type, stop, true)
+    }
+    const timer = setTimeout(stop, 500)
+    for (const type of inputs) window.addEventListener(type, stop, true)
+  }
   // Scrolls the item's row into view without focus: now, or once the item is listed and its virtual list exists (a deep link
   // opens before both). On a phone the list scrolls under the sheet, so the row is in place when the sheet closes.
   const wanted = useRef<string | null>(null)
   const settle = () => {
     const id = wanted.current
     if (!id || !ids.includes(id)) return
-    const target = row(id)
-    if (target) target.scrollIntoView({ block: 'nearest' })
-    else if (virtual.current) reveal(id, false)
+    const target = row(id), column = list.current
+    if (target && column) {
+      target.scrollIntoView({ block: 'nearest' })
+      place(id, target.getBoundingClientRect().top - column.getBoundingClientRect().top)
+    } else if (virtual.current) reveal(id, false)
     else return
     wanted.current = null
   }
@@ -119,9 +140,7 @@ function useRowLocator(ids: readonly string[], list: RefObject<HTMLElement | nul
     settle()
   }
   // Focuses the item's row and scrolls it into view (a virtual row is revealed first). `still` focuses only a mounted
-  // row and never scrolls, so a restored or reader-chosen scroll stays; before the virtual list exists (Back mounts the
-  // list again), it focuses the row once the list mounts its first rows. Returns false when the item is not listed.
-  const later = useRef<string>(null)
+  // row and never scrolls, so a restored or reader-chosen scroll stays. Returns false when the item is not listed.
   const focus = (id: string | null | undefined, still = false) => {
     if (!id || !ids.includes(id)) return false
     const target = row(id)
@@ -130,17 +149,14 @@ function useRowLocator(ids: readonly string[], list: RefObject<HTMLElement | nul
       target.focus({ preventScroll: true })
       if (!still) target.scrollIntoView({ block: 'nearest' })
     } else if (!still) reveal(id, true)
-    else if (!virtual.current) later.current = id
     return true
   }
-  // The virtual list attached: show the wanted row, and focus the row asked for before, else the remembered row when
-  // focus is on the column (a plain row it replaced had focus).
+  // The virtual list attached: show the wanted row, and give focus on the column (a plain row it replaced had it) to the
+  // remembered row.
   useLayoutEffect(() => {
     if (!attached) return
     settle()
-    const id = later.current ?? (document.activeElement === list.current ? focused : null)
-    later.current = null
-    focus(id, true)
+    if (document.activeElement === list.current) focus(focused, true)
   }, [attached])
   // The last focused row, and whether focus is still in the list. A focused row that leaves (the feed, a delete) hands
   // focus to the item that took its place, else the one before it; a list replaced as a whole (no neighbor stays) does not.
@@ -169,7 +185,7 @@ function useRowLocator(ids: readonly string[], list: RefObject<HTMLElement | nul
     else focus([previous[at + 1], previous[at - 1]].find((id) => id !== undefined && ids.includes(id)), true)
   }, [ids])
   return {
-    row, show, focus, focused, virtual, attach,
+    row, show, focus, place, focused, virtual, attach,
     onFocus: (event: FocusEvent) => {
       // The column itself takes focus from a row that left the window (see Row), so the list keeps it.
       if (event.target === list.current) return
@@ -387,7 +403,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
     const target = row(saved.id)
     const index = ids.indexOf(saved.id)
     if (target) column.scrollTop += target.getBoundingClientRect().top - column.getBoundingClientRect().top - saved.top
-    else if (index >= 0) virtual.current?.scrollToIndex({ index, align: 'start', offset: labelHeight(column) - saved.top })
+    else if (index >= 0) virtual.current?.scrollToIndex({ index, align: 'start', offset: -saved.top })
   }
   useLayoutEffect(() => {
     const column = list.current
@@ -404,22 +420,27 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
     first.current = items.length ? { id: items[0].id, at: at(items[0].id) ?? 0 } : null
   }, [items])
 
-  // Back or forward to an entry this list was showing: return to its scroll and focus the selected row. The saved
-  // scroll wins over showing the open row. A virtual list mounted again starts at its saved first row (`restore`).
-  const restore = navigation === 'POP' ? scrolled.get(key)?.first : undefined
+  // Back or forward to an entry this list was showing: return to its scroll and focus the selected row; the saved scroll
+  // wins over showing the open row. A virtual list mounted again does this once its rows are in (`scroller`).
+  const saved = navigation === 'POP' ? scrolled.get(key) : undefined
+  const returnTo = () => {
+    const column = list.current
+    if (!saved || !column) return
+    column.scrollTop = saved.top
+    if (saved.first) locator.place(saved.first.id, saved.first.top)
+    locator.show(null)
+    if (!(backLabel && window.matchMedia(phone).matches)) locator.focus(openId, true)
+  }
   useLayoutEffect(() => {
-    const saved = scrolled.get(key), column = list.current
-    if (navigation === 'POP' && saved !== undefined && column) {
-      column.scrollTop = saved.top
-      locator.show(null)
-      if (!(backLabel && window.matchMedia(phone).matches)) locator.focus(openId, true)
-    }
+    returnTo()
+    const column = list.current
     return () => {
       const at = column?.getBoundingClientRect().top ?? 0
       const first = column && detailId ? [...column.querySelectorAll<HTMLElement>('.rows [data-id]')].find((row) => row.getBoundingClientRect().bottom > at) : undefined
-      scrolled.set(key, { top: top.current, first: first && { id: first.dataset.id!, offset: labelHeight(column!) - (first.getBoundingClientRect().top - at) } })
+      scrolled.set(key, { top: top.current, first: first && { id: first.dataset.id!, top: first.getBoundingClientRect().top - at } })
     }
   }, [key])
+  useLayoutEffect(returnTo, [scroller])
 
   // Follow a plain click on a row link in place; modified clicks keep the browser's new tab or window.
   const urlId = (id: string) => { const item = items.find((item) => item.id === id); return item && (detailId?.(item) ?? id) }
@@ -465,7 +486,10 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
 
   // Virtual rows keep their element by item, not by place: a row added or removed above keeps the focused row's element.
   const keys = useMemo(() => groups.flatMap(([, rows], index) => [`group ${index}`, ...rows.map(({ id }) => id)]), [groups])
-  const restoreAt = restore ? ids.indexOf(restore.id) : -1
+  // The rows rendered with the data: the first ones, and every row down to the open row (a deep link) and on Back the saved
+  // first row, so they are placed in that commit, as in a plain list. Not the last row while more can load: Virtuoso reports
+  // the end once per row count, and a report in its mounting commit reaches no `endReached` yet.
+  const initialRows = Math.min(loadNext ? items.length - 1 : items.length, firstRows + Math.max(ids.indexOf(saved?.first?.id ?? ''), openId ? ids.indexOf(openId) : -1, 0))
   let counted = 0
   const starts = groups.map(([, rows]) => (counted += rows.length) - rows.length)
   const renderRow = (item: T, index?: number) => (
@@ -487,8 +511,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
           // `initialItemCount`: the first rows render in the commit that brings the data, not after the list measures itself.
           <VirtualRows ref={locator.attach} customScrollParent={scroller}
             className="rows" role="list" groupCounts={groups.map(([, rows]) => rows.length)}
-            defaultItemHeight={window.matchMedia(phone).matches ? 70 : 36} initialItemCount={Math.min(items.length, firstRows)} overscan={180} endReached={loadNext}
-            initialTopMostItemIndex={restoreAt >= 0 ? { index: restoreAt, align: 'start', offset: restore!.offset } : undefined}
+            defaultItemHeight={window.matchMedia(phone).matches ? 70 : 36} initialItemCount={initialRows} overscan={180} endReached={loadNext}
             computeItemKey={(index) => keys[index] ?? index}
             groupContent={(index) => <h2 className="group-label">{groups[index]?.[0]}</h2>}
             itemContent={(index) => items[index] && renderRow(items[index], index)} />

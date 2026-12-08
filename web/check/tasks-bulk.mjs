@@ -222,7 +222,7 @@ async function focusPaths(engine, type) {
       for (const step of [1200, 1200, 317]) await page.mouse.wheel(0, step)
       await scrolledStill()
       before = await firstRow()
-      assert.ok(Math.abs(before.top) > 2, `${engine}: the wheel leaves the first row part hidden`)
+      assert.ok(Math.abs(before.top) > 2, `${engine}: the wheel leaves the first row part hidden (${before.key} at ${before.top})`)
       await page.getByRole('link', { name: 'projects', exact: true }).click()
       await page.locator('.tasks-tickets').waitFor({ state: 'detached' })
       await page.goBack()
