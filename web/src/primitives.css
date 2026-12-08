@@ -64,6 +64,16 @@
 }
 .choice-tooltip[data-starting-style], .choice-tooltip[data-ending-style] { opacity: 0; transform: scale(.97); }
 .choice-list { max-height: min(22.5rem, var(--available-height)); overflow-y: auto; overscroll-behavior: contain; padding: 4px; }
+/* In a popup the list, not the popup, scrolls: it fits inside the popup's border, so its bottom edge stays in view. It
+   shows seven and a half rows, so a cut row hints at more; a shade at the bottom edge shows while more options hide
+   below, and a cover at the list's end hides it once scrolled down. */
+.choice-popup:has(> .choice-list) { max-height: none; overflow: hidden; }
+.choice-popup > .choice-list {
+  --choice-rows: calc(7.5 * var(--target-pointer) + 8px);
+  box-sizing: border-box; max-height: min(var(--choice-rows), calc(var(--available-height) - 2px));
+  background: linear-gradient(var(--bg-pop), var(--bg-pop)) bottom / 100% 16px no-repeat local,
+    linear-gradient(transparent, color-mix(in srgb, var(--fg) 14%, transparent)) bottom / 100% 16px no-repeat scroll;
+}
 .choice-option {
   box-sizing: border-box; display: flex; min-width: var(--target-pointer); min-height: var(--target-pointer); align-items: center;
   gap: 7px; padding: 6px 8px; border-radius: var(--radius-control); outline: 0; cursor: default; user-select: none;
@@ -126,6 +136,7 @@
   .choice-trigger, .choice-input-group, .choice-option, .choice-check-label { min-width: var(--target-coarse); min-height: var(--target-coarse); }
   .choice-trigger { padding-block: 0; border: 1px solid var(--line-control); background: var(--bg); }
   .choice-trigger::before { display: none; }
+  .choice-popup > .choice-list { --choice-rows: calc(7.5 * var(--target-coarse) + 8px); }
   .choice-input { padding-right: var(--target-coarse); }
   .choice-input { height: var(--target-coarse); font-size: 16px; }
   .choice-input-trigger, .choice-box { width: var(--target-coarse); height: var(--target-coarse); }

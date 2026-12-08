@@ -354,7 +354,11 @@ def test_publish_and_update_keep_the_page_link(origin, tmp_path, lesson):
     assert run(origin, tmp_path, "show", page["id"])["file_count"] == 7
 
 
-def test_publish_defaults_the_title_to_the_raw_file_name(origin, tmp_path):
+def test_publish_defaults_the_title_to_the_html_title_then_the_raw_file_name(
+    origin, tmp_path
+):
     page = tmp_path / "café notes.html"
-    page.write_text("<!doctype html><title>x</title><p>hello</p>")
+    page.write_text("<!doctype html><title>Café notes</title><p>hello</p>")
+    assert run(origin, tmp_path, "publish", str(page))["title"] == "Café notes"
+    page.write_text("<!doctype html><p>hello</p>")
     assert run(origin, tmp_path, "publish", str(page))["title"] == "café notes"

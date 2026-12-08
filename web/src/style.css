@@ -1100,6 +1100,10 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 
 /* Sonner owns the live region and stack. Focus expands it just like pointer hover. */
 .notices[data-sonner-toaster] { z-index: 40; font-family: inherit; }
+/* A phone dialog is a bottom sheet with its actions at the bottom: while one is open, notices show at the top. */
+@media (max-width: 700px) {
+  body:has(.dialog[data-open]) .notices[data-sonner-toaster][data-y-position] { top: max(8px, env(safe-area-inset-top)); bottom: auto; }
+}
 .notices .notice {
   display: flex; align-items: center; gap: 8px; width: var(--width); max-width: calc(100vw - 16px);
   padding: 8px 10px; background: var(--bg-pop); color: var(--fg); border: 1px solid var(--line-control);
@@ -1470,17 +1474,20 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .pages-toolbar > * + * { margin-top: 8px; }
 .pages-toolbar-row { display: flex; align-items: center; gap: 8px; }
 .pages-toolbar-row .segmented { margin-left: auto; }
-/* The filter row (pageFilterRow.tsx). A wide toolbar shows the kind switch, the tag chips and `more`, wrapping: the
-   tags share the kind switch's line when they all fit, else take the next line and wrap there. A narrow toolbar, where
-   the kind switch with all five kinds does not fit, shows two fixed-width menus instead. No control changes width
-   with a filter (see Count). */
-.pages-toolbar { container-type: inline-size; }
-.pages-filter-row { min-width: 0; min-height: var(--target-pointer); }
+/* The filter row (pageFilterRow.tsx). A wide row shows the kind switch, then the tag chips that fit on one line and
+   `more`: on the kind switch's line when they all fit, else on the next. When the kind switch does not fit, the row
+   (measured, `data-narrow`) shows two fixed-width menus instead; the wide controls stay laid out, hidden, so they can
+   be measured. No control changes width with a filter (see Count). */
+.pages-filter-row { position: relative; min-width: 0; min-height: var(--target-pointer); }
 .pages-filters-wide { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-width: 0; }
-.pages-filters-narrow { display: none; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-@container (max-width: 41rem) {
-  .pages-filters-wide { display: none; }
-  .pages-filters-narrow { display: grid; }
+.pages-filter-row[data-narrow] .pages-filters-wide { position: absolute; inset: 0 0 auto; overflow: hidden; visibility: hidden; }
+.pages-filters-narrow { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.pages-filter-row [data-measure] { position: absolute; top: 0; left: 0; visibility: hidden; pointer-events: none; }
+/* With a mouse, the kind segments get the chips' 40px target: the switch takes the full line height, and each radio
+   covers its segment plus the space above and below it. */
+@media (pointer: fine) {
+  .pages-filter-row .segmented { margin-block: calc((var(--target-pointer) - 28px) / 2); }
+  .pages-filter-row .segmented input { inset: -9px 0; }
 }
 .pages-filter-row .segmented label { gap: 6px; }
 .pages-filter-row .segmented .glyph { width: 14px; height: 14px; color: var(--faint); }
@@ -1490,8 +1497,10 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .pages-filter-select .choice-trigger { width: 100%; }
 .pages-filter-select .choice-trigger-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .pages-filter-select .choice-value { flex: 1; text-align: start; }
+.pages-filter-select[data-active] .choice-trigger { color: var(--fg); font-weight: 500; }
+/* An active menu is filled once: the drawn box with a mouse, the trigger itself on touch (where the box is not drawn). */
 .pages-filter-select[data-active] .choice-trigger::before { border-color: var(--line-strong); background: var(--bg-selected); }
-.pages-filter-select[data-active] .choice-trigger { border-color: var(--line-strong); background: var(--bg-selected); color: var(--fg); font-weight: 500; }
+@media (pointer: coarse) { .pages-filter-select[data-active] .choice-trigger { border-color: var(--line-strong); background: var(--bg-selected); } }
 .pages-chips { display: flex; flex: 0 1 auto; flex-wrap: wrap; gap: 0 4px; margin-inline: -4px; }
 /* Filter chips: a 26px chip drawn inside a full-size target, like the choice triggers. */
 .pages-chip {
@@ -1521,11 +1530,10 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .pages-more[data-active] :is(.pages-chip-count, .pages-more-caret) { color: inherit; opacity: .7; }
 /* The `more` menu shows about a dozen tags before it scrolls. */
 .choice-menu:has(.pages-chip-count) { max-height: min(36rem, var(--available-height)); }
-/* Every menu row keeps a check column, so counts line up whether or not the row is the active tag. */
+/* Menu rows mark the active tag with the same check as a select; every row keeps the check column, so labels and
+   counts line up. */
 .choice-menu-item .pages-chip-count { margin-left: auto; padding-left: 16px; }
-.choice-menu-item:has(.pages-chip-count)::after { content: '✓'; width: 1em; margin-left: 8px; visibility: hidden; }
-.choice-menu-item[aria-current] { font-weight: 600; }
-.choice-menu-item[aria-current]::after { visibility: visible; }
+.choice-menu-item[aria-current] .choice-check { visibility: visible; }
 @media (hover: hover) {
   .pages-chip:hover:not([aria-pressed="true"], [data-active], :disabled) { color: var(--fg); }
   .pages-chip:hover:not([aria-pressed="true"], [data-active], :disabled)::before { background: var(--bg-hover); border-color: var(--line-strong); }

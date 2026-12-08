@@ -5,7 +5,7 @@ import { Radio as BaseRadio } from '@base-ui/react/radio'
 import { RadioGroup as BaseRadioGroup } from '@base-ui/react/radio-group'
 import { Select as BaseSelect } from '@base-ui/react/select'
 import { Tooltip as BaseTooltip } from '@base-ui/react/tooltip'
-import { Children, isValidElement, lazy, type ReactElement, type ReactNode, type RefObject, Suspense, useId, useRef } from 'react'
+import { Children, isValidElement, type KeyboardEvent, lazy, type ReactElement, type ReactNode, type RefObject, Suspense, useId, useRef } from 'react'
 import type { VirtuosoHandle } from 'react-virtuoso'
 
 const VirtualChoiceRows = lazy(() => import('react-virtuoso').then(({ Virtuoso }) => ({ default: Virtuoso<ChoiceOption> })))
@@ -18,17 +18,31 @@ export type ChoiceOption = {
   disabled?: boolean
 }
 
-const check = <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" /></svg>
+// The selected-option check; a menu row that marks its current choice uses it too, in a `.choice-check` span.
+export const choiceCheck = <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" /></svg>
 const caret = <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m5 6 3 3 3-3" /></svg>
 
 function OptionCopy({ option }: { option: ChoiceOption }) {
   return <>{option.icon && <span className="choice-icon">{option.icon}</span>}<span className="choice-copy"><span>{option.label}</span>{option.hint && <span className="choice-hint">{option.hint}</span>}</span></>
 }
 
+// The arrow keys, Home and End skip disabled options, like a native select. (Base UI keeps them reachable.)
+function skipDisabled(event: KeyboardEvent<HTMLElement>) {
+  const step = ({ ArrowDown: 1, ArrowUp: -1, Home: 1, End: -1 } as Record<string, number>)[event.key]
+  const options = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="option"]')]
+  if (!step || !options.some(option => option.hasAttribute('data-disabled'))) return
+  event.preventDefault()
+  event.stopPropagation()
+  const from = event.key === 'Home' ? -1 : event.key === 'End' ? options.length : options.indexOf(document.activeElement as HTMLElement)
+  for (let at = from + step; at >= 0 && at < options.length; at += step) {
+    if (!options[at].hasAttribute('data-disabled')) return options[at].focus()
+  }
+}
+
 function SelectItems({ options }: { options: ChoiceOption[] }) {
   return options.length ? options.map((option) => (
     <BaseSelect.Item key={option.value} value={option.value} disabled={option.disabled} className="choice-option">
-      <BaseSelect.ItemIndicator className="choice-check" keepMounted>{check}</BaseSelect.ItemIndicator>
+      <BaseSelect.ItemIndicator className="choice-check" keepMounted>{choiceCheck}</BaseSelect.ItemIndicator>
       <BaseSelect.ItemText render={<span className="choice-item-text" />}><OptionCopy option={option} /></BaseSelect.ItemText>
     </BaseSelect.Item>
   )) : <div className="choice-empty">no options</div>
@@ -54,7 +68,7 @@ export function Select({ label, value, options, onValueChange, placeholder, disa
       <BaseSelect.Portal>
         <BaseSelect.Positioner className="choice-positioner" sideOffset={4} align="start" alignItemWithTrigger={false}>
           <BaseSelect.Popup className="choice-popup">
-            <BaseSelect.List className="choice-list"><SelectItems options={options} /></BaseSelect.List>
+            <BaseSelect.List className="choice-list" onKeyDownCapture={skipDisabled}><SelectItems options={options} /></BaseSelect.List>
           </BaseSelect.Popup>
         </BaseSelect.Positioner>
       </BaseSelect.Portal>
@@ -65,7 +79,7 @@ export function Select({ label, value, options, onValueChange, placeholder, disa
 function ComboItem({ option, index, count }: { option: ChoiceOption; index?: number; count?: number }) {
   return <BaseCombobox.Item index={index} value={option} disabled={option.disabled} className="choice-option"
     aria-setsize={count} aria-posinset={index === undefined ? undefined : index + 1}>
-    <BaseCombobox.ItemIndicator className="choice-check">{check}</BaseCombobox.ItemIndicator>
+    <BaseCombobox.ItemIndicator className="choice-check">{choiceCheck}</BaseCombobox.ItemIndicator>
     <OptionCopy option={option} />
   </BaseCombobox.Item>
 }
@@ -179,7 +193,7 @@ export function Checkbox({ checked, onCheckedChange, label, disabled = false }: 
   disabled?: boolean
 }) {
   return <label className="choice-check-label"><BaseCheckbox.Root className="choice-box" data-ui="choice-box" checked={checked}
-    onCheckedChange={onCheckedChange} disabled={disabled}><BaseCheckbox.Indicator className="choice-box-mark">{check}</BaseCheckbox.Indicator>
+    onCheckedChange={onCheckedChange} disabled={disabled}><BaseCheckbox.Indicator className="choice-box-mark">{choiceCheck}</BaseCheckbox.Indicator>
   </BaseCheckbox.Root><span>{label}</span></label>
 }
 

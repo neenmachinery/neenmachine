@@ -583,7 +583,11 @@ def test_page_json_metadata_cover_and_replace(artifacts):
 
 def test_explicit_title_wins_over_page_json(artifacts):
     client, _ = artifacts
-    files = {"file": page_zip(("index.html", b"x"), ("page.json", manifest(title="M")))}
+    files = {
+        "file": page_zip(
+            ("index.html", b"<title>T</title>"), ("page.json", manifest(title="M"))
+        )
+    }
     explicit = client.post(_PAGES, data={"title": "Explicit"}, files=files)
     assert explicit.json()["title"] == "Explicit"
     assert client.post(_PAGES, files=files).json()["title"] == "M"
@@ -767,6 +771,16 @@ def test_multipart_publication_replaces_and_revokes(artifacts):
         ("report.HtM", b"htm", "report"),
         ("report.ZIP", page_zip(("index.html", b"zip"))[1], "report"),
         (".html", b"html", ".html"),
+        # A <title> names the page before the file name does.
+        (
+            "notes.html",
+            b"<!doctype html><head><title>\n Scratch  &amp; notes </title>",
+            "Scratch & notes",
+        ),
+        ("notes.html", b"<title> </title><h1>x</h1>", "notes"),
+        ("notes.html", b"<svg><title>icon</title></svg><title>later</title>", "later"),
+        ("long.html", b"<title>" + b"a" * 300 + b"</title>", "a" * 200),
+        ("site.zip", page_zip(("index.html", b"<title>Site</title>"))[1], "Site"),
     ],
 )
 def test_multipart_publication_default_title(artifacts, filename, data, expected):

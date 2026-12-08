@@ -2,6 +2,7 @@
 
 import json
 import re
+from html.parser import HTMLParser
 from unicodedata import category
 
 MANIFEST_NAME = "page.json"
@@ -136,3 +137,32 @@ def cut_off(tail: bytes, mime: str) -> bool:
     if mime == "image/jpeg":
         return not tail.rstrip(b"\0").endswith(b"\xff\xd9")
     return False
+
+
+class _TitleParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts, self.inside, self.done, self.svg = [], False, False, 0
+
+    # An SVG <title> names a drawing, not the document, as in browsers.
+    def handle_starttag(self, tag, attrs):
+        self.svg += tag == "svg"
+        self.inside = self.inside or (tag == "title" and not self.done and not self.svg)
+
+    def handle_endtag(self, tag):
+        self.svg -= tag == "svg" and self.svg > 0
+        if tag == "title" and self.inside:
+            self.inside, self.done = False, True
+
+    def handle_data(self, data):
+        if self.inside:
+            self.parts.append(data)
+
+
+def html_title(head: bytes) -> str | None:
+    """The first <title> text in the start of an HTML file, whitespace collapsed and cut to the title limit."""
+    parser = _TitleParser()
+    parser.feed(head.decode("utf-8", errors="replace"))
+    text = " ".join("".join(parser.parts).split())
+    text = "".join(char for char in text if category(char) not in {"Cc", "Cf", "Cs"})
+    return text[: MAX_TEXT_CHARS["title"]] or None

@@ -118,7 +118,7 @@ def parser():
         sub.add_parser(name).add_argument("id", metavar="ID")
     p = sub.add_parser("publish")
     p.add_argument("path", metavar="PATH")
-    p.add_argument("--title", help="default: page.json title, else the file name")
+    p.add_argument("--title", help="default: page.json title, else the index.html <title>, else the file name")
     p = sub.add_parser("update")
     p.add_argument("id", metavar="ID")
     p.add_argument("path", metavar="PATH")

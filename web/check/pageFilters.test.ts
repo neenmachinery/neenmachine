@@ -84,7 +84,8 @@ test('pageFilters: every selection and query keeps the same controls, with count
           const label = { query, start, group, value: choice.value }
           expect({ ...label, active: choice.active }).toEqual({ ...label, active: filters[group] === choice.value })
           expect({ ...label, count: choice.count }).toEqual({ ...label, count: at(shelf, query, picked.kind, picked.tag).items.length })
-          expect({ ...label, disabled: choice.disabled }).toEqual({ ...label, disabled: !choice.active && choice.count === 0 })
+          // `all …` is never disabled: it is how a narrow menu clears its filter.
+          expect({ ...label, disabled: choice.disabled }).toEqual({ ...label, disabled: choice.value !== '' && !choice.active && choice.count === 0 })
           // A second selection of the same value clears it.
           const once = at(shelf, query, group === 'kind' ? choice.next : filters.kind, group === 'tag' ? choice.next : filters.tag)
           const again = (group === 'kind' ? once.kinds : once.tagMenu).find(next => next.value === choice.value)!
@@ -94,8 +95,16 @@ test('pageFilters: every selection and query keeps the same controls, with count
     }
   }
 
-  // No results: every control stays, disabled except the active ones.
+  // No results: every control stays, disabled except the active ones and `all …`.
   const none = at(shelf, 'zz no match', 'lesson', 'ops')
   expect(none.items).toEqual([])
-  expect([...none.kinds, ...none.chips, ...none.more].filter(choice => !choice.disabled).map(choice => choice.value)).toEqual(['lesson', 'ops'])
+  expect([...none.kinds, ...none.tagMenu].filter(choice => !choice.disabled).map(choice => choice.value)).toEqual(['', 'lesson', '', 'ops'])
+
+  // A narrower row has room for fewer chips: the rest move to `more` in the same order, and an active tag past the
+  // room shows on the `more` button.
+  const narrow = pageFilters(shelf, { query: '', kind: '', tag: 'storage', room: 3 })
+  expect({ ...row(narrow), hidden: narrow.hidden?.value }).toEqual({ kinds: baseRow.kinds, chips: baseRow.chips.slice(0, 3),
+    more: [...baseRow.chips.slice(3), ...baseRow.more], hidden: 'storage' })
+  expect({ spare: values(narrow.spare), overflow: narrow.overflow }).toEqual({ spare: baseRow.chips.slice(3), overflow: true })
+  expect(values(narrow.tagMenu)).toEqual(values(base.tagMenu))
 })

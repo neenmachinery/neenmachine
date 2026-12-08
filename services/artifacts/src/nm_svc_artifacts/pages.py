@@ -24,6 +24,7 @@ from .page_manifest import (
     TAIL_BYTES,
     ManifestError,
     cut_off,
+    html_title,
     parse_manifest,
     raster_type,
 )
@@ -80,6 +81,7 @@ class Snapshot:
     id: str
     token: str
     title: str | None = None  # From page.json, if it names one.
+    html_title: str | None = None  # From index.html's <title>, if it has one.
 
 
 class _ZipInput:
@@ -235,7 +237,12 @@ class PagePublisher:
             snapshot = self._create_snapshot(source, affected)
             if title is None:
                 name = self._source_name(source)
-                title = snapshot.title or _DEFAULT_TITLE_SUFFIX.sub("", name) or name
+                title = (
+                    snapshot.title
+                    or snapshot.html_title
+                    or _DEFAULT_TITLE_SUFFIX.sub("", name)
+                    or name
+                )
             now = _created_at()
             db.execute(
                 "INSERT INTO pages (id, title, current_snapshot_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
@@ -247,7 +254,7 @@ class PagePublisher:
         return page
 
     def _source_name(self, source):
-        """The name a page is titled after when neither the caller nor page.json names one."""
+        """The name a page is titled after when neither the caller, page.json, nor <title> names one."""
         if isinstance(source, ArtifactSource):
             return self.storage.get(source.id)["name"]
         if isinstance(source, FolderSource):
@@ -316,9 +323,15 @@ class PagePublisher:
                     raise InvalidBundle("Snapshot exceeds bundle limits")
                 assets.append(self._stage_asset(path, size, digest, stream, affected))
         self._validate_tree(entries)
-        metadata = self._metadata({path: digest for path, _, _, digest in assets})
+        digests = {path: digest for path, _, _, digest in assets}
+        metadata = self._metadata(digests)
+        with self.storage.blob_path(digests["index.html"]).open("rb") as file:
+            head = file.read(MAX_MANIFEST_BYTES)
         snapshot = Snapshot(
-            uuid4().hex, secrets.token_urlsafe(32), metadata.pop("title", None)
+            uuid4().hex,
+            secrets.token_urlsafe(32),
+            metadata.pop("title", None),
+            html_title(head),
         )
         columns = ("id", "token", "created_at", *metadata)
         self.storage.db.execute(

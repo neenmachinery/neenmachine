@@ -6,7 +6,7 @@ import { Ago } from '../Time'
 import { useUrlSearch } from '../useUrlSearch'
 import { Button, Glyph, ignoreHotkey, PageHeader, SearchField, Segmented } from '../ui'
 import { filterHeightKey, PageFilterRow } from './pageFilterRow'
-import { pageFilters } from './pageFilters'
+import { pageFilters, visibleTags } from './pageFilters'
 import { Publication } from './pagePublication'
 import { pageLink, type PublishedPage } from './pagesApi'
 import { pagesOffline, usePages, type LibraryState, type ReaderState } from './pagesQuery'
@@ -57,7 +57,9 @@ export function Component() {
   const list = useRef<HTMLDivElement>(null)
   const { query, online } = usePages()
   const library = query.data ?? []
-  const filters = pageFilters(library, { query: search, kind: params.get('kind') ?? '', tag: params.get('tag') ?? '' })
+  // How many tag chips the toolbar's width holds; the filter row measures it.
+  const [room, setRoom] = useState(visibleTags)
+  const filters = pageFilters(library, { query: search, kind: params.get('kind') ?? '', tag: params.get('tag') ?? '', room })
   const { items, kind, tag } = filters
 
   const filter = (changes: Record<string, string>) => setParams(current => {
@@ -133,7 +135,7 @@ export function Component() {
         {/* While loading, the filter row's last height (one row on a first visit) is kept, so the shelf does not jump down. */}
         {query.isPending && stored(filterHeightKey) !== '0' && <div className="pages-filter-row" aria-hidden="true"
           style={stored(filterHeightKey) ? { minHeight: `${stored(filterHeightKey)}px` } : undefined} />}
-        {query.data && <PageFilterRow filters={filters} onFilter={filter} />}
+        {query.data && <PageFilterRow filters={filters} onFilter={filter} onRoom={setRoom} />}
         {!online && <p className="muted" role="status">{pagesOffline}{query.data && ' showing saved results.'}</p>}
         {query.isError && <div className="pages-feedback" role="alert"><p>{query.data ? 'could not refresh pages. showing saved results.' : 'could not load pages.'}</p>{retry}</div>}
       </div>
