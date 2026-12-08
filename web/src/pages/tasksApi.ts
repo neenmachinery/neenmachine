@@ -112,7 +112,7 @@ async function refused(response: Response): Promise<ApiError> {
     body = await response.json()
   } catch {}
   const detail = typeof body?.detail === 'string' && body.detail ? body.detail : `request failed (${response.status})`
-  return new ApiError(response.status, typeof body?.code === 'string' ? body.code : '', detail.charAt(0).toLowerCase() + detail.slice(1), body?.current ?? null)
+  return new ApiError(response.status, typeof body?.code === 'string' ? body.code : '', (/^[A-Z][A-Z0-9]*-\d+\b/.test(detail) ? detail : detail.charAt(0).toLowerCase() + detail.slice(1)), body?.current ?? null)
 }
 
 // One request. A refusal throws ApiError; a success must be the shape `valid` accepts (204 gives null).

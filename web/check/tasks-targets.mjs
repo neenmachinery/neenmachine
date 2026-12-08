@@ -32,6 +32,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
   try {
     for (const width of [1440, 390, 320]) for (const hasTouch of [false, true]) for (const colorScheme of ['light', 'dark']) {
       const page = await browser.newPage({ viewport: { width, height: 900 }, hasTouch, colorScheme, serviceWorkers: 'block' })
+      const mode = `${engine}/${width}/${hasTouch ? 'coarse' : 'fine'}/${colorScheme}`
       page.setDefaultTimeout(5000)
       const errors = []
       page.on('pageerror', error => errors.push(error.message))
@@ -66,18 +67,17 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       page.on('requestfinished', end)
       page.on('requestfailed', end)
       // The page proves which reads started; Playwright proves each one finished on the wire.
-      const settle = () => Promise.race([
+      const settle = step => Promise.race([
         (async () => {
           await page.evaluate(() => window.settleReads())
           if (inflight.size) await new Promise(resolve => { idle = resolve })
         })(),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('fixture reads did not settle within 5 s')), 5000).unref()),
+        new Promise((_, reject) => setTimeout(() => reject(new Error(`${mode} ${step}: fixture reads did not settle within 5 s (${[...inflight].map(request => request.url()).join(', ') || 'page reads'})`)), 5000).unref()),
       ])
       await page.goto(`${base}/tasks`)
       const row = page.getByRole('link', { name: /UX-1 ticket 1/ })
       await row.waitFor({ timeout: 5000 })
       const minimum = hasTouch || width <= 700 ? 44 : 40
-      const mode = `${engine}/${width}/${hasTouch ? 'coarse' : 'fine'}/${colorScheme}`
       assert.ok(await page.evaluate(pointer => matchMedia(`(pointer: ${pointer})`).matches, hasTouch ? 'coarse' : 'fine'), `${mode}: expected primary pointer`)
       const filters = [
         page.getByRole('combobox', { name: 'project all active projects', exact: true }),
@@ -91,6 +91,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         page.getByRole('button', { name: 'view: active', exact: true }),
         page.getByRole('searchbox', { name: 'search tickets', exact: true }),
         ...sheet ? [sheet] : filters,
+        ...await page.getByRole('group', { name: 'selection', exact: true }).getByRole('button').all(),
       ]
       if (minimum === 44) targets.push(row, page.getByRole('link', { name: /UX-2 ticket 2/ }))
       else assert.equal(await row.evaluate(node => node.closest('li').getBoundingClientRect().height), 36, `${mode}: dense ticket row`)
@@ -118,7 +119,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       }
       assert.equal(await page.evaluate(() => Math.max(document.body.scrollWidth, document.documentElement.scrollWidth)), width, `${mode}: no horizontal overflow`)
       if (width === 320) {
-        await settle()
+        await settle('projects view')
         await page.getByRole('link', { name: 'projects', exact: true }).click()
         await page.getByRole('link', { name: `${ref.key} ${ref.name}`, exact: true }).waitFor({ timeout: 5000 })
         await page.getByText('50000 open', { exact: true }).waitFor({ timeout: 5000 })
@@ -127,9 +128,9 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         }))
         if (scrollWidth > clientWidth) failures.push(`${mode}: projects list scrollWidth ${scrollWidth}px exceeds clientWidth ${clientWidth}px`)
       }
-      await settle()
+      await settle('reload tickets')
       await page.goto(`${base}/tasks`)
-      await settle()
+      await settle('open row')
       await row.press('Enter')
       const rowUrl = `${base}/tasks?id=UX-1`
       await page.waitForURL(rowUrl)
@@ -142,26 +143,58 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       await menu.waitFor({ state: 'hidden' })
       assert.equal(page.url(), rowUrl, `${mode}: menu owned first Escape`)
       assert.ok(await status.evaluate(node => document.activeElement === node), `${mode}: menu restores trigger`)
-      await settle()
+      await settle('menu Escape')
       await page.keyboard.press('Escape')
       await page.waitForURL(`${base}/tasks`)
       await panel.waitFor({ state: 'hidden' })
       assert.ok(await row.evaluate(node => document.activeElement === node), `${mode}: second Escape restores row`)
-      await settle()
+      await settle('edit')
       await row.press('Enter')
       await panel.getByRole('button', { name: 'edit', exact: true }).click()
       const editTitle = panel.getByRole('textbox', { name: 'title', exact: true })
       await editTitle.focus()
-      await settle()
+      await settle('edit Escape')
       await page.keyboard.press('Escape')
       await page.waitForURL(`${base}/tasks`)
       await panel.waitFor({ state: 'hidden' })
       assert.ok(await row.evaluate(node => document.activeElement === node), `${mode}: edit Escape restores row`)
-      console.log(`${mode}: menu owns first Escape; second Escape and focused edit Escape restore row`)
+
+      // The bulk selection is the next layer: Escape clears it before it closes the panel.
+      const selection = page.getByRole('group', { name: 'selection', exact: true })
+      const count = selection.getByRole('status')
+      const second = page.getByRole('link', { name: /UX-2 ticket 2/ })
+      await settle('bulk selection')
+      if (width > 700) {
+        await row.press('Enter')
+        await page.waitForURL(rowUrl)
+        await panel.waitFor()
+        await second.focus()
+        await page.keyboard.press('x')
+      } else {
+        const select = selection.getByRole('button', { name: 'select', exact: true })
+        await (hasTouch ? select.tap() : select.click())
+        await (hasTouch ? second.tap() : second.click())
+      }
+      await count.getByText('1 selected', { exact: true }).waitFor()
+      const listed = page.url()
+      await page.keyboard.press('Escape')
+      // A fine pointer hides the empty bar; touch keeps `select` (off) and names no count.
+      if (await page.evaluate(() => matchMedia('(min-width: 701px) and (pointer: fine)').matches)) await selection.waitFor({ state: 'hidden' })
+      else {
+        await page.waitForFunction(() => document.querySelector('.list-bulk [role=status]')?.textContent === '')
+        assert.equal(await selection.getByRole('button', { name: 'select', exact: true }).getAttribute('aria-pressed'), 'false', `${mode}: Escape leaves select mode`)
+      }
+      assert.equal(page.url(), listed, `${mode}: bulk selection owned first Escape`)
+      if (width > 700) {
+        await page.keyboard.press('Escape')
+        await page.waitForURL(`${base}/tasks`)
+        await panel.waitFor({ state: 'hidden' })
+      }
+      console.log(`${mode}: menu and bulk selection each own one Escape; then Escape closes the panel and restores row`)
 
       const createMinimum = hasTouch ? 44 : 40
       for (const [view, name] of [['active', 'new ticket'], ['history', 'new ticket'], ['tickets', 'new ticket'], ['projects', 'new project'], ['docs&project=UX', 'new doc']]) {
-        await settle()
+        await settle(`${view} view`)
         await page.goto(`${base}/tasks?view=${view}`)
         const create = page.getByRole('button', { name, exact: true })
         const { height, hit, overlap, scrollWidth } = await create.evaluate(node => {
@@ -187,7 +220,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         const createUrl = `${listUrl}&id=new`
         const field = page.getByRole('textbox', { name: name === 'new project' ? 'name' : 'title', exact: true })
         const open = async () => {
-          await settle()
+          await settle(`${view} open create`)
           await create.press('Enter')
           await page.waitForURL(createUrl)
           await heading.waitFor()
@@ -209,7 +242,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         for (const [action, dismiss] of Object.entries(actions)) {
           await open()
           assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, `${label}: no panel overflow`)
-          await settle()
+          await settle(`${view} ${action}`)
           await dismiss()
           await page.waitForURL(listUrl)
           await heading.waitFor({ state: 'hidden' })
@@ -232,11 +265,11 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           }
         }
 
-        await settle()
+        await settle(`${view} direct link`)
         await page.goto(createUrl)
         await heading.waitFor()
         await field.focus()
-        await settle()
+        await settle(`${view} direct link Escape`)
         await page.keyboard.press('Escape')
         await page.waitForURL(listUrl)
         await heading.waitFor({ state: 'hidden' })
@@ -248,22 +281,22 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           await field.fill('keep this create draft')
           await page.keyboard.press('Escape')
           const guard = page.getByRole('dialog', { name: 'leave this draft?', exact: true })
-          await settle()
+          await settle('keep draft')
           await guard.getByRole('button', { name: 'leave and keep draft', exact: true }).click()
           await page.waitForURL(listUrl)
           await heading.waitFor({ state: 'hidden' })
           await create.and(page.locator(':focus')).waitFor()
           await open()
           assert.equal(await field.inputValue(), 'keep this create draft', `${label}: draft survives dismissal`)
-          await settle()
+          await settle('reload draft')
           await page.reload()
           assert.equal(await field.inputValue(), 'keep this create draft', `${label}: draft survives reload`)
-          await settle()
+          await settle('draft reloaded')
           console.log(`${label}: draft survives Escape, keep, reopen, and reload`)
         }
         await opener.dispose()
       }
-      await settle()
+      await settle('context end')
       assert.deepEqual(errors, [], `${mode}: no page, console, or fixture errors`)
       await page.close()
     }

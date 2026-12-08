@@ -140,6 +140,17 @@ function Browser() {
   if (listing && finder) shownColumns.current = { listing, items }
   const columns = listing ? { listing, items } : shown && shownColumns.current
   const showColumns = finder && !selecting && !!columns
+  // While organizing, the search field's first Escape clears the selection (query and focus stay); the next one clears
+  // the query and gives the keys to the list, not the page.
+  const organizeEscape = () => {
+    if (!selecting) return false
+    if (selection.size) setSelection(new Map())
+    else {
+      setQuery('')
+      document.querySelector<HTMLElement>('.artifact-workspace .list-column')?.focus({ preventScroll: true })
+    }
+    return true
+  }
   const fileTrash = useRef<(() => void)>(null)
   const [publishFolder, setPublishFolder] = useState<Crumb>()
   const [folderCommand, setFolderCommand] = useState<FolderCommand | null>(null)
@@ -304,7 +315,8 @@ function Browser() {
         <div ref={searchBox} className="artifact-search" role="search">
           {/* The scope control says where; the folder name would not fit the box on a phone. */}
           <SearchField value={query} onChange={setQuery} label={everywhere ? 'search all file names' : current ? 'search file names in this folder' : 'search top-level file names'}
-            placeholder={everywhere ? 'search everywhere' : 'search files'} />
+            placeholder={everywhere ? 'search everywhere' : 'search files'}
+            onEscape={() => organizeEscape()} />
           <fieldset className="segmented">
             <legend className="sr-only">search in</legend>
             {[false, true].map((all) => (

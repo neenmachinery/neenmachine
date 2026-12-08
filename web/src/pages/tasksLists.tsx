@@ -1,11 +1,13 @@
-import { useTicketPages } from './tasksQuery'
+import { bulkLimit, type BulkEdit, ticketBulkChange, useTicketPages } from './tasksQuery'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Dialog, openDialog } from '../Dialog'
 import { type RefObject, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { ListDetail, ListMore } from '../ListDetail'
 import { Ago } from '../Time'
-import { Glyph } from '../ui'
-import { type Arc, type Doc, failure, get, isDoc, isPage, isProject, type Page, type Project, type Ticket, type TrashEntry } from './tasksApi'
-import { NEW, validLabel, statusName, type Filters, StatusGlyph, plural } from './tasksFilters'
+import { Button, Glyph, Input, Select } from '../ui'
+import { type Arc, type Doc, failure, get, isArc, isDoc, isPage, isProject, parseLabels, projectPath, type Page, type Priority, type Project, type Status, type Ticket, type TicketSummary, type TrashEntry } from './tasksApi'
+import { NEW, validLabel, statusName, type Filters, StatusGlyph, plural, statusOptions, priorityOptions } from './tasksFilters'
 import { ProjectForm, TicketForm, DocForm, InTrashOrWrongLink } from './tasksForms'
 import { ProjectPanel, TicketPanel, DocPanel } from './tasksPanels'
 
@@ -73,25 +75,17 @@ export function Tickets({ path, filters, projects, arcs, anchor, backFocus, onCr
   // Tickets are selected by their human key, so `?id=NM-12` opens even when NM-12 is not loaded.
   // Pages arrive in queue order (status group, most urgent, newest), so new rows append below the reader.
   const rows = useMemo(() => paging.items.map((ticket) => ({ ...ticket, id: ticket.key })), [paging.items])
-  const focused = useRef<{ id: string; index: number }>(null)
   const rowAt = (id: string) => box.current?.querySelector<HTMLElement>(`.rows [data-id="${CSS.escape(id)}"]`)
   useLayoutEffect(() => {
     // After `N updates`, the row that was first on screen returns to the same place (after ListDetail's own adjustment).
     const list = box.current?.querySelector<HTMLElement>('.list-column')
     const row = anchor.current && rowAt(anchor.current.id)
     if (list && row) list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top - anchor.current!.top
-    // A focused row deleted elsewhere hands focus to the row that took its place, or the one before it.
-    const gone = focused.current
-    if (gone && document.activeElement === document.body && rows.length && !rows.some(({ id }) => id === gone.id)) {
-      rowAt(rows[Math.min(gone.index, rows.length - 1)].id)?.focus({ preventScroll: true })
-    }
   }, [paging.items])
   const filtered = filters.arc || filters.status.length || filters.priority.length || filters.labels.some(validLabel) || filters.q
-  return (<div ref={box} className="tasks-tickets" onFocus={(event) => {
-    const id = (event.target as HTMLElement).closest<HTMLElement>('.rows [data-id]')?.dataset.id
-    focused.current = id ? { id, index: rows.findIndex((row) => row.id === id) } : null
-  }}>
-    <ListDetail items={rows} backLabel="back to tickets" backFocus={backFocus} group={(ticket) => statusName(ticket.status)}
+  return (<div ref={box} className="tasks-tickets">
+    <ListDetail items={rows} backLabel="back to tickets" backFocus={backFocus} group={(ticket) => statusName(ticket.queueStatus)}
+      selectionMode="multiple" openOnClick bulkActions={(keys) => <TicketBulk keys={keys} rows={paging.items} />}
       title={(ticket) => <><span className="tasks-key">{ticket.key}</span><span className="row-title">{ticket.title}</span></>}
       meta={(ticket) => <>
         <span className="tasks-ticket-scope">
@@ -123,6 +117,96 @@ export function Tickets({ path, filters, projects, arcs, anchor, backFocus, onCr
       <More left={paging.hasMore ? null : 0} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>
   </div>)
+}
+
+const bulkActions = ['status', 'priority', 'arc', 'labels'] as const
+type BulkAction = typeof bulkActions[number]
+
+// The edit the dialog's fields describe, or undefined while they are incomplete or invalid.
+function bulkEdit(action: BulkAction, value: string, remove: boolean, arcs: Arc[] | undefined): BulkEdit | undefined {
+  if (action === 'status') return value ? { status: value as Status } : undefined
+  if (action === 'priority') return value ? { priority: value as Priority } : undefined
+  if (action === 'arc') {
+    const arc = arcs?.find(({ id }) => id === value)
+    return value === 'none' ? { arc: null } : arc && { arc: { id: arc.id, title: arc.title, status: arc.status } }
+  }
+  const labels = parseLabels(value)
+  if (!labels.length || labels.length > 20 || !labels.every(validLabel)) return undefined
+  return remove ? { remove_labels: labels } : { add_labels: labels }
+}
+
+// One command for the whole selection: one request, one announcement, and on refusal one retry against fresh versions.
+// A phone shows one `edit` action (the dialog asks for the field), so the bar stays one row.
+// The selection names rows by ticket key, as the list does.
+function TicketBulk({ keys, rows }: { keys: ReadonlySet<string>; rows: TicketSummary[] }) {
+  const write = useMutation(ticketBulkChange(useQueryClient()))
+  const [action, setAction] = useState<BulkAction | 'edit' | null>(null)
+  const [notice, setNotice] = useState({ text: '', sequence: 0 })
+  const selected = rows.filter(({ key }) => keys.has(key))
+  const allowed = selected.length > 0 && selected.length <= bulkLimit
+  const start = (tickets: readonly TicketSummary[], edit: BulkEdit, reload = false) => {
+    setNotice(({ sequence }) => ({ sequence: sequence + 1, text: `applying changes to ${plural(tickets.length, 'ticket')}.` }))
+    write.mutate({ tickets, edit, reload })
+  }
+  return <>
+    <span className="sr-only" role="status"><span key={notice.sequence}>{notice.text}</span></span>
+    {[...bulkActions, 'edit' as const].map((name) => <Button key={name} className={name === 'edit' ? 'tasks-bulk-edit' : 'tasks-bulk-field'}
+      aria-disabled={!allowed || write.isPending} onClick={(event) => {
+        if (allowed && !write.isPending) openDialog(event, () => setAction(name))
+      }}>{name}</Button>)}
+    {!allowed && <p className="tasks-bulk-message">edit up to {bulkLimit} tickets at once.</p>}
+    {write.isError && <BulkFailure error={write.error} failed={write.variables.tickets} rows={rows} keys={keys}
+      onRetry={(tickets) => start(tickets, write.variables.edit, true)} />}
+    {action && <BulkDialog action={action} tickets={selected} onClose={() => setAction(null)} onApply={(edit) => start(selected, edit)} />}
+  </>
+}
+
+// The retry is built from the failed request. A refused ticket that has since left this view is named, and the reapply covers the rest.
+function BulkFailure({ error, failed, rows, keys, onRetry }:
+  { error: Error; failed: readonly TicketSummary[]; rows: TicketSummary[]; keys: ReadonlySet<string>; onRetry: (tickets: readonly TicketSummary[]) => void }) {
+  const shown = new Set(rows.map(({ id }) => id))
+  const gone = failed.filter(({ id }) => !shown.has(id))
+  const rest = failed.filter(({ id }) => shown.has(id))
+  // Offered only while the selection is still the failed request's rows in this view.
+  const retry = rest.length > 0 && rest.length === keys.size && rest.every(({ key }) => keys.has(key))
+  return <div className="tasks-bulk-message">
+    <span role="alert">{failure(error)}{gone.length > 0 && ` ${gone.map(({ key }) => key).join(', ')} ${gone.length === 1 ? 'is' : 'are'} no longer in the loaded rows.`}</span>
+    {retry && <Button onClick={() => onRetry(rest)}>{gone.length ? `reapply to the other ${plural(rest.length, 'ticket')}` : 'reload and reapply'}</Button>}
+  </div>
+}
+
+function BulkDialog({ action, tickets, onClose, onApply }: { action: BulkAction | 'edit'; tickets: TicketSummary[]; onClose: () => void; onApply: (edit: BulkEdit) => void }) {
+  const [field, setField] = useState(action === 'edit' ? undefined : action)
+  const [value, setValue] = useState('')
+  const [remove, setRemove] = useState(false)
+  // Arcs belong to one project, so an arc applies only to tickets from one project.
+  const project = tickets.every(({ project }) => project.id === tickets[0]?.project.id) ? tickets[0]?.project.key ?? '' : ''
+  const arcs = useQuery({
+    queryKey: ['task-bulk-arcs', project], enabled: field === 'arc' && !!project,
+    queryFn: ({ signal }) => get<Page<Arc>>(`${projectPath(project)}/arcs?limit=200`, isPage(isArc), signal),
+  })
+  const edit = field && bulkEdit(field, value, remove, arcs.data?.items)
+  const options = field === 'status' ? statusOptions.map(({ value, label, icon }) => ({ value, label, icon }))
+    : field === 'priority' ? priorityOptions.map(({ value, label }) => ({ value, label }))
+    : [{ value: 'none', label: 'unassigned' }, ...(arcs.data?.items.map((arc) => ({ value: arc.id, label: arc.title })) ?? [])]
+  const count = plural(tickets.length, 'ticket')
+  return <Dialog open onOpenChange={(open) => { if (!open) onClose() }} title={action === 'edit' ? `edit ${count}` : `edit ${action} for ${count}`} className="tasks-bulk-dialog">
+    {(cancel, complete) => <>
+      {action === 'edit' && <Select label="field" value={field ?? ''} options={bulkActions.map((name) => ({ value: name, label: name }))}
+        onValueChange={(next) => { setField(next as BulkAction); setValue('') }} />}
+      {field === 'labels' ? <>
+        <Select label="label action" options={[{ value: 'add', label: 'add' }, { value: 'remove', label: 'remove' }]} value={remove ? 'remove' : 'add'} onValueChange={(next) => setRemove(next === 'remove')} />
+        <label>labels <Input value={value} onChange={(event) => setValue(event.target.value)} placeholder="comma- or space-separated" /></label>
+        {value && !edit && <p className="muted">use 1–20 labels, each up to 32 letters, numbers, underscores or hyphens.</p>}
+      </> : field && <Select label={field} value={value} onValueChange={setValue} options={options} />}
+      {field === 'arc' && (!project ? <p className="muted">select tickets from one project to assign an arc.</p>
+        : arcs.isError && <p role="alert">{failure(arcs.error)} <Button onClick={() => void arcs.refetch()}>retry</Button></p>)}
+      <div className="dialog-actions">{cancel}<Button className="primary" disabled={!edit} onClick={() => {
+        // Applied before the dialog closes, so the rows show the change at once.
+        if (edit) { onApply(edit); complete() }
+      }}>apply</Button></div>
+    </>}
+  </Dialog>
 }
 
 export function Docs({ data, path, filters, project, missing, backFocus, onCreated, onDeleted, onChanged }:

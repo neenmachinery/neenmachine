@@ -11,6 +11,8 @@
   --bg-group: #f9f9fa;
   --bg-hover: rgb(0 0 0 / .035);
   --bg-selected: rgb(0 0 0 / .065);
+  /* A multi-selected row: an accent tint, distinct from the open row's grey. */
+  --bg-picked: color-mix(in srgb, var(--accent) 15%, transparent);
   --line-soft: rgb(0 0 0 / .075);
   --line-strong: rgb(0 0 0 / .16);
   /* Form field and button edges. */
@@ -68,6 +70,7 @@
     --bg-group: #1d1e22;
     --bg-hover: rgb(255 255 255 / .035);
     --bg-selected: rgb(255 255 255 / .07);
+    --bg-picked: color-mix(in srgb, var(--accent) 28%, transparent);
     --line-soft: rgb(255 255 255 / .07);
     --line-strong: rgb(255 255 255 / .16);
     --line-control: rgb(255 255 255 / .12);
@@ -294,7 +297,10 @@ dd { margin: 0; }
   .list-bulk { --target-pointer: var(--target); }
 }
 .row.selected { background: var(--bg-selected); }
-@media (hover: hover) { .row:not(.selected):hover { background: var(--bg-hover); } }
+.row.picked { background: var(--bg-picked); }
+/* The open row keeps an accent outline when it is also multi-selected, so both states show. */
+.row.picked.selected { box-shadow: inset 0 0 0 1px var(--accent); }
+@media (hover: hover) { .row:not(.selected, .picked):hover { background: var(--bg-hover); } }
 .row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .meta { flex-wrap: nowrap; white-space: nowrap; font-size: 12px; }
 .cell { overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
@@ -985,7 +991,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 :is(.palette, .viewer, .site-menu) > .dialog-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .dialog p { margin-block: 0 10px; }
 .dialog .palette-foot { margin: 0; }
-.dialog-actions { display: flex; gap: 6px; margin-top: 10px; }
+.dialog-actions { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+.dialog-actions .button { min-height: var(--target-pointer); }
 .dialog fieldset { border: 0; padding: 0; margin: 0; }
 .dialog fieldset .input { box-sizing: border-box; width: 100%; }
 @media (max-width: 700px) {
@@ -1528,4 +1535,54 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 }
 @media (max-width: 550px) {
   .tasks-trash-row { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* The bulk controls take their own row, so they never cover a ticket or the scroll end. */
+.tasks-tickets .list-detail { grid-template-rows: minmax(0, 1fr) auto; }
+.tasks-tickets .list-bulk { position: static; grid-area: 2 / 1; border-top: 1px solid var(--line-soft); }
+.tasks-tickets .list-bulk .button { min-width: var(--target-pointer); }
+/* Idle (nothing picked, not selecting), the bar is only the touch `select` toggle. It floats over the list end, where
+   it stays when select mode adds the bar, so the list keeps its full height; the list's bottom room for a notice keeps
+   the last row clear of it. */
+.tasks-tickets .list-detail > .list-column { grid-area: 1 / 1; }
+.tasks-tickets .list-bulk[data-idle] { grid-area: 1 / 1; align-self: end; justify-self: start; z-index: 2; border-color: transparent; background: none; pointer-events: none; }
+/* A floating layer: its own surface and shadow, so a row under it reads as covered, not cut. */
+.tasks-tickets .list-bulk[data-idle] .button { background: var(--bg-pop); box-shadow: var(--shadow-pop); pointer-events: auto; }
+/* A focused or deep-linked row scrolls to land above the floating `select` (bar padding + target + gap). */
+@media (max-width: 700px), (pointer: coarse) {
+  .tasks-tickets .list-detail:has(> .list-bulk[data-idle]) > .list-column { scroll-padding-bottom: calc(var(--target) + 14px); }
+}
+/* An empty count stays in the accessibility tree, so the live region exists before its first `1 selected`. */
+.list-bulk [role=status]:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+/* Select mode is for touch and narrow screens; a desktop pointer selects with modifier clicks and x. */
+@media (min-width: 701px) and (pointer: fine) { .list-bulk[data-idle], .list-bulk .list-select-mode { display: none; } }
+/* A phone has one `edit` action, so the select-mode bar stays one row. */
+.tasks-bulk-edit { display: none; }
+@media (max-width: 700px) {
+  .list-bulk .tasks-bulk-field { display: none; }
+  .list-bulk .tasks-bulk-edit { display: inline-flex; }
+}
+.tasks-bulk-message { flex-basis: 100%; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.tasks-bulk-message [role=alert] { color: var(--red); font-weight: 500; }
+.tasks-bulk-message .button { margin-inline-start: 6px; }
+.tasks-bulk-dialog { display: grid; gap: 10px; }
+.tasks-bulk-dialog label { display: grid; gap: 4px; }
+.tasks-tickets .tasks-ticket-status { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+@container (min-width: 861px) {
+  .tasks-tickets .row { grid-template-columns: minmax(0, 3fr) repeat(2, minmax(0, 1fr)) 6rem 4rem minmax(0, 1fr) minmax(4rem, 10.5rem); }
+}
+/* A narrower desktop list (about a 1100px window, or the panel open) keeps the titles' width: the group heading names the status. */
+@container (min-width: 701px) and (max-width: 860px) {
+  .tasks-tickets .tasks-ticket-status { display: none; }
+}
+@media (min-width: 1101px) {
+  .tasks-tickets .detail-panel { grid-row: 1 / 3; }
+}
+@media (max-width: 1100px) {
+  .tasks-tickets .list-detail.open > .detail-panel { grid-row: 1 / 3; }
+}
+@media (max-width: 700px), (pointer: coarse) {
+  .tasks-tickets .list-bulk .button, .tasks-bulk-dialog :is(.button, .choice-trigger) { min-width: var(--target); min-height: var(--target); }
+  /* A tap shows the row's own state (picked or not), not a lingering tap highlight. */
+  .tasks-tickets .list-column { -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
 }

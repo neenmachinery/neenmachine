@@ -106,9 +106,12 @@ export const typing = (event: KeyboardEvent) => (event.target as HTMLElement).cl
 // Shared dialogs own Escape; page layers and global shortcuts yield while one is open.
 export const underModal = () => document.querySelector(modalSelector) !== null
 
+// A key another layer handled, with unexpected modifiers, or under a modal is not a window hotkey.
+export const handledKey = (event: KeyboardEvent, metaKey = false) =>
+  event.defaultPrevented || Boolean(event.metaKey) !== metaKey || event.ctrlKey || event.altKey || underModal()
+
 // Window hotkeys match the expected Meta state and yield to text fields, menus, modals, and handled events.
-export const ignoreHotkey = (event: KeyboardEvent, metaKey = false) =>
-  event.defaultPrevented || Boolean(event.metaKey) !== metaKey || event.ctrlKey || event.altKey || typing(event) || underModal()
+export const ignoreHotkey = (event: KeyboardEvent, metaKey = false) => handledKey(event, metaKey) || typing(event)
 
 // A key that ends an IME composition (CJK input) belongs to the composition, not to the list. 229: Safari.
 export const composing = (event: KeyEvent) => event.nativeEvent.isComposing || event.keyCode === 229
@@ -178,7 +181,8 @@ export function closeOnOutsidePress(inside: () => Node | null | undefined, close
 
 // The page's search box, with a search glyph and a `/` hint. `/` focuses it from outside text fields, escape
 // clears it and gives the keys back to the list, and down moves into the results (the list's one tab stop).
-export function SearchField({ value, onChange, label, placeholder }: { value: string; onChange: (value: string) => void; label: string; placeholder: string }) {
+// `onEscape` takes an Escape first (true when it did), and the field keeps its query and focus.
+export function SearchField({ value, onChange, label, placeholder, onEscape }: { value: string; onChange: (value: string) => void; label: string; placeholder: string; onEscape?: () => boolean }) {
   const input = useRef<HTMLInputElement>(null)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -196,6 +200,7 @@ export function SearchField({ value, onChange, label, placeholder }: { value: st
         autoComplete="off" spellCheck={false} value={value} onChange={(event) => onChange(event.target.value)} onKeyDown={(event) => {
           const row = event.key === 'ArrowDown' && document.querySelector<HTMLElement>('.list-column a[tabindex="0"]')
           if (row) row.focus()
+          else if (event.key === 'Escape' && onEscape?.()) { /* handled by the page */ }
           else if (event.key === 'Escape') {
             onChange('')
             event.currentTarget.blur()

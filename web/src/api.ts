@@ -12,7 +12,9 @@ export const isWriteRefusal = (status: number) => status >= 400 && status < 500 
 
 export class UnknownWrite extends Error {
   constructor(cause: unknown) {
-    const detail = cause instanceof Error && !(cause instanceof TypeError) && !(cause instanceof SyntaxError) ? `${cause.message} ` : ''
+    const known = cause instanceof Error && !(cause instanceof TypeError) && !(cause instanceof SyntaxError)
+    // The server's detail is its own sentence: `internal error. status unknown. …`.
+    const detail = known ? `${cause.message}${/[.!?]$/.test(cause.message) ? '' : '.'} ` : ''
     super(`${detail}status unknown. refresh before retrying.`, { cause })
   }
 
