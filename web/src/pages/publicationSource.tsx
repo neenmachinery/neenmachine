@@ -86,7 +86,7 @@ function ArtifactSearch({ source, onSource }: { source?: Crumb; onSource: (sourc
   }, [query.errorUpdatedAt, query.isPaused])
   const view = shown(field)
   const options: ChoiceOption[] = view.hits.map(({ id, name, path }) => ({ value: id, label: name, hint: path }))
-  if (view.more) options.push({ value: more, label: query.isFetchingNextPage ? 'loading more…' : 'show more', hint: `${view.hits.length} of ${field.results!.total} shown` })
+  if (view.more) options.push({ value: more, label: query.isFetchingNextPage ? 'loading more…' : 'show more', hint: ltr(`${view.hits.length} of ${field.results!.total} shown`) })
   // Enter while the query's results are on the way neither picks nor submits.
   return <div className="publication-picker" onBlur={event => {
     if (!event.currentTarget.contains(event.relatedTarget)) send({ type: 'blur' })
@@ -118,12 +118,13 @@ function ArtifactSearch({ source, onSource }: { source?: Crumb; onSource: (sourc
 
 const more = '\u0000more'
 const publishableKey = (q: string) => ['artifacts', 'publishable', q]
-// Each file's folder path, isolated left to right: the right-to-left box cuts the path at its start without moving a
-// trailing bracket.
+// The file rows' hints sit in a right-to-left box, which cuts a long folder path at its start. Isolated left to right,
+// the text keeps its order (and a trailing bracket stays put).
+const ltr = (text: string) => `\u2066${text}\u2069`
 const hitsOf = (data?: InfiniteData<Listing | null>): Results | undefined => data && {
   total: data.pages.at(-1)?.total ?? 0,
   hits: data.pages.flatMap(page => page?.items ?? []).map(({ id, name, folder_path = [] }) => ({
-    id, name, path: `\u2066${['artifacts', ...folder_path.map(folder => folder.name)].join(' › ')}\u2069` })),
+    id, name, path: ltr(['artifacts', ...folder_path.map(folder => folder.name)].join(' › ')) })),
 }
 
 function FolderBrowser({ source, onSource }: { source?: Crumb; onSource: (source: Crumb) => void }) {
