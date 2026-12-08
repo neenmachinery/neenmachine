@@ -209,9 +209,10 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
     return () => { window.removeEventListener('pagehide', leave); window.removeEventListener('pageshow', enter); session.stop() }
   }, [session])
   // The canvas is the board's landing focus, as Excalidraw's autoFocus gave it, so its single-key tools work at once.
-  // It lands once, when Excalidraw mounts its container (after its language loads), and only on a board nobody has used
-  // yet: no key or press since it opened (a palette opened during the load keeps its typing), and focus still on the
-  // body or on the title the shell chose.
+  // Excalidraw mounts its container after its language loads; from then on it is marked as the page's landing, which the
+  // shell focuses when focus has nowhere else to go (a palette closed without its opener). The board lands it itself
+  // once, only if nobody has used the board yet: no key or press since it opened (a palette opened during the load
+  // keeps its typing), and focus still on the body or on the title the shell chose.
   const canvas = useRef<HTMLElement>(null)
   const used = useRef(false)
   useEffect(() => {
@@ -222,15 +223,16 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
   }, [])
   useEffect(() => {
     const area = canvas.current
-    if (!area || used.current) return
+    if (!area) return
     const land = () => {
       const container = area.querySelector<HTMLElement>('.excalidraw')
-      if (!container && !used.current) return
+      if (!container) return
       observer.disconnect()
+      container.dataset.landing = ''
       if (used.current) return
       used.current = true
       const active = document.activeElement
-      if (active === document.body || active === area.closest('main')!.querySelector('h1')) container!.focus({ preventScroll: true })
+      if (active === document.body || active === area.closest('main')!.querySelector('h1')) container.focus({ preventScroll: true })
     }
     const observer = new MutationObserver(land)
     observer.observe(area, { childList: true, subtree: true })

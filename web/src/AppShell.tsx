@@ -9,9 +9,13 @@ import { Toaster } from 'sonner'
 import { store, stored } from './storage'
 import { closePopups, Combobox, composing, type ChoiceOption, Glyph, Icon, IconButton, type IconName, ignoreHotkey, LinkButton, ListRow, Tooltip, underModal, useClosable, useDesktop, useFinderColumns } from './ui'
 
-// The current page's heading, made focusable, or null while the page has none. Not a loading skeleton's.
-function pageHeading(region: HTMLElement) {
-  const heading = region.querySelector<HTMLElement>('main:not(.skeleton-page:has([role=status])) h1')
+// Where focus lands on a page: the element the page marks `data-landing` once it is ready (the board's canvas), else
+// its heading, made focusable; null while the page has neither. Never a loading skeleton's.
+function pageLanding(region: HTMLElement) {
+  const page = 'main:not(.skeleton-page:has([role=status]))'
+  const landing = region.querySelector<HTMLElement>(`${page} [data-landing]`)
+  if (landing) return landing
+  const heading = region.querySelector<HTMLElement>(`${page} h1`)
   if (heading && !heading.hasAttribute('tabindex')) heading.tabIndex = -1
   return heading
 }
@@ -133,20 +137,20 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
   // The palette's input takes focus as it mounts, before Base UI records the opener, so the shell keeps it.
   const paletteOpener = useRef<Element | null>(null)
   // An open list or menu holds focus in its popup; its trigger is the real opener, and the popup closes first so the
-  // palette's first click acts.
+  // palette's first click acts. Only an expanded trigger counts: a tooltip's trigger is marked open too.
   const openPalette = () => {
-    paletteOpener.current = document.querySelector('[aria-haspopup][data-popup-open]') ?? document.activeElement
+    paletteOpener.current = document.querySelector('[aria-haspopup][aria-expanded="true"]') ?? document.activeElement
     closePopups()
     setPalette(true)
   }
-  // A close without a pick returns focus to the opener, or to the page heading when the opener is gone.
+  // A close without a pick returns focus to the opener, or to the page's landing when the opener is gone.
   const paletteReturn = () => {
     const opener = paletteOpener.current
     if (opener instanceof HTMLElement && opener.isConnected && opener !== document.body) return opener
     // Base UI would focus the heading's first tabbable child (the board's rename button), so the shell focuses the
-    // heading itself, in a microtask as Base UI does, once the dialog has released the page.
-    const heading = pageHeading(content.current!)
-    queueMicrotask(() => heading?.focus({ preventScroll: true }))
+    // landing itself, in a microtask as Base UI does, once the dialog has released the page.
+    const landing = pageLanding(content.current!)
+    queueMicrotask(() => landing?.focus({ preventScroll: true }))
     return false
   }
   const brandIntent = useIntent(pages[0].observe)
@@ -157,22 +161,22 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     // Leave search-only navigation to the list/dialog owners.
     if (!changed) return
     const region = content.current!
-    const focusHeading = () => {
+    const focusLanding = () => {
       const active = document.activeElement
       // Back/Forward: a page that restored its own focus (a list's selected row) keeps it.
       if (navigation === 'POP' && region.contains(active) && !active!.closest('.route-pending')) return true
-      const heading = pageHeading(region)
-      heading?.focus({ preventScroll: true })
-      return heading !== null
+      const landing = pageLanding(region)
+      landing?.focus({ preventScroll: true })
+      return landing !== null
     }
-    if (focusHeading()) return
+    if (focusLanding()) return
     // Query-backed pages and the board can mount their final heading after commit.
     const stop = () => {
       observer.disconnect()
       document.removeEventListener('pointerdown', stop, true)
       document.removeEventListener('keydown', stop, true)
     }
-    const observer = new MutationObserver(() => { if (focusHeading()) stop() })
+    const observer = new MutationObserver(() => { if (focusLanding()) stop() })
     observer.observe(region, { childList: true, subtree: true })
     document.addEventListener('pointerdown', stop, true)
     document.addEventListener('keydown', stop, true)

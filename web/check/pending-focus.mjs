@@ -154,7 +154,20 @@ try {
         await page.keyboard.press('Escape')
         await palette.waitFor({ state: 'detached' })
         await rest('palette escape over a menu', /^page button "view: active"$/)
-                // A pick does not hand focus back to its opener on the page it leaves; the skeleton takes it from the body.
+        // A tooltip's trigger is marked open too, but it is not the opener: the pointer rests on the search button
+        // while focus is on a nav link.
+        if (!touch) {
+          await page.goto(base + '/activity')
+          const link = page.locator('#site-nav').getByRole('link', { name: 'tasks', exact: true })
+          await link.focus()
+          await page.getByRole('button', { name: 'go to a page or search' }).hover()
+          await page.getByRole('tooltip').waitFor()
+          await pressPalette()
+          await page.keyboard.press('Escape')
+          await palette.waitFor({ state: 'detached' })
+          await rest('palette escape with a tooltip open', /^shell a "tasks"$/)
+        }
+        // A pick does not hand focus back to its opener on the page it leaves; the skeleton takes it from the body.
         await run('palette pick', '/?id=tasks', async () => {
           await openPalette()
           await page.keyboard.type('activity')
@@ -205,10 +218,14 @@ try {
         const typed = await page.evaluate(() => `${document.activeElement?.getAttribute('role') ?? window.focused()} = ${document.activeElement?.value}`)
         results.push({ case: `${label} palette during board load`, after: typed })
         if (typed !== 'combobox = artifacts search') failures.push(`${label} palette during board load: ${typed}`)
-        // Its opener (the body) is gone, so Escape lands on the title heading itself, not on its rename button.
+        // Its opener (the body) is gone, so Escape lands on the loaded board's canvas, where a drawing key works.
         await page.keyboard.press('Escape')
         await palette.waitFor({ state: 'detached' })
-        await rest('palette escape after board load', /^page h1 "focus board"$/)
+        await rest('palette escape after board load', /^page canvas$/)
+        await page.keyboard.press('r')
+        const drawn = await page.locator('.excalidraw input[name="editor-current-shape"]:checked').getAttribute('data-testid').catch(() => 'none')
+        results.push({ case: `${label} r after palette escape on a board`, after: drawn })
+        if (drawn !== 'toolbar-rectangle') failures.push(`${label} r after palette escape on a board: tool is ${drawn}`)
         // A second Enter just after a pick must not open the old page's opener (a board row). Here the palette's exit
         // ends about 30 ms after the pick and the skeleton takes focus at about 180 ms; the Enter lands between them.
         slow = false
