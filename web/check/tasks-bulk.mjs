@@ -352,9 +352,14 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         if (!touch) assert.equal(height, 36)
         if (touch) {
           // Idle, the touch `select` floats over the list: the list keeps the full height, and no `0 selected` shows.
-          const room = await page.evaluate(() => document.querySelector('.tasks-tickets .list-detail').getBoundingClientRect().bottom
-            - document.querySelector('.tasks-tickets .list-column').getBoundingClientRect().bottom)
+          const { room, inside } = await page.evaluate(() => {
+            const list = document.querySelector('.tasks-tickets .list-column').getBoundingClientRect()
+            const select = document.querySelector('.list-select-mode').getBoundingClientRect()
+            return { room: document.querySelector('.tasks-tickets .list-detail').getBoundingClientRect().bottom - list.bottom,
+              inside: select.top >= list.top && select.bottom <= list.bottom }
+          })
           assert.equal(room, 0, `the idle bar takes no list height (${room}px)`)
+          assert.ok(inside, 'the idle select floats over the list')
           await selected(0)
           await button('select').tap()
           await selected(0)
