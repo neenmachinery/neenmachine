@@ -3,14 +3,15 @@ import type { Collaborator, ExcalidrawImperativeAPI, ExcalidrawProps, SocketId }
 import type { ExcalidrawElement } from '@excalidraw/excalidraw/element/types'
 import '@excalidraw/excalidraw/index.css'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { Link, useParams } from 'react-router'
+import { Link, useNavigate, useParams } from 'react-router'
 import { boardBlockedChords, shortcuts } from '../shortcuts'
 import { classifyScene, elbowNotice, imageNotice, invalidSceneNotice, linkNotice } from '../boardScene'
 import { Dialog, openDialog } from '../Dialog'
 import { ListMore, ListRows } from '../ListDetail'
-import { Button } from '../ui'
+import { Button, PageState } from '../ui'
 import { renderPng, type Change } from './boardApi'
 import { BoardSession } from './boardSession'
+import { moveBoardToTrash } from './boardTrash'
 import { boardFont, BOARD_FONT_FAMILY } from '../boardFont'
 import './board.css'
 
@@ -102,6 +103,8 @@ function BoardEditor({ id }: { id: string }) {
   }, [blockedNotice, dismissBlockedNotice])
   const [marks, setMarks] = useState<readonly ExcalidrawElement[]>([])
   const [zoom, setZoom] = useState(1)
+  const [trashing, setTrashing] = useState(false)
+  const navigate = useNavigate()
   const fitted = useRef(false)
   const attach = useCallback((api: ExcalidrawImperativeAPI) => { editor.current = api; session.attach({ getSceneElementsIncludingDeleted: api.getSceneElementsIncludingDeleted, replace: elements => api.updateScene({ elements, captureUpdate: CaptureUpdateAction.NEVER }) }) }, [session])
   useEffect(() => {
@@ -146,6 +149,9 @@ function BoardEditor({ id }: { id: string }) {
     api.updateScene({ appState: { selectedElementIds: Object.fromEntries(found.map(e => [e.id, true])) }, captureUpdate: CaptureUpdateAction.NEVER })
     api.scrollToContent(found, { animate: false })
   }
+  if (view.transport === 'trashed') return <PageState title="board in trash" header={view.title || 'board'} role="alert"
+    message={<>{view.title ? `${view.title} was` : 'this board was'} moved to trash, from another tab or by an agent.{view.dirty && ' your unsaved changes were not saved.'} restore it from trash to keep working.</>}
+    action={<div className="actions"><Link className="button primary" to="/board?view=trash">open trash</Link><Link className="button ghost" to="/board">all boards</Link></div>} />
   if (!view.ready) return view.transport === 'error' || view.transport === 'resync' || view.transport === 'disconnected'
     ? <main className="board-unavailable"><title>board · neenmachine</title><h1>board unavailable</h1><p role="alert">{view.issue ?? 'the board could not connect'}</p><button className="button" onClick={session.reconnect}>retry</button></main>
     : <main className="board-loading" aria-label="loading board"><title>board · neenmachine</title><div className="board-bar-skeleton" /><div className="board-canvas-skeleton" /></main>
@@ -167,6 +173,10 @@ function BoardEditor({ id }: { id: string }) {
         {view.peers.length > 0 && <details className="board-peers"><summary>{view.peers.length} here</summary><ul>{view.peers.map(peer => <li key={peer.presence_id}>{peer.actor.name} · {peer.presence_id.slice(-4)} · {peer.connected ? peer.status : 'reconnecting'}</li>)}</ul></details>}
         <button className="button" onClick={event => openDialog(event, () => { setPanel('history'); void session.showHistory(true) })}>history</button>
         <button className="button" onClick={event => openDialog(event, () => setPanel('image'))}>view board image</button>
+        <Button className="danger" busy={trashing} onClick={() => {
+          setTrashing(true)
+          void moveBoardToTrash({ id, title: view.title }, () => navigate('/board'), () => navigate(`/board/${encodeURIComponent(id)}`)).finally(() => setTrashing(false))
+        }}>{trashing ? 'moving to trash…' : 'move to trash'}</Button>
       </div>
     </header>
     {view.conflict.length > 0 ? <section className="board-recovery" aria-label="edit conflict">

@@ -5,7 +5,7 @@ import * as api from './boardApi'
 import { changedIds, closure, equal, hydrate, projectScene, validateRelationships, type Elements } from '../boardScene'
 
 type Baseline = { cursor: number; revision: number; order: string[]; elements: Elements; revisions: Map<string, number> }
-type Transport = 'loading' | 'live' | 'reconnecting' | 'disconnected' | 'resync' | 'error'
+type Transport = 'loading' | 'live' | 'reconnecting' | 'disconnected' | 'resync' | 'error' | 'trashed'
 type Status = {
   transport: Transport; title: string; revision: number; empty: boolean; ready: boolean
   peers: api.Presence[]; saving: boolean; dirty: boolean; issue?: string; conflict: api.Change[]; deletedConflict?: string
@@ -225,6 +225,13 @@ export class BoardSession {
     if (this.localWrite?.waiting) { this.localWrite = undefined; this.publish({ saving: false }) }
     this.endPresence()
   }
+  // Another tab or an agent moved the board to trash: every route now refuses it, so stop and say so.
+  private trashed(e: unknown) {
+    if (!api.isTrashed(e)) return false
+    this.stop()
+    this.publish({ transport: 'trashed', saving: false })
+    return true
+  }
   private endPresence() {
     const id = this.self
     this.self = undefined
@@ -254,7 +261,7 @@ export class BoardSession {
             this.replacePeers(frame.presence)
             if (fresh) {
               this.reading = true
-              sceneRead = this.refreshScene(link.signal, frame.cursor).catch(e => { if (!link.signal.aborted) { this.lastError = message(e); link.abort() } })
+              sceneRead = this.refreshScene(link.signal, frame.cursor).catch(e => { if (!link.signal.aborted && !this.trashed(e)) { this.lastError = message(e); link.abort() } })
             } else this.live()
             elapsed = 0; latency = 200
           } else {
@@ -274,7 +281,7 @@ export class BoardSession {
           }
         })
       } catch (e) {
-        if (signal.aborted) return
+        if (signal.aborted || this.trashed(e)) return
         if (e instanceof api.BoardFailure && e.status === 404) {
           if (e.code === 'presence_expired') { this.endPresence(); fresh = true }
           else { this.publish({ transport: 'error', issue: e.message }); return }
@@ -429,7 +436,7 @@ export class BoardSession {
       pending.cursor = ack.cursor
       pending.waiting = false
     } catch (e) {
-      if (signal.aborted) return
+      if (signal.aborted || this.trashed(e)) return
       this.localWrite = undefined
       const changes = e instanceof api.BoardFailure ? e.changes : []
       this.deferred = true
@@ -476,7 +483,7 @@ export class BoardSession {
     try {
       const result = await api.history(this.board, more ? this.state.historyNext : null, signal)
       if (!signal.aborted) this.publish({ history: more ? [...this.state.history, ...result.items] : result.items, historyNext: result.next_before })
-    } catch (e) { if (!signal.aborted) this.publish({ historyError: { message: message(e), older: more } }) }
+    } catch (e) { if (!signal.aborted && !this.trashed(e)) this.publish({ historyError: { message: message(e), older: more } }) }
     finally { if (!signal.aborted) this.publish({ historyLoading: false }) }
   }
   undoOperation = async (id: string) => {

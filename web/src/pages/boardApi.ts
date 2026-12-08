@@ -2,6 +2,7 @@ import { parseElement, type CanonicalElement } from '../boardScene'
 
 type RecordValue = Record<string, unknown>
 export type BoardSummary = { id: string; title: string; revision: number; updated_at: string }
+export type TrashedBoard = { id: string; title: string; deleted_at: string; purge_at: string }
 export type Actor = { kind: 'human' | 'agent'; name: string; login: string | null }
 export type Presence = { presence_id: string; actor: Actor; connected: boolean; status: string; focus: string[]; target: { x: number; y: number } | null }
 export type Scene = BoardSummary & { cursor: number; elements: { element: CanonicalElement; revision: number }[]; tombstones: { id: string; revision: number; position: number }[]; presence: Presence[] }
@@ -44,6 +45,10 @@ function peers(v: unknown) {
 function summary(v: unknown): BoardSummary {
   const r = obj(v)
   return { id: id(r.id), title: str(r.title), revision: integer(r.revision), updated_at: str(r.updated_at) }
+}
+function trashed(v: unknown): TrashedBoard {
+  const r = obj(v)
+  return { id: id(r.id), title: str(r.title), deleted_at: str(r.deleted_at), purge_at: str(r.purge_at) }
 }
 export function parseScene(v: unknown, board: string): Scene {
   const r = obj(v)
@@ -105,6 +110,14 @@ const boardUrl = (board: string) => `${root}/${encodeURIComponent(board)}`
 const presenceUrl = (board: string, p: string) => `${boardUrl(board)}/presence/${encodeURIComponent(p)}`
 export const listBoards = (limit = 50, offset = 0, signal?: AbortSignal) => json(`${root}?limit=${limit}&offset=${offset}`, signal, v => { const r = obj(v); return { items: array(r.items, summary), total: integer(r.total), limit: revision(r.limit), offset: integer(r.offset) } })
 export const createBoard = (title: string, signal?: AbortSignal) => json(root, signal, summary, { title })
+const trashUrl = (board: string) => `/board/api/trash/${encodeURIComponent(board)}`
+const send = (url: string, method: 'POST' | 'DELETE') => fetch(url, { method }).then(checked)
+export const trashBoard = (board: string) => send(boardUrl(board), 'DELETE').then(r => r.json()).then(trashed)
+export const restoreBoard = (board: string) => send(`${trashUrl(board)}/restore`, 'POST').then(r => r.json()).then(summary)
+export const purgeBoard = (board: string) => send(trashUrl(board), 'DELETE')
+export const listTrash = (limit = 50, offset = 0, signal?: AbortSignal) => json(`/board/api/trash?limit=${limit}&offset=${offset}`, signal, v => { const r = obj(v); return { items: array(r.items, trashed), total: integer(r.total), offset: integer(r.offset) } })
+// A board moved to trash answers every per-board route with this code.
+export const isTrashed = (e: unknown) => e instanceof BoardFailure && e.code === 'board_trashed'
 export const getScene = (board: string, signal: AbortSignal) => json(`${boardUrl(board)}/scene`, signal, v => parseScene(v, board))
 export const createPresence = (board: string, signal: AbortSignal) => json(`${boardUrl(board)}/presence`, signal, v => { const r = obj(v); const session = presence(r.presence); if (id(r.presence_id) !== session.presence_id) return invalid(); return { session, cursor: integer(r.cursor) } }, { status: 'editing' })
 export const updatePresence = (board: string, p: string, focus: string[], target: Presence['target'], signal: AbortSignal) => json(presenceUrl(board, p), signal, presence, { status: 'editing', focus, target }, 'PATCH')

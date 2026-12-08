@@ -7,17 +7,26 @@
 .board-create-controls .button { flex: none; }
 .boards-list h2 { margin: 24px 8px 8px; }
 .boards-list ul { margin: 0; padding: 0; border-top: 1px solid var(--line-soft); list-style: none; }
-.boards-list li { border-bottom: 1px solid var(--line-soft); }
-.boards-list [data-ui="list-row"] { display: flex; align-items: center; justify-content: space-between; gap: 16px; color: var(--fg); text-decoration: none; }
+.boards-list li { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--line-soft); }
+.boards-list [data-ui="list-row"] { display: flex; flex: 1; align-items: center; justify-content: space-between; gap: 16px; min-width: 0; color: var(--fg); text-decoration: none; }
+.board-row-trash { flex: none; }
+.boards-note { margin: 0 8px 12px; color: var(--muted); font-size: 12px; }
+.board-trash-row { flex-wrap: wrap; gap: 6px 16px; padding: 6px 0 6px 8px; }
+.board-trash-text { display: grid; flex: 1; gap: 2px; min-width: 0; }
+.board-trash-actions { display: flex; flex: none; gap: 4px; margin-left: auto; }
 .board-row-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .board-row-meta { display: flex; flex: none; gap: 12px; color: var(--muted); font-size: 12px; white-space: nowrap; }
 .boards-empty { margin: 0; padding: 16px 8px; border-block: 1px solid var(--line-soft); color: var(--muted); }
+.boards-empty > p { margin: 0; }
+.boards-empty > p:first-child { color: var(--fg); }
 .boards-list > .list-note { margin-top: 12px; padding: 0; }
 .boards-count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .boards-error { margin: 2px 0 0; color: var(--red); font-size: 12px; overflow-wrap: anywhere; }
 
 @media (hover: hover) and (pointer: fine) {
   .boards-list [data-ui="list-row"]:hover { background: var(--bg-hover); }
+  /* The row action shows with its row, like Linear; it stays in the tab order. */
+  .boards-list li:not(:hover, :focus-within) > .board-row-trash { opacity: 0; }
 }
 
 @media (max-width: 480px) {
@@ -26,4 +35,6 @@
   .boards-list [data-ui="list-row"] { align-items: flex-start; flex-direction: column; gap: 2px; }
   .board-row-title { width: 100%; white-space: normal; overflow-wrap: anywhere; }
   .board-row-meta { width: 100%; justify-content: space-between; gap: 8px; }
+  .board-trash-text { flex-basis: 100%; }
+  .board-trash-text > .board-row-meta { justify-content: flex-start; }
 }
