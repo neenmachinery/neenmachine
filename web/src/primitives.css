@@ -83,6 +83,9 @@
   gap: 7px; padding: 6px 8px; border-radius: var(--radius-control); outline: 0; cursor: default; user-select: none;
 }
 .choice-option[data-highlighted] { background: var(--bg-selected); }
+/* An action row (show more, retry) reads as a command after the values; its color mixes the accent toward the text
+   color, so it keeps text contrast in both modes. */
+.choice-option[data-action] { margin-top: 4px; border-top: 1px solid var(--line-soft); border-radius: 0 0 var(--radius-control) var(--radius-control); color: color-mix(in srgb, var(--accent) 60%, var(--fg)); font-weight: 500; }
 .choice-check { display: flex; flex: none; width: 14px; color: var(--accent); visibility: hidden; }
 .choice-check path { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .choice-option[data-selected] .choice-check { visibility: visible; }

@@ -16,6 +16,7 @@ export type ChoiceOption = {
   hint?: string
   icon?: ReactNode
   disabled?: boolean
+  action?: boolean // an action row (show more, retry), styled apart from the values
 }
 
 const check = <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" /></svg>
@@ -81,7 +82,7 @@ export function Select({ label, value, options, onValueChange, placeholder, disa
 }
 
 function ComboItem({ option, index, count }: { option: ChoiceOption; index?: number; count?: number }) {
-  return <BaseCombobox.Item index={index} value={option} disabled={option.disabled} className="choice-option"
+  return <BaseCombobox.Item index={index} value={option} disabled={option.disabled} className="choice-option" data-action={option.action || undefined}
     aria-setsize={count} aria-posinset={index === undefined ? undefined : index + 1}>
     <BaseCombobox.ItemIndicator className="choice-check">{check}</BaseCombobox.ItemIndicator>
     <OptionCopy option={option} />
@@ -104,9 +105,9 @@ function ComboList({ listRef, empty = 'no options' }: { listRef?: RefObject<Virt
   </>
 }
 
-function ComboField({ label, placeholder, inline, listRef, popupClassName = '', empty, onClear }: {
+function ComboField({ label, placeholder, inline, listRef, popupClassName = '', empty, onClear, enterKeyHint }: {
   label: string; placeholder: string; inline?: boolean; listRef?: RefObject<VirtuosoHandle | null>; popupClassName?: string
-  empty?: string; onClear?: () => void
+  empty?: string; onClear?: () => void; enterKeyHint?: 'search'
 }) {
   const id = useId()
   const list = <ComboList listRef={listRef} empty={empty} />
@@ -115,7 +116,7 @@ function ComboField({ label, placeholder, inline, listRef, popupClassName = '', 
       <label htmlFor={id} className="choice-field-label">{label}</label>
       <BaseCombobox.InputGroup className="choice-input-group">
         {/* Inline (the palette) focuses on mount, so keys typed as the dialog opens are not lost before its own focus step. */}
-        <BaseCombobox.Input id={id} className="choice-input" data-ui="choice-input" placeholder={placeholder} autoComplete="off" spellCheck={false} autoFocus={inline} />
+        <BaseCombobox.Input id={id} className="choice-input" data-ui="choice-input" placeholder={placeholder} autoComplete="off" spellCheck={false} autoFocus={inline} enterKeyHint={enterKeyHint} />
         {onClear && <button type="button" className="choice-input-clear" aria-label={`clear ${label}`} onMouseDown={(event) => event.preventDefault()} onClick={onClear}>{cross}</button>}
         {!inline && <BaseCombobox.Trigger className="choice-input-trigger" aria-label={`open ${label}`}>{caret}</BaseCombobox.Trigger>}
       </BaseCombobox.InputGroup>
@@ -158,9 +159,9 @@ function useCombo({ options, virtualizeAfter = 100, query, onQueryChange, disabl
 // (a server search names its pending state); `onClear`, when set, adds a clear button.
 // `onOpenChange` follows the list opening and closing (with Base UI's reason); `details.cancel()` in `onValueChange`
 // keeps the list open and the value unchanged (an action row such as `show more`).
-export function Combobox({ value, onValueChange, placeholder = 'search…', inline, popupClassName, empty, onClear, onOpenChange, ...props }: ComboProps & {
+export function Combobox({ value, onValueChange, placeholder = 'search…', inline, popupClassName, empty, onClear, onOpenChange, enterKeyHint, ...props }: ComboProps & {
   value: string; onValueChange: (value: string, details: ChangeDetails) => void; placeholder?: string; inline?: boolean; popupClassName?: string
-  empty?: string; onClear?: () => void; onOpenChange?: (open: boolean, details: ChangeDetails) => void
+  empty?: string; onClear?: () => void; onOpenChange?: (open: boolean, details: ChangeDetails) => void; enterKeyHint?: 'search'
 }) {
   const { root, listRef } = useCombo(props)
   return <BaseCombobox.Root {...root} value={props.options.find((option) => option.value === value) ?? null}
@@ -172,7 +173,7 @@ export function Combobox({ value, onValueChange, placeholder = 'search…', inli
     // shortcut: 'always' is typed only on Autocomplete in Base UI 1.9.0, but ComboboxRoot passes it through; recheck on upgrade (the interaction sweep asserts it).
     autoHighlight={(inline ? 'always' : true) as boolean}
     onValueChange={(option, details) => { if (option) onValueChange(option.value, details) }}>
-    <ComboField label={props.label} placeholder={placeholder} inline={inline} listRef={listRef} popupClassName={popupClassName} empty={empty} onClear={onClear} />
+    <ComboField label={props.label} placeholder={placeholder} inline={inline} listRef={listRef} popupClassName={popupClassName} empty={empty} onClear={onClear} enterKeyHint={enterKeyHint} />
   </BaseCombobox.Root>
 }
 

@@ -80,43 +80,64 @@ function ArtifactSearch({ source, onSource }: { source?: Crumb; onSource: (sourc
   })
   const results = hitsOf(query.data)
   useEffect(() => { if (results) send({ type: 'results', query: requested, results }) }, [query.data])
+  // A failure counts once its fetch ends: a query that failed before shows `searching…` while it is fetched again.
   useEffect(() => {
-    if (query.isError) send({ type: 'fail', query: requested, error: failure(query.error) })
+    if (query.isError && !query.isFetching) send({ type: 'fail', query: requested, error: failure(query.error) })
     else if (query.isPaused && !query.data) send({ type: 'fail', query: requested, error: 'offline. reconnect to find files.' })
-  }, [query.errorUpdatedAt, query.isPaused])
+  }, [query.errorUpdatedAt, query.isPaused, query.isFetching])
   const view = shown(field)
+  const failed = field.status === 'failed'
   const options: ChoiceOption[] = view.hits.map(({ id, name, path }) => ({ value: id, label: name, hint: path }))
-  if (view.more) options.push({ value: more, label: query.isFetchingNextPage ? 'loading more…' : 'show more', hint: ltr(`${view.hits.length} of ${field.results!.total} shown`) })
-  // Enter while the query's results are on the way neither picks nor submits.
+  if (view.more) options.push({ value: more, action: true, label: query.isFetchingNextPage ? 'loading more…' : view.moreError ? 'retry show more' : 'show more', hint: view.moreError })
+  if (failed) options.push({ value: retry, action: true, label: 'retry files', hint: field.error })
+  function again() {
+    send({ type: 'retry' })
+    void query.refetch()
+  }
   return <div className="publication-picker" onBlur={event => {
     if (!event.currentTarget.contains(event.relatedTarget)) send({ type: 'blur' })
   }} onKeyDownCapture={event => {
-    if (event.key === 'Enter' && !view.ready && event.target instanceof HTMLInputElement) { event.preventDefault(); event.stopPropagation() }
+    // Enter belongs to the list only while it shows rows of the current query; otherwise it does nothing (it never
+    // continues with a choice the field does not show). An IME's Enter commits its text.
+    if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.target instanceof HTMLInputElement && !shown(current.current).enter) {
+      event.preventDefault()
+      event.stopPropagation()
+    }
+  }} onInput={event => {
+    // Base UI holds an IME's text until it commits; the field drops its choice as soon as the text changes.
+    if ((event.nativeEvent as InputEvent).isComposing) send({ type: 'type', text: (event.target as HTMLInputElement).value })
   }}>
+    {/* Results are paged (50 at a time), so a plain list stays light and keeps its place when show more adds rows. */}
     <Combobox label="artifact file" placeholder="search HTML and ZIP files…" popupClassName="publication-files" options={options} value={field.selected?.id ?? ''}
-      empty={view.empty} query={field.text} onQueryChange={(text, details) => {
+      virtualizeAfter={Infinity} enterKeyHint="search" empty={view.status} query={field.text} onQueryChange={(text, details) => {
         // Only typing edits the text; Base UI's own writes (on pick, close, Escape) are events of the model.
         if (details.reason === 'input-change') send({ type: 'type', text })
-        else if (details.reason === 'escape-key' && passesEscape(current.current)) details.allowPropagation()
+        else if (details.reason === 'escape-key') {
+          if (passesEscape(current.current)) details.allowPropagation()
+          else send({ type: 'escape' })
+        }
       }}
-      onOpenChange={(open, { reason }) => send({ type: open ? 'open' : reason === 'escape-key' ? 'escape' : 'close' })}
+      // An emptied field closes its list (the model's `type` already did); every other close ends editing.
+      onOpenChange={(open, { reason }) => reason !== 'input-clear' && send({ type: open ? 'open' : reason === 'escape-key' ? 'escape' : 'close' })}
       onValueChange={(id, details) => {
-        if (id !== more) return send({ type: 'pick', id })
+        if (id !== more && id !== retry) return send({ type: 'pick', id })
         details.cancel()
-        if (!query.isFetchingNextPage) void query.fetchNextPage()
+        if (id === retry) again()
+        else if (!query.isFetchingNextPage) void query.fetchNextPage()
       }}
       onClear={field.selected && (() => send({ type: 'clear' }))} />
-    {field.status === 'failed' ? <><p role="alert" className="form-error">{field.error}</p><button type="button" className="button" onMouseDown={event => event.preventDefault()} onClick={event => {
+    {/* An open list shows the failure and its retry as a row, so it never covers them here. */}
+    {failed ? !field.open && <><p role="alert" className="form-error">{field.error}</p><button type="button" className="button" onMouseDown={event => event.preventDefault()} onClick={event => {
       // The field keeps focus and its query (a press does not blur it; a keyboard retry returns to it).
       event.currentTarget.parentElement?.querySelector('input')?.focus()
-      send({ type: 'retry' })
-      void query.refetch()
+      again()
     }}>retry files</button></>
       : <p className="muted" role="status">{view.status}</p>}
   </div>
 }
 
 const more = '\u0000more'
+const retry = '\u0000retry'
 const publishableKey = (q: string) => ['artifacts', 'publishable', q]
 // The file rows' hints sit in a right-to-left box, which cuts a long folder path at its start. Isolated left to right,
 // the text keeps its order (and a trailing bracket stays put).
