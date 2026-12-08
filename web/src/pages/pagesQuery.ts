@@ -16,12 +16,10 @@ const pages = queryOptions({
 
 export const pagesOffline = 'offline. reconnect to publish, replace, or revoke a page.'
 
-export function usePages(search = '', enabled = true) {
+export function usePages(enabled = true) {
   const query = useQuery({ ...pages, enabled })
   const online = useArtifactsOnline()
-  const needle = search.trim().toLowerCase()
-  const items = query.data?.filter(page => [page.title, page.subtitle ?? '', ...page.tags].some(text => text.toLowerCase().includes(needle))) ?? []
-  return { query, online, items }
+  return { query, online }
 }
 
 // Navigation state between the library and the reader: the reader returns to the library entry it came from

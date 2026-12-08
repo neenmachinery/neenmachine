@@ -28,7 +28,7 @@ function OptionCopy({ option }: { option: ChoiceOption }) {
 function SelectItems({ options }: { options: ChoiceOption[] }) {
   return options.length ? options.map((option) => (
     <BaseSelect.Item key={option.value} value={option.value} disabled={option.disabled} className="choice-option">
-      <BaseSelect.ItemIndicator className="choice-check">{check}</BaseSelect.ItemIndicator>
+      <BaseSelect.ItemIndicator className="choice-check" keepMounted>{check}</BaseSelect.ItemIndicator>
       <BaseSelect.ItemText render={<span className="choice-item-text" />}><OptionCopy option={option} /></BaseSelect.ItemText>
     </BaseSelect.Item>
   )) : <div className="choice-empty">no options</div>
@@ -163,7 +163,8 @@ export function Menu({ label, trigger, note, children }: { label: string; trigge
     <BaseMenu.Portal>
       <BaseMenu.Positioner className="choice-positioner" sideOffset={4} align="start">
         <BaseMenu.Popup className="choice-popup choice-menu" aria-label={label} aria-describedby={note ? noteId : undefined}>
-          {Children.map(children, (child) => isValidElement(child) && <BaseMenu.Item className="choice-option choice-menu-item" render={child} nativeButton />)}
+          {Children.map(children, (child) => isValidElement<{ disabled?: boolean }>(child) &&
+            <BaseMenu.Item className="choice-option choice-menu-item" render={child} disabled={child.props.disabled} nativeButton />)}
           {note && <p id={noteId} className="choice-menu-note">{note}</p>}
         </BaseMenu.Popup>
       </BaseMenu.Positioner>

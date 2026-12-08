@@ -34,7 +34,7 @@ const sentence = (text: string) => /[.!?]$/.test(text) ? text : `${text}.`
 export function RevokePublication({ page, onClose, onRevoked }: {
   page: PublishedPage; onClose: () => void; onRevoked: () => void
 }) {
-  const { online } = usePages('', false)
+  const { online } = usePages(false)
   const write = usePageWrite()
   return <Dialog open title={`revoke ${page.title}?`} intent="danger" busy={write.isPending} className="publication" onOpenChange={onClose}
     description="the published link will stop working. revocation is irreversible.">
@@ -56,7 +56,7 @@ export function Publication({ command, onClose, onSaved }: {
   const navigate = useNavigate()
   const replace = command.action === 'replace' ? command.page : undefined
   const seed = command.action === 'publish' && command.kind ? command : undefined
-  const { query, online } = usePages('', !!replace)
+  const { query, online } = usePages(!!replace)
   const server = replace && query.data?.find(page => page.id === replace.id)
   const write = usePageWrite()
   const { draft, dirty, stale, blocker, edit, flush, clear } = usePublicationDraft(

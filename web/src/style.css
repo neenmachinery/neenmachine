@@ -218,7 +218,7 @@ h2 { margin: 2rem 0 .75rem; font-size: 15px; font-weight: 600; }
    menu rows). Hover tints only where there is a pointer that hovers. A press shows at once in the selected tint, with
    no motion, so a tap, a click and a key press look the same. Focus is the accent ring. Disabled is faded and inert. */
 .button:active:not(:disabled), .icon-button:active:not(:disabled), :is(.crumbs a, :is(.sidebar, .site-menu) nav a, .file-list a, :is(button, a).menu-row:not(:disabled),
-  .tasks-choices label, .segmented label:not(:has(:checked))):active {
+  .tasks-choices label, .segmented label:not(:has(:checked, :disabled))):active {
   background: var(--bg-selected); color: var(--fg); transition-duration: 0s;
 }
 .button:active:not(:disabled):not(.ghost, .primary) { border-color: var(--line-strong); }
@@ -598,7 +598,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .segmented input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit; }
 .segmented label:has(:checked) { background: var(--bg-selected); color: var(--fg); box-shadow: inset 0 0 0 1px var(--line-strong); }
 .segmented label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
-@media (hover: hover) { .segmented label:hover:not(:has(:checked)) { background: var(--bg-hover); color: var(--fg); } }
+@media (hover: hover) { .segmented label:hover:not(:has(:checked, :disabled)) { background: var(--bg-hover); color: var(--fg); } }
 @media (pointer: coarse) {
   .segmented { padding: 0; }
   .segmented label { height: var(--target); padding: 0 10px; font-size: 15px; }
@@ -1470,13 +1470,29 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .pages-toolbar > * + * { margin-top: 8px; }
 .pages-toolbar-row { display: flex; align-items: center; gap: 8px; }
 .pages-toolbar-row .segmented { margin-left: auto; }
-/* The filter row: the kind switch, then the tag chips. Wide screens wrap it: the tags share the kind switch's line
-   when they all fit, else take the next line and wrap there. Chip widths never change with a filter (see Count). */
-.pages-filter-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-width: 0; min-height: var(--target-pointer); margin-inline: -4px; padding-inline: 4px; }
+/* The filter row (pageFilterRow.tsx). A wide toolbar shows the kind switch, the tag chips and `more`, wrapping: the
+   tags share the kind switch's line when they all fit, else take the next line and wrap there. A narrow toolbar, where
+   the kind switch with all five kinds does not fit, shows two fixed-width menus instead. No control changes width
+   with a filter (see Count). */
+.pages-toolbar { container-type: inline-size; }
+.pages-filter-row { min-width: 0; min-height: var(--target-pointer); }
+.pages-filters-wide { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-width: 0; }
+.pages-filters-narrow { display: none; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+@container (max-width: 41rem) {
+  .pages-filters-wide { display: none; }
+  .pages-filters-narrow { display: grid; }
+}
 .pages-filter-row .segmented label { gap: 6px; }
-.pages-filter-row .segmented label:has(:disabled) { color: var(--faint); cursor: default; }
 .pages-filter-row .segmented .glyph { width: 14px; height: 14px; color: var(--faint); }
 .pages-filter-row .segmented label:has(:checked) .glyph { color: inherit; }
+.pages-filter-row .segmented .pages-chip-count { margin-left: -1px; }
+/* Disabled controls fade as a whole, so they read as off in both themes, not as a slightly lighter label. */
+.pages-filter-row .segmented label:has(:disabled), .pages-chip:disabled { opacity: .4; cursor: default; }
+.pages-filter-select .choice-trigger { width: 100%; }
+.pages-filter-select .choice-trigger-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.pages-filter-select .choice-value { flex: 1; text-align: start; }
+.pages-filter-select[data-active] .choice-trigger::before { border-color: var(--line-strong); background: var(--bg-selected); }
+.pages-filter-select[data-active] .choice-trigger { border-color: var(--line-strong); background: var(--bg-selected); color: var(--fg); font-weight: 500; }
 .pages-chips { display: flex; flex: 0 1 auto; flex-wrap: wrap; gap: 0 4px; margin-inline: -4px; }
 /* Filter chips: a 26px chip drawn inside a full-size target, like the choice triggers. */
 .pages-chip {
@@ -1489,24 +1505,31 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   content: ''; position: absolute; inset: 7px 4px; z-index: -1; border: 1px solid var(--line-control); border-radius: var(--radius-control);
   background: var(--bg); transition: background-color .12s ease, border-color .12s ease;
 }
-.pages-chip-count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; text-align: end; }
-.pages-chip:disabled { color: var(--faint); cursor: default; }
-.pages-chip:disabled::before { border-color: var(--line-soft); }
-.pages-chip:disabled .pages-chip-count { color: inherit; }
+.pages-chip-count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; text-align: start; }
 /* The active tag is filled solid (inverted), so it reads as on in both themes. */
 .pages-chip[aria-pressed="true"] { color: var(--bg); }
 .pages-chip[aria-pressed="true"]::before { border-color: var(--fg); background: var(--fg); }
 .pages-chip[aria-pressed="true"] .pages-chip-count { color: inherit; opacity: .7; }
 .pages-chip:focus-visible { outline: none; }
 .pages-chip:focus-visible::before { outline: 2px solid var(--accent); outline-offset: 1px; }
-.pages-more { flex: none; }
+/* `more` keeps one width: it names the hidden tags, or shows the active tag picked from it, filled like a chip. */
+.pages-more { flex: none; width: 9.5rem; justify-content: space-between; }
 .pages-more::before { border-style: dashed; }
+.pages-more-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pages-more-caret { flex: none; margin-left: auto; color: var(--faint); }
+.pages-more[data-active] { color: var(--bg); }
+.pages-more[data-active]::before { border-style: solid; border-color: var(--fg); background: var(--fg); }
+.pages-more[data-active] :is(.pages-chip-count, .pages-more-caret) { color: inherit; opacity: .7; }
+/* The `more` menu shows about a dozen tags before it scrolls. */
+.choice-menu:has(.pages-chip-count) { max-height: min(36rem, var(--available-height)); }
+/* Every menu row keeps a check column, so counts line up whether or not the row is the active tag. */
 .choice-menu-item .pages-chip-count { margin-left: auto; padding-left: 16px; }
+.choice-menu-item:has(.pages-chip-count)::after { content: '✓'; width: 1em; margin-left: 8px; visibility: hidden; }
 .choice-menu-item[aria-current] { font-weight: 600; }
-.choice-menu-item[aria-current]::after { content: '✓'; margin-left: 8px; }
+.choice-menu-item[aria-current]::after { visibility: visible; }
 @media (hover: hover) {
-  .pages-chip:hover:not([aria-pressed="true"], :disabled) { color: var(--fg); }
-  .pages-chip:hover:not([aria-pressed="true"], :disabled)::before { background: var(--bg-hover); border-color: var(--line-strong); }
+  .pages-chip:hover:not([aria-pressed="true"], [data-active], :disabled) { color: var(--fg); }
+  .pages-chip:hover:not([aria-pressed="true"], [data-active], :disabled)::before { background: var(--bg-hover); border-color: var(--line-strong); }
 }
 /* The card grid: covers on the page background with the text under them, no box around each card. */
 .page-cards {
@@ -1553,37 +1576,6 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .page-row-subtitle { flex: 1 1 0; min-width: 0; overflow: hidden; color: var(--muted); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .page-rows .row > .page-meta { flex-wrap: nowrap; padding-left: 12px; }
 @media (max-width: 700px) {
-  /* A phone: the kind menu, then the tags as one sideways strip that snaps to chip edges and fades an edge that
-     hides more, then the `more` menu, which stays outside the strip so it never scrolls away. */
-  .pages-filter-row { flex-wrap: nowrap; gap: 4px; padding-left: 0; }
-  .pages-filter-row > .filter-menu { flex: none; }
-  .pages-chips {
-    flex-wrap: nowrap; min-width: 0; margin-inline: 0; padding-inline: 4px; overflow-x: auto; scrollbar-width: none;
-    scroll-snap-type: x mandatory; scroll-padding-inline: 12px; overscroll-behavior-x: contain;
-  }
-  .pages-chips::-webkit-scrollbar { display: none; }
-  /* An edge that hides more chips fades; a chip cut by that edge shows only its outline (pages.tsx sets data-cut),
-     so a label never shows cut mid-word. */
-  .pages-chips .pages-chip { scroll-snap-align: start; }
-  .pages-chips .pages-chip[data-cut], .pages-chips .pages-chip[data-cut] .pages-chip-count { color: transparent; }
-  .pages-chips[data-edges="start"] { mask-image: linear-gradient(to right, transparent, #000 24px); }
-  .pages-chips[data-edges="end"] { mask-image: linear-gradient(to left, transparent, #000 24px); }
-  .pages-chips[data-edges="start end"] { mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent); }
-  .pages-more-word { display: none; }
-  /* The kind menu is drawn as a chip, like the tags beside it; the active kind is filled like a pressed tag. */
-  /* One width for every kind ("interactive" is the longest), so choosing a kind does not move the tags. The value
-     names the kind; "kind" stays in the button's name for screen readers. */
-  .pages-filter-row .button.filter {
-    position: relative; isolation: isolate; width: 8.25rem; min-height: var(--target-coarse); padding: 0 12px; border: 0; background: none;
-    font-size: 13px; font-weight: 500;
-  }
-  .pages-filter-row .button.filter .filter-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .pages-filter-row .button.filter::before {
-    content: ''; position: absolute; inset: 7px 4px; z-index: -1; border: 1px solid var(--line-control);
-    border-radius: var(--radius-control); background: var(--bg);
-  }
-  .pages-filter-row .button.filter.active :is(.filter-name, .filter-value, .glyph) { color: var(--bg); }
-  .pages-filter-row .button.filter.active::before { border-color: var(--fg); background: var(--fg); }
   /* A phone row keeps the title and the time; the glyph names the kind. */
   .page-row-subtitle, .page-rows .page-meta > :not(:last-child) { display: none; }
   .page-rows .page-meta > :last-child::before { content: none; }

@@ -47,12 +47,13 @@ export function PublicationSource({ kind, source, onSource }: {
   const options = (data?.items ?? []).filter(canPublish).map(({ id, name }) => ({ value: id, label: name }))
   const folders = (data?.folders ?? []).map(({ id, name }) => ({ value: id, label: name }))
   return <div className="publication-picker">
-    {source && <p className="publication-file" role="status"><strong>{source.name}</strong><span className="muted">selected</span></p>}
+    {/* The open folder, when it is the chosen one, is named once: by its crumb. */}
+    {source && !(kind === 'folder' && source.id === folder) && <p className="publication-file" role="status"><strong>{source.name}</strong><span className="muted">selected</span></p>}
     {/* Where the picker is; each folder above the current one opens it. */}
     <nav className="crumbs publication-path" aria-label="folder">
       {[{ id: '', name: 'artifacts' }, ...data?.path ?? []].map((crumb, at, path) => <span key={crumb.id} className="crumb">
         {at > 0 && <Glyph name="chevron" />}
-        {at === path.length - 1 ? <span aria-current="location"><bdi>{crumb.name}</bdi></span>
+        {at === path.length - 1 ? <span aria-current="location"><bdi>{crumb.name}</bdi>{at > 0 && kind === 'folder' && source?.id === crumb.id && <span className="muted"> · selected</span>}</span>
           : <button type="button" onClick={() => browse(crumb.id)}><bdi>{crumb.name}</bdi></button>}
       </span>)}
     </nav>
