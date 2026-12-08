@@ -45,7 +45,8 @@ export function pageFilters(library: PublishedPage[], { query, kind: kindParam, 
     searched.filter(page => withTag(page, value) && ofKind(page)).length, library.filter(page => withTag(page, value)).length)
 
   const libraryKinds = pageKinds.filter(value => library.some(page => page.kind === value))
-  const kinds = libraryKinds.length >= 2 || kind ? (['', ...pageKinds.filter(value => value === kind || libraryKinds.includes(value))] as const).map(kindChoice) : []
+  // A linked kind the library lacks comes last, so it can be cleared, and clearing it moves no other control.
+  const kinds = libraryKinds.length >= 2 || kind ? (['', ...libraryKinds, ...(kind && !libraryKinds.includes(kind) ? [kind] : [])] as const).map(kindChoice) : []
   // Tags worth a chip: on at least two pages (one page is found by search), not on every page, and not a kind name
   // (the kind filter has it). Most used first, then by name.
   const counts = new Map<string, number>()
