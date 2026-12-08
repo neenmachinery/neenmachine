@@ -20,8 +20,11 @@ export function Component() {
   const location = useLocation()
   const focus = (location.state as LibraryState | null)?.focus
   const [search, setSearch] = useUrlSearch({ drop: [] })
-  // From the search box, not the URL: the URL takes the latest search 250 ms after the last key.
-  const here = location.pathname + (search ? `?${new URLSearchParams({ q: search })}` : '')
+  // q from the search box, not the URL: the URL takes the latest search 250 ms after the last key. Other params stay.
+  const params = new URLSearchParams(location.search)
+  if (search) params.set('q', search)
+  else params.delete('q')
+  const here = location.pathname + (params.size ? `?${params}` : '')
   const [publishing, setPublishing] = useState(false)
   const publish = useRef<HTMLButtonElement>(null)
   const list = useRef<HTMLDivElement>(null)
