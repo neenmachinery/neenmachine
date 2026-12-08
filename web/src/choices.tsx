@@ -194,6 +194,7 @@ export function MultiSelect({ values, onValuesChange, summary, ...props }: Combo
 // Open lists, menus and popovers, so the palette can close them through Base UI's own close action before it opens.
 const openPopups = new Set<RefObject<{ close: () => void } | null>>()
 export function closePopups() { for (const actions of openPopups) actions.current?.close() }
+export const popupsOpen = () => openPopups.size > 0
 export function useClosable() {
   const actionsRef = useRef<{ close: () => void; unmount: () => void }>(null)
   useEffect(() => () => void openPopups.delete(actionsRef), [])

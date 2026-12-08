@@ -4,11 +4,13 @@ import { openDialog } from '../Dialog'
 import { store, stored } from '../storage'
 import { Ago } from '../Time'
 import { useUrlSearch } from '../useUrlSearch'
-import { Button, Glyph, ignoreHotkey, PageHeader, SearchField, Segmented, Select } from '../ui'
+import { Button, Glyph, ignoreHotkey, PageHeader, SearchField, Segmented, Select, underModal } from '../ui'
 import { type FilterChoice, pageFilters } from './pageFilters'
 import { Publication } from './pagePublication'
 import { pageLink, type PublishedPage } from './pagesApi'
-import { pagesOffline, usePages, type LibraryState, type ReaderState } from './pagesQuery'
+import { pagesOffline, readerState, usePages, type LibraryState } from './pagesQuery'
+// The reader's styles come with the library, so a tap before the idle prefetch finishes does not wait on them.
+import './pageReader.css'
 
 // Old links opened a page in a side panel with `?id=`; the reader at /pages/:id is the only way to open one now.
 // The old entry is replaced, so back from the reader does not land on it and redirect again.
@@ -59,10 +61,15 @@ function FilterMenu({ label, value, all, choices, glyphs = false, onChange }: {
 export function Component() {
   const navigate = useNavigate()
   const location = useLocation()
-  const here = location.pathname + location.search
   const focus = (location.state as LibraryState | null)?.focus
   const [search, setSearch] = useUrlSearch({ drop: [] })
   const [params, setParams] = useSearchParams()
+  // q from the search box, not the URL: the URL takes the latest search 250 ms after the last key. kind and tag stay.
+  const kept = new URLSearchParams(params)
+  if (search) kept.set('q', search)
+  else kept.delete('q')
+  const qs = kept.toString()
+  const here = location.pathname + (qs ? `?${qs}` : '')
   const [view, setView] = useState<View>(() => stored(viewKey) === 'list' ? 'list' : 'cards')
   const [publishing, setPublishing] = useState(false)
   const list = useRef<HTMLDivElement>(null)
@@ -93,11 +100,21 @@ export function Component() {
     <Glyph name="upload" />publish page</Button>
   const retry = <Button disabled={!online} busy={query.isFetching} onClick={() => void query.refetch()}>retry pages</Button>
 
-  // Back from the reader lands on the page that was open. After the shell's heading focus (a layout effect), so this wins.
+  // Back from the reader lands on the page that was open, or on the heading when it was revoked. After the shell's
+  // heading focus (a layout effect), so this wins. A reload keeps the state: a palette opened during the load keeps focus.
   const loaded = !!query.data
   useEffect(() => {
-    if (loaded && focus) list.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(focus)}"]`)?.focus()
+    if (!loaded || !focus || underModal()) return
+    const row = list.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(focus)}"]`)
+    if (row) row.focus()
+    else document.querySelector<HTMLElement>('main.pages h1')?.focus({ preventScroll: true })
   }, [loaded, focus])
+
+  // Touch has no hover prefetch: load the reader once the library is idle, so a first tap opens it at once. Safari has no requestIdleCallback.
+  useEffect(() => {
+    const idle = window.requestIdleCallback ?? ((run: () => void) => setTimeout(run, 1))
+    idle(() => void import('./pageReader').catch(() => {}))
+  }, [])
 
   // j/k and the arrows move between pages (enter opens the focused one); down from the search box enters the list.
   // In the card grid, left and right move by one card, up and down by one grid row. Keys on the other toolbar
@@ -124,16 +141,23 @@ export function Component() {
   }, [])
 
   // Opening a page first records it on this entry, so browser back to here focuses its row as well.
+  const openReader = (id: string, library = here) => void Promise.resolve(navigate(library, { replace: true, state: { focus: id } satisfies LibraryState }))
+    .then(() => navigate(pageLink(id), { state: readerState(library) }))
   const read = (event: MouseEvent<HTMLAnchorElement>, id: string) => {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     event.preventDefault()
-    void Promise.resolve(navigate(here, { replace: true, state: { focus: id } satisfies LibraryState }))
-      .then(() => navigate(pageLink(id), { state: { library: here } satisfies ReaderState }))
+    openReader(id)
+  }
+  // A new page the search or filters would hide clears them, so back from its reader shows its row.
+  const published = (page: PublishedPage) => {
+    const shown = pageFilters([page, ...library], { query: search, kind: params.get('kind') ?? '', tag: params.get('tag') ?? '' }).items.some(item => item.id === page.id)
+    openReader(page.id, shown ? here : location.pathname)
+    return shown ? undefined : 'filters cleared to show it.'
   }
   const open = (page: PublishedPage) => ({ to: pageLink(page.id), 'data-id': page.id, onClick: (event: MouseEvent<HTMLAnchorElement>) => read(event, page.id) })
   return <main className="pages">
     <title>pages · neenmachine</title>
-    <PageHeader title="pages">{(!query.data || query.data.length > 0) && publishButton}</PageHeader>
+    <PageHeader title="pages" focusable>{(!query.data || query.data.length > 0) && publishButton}</PageHeader>
     <div ref={list} className="pages-list">
       <div className="pages-toolbar">
         {(!!library.length || query.isPending) && <div className="pages-toolbar-row">
@@ -179,6 +203,6 @@ export function Component() {
       {!!query.data?.length && !items.length && <div className="empty-state"><p>no pages match{search.trim() && ` “${search.trim()}”`}{(kind || tag) && (search.trim() ? ' with these filters' : ' these filters')}.</p>
         <Button onClick={showAll}>show all</Button></div>}
     </div>
-    {publishing && <Publication command={{ action: 'publish' }} onClose={() => setPublishing(false)} onSaved={page => void navigate(pageLink(page.id), { state: { library: here } satisfies ReaderState })} />}
+    {publishing && <Publication command={{ action: 'publish' }} onClose={() => setPublishing(false)} onSaved={published} />}
   </main>
 }
