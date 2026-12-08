@@ -19,8 +19,9 @@ export type Field = {
 }
 
 export type FieldEvent =
-  // `close`: the list was dismissed (its caret, a press outside, a pick); it ends editing like `blur`.
-  | { type: 'open' } | { type: 'close' } | { type: 'blur' } | { type: 'escape' } | { type: 'clear' } | { type: 'retry' }
+  // `close`: the list was dismissed (its caret, a press outside, a pick), which ends editing like `blur`; or, `emptied`,
+  // Base UI closed it because the text was emptied, which is still editing.
+  | { type: 'open' } | { type: 'close'; emptied?: boolean } | { type: 'blur' } | { type: 'escape' } | { type: 'clear' } | { type: 'retry' }
   | { type: 'type'; text: string }
   | { type: 'pick'; id: string }
   | { type: 'results'; query: string; results: Results }
@@ -50,11 +51,10 @@ function settle(field: Field, cached: Cached): Field {
 export function step(field: Field, event: FieldEvent, cached = none): Field {
   switch (event.type) {
     case 'open': return { ...field, open: true }
-    case 'close': case 'blur': return settle(field, cached)
-    // Any typed text (typing, paste, IME) drops the choice and searches, even for the chosen file's exact name. An
-    // emptied field closes its list (Base UI's rule).
-    case 'type': return show({ ...field, text: event.text, selected: undefined, restore: field.selected ?? field.restore, open: field.open && !!event.text },
-      event.text.trim(), cached)
+    case 'close': return event.emptied ? { ...field, open: false } : settle(field, cached)
+    case 'blur': return settle(field, cached)
+    // Any typed text (typing, paste, IME) drops the choice and searches, even for the chosen file's exact name.
+    case 'type': return show({ ...field, text: event.text, selected: undefined, restore: field.selected ?? field.restore }, event.text.trim(), cached)
     case 'results': return event.query === field.query ? { ...field, results: event.results, status: 'ready', error: undefined } : field
     // A failed next page keeps the loaded results; the failure shows on `show more`.
     case 'fail': return event.query !== field.query ? field : { ...field, status: field.results ? 'ready' : 'failed', error: event.error }

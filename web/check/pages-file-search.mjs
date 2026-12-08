@@ -2,6 +2,8 @@
 // Results belong to their query: Enter before the typed query's results arrive picks nothing (no stale pick), and the
 // field is select-like (a blur or Escape names the chosen file again; the chosen file stays checked among the options).
 // Any typed text searches, same-name files page with show more, and a failed search shows its failure.
+// The field never holds a choice its text does not name: an edit drops the choice, Enter with nothing to pick does
+// nothing, and closing the list (caret, outside) names the chosen file again.
 import assert from 'node:assert/strict'
 import { chromium, webkit } from 'playwright'
 
@@ -82,14 +84,16 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     const options = page.locator('[role=option]')
     assert.equal(await options.count(), 51)
     assert.equal(await options.nth(7).locator('.choice-hint').textContent(), '\u2066artifacts › web-7\u2069')
-    await page.getByRole('option', { name: /^show more/ }).click()
+    // Show more keeps the list's place: the first new row takes its row, and the keyboard goes on from it.
+    await input.press('ArrowUp')
+    assert.match(await page.locator('[role=option][data-highlighted]').textContent(), /^show more/)
+    const scrolled = await page.locator('.publication-files .choice-list').evaluate(list => list.scrollTop)
+    await input.press('Enter')
     await dialog.getByText('first 100 of 120.', { exact: true }).waitFor()
-    // Over 100 rows the list is virtual: scroll to its end, as a reader would.
-    const bottom = () => page.locator('.choice-virtual').evaluate(list => { list.scrollTop = list.scrollHeight })
-    await bottom()
+    assert.equal(await page.locator('[role=option][data-highlighted] .choice-hint').textContent(), '\u2066artifacts › web-50\u2069')
+    assert.ok(await page.locator('.publication-files .choice-list').evaluate(list => list.scrollTop) >= scrolled, 'show more keeps the list where it was')
     await page.getByRole('option', { name: /^show more/ }).click()
     await dialog.getByText('120 files match.').waitFor()
-    await bottom()
     await page.getByRole('option', { name: /web-119/ }).click()
     assert.equal(await input.inputValue(), 'index.html')
     // M-A: typing the chosen file's exact name searches (its results are cached: they show at once) and Enter picks a match.
@@ -100,7 +104,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     assert.equal(await status.textContent(), '120 files match.', 'a cached query shows its results at once')
     await input.press('Enter')
     assert.equal(await input.inputValue(), 'index.html')
-    assert.equal(await page.locator('[role=option]').count(), 0, 'Enter picks and closes the list')
+    await page.locator('.choice-popup').waitFor({ state: 'detached' }) // Enter picks and closes the list
     // M-B: Escape with the list open closes it and names the choice; with the list closed it closes the dialog, keeping the draft.
     await input.click()
     await input.pressSequentially('x')
@@ -111,15 +115,31 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     await page.getByRole('button', { name: 'resume draft', exact: true }).click()
     assert.equal(await input.inputValue(), 'index.html')
     assert.equal(await dialog.locator('button[type=submit]').isEnabled(), true, 'the kept draft keeps its file')
-    // A failed search says so in the list and below the field, with retry; never endless searching.
+    // N-2: an edit drops the choice at once; Enter with nothing to pick does nothing; a dismissed list names the file again.
     await input.click()
     await input.press('ControlOrMeta+a')
+    await input.press('Backspace')
+    assert.equal(await dialog.locator('button[type=submit]').isEnabled(), false, 'an emptied field holds no choice')
+    await input.press('Enter')
+    assert.equal(await dialog.locator('input[name=title]').count(), 0, 'Enter does not continue with a choice the field does not show')
+    await input.pressSequentially('zzqq')
+    await dialog.getByText('no HTML or ZIP files match “zzqq”.').waitFor()
+    await input.press('Enter')
+    assert.equal(await dialog.locator('input[name=title]').count(), 0)
+    await dialog.locator('.choice-input-trigger').click()
+    assert.equal(await input.inputValue(), 'index.html', 'closing the list with its caret names the chosen file again')
+    assert.equal(await dialog.locator('button[type=submit]').isEnabled(), true)
+    // A failed search says so once, as the list's retry row (Enter retries); never endless searching.
+    await input.press('ControlOrMeta+a')
     await input.pressSequentially('down')
-    await page.getByText('could not load files.').waitFor()
-    await dialog.locator('.publication-picker [role=alert]').waitFor()
+    await page.getByRole('option', { name: /^retry files/ }).waitFor()
+    assert.equal(await dialog.locator('.publication-picker [role=alert]').count(), 0, 'the open list does not cover a second copy')
+    await input.press('Enter')
+    assert.equal(await status.textContent(), 'searching…')
+    await page.getByRole('option', { name: /^retry files/ }).waitFor()
     assert.equal(await input.inputValue(), 'down')
     assert.deepEqual(errors, [])
-    console.log(`${engine}: no stale pick, blur and Escape name the selection, exact name searches, show more, failure shown`)
+    console.log(`${engine}: no stale pick, blur and Escape name the selection, exact name searches, show more keeps its place, an edit drops the choice, failure as a retry row`)
     await page.close()
   } finally { await browser.close() }
 }

@@ -104,9 +104,11 @@ function ArtifactSearch({ source, onSource }: { source?: Crumb; onSource: (sourc
   return <div className="publication-picker" onBlur={event => {
     if (!event.currentTarget.contains(event.relatedTarget)) send({ type: 'blur' })
   }} onKeyDownCapture={event => {
-    // Enter belongs to the list only while it shows rows of the current query; otherwise it does nothing (it never
-    // continues with a choice the field does not show). An IME's Enter commits its text.
-    if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.target instanceof HTMLInputElement && !shown(current.current).enter) {
+    // Enter belongs to the list only while it shows rows of the current query and one is highlighted; otherwise it does
+    // nothing (it never continues with a choice the field does not show). An IME's Enter commits its text.
+    const input = event.target
+    if (event.key === 'Enter' && !event.nativeEvent.isComposing && input instanceof HTMLInputElement
+      && !(shown(current.current).enter && input.getAttribute('aria-activedescendant'))) {
       event.preventDefault()
       event.stopPropagation()
     }
@@ -124,8 +126,7 @@ function ArtifactSearch({ source, onSource }: { source?: Crumb; onSource: (sourc
           else send({ type: 'escape' })
         }
       }}
-      // An emptied field closes its list (the model's `type` already did); every other close ends editing.
-      onOpenChange={(open, { reason }) => reason !== 'input-clear' && send({ type: open ? 'open' : reason === 'escape-key' ? 'escape' : 'close' })}
+      onOpenChange={(open, { reason }) => send(open ? { type: 'open' } : reason === 'escape-key' ? { type: 'escape' } : { type: 'close', emptied: reason === 'input-clear' })}
       onValueChange={(id, details) => {
         if (id !== more && id !== retry) return send({ type: 'pick', id })
         details.cancel()

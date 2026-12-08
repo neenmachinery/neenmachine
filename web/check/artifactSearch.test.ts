@@ -70,7 +70,7 @@ const rows: Row[] = [
     expect: { more: true, status: 'first 50 of 120.' } },
   // N-2 (ux a2299b4): the field never holds a choice its text does not name, and Enter never continues with a hidden one.
   { rule: 'N-2a: select all + delete after a pick drops the choice; the emptied field closes its list; Enter does nothing', cache: { '': newest },
-    events: [...picked, { type: 'type', text: '' }],
+    events: [...picked, { type: 'type', text: '' }, { type: 'close', emptied: true }],
     expect: { text: '', selected: null, query: '', enter: false, passesEscape: false } },
   { rule: 'N-2b: typing after the chosen name drops the choice; a no-match list leaves Enter nothing to do', cache: { '': newest },
     events: [...picked, { type: 'open' }, { type: 'type', text: 'lesson-96141.htmlxyz' }, { type: 'results', query: 'lesson-96141.htmlxyz', results: page([]) }],
@@ -82,7 +82,7 @@ const rows: Row[] = [
     events: [...picked, { type: 'open' }, { type: 'type', text: 'lesson-96141.htmlれぽ' }],
     expect: { text: 'lesson-96141.htmlれぽ', selected: null, status: 'searching…', enter: false } },
   { rule: 'N-2: Escape after an edit with the list closed names the chosen file again and stays in the dialog', cache: { '': newest },
-    events: [...picked, { type: 'type', text: '' }, { type: 'escape' }],
+    events: [...picked, { type: 'type', text: '' }, { type: 'close', emptied: true }, { type: 'escape' }],
     expect: { text: 'lesson-96141.html', selected: 'l1', passesEscape: true } },
   { rule: 'N-2: a dismissed list without a choice empties the field, like blur', cache: { '': newest },
     events: [{ type: 'open' }, { type: 'type', text: 'zz' }, { type: 'close' }],
