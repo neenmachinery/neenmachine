@@ -8,7 +8,7 @@ import { boardBlockedChords, shortcuts } from '../shortcuts'
 import { classifyScene, elbowNotice, imageNotice, invalidSceneNotice, linkNotice } from '../boardScene'
 import { Dialog, openDialog } from '../Dialog'
 import { ListMore, ListRows } from '../ListDetail'
-import { composing, Button } from '../ui'
+import { composing, Button, Icon } from '../ui'
 import { BoardFailure, renderPng, type Change } from './boardApi'
 import { BoardSession } from './boardSession'
 import { boardFont, BOARD_FONT_FAMILY } from '../boardFont'
@@ -39,33 +39,54 @@ function transferIssue(data: DataTransfer | null | undefined) {
   }
 }
 
-// Inline rename: Enter or leaving the field saves, Escape cancels; the title updates at once and rolls back on failure.
+const TITLE_LIMIT = 200 // the board service's limit, counted in characters like Python's len()
+
+// Inline rename: Enter or a press anywhere else saves, Escape cancels. The title updates at once and rolls back on
+// failure; an invalid or failed name stays in the field (or comes back when it opens) so nothing typed is lost.
 function BoardTitle({ title, rename }: { title: string; rename: (title: string) => Promise<void> }) {
   const [draft, setDraft] = useState<string | null>(null)
-  const [error, setError] = useState('')
+  const [tried, setTried] = useState(false)
+  const [failed, setFailed] = useState<{ name: string; reason: string } | null>(null)
   const trigger = useRef<HTMLButtonElement>(null)
+  const field = useRef<HTMLInputElement>(null)
   const refocus = useRef(false)
   const editing = useRef(false)
-  useLayoutEffect(() => { if (draft === null && refocus.current) { refocus.current = false; trigger.current?.focus() } }, [draft])
-  const finish = (save: boolean, focusTitle: boolean) => {
+  const open = draft !== null
+  useLayoutEffect(() => { if (!open && refocus.current) { refocus.current = false; trigger.current?.focus() } }, [open])
+  // Excalidraw keeps focus on a canvas press (touch above all), so any press outside the field leaves it, which saves.
+  useEffect(() => {
+    if (!open) return
+    const leave = (event: PointerEvent) => { if (!field.current?.contains(event.target as Node)) field.current?.blur() }
+    document.addEventListener('pointerdown', leave, true)
+    return () => document.removeEventListener('pointerdown', leave, true)
+  }, [open])
+  const length = draft === null ? 0 : [...draft.trim()].length
+  const invalid = draft !== null && (length > TITLE_LIMIT || (tried && !length))
+  const message = invalid ? (length ? `a name can have up to ${TITLE_LIMIT} characters; this one has ${length}. shorten it to save.` : 'a board needs a name. type one, or press Escape to keep the current name.')
+    : failed ? `the name was not saved (${failed.reason}). ${draft === null ? 'select the title to try again.' : 'press Enter to try again, or Escape to keep the current name.'}` : ''
+  const close = (focusTitle: boolean) => { editing.current = false; refocus.current = focusTitle; setTried(false); setDraft(null) }
+  const save = (focusTitle: boolean) => {
     if (!editing.current || draft === null) return
-    editing.current = false
     const next = draft.trim()
-    refocus.current = focusTitle
-    setDraft(null)
-    if (save && next && next !== title) rename(next).catch(e => setError(`could not rename the board: ${e instanceof BoardFailure ? e.message : 'check the connection and try again.'}`))
+    if (!next || length > TITLE_LIMIT) { setTried(true); return }
+    close(focusTitle)
+    setFailed(null)
+    if (next !== title) rename(next).catch(e => setFailed({ name: next, reason: e instanceof BoardFailure ? e.message.replace(/\.$/, '') : 'no connection' }))
   }
-  if (draft !== null) return <h1><input className="input board-title-input" aria-label="board title" autoFocus maxLength={200} value={draft}
-    onFocus={event => event.currentTarget.select()} onChange={event => setDraft(event.target.value)} onBlur={() => finish(true, false)}
+  const error = message && <p id="board-title-error" className="board-title-error" role="alert">{message}</p>
+  if (draft !== null) return <><h1 aria-label={title}><input ref={field} className="input board-title-input" aria-label="board title" autoFocus value={draft}
+    aria-invalid={invalid || undefined} aria-describedby={message ? 'board-title-error' : undefined}
+    onFocus={event => event.currentTarget.select()} onChange={event => setDraft(event.target.value)} onBlur={() => save(false)}
     onKeyDown={event => {
       if (composing(event) || (event.key !== 'Enter' && event.key !== 'Escape')) return
       event.preventDefault()
       event.stopPropagation()
-      finish(event.key === 'Enter', true)
-    }} /></h1>
-  return <><h1><button type="button" ref={trigger} className="button ghost board-title-button" title={`${title} · rename`} aria-describedby={error ? 'board-title-error' : undefined}
-    onClick={() => { editing.current = true; setError(''); setDraft(title) }}>{title}<span className="sr-only">, rename</span></button></h1>
-    {error && <p id="board-title-error" className="board-title-error" role="alert">{error}</p>}</>
+      if (event.key === 'Enter') save(true)
+      else { close(true); setFailed(null) }
+    }} /></h1>{error}</>
+  return <><h1 aria-label={title}><button type="button" ref={trigger} className="button ghost board-title-button" title={title} aria-label="rename board"
+    aria-describedby={message ? 'board-title-error' : undefined}
+    onClick={() => { editing.current = true; setDraft(failed?.name ?? title) }}><span className="board-title-text">{title}</span><Icon name="edit" /></button></h1>{error}</>
 }
 
 export function Component() {
