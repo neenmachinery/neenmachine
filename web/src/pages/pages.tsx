@@ -104,7 +104,9 @@ export function Component() {
   const extra = tag && !shown.some(([value]) => value === tag) ? [tag, library.filter(page => page.tags.includes(tag)).length] as const : null
   const chips = extra ? [...shown, extra] : shown
   const enabled = chips.filter(([value]) => value === tag || tagCount(value) > 0).map(([value]) => value)
-  const tabStop = enabled.includes(rove) ? rove : enabled[0]
+  // The chip toolbar is one tab stop that remembers the chip last focused. A wide screen shows the extra chip on its own.
+  const roving = enabled.filter(value => !desktop || value !== extra?.[0])
+  const tabStop = roving.includes(rove) ? rove : roving[0]
 
   const filter = (changes: Record<string, string>) => setParams(current => {
     const next = new URLSearchParams(current)
@@ -143,9 +145,18 @@ export function Component() {
     const active = row.querySelector('[aria-pressed="true"]')
     if (active) {
       const [box, item] = [row.getBoundingClientRect(), active.getBoundingClientRect()]
-      if (item.left < box.left || item.right > box.right) row.scrollLeft += item.left - box.left - 24
+      // Land on a chip edge (the strip's snap padding), so the fade only covers the end of the chip before it.
+      if (item.left < box.left || item.right > box.right) row.scrollLeft += item.left - box.left - parseFloat(getComputedStyle(row).scrollPaddingLeft || '0')
     }
-    const measure = () => setEdges(`${row.scrollLeft > 1 ? 'start ' : ''}${row.scrollLeft + row.clientWidth < row.scrollWidth - 1 ? 'end' : ''}`.trim())
+    // A chip cut by an edge shows only its outline (data-cut), so no label shows cut mid-word.
+    const measure = () => {
+      setEdges(`${row.scrollLeft > 1 ? 'start ' : ''}${row.scrollLeft + row.clientWidth < row.scrollWidth - 1 ? 'end' : ''}`.trim())
+      const box = row.getBoundingClientRect()
+      for (const chip of row.children) {
+        const { left, right } = chip.getBoundingClientRect()
+        chip.toggleAttribute('data-cut', left < box.left - 1 || right > box.right + 1)
+      }
+    }
     measure()
     const resize = new ResizeObserver(measure)
     resize.observe(row)
@@ -185,8 +196,8 @@ export function Component() {
       .then(() => navigate(pageLink(id), { state: { library: here } satisfies ReaderState }))
   }
   const open = (page: PublishedPage) => ({ to: pageLink(page.id), 'data-id': page.id, onClick: (event: MouseEvent<HTMLAnchorElement>) => read(event, page.id) })
-  const tagChip = ([value, max]: readonly [string, number]) => <button key={value} type="button" className="pages-chip" aria-pressed={value === tag}
-    disabled={!enabled.includes(value)} tabIndex={value === tabStop ? 0 : -1} onFocus={() => setRove(value)}
+  const tagChip = ([value, max]: readonly [string, number], stop = value === tabStop) => <button key={value} type="button" className="pages-chip" aria-pressed={value === tag}
+    disabled={!enabled.includes(value)} tabIndex={stop ? 0 : -1} onFocus={() => setRove(value)}
     onClick={() => filter({ tag: value === tag ? '' : value })}>{value}<Count n={tagCount(value)} max={max} /></button>
   const more = moreTags.length > 0 && <Menu label="more tags" trigger={<button type="button" className="pages-chip pages-more" aria-label={`${moreTags.length} more tags`}>
     {moreTags.length} more<span className="pages-more-word"> tags</span></button>}>
@@ -217,10 +228,10 @@ export function Component() {
               options={[{ value: '' as const, label: 'all kinds' }, ...kinds.map(value => ({ value, label: <><Glyph name={value} />{value}</>, disabled: value !== kind && !kindCount(value) }))]} /></div>
             : <FilterMenu label="kind" value={kind} active={!!kind} onChange={value => filter({ kind: value })}
               options={[{ value: '', label: 'all kinds' }, ...kinds.map(value => ({ value, label: value, icon: <Glyph name={value} />, hint: String(kindCount(value)) }))]} />)}
-          {chips.length > 0 && <div ref={strip} className="pages-chips" role="toolbar" aria-label="filter by tag" data-edges={edges || undefined} onKeyDown={moveInRow}>
-            {/* Wide screens: the menu sits before the extra chip, so picking a tag from it moves nothing. */}
-            {shown.map(tagChip)}{desktop && more}{extra && tagChip(extra)}</div>}
-          {!desktop && more}
+          {(shown.length > 0 || (!desktop && extra)) && <div ref={strip} className="pages-chips" role="toolbar" aria-label="filter by tag" data-edges={edges || undefined} onKeyDown={moveInRow}>
+            {shown.map(entry => tagChip(entry))}{desktop ? more : extra && tagChip(extra)}</div>}
+          {/* Wide screens: the extra chip comes after the whole tag group, so it never pushes the group to another line. */}
+          {desktop ? extra && tagChip(extra, true) : more}
         </div>}
         {!online && <p className="muted" role="status">{pagesOffline}{query.data && ' showing saved results.'}</p>}
         {query.isError && <div className="pages-feedback" role="alert"><p>{query.data ? 'could not refresh pages. showing saved results.' : 'could not load pages.'}</p>{retry}</div>}
