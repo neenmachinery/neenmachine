@@ -18,6 +18,7 @@ export function loader({ request }: LoaderFunctionArgs) {
 
 type View = 'cards' | 'list'
 const viewKey = 'nm:pages:view'
+const filterHeightKey = 'nm:pages:filter-height'
 const shownTags = 8
 const navKeys = ['j', 'k', 'ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight']
 
@@ -82,6 +83,7 @@ export function Component() {
   const [publishing, setPublishing] = useState(false)
   const list = useRef<HTMLDivElement>(null)
   const strip = useRef<HTMLDivElement>(null)
+  const filterRow = useRef<HTMLDivElement>(null)
   const [edges, setEdges] = useState('')
   const [rove, setRove] = useState('')
   const desktop = useDesktop()
@@ -140,6 +142,7 @@ export function Component() {
   // Wider screens wrap the row instead, so nothing scrolls there.
   const hasFilters = kinds.length > 0 || chips.length > 0
   useEffect(() => {
+    if (loaded) store(filterHeightKey, String(filterRow.current?.offsetHeight ?? 0))
     const row = strip.current
     if (!row) return
     const active = row.querySelector('[aria-pressed="true"]')
@@ -220,9 +223,9 @@ export function Component() {
           <Segmented label="show pages as" name="pages-view" value={view} onChange={showView}
             options={[{ value: 'cards', label: 'cards' }, { value: 'list', label: 'list' }]} />
         </div>}
-        {/* While loading, the filter row's space is kept so the shelf does not jump down when it arrives. */}
-        {query.isPending && <div className="pages-filter-row" aria-hidden="true" />}
-        {hasFilters && <div className="pages-filter-row">
+        {/* While loading, the filter row's last height is kept, so the shelf does not jump down when the row arrives. */}
+        {query.isPending && stored(filterHeightKey) !== '0' && <div className="pages-filter-row" aria-hidden="true" style={{ minHeight: `${stored(filterHeightKey) ?? 0}px` }} />}
+        {hasFilters && <div ref={filterRow} className="pages-filter-row">
           {kinds.length > 0 && (desktop
             ? <div className="pages-kinds" onClick={kindAgain}><Segmented label="filter by kind" name="pages-kind" value={kind} onChange={value => filter({ kind: value })}
               options={[{ value: '' as const, label: 'all kinds' }, ...kinds.map(value => ({ value, label: <><Glyph name={value} />{value}</>, disabled: value !== kind && !kindCount(value) }))]} /></div>
