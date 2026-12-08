@@ -526,10 +526,50 @@ async function replayDismissPress(browser, browserName, matrix) {
   }
 }
 
+// NM-130: every popup trigger marks itself open (aria-haspopup, aria-expanded="true"), so ⌘K over its open popup
+// takes the trigger as the palette's opener and Escape from the palette returns focus to it.
+async function replayPaletteOverPopup(browser) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
+  const fixture = (name) => fixtures.find(({ label }) => label === name)
+  const folderView = { ...fixture('artifacts'), responses: { ...fixture('artifacts').responses, '/artifacts/api/files': { folders: [], items: [], path: [folder], total: 0 } } }
+  const cases = [
+    [fixture('artifact detail'), '/artifacts/ux-artifact-id', (page) => button(page, 'file actions')],
+    [folderView, '/artifacts?folder=ux-folder', (page) => button(page, 'ux folder folder actions')],
+    [folderView, '/artifacts?folder=ux-folder', (page) => button(page, 'new folder')],
+    [folderView, '/artifacts?folder=ux-folder', (page) => button(page, 'upload with curl')],
+    [fixture('pages'), '/pages/ux-page-id', (page) => button(page, 'page actions')],
+    [fixture('activity'), '/activity', (page) => page.getByRole('combobox', { name: /^source / })],
+    [fixture('activity'), '/activity', (page) => page.getByRole('combobox', { name: /^kind / })],
+    [fixture('tasks'), '/tasks', (page) => page.locator('[data-task-view-trigger]')],
+    [fixture('tasks'), '/tasks', (page) => button(page, 'any status')],
+    [fixture('tasks'), '/tasks', (page) => page.getByRole('combobox', { name: /^project / })],
+  ]
+  try {
+    for (const [fixture, path, opener] of cases) {
+      const page = await context.newPage()
+      await installFixture(page, fixture)
+      await page.goto(new URL(path, base).href)
+      const trigger = opener(page)
+      const label = `NM-130 ${browser.browserType().name()} palette over ${path} ${await trigger.getAttribute('aria-label') ?? await trigger.innerText()}`
+      await trigger.click()
+      await trigger.and(page.locator('[aria-haspopup][aria-expanded="true"]')).waitFor({ timeout: 5000 }).catch(() => assert.fail(`${label}: the open trigger lacks aria-haspopup or aria-expanded="true"`))
+      await page.keyboard.press(await paletteShortcut(page))
+      const palette = modal(page, 'go to a page or search')
+      await palette.waitFor({ timeout: 5000 })
+      await closeWithEscape(page, palette)
+      await focused(trigger).catch(() => assert.fail(`${label}: Escape from the palette did not return focus to the trigger`))
+      await page.close()
+    }
+  } finally {
+    await context.close()
+  }
+}
+
 for (const [browserName, browserType] of browsers) {
   const browser = await browserType.launch()
   try {
     await replayPopupTab(browser)
+    await replayPaletteOverPopup(browser)
     for (const matrix of matrices.slice(0, 2)) await replayDismissPress(browser, browserName, matrix)
     for (const matrix of matrices) for (const colorScheme of themes) for (const fixture of fixtures) {
       const context = await browser.newContext({ viewport: matrix.viewport, colorScheme, hasTouch: matrix.coarse, isMobile: matrix.coarse, serviceWorkers: 'block' })

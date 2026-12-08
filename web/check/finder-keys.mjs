@@ -21,7 +21,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     const writes = []
     await page.route('**/api/**', async (route) => {
       if (!['GET', 'HEAD'].includes(route.request().method())) {
-        writes.push(route.request().method())
+        writes.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`)
         return route.abort()
       }
       const url = new URL(route.request().url())
@@ -49,6 +49,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       const target = role ? dialog.getByRole(role, { name: control, exact: true }) : dialog
       await trigger.press('Enter')
       await target.waitFor()
+      // Base UI moves focus into the popup a frame after it shows.
+      await target.and(page.locator(':focus')).waitFor({ timeout: 1000 }).catch(() => {})
       const focus = await target.evaluate(node => {
         const active = document.activeElement
         return { matches: active === node, actual: active.tagName, label: active.getAttribute('aria-label') }
@@ -110,7 +112,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       'space — open full preview',
       'enter — rename selected folder',
       '⌘ ↑ — go to parent folder',
-      '⌘ backspace — delete selected item (asks first)',
+      '⌘ backspace — move selected item to trash',
     ].filter(row => !rows.includes(row)), [], `${engine}: desktop artifacts help is missing Finder shortcuts`)
 
     await page.keyboard.press('Escape')
@@ -121,7 +123,6 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     for (const [key, name, control, dismiss] of [
       ['Enter', 'rename nested', 'textbox', 'click'],
       ['Enter', 'rename nested', 'textbox', 'Escape'],
-      ['Meta+Backspace', 'delete nested?', 'button', 'click'],
     ]) {
       await page.goto(`${base}/artifacts?folder=nested`)
       await opener.getByRole('option', { name: 'nested', selected: true }).waitFor()
@@ -142,6 +143,17 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     }
     assert.deepEqual(writes, [], `${engine}: same-name rename and Finder cancel must not attempt a write`)
     console.log(`ok ${engine}: zero API writes (including POST/PATCH/DELETE)`)
+
+    // ⌘⌫ moves the selected item to Trash at once, with undo in the notice: no dialog asks first.
+    await page.goto(`${base}/artifacts?folder=nested`)
+    await opener.getByRole('option', { name: 'nested', selected: true }).waitFor()
+    await opener.focus()
+    await page.keyboard.press('Meta+Backspace')
+    await page.waitForTimeout(300)
+    assert.deepEqual(writes, ['DELETE /artifacts/api/folders/nested'], `${engine}: ⌘⌫ sends one move to Trash`)
+    assert.equal(await page.getByRole('dialog').count(), 0, `${engine}: ⌘⌫ opens no dialog`)
+    writes.length = 0
+    console.log(`ok ${engine}: ⌘⌫ moves the selected folder to Trash without asking`)
 
     const column = page.getByRole('listbox', { name: 'nested', exact: true })
     const preview = page.getByRole('region', { name: 'preview' }).getByRole('link', { name: 'full page' })
