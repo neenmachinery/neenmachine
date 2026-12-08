@@ -39,7 +39,9 @@ async function focusPaths(engine, type) {
       }
       case '/tasks/api/tickets': {
         const from = Number(params.get('cursor') ?? 0), limit = Number(params.get('limit')), ids = params.get('id')?.split(',')
-        const items = rank.slice(from).map(i => tickets[i]).filter(row => !ids || ids.includes(row.id)).slice(0, limit)
+        // The queue puts in-progress tickets first, as the service does.
+        const queue = [...rank.filter(i => tickets[i].status === 'in_progress'), ...rank.filter(i => tickets[i].status !== 'in_progress')]
+        const items = queue.slice(from).map(i => tickets[i]).filter(row => !ids || ids.includes(row.id)).slice(0, limit)
         const next = !ids && from + limit < rank.length ? String(from + limit) : null
         return reply({ items, next_cursor: next, has_more: !!next })
       }
@@ -47,6 +49,11 @@ async function focusPaths(engine, type) {
     const match = /^\/tasks\/api\/tickets\/UX-(\d+)(\/comments)?$/.exec(url.pathname)
     if (!match) { errors.push(request.url()); return route.abort() }
     const ticket = tickets[Number(match[1]) - 1]
+    if (request.method() === 'PATCH') {
+      const { version: _, ...fields } = request.postDataJSON()
+      Object.assign(ticket, fields, { version: ticket.version + 1 })
+      return reply(ticket)
+    }
     if (request.method() !== 'DELETE') return reply(match[2] ? { items: [], total: 0, limit: 50, offset: 0 } : ticket)
     rank = rank.filter(i => i !== ticket.number - 1)
     return reply({ id: 'b'.repeat(32), root_id: ticket.id, root_type: 'ticket', key: ticket.key, title: ticket.title, project, deleted_at: time, deleted_by: null, counts: { arcs: 0, tickets: 1, docs: 0 } })
@@ -56,7 +63,11 @@ async function focusPaths(engine, type) {
   const opened = (n) => page.waitForFunction((key) => new URL(location.href).searchParams.get('id') === key, `UX-${n}`)
   const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 100)))))
   const scrollTop = () => page.locator('.tasks-tickets .list-column').evaluate(node => node.scrollTop)
-  const focused = () => page.evaluate(() => document.activeElement?.querySelector('.tasks-key')?.textContent ?? document.activeElement?.tagName)
+  // The focused row's ticket, else the focused element's tag (the list column, the page).
+  const focused = () => page.evaluate(() => {
+    const node = document.activeElement
+    return node?.dataset.id === undefined ? node?.tagName : node.querySelector('.tasks-key')?.textContent
+  })
   // The row is mounted and wholly inside the list column.
   const shown = (n) => page.evaluate((name) => {
     const list = document.querySelector('.tasks-tickets .list-column').getBoundingClientRect()
@@ -135,13 +146,58 @@ async function focusPaths(engine, type) {
       for (const ticket of added) events.push({ id: events.length + 1, entity_type: 'ticket', op: 'create', entity_id: ticket.id, project_id: project.id, version: 1, occurred_at: time })
       await row(153).waitFor()
     }],
+    // A click or Enter on the open ticket adds no history entry, so Back closes the panel.
+    ['Back after a click and Enter on the open ticket', 5, async () => {
+      await row(5).click()
+      await opened(5)
+      const entries = await page.evaluate(() => history.length)
+      await row(5).click()
+      await settle()
+      await row(5).press('Enter')
+      await settle()
+      assert.equal(await page.evaluate(() => history.length), entries, `${engine}: the open ticket again adds no history entry`)
+      await page.goBack()
+      await page.waitForFunction(() => !new URL(location.href).searchParams.has('id'))
+    }],
+    // A wheel scroll takes the focused row out of the virtual window: j and Tab still go on from it.
+    ['j after the focused row scrolled away', 6, async () => {
+      await row(5).focus()
+      await page.mouse.move(700, 450)
+      for (let i = 0; i < 4; i++) await page.mouse.wheel(0, 1500)
+      await page.waitForFunction(() => document.querySelector('.tasks-tickets .list-column').scrollTop > 1000)
+      await row(5).waitFor({ state: 'detached' })
+      await page.keyboard.press('j')
+    }],
+    ['Tab after the focused row scrolled away', 6, async () => {
+      for (let i = 0; i < 4; i++) await page.mouse.wheel(0, 1500)
+      await row(6).waitFor({ state: 'detached' })
+      await page.keyboard.press('Tab')
+    }],
+    // A status edit moves the open ticket to the in-progress group at the top, out of the window: closing still finds it.
+    ['close after a status edit moved the ticket', 40, async () => {
+      await page.goto(`${base}/tasks?id=UX-40`)
+      await button('back to tickets').waitFor()
+      await row(40).waitFor()
+      await page.locator('.tasks-tickets .list-column').evaluate(node => { node.scrollTop = 1400 })
+      await settle()
+      await page.locator('.detail-panel').getByRole('button', { name: 'status todo', exact: true }).click()
+      await page.getByRole('listbox', { name: 'status', exact: true }).getByRole('option', { name: 'in progress' }).click()
+      await page.waitForFunction(() => document.querySelector('.tasks-tickets .rows [data-id]') && !document.querySelector('.tasks-tickets .list-column [data-id="' + (40).toString(16).padStart(32, '0') + '"]'))
+      await settle()
+      await page.keyboard.press('Escape')
+      await page.waitForFunction(() => !new URL(location.href).searchParams.has('id'))
+    }],
   ]
   try {
     for (const [name, expected, act, check] of paths) {
       await act()
       await settle()
       if (check) assert.equal(await check(expected), true, `${engine}: ${name} shows UX-${expected}`)
-      else assert.equal(await focused(), `UX-${expected}`, `${engine}: ${name} focuses UX-${expected}`)
+      else {
+        // A row out of the window is revealed first, then focused.
+        await page.waitForFunction((key) => document.activeElement?.querySelector(':scope[data-id] .tasks-key')?.textContent === key, `UX-${expected}`, { timeout: 2000 }).catch(() => {})
+        assert.equal(await focused(), `UX-${expected}`, `${engine}: ${name} focuses UX-${expected}`)
+      }
     }
     assert.deepEqual(errors, [])
     console.log(`${engine}: focus paths ${paths.map(([name]) => name).join(', ')}`)

@@ -124,8 +124,10 @@ function useRowLocator(ids: readonly string[], list: RefObject<HTMLElement | nul
     else focus([previous[at + 1], previous[at - 1]].find((id) => id !== undefined && ids.includes(id)), true)
   }, [ids])
   return {
-    row, show, focus, focused, owns, virtual, attach,
+    row, show, focus, focused, virtual, attach,
     onFocus: (event: FocusEvent) => {
+      // The column itself takes focus from a row that left the window (see Row), so the list keeps it.
+      if (event.target === list.current) return
       const id = (event.target as HTMLElement).dataset.id
       owns.current = id !== undefined
       if (id !== undefined) setFocused(id)
@@ -146,9 +148,16 @@ const sameFields = (a: object, b: object) => {
 const Row = memo(function Row({ item, href, selected, current, picked, position, count, tabbable, title, meta, prefetchItem }: RowProps<{ id: string }>) {
   const observe = useMemo(() => prefetchItem && intentPrefetch(() => prefetchItem(item.id)), [prefetchItem, item.id])
   const intent = useIntent(observe)
+  // A focused row that unmounts (a virtual list scrolled it away, or it left the list) hands focus to the list column
+  // before it goes, not to the page: keys and Tab still reach the list, which moves from this row (its tab stop).
+  const self = useRef<HTMLLIElement>(null)
+  useLayoutEffect(() => () => {
+    const node = self.current
+    if (node?.contains(document.activeElement)) node.closest<HTMLElement>('.list-column')?.focus({ preventScroll: true })
+  }, [])
   return (
     // `selected` marks the open row (as in single lists); `picked` marks a multi-selected row. Both can show at once.
-    <li aria-posinset={position} aria-setsize={count} className={`row${current ? ' selected' : ''}${picked ? ' picked' : ''}`}>
+    <li ref={self} aria-posinset={position} aria-setsize={count} className={`row${current ? ' selected' : ''}${picked ? ' picked' : ''}`}>
       {href === undefined
         ? <button {...intent} type="button" className="list-select-row" data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-pressed={selected}>{title(item)}</button>
         : <a {...intent} href={href} data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-current={current || undefined} aria-description={selected && !current ? 'selected' : undefined}>{title(item)}</a>}
@@ -359,9 +368,10 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
 
   // Follow a plain click on a row link in place; modified clicks keep the browser's new tab or window.
   const urlId = (id: string) => { const item = items.find((item) => item.id === id); return item && (detailId?.(item) ?? id) }
+  // The open row again (a click or Enter) adds no history entry.
   const openRow = (id: string) => {
     const to = urlId(id)
-    if (to) setParams(selectId(params, to), { preventScrollReset: true })
+    if (to && to !== selected) setParams(selectId(params, to), { preventScrollReset: true })
   }
   // With the panel open, j/k show the next row in it, as in single lists; the move replaces the history entry.
   const followRow = (id: string) => {

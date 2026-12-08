@@ -192,7 +192,8 @@ function BulkDialog({ action, tickets, onClose, onApply }: { action: BulkAction 
       {field === 'arc' && (!project ? <p className="muted">select tickets from one project to assign an arc.</p>
         : arcs.isError && <p role="alert">{failure(arcs.error)} <Button onClick={() => void arcs.refetch()}>retry</Button></p>)}
       <div className="dialog-actions">{cancel}<Button className="primary" disabled={!edit} onClick={() => {
-        if (edit) complete(() => onApply(edit))
+        // Applied before the dialog closes, so the rows show the change at once.
+        if (edit) { onApply(edit); complete() }
       }}>apply</Button></div>
     </>}
   </Dialog>

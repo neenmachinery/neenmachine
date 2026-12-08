@@ -21,7 +21,7 @@ export type ListSelection = {
 
 type Multiple = Extract<ListSelection, { selectionMode: 'multiple' }>
 // Rows are found and focused only through ListDetail's locator, by item id.
-export function useListSelection(mode: Multiple | null, order: readonly string[], { focus, focused, owns, row }: RowLocator) {
+export function useListSelection(mode: Multiple | null, order: readonly string[], { focus, focused, row }: RowLocator) {
   const anchor = useRef<string | null>(null)
   const [selecting, setSelecting] = useState(false)
   const [local, setLocal] = useState<ReadonlySet<string>>(new Set())
@@ -39,11 +39,6 @@ export function useListSelection(mode: Multiple | null, order: readonly string[]
     setLeft((count) => count + local.size - remaining.length)
   }, [order, local])
   const tabbable = focused !== undefined && order.includes(focused) ? focused : order[0]
-  // Focus that fell to the body returns only to a row on screen, without scrolling: a virtual list drops rows the
-  // reader scrolled away from, and pulling the list back to them would undo the scroll.
-  useLayoutEffect(() => {
-    if (mode && owns.current && document.activeElement === document.body) focus(tabbable, true)
-  })
   const change = (gesture: SelectionGesture) => {
     if (!ids) return
     const next = selectRows({ anchor: anchor.current, ids }, order, gesture)
@@ -95,6 +90,12 @@ export function useListSelection(mode: Multiple | null, order: readonly string[]
     const target = event.target as HTMLElement
     const id = target.dataset.id ?? (target === event.currentTarget ? tabbable : undefined)
     if (!id) return
+    // Tab from the column (its row scrolled out of the window) goes to the list's tab stop, brought back into view.
+    if (event.key === 'Tab' && !event.shiftKey && target === event.currentTarget && !row(id)) {
+      event.preventDefault()
+      focus(id)
+      return
+    }
     if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === 'a') {
       event.preventDefault()
       change({ type: 'loaded' })
@@ -129,7 +130,7 @@ export function useListSelection(mode: Multiple | null, order: readonly string[]
     // An empty bar of an open-on-click list is for touch only: style.css hides it on fine pointers.
     <div className="list-bulk" role="group" aria-label="selection" data-idle={mode.openOnClick && !selecting && !ids.size && !left ? '' : undefined}>
       {/* Leaving select mode drops the selection, as Escape does, so no hidden selection remains. */}
-      {mode.openOnClick && <Button aria-pressed={selecting} onClick={() => { if (selecting) clear(); else setSelecting(true) }}>select</Button>}
+      {mode.openOnClick && <Button className="list-select-mode" aria-pressed={selecting} onClick={() => { if (selecting) clear(); else setSelecting(true) }}>select</Button>}
       <span role="status">{ids.size.toLocaleString('en-US')} selected{left > 0 && `, ${left.toLocaleString('en-US')} left this list`}</span>
       {ids.size > 0 && <Button onClick={clear}>clear</Button>}
       {canSelectMatching && <Button onClick={() => {
