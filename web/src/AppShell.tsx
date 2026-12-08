@@ -159,9 +159,9 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
   }
   const brandIntent = useIntent(pages[0].observe)
   const links = [...pages, { path: agentUrl(location), name: 'agent', icon: 'agent' } as const]
-  // The first load and each route change land focus on the page. Back/Forward to a page that restored its own focus (a list's selected
-  // row) keeps it. Until the user's first key or press, a later landing (the heading a query-backed page mounts, then
-  // the board's canvas) takes focus while it is still where the shell put it, or on the body.
+  // The first load and each route change land focus on the page. Back/Forward to a page that restored its own focus
+  // (a list's selected row) keeps it. Until the user's first key or press, a later landing (the heading a query-backed
+  // page mounts, then the board's canvas) takes focus while it is still where the shell put it, or on the body.
   useLayoutEffect(() => {
     const changed = previousPath.current !== pathname
     previousPath.current = pathname
