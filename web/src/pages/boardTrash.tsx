@@ -1,6 +1,6 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router'
-import { Dialog } from '../Dialog'
+import { Link, type LoaderFunctionArgs, useLoaderData, useNavigate } from 'react-router'
+import { Dialog, openDialog } from '../Dialog'
 import { ListMore, ListRows } from '../ListDetail'
 import { focusLost, notice } from '../notice'
 import { Ago } from '../Time'
@@ -8,7 +8,9 @@ import { Button, PageHeader } from '../ui'
 import { BoardFailure, type BoardSummary, listTrash, purgeBoard, restoreBoard, type TrashedBoard, trashBoard } from './boardApi'
 
 export const PAGE_SIZE = 50
-export type Page<T> = { items: T[]; total: number; offset: number }
+// Its own path, so the shell moves focus to its heading like any page change.
+export const boardTrashPath = '/board/trash'
+type Page<T> = { items: T[]; total: number; offset: number }
 
 export const failure = (error: unknown) => error instanceof Error && !(error instanceof TypeError) ? error.message : 'the board service did not answer. try again.'
 const goneFromTrash = (error: unknown) => error instanceof BoardFailure && error.status === 404
@@ -63,6 +65,22 @@ export function usePages<T extends { id: string }>(initial: Page<T>, load: (offs
   return { items, total, remove, insert, loadOlder, more: loading ? 'loading' : error || (items.length < total ? 'idle' : 'done') }
 }
 
+// A double tap acts once: its second tap lands where the row left, on the row that moved into place. Clicks on the
+// list's links and buttons are dropped for one double-tap gap after a row leaves.
+const doubleTapMs = 400
+export function rowSettle(list: () => Element | null | undefined, now = () => performance.now()) {
+  let until = -Infinity
+  return {
+    left() { until = now() + doubleTapMs },
+    click(event: Pick<MouseEvent, 'target' | 'preventDefault' | 'stopPropagation'>) {
+      const target = event.target as Element | null
+      if (now() >= until || !target || !list()?.contains(target) || !target.closest('a, button')) return
+      event.preventDefault()
+      event.stopPropagation()
+    },
+  }
+}
+
 // Focus for rows that leave or come back: a row that leaves while it holds focus hands it to the next row (the previous
 // at the end, `fallback` when none is left); a row that comes back takes focus when focus was lost or in the list.
 export function useRowFocus(list: RefObject<HTMLUListElement | null>, rows: { id: string }[], fallback: () => HTMLElement | null | undefined) {
@@ -70,6 +88,12 @@ export function useRowFocus(list: RefObject<HTMLUListElement | null>, rows: { id
   shown.current = rows
   const target = useRef<string | null | undefined>(undefined)
   const row = (id: string) => list.current?.querySelector<HTMLElement>(`[data-board="${CSS.escape(id)}"]`)
+  const [settle] = useState(() => rowSettle(() => list.current))
+  // Capture on the document runs before React's root listener, so no row action sees the dropped click.
+  useEffect(() => {
+    document.addEventListener('click', settle.click, true)
+    return () => document.removeEventListener('click', settle.click, true)
+  }, [settle])
   useLayoutEffect(() => {
     const id = target.current
     if (id === undefined) return
@@ -80,6 +104,7 @@ export function useRowFocus(list: RefObject<HTMLUListElement | null>, rows: { id
     // `held`: the row's own control had focus, even if a dialog it opened has it now.
     leaving(id: string, held = false) {
       const at = shown.current.findIndex((item) => item.id === id)
+      settle.left()
       if (at >= 0 && (held || focusLost() || row(id)?.contains(document.activeElement))) target.current = (shown.current[at + 1] ?? shown.current[at - 1])?.id ?? null
       return at
     },
@@ -95,10 +120,12 @@ const purges = (iso: string) => {
   return days <= 0 ? 'purges today' : `purges in ${days} ${days === 1 ? 'day' : 'days'}`
 }
 
-// /board?view=trash: boards moved to trash, newest first. Restore brings one back; delete permanently is final.
-export function BoardTrash({ initial }: { initial: Page<TrashedBoard> }) {
+export const loader = ({ request }: LoaderFunctionArgs) => listTrash(PAGE_SIZE, 0, request.signal)
+
+// /board/trash: boards moved to trash, newest first. Restore brings one back; delete permanently is final.
+export function Component() {
   const navigate = useNavigate()
-  const pages = usePages(initial, (offset) => listTrash(PAGE_SIZE, offset))
+  const pages = usePages(useLoaderData<typeof loader>(), (offset) => listTrash(PAGE_SIZE, offset))
   const list = useRef<HTMLUListElement>(null)
   const close = useRef<HTMLAnchorElement>(null)
   const focus = useRowFocus(list, pages.items, () => close.current)
@@ -150,7 +177,7 @@ export function BoardTrash({ initial }: { initial: Page<TrashedBoard> }) {
                     <Button busy={busy.has(board.id)} aria-label={`restore ${board.title}`} onClick={() => void restore(board)}>
                       {busy.has(board.id) ? 'restoring…' : 'restore'}</Button>
                     <Button className="danger" aria-haspopup="dialog" aria-label={`delete ${board.title} permanently`}
-                      disabled={busy.has(board.id)} onClick={() => setPurging(board)}>delete permanently</Button>
+                      disabled={busy.has(board.id)} onClick={(event) => openDialog(event, () => setPurging(board))}>delete permanently</Button>
                   </span>
                 </li>
               ))}

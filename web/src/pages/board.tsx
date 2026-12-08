@@ -3,7 +3,7 @@ import type { Collaborator, ExcalidrawImperativeAPI, ExcalidrawProps, SocketId }
 import type { ExcalidrawElement } from '@excalidraw/excalidraw/element/types'
 import '@excalidraw/excalidraw/index.css'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { Link, useNavigate, useParams } from 'react-router'
+import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { boardBlockedChords, shortcuts } from '../shortcuts'
 import { classifyScene, elbowNotice, imageNotice, invalidSceneNotice, linkNotice } from '../boardScene'
 import { Dialog, openDialog } from '../Dialog'
@@ -11,7 +11,7 @@ import { ListMore, ListRows } from '../ListDetail'
 import { Button, PageState } from '../ui'
 import { renderPng, type Change } from './boardApi'
 import { BoardSession } from './boardSession'
-import { moveBoardToTrash } from './boardTrash'
+import { boardTrashPath, moveBoardToTrash } from './boardTrash'
 import { notice } from '../notice'
 import { boardFont, BOARD_FONT_FAMILY } from '../boardFont'
 import './board.css'
@@ -43,7 +43,8 @@ function transferIssue(data: DataTransfer | null | undefined) {
 
 export function Component() {
   const { id = '' } = useParams()
-  return <BoardEditor key={id} id={id} />
+  // Every navigation to a board opens a fresh session, also an undo of its own trash before /board opened.
+  return <BoardEditor key={useLocation().key} id={id} />
 }
 function useDark() {
   const [query] = useState(() => window.matchMedia('(prefers-color-scheme: dark)'))
@@ -153,13 +154,21 @@ function BoardEditor({ id }: { id: string }) {
   // This tab's own move to trash ends its watch too; it stays on the editor until /board opens.
   if (view.transport === 'trashed' && !trashing) return <PageState title="board in trash" header={view.title || 'board'} role="alert"
     message={<>{view.title ? `${view.title} was` : 'this board was'} moved to trash, from another tab or by an agent.{view.dirty && ' your unsaved changes were not saved.'} restore it from trash to keep working.</>}
-    action={<div className="actions"><Link className="button primary" to="/board?view=trash">open trash</Link><Link className="button ghost" to="/board">all boards</Link></div>} />
+    action={<div className="actions"><Link className="button primary" to={boardTrashPath}>open trash</Link><Link className="button ghost" to="/board">all boards</Link></div>} />
   if (!view.ready) return view.transport === 'error' || view.transport === 'resync' || view.transport === 'disconnected'
     ? <main className="board-unavailable"><title>board · neenmachine</title><h1>board unavailable</h1><p role="alert">{view.issue ?? 'the board could not connect'}</p><button className="button" onClick={session.reconnect}>retry</button></main>
     : <main className="board-loading" aria-label="loading board"><title>board · neenmachine</title><div className="board-bar-skeleton" /><div className="board-canvas-skeleton" /></main>
   const close = () => { setPanel(null); session.showHistory(false) }
   // An open edit conflict holds unsaved edits that a save cannot send; trash waits until it is resolved.
   const conflicted = view.conflict.length > 0
+  const moveToTrash = async () => {
+    if (conflicted) return
+    setTrashing(true)
+    // Unsaved edits reach the server first, so undo brings them back.
+    const saved = await session.flush()
+    if (!saved) notice.error('your changes could not be saved, so the board was not moved to trash.')
+    if (!saved || !await moveBoardToTrash({ id, title: view.title }, () => navigate('/board'), () => navigate(`/board/${encodeURIComponent(id)}`))) setTrashing(false)
+  }
   const scene = panel === 'history' ? sceneIndex(marks) : null
   const olderMore = view.historyNext === null ? 'done' : view.historyLoading ? 'loading' : view.historyError?.older ? view.historyError.message : 'idle'
   return <main className="board-editor" onKeyDownCapture={event => {
@@ -177,14 +186,7 @@ function BoardEditor({ id }: { id: string }) {
         {view.peers.length > 0 && <details className="board-peers"><summary>{view.peers.length} here</summary><ul>{view.peers.map(peer => <li key={peer.presence_id}>{peer.actor.name} · {peer.presence_id.slice(-4)} · {peer.connected ? peer.status : 'reconnecting'}</li>)}</ul></details>}
         <button className="button" onClick={event => openDialog(event, () => { setPanel('history'); void session.showHistory(true) })}>history</button>
         <button className="button" onClick={event => openDialog(event, () => setPanel('image'))}>view board image</button>
-        <Button className="danger" busy={trashing} aria-disabled={conflicted || undefined} aria-describedby={conflicted ? 'board-trash-blocked' : undefined} onClick={async () => {
-          if (conflicted) return
-          setTrashing(true)
-          // Unsaved edits reach the server first, so undo brings them back.
-          const saved = await session.flush()
-          if (!saved) notice.error('your changes could not be saved, so the board was not moved to trash.')
-          if (!saved || !await moveBoardToTrash({ id, title: view.title }, () => navigate('/board'), () => navigate(`/board/${encodeURIComponent(id)}`))) setTrashing(false)
-        }}>{trashing ? 'moving to trash…' : 'move to trash'}</Button>
+        <Button className="danger" busy={trashing} aria-disabled={conflicted || undefined} aria-describedby={conflicted ? 'board-trash-blocked' : undefined} onClick={() => void moveToTrash()}>{trashing ? 'moving to trash…' : 'move to trash'}</Button>
         {conflicted && <span id="board-trash-blocked" className="board-trash-blocked">resolve the conflict to move to trash</span>}
       </div>
     </header>

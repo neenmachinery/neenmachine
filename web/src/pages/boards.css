@@ -13,6 +13,8 @@
 .boards-note { margin: 0 8px 12px; color: var(--muted); font-size: 12px; }
 .board-trash-row { flex-wrap: wrap; gap: 6px 16px; padding: 6px 0 6px 8px; }
 .board-trash-text { display: grid; flex: 1; gap: 2px; min-width: 0; }
+/* The deleted time and the purge countdown wrap as whole parts in a narrow row. */
+.board-trash-text > .board-row-meta { flex-wrap: wrap; row-gap: 0; }
 .board-trash-actions { display: flex; flex: none; gap: 4px; margin-left: auto; }
 .board-row-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .board-row-meta { display: flex; flex: none; gap: 12px; color: var(--muted); font-size: 12px; white-space: nowrap; }

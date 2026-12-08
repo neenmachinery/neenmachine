@@ -3,22 +3,15 @@ import { Link, type LoaderFunctionArgs, useLoaderData, useNavigate } from 'react
 import { ListMore, ListRows } from '../ListDetail'
 import { Ago } from '../Time'
 import { Button, Glyph, IconButton, Input, ListRow, PageHeader } from '../ui'
-import { type BoardSummary, createBoard, listBoards, listTrash } from './boardApi'
-import { BoardTrash, moveBoardToTrash, PAGE_SIZE, type Page, usePages, useRowFocus } from './boardTrash'
+import { createBoard, listBoards, type BoardSummary } from './boardApi'
+import { boardTrashPath, moveBoardToTrash, PAGE_SIZE, usePages, useRowFocus } from './boardTrash'
 import './boards.css'
 
-export const loader = ({ request }: LoaderFunctionArgs) => new URL(request.url).searchParams.get('view') === 'trash'
-  ? listTrash(PAGE_SIZE, 0, request.signal).then((page) => ({ view: 'trash' as const, page }))
-  : listBoards(PAGE_SIZE, 0, request.signal).then((page) => ({ view: 'boards' as const, page }))
+export const loader = ({ request }: LoaderFunctionArgs) => listBoards(PAGE_SIZE, 0, request.signal)
 
 export function Component() {
-  const data = useLoaderData<typeof loader>()
-  return data.view === 'trash' ? <BoardTrash initial={data.page} /> : <Boards initial={data.page} />
-}
-
-function Boards({ initial }: { initial: Page<BoardSummary> }) {
   const navigate = useNavigate()
-  const pages = usePages(initial, (offset) => listBoards(PAGE_SIZE, offset))
+  const pages = usePages(useLoaderData<typeof loader>(), (offset) => listBoards(PAGE_SIZE, offset))
   const [title, setTitle] = useState('')
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState('')
@@ -64,7 +57,7 @@ function Boards({ initial }: { initial: Page<BoardSummary> }) {
     <main className="boards-page page">
       <title>board · neenmachine</title>
       <PageHeader title="board">
-        <Link className="button ghost" to="/board?view=trash"><Glyph name="trash" />trash</Link>
+        <Link className="button ghost" to={boardTrashPath}><Glyph name="trash" />trash</Link>
       </PageHeader>
       <div className="boards-body">
         <form className="board-create" onSubmit={submit} aria-describedby={createError ? 'board-create-error' : undefined}>
