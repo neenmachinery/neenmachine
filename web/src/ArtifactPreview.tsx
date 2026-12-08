@@ -113,8 +113,8 @@ function InteractivePagePreview({ name, src, source }: { name: string; src: stri
           <button type="button" className="button ghost toggle" aria-pressed={!showSource} onClick={() => setShowSource(false)}>interactive</button>
           <button type="button" className="button ghost toggle" aria-pressed={showSource} onClick={() => setShowSource(true)}>source</button>
         </div>}
-        <a className="button" href={src} target="_blank" rel="noopener noreferrer">open live page</a>
         <FrameHint slow={slow} />
+        <a className="button" href={src} target="_blank" rel="noopener noreferrer">open live page</a>
       </div>
       {showSource ? source : <HtmlFrame key={src} title={`${name} interactive preview`} src={src} onSlow={setSlow} />}
     </>
@@ -151,10 +151,11 @@ export function HtmlFrame({ title, src, onSlow }: { title: string; src: string; 
   )
 }
 
-// One quiet line in the frame owner's bar or action row, after its other controls, so it comes before the frame in tab order.
+// One quiet line in room its owner keeps for it, so no control moves when it shows; it comes before the frame in tab
+// order. The status region is always there, empty until the frame is slow, so screen readers announce the text.
 export function FrameHint({ slow }: { slow: FrameSlow | null }) {
-  return slow && <span className="frame-hint"><span role="status">still loading</span><span aria-hidden="true">·</span>
-    <button type="button" className="button ghost" onClick={slow.retry}>retry</button></span>
+  return <span className="frame-hint"><span role="status">{slow && <span>still loading</span>}</span>
+    {slow && <><span aria-hidden="true">·</span><button type="button" className="button ghost" onClick={slow.retry}>retry</button></>}</span>
 }
 
 function Pdf({ artifact }: { artifact: Artifact }) {

@@ -152,6 +152,7 @@ export function Component() {
   const published = (page: PublishedPage) => {
     const shown = pageFilters([page, ...library], { query: search, kind: params.get('kind') ?? '', tag: params.get('tag') ?? '' }).items.some(item => item.id === page.id)
     openReader(page.id, shown ? here : location.pathname)
+    return shown ? undefined : 'filters cleared to show it.'
   }
   const open = (page: PublishedPage) => ({ to: pageLink(page.id), 'data-id': page.id, onClick: (event: MouseEvent<HTMLAnchorElement>) => read(event, page.id) })
   return <main className="pages">

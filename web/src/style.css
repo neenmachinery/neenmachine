@@ -794,7 +794,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all;
 }
 .curl var { color: var(--muted); }
-.preview { margin-top: 20px; }
+.preview { margin-top: 20px; container-type: inline-size; }
 .preview :is(img, video, iframe) { display: block; max-width: 100%; max-height: 70vh; border-radius: 4px; outline: 1px solid var(--line-soft); outline-offset: -1px; }
 .preview audio { width: 100%; }
 .preview iframe { width: 100%; height: 70vh; border: 0; }
@@ -805,12 +805,16 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   position: relative; display: grid; height: clamp(15rem, 55dvh, 44rem); border: 1px solid var(--line-soft); border-radius: 4px;
 }
 /* Faded in, so a hint that shows just before the frame loads does not blink. */
-.frame-hint { display: inline-flex; flex: none; align-items: center; gap: 2px; color: var(--muted); font-size: 12px; white-space: nowrap; transition: opacity 200ms cubic-bezier(.23, 1, .32, 1); }
-@starting-style { .frame-hint { opacity: 0; } }
+.frame-hint { display: inline-flex; align-items: center; gap: 2px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.frame-hint * { animation: nav-progress-in 200ms cubic-bezier(.23, 1, .32, 1); }
 .frame-hint > [role='status'] { margin-right: 2px; }
 .frame-hint > .button { padding: 0 6px; color: var(--fg); font-size: 12px; }
 @media (pointer: coarse) { .frame-hint > .button { min-width: var(--target); min-height: var(--target); } }
-@media (prefers-reduced-motion: reduce) { .frame-hint { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .frame-hint * { animation: none; } }
+/* The hint fills the free room between the modes and the live link, so neither moves when it shows. Where that room
+   is too small, its own line under them is kept, empty until the frame is slow, so the frame does not move either. */
+.html-preview-controls > .frame-hint { flex: 1; justify-content: flex-end; min-width: 0; }
+@container (max-width: 460px) { .html-preview-controls > .frame-hint { flex-basis: 100%; order: 1; justify-content: flex-start; min-height: var(--control); } }
 /* Retry moves focus to the frame's box. */
 .html-preview-frame:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .preview .html-preview-frame > iframe { height: 100%; max-height: none; outline: none; border-radius: 3px; }

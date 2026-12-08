@@ -4,7 +4,11 @@
   display: flex; flex: none; align-items: center; gap: 4px; box-sizing: border-box; height: 40px; padding: 0 8px;
   border-bottom: 1px solid var(--line-soft); background: var(--bg);
 }
-.page-reader-title { flex: 1; min-width: 0; margin: 0 4px; overflow: hidden; font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+/* The title and, while the frame is slow, its hint line under it: the bar's height and controls stay put. */
+.page-reader-heading { display: flex; flex: 1; flex-direction: column; justify-content: center; min-width: 0; margin: 0 4px; }
+.page-reader-title { margin: 0; overflow: hidden; font-size: 14px; font-weight: 600; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
+.page-reader-heading > .frame-hint { line-height: 16px; }
+.page-reader-heading > .frame-hint > .button { position: relative; height: 16px; min-height: 0; padding: 0 4px; }
 .page-reader-bar .button { flex: none; white-space: nowrap; }
 .page-reader-bar .icon-button { flex: none; }
 /* Shown only while focused: a way out right before the page's frame. It sits over the bar's title, so it covers
@@ -20,6 +24,8 @@
 
 @media (pointer: coarse) {
   .page-reader-bar { height: 44px; padding: 0; }
+  /* A 44px tall touch target over the bar's height, the title line included, without a taller line. */
+  .page-reader-heading > .frame-hint > .button::before { content: ''; position: absolute; inset: -23px 0 -5px; }
   .page-reader-skip:focus { top: 0; }
 }
 

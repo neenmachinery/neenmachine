@@ -22,7 +22,8 @@ function leave(navigate: ReturnType<typeof useNavigate>, reader: ReaderState | n
   const entry = reader?.entry && 'navigation' in window ? navigation.entries().find(entry => entry.key === reader.entry) : undefined
   if (!entry) return open()
   const { committed, finished } = navigation.traverseTo(entry.key)
-  committed?.catch(open)
+  // An abort means the user navigated elsewhere meanwhile: do not push the library over that.
+  committed?.catch((error: unknown) => { if (!(error instanceof DOMException && error.name === 'AbortError')) open() })
   // WebKit, after forward presses over the frame's stale entries, shows the library URL but keeps the reader's entry and
   // state: write the library state onto it, so the library still focuses this page's row.
   finished?.then(() => { if (navigation.currentEntry?.key !== entry.key) void navigate(back.to, { replace: true, state: back.state }) }, () => {})
@@ -75,17 +76,16 @@ export function Component() {
   const open = (action: 'replace' | 'revoke') => () => { more.current?.focus(); setHeld(page); setDialog({ action, page }) }
   return <main className="page-reader">
     <title>{`${page.title} · neenmachine`}</title>
-    <ReaderBar title={page.title} onBack={goBack} backRef={backButton} headingRef={heading}>
+    <ReaderBar title={page.title} onBack={goBack} backRef={backButton} headingRef={heading} hint={<FrameHint slow={slow} />}>
       <a className="button page-reader-open" href={page.url} target="_blank" rel="noopener noreferrer" aria-label="open live page"><span>open<span className="page-reader-wide"> live page</span></span></a>
       <Menu label="page actions" trigger={<button ref={more} type="button" className="icon-button" aria-label="page actions" title="page actions"><Glyph name="more" /></button>}
         note={<span className="page-reader-note"><strong>{page.title}</strong><span className="page-reader-link" title={page.url}>{page.url}</span>
-          <span>updated <Time iso={page.updated_at} /> · {page.file_count}&nbsp;{page.file_count === 1 ? 'file' : 'files'} · {size(page.size)}</span>
+          <span>updated <Time iso={page.updated_at} />&nbsp;· {page.file_count}&nbsp;{page.file_count === 1 ? 'file' : 'files'} · {size(page.size)}</span>
           {!online && <span>{pagesOffline}</span>}</span>}>
         <button type="button" onClick={() => void copyText(page.url, 'cannot copy here. open this menu again and select the link under the actions.')}>copy link</button>
         <button type="button" disabled={!online} onClick={open('replace')}>replace…</button>
         <button type="button" className="danger" disabled={!online} onClick={open('revoke')}>revoke…</button>
       </Menu>
-      <FrameHint slow={slow} />
     </ReaderBar>
     {/* Shift+tab from the frame lands here and goes on to the back control; tab from the bar shows it as a way out. */}
     <button type="button" tabIndex={0} className="button page-reader-skip" onClick={goBack} onFocus={event => { if (!event.relatedTarget) backButton.current?.focus() }}>close page</button>
@@ -99,13 +99,17 @@ export function Component() {
 }
 
 // The way back is a button with tabIndex 0: Safari's default Tab skips links and buttons without one.
-function ReaderBar({ title, onBack, backRef, headingRef, loading, children }: {
-  title: string; onBack: () => void; backRef?: Ref<HTMLButtonElement>; headingRef?: Ref<HTMLHeadingElement>; loading?: boolean; children?: ReactNode
+// A slow frame's hint is a second line under the title, so it never moves the bar's controls or narrows the title.
+function ReaderBar({ title, onBack, backRef, headingRef, loading, hint, children }: {
+  title: string; onBack: () => void; backRef?: Ref<HTMLButtonElement>; headingRef?: Ref<HTMLHeadingElement>; loading?: boolean; hint?: ReactNode; children?: ReactNode
 }) {
   return <header className="page-reader-bar">
     <button ref={backRef} type="button" tabIndex={0} className="button ghost page-reader-back" aria-label="back to pages" title="back to pages (esc)" onClick={onBack}><span aria-hidden="true">←</span>pages</button>
     {/* No heading while loading: the shell moves focus to the page's heading once it shows. */}
-    {loading ? <p className="page-reader-title muted" role="status">{title}</p> : <h1 ref={headingRef} tabIndex={-1} className="page-reader-title" title={title}>{title}</h1>}
+    <div className="page-reader-heading">
+      {loading ? <p className="page-reader-title muted" role="status">{title}</p> : <h1 ref={headingRef} tabIndex={-1} className="page-reader-title" title={title}>{title}</h1>}
+      {hint}
+    </div>
     {children}
   </header>
 }
