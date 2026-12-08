@@ -139,7 +139,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
   const navigation = useNavigationType()
   const nextPath = useNavigation().location?.pathname
   const content = useRef<HTMLDivElement>(null)
-  const previousPath = useRef(pathname)
+  const previousPath = useRef<string>(null)
   // The palette's input takes focus as it mounts, before Base UI records the opener, so the shell keeps it.
   const paletteOpener = useRef<Element | null>(null)
   // An open list or menu holds focus in its popup; its trigger is the real opener, and the popup closes first so the
@@ -149,19 +149,17 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     closePopups()
     setPalette(true)
   }
-  // A close without a pick returns focus to the opener, or to the page's landing when the opener is gone.
+  // A close without a pick returns focus to the opener, or to the page's landing when the opener is gone. The shell
+  // focuses it itself, in a microtask as Base UI does, once the dialog has released the page: Base UI would move focus
+  // from a heading that is not tabbable to its first tabbable child (the board's rename button).
   const paletteReturn = () => {
     const opener = paletteOpener.current
-    if (opener instanceof HTMLElement && opener.isConnected && opener !== document.body) return opener
-    // Base UI would focus the heading's first tabbable child (the board's rename button), so the shell focuses the
-    // landing itself, in a microtask as Base UI does, once the dialog has released the page.
-    const landing = pageLanding(content.current!)
-    queueMicrotask(() => landing?.focus({ preventScroll: true }))
-    return false
+    const target = opener instanceof HTMLElement && opener.isConnected && opener !== document.body ? opener : pageLanding(content.current!)
+    queueMicrotask(() => target?.focus({ preventScroll: true }))
   }
   const brandIntent = useIntent(pages[0].observe)
   const links = [...pages, { path: agentUrl(location), name: 'agent', icon: 'agent' } as const]
-  // A route change lands focus on the new page. Back/Forward to a page that restored its own focus (a list's selected
+  // The first load and each route change land focus on the page. Back/Forward to a page that restored its own focus (a list's selected
   // row) keeps it. Until the user's first key or press, a later landing (the heading a query-backed page mounts, then
   // the board's canvas) takes focus while it is still where the shell put it, or on the body.
   useLayoutEffect(() => {
@@ -396,15 +394,15 @@ function SiteMenu({ open, pages, onOpenChange }: { open: boolean; pages: NavPage
 }
 
 // The dialog owns dismissal; the inline combobox owns the result list and keyboard selection.
-function Palette({ open, pages, onOpenChange, returnFocus }: { open: boolean; pages: { path: string; name: string; icon: IconName }[]; onOpenChange: (open: boolean) => void; returnFocus: () => HTMLElement | false }) {
+function Palette({ open, pages, onOpenChange, returnFocus }: { open: boolean; pages: { path: string; name: string; icon: IconName }[]; onOpenChange: (open: boolean) => void; returnFocus: () => void }) {
   const go = useGo()
   // A pick that leaves this page hands focus to the navigation (the pending skeleton or the new page's heading), not
   // the opener. A pick on this page (a search) changes only the query, so its opener keeps focus.
   const leaving = useRef(false)
   const finalFocus = () => {
-    const left = leaving.current
+    if (!leaving.current) returnFocus()
     leaving.current = false
-    return !left && returnFocus()
+    return false as const
   }
   const pick = (value: string, complete: (afterClose: () => void) => void) => {
     const to = new URL(value, location.href)

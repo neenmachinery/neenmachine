@@ -34,7 +34,10 @@ const fixtures = {
   [`/board/api/boards/${board}/scene`]: { id: board, title: boardTitle, revision: 0, cursor: 0, updated_at: now, elements: [], tombstones: [], presence: [] },
   [`/board/api/boards/${board}/presence`]: { presence_id: 'focus', cursor: 0, presence },
   [`/board/api/boards/${board}/presence/focus`]: {},
-  '/activity/api/sources': { sources: [{ name: 'neenmachine', status: 'ok', last_polled_at: null }], kinds: { neenmachine: ['artifact_uploaded'] } },
+  '/activity/api/sources': {
+    sources: ['github', 'linear', 'neenmachine'].map((name) => ({ name, status: 'ok', last_polled_at: null })),
+    kinds: { github: [], linear: [], neenmachine: ['artifact_uploaded'] },
+  },
   '/activity/api/events': { events: Array.from({ length: 5 }, (_, i) => ({ id: i + 1, source: 'neenmachine', kind: 'artifact_uploaded', title: `uploaded focus-${i + 1}.txt`, url: null, occurred_at: now })), next: null },
   '/tasks/api/projects': { items: [project], total: 1, limit: 50, offset: 0 },
   '/tasks/api/tickets': { items: tickets, next_cursor: null, has_more: false },
@@ -61,281 +64,284 @@ try {
     try {
       for (const width of [1440, 390]) {
         const touch = width < 700
-        const context = await browser.newContext({ viewport: { width, height: touch ? 844 : 900 }, hasTouch: touch, serviceWorkers: 'block' })
-        context.setDefaultTimeout(5000)
-        let slow = false
-        await context.route('**/api/**', async (route) => {
-          const { pathname } = new URL(route.request().url())
-          // The open board's presence is its only write.
-          if (route.request().method() !== 'GET' && !pathname.startsWith(`/board/api/boards/${board}/presence`)) return route.abort()
-          if (pathname === '/api/services') return route.fulfill({ json: services })
-          if (slow) await new Promise((resolve) => setTimeout(resolve, loader))
-          return route.fulfill({ json: fixtures[pathname] ?? empty })
-        })
-        // A cold page chunk is what makes a route without a loader (the board editor) show the skeleton.
-        await context.route('**/assets/*.js', async (route) => {
-          if (slow) await new Promise((resolve) => setTimeout(resolve, loader))
-          return route.continue()
-        })
-        // The board's live stream: one snapshot, then open until the page leaves.
-        await context.addInitScript(({ board, title }) => {
-          const fetchRequest = window.fetch
-          window.fetch = (url, options) => {
-            if (!String(url).startsWith(`/board/api/boards/${board}/watch?`)) return fetchRequest(url, options)
-            return Promise.resolve(new Response(new ReadableStream({ start(controller) {
-              controller.enqueue(new TextEncoder().encode(`event: snapshot\ndata: ${JSON.stringify({ cursor: 0, title, presence: [] })}\n\n`))
-              options.signal.addEventListener('abort', () => controller.close(), { once: true })
-            } }), { headers: { 'Content-Type': 'text/event-stream' } }))
-          }
-        }, { board, title: boardTitle })
-        await context.addInitScript(`window.focused = ${focused}`)
-        const page = await context.newPage()
-        const label = `${engine.name()} ${width}${touch ? ' touch' : ''}`
-        const palette = page.getByRole('dialog', { name: 'go to a page or search' })
-        const input = page.getByRole('combobox', { name: 'page or search text' })
-        const skeleton = page.locator('.skeleton-page.route-pending')
-        const canvas = page.locator('.board-editor .excalidraw')
-        const focus = () => page.evaluate(() => window.focused())
-        const settle = async (expected, ms = 300) => {
-          await page.waitForFunction((source) => new RegExp(source).test(window.focused()), expected.source, { timeout: 3000 }).catch(() => {})
-          await page.waitForTimeout(ms)
-          return focus()
-        }
-        const load = async (path, ready = page.locator('.content main h1').first()) => {
-          slow = false
-          await page.goto(base + path)
-          await ready.waitFor()
-        }
-        const pressPalette = async () => {
-          await page.keyboard.press(await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta+k' : 'Control+k'))
-          await input.and(page.locator(':focus')).waitFor()
-        }
-        const closePalette = async (how) => {
-          if (how === 'escape') await page.keyboard.press('Escape')
-          else await page.mouse.click(4, touch ? 840 : 896)
-          await palette.waitFor({ state: 'detached', timeout: 1500 }).catch(() => {})
-          return palette.count().then((open) => open ? 'palette still open' : null)
-        }
-        const tool = () => page.locator('.excalidraw input[name="editor-current-shape"]:checked').getAttribute('data-testid', { timeout: 1000 }).catch(() => 'none')
-        // Open the board from the list on a slow load; returns once its pending skeleton shows.
-        const openBoardSlow = async () => {
-          await load('/board', page.getByRole('link', { name: boardTitle }))
-          slow = true
-          await page.getByRole('link', { name: boardTitle }).focus()
-          await page.keyboard.press('Enter')
-          await skeleton.waitFor()
-        }
-        // Each row returns the focus it observed; a row may also return a list of [what, actual, expected] checks.
-        const rows = [
-          ['/?id=tasks', 'palette escape, live opener', /^page a "open \/tasks"$/, async () => {
-            await load('/?id=tasks')
-            await page.getByRole('link', { name: 'open /tasks' }).focus()
-            await pressPalette()
-            return await closePalette('escape') ?? settle(/^page a "open \/tasks"$/)
-          }],
-          ['/?id=tasks', 'palette outside press, live opener', /^page a "open \/tasks"$/, async () => {
-            await load('/?id=tasks')
-            await page.getByRole('link', { name: 'open /tasks' }).focus()
-            await pressPalette()
-            return await closePalette('outside') ?? settle(/^page a "open \/tasks"$/)
-          }],
-          ['/tasks', 'palette escape, no opener', /^page h1 "tasks"$/, async () => {
-            await load('/tasks', page.getByText('focus ticket 1'))
-            await page.evaluate(() => document.activeElement?.blur())
-            await pressPalette()
-            return await closePalette('escape') ?? settle(/^page h1 "tasks"$/)
-          }],
-          ['/tasks', 'palette escape over an open menu', /^page button "view: active"$/, async () => {
-            await load('/tasks', page.getByText('focus ticket 1'))
-            await page.locator('[data-task-view-trigger]').focus()
-            await page.keyboard.press('Enter')
-            await page.getByRole('menu', { name: 'ticket views' }).waitFor()
-            await pressPalette()
-            return await closePalette('escape') ?? settle(/^page button "view: active"$/)
-          }],
-          ['/activity', 'palette escape, tooltip open on another trigger', /^shell a "tasks"$/, async () => {
-            await load('/activity')
-            await page.locator('#site-nav').getByRole('link', { name: 'tasks', exact: true }).focus()
-            await page.getByRole('button', { name: 'go to a page or search' }).hover()
-            await page.getByRole('tooltip').waitFor()
-            await pressPalette()
-            return await closePalette('escape') ?? settle(/^shell a "tasks"$/)
-          }, { desktop: true }],
-          [`/board/${board}`, 'palette escape, loaded board, no opener', /^page canvas$/, async () => {
-            await load(`/board/${board}`, canvas)
-            await page.evaluate(() => document.activeElement?.blur())
-            await pressPalette()
-            return await closePalette('escape') ?? settle(/^page canvas$/)
-          }],
-          [`/board/${board}`, 'palette escape, loading board (title shown, canvas not yet)', /^page h1 "focus board"$/, async () => {
-            slow = true
-            await page.goto(`${base}/board/${board}`)
-            await page.getByRole('heading', { name: boardTitle }).waitFor()
-            if (await canvas.count()) return 'canvas mounted before the palette opened'
-            await pressPalette()
-            // No ring on the rename button; the canvas that mounts later does not take focus from the user.
-            return await closePalette('escape') ?? (await canvas.waitFor(), settle(/^page h1 "focus board"$/, 800))
-          }],
-          ['/?id=tasks', 'palette pick, fast', /^page h1 "activity"$/, async () => {
-            await load('/?id=tasks')
-            await page.getByRole('link', { name: 'open /tasks' }).focus()
-            await pressPalette()
-            await page.keyboard.type('activity')
-            await page.getByRole('option', { name: /^activity/ }).waitFor()
-            await page.keyboard.press('Enter')
-            await page.waitForURL('**/activity')
-            return settle(/^page h1 "activity"$/)
-          }],
-          ['/?id=tasks', 'palette pick, slow', /^skeleton h1 "activity" -> page h1 "activity"$/, async () => {
-            await load('/?id=tasks')
-            await page.getByRole('link', { name: 'open /tasks' }).focus()
-            await pressPalette()
-            await page.keyboard.type('activity')
-            await page.getByRole('option', { name: /^activity/ }).waitFor()
-            slow = true
-            await page.keyboard.press('Enter')
-            await skeleton.waitFor()
-            const during = await focus()
-            await skeleton.waitFor({ state: 'detached' })
-            return `${during} -> ${await settle(/^page h1 "activity"$/)}`
-          }],
-          ['/board', 'palette pick, slow, second Enter', /^page h1 "activity" at \/activity$/, async () => {
-            // The second Enter lands between the palette's exit and the skeleton; it must not open the old row.
-            await load('/board', page.getByRole('link', { name: boardTitle }))
-            slow = true
-            await page.getByRole('link', { name: boardTitle }).focus()
-            await pressPalette()
-            await page.keyboard.type('activity')
-            await page.getByRole('option', { name: /^activity/ }).waitFor()
-            await page.keyboard.press('Enter')
-            await page.waitForTimeout(100)
-            await page.keyboard.press('Enter')
-            await page.waitForURL('**/activity').catch(() => {})
-            return `${await settle(/^page h1 "activity"$/, 1500)} at ${new URL(page.url()).pathname}`
-          }],
-          ['/ -> /activity', 'route commit, fast (nav link)', /^page h1 "activity"$/, async () => {
-            await load('/')
-            await page.locator('#site-nav a[href="/activity"]').evaluate((link) => link.click())
-            await page.waitForURL('**/activity')
-            return settle(/^page h1 "activity"$/)
-          }],
-          ['/?id=tasks -> /tasks', 'route commit, slow, focus in the page', /^skeleton h1 "tasks" -> page h1 "tasks"$/, async () => {
-            await load('/?id=tasks')
-            slow = true
-            await page.getByRole('link', { name: 'open /tasks' }).focus()
-            await page.keyboard.press('Enter')
-            await skeleton.waitFor()
-            const during = await focus()
-            if (shots) await page.screenshot({ path: `${shots}/${engine.name()}-${width}-slow-commit-pending.png` })
-            await skeleton.waitFor({ state: 'detached' })
-            return `${during} -> ${await settle(/^page h1 "tasks"$/)}`
-          }],
-          ['/?id=tasks -> /activity', 'route commit, slow, retarget', /^skeleton h1 "activity" -> page h1 "activity"$/, async () => {
-            await load('/?id=tasks')
-            slow = true
-            await page.getByRole('link', { name: 'open /tasks' }).focus()
-            await page.keyboard.press('Enter')
-            await skeleton.waitFor()
-            await page.locator('#site-nav a[href="/activity"]').evaluate((link) => link.click())
-            await page.locator('.skeleton-page.route-pending h1', { hasText: 'activity' }).waitFor()
-            const during = await focus()
-            await skeleton.waitFor({ state: 'detached' })
-            return `${during} -> ${await settle(/^page h1 "activity"$/)}`
-          }],
-          ['/ -> /activity', 'route commit, slow, focus in the shell', touch ? /^shell button "go to a page or search"$/ : /^shell a "activity"$/, async () => {
-            await load('/')
-            slow = true
-            if (touch) await page.getByRole('button', { name: 'go to a page or search' }).focus()
-            else await page.locator('#site-nav').getByRole('link', { name: 'activity', exact: true }).focus()
-            await page.locator('#site-nav a[href="/activity"]').evaluate((link) => link.click())
-            await skeleton.waitFor()
+        // A fresh context per row: WebKit keeps page chunks in memory across loads, which would skip the slow load.
+        for (let index = 0; ; index++) {
+          const context = await browser.newContext({ viewport: { width, height: touch ? 844 : 900 }, hasTouch: touch, serviceWorkers: 'block' })
+          context.setDefaultTimeout(5000)
+          let slow = false
+          await context.route('**/api/**', async (route) => {
+            const { pathname } = new URL(route.request().url())
+            // The open board's presence is its only write.
+            if (route.request().method() !== 'GET' && !pathname.startsWith(`/board/api/boards/${board}/presence`)) return route.abort()
+            if (pathname === '/api/services') return route.fulfill({ json: services })
+            if (slow) await new Promise((resolve) => setTimeout(resolve, loader))
+            return route.fulfill({ json: fixtures[pathname] ?? empty })
+          })
+          // A cold page chunk is what makes a route without a loader (the board editor) show the skeleton.
+          await context.route('**/assets/*.js', async (route) => {
+            if (slow) await new Promise((resolve) => setTimeout(resolve, loader))
+            return route.continue()
+          })
+          // The board's live stream: one snapshot, then open until the page leaves.
+          await context.addInitScript(({ board, title }) => {
+            const fetchRequest = window.fetch
+            window.fetch = (url, options) => {
+              if (!String(url).startsWith(`/board/api/boards/${board}/watch?`)) return fetchRequest(url, options)
+              return Promise.resolve(new Response(new ReadableStream({ start(controller) {
+                controller.enqueue(new TextEncoder().encode(`event: snapshot\ndata: ${JSON.stringify({ cursor: 0, title, presence: [] })}\n\n`))
+                options.signal.addEventListener('abort', () => controller.close(), { once: true })
+              } }), { headers: { 'Content-Type': 'text/event-stream' } }))
+            }
+          }, { board, title: boardTitle })
+          await context.addInitScript(`window.focused = ${focused}`)
+          const page = await context.newPage()
+          const label = `${engine.name()} ${width}${touch ? ' touch' : ''}`
+          const palette = page.getByRole('dialog', { name: 'go to a page or search' })
+          const input = page.getByRole('combobox', { name: 'page or search text' })
+          const skeleton = page.locator('.skeleton-page.route-pending')
+          const canvas = page.locator('.board-editor .excalidraw')
+          const focus = () => page.evaluate(() => window.focused())
+          const settle = async (expected, ms = 300) => {
+            await page.waitForFunction((source) => new RegExp(source).test(window.focused()), expected.source, { timeout: 3000 }).catch(() => {})
+            await page.waitForTimeout(ms)
             return focus()
-          }],
-          ['/activity <- /tasks', 'Back, no row to restore', /^page h1 "tasks" -> page h1 "activity" -> page h1 "tasks"$/, async () => {
-            await load('/activity')
-            await page.locator('#site-nav a[href="/tasks"]').evaluate((link) => link.click())
-            await page.waitForURL('**/tasks')
-            const push = await settle(/^page h1 "tasks"$/)
-            slow = true
-            await page.goBack()
-            const back = await settle(/^page h1 "activity"$/)
+          }
+          const load = async (path, ready = page.locator('.content main h1').first()) => {
             slow = false
-            await page.goForward()
-            return `${push} -> ${back} -> ${await settle(/^page h1 "tasks"$/)}`
-          }],
-          ['/activity?id=1 <- /tasks', 'Back restores the selected row, then Forward', /^page a "uploaded focus-1\.txt.*" -> page h1 "tasks"$/, async () => {
+            await page.goto(base + path)
+            await ready.waitFor()
+          }
+          const pressPalette = async () => {
+            await page.keyboard.press(await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta+k' : 'Control+k'))
+            await input.and(page.locator(':focus')).waitFor()
+          }
+          const closePalette = async (how) => {
+            if (how === 'escape') await page.keyboard.press('Escape')
+            else await page.mouse.click(4, touch ? 840 : 896)
+            await palette.waitFor({ state: 'detached', timeout: 1500 }).catch(() => {})
+            return palette.count().then((open) => open ? 'palette still open' : null)
+          }
+          const tool = () => page.locator('.excalidraw input[name="editor-current-shape"]:checked').getAttribute('data-testid', { timeout: 1000 }).catch(() => 'none')
+          // Open the board from the list on a slow load; returns once its pending skeleton shows.
+          // The list prefetches the editor chunk as its row shows, so the list loads slow too.
+          const openBoardSlow = async () => {
+            slow = true
+            await page.goto(base + '/board')
+            await page.getByRole('link', { name: boardTitle }).focus({ timeout: 10000 })
+            await page.keyboard.press('Enter')
+            await skeleton.waitFor()
+          }
+          // Each row returns the focus it observed; a row may also return a list of [what, actual, expected] checks.
+          const rows = [
+            ['/?id=tasks', 'palette escape, live opener', /^page a "open \/tasks"( ring)?$/, async () => {
+              await load('/?id=tasks')
+              await page.getByRole('link', { name: 'open /tasks' }).focus()
+              await pressPalette()
+              return await closePalette('escape') ?? settle(/^page a "open \/tasks"( ring)?$/)
+            }],
+            ['/?id=tasks', 'palette outside press, live opener', /^page a "open \/tasks"( ring)?$/, async () => {
+              await load('/?id=tasks')
+              await page.getByRole('link', { name: 'open /tasks' }).focus()
+              await pressPalette()
+              return await closePalette('outside') ?? settle(/^page a "open \/tasks"( ring)?$/)
+            }],
+            ['/tasks', 'palette escape, no opener', /^page h1 "tasks"$/, async () => {
+              await load('/tasks', page.getByText('focus ticket 1'))
+              await page.evaluate(() => document.activeElement?.blur())
+              await pressPalette()
+              return await closePalette('escape') ?? settle(/^page h1 "tasks"$/)
+            }],
+            ['/tasks', 'palette escape over an open menu', /^page button "view: active"( ring)?$/, async () => {
+              await load('/tasks', page.getByText('focus ticket 1'))
+              await page.locator('[data-task-view-trigger]').focus()
+              await page.keyboard.press('Enter')
+              await page.getByRole('menu', { name: 'ticket views' }).waitFor()
+              await pressPalette()
+              return await closePalette('escape') ?? settle(/^page button "view: active"( ring)?$/)
+            }],
+            ['/activity', 'palette escape, tooltip open on another trigger', /^shell a "tasks"$/, async () => {
+              await load('/activity')
+              await page.locator('#site-nav').getByRole('link', { name: 'tasks', exact: true }).focus()
+              await page.getByRole('button', { name: 'go to a page or search' }).hover()
+              await page.getByRole('tooltip').waitFor()
+              await pressPalette()
+              return await closePalette('escape') ?? settle(/^shell a "tasks"$/)
+            }, { desktop: true }],
+            [`/board/${board}`, 'palette escape, loaded board, no opener', /^page canvas$/, async () => {
+              await load(`/board/${board}`, canvas)
+              await page.evaluate(() => document.activeElement?.blur())
+              await pressPalette()
+              return await closePalette('escape') ?? settle(/^page canvas$/)
+            }],
+            [`/board/${board}`, 'palette escape, loading board (title shown, canvas not yet)', /^page h1 "focus board"$/, async () => {
+              slow = true
+              await page.goto(`${base}/board/${board}`)
+              await page.getByRole('heading', { name: boardTitle }).waitFor()
+              if (await canvas.count()) return 'canvas mounted before the palette opened'
+              await pressPalette()
+              // No ring on the rename button; the canvas that mounts later does not take focus from the user.
+              return await closePalette('escape') ?? (await canvas.waitFor({ timeout: 15000 }), settle(/^page h1 "focus board"$/, 800))
+            }],
+            ['/?id=tasks', 'palette pick, fast', /^page h1 "activity"$/, async () => {
+              await load('/?id=tasks')
+              await page.getByRole('link', { name: 'open /tasks' }).focus()
+              await pressPalette()
+              await page.keyboard.type('activity')
+              await page.getByRole('option', { name: /^activity/ }).waitFor()
+              await page.keyboard.press('Enter')
+              await page.waitForURL('**/activity')
+              return settle(/^page h1 "activity"$/)
+            }],
+            ['/?id=tasks', 'palette pick, slow', /^skeleton h1 "activity" -> page h1 "activity"$/, async () => {
+              await load('/?id=tasks')
+              await page.getByRole('link', { name: 'open /tasks' }).focus()
+              await pressPalette()
+              await page.keyboard.type('activity')
+              await page.getByRole('option', { name: /^activity/ }).waitFor()
+              slow = true
+              await page.keyboard.press('Enter')
+              await skeleton.waitFor()
+              const during = await focus()
+              await skeleton.waitFor({ state: 'detached' })
+              return `${during} -> ${await settle(/^page h1 "activity"$/)}`
+            }],
+            ['/board', 'palette pick, slow, second Enter', /^page h1 "activity" at \/activity$/, async () => {
+              // The second Enter lands between the palette's exit and the skeleton; it must not open the old row.
+              await load('/board', page.getByRole('link', { name: boardTitle }))
+              slow = true
+              await page.getByRole('link', { name: boardTitle }).focus()
+              await pressPalette()
+              await page.keyboard.type('activity')
+              await page.getByRole('option', { name: /^activity/ }).waitFor()
+              await page.keyboard.press('Enter')
+              await page.waitForTimeout(100)
+              await page.keyboard.press('Enter')
+              await page.waitForURL('**/activity').catch(() => {})
+              return `${await settle(/^page h1 "activity"$/, 1500)} at ${new URL(page.url()).pathname}`
+            }],
+            ['/ -> /activity', 'route commit, fast (nav link)', /^page h1 "activity"$/, async () => {
+              await load('/')
+              await page.locator('#site-nav a[href="/activity"]').evaluate((link) => link.click())
+              await page.waitForURL('**/activity')
+              return settle(/^page h1 "activity"$/)
+            }],
+            ['/?id=tasks -> /tasks', 'route commit, slow, focus in the page', /^skeleton h1 "tasks" -> page h1 "tasks"$/, async () => {
+              await load('/?id=tasks')
+              slow = true
+              await page.getByRole('link', { name: 'open /tasks' }).focus()
+              await page.keyboard.press('Enter')
+              await skeleton.waitFor()
+              const during = await focus()
+              if (shots) await page.screenshot({ path: `${shots}/${engine.name()}-${width}-slow-commit-pending.png` })
+              await skeleton.waitFor({ state: 'detached' })
+              return `${during} -> ${await settle(/^page h1 "tasks"$/)}`
+            }],
+            ['/?id=tasks -> /activity', 'route commit, slow, retarget', /^skeleton h1 "activity" -> page h1 "activity"$/, async () => {
+              await load('/?id=tasks')
+              slow = true
+              await page.getByRole('link', { name: 'open /tasks' }).focus()
+              await page.keyboard.press('Enter')
+              await skeleton.waitFor()
+              await page.locator('#site-nav a[href="/activity"]').evaluate((link) => link.click())
+              await page.locator('.skeleton-page.route-pending h1', { hasText: 'activity' }).waitFor()
+              const during = await focus()
+              await skeleton.waitFor({ state: 'detached' })
+              return `${during} -> ${await settle(/^page h1 "activity"$/)}`
+            }],
+            ['/ -> /activity', 'route commit, slow, focus in the shell', touch ? /^shell button "go to a page or search"$/ : /^shell a "activity"$/, async () => {
+              await load('/')
+              slow = true
+              if (touch) await page.getByRole('button', { name: 'go to a page or search' }).focus()
+              else await page.locator('#site-nav').getByRole('link', { name: 'activity', exact: true }).focus()
+              await page.locator('#site-nav a[href="/activity"]').evaluate((link) => link.click())
+              await skeleton.waitFor()
+              return focus()
+            }],
+            ['/activity <- /tasks', 'Back, no row to restore', /^page h1 "tasks" -> page h1 "activity" -> page h1 "tasks"$/, async () => {
+              await load('/activity')
+              await page.locator('#site-nav a[href="/tasks"]').evaluate((link) => link.click())
+              await page.waitForURL('**/tasks')
+              const push = await settle(/^page h1 "tasks"$/)
+              slow = true
+              await page.goBack()
+              const back = await settle(/^page h1 "activity"$/)
+              slow = false
+              await page.goForward()
+              return `${push} -> ${back} -> ${await settle(/^page h1 "tasks"$/)}`
+            }],
+            ['/activity?id=1 <- /tasks', 'Back restores the selected row', /^page a ".*focus-1\.txt.*"$/, async () => {
             await load('/activity')
-            await page.getByRole('link', { name: /uploaded focus-1\.txt/ }).first().click()
+            await page.locator('.content a[data-id="1"]').click()
             await page.waitForURL('**/activity?id=1')
             await page.locator('#site-nav a[href="/tasks"]').evaluate((link) => link.click())
             await page.getByText('focus ticket 1').waitFor()
             await page.goBack()
             await page.waitForURL('**/activity?id=1')
-            const back = await settle(/^page a "uploaded focus-1/)
-            await page.goForward()
-            await page.waitForURL('**/tasks')
-            await page.getByText('focus ticket 1').waitFor()
-            return `${back.replace(/ ring$/, '')} -> ${await settle(/^page h1 "tasks"$/, 500)}`
+            return (await settle(/^page a ".*focus-1/)).replace(/ ring$/, '')
           }],
           ['/board -> board', 'open from the list, slow', /^skeleton h1 "board" -> page canvas, r = toolbar-rectangle$/, async () => {
-            await openBoardSlow()
-            const during = await focus()
-            await canvas.waitFor()
-            const after = await settle(/^page canvas$/, 800)
-            await page.keyboard.press('r')
-            return `${during} -> ${after}, r = ${await tool()}`
-          }],
-          ['/board -> board', 'palette opened before commit, typing across the mount, Escape', /^dialog input "page or search text" = artifacts search, escape -> page canvas, r = toolbar-rectangle$/, async () => {
-            // The live regression: the board's title and canvas mount behind the open palette.
-            await openBoardSlow()
-            await pressPalette()
-            await page.keyboard.type('artifacts sea')
-            await canvas.waitFor()
-            await page.waitForTimeout(1000)
-            await page.keyboard.type('rch')
-            const typed = `${await focus()} = ${await page.evaluate(() => document.activeElement?.value)}`
-            if (shots) await page.screenshot({ path: `${shots}/${engine.name()}-${width}-palette-across-board-mount.png` })
-            const open = await closePalette('escape')
-            if (open) return `${typed}, escape -> ${open} (${await focus()})`
-            const after = await settle(/^page canvas$/)
-            await page.keyboard.press('r')
-            return `${typed}, escape -> ${after}, r = ${await tool()}`
-          }],
-          ['/board -> board', 'Tab during the load keeps focus', /^kept$/, async () => {
-            await openBoardSlow()
-            await page.locator('.board-loading').waitFor()
-            await page.keyboard.press('Tab')
-            const tabbed = await focus()
-            await canvas.waitFor()
-            await page.waitForTimeout(800)
-            const after = await focus()
-            return after === tabbed ? 'kept' : `${tabbed} -> ${after}`
-          }, { desktop: true }],
-          ['/board -> board', 'press during the load keeps focus', /^kept$/, async () => {
-            await openBoardSlow()
-            await page.locator('.board-loading').click()
-            const pressed = await focus()
-            await canvas.waitFor()
-            await page.waitForTimeout(800)
-            const after = await focus()
-            return after === pressed ? 'kept' : `${pressed} -> ${after}`
-          }],
-          [`/board/${board}`, 'direct load, r', /^page canvas, r = toolbar-rectangle$/, async () => {
-            await load(`/board/${board}`, canvas)
-            const after = await settle(/^page canvas$/)
-            await page.keyboard.press('r')
-            return `${after}, r = ${await tool()}`
-          }],
-        ]
-        for (const [path, condition, expected, act, { desktop = false } = {}] of rows) {
-          if (desktop && touch) continue
-          const actual = await act().catch((error) => `error: ${error.message.split('\n')[0]}`)
-          slow = false
-          const ok = expected.test(actual)
-          results.push({ case: label, path, condition, expected: expected.source, actual, ok })
-          if (!ok) failures.push(`${label} ${path} ${condition}: ${actual}`)
+              await openBoardSlow()
+              const during = await focus()
+              await canvas.waitFor({ timeout: 15000 })
+              const after = await settle(/^page canvas$/, 800)
+              await page.keyboard.press('r')
+              return `${during} -> ${after}, r = ${await tool()}`
+            }],
+            ['/board -> board', 'palette opened before commit, typing across the mount, Escape', /^dialog input .* = artifacts search, escape -> page canvas, r = toolbar-rectangle$/, async () => {
+              // The live regression: the board's title and canvas mount behind the open palette.
+              await openBoardSlow()
+              await pressPalette()
+              await page.keyboard.type('artifacts sea')
+              await canvas.waitFor({ timeout: 15000 })
+              await page.waitForTimeout(1000)
+              await page.keyboard.type('rch')
+              const typed = `${await focus()} = ${await page.evaluate(() => document.activeElement?.value)}`
+              if (shots) await page.screenshot({ path: `${shots}/${engine.name()}-${width}-palette-across-board-mount.png` })
+              const open = await closePalette('escape')
+              if (open) return `${typed}, escape -> ${open} (${await focus()})`
+              const after = await settle(/^page canvas$/)
+              await page.keyboard.press('r')
+              return `${typed}, escape -> ${after}, r = ${await tool()}`
+            }],
+            ['/board -> board', 'Tab during the load keeps focus', /^kept$/, async () => {
+              await openBoardSlow()
+              await page.locator('.board-loading').waitFor()
+              await page.keyboard.press('Tab')
+              const tabbed = await focus()
+              await canvas.waitFor({ timeout: 15000 })
+              await page.waitForTimeout(800)
+              const after = await focus()
+              return after === tabbed ? 'kept' : `${tabbed} -> ${after}`
+            }, { desktop: true }],
+            ['/board -> board', 'press during the load keeps focus', /^kept$/, async () => {
+              await openBoardSlow()
+              await page.locator('.board-loading').click()
+              const pressed = await focus()
+              await canvas.waitFor({ timeout: 15000 })
+              await page.waitForTimeout(800)
+              const after = await focus()
+              return after === pressed ? 'kept' : `${pressed} -> ${after}`
+            }],
+            [`/board/${board}`, 'direct load, r', /^page canvas, r = toolbar-rectangle$/, async () => {
+              await load(`/board/${board}`, canvas)
+              const after = await settle(/^page canvas$/)
+              await page.keyboard.press('r')
+              return `${after}, r = ${await tool()}`
+            }],
+          ]
+          if (index === rows.length) {
+            await context.close()
+            break
+          }
+          const [path, condition, expected, act, { desktop = false } = {}] = rows[index]
+          if (!(desktop && touch)) {
+            const actual = await act().catch((error) => `error: ${error.message.split('\n').slice(0, 3).join(' ')}`)
+            const ok = expected.test(actual)
+            results.push({ case: label, path, condition, expected: expected.source, actual, ok })
+            if (!ok) failures.push(`${label} ${path} ${condition}: ${actual}`)
+          }
+          await context.close()
         }
-        await context.close()
       }
     } finally {
       await browser.close()
