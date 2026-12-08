@@ -2,7 +2,7 @@ import { createContext, type FocusEvent, memo, type MouseEvent, type ReactNode, 
 import { useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router'
 import { intentPrefetch, useIntent } from './intentPrefetch'
 import { ResizeHandle } from './AppShell'
-import { Button, Icon, ignoreHotkey, underModal } from './ui'
+import { Button, handledKey, Icon, ignoreHotkey } from './ui'
 import { useListSelection, type ListSelection } from './useListSelection'
 
 export const phone = '(max-width: 700px)'
@@ -17,7 +17,7 @@ let handoff = false
 
 type PrefetchItem = (id: string) => Promise<unknown> | void
 
-type RowProps<T> = { item: T; href?: string; selected: boolean; tabbable: boolean; title: (item: T) => ReactNode; meta: (item: T) => ReactNode; prefetchItem?: PrefetchItem }
+type RowProps<T> = { item: T; href?: string; selected: boolean; current?: boolean; picked?: boolean; tabbable: boolean; title: (item: T) => ReactNode; meta: (item: T) => ReactNode; prefetchItem?: PrefetchItem }
 
 // `?tab=` is the open panel's view. It belongs to the selected row, so choosing another row (or none) drops it.
 export function selectId(params: URLSearchParams, id: string | null) {
@@ -53,6 +53,57 @@ export const stepTo = (open: number, focused: number, step: number, length: numb
   return from < 0 ? 0 : Math.min(Math.max(from + step, 0), length - 1)
 }
 
+export type RowLocator = ReturnType<typeof useRowLocator>
+
+// The one owner of finding a row: every focus path (Back, a closed panel, a row that left the list, show more, j/k, the
+// tab stop) names an item id and finds its row by it.
+function useRowLocator(ids: readonly string[], list: RefObject<HTMLElement | null>) {
+  const row = (id: string) => list.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)
+  // The rows in item order, for ListMore, which focuses the first new row by position.
+  const rows = useMemo(() => () => list.current?.querySelectorAll<HTMLElement>('[data-id]') ?? [], [])
+  // Focuses the item's row and scrolls it into view; `still` keeps the scroll (a restored one). False when it has no row.
+  const focus = (id: string | null | undefined, still = false) => {
+    const target = id ? row(id) : undefined
+    if (!target) return false
+    target.focus({ preventScroll: true })
+    if (!still) target.scrollIntoView({ block: 'nearest' })
+    return true
+  }
+  // The last focused row, and whether focus is still in the list. A focused row that leaves (the feed, a delete) hands
+  // focus to the item that took its place, else the one before it; a list replaced as a whole (no neighbor stays) does not.
+  const [focused, setFocused] = useState<string>()
+  const owns = useRef(false)
+  // A press anywhere but this list's rows moves on from the list, also where it focuses nothing (a button in Safari).
+  useEffect(() => {
+    const press = (event: PointerEvent) => {
+      const target = event.target as Element
+      if (!list.current?.contains(target) || !target.closest('[data-id]')) owns.current = false
+    }
+    window.addEventListener('pointerdown', press, true)
+    return () => window.removeEventListener('pointerdown', press, true)
+  }, [])
+  const before = useRef(ids)
+  useLayoutEffect(() => {
+    const previous = before.current
+    before.current = ids
+    if (focused === undefined || !owns.current || ids.includes(focused)) return
+    const at = previous.indexOf(focused)
+    if (at < 0) return
+    // The last row going leaves focus on the list column, not the page.
+    if (!ids.length) list.current?.focus({ preventScroll: true })
+    else focus([previous[at + 1], previous[at - 1]].find((id) => id !== undefined && ids.includes(id)), true)
+  }, [ids])
+  return {
+    row, rows, focus, focused,
+    onFocus: (event: FocusEvent) => {
+      const id = (event.target as HTMLElement).dataset.id
+      owns.current = id !== undefined
+      if (id !== undefined) setFocused(id)
+    },
+    onBlur: (event: FocusEvent) => { if (event.relatedTarget) owns.current = false },
+  }
+}
+
 const sameFields = (a: object, b: object) => {
   const keys = Object.keys(a)
   return a === b || (keys.length === Object.keys(b).length && keys.every((key) => a[key as keyof object] === b[key as keyof object]))
@@ -62,25 +113,26 @@ const sameFields = (a: object, b: object) => {
 // redraws two rows, not the list. `title` and `meta` must therefore render from the item alone: they
 // are new functions on every page render and are not compared. Rows are plain links (the list follows clicks),
 // because a router link redraws on every URL change.
-const Row = memo(function Row({ item, href, selected, tabbable, title, meta, prefetchItem }: RowProps<{ id: string }>) {
+const Row = memo(function Row({ item, href, selected, current, picked, tabbable, title, meta, prefetchItem }: RowProps<{ id: string }>) {
   const observe = useMemo(() => prefetchItem && intentPrefetch(() => prefetchItem(item.id)), [prefetchItem, item.id])
   const intent = useIntent(observe)
   return (
-    <li className={selected ? 'row selected' : 'row'}>
+    // `current` marks the open row (as in single lists); `picked` marks a multi-selected row. Both can show at once.
+    <li className={`row${current ? ' selected' : ''}${picked ? ' picked' : ''}`}>
       {href === undefined
         ? <button {...intent} type="button" className="list-select-row" data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-pressed={selected}>{title(item)}</button>
-        : <a {...intent} href={href} data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-current={selected || undefined}>{title(item)}</a>}
+        : <a {...intent} href={href} data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-current={current || undefined} aria-description={selected && !current ? 'selected' : undefined}>{title(item)}</a>}
       {meta(item)}
     </li>
   )
-}, (a, b) => a.href === b.href && a.selected === b.selected && a.tabbable === b.tabbable && a.prefetchItem === b.prefetchItem && sameFields(a.item, b.item)) as
+}, (a, b) => a.href === b.href && a.selected === b.selected && a.current === b.current && a.picked === b.picked && a.tabbable === b.tabbable && a.prefetchItem === b.prefetchItem && sameFields(a.item, b.item)) as
   <T extends { id: string }>(props: RowProps<T>) => ReactNode
 
 // A list of single-line rows. Selecting a row opens a peek panel beside it (the list takes the full
 // width until then); on a phone the panel is a full-screen sheet.
 // The selected row is `?id=` in the URL, next to the page's own params. Opening a row with a
 // click adds a history entry; keyboard moves and closing replace it, so history is not flooded.
-// Keys: up/down or j/k move, enter opens the row's href, escape closes the panel.
+// Keys: up/down or j/k move, enter opens the row's href, escape closes the innermost layer (dismissOnEscape).
 // The panel's left edge resizes it (one width for every page). Browser back restores the list's scroll.
 // The list is one tab stop (the selected row, else the last focused one, else the first), so tab goes from the list to the panel.
 // With `group`, consecutive rows with the same group name sit under one sticky heading.
@@ -110,7 +162,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
     const seen = new Set<string>()
     return input.filter(({ id }) => !seen.has(id) && !!seen.add(id))
   }, [input, !!multiple])
-  const order = useMemo(() => multiple ? items.map(({ id }) => id) : [], [items, !!multiple])
+  const ids = useMemo(() => items.map(({ id }) => id), [items])
   const [params, setParams] = useSearchParams()
   const navigate = useNavigate()
   const { pathname, key } = useLocation()
@@ -121,7 +173,8 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   chosen.current = selected
   const root = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
-  const rows = useMemo(() => () => list.current?.querySelectorAll<HTMLElement>('[data-id]') ?? [], [])
+  const locator = useRowLocator(ids, list)
+  const { row } = locator
   const top = useRef(0)
   const side = useRef<HTMLElement>(null)
   const titleId = useId()
@@ -143,10 +196,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
     replace(null)
     return true
   }
-  // The last focused row is the tab stop while no row is open (after a close, or a load moved focus to a new row).
-  const [focused, setFocused] = useState<string>()
-  const row = (id: string) => list.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)
-  const bulk = useListSelection(multiple, order, row)
+  const bulk = useListSelection(multiple, ids, locator)
 
   // Keep the selected row in view; on a phone, move focus into the sheet that now covers the list (the sheet
   // itself, not its close button, so a deep link or a tap shows no focus ring).
@@ -163,14 +213,14 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
       row(selected)?.scrollIntoView({ block: 'nearest' })
       if (onPhone) side.current?.focus({ preventScroll: true })
     } else if (previous && (onPhone || document.activeElement === document.body || document.activeElement === list.current)) {
-      const fallback = backLabel ? list.current?.querySelector<HTMLElement>('[data-id][tabindex="0"]') ?? list.current : null
-      const target = row(previous) ?? backFocus?.current ?? fallback
-      target?.focus()
+      if (locator.focus(previous)) return
+      if (backFocus?.current) backFocus.current.focus()
+      else if (backLabel && !locator.focus(tabbable)) list.current?.focus()
     }
   }, [selected])
   // A list replaced by a new one (a new query) while focus is on a row hands focus to the new list's tab stop.
   useLayoutEffect(() => {
-    if (handoff) list.current?.querySelector<HTMLElement>('[data-id][tabindex="0"]')?.focus({ preventScroll: true })
+    if (handoff) locator.focus(tabbable, true)
     handoff = false
     const column = list.current
     return () => {
@@ -184,17 +234,27 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   useEffect(() => { if (listed) row(chosen.current!)?.scrollIntoView({ block: 'nearest' }) }, [listed])
 
   useEffect(() => {
+    // One Escape closes one layer, innermost first: the multi-selection, then the panel.
+    // Menus, listboxes and dialogs handle the key before this window listener. Panel fields give Escape up; fields elsewhere keep it.
     const dismissOnEscape = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.cancelBubble || event.isComposing || event.keyCode === 229 ||
-          event.metaKey || event.ctrlKey || event.altKey || underModal()) return
-      // Panel fields keep editing keys, not Escape. Other layers get the key before this window listener.
-      if (!side.current?.contains(event.target as HTMLElement) && ignoreHotkey(event)) return
-      if (dismissPanel()) event.preventDefault()
+      if (event.isComposing || event.keyCode === 229 || (side.current?.contains(event.target as Node) ? handledKey(event) : ignoreHotkey(event))) return
+      if (bulk.clear() || dismissPanel()) event.preventDefault()
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') return dismissOnEscape(event)
       const target = event.target as HTMLElement
-      if (listSkips(event, side.current) || multiple || busy) return
+      if (listSkips(event, side.current) || busy) return
+      const step = { ArrowDown: 1, j: 1, ArrowUp: -1, k: -1 }[event.key]
+      if (multiple) {
+        // Keys on the list are bulk.keyDown's. From inside the open panel, j/k show the next row in it, as in single lists.
+        const from = chosen.current ? ids.indexOf(chosen.current) : -1
+        if (!multiple.openOnClick || !step || from < 0 || !side.current?.contains(target)) return
+        event.preventDefault()
+        const next = ids[Math.min(Math.max(from + step, 0), ids.length - 1)]
+        followRow(next)
+        locator.focus(next)
+        return
+      }
       const index = items.findIndex(({ id }) => id === chosen.current)
       if (event.key === 'Enter') {
         const link = target.closest('a, button')
@@ -207,7 +267,6 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
         else navigate(to, { viewTransition: true })
         return
       }
-      const step = { ArrowDown: 1, j: 1, ArrowUp: -1, k: -1 }[event.key]
       if (!step || items.length === 0) return
       event.preventDefault()
       const focused = target instanceof HTMLAnchorElement && list.current?.contains(target) ? items.findIndex(({ id }) => id === target.dataset.id) : -1
@@ -217,7 +276,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
       // Focus follows the selection when it was on a row, so enter opens what is shown. Focus on a control in the panel
       // goes to the row too: the control is replaced with the next item's view, and focus would fall to the body.
       const active = document.activeElement
-      if (list.current?.contains(active) || (active !== side.current && side.current?.contains(active))) row(next.id)?.focus({ preventScroll: true })
+      if (list.current?.contains(active) || (active !== side.current && side.current?.contains(active))) locator.focus(next.id)
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
@@ -245,19 +304,23 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
     const saved = scrolled.get(key)
     if (navigation === 'POP' && saved !== undefined && list.current) {
       list.current.scrollTop = saved
-      if (selected && !(backLabel && window.matchMedia(phone).matches)) row(selected)?.focus({ preventScroll: true })
+      if (selected && !(backLabel && window.matchMedia(phone).matches)) locator.focus(selected, true)
     }
     return () => void scrolled.set(key, top.current)
   }, [key])
 
   // Follow a plain click on a row link in place; modified clicks keep the browser's new tab or window.
+  // The open row again (a click or Enter) adds no history entry.
+  const openRow = (id: string) => { if (id !== selected) setParams(selectId(params, id), { preventScrollReset: true }) }
+  // With the panel open, j/k show the next row in it, as in single lists; the move replaces the history entry.
+  const followRow = (id: string) => { chosen.current = id; replace(id) }
   // While busy the rows are stale: Enter on a focused one does nothing, like a click (the rows take no pointer events).
   const follow = (event: MouseEvent) => {
     if (busy) return event.preventDefault()
     const target = event.target as Element
     if (multiple) {
-      const id = target.closest<HTMLButtonElement>('.list-select-row')?.dataset.id
-      if (id !== undefined && !event.defaultPrevented) bulk.selectMode(event, id)
+      const id = target.closest<HTMLElement>('.rows [data-id]')?.dataset.id
+      if (id !== undefined && !event.defaultPrevented) bulk.selectMode(event, id, () => openRow(id))
       return
     }
     const link = target.closest<HTMLAnchorElement>('a[data-id]')
@@ -268,7 +331,8 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   }
   const select = (id: string) => `${pathname}?${selectId(params, id)}`
 
-  const tabbable = multiple ? bulk.tabbable : listed ? selected : items.some(({ id }) => id === focused) ? focused : items[0]?.id
+  // The last focused row is the tab stop while no row is open (after a close, or a load moved focus to a new row).
+  const tabbable = multiple ? bulk.tabbable : listed ? selected : locator.focused !== undefined && ids.includes(locator.focused) ? locator.focused : ids[0]
   // Like `title` and `meta`, `group` must depend on the item alone: groups are redone only for new items.
   const groups = useMemo(() => {
     const groups: [string, T[]][] = []
@@ -283,25 +347,29 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   return (
     <div ref={root} className={selected ? 'list-detail open' : 'list-detail'}>
       <div ref={list} className="list-column" tabIndex={-1} onClick={follow} aria-busy={busy || undefined}
-        onFocus={multiple ? bulk.onFocus : (event) => { const { id } = (event.target as HTMLElement).dataset; if (id) setFocused(id) }} onBlur={multiple ? bulk.onBlur : undefined}
-        onKeyDown={multiple ? (event) => bulk.keyDown(event, (id) => setParams(selectId(params, id), { preventScrollReset: true })) : undefined} onScroll={(event) => { top.current = event.currentTarget.scrollTop }}>
+        onFocus={locator.onFocus} onBlur={locator.onBlur}
+        onPointerDown={bulk.onPointerDown} onPointerMove={bulk.onPointerMove} onPointerUp={bulk.stopPress}
+        onPointerCancel={bulk.stopPress} onContextMenu={bulk.onContextMenu}
+        onKeyDown={multiple ? (event) => bulk.keyDown(event, openRow, multiple.openOnClick && chosen.current ? followRow : undefined) : undefined} onScroll={(event) => { top.current = event.currentTarget.scrollTop }}>
         {toolbar}
-        {bulk.bar}
+        {!multiple?.openOnClick && bulk.bar}
         {groups.map(([name, rows], index) => (
           <section key={index}>
             {group && <h2 className="group-label">{name}</h2>}
             {/* While busy the rows take no pointer events, so a press lands here: keep focus where it was. */}
             <ul className="rows" onMouseDown={busy ? (event) => event.preventDefault() : undefined}>
               {rows.map((item) => (
-                <Row key={item.id} item={item} href={multiple ? undefined : link?.(item) ?? select(item.id)}
-                  selected={bulk.ids ? bulk.ids.has(item.id) : item.id === selected}
+                <Row key={item.id} item={item} href={multiple && !multiple.openOnClick ? undefined : link?.(item) ?? select(item.id)}
+                  selected={bulk.ids ? bulk.ids.has(item.id) : item.id === selected} current={item.id === selected} picked={bulk.ids?.has(item.id)}
                   tabbable={item.id === tabbable} title={title} meta={meta} prefetchItem={prefetchItem} />
               ))}
             </ul>
           </section>
         ))}
-        <ListRows value={rows}>{children}</ListRows>
+        <ListRows value={locator.rows}>{children}</ListRows>
       </div>
+      {/* A list whose rows open on click keeps its bar under the list (style.css), so it never covers a row or the scroll end. */}
+      {multiple?.openOnClick && bulk.bar}
       {selected && (
         <ResizeHandle name="panel" label="resize preview" edge="left" min={320}
           max={() => (root.current?.clientWidth ?? 0) * (window.matchMedia(overlay).matches ? 0.85 : 0.6)} column={() => side.current} />

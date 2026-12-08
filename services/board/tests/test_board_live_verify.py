@@ -13,7 +13,7 @@ import pytest
 from httpx2 import AsyncByteStream, AsyncClient, MockTransport, Response
 from test_board_release import DRIVER
 
-READY = "board startup ready: orphan_cleanup=2 schema=v2 integrity=ok foreign_keys=ok"
+READY = "board startup ready: orphan_cleanup=2 schema=v3 integrity=ok foreign_keys=ok"
 SECRET = "PRIVATE_BOARD_TITLE"
 PRESENCE = "prs_" + "x" * 32
 BOARDS = [f"{index:032x}" for index in range(1, 52)]

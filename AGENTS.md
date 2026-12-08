@@ -82,6 +82,7 @@ tests and checks that start Caddy use `nm_platform.scratch.scratch_gateway`: it 
 - check from deploy: `bin/nm status`. from a tailnet client: `curl https://<machine>.<tailnet>.ts.net/`, replacing the placeholders.
 - rollback: from deploy, `git checkout --detach <previous-sha> && bin/nm up`. if rolling back removes a service, run `bin/nm down <name>` before changing revisions.
 - the artifacts rollback floor is the merge commit of the artifact trash release (PR #151); until it ships, the floor is `af58a0e`. never roll back below the floor: older code does not match the artifacts schema. forward-fix instead.
+- the board rollback floor is `ce793a4` (board trash release). never roll back below it: older code does not accept the board trash schema. forward-fix instead.
 - stop: `bin/nm unexpose` resets the entire host's Serve configuration, removing the gateway, hosted Achilles, and pages mappings together. `bin/nm expose` restores all three from the same settings. use `bin/nm down` separately to stop neenmachine processes. neither exposure command starts or stops hosted Achilles.
 - after an approved exposure change, run `bin/nm doctor` from deploy. verify the gateway, hosted Achilles, and an approved published pages URL from a tailnet client; verify the pages upstream receives no Tailscale identity headers. testing reset and restoration interrupts all three endpoints and needs separate approval.
 
@@ -152,6 +153,8 @@ curl -fsS "$api/limits"
 ```
 
 artifacts startup requires `NM_PAGES_ORIGIN=https://<machine>.<tailnet>.ts.net:10000` with no trailing slash. publish a built ZIP or folder with `index.html` at its root; a standalone `.html` or `.htm` becomes `index.html`. use relative asset paths. authored `<base>`, root-absolute paths, server router fallback, and direct relative classic or module workers are unsupported. do not use external APIs, forms, frames, popups (`target="_blank"` links do nothing), or persistent storage. limits: one file (and the uploaded ZIP) at most 100 MiB, one bundle at most 250 MiB, at most 2,000 files. only script and stylesheet loads from jsdelivr, unpkg, cdnjs, and esm.sh are allowed outside the pages origin.
+
+publish refuses a blank `index.html` and a cut-off PNG or JPEG cover. the page title is the typed title, else `page.json` `title`, else the HTML `<title>`, else the file name.
 
 for a worker, resolve its module and assets against the document URL before passing them to a blob **classic** worker. do not set `{ type: 'module' }` on the worker:
 

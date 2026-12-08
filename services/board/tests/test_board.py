@@ -11,6 +11,7 @@ from pathlib import Path
 import nm_core.db
 import pytest
 from fastapi.testclient import TestClient
+from nm_core import runs
 from nm_core.manifest import discover
 from nm_svc_board import bun, layout, migration, render, storage
 from nm_svc_board.app import app
@@ -805,7 +806,7 @@ def test_canonical_surface_and_schema(client, monkeypatch):
             for r in db.execute(
                 "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'"
             )
-        } == set(storage.ELEMENT_TABLES)
+        } - set(runs.SCHEMA_OBJECTS) == set(storage.ELEMENT_TABLES)
 
 
 @pytest.mark.parametrize(
@@ -826,6 +827,63 @@ def test_bounded_json(client, body, media, status, code):
     assert (response.status_code, response.json()["code"]) == (status, code)
     assert response.headers["cache-control"] == "no-store"
     assert client.get(API).json()["total"] == 0
+
+
+def test_rename_updates_title_and_keeps_revision(client):
+    board = create(client, "old name")
+    path = f"{API}/{board['id']}"
+    client.post(path + "/apply", json=batch([rectangle()]))
+    other = create(client, "newer board")
+    renamed = client.patch(
+        path,
+        json={"title": "  new name  "},
+        headers={"tailscale-user-login": "owner"},
+    )
+    assert renamed.status_code == 200, renamed.text
+    body = renamed.json()
+    assert set(body) == {"id", "title", "revision", "updated_at"}
+    assert (body["id"], body["title"], body["revision"]) == (board["id"], "new name", 1)
+    assert body["updated_at"] > other["updated_at"]
+    assert client.get(API).json()["items"][0] == body
+    assert client.get(path + "/read").json()["title"] == "new name"
+    assert len(client.get(path + "/history").json()["items"]) == 1
+    with storage._transaction() as db:
+        row = db.execute(
+            "SELECT updated_by, updated_login FROM boards WHERE id=?", (board["id"],)
+        ).fetchone()
+    assert tuple(row) == ("owner", "owner")
+
+
+@pytest.mark.parametrize(
+    ("body", "media", "status", "code"),
+    [
+        (b'{"title":"   "}', "application/json", 422, "invalid_request"),
+        (
+            b'{"title":"' + b"x" * 201 + b'"}',
+            "application/json",
+            422,
+            "invalid_request",
+        ),
+        (b'{"title":"\\ud800"}', "application/json", 422, "invalid_request"),
+        (b'{"title":"ok","extra":1}', "application/json", 422, "invalid_request"),
+        (b'{"title":1}', "application/json", 422, "invalid_request"),
+        (b"{}", "application/json", 422, "invalid_request"),
+        (b'{"title":"ok"}', "text/plain", 415, "unsupported_media_type"),
+    ],
+)
+def test_rename_rejects_invalid_titles(client, body, media, status, code):
+    board = create(client, "kept")
+    response = client.patch(
+        f"{API}/{board['id']}", content=body, headers={"content-type": media}
+    )
+    assert (response.status_code, response.json()["code"]) == (status, code)
+    assert client.get(API).json()["items"][0]["title"] == "kept"
+
+
+def test_rename_unknown_board(client):
+    response = client.patch(f"{API}/missing", json={"title": "x"})
+    assert response.status_code == 404
+    assert response.json()["code"] == "board_not_found"
 
 
 @pytest.mark.parametrize(

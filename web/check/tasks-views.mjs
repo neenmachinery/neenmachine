@@ -146,7 +146,9 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       await item(whileAway.name).waitFor()
       assert.equal(await item(long).count(), 0)
       assert.equal(viewReads(), beforeReturn + 1, `${mode}: one saved-view read on return`)
-      await press(trigger)
+      // A press on the trigger of the open menu lands on the menu's dismiss layer, which closes it.
+      const box = await trigger.boundingBox()
+      await (touch ? page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2) : page.mouse.click(box.x + box.width / 2, box.y + box.height / 2))
       await menu.waitFor({ state: 'hidden' })
       tk('view', 'edit', createdByTk.id, '--name', long)
 

@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 from nm_svc_artifacts.app import app
 from nm_svc_artifacts.page_manifest import SNIFF_BYTES, raster_type
-from nm_svc_artifacts.pages import PagePublisher
+from nm_svc_artifacts.pages import EMPTY_INDEX, PagePublisher
 
 _FILES = "/artifacts/api/files"
 _FOLDERS = "/artifacts/api/folders"
@@ -488,8 +488,8 @@ _NO_METADATA = {
     "source_ticket": None,
     "cover_url": None,
 }
-_PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 24
-_JPEG = b"\xff\xd8\xff\xe0" + b"\0" * 24
+_PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 24 + b"\0\0\0\0IEND\xaeB`\x82"
+_JPEG = b"\xff\xd8\xff\xe0" + b"\0" * 24 + b"\xff\xd9"
 
 
 def manifest(**fields):
@@ -583,10 +583,61 @@ def test_page_json_metadata_cover_and_replace(artifacts):
 
 def test_explicit_title_wins_over_page_json(artifacts):
     client, _ = artifacts
-    files = {"file": page_zip(("index.html", b"x"), ("page.json", manifest(title="M")))}
+    files = {
+        "file": page_zip(
+            ("index.html", b"<title>T</title>"), ("page.json", manifest(title="M"))
+        )
+    }
     explicit = client.post(_PAGES, data={"title": "Explicit"}, files=files)
     assert explicit.json()["title"] == "Explicit"
     assert client.post(_PAGES, files=files).json()["title"] == "M"
+
+
+def test_source_publication_title_fallback(artifacts):
+    # An explicit title wins, then the page.json title, then the source name without .html.
+    client, _ = artifacts
+
+    def folder(name, *files):
+        id = client.post(_FOLDERS, json={"name": name}).json()["id"]
+        for filename, data in files:
+            file = upload(client, filename, data)["id"]
+            assert (
+                client.patch(f"{_FILES}/{file}", json={"folder_id": id}).status_code
+                == 200
+            )
+        return id
+
+    cases = [
+        (
+            "from-artifact",
+            {"artifact_id": upload(client, "notes-on-heaps.HTML", b"x")["id"]},
+            "notes-on-heaps",
+        ),
+        (
+            "from-folder",
+            {"folder_id": folder("graph-course", ("index.html", b"x"))},
+            "graph-course",
+        ),
+        (
+            "from-folder",
+            {
+                "folder_id": folder(
+                    "named", ("index.html", b"x"), ("page.json", manifest(title="M"))
+                )
+            },
+            "M",
+        ),
+    ]
+    for form, payload, expected in cases:
+        derived = client.post(f"{_PAGES}/{form}", json=payload)
+        assert derived.status_code == 201, derived.text
+        assert derived.json()["title"] == expected
+        assert (
+            client.post(f"{_PAGES}/{form}", json=payload | {"title": "E"}).json()[
+                "title"
+            ]
+            == "E"
+        )
 
 
 @pytest.mark.parametrize(
@@ -597,9 +648,21 @@ def test_explicit_title_wins_over_page_json(artifacts):
             (("page.json", manifest(cover="fake.png")), ("fake.png", b"<html>")),
             "not image/png",
         ),
+        (
+            (("page.json", manifest(cover="cut.png")), ("cut.png", _PNG[:-12])),
+            "image end marker (cut off",
+        ),
+        (
+            (("page.json", manifest(cover="cut.jpg")), ("cut.jpg", _JPEG[:-2])),
+            "image end marker (cut off",
+        ),
         ((("page.json", manifest(cover="../secret.png")),), "relative path"),
         ((("page.json", manifest(cover="/poster.png")),), "relative path"),
         ((("page.json", manifest(cover="gone.png")),), "not in the bundle"),
+        (
+            (("page.json", manifest(cover="a" * 300 + ".png")),),
+            f"cover {'a' * 64!r} is not in the bundle",
+        ),
         ((("page.json", manifest(extra=1)),), "unknown key 'extra'"),
         ((("page.json", manifest(kind="movie")),), "kind must be one of"),
         ((("page.json", manifest(tags=[f"t{i}" for i in range(13)])),), "at most 12"),
@@ -708,6 +771,17 @@ def test_multipart_publication_replaces_and_revokes(artifacts):
         ("report.HtM", b"htm", "report"),
         ("report.ZIP", page_zip(("index.html", b"zip"))[1], "report"),
         (".html", b"html", ".html"),
+        # A <title> names the page before the file name does.
+        (
+            "notes.html",
+            b"<!doctype html><head><title>\n Scratch  &amp; notes </title>",
+            "Scratch & notes",
+        ),
+        ("notes.html", b"<title> </title><h1>x</h1>", "notes"),
+        ("notes.html", b"<svg><title>icon</title></svg><title>later</title>", "later"),
+        ("notes.html", b"<title>a</title><title>b</title>", "a"),
+        ("long.html", b"<title>" + b"a" * 300 + b"</title>", "a" * 200),
+        ("site.zip", page_zip(("index.html", b"<title>Site</title>"))[1], "Site"),
     ],
 )
 def test_multipart_publication_default_title(artifacts, filename, data, expected):
@@ -716,6 +790,16 @@ def test_multipart_publication_default_title(artifacts, filename, data, expected
     assert response.status_code == 201, response.text
     assert response.json()["title"] == expected
     assert client.get(_FILES).json()["items"] == []
+
+
+@pytest.mark.parametrize("blank", [b"", b" \r\n\t "])
+def test_blank_index_html_is_refused_with_a_fix(artifacts, blank):
+    client, _ = artifacts
+    for upload_ in (("empty.html", blank), page_zip(("index.html", blank))):
+        response = client.post(_PAGES, files={"file": upload_})
+        assert response.status_code == 422, response.text
+        assert response.json()["detail"] == EMPTY_INDEX
+    assert client.get(_PAGES).json() == []
 
 
 def test_publish_and_replace_from_sources_survive_source_move_and_delete(artifacts):

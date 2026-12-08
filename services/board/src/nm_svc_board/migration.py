@@ -8,6 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal, TypedDict
 
+from nm_core import runs
 from nm_core.db import transaction
 
 from . import storage
@@ -113,6 +114,8 @@ def _schema(db):
         for kind, name, table, sql in db.execute(
             "SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'"
         )
+        # nm_core scheduler receipts live in every service db; they are not board schema.
+        if name not in runs.SCHEMA_OBJECTS
     }
 
 
@@ -125,7 +128,9 @@ def _known():
         staging = _schema(db)
     with closing(sqlite3.connect(":memory:")) as db:
         _run(db, storage.ELEMENT_SCHEMA)
-        return v1, staging, _schema(db)
+        v2 = _schema(db)
+        _run(db, storage.TRASH_SCHEMA)
+        return v1, staging, v2, _schema(db)
 
 
 def _install(db):
@@ -357,9 +362,15 @@ def _check_foreign_keys(db):
         raise _failed("foreign_keys")
 
 
-def _verify_v2(db, v2):
-    if _schema(db) != v2:
-        raise _failed("installed schema did not match v2")
+def _install_v3(db, v3):
+    """The v2->v3 step: add trash exactly as storage.TRASH_SCHEMA, never a rewritten table."""
+    _run(db, storage.TRASH_SCHEMA)
+    if _schema(db) != v3:
+        raise _failed("installed schema did not match v3")
+    _verify_integrity(db)
+
+
+def _verify_integrity(db):
     if [row[0] for row in db.execute("PRAGMA integrity_check")] != ["ok"]:
         raise _failed("integrity_check")
     _check_foreign_keys(db)
@@ -367,17 +378,17 @@ def _verify_v2(db, v2):
 
 def migrate(*, database: Path | None = None) -> list[OrphanHistory]:
     """Install the canonical schema and return the orphan keys removed by this run."""
-    v1, staged, v2 = _known()
+    v1, staged, v2, v3 = _known()
     with closing(storage._connection(database)) as db:
         with transaction(db):
             token = db.execute("PRAGMA data_version").fetchone()[0]
             schema = _schema(db)
-            if schema == v2:
-                _verify_v2(db, v2)
+            if schema == v3:
+                _verify_integrity(db)
                 return []
-            if schema not in (set(), v1, staged):
+            if schema not in (set(), v1, staged, v2):
                 raise _failed("unrecognized board database schema")
-            if schema:
+            if schema and schema != v2:
                 # Reject the cap before writing even the separately committed staging tables.
                 _orphan_history(db)
                 boards = db.execute("SELECT * FROM boards ORDER BY id").fetchall()
@@ -390,11 +401,12 @@ def migrate(*, database: Path | None = None) -> list[OrphanHistory]:
             if db.execute("PRAGMA data_version").fetchone()[0] != token:
                 raise _failed("board database changed during migration")
 
-        if not schema:
+        if schema in (set(), v2):
             with transaction(db, write=True):
                 recheck()
-                _run(db, storage.ELEMENT_SCHEMA)
-                _verify_v2(db, v2)
+                if not schema:
+                    _run(db, storage.ELEMENT_SCHEMA)
+                _install_v3(db, v3)
             return []
         scenes = {row["id"]: _convert(row) for row in boards}
         with transaction(db, write=True):
@@ -409,5 +421,5 @@ def migrate(*, database: Path | None = None) -> list[OrphanHistory]:
             # Check remaining legacy relationships before dropping any legacy table.
             _check_foreign_keys(db)
             _install(db)
-            _verify_v2(db, v2)
+            _install_v3(db, v3)
         return cleanup

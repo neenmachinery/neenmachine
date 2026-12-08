@@ -3,18 +3,18 @@ import { useLocation } from 'react-router'
 import { draftKey, readSessionDraft, useDraftBlocker, useDraftUnload, useSessionDraft } from '../sessionDraft'
 
 type DraftFields = {
-  kind: '' | 'upload' | 'artifact' | 'folder'
+  kind: 'upload' | 'artifact' | 'folder'
   source: string
   name: string
   title: string
-  step: 1 | 2 | 3
+  step: 1 | 2
   awaitingResult?: boolean
 }
 
 export function publicationFields({ kind, source, name, title, step, awaitingResult }: Record<string, unknown>): DraftFields | undefined {
-  if ((kind === '' || kind === 'upload' || kind === 'artifact' || kind === 'folder') &&
+  if ((kind === 'upload' || kind === 'artifact' || kind === 'folder') &&
     typeof source === 'string' && typeof name === 'string' && typeof title === 'string' &&
-    (step === 1 || step === 2 || step === 3) && (awaitingResult === undefined || typeof awaitingResult === 'boolean')) {
+    (step === 1 || step === 2) && (awaitingResult === undefined || typeof awaitingResult === 'boolean')) {
     return { kind, source, name, title, step, awaitingResult }
   }
 }

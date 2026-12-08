@@ -7,10 +7,15 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from nm_core import runs
+from nm_core.manifest import load_manifest
+from nm_core.runs import Runs
 from nm_svc_board import collaboration, migration, storage
 from nm_svc_board.app import app
 from nm_svc_board.model import BoardError
 from test_board import frame, rectangle, text
+
+SERVICE = Path(__file__).resolve().parents[1]
 from test_collaboration import AGENT, HUMAN, bound, no_write_io  # noqa: F401
 
 
@@ -200,7 +205,7 @@ def test_migration_matrix_preserves_elements_urls_history_and_renders(v1, monkey
             for row in db.execute(
                 "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'"
             )
-        } == set(storage.ELEMENT_TABLES)
+        } - set(runs.SCHEMA_OBJECTS) == set(storage.ELEMENT_TABLES)
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
     after = contents(storage.ELEMENT_TABLES)
     migration.migrate()
@@ -330,7 +335,7 @@ def test_unknown_and_mixed_schemas_fail_closed(v1, extra):
         assert migration._schema(db) == schema
 
 
-def test_v1_initializes_only_v1_and_v2_schema_is_noop(v1):
+def test_v1_initializes_only_v1_and_v3_schema_is_noop(v1):
     with closing(storage._connection()) as db:
         assert migration._schema(db) == migration._known()[0]
     migration.migrate()
@@ -428,14 +433,14 @@ def test_preexisting_orphan_history(v1, count, capsys, monkeypatch):
         (board_id, "board created"),
     ]
     with closing(storage._connection()) as db:
-        assert migration._schema(db) == migration._known()[2]
+        assert migration._schema(db) == migration._known()[3]
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
     assert migration.migrate() == []
     assert contents(storage.ELEMENT_TABLES) == after
 
 
 @pytest.mark.parametrize(
-    "failure", ("installed schema did not match v2", "integrity_check", "foreign_keys")
+    "failure", ("installed schema did not match v3", "integrity_check", "foreign_keys")
 )
 def test_startup_rolls_back_cutover_on_verification_failure(
     v1, monkeypatch, capsys, failure
@@ -451,7 +456,7 @@ def test_startup_rolls_back_cutover_on_verification_failure(
             "cleanup must precede installation"
         )
         install(db)
-        if failure == "installed schema did not match v2":
+        if failure == "installed schema did not match v3":
             db.execute("DROP INDEX board_operations_board_cursor")
         elif failure == "integrity_check":
             db.execute("PRAGMA ignore_check_constraints = ON")
@@ -491,7 +496,7 @@ def test_startup_refuses_invalid_v2(v1, capsys, failure):
     assert capsys.readouterr() == ("", "")
 
 
-def test_startup_logs_v1_cleanup_and_v2_noop_before_serving(v1, monkeypatch, capsys):
+def test_startup_logs_v1_cleanup_and_v3_noop_before_serving(v1, monkeypatch, capsys):
     board_id = old_board()
     seed_orphans(2)
     connect = storage._connection
@@ -511,7 +516,7 @@ def test_startup_logs_v1_cleanup_and_v2_noop_before_serving(v1, monkeypatch, cap
                 assert capsys.readouterr() == ("", "")
                 log = (Path(os.environ["NM_LOG_DIR"]) / "board.log").read_text()
                 assert json.loads(log.splitlines()[-1])["message"] == (
-                    f"board startup ready: orphan_cleanup={count} schema=v2 integrity=ok foreign_keys=ok"
+                    f"board startup ready: orphan_cleanup={count} schema=v3 integrity=ok foreign_keys=ok"
                 )
                 assert observer.execute("PRAGMA foreign_key_check").fetchall() == []
                 assert (
@@ -572,13 +577,74 @@ def test_board_connections_enforce_foreign_keys(v1):
             db.execute("DELETE FROM board_elements WHERE element_id='new'")
 
 
-def test_empty_database_startup_installs_verified_v2(capsys):
+def test_empty_database_startup_installs_verified_v3(capsys):
     with TestClient(app) as client:
         with closing(storage._connection()) as db:
-            assert migration._schema(db) == migration._known()[2]
+            assert migration._schema(db) == migration._known()[3]
         assert capsys.readouterr() == ("", "")
         log = (Path(os.environ["NM_LOG_DIR"]) / "board.log").read_text()
         assert json.loads(log.splitlines()[-1])["message"] == (
-            "board startup ready: orphan_cleanup=0 schema=v2 integrity=ok foreign_keys=ok"
+            "board startup ready: orphan_cleanup=0 schema=v3 integrity=ok foreign_keys=ok"
         )
         assert client.get("/board/healthz").status_code == 200
+
+
+def v2_board():
+    """A v2 database (the #244 release before trash) holding one board."""
+    with storage._transaction(write=True) as db:
+        migration._run(db, storage.ELEMENT_SCHEMA)
+        assert migration._schema(db) == migration._known()[2]
+        board_id, now = uuid4().hex, storage._now()
+        storage._insert(
+            db,
+            "boards",
+            {
+                "id": board_id,
+                "title": "kept",
+                "revision": 0,
+                "created_at": now,
+                "updated_at": now,
+                "created_by": HUMAN.name,
+                "updated_by": HUMAN.name,
+            },
+        )
+    return board_id
+
+
+def test_startup_steps_v2_to_exact_v3_once(capsys):
+    board = v2_board()
+    with closing(storage._connection()) as observer:
+        with TestClient(app) as client:
+            log = (Path(os.environ["NM_LOG_DIR"]) / "board.log").read_text()
+            assert json.loads(log.splitlines()[-1])["message"] == (
+                "board startup ready: orphan_cleanup=0 schema=v3 integrity=ok foreign_keys=ok"
+            )
+            read = client.get(f"/board/api/boards/{board}/read").json()
+            assert (read["id"], read["title"], read["revision"]) == (board, "kept", 0)
+        # The accepted v3 shape is exactly ELEMENT_SCHEMA then TRASH_SCHEMA.
+        assert migration._schema(observer) == migration._known()[3]
+        token = observer.execute("PRAGMA data_version").fetchone()[0]
+        with TestClient(app):
+            pass
+        assert observer.execute("PRAGMA data_version").fetchone()[0] == token
+    assert capsys.readouterr() == ("", "")
+
+
+def test_v3_tolerates_only_nm_core_run_tables(capsys):
+    board = v2_board()
+    migration.migrate()
+    # The real scheduler receipts nm_core creates in every service database.
+    Runs(load_manifest(SERVICE / "service.toml")).reconcile_interrupted()
+    with closing(storage._connection()) as db:
+        names = {row[0] for row in db.execute("SELECT name FROM sqlite_schema")}
+    assert set(runs.SCHEMA_OBJECTS) <= names
+    with TestClient(app) as client:
+        assert client.get(f"/board/api/boards/{board}/read").status_code == 200
+    with storage._transaction(write=True) as db:
+        db.execute("CREATE TABLE mystery (id TEXT)")
+    with (
+        pytest.raises(BoardError, match="^unrecognized board database schema$"),
+        TestClient(app),
+    ):
+        pytest.fail("lifespan yielded with an unknown table")
+    assert capsys.readouterr() == ("", "")

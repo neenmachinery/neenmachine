@@ -10,7 +10,7 @@
 /* Shown only while focused: a way out right before the page's frame. It sits over the bar's title, so it covers
    neither the page nor a control a pointer could mean to press. */
 .page-reader-skip:not(:focus) { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); border: 0; }
-.page-reader-skip:focus { position: absolute; z-index: 2; top: 6px; left: 50%; translate: -50% 0; background: var(--bg-pop); }
+.page-reader-skip:focus { position: absolute; z-index: var(--layer-header); top: 6px; left: 50%; translate: -50% 0; background: var(--bg-pop); }
 .page-reader-note { display: grid; gap: 2px; max-width: 16rem; }
 .page-reader-note > strong { color: var(--fg); font-weight: 500; }
 .page-reader-link { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: all; -webkit-user-select: all; }

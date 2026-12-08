@@ -1233,3 +1233,23 @@ def test_two_connections_bulk_edit_vs_project_delete(
             "SELECT count(*) FROM tickets WHERE trash_batch_id IS NOT ?",
             (deleted["id"],),
         ).fetchone() == (0,)
+
+
+def test_bulk_edit_200_tickets_commits_all_versions_and_changes(client, database):
+    create_project(client)
+    tickets = [create_ticket(client, status="todo") for _ in range(200)]
+    before = len(task_changes(database))
+    changed = bulk(
+        client, [(row["key"], row["version"]) for row in tickets], status="done"
+    )
+    assert len(changed["items"]) == 200
+    assert all(item["outcome"] == "updated" for item in changed["items"])
+    assert {row["ticket"]["id"] for row in changed["items"]} == {
+        row["id"] for row in tickets
+    }
+    assert {
+        (row["ticket"]["version"], row["ticket"]["status"]) for row in changed["items"]
+    } == {(2, "done")}
+    assert set(task_changes(database)[before:]) == {
+        (row["id"], "update", 2) for row in tickets
+    }

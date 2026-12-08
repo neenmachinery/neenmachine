@@ -5,7 +5,7 @@ import * as api from './boardApi'
 import { changedIds, closure, equal, hydrate, projectScene, validateRelationships, type Elements } from '../boardScene'
 
 type Baseline = { cursor: number; revision: number; order: string[]; elements: Elements; revisions: Map<string, number> }
-type Transport = 'loading' | 'live' | 'reconnecting' | 'disconnected' | 'resync' | 'error'
+type Transport = 'loading' | 'live' | 'reconnecting' | 'disconnected' | 'resync' | 'error' | 'trashed'
 type Status = {
   transport: Transport; title: string; revision: number; empty: boolean; ready: boolean
   peers: api.Presence[]; saving: boolean; dirty: boolean; issue?: string; conflict: api.Change[]; deletedConflict?: string
@@ -225,6 +225,14 @@ export class BoardSession {
     if (this.localWrite?.waiting) { this.localWrite = undefined; this.publish({ saving: false }) }
     this.endPresence()
   }
+  // Another tab or an agent moved the board to trash: every route now refuses it, so stop and say so.
+  private trashed(e: unknown) {
+    if (!api.isTrashed(e)) return false
+    this.stop()
+    // A rename still waiting for its reply was never saved, so the trashed state names the board by its saved title.
+    this.publish({ transport: 'trashed', saving: false, title: this.renames ? this.savedTitle : this.state.title })
+    return true
+  }
   private endPresence() {
     const id = this.self
     this.self = undefined
@@ -251,15 +259,17 @@ export class BoardSession {
           if (frame.type === 'snapshot') {
             if (attached) throw new Error('unexpected watch snapshot')
             attached = true
+            this.publish({ title: frame.title })
             this.replacePeers(frame.presence)
             if (fresh) {
               this.reading = true
-              sceneRead = this.refreshScene(link.signal, frame.cursor).catch(e => { if (!link.signal.aborted) { this.lastError = message(e); link.abort() } })
+              sceneRead = this.refreshScene(link.signal, frame.cursor).catch(e => { if (!link.signal.aborted && !this.trashed(e)) { this.lastError = message(e); link.abort() } })
             } else this.live()
             elapsed = 0; latency = 200
           } else {
             if (!attached) throw new Error('watch did not attach')
-            if (frame.type === 'presence') {
+            if (frame.type === 'title') this.publish({ title: frame.title })
+            else if (frame.type === 'presence') {
               const id = frame.presence.presence_id
               if (frame.generation <= (this.generation.get(id) ?? 0)) return
               this.generation.set(id, frame.generation)
@@ -274,7 +284,7 @@ export class BoardSession {
           }
         })
       } catch (e) {
-        if (signal.aborted) return
+        if (signal.aborted || this.trashed(e)) return
         if (e instanceof api.BoardFailure && e.status === 404) {
           if (e.code === 'presence_expired') { this.endPresence(); fresh = true }
           else { this.publish({ transport: 'error', issue: e.message }); return }
@@ -398,6 +408,24 @@ export class BoardSession {
       void api.updatePresence(this.board, p, this.focus, this.target, signal).catch(() => {})
     }, 100)
   }
+  private renames = 0
+  private savedTitle = ''
+  rename = async (title: string) => {
+    const previous = this.state.title
+    if (!this.renames++) this.savedTitle = previous
+    this.publish({ title })
+    try {
+      const saved = (await api.renameBoard(this.board, title)).title
+      if (this.state.title === title) this.publish({ title: saved }) // a newer title (a live frame) wins over a slow reply
+    }
+    catch (e) {
+      // A board in trash refuses the rename: the editor shows the one trashed state, not a rename error.
+      if (this.trashed(e)) return
+      if (this.state.title === title) this.publish({ title: previous })
+      throw e
+    }
+    finally { this.renames-- }
+  }
   notice = (issue: string) => this.publish({ issue })
   dismiss = () => this.publish({ issue: undefined })
   private schedule() {
@@ -406,8 +434,22 @@ export class BoardSession {
     this.saveTimer = setTimeout(() => {
       try { this.drain() } catch (e) { this.lastError = message(e); this.stream?.abort(); return }
       void this.save()
-    }, this.state.dirty ? 350 : 0)
+    }, this.state.dirty && !this.flushing ? 350 : 0)
   }
+  private flushing = false
+  // Saves the draft at once. True when the server holds every edit; false when a save cannot finish (conflict, failure, offline).
+  flush = () => new Promise<boolean>(resolve => {
+    this.flushing = true
+    const done = (saved: boolean) => { this.flushing = false; unsubscribe(); clearTimeout(timer); resolve(saved) }
+    const check = () => {
+      if (!this.state.dirty && !this.state.saving) done(true)
+      else if (this.state.conflict.length || this.deferred || this.state.transport !== 'live') done(false)
+    }
+    const unsubscribe = this.subscribe(check)
+    const timer = setTimeout(() => done(false), 10_000)
+    check()
+    if (this.flushing) this.schedule()
+  })
   private async save() {
     if (this.gesture || this.busy || this.deferred || this.state.transport !== 'live' || !this.base || !this.draft || this.state.conflict.length || this.localWrite || !this.state.dirty || !this.life) return
     const desired = this.draft
@@ -429,7 +471,7 @@ export class BoardSession {
       pending.cursor = ack.cursor
       pending.waiting = false
     } catch (e) {
-      if (signal.aborted) return
+      if (signal.aborted || this.trashed(e)) return
       this.localWrite = undefined
       const changes = e instanceof api.BoardFailure ? e.changes : []
       this.deferred = true
@@ -476,7 +518,7 @@ export class BoardSession {
     try {
       const result = await api.history(this.board, more ? this.state.historyNext : null, signal)
       if (!signal.aborted) this.publish({ history: more ? [...this.state.history, ...result.items] : result.items, historyNext: result.next_before })
-    } catch (e) { if (!signal.aborted) this.publish({ historyError: { message: message(e), older: more } }) }
+    } catch (e) { if (!signal.aborted && !this.trashed(e)) this.publish({ historyError: { message: message(e), older: more } }) }
     finally { if (!signal.aborted) this.publish({ historyLoading: false }) }
   }
   undoOperation = async (id: string) => {

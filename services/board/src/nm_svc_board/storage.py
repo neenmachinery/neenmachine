@@ -44,15 +44,27 @@ def _insert(db: sqlite3.Connection, table: str, values: dict) -> sqlite3.Cursor:
     )
 
 
-def _board(db: sqlite3.Connection, board_id: str) -> sqlite3.Row:
+def _board(db: sqlite3.Connection, board_id: str) -> dict:
+    """The one gate for per-board routes: missing is 404, trashed is 410."""
     row = db.execute(
-        "SELECT id,title,revision,created_at,updated_at,created_by,created_login,updated_by,updated_login "
-        "FROM boards WHERE id = ?",
+        "SELECT id,title,revision,created_at,updated_at,created_by,created_login,updated_by,updated_login,"
+        "deleted_at FROM boards WHERE id = ?",
         (board_id,),
     ).fetchone()
     if row is None:
         raise BoardError(404, "board_not_found", f"board {board_id} was not found.")
-    return row
+    board = dict(row)
+    if board.pop("deleted_at") is not None:
+        raise trashed(board_id)
+    return board
+
+
+def trashed(board_id: str) -> BoardError:
+    return BoardError(
+        410,
+        "board_trashed",
+        f"board {board_id} is in trash; restore it at /board/trash.",
+    )
 
 
 ELEMENT_SCHEMA = """
@@ -100,6 +112,11 @@ CREATE TABLE board_operations (
 CREATE INDEX board_operations_board_cursor ON board_operations(board_id, cursor);
 """
 ELEMENT_TABLES = ("boards", "board_elements", "board_operations")
+# v3 is ELEMENT_SCHEMA followed by TRASH_SCHEMA, applied as the v2->v3 startup step.
+TRASH_SCHEMA = """
+ALTER TABLE boards ADD COLUMN deleted_at TEXT;
+CREATE INDEX boards_trash ON boards(deleted_at) WHERE deleted_at IS NOT NULL;
+"""
 
 
 def element_rows(db: sqlite3.Connection, board_id: str) -> dict[str, sqlite3.Row]:

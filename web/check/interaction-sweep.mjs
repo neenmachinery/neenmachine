@@ -22,7 +22,8 @@ const artifact = {
 }
 const folder = { id: 'ux-folder', name: 'ux folder', parent_id: null, created_at: now }
 const image = { ...artifact, name: 'ux image.png', kind: 'image', mime: 'image/png' }
-const publishedPage = { id: 'ux-page-id', title: 'ux route page', url: new URL('/ux-fixture-page.html', base).href, updated_at: now, size: 128, file_count: 1 }
+const publishedPage = { id: 'ux-page-id', title: 'ux route page', url: new URL('/ux-fixture-page.html', base).href, updated_at: now, size: 128, file_count: 1,
+  subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null }
 const fixtures = [
   {
     label: 'home', path: '/', sentinel: (page) => page.getByText('ux-shell-service', { exact: true }),
@@ -147,7 +148,9 @@ async function inspect(page, label, minimum, tabKey) {
       }
       if (!id || !(node instanceof HTMLElement)) return null
       const rect = node.getBoundingClientRect()
-      const style = getComputedStyle(node)
+      // A Select trigger draws its box, and its ring, on ::before (hidden on touch, where the trigger is the box).
+      const drawn = node.matches('.choice-trigger') && getComputedStyle(node, '::before').display !== 'none'
+      const style = getComputedStyle(node, drawn ? '::before' : null)
       const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset)
       const name = node.getAttribute('aria-label') || node.textContent?.trim().replace(/\s+/g, ' ').slice(0, 60) || node.getAttribute('data-ui')
       const failures = []
@@ -287,7 +290,9 @@ async function checkDismiss(page, dialog, opener, initial, matrix, outside = fal
     assert.equal(box.y + box.height, height)
   } else {
     assert.equal(Math.round(box.x + box.width / 2), width / 2)
-    assert.equal(Math.round(box.y + box.height / 2), height / 2)
+    // The publish dialog is top-anchored, so its height can change between steps without moving its top edge.
+    if (await dialog.evaluate((node) => node.classList.contains('publication'))) assert.equal(Math.round(box.y), Math.round(Math.min(height * .12, 96)))
+    else assert.equal(Math.round(box.y + box.height / 2), height / 2)
     assert.ok(box.width <= 560 || await dialog.evaluate((node) => node.classList.contains('viewer')))
   }
   await page.waitForFunction(() => [document.documentElement, document.body].some((el) => getComputedStyle(el).overflowY === 'hidden'), undefined, { timeout: 5000 })
@@ -308,7 +313,7 @@ async function checkDismiss(page, dialog, opener, initial, matrix, outside = fal
 
 async function exercisePublication(page, matrix) {
   const upload = modal(page, 'publish page')
-  await checkDismiss(page, upload, button(page, 'publish page'), upload.getByRole('combobox', { name: 'source kind choose…' }), matrix, true)
+  await checkDismiss(page, upload, button(page, 'publish page'), upload.getByRole('radio', { name: 'upload file' }), matrix, true)
   await page.goto(new URL('/pages?id=ux-page-id', base).href)
   await page.waitForURL('**/pages/ux-page-id')
   const actions = button(page, 'page actions')
@@ -318,15 +323,8 @@ async function exercisePublication(page, matrix) {
     await (matrix.coarse ? item.tap() : item.click())
   }
   const replace = modal(page, 'replace page')
-  const source = replace.getByRole('combobox', { name: 'source kind choose…' })
+  const source = replace.getByRole('radio', { name: 'upload file' })
   await fromMenu('replace…')(actions)
-  await focused(source)
-  await source.click()
-  const list = page.getByRole('listbox')
-  await list.waitFor()
-  await page.keyboard.press('Escape')
-  await list.waitFor({ state: 'hidden' })
-  await replace.waitFor()
   await focused(source)
 
   let attempt = 0
@@ -334,9 +332,7 @@ async function exercisePublication(page, matrix) {
     await new Promise((resolve) => setTimeout(resolve, 200))
     await route.fulfill({ json: attempt++ ? { folders: [], path: [], items: [], total: 0 } : {} })
   })
-  await source.click()
-  await page.getByRole('option', { name: 'artifact', exact: true }).click()
-  await button(replace, 'continue').click()
+  await replace.getByRole('radio', { name: 'artifact' }).click()
   await replace.getByRole('alert').waitFor()
   await button(replace, 'retry sources').click()
   await replace.getByText('no HTML or ZIP files in this batch.').waitFor()
@@ -352,11 +348,11 @@ async function exerciseArtifacts(page) {
   await page.goto(new URL('/artifacts?folder=ux-folder', base).href)
   const trigger = button(page, 'ux folder folder actions')
   const menu = modal(page, 'ux folder folder actions')
-  for (const [action, name, initial] of [['rename', 'rename ux folder', 'textbox'], ['publish folder', 'publish page', 'combobox']]) {
+  for (const [action, name, initial] of [['rename', 'rename ux folder', 'textbox'], ['publish folder', 'publish page', 'radio']]) {
     await trigger.click()
     await button(menu, action).click()
     const dialog = modal(page, name)
-    await focused(dialog.getByRole(initial, { name: /source kind|folder name/ }))
+    await focused(dialog.getByRole(initial, { name: /^folder( name)?$/ }))
     await closeWithEscape(page, dialog)
     await focused(trigger)
   }

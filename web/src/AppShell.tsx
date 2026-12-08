@@ -6,24 +6,8 @@ import { useLocation, useMatch, useNavigate, useNavigation, useNavigationType, u
 import { type intentPrefetch, useIntent } from './intentPrefetch'
 import { ariaKeys, caps, mac, type Shortcut, shortcuts } from './shortcuts'
 import { Toaster } from 'sonner'
-import { Combobox, composing, type ChoiceOption, Glyph, Icon, IconButton, type IconName, ignoreHotkey, LinkButton, ListRow, Tooltip, underModal, useDesktop, useFinderColumns } from './ui'
-
-// localStorage that may throw (blocked site data): reads give null, writes are skipped.
-const stored = (key: string) => {
-  try {
-    return localStorage.getItem(key)
-  } catch {
-    return null
-  }
-}
-const store = (key: string, value: string | null) => {
-  try {
-    if (value === null) localStorage.removeItem(key)
-    else localStorage.setItem(key, value)
-  } catch {
-    // The setting lasts until a reload.
-  }
-}
+import { store, stored } from './storage'
+import { closePopups, Combobox, composing, type ChoiceOption, Glyph, Icon, IconButton, type IconName, ignoreHotkey, LinkButton, ListRow, Tooltip, underModal, useClosable, useDesktop, useFinderColumns } from './ui'
 
 // A drag handle on one edge of a resizable column (the sidebar, the preview panel). The width is the
 // root CSS variable `--<name>-width`, saved in localStorage; CSS clamps it and places the column.
@@ -201,6 +185,8 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
       event.preventDefault()
       event.stopPropagation()
       if (event.repeat || underModal()) return
+      // An open list or menu closes first, so the palette's first click acts.
+      closePopups()
       setPalette(true)
     }
     window.addEventListener('keydown', onKeyDown, true)
@@ -266,8 +252,9 @@ function Shortcuts({ trigger }: { trigger: ReactElement }) {
   const file = useMatch('/artifacts/:id')
   const [params] = useSearchParams()
   const columns = useFinderColumns(params.get('q') ?? '') && artifacts
+  const closable = useClosable()
   return (
-    <Popover.Root>
+    <Popover.Root {...closable}>
       <Tooltip content="keyboard shortcuts" shortcut={<kbd>?</kbd>}>
         <Popover.Trigger render={trigger} />
       </Tooltip>
@@ -316,21 +303,36 @@ function fullTextTip(event: MouseEvent) {
 const paletteKey = (event: KeyboardEvent) =>
   (mac() ? event.metaKey : event.ctrlKey) && !event.altKey && !event.shiftKey && shortcuts.everywhere.palette.keys.includes(event.key.toLowerCase())
 
-// The palette's rows for the typed text: the app pages whose name or path holds it, the published pages whose
-// title holds it, then, for any text, a search of pages, of activity titles and of artifact names everywhere. The value is the URL to open.
-export function paletteOptions(pages: { path: string; name: string; icon: IconName }[], text: string, published: { id: string; title: string }[] = []): ChoiceOption[] {
+// A ticket key as tasks names it (NM-12): a project key of 2–10 letters or digits starting with a letter, a dash
+// and the ticket number. Returns the key upper-cased, as tasks stores it, or null for any other text.
+export function ticketKey(text: string) {
+  const key = text.trim()
+  return /^[A-Za-z][A-Za-z0-9]{1,9}-[1-9][0-9]{0,8}$/.test(key) ? key.toUpperCase() : null
+}
+
+type Named = { id: string; title: string }
+
+// The palette's rows for the typed text: a typed ticket key first, then the app pages whose name or path holds it,
+// the boards and published pages whose title holds it, then, for any text, a search of pages, activity, artifacts
+// and, always last, tasks. Tickets are never searched here; the last row hands the text to /tasks. The value is the URL to open.
+export function paletteOptions(pages: { path: string; name: string; icon: IconName }[], text: string, { published = [], boards = [] }: { published?: Named[]; boards?: Named[] } = {}): ChoiceOption[] {
   const q = text.trim()
   const needle = q.toLowerCase()
   const found: ChoiceOption[] = pages.filter(({ path, name }) => `${name} ${path}`.toLowerCase().includes(needle))
     .map(({ path, name, icon }) => ({ value: path, label: name, icon: <Icon name={icon} />, hint: path }))
   if (!q) return found
+  const key = ticketKey(q)
+  const titled = (items: Named[], limit: number) => items.filter(({ title }) => title.toLowerCase().includes(needle)).slice(0, limit)
   // Built here, not imported from the pages, so the shell does not pull page code into the first download.
-  return [...found,
-    ...published.filter(({ title }) => title.toLowerCase().includes(needle)).slice(0, 8)
-      .map(({ id, title }) => ({ value: `/pages/${encodeURIComponent(id)}`, label: title, icon: <Icon name="page" />, hint: 'page' })),
+  return [
+    ...key ? [{ value: `/tasks?${new URLSearchParams({ view: 'tickets', id: key })}`, label: `open ticket ${key}`, icon: <Icon name="tasks" /> }] : [],
+    ...found,
+    ...titled(boards, 5).map(({ id, title }) => ({ value: `/board/${encodeURIComponent(id)}`, label: title, icon: <Icon name="board" />, hint: 'board' })),
+    ...titled(published, 8).map(({ id, title }) => ({ value: `/pages/${encodeURIComponent(id)}`, label: title, icon: <Icon name="page" />, hint: 'page' })),
     { value: `/pages?${new URLSearchParams({ q })}`, label: `search pages for “${q}”`, icon: <Icon name="search" /> },
     { value: `/activity?${new URLSearchParams({ q })}`, label: `search activity for “${q}”`, icon: <Icon name="search" /> },
     { value: `/artifacts?${new URLSearchParams({ q, everywhere: '1' })}`, label: `search artifacts for “${q}”`, icon: <Icon name="search" /> },
+    { value: `/tasks?${new URLSearchParams({ q })}`, label: `search tasks for “${q}”`, icon: <Icon name="search" /> },
   ]
 }
 
@@ -368,7 +370,13 @@ function PaletteSearch({ pages, pick, cancel }: { pages: { path: string; name: s
     queryKey: ['pages'], enabled: !!text.trim(), staleTime: 15_000, retry: false,
     queryFn: async ({ signal }) => (await import('./pages/pagesApi')).listPages(signal),
   })
-  const options = paletteOptions(pages, text, published.data)
+  // One cached list of board names (not a search per key); stale names are fine for a jump list.
+  // shortcut: only the 50 most recent boards are named; add a `q` to the board list API when there are many more.
+  const boards = useQuery({
+    queryKey: ['palette', 'boards'], enabled: !!text.trim(), staleTime: 60_000, retry: false,
+    queryFn: async ({ signal }) => (await (await import('./pages/boardApi')).listBoards(50, 0, signal)).items,
+  })
+  const options = paletteOptions(pages, text, { published: published.data, boards: boards.data })
   return <div className="palette-body" onKeyDown={(event) => {
     // Base UI picks the highlighted row on Enter but leaves ⌘Enter to the host; the palette accepts it like Enter.
     if (event.defaultPrevented || composing(event) || event.key !== 'Enter' || !event.metaKey || !(event.target instanceof HTMLInputElement)) return
