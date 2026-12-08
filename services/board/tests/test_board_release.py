@@ -427,7 +427,7 @@ def test_rejects_second_migration_drift(source, rehearsal, monkeypatch):
 
     def corrupt_on_rerun(*, database):
         with closing(storage._connection(database)) as db:
-            if migration._schema(db) == migration._known()[2]:
+            if migration._schema(db) == migration._known()[3]:
                 with db:
                     db.execute("DELETE FROM board_operations WHERE cursor = 1")
         return original(database=database)
