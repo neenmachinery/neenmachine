@@ -6,11 +6,14 @@ import math
 import re
 from asyncio import get_running_loop, to_thread
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
+from nm_core.manifest import load_manifest
+from nm_core.scheduler import scheduled
 from nm_core.web import install_guard
 from pydantic import BaseModel, ValidationError
 
@@ -31,6 +34,7 @@ from .stream import Notifier
 
 logger = logging.getLogger("nm_core.board")
 MAX_INTEGER_DIGITS = len(str(MAX_INTEGER))
+manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
 
 
 @asynccontextmanager
@@ -50,14 +54,15 @@ async def lifespan(app: FastAPI):
         len(cleanup),
     )
     try:
-        yield
+        async with scheduled(manifest):
+            yield
     finally:
         app.state.notifier.close()
         app.state.presence.close()
 
 
 app = FastAPI(lifespan=lifespan, openapi_url=None, redirect_slashes=False)
-install_guard(app, "board")
+install_guard(app, manifest.name)
 api = APIRouter(prefix="/board/api")
 board = APIRouter(prefix="/boards/{board_id}")
 

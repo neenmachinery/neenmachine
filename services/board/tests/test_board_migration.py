@@ -205,7 +205,7 @@ def test_migration_matrix_preserves_elements_urls_history_and_renders(v1, monkey
             for row in db.execute(
                 "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'"
             )
-        } == set(storage.ELEMENT_TABLES)
+        } - set(runs.SCHEMA_OBJECTS) == set(storage.ELEMENT_TABLES)
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
     after = contents(storage.ELEMENT_TABLES)
     migration.migrate()
