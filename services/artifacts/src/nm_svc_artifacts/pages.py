@@ -21,7 +21,10 @@ from .page_manifest import (
     MANIFEST_NAME,
     MAX_MANIFEST_BYTES,
     SNIFF_BYTES,
+    TAIL_BYTES,
     ManifestError,
+    cut_off,
+    html_title,
     parse_manifest,
     raster_type,
 )
@@ -39,6 +42,10 @@ _ZIP_FOOTER_SCAN = ZIP_MAX_COMMENT + 22
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 _DEFAULT_TITLE_SUFFIX = re.compile(r"\.(?:html?|zip)$", re.IGNORECASE)
 _BASE = re.compile(rb"<base(?=[\t\n\f\r />])", re.IGNORECASE)
+
+
+# A blank index.html would publish as a blank page.
+EMPTY_INDEX = "the page's HTML is empty"
 
 
 class InvalidBundle(ValueError):
@@ -78,6 +85,7 @@ class Snapshot:
     id: str
     token: str
     title: str | None = None  # From page.json, if it names one.
+    html_title: str | None = None  # From index.html's <title>, if it has one.
 
 
 class _ZipInput:
@@ -232,8 +240,12 @@ class PagePublisher:
         with self.storage.write_blobs() as affected:
             snapshot = self._create_snapshot(source, affected)
             if title is None:
-                title = snapshot.title or (
-                    _DEFAULT_TITLE_SUFFIX.sub("", source.name) or source.name
+                name = self._source_name(source)
+                title = (
+                    snapshot.title
+                    or snapshot.html_title
+                    or _DEFAULT_TITLE_SUFFIX.sub("", name)
+                    or name
                 )
             now = _created_at()
             db.execute(
@@ -244,6 +256,14 @@ class PagePublisher:
             if cancelled is not None and cancelled.is_set():
                 raise PublicationCancelled
         return page
+
+    def _source_name(self, source):
+        """The name a page is titled after when neither the caller, page.json, nor <title> names one."""
+        if isinstance(source, ArtifactSource):
+            return self.storage.get(source.id)["name"]
+        if isinstance(source, FolderSource):
+            return self.storage.get_folder(source.id)["name"]
+        return source.name
 
     def replace(self, id, source, cancelled=None):
         db = self.storage.db
@@ -307,9 +327,17 @@ class PagePublisher:
                     raise InvalidBundle("Snapshot exceeds bundle limits")
                 assets.append(self._stage_asset(path, size, digest, stream, affected))
         self._validate_tree(entries)
-        metadata = self._metadata({path: digest for path, _, _, digest in assets})
+        digests = {path: digest for path, _, _, digest in assets}
+        metadata = self._metadata(digests)
+        with self.storage.blob_path(digests["index.html"]).open("rb") as file:
+            head = file.read(MAX_MANIFEST_BYTES)
+        if len(head) < MAX_MANIFEST_BYTES and not head.strip():
+            raise InvalidBundle(EMPTY_INDEX)
         snapshot = Snapshot(
-            uuid4().hex, secrets.token_urlsafe(32), metadata.pop("title", None)
+            uuid4().hex,
+            secrets.token_urlsafe(32),
+            metadata.pop("title", None),
+            html_title(head),
         )
         columns = ("id", "token", "created_at", *metadata)
         self.storage.db.execute(
@@ -337,13 +365,20 @@ class PagePublisher:
         if cover := fields.pop("cover", None):
             if cover not in digests:
                 raise InvalidBundle(
-                    f"{MANIFEST_NAME}: cover {cover!r} is not in the bundle"
+                    f"{MANIFEST_NAME}: cover {cover[:64]!r} is not in the bundle"
                 )
             with self.storage.blob_path(digests[cover]).open("rb") as file:
                 head = file.read(SNIFF_BYTES)
+                file.seek(max(file.seek(0, 2) - TAIL_BYTES, 0))
+                tail = file.read()
             expected = COVER_TYPES[PurePosixPath(cover).suffix.lower()]
             if raster_type(head) != expected:
                 raise InvalidBundle(f"{MANIFEST_NAME}: cover content is not {expected}")
+            if cut_off(tail, expected):
+                raise InvalidBundle(
+                    f"{MANIFEST_NAME}: cover does not end with its image end marker"
+                    " (cut off, or data after it); export it again"
+                )
             fields["cover_path"] = cover
         return fields
 

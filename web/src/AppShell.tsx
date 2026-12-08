@@ -6,24 +6,8 @@ import { useLocation, useMatch, useNavigate, useNavigation, useNavigationType, u
 import { type intentPrefetch, useIntent } from './intentPrefetch'
 import { ariaKeys, caps, mac, type Shortcut, shortcuts } from './shortcuts'
 import { Toaster } from 'sonner'
-import { Combobox, composing, type ChoiceOption, Glyph, Icon, IconButton, type IconName, ignoreHotkey, LinkButton, ListRow, Tooltip, underModal, useDesktop, useFinderColumns } from './ui'
-
-// localStorage that may throw (blocked site data): reads give null, writes are skipped.
-const stored = (key: string) => {
-  try {
-    return localStorage.getItem(key)
-  } catch {
-    return null
-  }
-}
-const store = (key: string, value: string | null) => {
-  try {
-    if (value === null) localStorage.removeItem(key)
-    else localStorage.setItem(key, value)
-  } catch {
-    // The setting lasts until a reload.
-  }
-}
+import { store, stored } from './storage'
+import { closePopups, Combobox, composing, type ChoiceOption, Glyph, Icon, IconButton, type IconName, ignoreHotkey, LinkButton, ListRow, Tooltip, underModal, useClosable, useDesktop, useFinderColumns } from './ui'
 
 // The current page's heading, made focusable, or null while the page has none. Not a loading skeleton's.
 function pageHeading(region: HTMLElement) {
@@ -148,8 +132,11 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
   const previousPath = useRef(pathname)
   // The palette's input takes focus as it mounts, before Base UI records the opener, so the shell keeps it.
   const paletteOpener = useRef<Element | null>(null)
+  // An open list or menu holds focus in its popup; its trigger is the real opener, and the popup closes first so the
+  // palette's first click acts.
   const openPalette = () => {
-    paletteOpener.current = document.activeElement
+    paletteOpener.current = document.querySelector('[aria-haspopup][data-popup-open]') ?? document.activeElement
+    closePopups()
     setPalette(true)
   }
   // A close without a pick returns focus to the opener, or to the page heading when the opener is gone.
@@ -286,8 +273,9 @@ function Shortcuts({ trigger }: { trigger: ReactElement }) {
   const file = useMatch('/artifacts/:id')
   const [params] = useSearchParams()
   const columns = useFinderColumns(params.get('q') ?? '') && artifacts
+  const closable = useClosable()
   return (
-    <Popover.Root>
+    <Popover.Root {...closable}>
       <Tooltip content="keyboard shortcuts" shortcut={<kbd>?</kbd>}>
         <Popover.Trigger render={trigger} />
       </Tooltip>

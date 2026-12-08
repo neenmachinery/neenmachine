@@ -3,7 +3,7 @@ import { type ButtonHTMLAttributes, forwardRef, type InputHTMLAttributes, type K
 import { Link, NavLink, type LinkProps, type NavLinkProps } from 'react-router'
 import { ariaKeys, shortcuts } from './shortcuts'
 
-export { Checkbox, Combobox, Menu, MultiSelect, RadioGroup, Select, Tooltip, type ChoiceOption } from './choices'
+export { Checkbox, closePopups, Combobox, DismissLayer, Menu, MultiSelect, RadioGroup, Select, Tooltip, type ChoiceOption, useClosable } from './choices'
 
 const classes = (...names: (string | undefined)[]) => names.filter(Boolean).join(' ')
 
@@ -73,6 +73,18 @@ export function PageHeader({ title, focusable, children }: { title: ReactNode; f
   )
 }
 
+// A small set of native radios drawn as one joined control: one tab stop, arrow keys switch.
+export function Segmented<T extends string>({ label, name, value, options, onChange }: {
+  label: string; name: string; value: T; options: { value: T; label: ReactNode; title?: string }[]; onChange: (value: T) => void
+}) {
+  return <fieldset className="segmented">
+    <legend className="sr-only">{label}</legend>
+    {options.map((option) => <label key={option.value} title={option.title}>
+      <input type="radio" name={name} value={option.value} checked={value === option.value} onChange={() => onChange(option.value)} />{option.label}
+    </label>)}
+  </fieldset>
+}
+
 // Text cut at its start when too long, so its end (file name, nearest folder, agent) stays in view. The rtl box
 // moves the cut to the start; the ltr isolate keeps edge characters (`_`, `-`, `/`) in their real place. The inner
 // span carries the mask of a flush cut (style.css).
@@ -127,6 +139,11 @@ const glyphs: Record<string, string> = {
   image: 'M2.25 2.75h11.5v10.5H2.25ZM2.25 11l3.5-3.5 3 3 2-2 3 3M10.5 5.75h.01',
   audio: 'M3 6.5v3M5.5 4.5v7M8 2.5v11M10.5 5v6M13 7v2',
   video: 'M1.75 3.75h9v8.5h-9ZM10.75 7l3.5-2v6l-3.5-2',
+  // Page kinds (video above): an open book, text lines, a pointer and a bar chart.
+  lesson: 'M8 4.25C6.5 3.25 4.5 2.75 2.25 2.75v9.5c2.25 0 4.25.5 5.75 1.5 1.5-1 3.5-1.5 5.75-1.5v-9.5c-2.25 0-4.25.5-5.75 1.5ZM8 4.25v9.5',
+  explainer: 'M2.5 3.5h11M2.5 6.5h11M2.5 9.5h11M2.5 12.5h6.5',
+  interactive: 'M3.5 2.5 12.5 6.5 8.75 7.75 7.5 11.5ZM8.75 7.75l3.75 3.75',
+  report: 'M2.5 13.5h11M4.5 11V8M8 11V4M11.5 11V6.5',
   table: 'M2.25 2.75h11.5v10.5H2.25ZM2.25 6.25h11.5M2.25 9.75h11.5M6.5 6.25v7',
   code: 'M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5',
   search: 'M7 11.25a4.25 4.25 0 1 0 0-8.5 4.25 4.25 0 0 0 0 8.5ZM10.25 10.25l3 3',

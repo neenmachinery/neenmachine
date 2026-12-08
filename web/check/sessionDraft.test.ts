@@ -3,7 +3,7 @@ import { draftKey, readSessionDraft } from '../src/sessionDraft'
 import { publicationFields } from '../src/pages/publicationDraft'
 
 const now = 1_800_000_000_000
-const draft = { kind: 'upload', source: '', name: 'index.html', title: 'my page', step: 3, version: 'abc', savedAt: now, awaitingResult: undefined }
+const draft = { kind: 'upload', source: '', name: 'index.html', title: 'my page', step: 2, version: 'abc', savedAt: now, awaitingResult: undefined }
 const key = draftKey('publication', '/pages', 'new')
 beforeEach(() => {
   const entries = new Map<string, string>()

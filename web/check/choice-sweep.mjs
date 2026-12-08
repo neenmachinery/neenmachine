@@ -93,6 +93,51 @@ for (const [browserName, engine] of browsers) {
       }
     }
 
+    // The press that dismisses an open select list or menu only closes it, in every app layer its trigger can live in: it
+    // never also presses what is under it (a card, the sticky header, the phone top bar, a dialog's backdrop or its cancel button).
+    const layers = [
+      { place: 'page', target: 'card', locate: (page) => page.getByRole('button', { name: 'card' }) },
+      { place: 'page', target: 'header', locate: (page) => page.getByRole('button', { name: 'publish page' }) },
+      { place: 'page', target: 'top bar', phone: true, locate: (page) => page.getByRole('link', { name: 'neenmachine' }) },
+      { place: 'dialog', target: 'backdrop', locate: (page) => page.locator('.dialog-backdrop'), at: () => ({ x: 6, y: 6 }) },
+      { place: 'dialog', target: 'cancel', locate: (page) => page.getByRole('button', { name: 'cancel' }) },
+    ]
+    const failures = []
+    const kinds = [
+      { kind: 'select', role: 'listbox', open: (page, dialog) => page.getByRole('combobox', { name: dialog ? 'dialog select' : 'page choice' }) },
+      { kind: 'menu', role: 'menu', open: (page, dialog) => page.getByRole('button', { name: dialog ? 'dialog menu' : 'page menu' }) },
+    ]
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      for (const touch of [false, true]) {
+        for (const { kind, role, open } of kinds) {
+          for (const row of layers.filter((layer) => !layer.phone || width < 700)) {
+            const label = `${browserName} ${width} ${touch ? 'touch' : 'mouse'} ${row.place} ${kind}, press on ${row.target}`
+            const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch, reducedMotion: 'no-preference' })
+            const page = await context.newPage()
+            page.setDefaultTimeout(5000)
+            await page.goto(`${base}/check/choices-harness.html?layers${row.place === 'dialog' ? '&dialog' : ''}`)
+            await page.locator('[data-loaded]').waitFor()
+            const dialog = page.getByRole('dialog')
+            if (row.place === 'dialog') await dialog.waitFor()
+            await open(page, row.place === 'dialog').click()
+            await page.getByRole(role).waitFor()
+            await page.waitForTimeout(250)
+            const box = await row.locate(page).boundingBox()
+            const { x, y } = row.at?.() ?? { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+            if (touch) await page.touchscreen.tap(x, y)
+            else await page.mouse.click(x, y)
+            await page.getByRole(role).waitFor({ state: 'hidden' })
+            await page.waitForTimeout(300)
+            const pressed = Object.keys(await page.evaluate(() => window.presses))
+            if (pressed.length) failures.push(`${label}: the press that closed the ${kind} also pressed ${pressed.join(', ')}`)
+            if (row.place === 'dialog' && !await dialog.isVisible()) failures.push(`${label}: the press that closed the ${kind} also closed the dialog`)
+            await context.close()
+          }
+        }
+      }
+    }
+    assert.deepEqual(failures, [], `${browserName}: dismissing presses reached the layer under the popup`)
+
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
     const page = await context.newPage()
     await page.goto(`${base}/check/choices-harness.html?count=1000`)
@@ -106,4 +151,4 @@ for (const [browserName, engine] of browsers) {
     await browser.close()
   }
 }
-console.log(`choice primitives: ${browsers.length} browsers × ${matrices.length} matrices × ${states.length} states; keyboard, typeahead, focus return, touch labels, tooltip delay, virtualization, reduced motion, and 200% zoom passed`)
+console.log(`choice primitives: ${browsers.length} browsers × ${matrices.length} matrices × ${states.length} states; keyboard, typeahead, focus return, touch labels, tooltip delay, virtualization, reduced motion, 200% zoom, and the dismissing press in every layer passed`)

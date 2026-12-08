@@ -5,7 +5,7 @@ import { Radio as BaseRadio } from '@base-ui/react/radio'
 import { RadioGroup as BaseRadioGroup } from '@base-ui/react/radio-group'
 import { Select as BaseSelect } from '@base-ui/react/select'
 import { Tooltip as BaseTooltip } from '@base-ui/react/tooltip'
-import { Children, isValidElement, lazy, type ReactElement, type ReactNode, type RefObject, Suspense, useId, useRef } from 'react'
+import { Children, isValidElement, type KeyboardEvent, lazy, type ReactElement, type ReactNode, type RefObject, Suspense, useEffect, useId, useRef } from 'react'
 import type { VirtuosoHandle } from 'react-virtuoso'
 
 const VirtualChoiceRows = lazy(() => import('react-virtuoso').then(({ Virtuoso }) => ({ default: Virtuoso<ChoiceOption> })))
@@ -25,36 +25,53 @@ function OptionCopy({ option }: { option: ChoiceOption }) {
   return <>{option.icon && <span className="choice-icon">{option.icon}</span>}<span className="choice-copy"><span>{option.label}</span>{option.hint && <span className="choice-hint">{option.hint}</span>}</span></>
 }
 
+// The arrow keys, Home and End skip disabled options, like a native select. (Base UI keeps them reachable.)
+function skipDisabled(event: KeyboardEvent<HTMLElement>) {
+  const step = ({ ArrowDown: 1, ArrowUp: -1, Home: 1, End: -1 } as Record<string, number>)[event.key]
+  const options = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="option"]')]
+  if (!step || !options.some(option => option.hasAttribute('data-disabled'))) return
+  event.preventDefault()
+  event.stopPropagation()
+  const from = event.key === 'Home' ? -1 : event.key === 'End' ? options.length : options.indexOf(document.activeElement as HTMLElement)
+  for (let at = from + step; at >= 0 && at < options.length; at += step) {
+    if (!options[at].hasAttribute('data-disabled')) return options[at].focus()
+  }
+}
+
 function SelectItems({ options }: { options: ChoiceOption[] }) {
   return options.length ? options.map((option) => (
     <BaseSelect.Item key={option.value} value={option.value} disabled={option.disabled} className="choice-option">
-      <BaseSelect.ItemIndicator className="choice-check">{check}</BaseSelect.ItemIndicator>
+      <BaseSelect.ItemIndicator className="choice-check" keepMounted>{check}</BaseSelect.ItemIndicator>
       <BaseSelect.ItemText render={<span className="choice-item-text" />}><OptionCopy option={option} /></BaseSelect.ItemText>
     </BaseSelect.Item>
   )) : <div className="choice-empty">no options</div>
 }
 
-export function Select({ label, value, options, onValueChange, placeholder, disabled = false }: {
+// `fit`: the list starts at the trigger's width and grows only for a long label (up to 20rem), so labels are never cut.
+export function Select({ label, value, options, onValueChange, placeholder, disabled = false, fit = false }: {
   label: string
   value: string
   options: ChoiceOption[]
   onValueChange: (value: string) => void
   placeholder?: string
   disabled?: boolean
+  fit?: boolean
 }) {
   const id = useId()
+  const closable = useClosable()
   if (options.length > 100) return <Combobox label={label} value={value} options={options} onValueChange={onValueChange} placeholder={placeholder} disabled={disabled} />
   const selected = options.find((option) => option.value === value)
   return (
-    <BaseSelect.Root items={options} value={selected?.value ?? null} modal={false} onValueChange={(next) => next !== null && onValueChange(next)} disabled={disabled}>
+    <BaseSelect.Root {...closable} items={options} value={selected?.value ?? null} onValueChange={(next) => next !== null && onValueChange(next)} disabled={disabled}>
       <BaseSelect.Trigger className="choice-trigger" data-ui="choice-trigger" aria-labelledby={`${id}-label ${id}-value`}>
         <span id={`${id}-label`} className="choice-trigger-label">{label}</span><BaseSelect.Value id={`${id}-value`} className="choice-value">{selected?.label ?? placeholder ?? 'choose…'}</BaseSelect.Value>
         <BaseSelect.Icon className="choice-caret">{caret}</BaseSelect.Icon>
       </BaseSelect.Trigger>
       <BaseSelect.Portal>
-        <BaseSelect.Positioner className="choice-positioner" sideOffset={4} align="start" alignItemWithTrigger={false}>
-          <BaseSelect.Popup className="choice-popup">
-            <BaseSelect.List className="choice-list"><SelectItems options={options} /></BaseSelect.List>
+        <DismissLayer of={BaseSelect.Backdrop} />
+        <BaseSelect.Positioner className="choice-positioner" sideOffset={4} align="start" alignItemWithTrigger={false} collisionPadding={8}>
+          <BaseSelect.Popup className="choice-popup" data-fit={fit || undefined}>
+            <BaseSelect.List className="choice-list" onKeyDownCapture={skipDisabled}><SelectItems options={options} /></BaseSelect.List>
           </BaseSelect.Popup>
         </BaseSelect.Positioner>
       </BaseSelect.Portal>
@@ -115,10 +132,12 @@ type ComboProps = {
 
 function useCombo({ options, virtualizeAfter = 100, query, onQueryChange, disabled }: ComboProps) {
   const listRef = useRef<VirtuosoHandle>(null)
+  const closable = useClosable()
   const virtualized = options.length > virtualizeAfter
   return {
     listRef: virtualized ? listRef : undefined,
     root: {
+      ...closable,
       items: options, virtualized, disabled, inputValue: query, onInputValueChange: onQueryChange,
       isItemEqualToValue: (option: ChoiceOption, current: ChoiceOption) => option.value === current.value,
       onItemHighlighted: (_: ChoiceOption | undefined, { index, reason }: { index: number; reason: string }) => {
@@ -155,12 +174,30 @@ export function MultiSelect({ values, onValuesChange, summary, ...props }: Combo
   </BaseCombobox.Root>
 }
 
+// Open lists, menus and popovers, so the palette can close them through Base UI's own close action before it opens.
+const openPopups = new Set<RefObject<{ close: () => void } | null>>()
+export function closePopups() { for (const actions of openPopups) actions.current?.close() }
+export function useClosable() {
+  const actionsRef = useRef<{ close: () => void; unmount: () => void }>(null)
+  useEffect(() => () => void openPopups.delete(actionsRef), [])
+  return { actionsRef, onOpenChange: (open: boolean) => void (open ? openPopups.add(actionsRef) : openPopups.delete(actionsRef)) }
+}
+
+// The dismiss layer of a modal popup (a Select list, a Menu; Base UI's default is modal): a fixed layer on the popup
+// token, under the popup and above every layer a trigger can live in (page, header, top bar, sheet, dialog), so the
+// press that closes the popup only closes it and never presses what is under it.
+export function DismissLayer({ of: Backdrop }: { of: typeof BaseSelect.Backdrop | typeof BaseMenu.Backdrop }) {
+  return <Backdrop className="choice-backdrop" />
+}
+
 // `note` is quiet text under the items (metadata), not an item; it describes the menu, so screen readers read it too.
 export function Menu({ label, trigger, note, children }: { label: string; trigger: ReactElement; note?: ReactNode; children: ReactNode }) {
   const noteId = useId()
-  return <BaseMenu.Root>
+  const closable = useClosable()
+  return <BaseMenu.Root {...closable}>
     <BaseMenu.Trigger render={trigger} />
     <BaseMenu.Portal>
+      <DismissLayer of={BaseMenu.Backdrop} />
       <BaseMenu.Positioner className="choice-positioner" sideOffset={4} align="start">
         <BaseMenu.Popup className="choice-popup choice-menu" aria-label={label} aria-describedby={note ? noteId : undefined}>
           {Children.map(children, (child) => isValidElement(child) && <BaseMenu.Item className="choice-option choice-menu-item" render={child} nativeButton />)}

@@ -2,7 +2,14 @@ import { readJson } from '../api'
 import { mutate } from './artifactCommands'
 import { api } from './artifactsApi'
 
-export type PublishedPage = { id: string; title: string; url: string; updated_at: string; size: number; file_count: number }
+export const pageKinds = ['video', 'lesson', 'explainer', 'interactive', 'report'] as const
+export type PageKind = typeof pageKinds[number]
+// Metadata fields come from the bundle's optional page.json; each is null (tags: empty) when the bundle has none.
+export type PublishedPage = {
+  id: string; title: string; url: string; updated_at: string; size: number; file_count: number
+  subtitle: string | null; kind: PageKind | null; tags: string[]; duration_sec: number | null; reading_time_min: number | null
+  author: string | null; source_ticket: string | null; cover_url: string | null
+}
 export type SourceKind = 'artifact' | 'folder'
 
 function isPageUrl(value: unknown) {
@@ -11,12 +18,21 @@ function isPageUrl(value: unknown) {
   return !!url && (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password
 }
 
+const textOrNull = (value: unknown) => value === null || typeof value === 'string'
+const countOrNull = (value: unknown) => value === null || Number.isInteger(value)
+
 const isPage = (page: any): page is PublishedPage => typeof page?.id === 'string' && typeof page.title === 'string' &&
-  isPageUrl(page.url) && typeof page.updated_at === 'string' && typeof page.size === 'number' && typeof page.file_count === 'number'
+  isPageUrl(page.url) && typeof page.updated_at === 'string' && typeof page.size === 'number' && typeof page.file_count === 'number' &&
+  textOrNull(page.subtitle) && (page.kind === null || pageKinds.includes(page.kind)) &&
+  Array.isArray(page.tags) && page.tags.every((tag: unknown) => typeof tag === 'string') &&
+  countOrNull(page.duration_sec) && countOrNull(page.reading_time_min) && textOrNull(page.author) && textOrNull(page.source_ticket) &&
+  (page.cover_url === null || (typeof page.cover_url === 'string' && page.cover_url.startsWith(`${api}/pages/`)))
+
+// One malformed row (a newer server field, a bad cover path) drops that row, not the whole library.
+export const pageList = (body: unknown[]) => body.filter(isPage)
 
 export async function listPages(signal: AbortSignal) {
-  return readJson<PublishedPage[]>(await fetch(`${api}/pages`, { signal, cache: 'no-store' }),
-    (body) => Array.isArray(body) && body.every(isPage))
+  return pageList(await readJson<unknown[]>(await fetch(`${api}/pages`, { signal, cache: 'no-store' }), Array.isArray))
 }
 
 export const pageLink = (id: string) => `/pages/${encodeURIComponent(id)}`
