@@ -63,6 +63,12 @@ async function focusPaths(engine, type) {
   const opened = (n) => page.waitForFunction((key) => new URL(location.href).searchParams.get('id') === key, `UX-${n}`)
   const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 100)))))
   const scrollTop = () => page.locator('.tasks-tickets .list-column').evaluate(node => node.scrollTop)
+  // The first row on screen in the list column, and its top relative to the column's top.
+  const firstRow = () => page.locator('.tasks-tickets .list-column').evaluate(list => {
+    const top = list.getBoundingClientRect().top
+    const row = [...list.querySelectorAll('.rows [data-id]')].find(row => row.getBoundingClientRect().bottom > top)
+    return { key: row?.querySelector('.tasks-key')?.textContent, top: Math.round(row ? row.getBoundingClientRect().top - top : 0) }
+  })
   // The focused row's ticket, else the focused element's tag (the list column, the page).
   const focused = () => page.evaluate(() => {
     const node = document.activeElement
@@ -80,7 +86,7 @@ async function focusPaths(engine, type) {
     const list = document.querySelector('.tasks-tickets .list-column'), top = list.scrollTop
     setTimeout(() => resolve(list.scrollTop === top), 150)
   }))
-  let left = 0
+  let left = 0, before
   const paths = [
     // Row 30 is past the first window: the list scrolls to it once the tickets and the lazy virtual list load.
     ['deep link to a far ticket', 30, async () => {
@@ -210,6 +216,21 @@ async function focusPaths(engine, type) {
       await settle()
       await page.keyboard.press('Escape')
       await page.waitForFunction(() => !new URL(location.href).searchParams.has('id'))
+    }],
+    // Another view replaces the list; Back mounts it again at the row that was first on screen, where it was.
+    ['Back from another view', 0, async () => {
+      for (const step of [1200, 1200, 317]) await page.mouse.wheel(0, step)
+      await scrolledStill()
+      before = await firstRow()
+      assert.ok(Math.abs(before.top) > 2, `${engine}: the wheel leaves the first row part hidden`)
+      await page.getByRole('link', { name: 'projects', exact: true }).click()
+      await page.locator('.tasks-tickets').waitFor({ state: 'detached' })
+      await page.goBack()
+      await page.locator('.tasks-tickets .rows [data-id]').first().waitFor()
+    }, async () => {
+      const now = await firstRow()
+      assert.ok(now.key === before.key && Math.abs(now.top - before.top) <= 1, `${engine}: Back shows ${before.key} at ${before.top}, not ${now.key} at ${now.top}`)
+      return true
     }],
   ]
   try {
