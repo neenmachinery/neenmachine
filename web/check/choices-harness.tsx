@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Checkbox, Combobox, Menu, MultiSelect, RadioGroup, Select, Tooltip, type ChoiceOption } from '../src/choices'
+import { Dialog } from '../src/Dialog'
 import '../src/style.css'
 import '../src/primitives.css'
 
@@ -36,4 +37,29 @@ function Harness() {
   </main>
 }
 
-createRoot(document.getElementById('root')!).render(<Harness />)
+// `?layers`: a Select and a Menu in each app layer (page, sticky header, phone top bar, dialog). Every press on a target counts in
+// `window.presses`, so a sweep can tell whether the press that dismissed an open list also reached what is under it.
+const presses: Record<string, number> = ((window as unknown as { presses: Record<string, number> }).presses = {})
+const press = (name: string) => () => { presses[name] = (presses[name] ?? 0) + 1 }
+const few = options.slice(0, 3)
+
+function Layers() {
+  const [value, setValue] = useState(few[0].value)
+  const [dialog, setDialog] = useState(params.has('dialog'))
+  return <div className="app">
+    <aside className="sidebar"><div className="sidebar-top"><a href="#home" onClick={(event) => { event.preventDefault(); press('top bar')() }}>neenmachine</a></div></aside>
+    <div className="content"><main>
+      <header className="page-header"><h1 data-loaded="true">layers</h1>
+        <Menu label="page menu" trigger={<button type="button">page menu</button>}><button type="button" onClick={press('menu item')}>menu action</button></Menu>
+        <button data-ui="button" type="button" onClick={press('header')}>publish page</button></header>
+      <Select label="page choice" value={value} options={few} onValueChange={setValue} />
+      <button type="button" style={{ display: 'block', width: '100%', height: 120, marginTop: 160 }} onClick={press('card')}>card</button>
+    </main></div>
+    <Dialog open={dialog} onOpenChange={setDialog} title="dialog choice">{(cancel) =>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>{cancel}<Select label="dialog select" value={value} options={few} onValueChange={setValue} />
+        <Menu label="dialog menu" trigger={<button type="button">dialog menu</button>}><button type="button" onClick={press('menu item')}>menu action</button></Menu></div>}
+    </Dialog>
+  </div>
+}
+
+createRoot(document.getElementById('root')!).render(params.has('layers') ? <Layers /> : <Harness />)

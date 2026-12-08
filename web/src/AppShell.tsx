@@ -6,24 +6,8 @@ import { useLocation, useMatch, useNavigate, useNavigation, useNavigationType, u
 import { type intentPrefetch, useIntent } from './intentPrefetch'
 import { ariaKeys, caps, mac, type Shortcut, shortcuts } from './shortcuts'
 import { Toaster } from 'sonner'
-import { Combobox, composing, type ChoiceOption, Glyph, Icon, IconButton, type IconName, ignoreHotkey, LinkButton, ListRow, Tooltip, underModal, useDesktop, useFinderColumns } from './ui'
-
-// localStorage that may throw (blocked site data): reads give null, writes are skipped.
-const stored = (key: string) => {
-  try {
-    return localStorage.getItem(key)
-  } catch {
-    return null
-  }
-}
-const store = (key: string, value: string | null) => {
-  try {
-    if (value === null) localStorage.removeItem(key)
-    else localStorage.setItem(key, value)
-  } catch {
-    // The setting lasts until a reload.
-  }
-}
+import { store, stored } from './storage'
+import { closePopups, Combobox, composing, type ChoiceOption, Glyph, Icon, IconButton, type IconName, ignoreHotkey, LinkButton, ListRow, Tooltip, underModal, useClosable, useDesktop, useFinderColumns } from './ui'
 
 // A drag handle on one edge of a resizable column (the sidebar, the preview panel). The width is the
 // root CSS variable `--<name>-width`, saved in localStorage; CSS clamps it and places the column.
@@ -201,6 +185,8 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
       event.preventDefault()
       event.stopPropagation()
       if (event.repeat || underModal()) return
+      // An open list or menu closes first, so the palette's first click acts.
+      closePopups()
       setPalette(true)
     }
     window.addEventListener('keydown', onKeyDown, true)
@@ -266,8 +252,9 @@ function Shortcuts({ trigger }: { trigger: ReactElement }) {
   const file = useMatch('/artifacts/:id')
   const [params] = useSearchParams()
   const columns = useFinderColumns(params.get('q') ?? '') && artifacts
+  const closable = useClosable()
   return (
-    <Popover.Root>
+    <Popover.Root {...closable}>
       <Tooltip content="keyboard shortcuts" shortcut={<kbd>?</kbd>}>
         <Popover.Trigger render={trigger} />
       </Tooltip>

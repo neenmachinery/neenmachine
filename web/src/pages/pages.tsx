@@ -1,11 +1,13 @@
 import { type MouseEvent, useEffect, useRef, useState } from 'react'
-import { Link, replace, type LoaderFunctionArgs, useLocation, useNavigate } from 'react-router'
+import { Link, replace, type LoaderFunctionArgs, useLocation, useNavigate, useSearchParams } from 'react-router'
 import { openDialog } from '../Dialog'
+import { store, stored } from '../storage'
 import { Ago } from '../Time'
 import { useUrlSearch } from '../useUrlSearch'
-import { Button, Glyph, Icon, ignoreHotkey, PageHeader, SearchField } from '../ui'
+import { Button, Glyph, ignoreHotkey, PageHeader, SearchField, Segmented, Select } from '../ui'
+import { type FilterChoice, pageFilters } from './pageFilters'
 import { Publication } from './pagePublication'
-import { pageLink } from './pagesApi'
+import { pageLink, type PublishedPage } from './pagesApi'
 import { pagesOffline, usePages, type LibraryState, type ReaderState } from './pagesQuery'
 
 // Old links opened a page in a side panel with `?id=`; the reader at /pages/:id is the only way to open one now.
@@ -15,35 +17,104 @@ export function loader({ request }: LoaderFunctionArgs) {
   return id ? replace(pageLink(id)) : null
 }
 
+type View = 'cards' | 'list'
+const viewKey = 'nm:pages:view'
+const navKeys = ['j', 'k', 'ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight']
+
+// "4:05" or "1:02:09" for a video, "8 min read" for a text page.
+function length({ duration_sec: seconds, reading_time_min: minutes }: PublishedPage) {
+  if (seconds !== null) {
+    const [h, m, s] = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+    const pad = (n: number) => String(n).padStart(2, '0')
+    return h ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`
+  }
+  return minutes === null ? null : `${minutes} min read`
+}
+
+function Cover({ page }: { page: PublishedPage }) {
+  const [failed, setFailed] = useState(false)
+  // The title is the link's name, so the cover adds nothing for a screen reader. A tone per kind tells fallbacks apart.
+  return <span className="page-cover" data-kind={page.kind ?? 'page'}>{page.cover_url && !failed
+    ? <img src={page.cover_url} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} />
+    : <span className="page-cover-fallback"><Glyph name={page.kind ?? 'page'} /></span>}</span>
+}
+
+function Meta({ page }: { page: PublishedPage }) {
+  const time = length(page)
+  return <span className="page-meta">{page.kind && <span>{page.kind}</span>}{time && <span>{time}</span>}<Ago iso={page.updated_at} /></span>
+}
+
+// A library filter: the trigger shows the active value; options show counts, and those with no match are disabled.
+function FilterMenu({ label, value, all, choices, glyphs = false, onChange }: {
+  label: string; value: string; all: string; choices: FilterChoice[]; glyphs?: boolean; onChange: (value: string) => void
+}) {
+  return <span className="pages-filter-select" data-active={value ? '' : undefined}>
+    <Select label={label} value={value} onValueChange={onChange} fit options={choices.map(choice => ({ value: choice.value, label: choice.value || all,
+      hint: String(choice.count), disabled: choice.disabled,
+      // `all …` keeps an empty glyph slot, so every label starts at the same edge.
+      icon: glyphs ? choice.value ? <Glyph name={choice.value} /> : <svg className="glyph" width="16" height="16" aria-hidden="true" /> : undefined }))} />
+  </span>
+}
+
 export function Component() {
   const navigate = useNavigate()
   const location = useLocation()
   const here = location.pathname + location.search
   const focus = (location.state as LibraryState | null)?.focus
   const [search, setSearch] = useUrlSearch({ drop: [] })
+  const [params, setParams] = useSearchParams()
+  const [view, setView] = useState<View>(() => stored(viewKey) === 'list' ? 'list' : 'cards')
   const [publishing, setPublishing] = useState(false)
-  const publish = useRef<HTMLButtonElement>(null)
   const list = useRef<HTMLDivElement>(null)
-  const { query, items, online } = usePages(search)
-  const publishButton = (ref?: typeof publish) => <button ref={ref} type="button" className="button primary" disabled={!online}
-    aria-haspopup="dialog" onClick={event => openDialog(event, () => setPublishing(true))}><Glyph name="upload" />publish page</button>
+  const { query, online } = usePages()
+  const library = query.data ?? []
+  const { items, kind, tag, kinds, tagMenu } = pageFilters(library, { query: search, kind: params.get('kind') ?? '', tag: params.get('tag') ?? '' })
+
+  const narrowed = !!(search.trim() || kind || tag)
+  const filter = (changes: Record<string, string>) => setParams(current => {
+    const next = new URLSearchParams(current)
+    for (const [name, value] of Object.entries(changes)) {
+      if (value) next.set(name, value)
+      else next.delete(name)
+    }
+    return next
+  }, { replace: true, preventScrollReset: true })
+  const showView = (next: View) => {
+    setView(next)
+    store(viewKey, next)
+  }
+  const showAll = () => {
+    filter({ q: '', kind: '', tag: '' })
+    // The button goes away with the empty state; the search box is where the next query starts.
+    list.current?.querySelector<HTMLInputElement>('input[type="search"]')?.focus()
+  }
+
+  const publishButton = <Button disabled={!online} aria-haspopup="dialog" onClick={event => openDialog(event, () => setPublishing(true))}>
+    <Glyph name="upload" />publish page</Button>
   const retry = <Button disabled={!online} busy={query.isFetching} onClick={() => void query.refetch()}>retry pages</Button>
 
-  // Back from the reader lands on the row that was open. After the shell's heading focus (a layout effect), so this wins.
+  // Back from the reader lands on the page that was open. After the shell's heading focus (a layout effect), so this wins.
   const loaded = !!query.data
   useEffect(() => {
     if (loaded && focus) list.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(focus)}"]`)?.focus()
   }, [loaded, focus])
 
-  // j/k and the arrows move between rows (enter opens the focused row's link); down from the search box enters the list.
+  // j/k and the arrows move between pages (enter opens the focused one); down from the search box enters the list.
+  // In the card grid, left and right move by one card, up and down by one grid row. Keys on the other toolbar
+  // controls (view switch, filters) and their open menus belong to those controls.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      const steps: Record<string, number> = { j: 1, ArrowDown: 1, k: -1, ArrowUp: -1 }
-      const step = steps[event.key]
-      const fromSearch = event.target instanceof HTMLInputElement && list.current?.contains(event.target)
-      if (!step || (fromSearch ? event.key !== 'ArrowDown' || event.metaKey || event.ctrlKey || event.altKey : ignoreHotkey(event))) return
+      if (!navKeys.includes(event.key)) return
+      const target = event.target as HTMLElement
+      const fromSearch = target instanceof HTMLInputElement && target.type === 'search' && !!list.current?.contains(target)
+      if (fromSearch ? event.key !== 'ArrowDown' || event.metaKey || event.ctrlKey || event.altKey
+        : ignoreHotkey(event) || !!target.closest?.('.pages-toolbar, .choice-popup')) return
       const rows = [...list.current?.querySelectorAll<HTMLElement>('a[data-id]') ?? []]
       if (!rows.length) return
+      const grid = !!list.current?.querySelector('.page-cards')
+      const columns = grid ? rows.filter(row => row.offsetTop === rows[0].offsetTop).length : 1
+      const step = ({ j: 1, k: -1, ArrowDown: columns, ArrowUp: -columns, ...(grid && { ArrowRight: 1, ArrowLeft: -1 }) } as Record<string, number>)[event.key]
+      if (!step) return
       event.preventDefault()
       const at = rows.indexOf(document.activeElement as HTMLElement)
       rows[at < 0 ? 0 : Math.min(Math.max(at + step, 0), rows.length - 1)].focus()
@@ -59,26 +130,54 @@ export function Component() {
     void Promise.resolve(navigate(here, { replace: true, state: { focus: id } satisfies LibraryState }))
       .then(() => navigate(pageLink(id), { state: { library: here } satisfies ReaderState }))
   }
-
+  const open = (page: PublishedPage) => ({ to: pageLink(page.id), 'data-id': page.id, onClick: (event: MouseEvent<HTMLAnchorElement>) => read(event, page.id) })
   return <main className="pages">
     <title>pages · neenmachine</title>
-    <PageHeader title="pages">{(!query.data || query.data.length > 0) && publishButton(publish)}</PageHeader>
+    <PageHeader title="pages">{(!query.data || query.data.length > 0) && publishButton}</PageHeader>
     <div ref={list} className="pages-list">
       <div className="pages-toolbar">
-        {!!query.data?.length && <SearchField label="search pages" placeholder="search pages…" value={search} onChange={setSearch} />}
+        {(!!library.length || query.isPending) && <div className="pages-toolbar-row">
+          <SearchField label="search pages" placeholder="search pages…" value={search} onChange={setSearch} />
+          {/* While a search or filter narrows the library, a quiet count beside the search; in the row, so the list does not move. */}
+          <p className="pages-count" role="status">{narrowed && !!items.length && `${items.length} ${items.length === 1 ? 'page' : 'pages'}`}</p>
+          <Segmented label="show pages as" name="pages-view" value={view} onChange={showView}
+            options={[{ value: 'cards', label: 'cards' }, { value: 'list', label: 'list' }]} />
+        </div>}
+        {/* One fixed row, kept while loading so the shelf does not jump down. */}
+        {(query.isPending || kinds.length > 0 || tagMenu.length > 0) && <div className="pages-filter-row">
+          {kinds.length > 0 && <FilterMenu label="kind" value={kind} all="all kinds" choices={kinds} glyphs onChange={value => filter({ kind: value })} />}
+          {tagMenu.length > 0 && <FilterMenu label="tags" value={tag} all="all tags" choices={tagMenu} onChange={value => filter({ tag: value })} />}
+        </div>}
         {!online && <p className="muted" role="status">{pagesOffline}{query.data && ' showing saved results.'}</p>}
         {query.isError && <div className="pages-feedback" role="alert"><p>{query.data ? 'could not refresh pages. showing saved results.' : 'could not load pages.'}</p>{retry}</div>}
       </div>
-      {!!items.length && <ul className="rows">
-        {items.map(page => <li key={page.id} className="row">
-          <Link to={pageLink(page.id)} onClick={event => read(event, page.id)} data-id={page.id}><Icon name="page" /><span className="row-title">{page.title}</span></Link>
-          <span className="cell time"><Ago iso={page.updated_at} /></span>
-        </li>)}
-      </ul>}
-      {query.isPending && online && <p className="empty-state" role="status">loading pages…</p>}
-      {!query.data?.length && query.data && <div className="empty-state"><p>no published pages yet. publish from an artifact, a folder, or an HTML or ZIP file.</p>{publishButton(publish)}</div>}
-      {!!query.data?.length && !items.length && <div className="empty-state"><p>no matching pages.</p>
-        <button type="button" className="button" onClick={() => setSearch('')}>show all</button></div>}
+      {!!items.length && (view === 'cards'
+        ? <ul className="page-cards">{items.map(page => <li key={page.id}>
+          <Link {...open(page)} className="page-card">
+            <Cover key={page.cover_url} page={page} />
+            <span className="page-card-title" title={page.title}>{page.title}</span>
+            {page.subtitle && <span className="page-card-subtitle">{page.subtitle}</span>}
+            <Meta page={page} />
+            {!!page.tags.length && <span className="page-tags">{page.tags.slice(0, 3).map(value => <span key={value} className="page-tag" title={value}>{value}</span>)}
+              {page.tags.length > 3 && <span className="page-tag-more">+{page.tags.length - 3}</span>}</span>}
+          </Link>
+        </li>)}</ul>
+        : <ul className="rows page-rows">{items.map(page => <li key={page.id} className="row">
+          <Link {...open(page)}><Glyph name={page.kind ?? 'page'} /><span className="row-title" title={page.title}>{page.title}</span>
+            {page.subtitle && <span className="page-row-subtitle">{page.subtitle}</span>}</Link>
+          <Meta page={page} />
+        </li>)}</ul>)}
+      {query.isPending && online && <>
+        <span className="sr-only" role="status">loading pages…</span>
+        <ul className={`page-skeleton ${view === 'cards' ? 'page-cards' : 'rows page-rows'}`} aria-hidden="true">
+          {[0, 1, 2, 3, 4, 5].map(at => <li key={at} className={view === 'cards' ? 'page-card' : 'row'}>{view === 'cards'
+            ? <><span className="page-cover" /><i className="page-card-title" /><i className="page-card-subtitle" /><i className="page-meta" /><i className="page-tags" /></>
+            : <><i /><i /></>}</li>)}
+        </ul>
+      </>}
+      {!query.data?.length && query.data && <div className="empty-state"><p>no published pages yet. publish from an artifact, a folder, or an HTML or ZIP file.</p>{publishButton}</div>}
+      {!!query.data?.length && !items.length && <div className="empty-state"><p>no pages match{search.trim() && ` “${search.trim()}”`}{(kind || tag) && (search.trim() ? ' with these filters' : ' these filters')}.</p>
+        <Button onClick={showAll}>show all</Button></div>}
     </div>
     {publishing && <Publication command={{ action: 'publish' }} onClose={() => setPublishing(false)} onSaved={page => void navigate(pageLink(page.id), { state: { library: here } satisfies ReaderState })} />}
   </main>
