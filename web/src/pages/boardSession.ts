@@ -229,7 +229,8 @@ export class BoardSession {
   private trashed(e: unknown) {
     if (!api.isTrashed(e)) return false
     this.stop()
-    this.publish({ transport: 'trashed', saving: false })
+    // A rename still waiting for its reply was never saved, so the trashed state names the board by its saved title.
+    this.publish({ transport: 'trashed', saving: false, title: this.renames ? this.savedTitle : this.state.title })
     return true
   }
   private endPresence() {
@@ -407,18 +408,23 @@ export class BoardSession {
       void api.updatePresence(this.board, p, this.focus, this.target, signal).catch(() => {})
     }, 100)
   }
+  private renames = 0
+  private savedTitle = ''
   rename = async (title: string) => {
     const previous = this.state.title
+    if (!this.renames++) this.savedTitle = previous
     this.publish({ title })
     try {
       const saved = (await api.renameBoard(this.board, title)).title
       if (this.state.title === title) this.publish({ title: saved }) // a newer title (a live frame) wins over a slow reply
     }
     catch (e) {
-      if (this.state.title === title) this.publish({ title: previous })
       // A board in trash refuses the rename: the editor shows the one trashed state, not a rename error.
-      if (!this.trashed(e)) throw e
+      if (this.trashed(e)) return
+      if (this.state.title === title) this.publish({ title: previous })
+      throw e
     }
+    finally { this.renames-- }
   }
   notice = (issue: string) => this.publish({ issue })
   dismiss = () => this.publish({ issue: undefined })

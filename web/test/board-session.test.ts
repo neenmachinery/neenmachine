@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { mock } from 'node:test'
 import type { AppState } from '@excalidraw/excalidraw/types'
 import { classifyScene, closure, elbowNotice, imageNotice, invalidSceneNotice, linkNotice, parseElement } from '../src/boardScene'
-import { parseScene, parseWatchEvent, renderPng, type Delta } from '../src/pages/boardApi'
+import { BoardFailure, parseScene, parseWatchEvent, renderPng, type Delta } from '../src/pages/boardApi'
 import { advance, BoardSession, browserOperations, draftAgainst } from '../src/pages/boardSession'
 
 const mark = (id: string, x = 100) => parseElement({ id, type: 'rectangle', x, y: 100, width: 80, height: 60, angle: 0, strokeColor: '#1e1e1e', backgroundColor: 'transparent', fillStyle: 'solid', strokeWidth: 2, strokeStyle: 'solid', roughness: 0, opacity: 100, groupIds: [], frameId: null, roundness: null, seed: 145, boundElements: null, locked: false })
@@ -200,6 +200,27 @@ test('a rename refused because the board is in trash ends in the trashed state, 
   try {
     await session.rename('mine')
     expect(session.getSnapshot().transport).toBe('trashed')
+  } finally { globalThis.fetch = originalFetch }
+})
+
+test('the trashed state never names the board by a rename the server refused', async () => {
+  const originalFetch = globalThis.fetch
+  const session = new BoardSession('board', input => [...input ?? []])
+  const shown: string[] = []
+  session.subscribe(() => { const view = session.getSnapshot(); if (view.transport === 'trashed') shown.push(view.title) })
+  let refuse!: () => void
+  globalThis.fetch = Object.assign(() => new Promise<Response>(resolve => {
+    refuse = () => resolve(Response.json({ code: 'board_trashed', detail: 'board is in trash' }, { status: 410 }))
+  }), { preconnect: originalFetch.preconnect }) as typeof fetch
+  try {
+    ;(session as unknown as { publish(patch: { title: string }): void }).publish({ title: 'saved' })
+    const renamed = session.rename('mine')
+    // the watch stream reports the trash while the rename waits for its reply
+    ;(session as unknown as { trashed(e: unknown): boolean }).trashed(new BoardFailure(410, { code: 'board_trashed', detail: 'board is in trash' }))
+    refuse()
+    await renamed
+    expect(shown.length).toBeGreaterThan(0)
+    expect(shown.every(title => title === 'saved')).toBe(true)
   } finally { globalThis.fetch = originalFetch }
 })
 

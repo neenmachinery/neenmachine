@@ -4,7 +4,7 @@ import type { ExcalidrawElement } from '@excalidraw/excalidraw/element/types'
 import '@excalidraw/excalidraw/index.css'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
-import { Link, useLocation, useNavigate, useParams } from 'react-router'
+import { Link, useNavigate, useParams } from 'react-router'
 import { boardBlockedChords, shortcuts } from '../shortcuts'
 import { classifyScene, elbowNotice, imageNotice, invalidSceneNotice, linkNotice } from '../boardScene'
 import { Dialog, openDialog } from '../Dialog'
@@ -71,14 +71,18 @@ function BoardTitle({ title, rename, notices }: { title: string; rename: (title:
       if (open) {
         if (field.current?.contains(target)) return
         closedByPress.current = true
-        // Cleared after this press's own click, or by the next press when no click follows (a drag).
-        const reset = () => {
-          closedByPress.current = false
-          window.removeEventListener('click', reset)
-          window.removeEventListener('pointerdown', reset, true)
-        }
-        window.addEventListener('click', reset)
-        window.addEventListener('pointerdown', reset, true)
+        // Cleared after this press's own click (bubble, so the title button still sees the flag). When no click follows
+        // (a drag, a touch the canvas cancels), the next press or key clears it, or the click window after the press ends.
+        let timer = 0
+        const done = new AbortController()
+        const reset = () => { closedByPress.current = false; window.clearTimeout(timer); done.abort() }
+        const ended = () => { timer = window.setTimeout(reset, 400) }
+        const early = { capture: true, signal: done.signal }
+        window.addEventListener('click', reset, { signal: done.signal })
+        window.addEventListener('pointerdown', reset, early)
+        window.addEventListener('keydown', reset, early)
+        window.addEventListener('pointerup', ended, early)
+        window.addEventListener('pointercancel', ended, early)
         field.current?.blur()
       } else setFailure(null)
     }
@@ -126,8 +130,10 @@ function BoardTitle({ title, rename, notices }: { title: string; rename: (title:
 
 export function Component() {
   const { id = '' } = useParams()
-  // Every navigation to a board opens a fresh session, also an undo of its own trash before /board opened.
-  return <BoardEditor key={useLocation().key} id={id} />
+  // A navigation to the open board keeps its session and unsaved edits. Only an undo of this board's own trash starts a
+  // new one, also when it comes before /board opens.
+  const [opened, setOpened] = useState(0)
+  return <BoardEditor key={`${id}:${opened}`} id={id} reopen={() => setOpened(n => n + 1)} />
 }
 function useDark() {
   const [query] = useState(() => window.matchMedia('(prefers-color-scheme: dark)'))
@@ -163,7 +169,7 @@ function Touched({ ids, scene, show }: { ids: string[]; scene: Scene; show: (id:
 function Revisions({ changes }: { changes: Change[] }) {
   return <ul className="board-revisions">{changes.map(change => <li key={change.id}><code>{change.id}</code> · revision {change.expected_revision ?? 'absent'} → {change.current_revision ?? 'absent'}</li>)}</ul>
 }
-function BoardEditor({ id }: { id: string }) {
+function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
   const [session] = useState(() => new BoardSession(id, restoreElements))
   const view = useSyncExternalStore(session.subscribe, session.getSnapshot)
   const dark = useDark()
@@ -251,7 +257,7 @@ function BoardEditor({ id }: { id: string }) {
     // Unsaved edits reach the server first, so undo brings them back.
     const saved = await session.flush()
     if (!saved) notice.error('your changes could not be saved, so the board was not moved to trash.')
-    if (!saved || !await moveBoardToTrash({ id, title: view.title }, () => navigate('/board'), () => navigate(`/board/${encodeURIComponent(id)}`))) setTrashing(false)
+    if (!saved || !await moveBoardToTrash({ id, title: view.title }, () => navigate('/board'), () => { reopen(); navigate(`/board/${encodeURIComponent(id)}`) })) setTrashing(false)
   }
   const scene = panel === 'history' ? sceneIndex(marks) : null
   const olderMore = view.historyNext === null ? 'done' : view.historyLoading ? 'loading' : view.historyError?.older ? view.historyError.message : 'idle'
