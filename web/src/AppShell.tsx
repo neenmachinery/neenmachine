@@ -9,6 +9,17 @@ import { Toaster } from 'sonner'
 import { store, stored } from './storage'
 import { closePopups, Combobox, composing, type ChoiceOption, Glyph, Icon, IconButton, type IconName, ignoreHotkey, LinkButton, ListRow, Tooltip, underModal, useClosable, useDesktop, useFinderColumns } from './ui'
 
+// Where focus lands on a page: the element the page marks `data-landing` once it is ready (the board's canvas), else
+// its heading, made focusable; null while the page has neither. Never a loading skeleton's.
+function pageLanding(region: HTMLElement) {
+  const page = 'main:not(.skeleton-page:has([role=status]))'
+  const landing = region.querySelector<HTMLElement>(`${page} [data-landing]`)
+  if (landing) return landing
+  const heading = region.querySelector<HTMLElement>(`${page} h1`)
+  if (heading && !heading.hasAttribute('tabindex')) heading.tabIndex = -1
+  return heading
+}
+
 // A drag handle on one edge of a resizable column (the sidebar, the preview panel). The width is the
 // root CSS variable `--<name>-width`, saved in localStorage; CSS clamps it and places the column.
 // It is set in a layout effect, so the first paint already has the saved width. Double-click resets.
@@ -123,29 +134,49 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
   const nextPath = useNavigation().location?.pathname
   const content = useRef<HTMLDivElement>(null)
   const previousPath = useRef(pathname)
+  // The palette's input takes focus as it mounts, before Base UI records the opener, so the shell keeps it.
+  const paletteOpener = useRef<Element | null>(null)
+  // An open list or menu holds focus in its popup; its trigger is the real opener, and the popup closes first so the
+  // palette's first click acts. Only an expanded trigger counts: a tooltip's trigger is marked open too.
+  const openPalette = () => {
+    paletteOpener.current = document.querySelector('[aria-haspopup][aria-expanded="true"]') ?? document.activeElement
+    closePopups()
+    setPalette(true)
+  }
+  // A close without a pick returns focus to the opener, or to the page's landing when the opener is gone.
+  const paletteReturn = () => {
+    const opener = paletteOpener.current
+    if (opener instanceof HTMLElement && opener.isConnected && opener !== document.body) return opener
+    // Base UI would focus the heading's first tabbable child (the board's rename button), so the shell focuses the
+    // landing itself, in a microtask as Base UI does, once the dialog has released the page.
+    const landing = pageLanding(content.current!)
+    queueMicrotask(() => landing?.focus({ preventScroll: true }))
+    return false
+  }
   const brandIntent = useIntent(pages[0].observe)
   const links = [...pages, { path: agentUrl(location), name: 'agent', icon: 'agent' } as const]
   useLayoutEffect(() => {
     const changed = previousPath.current !== pathname
     previousPath.current = pathname
-    // Leave search-only navigation and POP restoration to the list/dialog owners.
-    if (!changed || navigation === 'POP') return
+    // Leave search-only navigation to the list/dialog owners.
+    if (!changed) return
     const region = content.current!
-    const focusHeading = () => {
-      const heading = region.querySelector<HTMLElement>('main:not(.skeleton-page:has([role=status])) h1')
-      if (!heading) return false
-      if (!heading.hasAttribute('tabindex')) heading.tabIndex = -1
-      heading.focus({ preventScroll: true })
-      return true
+    const focusLanding = () => {
+      const active = document.activeElement
+      // Back/Forward: a page that restored its own focus (a list's selected row) keeps it.
+      if (navigation === 'POP' && region.contains(active) && !active!.closest('.route-pending')) return true
+      const landing = pageLanding(region)
+      landing?.focus({ preventScroll: true })
+      return landing !== null
     }
-    if (focusHeading()) return
+    if (focusLanding()) return
     // Query-backed pages and the board can mount their final heading after commit.
     const stop = () => {
       observer.disconnect()
       document.removeEventListener('pointerdown', stop, true)
       document.removeEventListener('keydown', stop, true)
     }
-    const observer = new MutationObserver(() => { if (focusHeading()) stop() })
+    const observer = new MutationObserver(() => { if (focusLanding()) stop() })
     observer.observe(region, { childList: true, subtree: true })
     document.addEventListener('pointerdown', stop, true)
     document.addEventListener('keydown', stop, true)
@@ -185,9 +216,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
       event.preventDefault()
       event.stopPropagation()
       if (event.repeat || underModal()) return
-      // An open list or menu closes first, so the palette's first click acts.
-      closePopups()
-      setPalette(true)
+      openPalette()
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
@@ -203,7 +232,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
           <Tooltip content="search" shortcut={<Caps shortcut={shortcuts.everywhere.palette} />}>
             <IconButton className="search-button" aria-haspopup="dialog" aria-expanded={palette} aria-label="go to a page or search"
               aria-keyshortcuts={ariaKeys(shortcuts.everywhere.palette)}
-              onClick={(event) => openDialog(event, () => setPalette(true))}>
+              onClick={(event) => openDialog(event, openPalette)}>
               <Icon name="search" /><span className="touch-label">search</span>
             </IconButton>
           </Tooltip>
@@ -229,7 +258,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
         {!collapsed && <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={180} max={() => 360} column={() => sidebar.current} />}
       </aside>
       <div className="content" ref={content}>{children}</div>
-      <Palette open={palette} pages={links} onOpenChange={setPalette} />
+      <Palette open={palette} pages={links} onOpenChange={setPalette} returnFocus={paletteReturn} />
       <SiteMenu open={open && !desktop} pages={links} onOpenChange={setOpen} />
     </div>
     {/* Outside the grid: Sonner's section is in flow and would add a row. */}
@@ -356,10 +385,23 @@ function SiteMenu({ open, pages, onOpenChange }: { open: boolean; pages: NavPage
 }
 
 // The dialog owns dismissal; the inline combobox owns the result list and keyboard selection.
-function Palette({ open, pages, onOpenChange }: { open: boolean; pages: { path: string; name: string; icon: IconName }[]; onOpenChange: (open: boolean) => void }) {
+function Palette({ open, pages, onOpenChange, returnFocus }: { open: boolean; pages: { path: string; name: string; icon: IconName }[]; onOpenChange: (open: boolean) => void; returnFocus: () => HTMLElement | false }) {
   const go = useGo()
-  return <Dialog open={open} onOpenChange={onOpenChange} title="go to a page or search" className="palette" closeLabel="close search">
-    {(cancel, complete) => <PaletteSearch pages={pages} pick={(value) => complete(() => go(value))} cancel={cancel} />}
+  // A pick that leaves this page hands focus to the navigation (the pending skeleton or the new page's heading), not
+  // the opener. A pick on this page (a search) changes only the query, so its opener keeps focus.
+  const leaving = useRef(false)
+  const finalFocus = () => {
+    const left = leaving.current
+    leaving.current = false
+    return !left && returnFocus()
+  }
+  const pick = (value: string, complete: (afterClose: () => void) => void) => {
+    const to = new URL(value, location.href)
+    leaving.current = to.origin !== location.origin || to.pathname !== location.pathname
+    complete(() => go(value))
+  }
+  return <Dialog open={open} onOpenChange={onOpenChange} title="go to a page or search" className="palette" closeLabel="close search" finalFocus={finalFocus}>
+    {(cancel, complete) => <PaletteSearch pages={pages} pick={(value) => pick(value, complete)} cancel={cancel} />}
   </Dialog>
 }
 

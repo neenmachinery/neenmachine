@@ -50,12 +50,13 @@ export function SkeletonPage({ name, shape, search, actions, pending, status = `
   name: string; shape: Shape; search?: string; actions?: ReactNode; pending?: boolean; status?: string; error?: ReactNode
 }) {
   const main = useRef<HTMLElement>(null)
-  // The pending skeleton hides the page it replaces (skeleton.css). Focus held in that page moves to this heading, not
-  // the body; the shell moves it on to the new page's heading at commit. Focus in the shell stays put.
+  // The pending skeleton hides the page it replaces (skeleton.css). Focus held in that page, or lost to the body (a
+  // palette pick), moves to this heading; the shell moves it on to the new page's heading at commit. Focus in the shell
+  // stays put.
   useLayoutEffect(() => {
     const skeleton = main.current!
     const held = document.activeElement
-    if (!pending || !held || !skeleton.parentElement!.contains(held) || skeleton.contains(held)) return
+    if (!pending || !held || skeleton.contains(held) || (held !== document.body && !skeleton.parentElement!.contains(held))) return
     skeleton.querySelector('h1')!.focus({ preventScroll: true })
   }, [pending])
   return <main ref={main} className={`skeleton-page${pending ? ' route-pending' : ''}${shape === 'tasks' ? ' tasks' : shape === 'finder' ? ' artifacts' : ''}`}>

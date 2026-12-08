@@ -208,6 +208,38 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
     void font.load().catch(() => {})
     return () => { window.removeEventListener('pagehide', leave); window.removeEventListener('pageshow', enter); session.stop() }
   }, [session])
+  // The canvas is the board's landing focus, as Excalidraw's autoFocus gave it, so its single-key tools work at once.
+  // Excalidraw mounts its container after its language loads; from then on it is marked as the page's landing, which the
+  // shell focuses when focus has nowhere else to go (a palette closed without its opener). The board lands it itself
+  // once, only if nobody has used the board yet: no key or press since it opened (a palette opened during the load
+  // keeps its typing), and focus still on the body or on the title the shell chose.
+  const canvas = useRef<HTMLElement>(null)
+  const used = useRef(false)
+  useEffect(() => {
+    const use = () => { used.current = true }
+    document.addEventListener('keydown', use, true)
+    document.addEventListener('pointerdown', use, true)
+    return () => { document.removeEventListener('keydown', use, true); document.removeEventListener('pointerdown', use, true) }
+  }, [])
+  useEffect(() => {
+    const area = canvas.current
+    if (!area) return
+    const land = () => {
+      const container = area.querySelector<HTMLElement>('.excalidraw')
+      if (!container) return
+      observer.disconnect()
+      container.dataset.landing = ''
+      if (used.current) return
+      used.current = true
+      const active = document.activeElement
+      if (active === document.body || active === area.closest('main')!.querySelector('h1')) container.focus({ preventScroll: true })
+    }
+    const observer = new MutationObserver(land)
+    observer.observe(area, { childList: true, subtree: true })
+    // Both checks are microtasks, so they follow the shell's heading focus (its observer saw the title mount first).
+    queueMicrotask(land)
+    return () => observer.disconnect()
+  }, [view.ready])
   const initialData = useMemo(() => ({ elements: view.ready ? session.getInitial() : [] }), [session, view.ready])
   const changed = useCallback<NonNullable<ExcalidrawProps['onChange']>>((elements, state) => {
     if (!fitted.current && elements.some(e => !e.isDeleted) && state.width && state.height) {
@@ -290,7 +322,7 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
       </div>
     </section> : (view.issue || view.transport === 'resync' || view.transport === 'disconnected') && <section className="board-recovery"><p role="alert">{view.issue ?? 'live updates disconnected; draft stays here'}</p><div className="board-actions">{view.transport === 'resync' || view.transport === 'disconnected' ? <button className="button" onClick={session.reconnect}>reconnect</button> : view.dirty ? <button className="button" onClick={session.retry}>retry</button> : <button className="button" data-prevent-outside-click={blockedNotice ? true : undefined} ref={blockedNotice ? dismissButton : undefined} tabIndex={blockedNotice ? 0 : undefined} onClick={blockedNotice ? dismissBlockedNotice : session.dismiss}>dismiss</button>}</div></section>}
     <div className="board-notices" ref={setNotices} />
-    <section className="board-canvas" aria-label="board canvas" onPointerUpCapture={() => session.setGesture(false)} onPointerCancelCapture={() => session.setGesture(false)} onPointerLeave={() => session.point(null)} onClickCapture={event => {
+    <section ref={canvas} className="board-canvas" aria-label="board canvas" onPointerUpCapture={() => session.setGesture(false)} onPointerCancelCapture={() => session.setGesture(false)} onPointerLeave={() => session.point(null)} onClickCapture={event => {
       if (!(event.target instanceof Element)) return
       // Excalidraw 0.18.1 does not offer a public action veto for these controls.
       const linkMenu = event.target.closest('.context-menu [data-testid="hyperlink"]')
@@ -318,7 +350,7 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
         else session.retry()
       }
     }}>
-      <Excalidraw excalidrawAPI={attach} initialData={initialData} onChange={changed} onPointerUpdate={({ button, pointer }) => { session.setGesture(button === 'down'); session.point({ x: pointer.x, y: pointer.y }) }} theme={dark ? 'dark' : 'light'} zenModeEnabled autoFocus UIOptions={editorOptions} validateEmbeddable={() => false}
+      <Excalidraw excalidrawAPI={attach} initialData={initialData} onChange={changed} onPointerUpdate={({ button, pointer }) => { session.setGesture(button === 'down'); session.point({ x: pointer.x, y: pointer.y }) }} theme={dark ? 'dark' : 'light'} zenModeEnabled UIOptions={editorOptions} validateEmbeddable={() => false}
         onInsertScene={(elements, source) => {
           const result = classifyScene(elements, source)
           if (result.issue !== undefined) { session.notice(result.issue); return false }
