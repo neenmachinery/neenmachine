@@ -14,8 +14,9 @@ const make = (n) => ({ ...audit, project, number: n, id: n.toString(16).padStart
 const delay = () => { let release; return { promise: new Promise(resolve => { release = resolve }), release } }
 const display = (index) => `UX-${index} ticket ${index}`
 
-// Every ListDetail focus path in one table: each row acts, then names the ticket that must have focus. The virtual
-// list mounts only a window of rows, so each path must find its row by ticket, not by URL key or mounted position.
+// Every ListDetail focus path in one table: each row acts, then names the ticket that must have focus (or, for a
+// deep link, be in view). The virtual list mounts only a window of rows, so each path must find its row by ticket, not
+// by URL key or mounted position.
 async function focusPaths(engine, type) {
   const browser = await type.launch()
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
@@ -54,8 +55,30 @@ async function focusPaths(engine, type) {
   const button = (name) => page.getByRole('button', { name, exact: true })
   const opened = (n) => page.waitForFunction((key) => new URL(location.href).searchParams.get('id') === key, `UX-${n}`)
   const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 100)))))
+  const scrollTop = () => page.locator('.tasks-tickets .list-column').evaluate(node => node.scrollTop)
+  const focused = () => page.evaluate(() => document.activeElement?.querySelector('.tasks-key')?.textContent ?? document.activeElement?.tagName)
+  // The row is mounted and wholly inside the list column.
+  const shown = (n) => page.evaluate((name) => {
+    const list = document.querySelector('.tasks-tickets .list-column').getBoundingClientRect()
+    const box = [...document.querySelectorAll('.tasks-tickets .rows [data-id]')].find(row => row.textContent.startsWith(name))?.getBoundingClientRect()
+    return box ? box.top >= list.top && box.bottom <= list.bottom : 'not mounted'
+  }, `UX-${n}`)
+  let left = 0
   const paths = [
+    // Row 30 is past the first window: the list scrolls to it once the tickets and the lazy virtual list load.
+    ['deep link to a far ticket', 30, async () => {
+      await page.goto(`${base}/tasks?id=UX-30`)
+      await button('back to tickets').waitFor()
+      await page.locator('.tasks-tickets .rows [data-id]').first().waitFor()
+      await page.waitForTimeout(500)
+    }, shown],
     ['close of a deep-linked ticket', 30, async () => { await button('back to tickets').click() }],
+    // Focus leaves the list and comes back to the last focused row, not the first.
+    ['tab stop after a close', 30, async () => {
+      await page.keyboard.press('Shift+Tab')
+      assert.notEqual(await focused(), 'UX-30', `${engine}: shift+tab leaves the list`)
+      await page.keyboard.press('Tab')
+    }],
     ['show more by Enter', 51, async () => {
       await button('show more').evaluate(node => node.focus({ preventScroll: true }))
       await page.keyboard.press('Enter')
@@ -74,6 +97,7 @@ async function focusPaths(engine, type) {
       await row(98).click()
       await opened(98)
       await settle()
+      left = await scrollTop()
       await page.goBack()
       await opened(95)
     }],
@@ -94,17 +118,30 @@ async function focusPaths(engine, type) {
       events.push({ id: events.length + 1, entity_type: 'ticket', op: 'trash', entity_id: tickets[98].id, project_id: project.id, version: 2, occurred_at: time })
       await row(99).waitFor({ state: 'detached' })
     }],
+    // Forward to the entry `Back` left: its scroll returns and its open row has focus.
+    ['POP restore', 98, async () => {
+      await page.goForward()
+      await opened(98)
+      await settle()
+      assert.ok(Math.abs(await scrollTop() - left) <= 1, `${engine}: POP restore returns to scrollTop ${left}`)
+    }],
+    // A feed refresh at the top puts new tickets above the focused row: focus stays on its ticket.
+    ['rows inserted above the focused row', 3, async () => {
+      await page.goto(`${base}/tasks`)
+      await row(3).focus()
+      const added = [151, 152, 153].map(make)
+      tickets.push(...added)
+      rank = [150, 151, 152, ...rank]
+      for (const ticket of added) events.push({ id: events.length + 1, entity_type: 'ticket', op: 'create', entity_id: ticket.id, project_id: project.id, version: 1, occurred_at: time })
+      await row(153).waitFor()
+    }],
   ]
   try {
-    await page.goto(`${base}/tasks?id=UX-30`)
-    await row(1).waitFor()
-    await button('back to tickets').waitFor()
-    await settle()
-    for (const [name, expected, act] of paths) {
+    for (const [name, expected, act, check] of paths) {
       await act()
       await settle()
-      const active = await page.evaluate(() => document.activeElement?.querySelector('.tasks-key')?.textContent ?? document.activeElement?.tagName)
-      assert.equal(active, `UX-${expected}`, `${engine}: ${name} focuses UX-${expected}`)
+      if (check) assert.equal(await check(expected), true, `${engine}: ${name} shows UX-${expected}`)
+      else assert.equal(await focused(), `UX-${expected}`, `${engine}: ${name} focuses UX-${expected}`)
     }
     assert.deepEqual(errors, [])
     console.log(`${engine}: focus paths ${paths.map(([name]) => name).join(', ')}`)

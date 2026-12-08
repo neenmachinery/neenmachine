@@ -62,12 +62,31 @@ export type RowLocator = ReturnType<typeof useRowLocator>
 // The one owner of finding a row. Every focus path (Back, a closed panel, a row that left the list, show more, j/k, the
 // tab stop) names an item id and finds its place in the full item order, never a URL key or an index into the mounted
 // rows: a virtual list mounts only a window of them.
-function useRowLocator(ids: readonly string[], list: RefObject<HTMLElement | null>, virtual: RefObject<VirtuosoHandle | null>) {
+function useRowLocator(ids: readonly string[], list: RefObject<HTMLElement | null>) {
+  // The virtual list's handle. It loads lazily, so a row asked for before it exists is shown once it attaches.
+  const virtual = useRef<VirtuosoHandle | null>(null)
+  // A flag, not the handle: the handle is a new object on every render of the virtual list.
+  const [attached, setAttached] = useState(false)
+  const attach = useCallback((handle: VirtuosoHandle | null) => { virtual.current = handle; setAttached(!!handle) }, [])
   const row = (id: string) => list.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)
   const reveal = (id: string, done: () => void) => {
     const index = ids.indexOf(id)
     if (index >= 0) virtual.current?.scrollIntoView({ index, done: () => requestAnimationFrame(done) })
   }
+  // Scrolls the item's row into view without focus: now, or once the item is listed and its virtual list exists (a deep link
+  // opens before both). On a phone the list scrolls under the sheet, so the row is in place when the sheet closes.
+  const wanted = useRef<string | null>(null)
+  const settle = () => {
+    const id = wanted.current
+    if (!id || !ids.includes(id)) return
+    const target = row(id)
+    if (target) target.scrollIntoView({ block: 'nearest' })
+    else if (virtual.current) reveal(id, () => {})
+    else return
+    wanted.current = null
+  }
+  const show = (id: string | null) => { wanted.current = id; settle() }
+  useEffect(settle, [attached])
   // Focuses the item's row and scrolls it into view (a virtual row is revealed first). `still` focuses only a mounted
   // row and never scrolls, so a restored or reader-chosen scroll stays. Returns false when the item is not listed.
   const focus = (id: string | null | undefined, still = false) => {
@@ -105,7 +124,7 @@ function useRowLocator(ids: readonly string[], list: RefObject<HTMLElement | nul
     else focus([previous[at + 1], previous[at - 1]].find((id) => id !== undefined && ids.includes(id)), true)
   }, [ids])
   return {
-    row, reveal, focus, focused, owns,
+    row, show, focus, focused, owns, virtual, attach,
     onFocus: (event: FocusEvent) => {
       const id = (event.target as HTMLElement).dataset.id
       owns.current = id !== undefined
@@ -194,9 +213,8 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   const list = useRef<HTMLDivElement>(null)
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null)
   const attachScroller = useCallback((node: HTMLDivElement | null) => { list.current = node; setScroller(node) }, [])
-  const virtual = useRef<VirtuosoHandle>(null)
-  const locator = useRowLocator(ids, list, virtual)
-  const { row, reveal } = locator
+  const locator = useRowLocator(ids, list)
+  const { row, virtual } = locator
   const top = useRef(0)
   const side = useRef<HTMLElement>(null)
   const titleId = useId()
@@ -227,13 +245,13 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   // on the list's empty space, or a row click in Safari, focuses the column).
   // A layout effect, so focus lands on the row in the commit that removes the panel, not one task later.
   const shown = useRef(selected)
+  // The open row comes into view, also when it arrives later (a deep link, a later page, the virtual list loading).
+  useLayoutEffect(() => locator.show(openItem ? openItem.id : null), [openItem?.id])
   useLayoutEffect(() => {
     const previous = shown.current
     shown.current = selected
     const onPhone = window.matchMedia(phone).matches
     if (selected) {
-      if (openId && row(openId)) row(openId)?.scrollIntoView({ block: 'nearest' })
-      else if (openId) reveal(openId, () => {})
       if (onPhone) side.current?.focus({ preventScroll: true })
     } else if (previous && (onPhone || document.activeElement === document.body || document.activeElement === list.current)) {
       // Resolved now: the rows may have loaded after the panel opened.
@@ -253,9 +271,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
       queueMicrotask(() => { handoff = false })
     }
   }, [])
-  // A linked row that arrives with a later page comes into view then.
   const listed = !!openItem
-  useEffect(() => { if (listed && openId) row(openId)?.scrollIntoView({ block: 'nearest' }) }, [listed])
 
   useEffect(() => {
     // One Escape closes one layer, innermost first: the multi-selection, then the panel.
@@ -400,7 +416,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
         {toolbar}
         {!detailId && bulk.bar}
         {detailId ? scroller && items.length > 0 && <Suspense fallback={null}>
-          <VirtualRows ref={virtual} customScrollParent={scroller}
+          <VirtualRows ref={locator.attach} customScrollParent={scroller}
             className="rows" role="list" groupCounts={groups.map(([, rows]) => rows.length)}
             defaultItemHeight={window.matchMedia(phone).matches ? 70 : 36} overscan={180} endReached={loadNext}
             computeItemKey={(index) => keys[index] ?? index}
