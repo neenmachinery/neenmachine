@@ -399,7 +399,6 @@ dd { margin: 0; }
   .activity .filter-bar { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); align-items: stretch; }
   .activity .filter-bar:has(> .filter-clear) { grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) fit-content(25%); }
   .activity .filter-bar .search-field { grid-column: 1 / -1; }
-  .activity .filter-bar .choice-value { white-space: normal; overflow-wrap: anywhere; text-align: start; }
   .cell.scope { display: none; }
   .list-detail.open { grid-template-columns: minmax(0, 1fr); }
   /* Phone: activity titles get two lines, so nearby events with long titles can be told apart. */
@@ -1422,8 +1421,9 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 /* 13rem fits a kind option with a three-digit count, so the list keeps its trigger's width. */
 .pages-filter-row { display: grid; grid-template-columns: repeat(2, minmax(0, 13rem)); gap: 8px; min-height: var(--target-pointer); }
 .pages-filter-select .choice-trigger { width: 100%; }
-.pages-filter-select .choice-trigger-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.pages-filter-select .choice-value { flex: 1; text-align: start; }
+/* Filter chips (pages library, activity) show only the value; the active fill marks a set filter, and the name stays for screen readers. */
+:is(.pages-filter-select, .activity .filter-bar) .choice-trigger-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+:is(.pages-filter-select, .activity .filter-bar) .choice-value { flex: 1; text-align: start; }
 /* The card grid: covers on the page background with the text under them, no box around each card. */
 .page-cards {
   display: grid; grid-template-columns: repeat(auto-fill, minmax(16.5rem, 1fr)); gap: 28px 20px;
