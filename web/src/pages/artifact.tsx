@@ -20,15 +20,10 @@ export function Component() {
   const artifact = query.data
   const path = artifact?.folder_path ?? (artifact?.folder_id ? folder.data?.path ?? [] : [])
   const navigate = useNavigate()
-  const heading = useRef<HTMLHeadingElement>(null)
   // The files in this file's folder, fetched once per file on the first j/k or delete.
   // shortcut: only the folder's first 200 files (the API page limit); page through them if folders grow past that.
   const loadSiblings = (folder: string | null | undefined) =>
     client.fetchQuery(listingQuery(client, folder ?? '', '', false, 0, 200)).then(({ shown }) => shown.value?.items ?? [])
-
-  // A new file's page starts with focus on its name, not on the body.
-  const readyId = artifact?.id
-  useEffect(() => heading.current?.focus({ preventScroll: true }), [readyId])
 
   // Escape goes back to the file's folder with the file selected; j/k open the next or previous file there.
   useEffect(() => {
@@ -78,7 +73,7 @@ export function Component() {
       <PageHeader title={<Crumbs path={path} current={artifact.name} />} />
       <article className="artifact-page">
         <p className="event-kind"><Glyph name={artifact.kind} />{kindLabel(artifact)}</p>
-        <h2 ref={heading} tabIndex={-1} className="artifact-name">{artifact.name}</h2>
+        <h2 data-landing tabIndex={-1} className="artifact-name">{artifact.name}</h2>
         <ArtifactView key={artifact.id} artifact={artifact}
           onTrashed={() => {
             // Back to the folder with the next file selected and focused (the previous at the end, the first

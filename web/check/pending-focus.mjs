@@ -19,6 +19,8 @@ const services = {
 }
 const empty = { items: [], next_cursor: null, has_more: false, total: 0, limit: 50, offset: 0, events: [], next: null, sources: [], kinds: {} }
 const board = 'a'.repeat(32)
+const file = { id: 'b'.repeat(32), name: 'focus.txt', kind: 'text', size: 3, sha256: 'c'.repeat(64), content_type: 'text/plain',
+  folder_id: null, folder_path: [], created_at: now, updated_at: now }
 const boardTitle = 'focus board'
 const presence = { presence_id: 'focus', actor: { kind: 'human', name: 'focus', login: null }, connected: false, status: 'editing', focus: [], target: null }
 const project = { id: '1'.repeat(32), key: 'ZETA', name: 'focus', description: '', archived: false, version: 1,
@@ -30,6 +32,7 @@ const tickets = Array.from({ length: 3 }, (_, index) => ({
   project: { id: project.id, key: project.key, name: project.name }, arc: null,
 }))
 const fixtures = {
+  [`/artifacts/api/files/${file.id}`]: { ...file, raw_url: `/artifacts/api/files/${file.id}/raw` },
   '/board/api/boards': { items: [{ id: board, title: boardTitle, revision: 0, updated_at: now }], total: 1, limit: 50, offset: 0 },
   [`/board/api/boards/${board}/scene`]: { id: board, title: boardTitle, revision: 0, cursor: 0, updated_at: now, elements: [], tombstones: [], presence: [] },
   [`/board/api/boards/${board}/presence`]: { presence_id: 'focus', cursor: 0, presence },
@@ -321,6 +324,20 @@ try {
               await page.waitForTimeout(800)
               const after = await focus()
               return after === pressed ? 'kept' : `${pressed} -> ${after}`
+            }],
+            ['/activity -> file', 'palette opened during a slow file load, typing across the load, Escape', /^dialog input .* = activity, escape -> page h2 "focus\.txt"( ring)?$/, async () => {
+              // The file page used to focus its name when the file loaded, behind the open palette.
+              await load('/activity')
+              slow = true
+              await page.evaluate((url) => { history.pushState({}, '', url); dispatchEvent(new PopStateEvent('popstate')) }, `/artifacts/${file.id}`)
+              await page.waitForTimeout(300)
+              await pressPalette()
+              await page.keyboard.type('act')
+              await page.locator('.artifact-name').waitFor({ timeout: 15000 })
+              await page.waitForTimeout(800)
+              await page.keyboard.type('ivity')
+              const typed = `${await focus()} = ${await page.evaluate(() => document.activeElement?.value)}`
+              return `${typed}, escape -> ${await closePalette('escape') ?? await settle(/^page h2 "focus\.txt"/)}`
             }],
             [`/board/${board}`, 'direct load, r', /^page canvas, r = toolbar-rectangle$/, async () => {
               await load(`/board/${board}`, canvas)
