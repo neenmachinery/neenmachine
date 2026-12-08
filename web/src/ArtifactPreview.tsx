@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { artifactQuery, listingQuery } from './pages/artifactsQuery'
 import { failure } from './pages/artifactCommands'
-import { Fragment, type ReactNode, useEffect, useState } from 'react'
+import { Fragment, type ReactNode, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { Code, languageOf } from './Code'
 import type { Table } from './csv'
@@ -105,6 +105,7 @@ function HtmlPreview({ artifact }: { artifact: Extract<Artifact, { kind: 'html' 
 
 function InteractivePagePreview({ name, src, source }: { name: string; src: string; source: ReactNode }) {
   const [showSource, setShowSource] = useState(false)
+  const [slow, setSlow] = useState<FrameSlow | null>(null)
   return (
     <>
       <div className="html-preview-controls">
@@ -113,32 +114,46 @@ function InteractivePagePreview({ name, src, source }: { name: string; src: stri
           <button type="button" className="button ghost toggle" aria-pressed={showSource} onClick={() => setShowSource(true)}>source</button>
         </div>}
         <a className="button" href={src} target="_blank" rel="noopener noreferrer">open live page</a>
+        <FrameHint slow={slow} />
       </div>
-      {showSource ? source : <HtmlFrame key={src} title={`${name} interactive preview`} src={src} />}
+      {showSource ? source : <HtmlFrame key={src} title={`${name} interactive preview`} src={src} onSlow={setSlow} />}
     </>
   )
 }
 
-// The frame shows at once: text that arrived reads while images and media still load. A frame not loaded after
-// 1.5 s keeps loading under a quiet hint with retry; a failed load fires `load` too, with the browser's error in the frame.
-export function HtmlFrame({ title, src }: { title: string; src: string }) {
+// A slow frame, for its owner: `retry` reloads the frame and moves focus to it.
+export type FrameSlow = { retry: () => void }
+
+// The frame shows at once: text that arrived reads while images and media still load. `load` waits for every image
+// and script, so only a frame not loaded after 6 s is slow; its owner then shows FrameHint outside the frame, never
+// over the page. A failed load fires `load` too, with the browser's error in the frame.
+export function HtmlFrame({ title, src, onSlow }: { title: string; src: string; onSlow: (slow: FrameSlow | null) => void }) {
   const [attempt, setAttempt] = useState(0)
   const [state, setState] = useState<'loading' | 'slow' | 'loaded'>('loading')
+  const box = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    const timeout = window.setTimeout(() => setState(current => current === 'loading' ? 'slow' : current), 1_500)
+    const timeout = window.setTimeout(() => setState(current => current === 'loading' ? 'slow' : current), 6_000)
     return () => window.clearTimeout(timeout)
   }, [attempt])
-  const retry = () => { setState('loading'); setAttempt(attempt + 1) }
+  useEffect(() => {
+    if (state !== 'slow') return
+    // The hint and its retry button go away on retry: focus moves to the frame, not to the page body.
+    onSlow({ retry: () => { box.current?.focus(); setState('loading'); setAttempt(attempt => attempt + 1) } })
+    return () => onSlow(null)
+  }, [state, onSlow])
 
   return (
-    <div className="html-preview-frame">
+    <div ref={box} className="html-preview-frame" tabIndex={-1}>
       {/* `*`: WebKit does not match the default 'src' allowlist to the sandboxed frame's opaque origin. */}
       <iframe key={attempt} src={src} title={title} sandbox="allow-scripts" allow="fullscreen *" onLoad={() => setState('loaded')} />
-      {state === 'slow' && <div className="html-frame-hint" role="status"><span>loading…</span>
-        <button type="button" className="button ghost" onClick={retry}>retry</button>
-        <a className="button ghost" href={src} target="_blank" rel="noopener noreferrer">open in new tab</a></div>}
     </div>
   )
+}
+
+// One quiet line in the frame owner's bar or action row, after its other controls, so it comes before the frame in tab order.
+export function FrameHint({ slow }: { slow: FrameSlow | null }) {
+  return slow && <span className="frame-hint"><span role="status">still loading</span><span aria-hidden="true">·</span>
+    <button type="button" className="button ghost" onClick={slow.retry}>retry</button></span>
 }
 
 function Pdf({ artifact }: { artifact: Artifact }) {

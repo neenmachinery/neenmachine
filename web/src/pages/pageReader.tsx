@@ -1,6 +1,6 @@
 import { type ReactNode, type Ref, useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useNavigationType, useParams } from 'react-router'
-import { HtmlFrame } from '../ArtifactPreview'
+import { FrameHint, type FrameSlow, HtmlFrame } from '../ArtifactPreview'
 import { notice } from '../notice'
 import { Time } from '../Time'
 import { size } from '../size'
@@ -16,13 +16,14 @@ type Back = { to: string; state: LibraryState }
 
 // Back to the library entry the reader was opened from, past any history the page's frame added (anchor jumps), so
 // browser back afterwards leaves the library instead of re-entering the reader. A deep link replaces itself with the
-// library. Without the Navigation API (or when that entry is gone) it opens the library as a new entry.
+// library. Without the Navigation API (or when that entry is gone, even mid-traversal) it opens the library as a new entry.
 function leave(navigate: ReturnType<typeof useNavigate>, reader: ReaderState | null, back: Back) {
+  const open = () => void navigate(back.to, { replace: !reader, state: back.state })
   const entry = reader?.entry && 'navigation' in window ? navigation.entries().find(entry => entry.key === reader.entry) : undefined
-  if (entry) {
-    const { committed, finished } = navigation.traverseTo(entry.key)
-    void Promise.allSettled([committed, finished])
-  } else void navigate(back.to, { replace: !reader, state: back.state })
+  if (!entry) return open()
+  const { committed, finished } = navigation.traverseTo(entry.key)
+  committed?.catch(open)
+  finished?.catch(() => {})
 }
 
 // One published page, full width under one slim bar. The page runs in its sandboxed frame; this bar is the only app chrome.
@@ -41,6 +42,7 @@ export function Component() {
   const [dialog, setDialog] = useState<{ action: 'replace' | 'revoke'; page: PublishedPage }>()
   // A revocation drops the page from the list before its dialog closes and the route changes; the reader keeps it until then.
   const [held, setHeld] = useState<PublishedPage>()
+  const [slow, setSlow] = useState<FrameSlow | null>(null)
   const page = query.data?.find(page => page.id === id) ?? held
 
   // The shell focuses the heading after a link; a reload or back/forward into the reader focuses it here.
@@ -81,14 +83,15 @@ export function Component() {
         <button type="button" disabled={!online} onClick={open('replace')}>replace…</button>
         <button type="button" className="danger" disabled={!online} onClick={open('revoke')}>revoke…</button>
       </Menu>
+      <FrameHint slow={slow} />
     </ReaderBar>
     {/* Shift+tab from the frame lands here and goes on to the back control; tab from the bar shows it as a way out. */}
     <button type="button" tabIndex={0} className="button page-reader-skip" onClick={goBack} onFocus={event => { if (!event.relatedTarget) backButton.current?.focus() }}>close page</button>
-    <HtmlFrame key={page.updated_at} title={page.title} src={page.url} />
+    <HtmlFrame key={page.updated_at} title={page.title} src={page.url} onSlow={setSlow} />
     {dialog?.action === 'replace' && <Publication command={{ action: 'replace', page: dialog.page }} onClose={close} onSaved={() => {}} />}
     {dialog?.action === 'revoke' && <RevokePublication page={dialog.page} onClose={close} onRevoked={() => {
       notice.success('page revoked. its published link no longer works.')
-      void navigate(back.to, { replace: true })
+      goBack()
     }} />}
   </main>
 }
