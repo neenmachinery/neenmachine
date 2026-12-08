@@ -412,7 +412,9 @@ def test_watch_fragmented_reconnect_keeps_only_completed_cursor_and_done(fake):
     )
     reply([data[i : i + 7] for i in range(0, len(data), 7)], media="text/event-stream")
     reply(
-        frame("snapshot", SNAP | {"cursor": 3}) + frame("presence", REMOVE),
+        frame("snapshot", SNAP | {"cursor": 3})
+        + frame("title", {"title": "renamed"})
+        + frame("presence", REMOVE),
         media="text/event-stream",
     )
     result = run(
@@ -420,7 +422,13 @@ def test_watch_fragmented_reconnect_keeps_only_completed_cursor_and_done(fake):
     )
     assert result.returncode == 0, result.stderr
     output = list(map(json.loads, result.stdout.splitlines()))
-    assert [t["event"] for t in output] == ["snapshot", "delta", "snapshot", "presence"]
+    assert [t["event"] for t in output] == [
+        "snapshot",
+        "delta",
+        "snapshot",
+        "title",
+        "presence",
+    ]
     assert [t["id"] for t in output if "id" in t] == [2]
     assert [parse_qs(urlsplit(record[1]).query)["after"] for record in records] == [
         ["1"],
@@ -432,6 +440,8 @@ def test_watch_fragmented_reconnect_keeps_only_completed_cursor_and_done(fake):
     "malformed",
     [
         frame("unknown", DELTA, 2),
+        frame("title", {"title": ""}),
+        frame("title", {"title": "x"}, 2),
         frame("delta", DELTA),
         frame("delta", DELTA, "+2"),
         b"id: 2\n" + frame("delta", DELTA, 2),

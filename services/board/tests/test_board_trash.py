@@ -91,6 +91,7 @@ def test_trash_hides_board_and_restore_keeps_revision_and_history(client):
             f"{path}/presence/{presence_id}", json={"status": "y"}, headers=AGENT
         ),
         client.get(f"{path}/watch?after=0&presence_id={presence_id}", headers=AGENT),
+        client.patch(path, json={"title": "renamed in trash"}),
         client.delete(path),
     ):
         assert_trashed(response, board)

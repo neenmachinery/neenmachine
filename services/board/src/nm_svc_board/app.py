@@ -22,8 +22,8 @@ from .model import (
     MAX_INTEGER,
     Apply,
     Author,
-    BoardCreate,
     BoardError,
+    BoardTitle,
     PresenceMetadata,
     Undo,
 )
@@ -242,8 +242,16 @@ def boards(limit: Limit = 50, offset: Offset = 0):
 
 @api.post("/boards", status_code=201)
 async def create_board(request: Request, author: Actor, content_type: JsonOnly):
-    payload = await _mutation_payload(request, BoardCreate)
+    payload = await _mutation_payload(request, BoardTitle)
     return await to_thread(collaboration.create, payload.title, author)
+
+
+@api.patch("/boards/{board_id}")
+async def rename_board(
+    board_id: str, request: Request, author: Actor, content_type: JsonOnly
+):
+    payload = await _mutation_payload(request, BoardTitle)
+    return await app.state.notifier.rename(board_id, payload.title, author)
 
 
 @api.delete("/boards/{board_id}")
@@ -411,8 +419,10 @@ async def watch(board_id: str, request: Request, author: Actor):
     _single_query(request)
     identifier = request.query_params.get("presence_id")
     await _require_presence(board_id, identifier, author)
-    current = await to_thread(collaboration.watch_cursor, board_id, after)
-    return app.state.notifier.connect(board_id, identifier, author, after, current)
+    current, title = await to_thread(collaboration.watch_cursor, board_id, after)
+    return app.state.notifier.connect(
+        board_id, identifier, author, after, current, title
+    )
 
 
 api.include_router(board)

@@ -387,3 +387,21 @@ async def test_watch_append_order_and_replay_during_scene_bootstrap():
         ]
         history = (await client.get(path + "/history")).json()["items"]
         assert all("created_ids" not in r for r in history)
+
+
+async def test_rename_reaches_open_watch_and_next_snapshot():
+    async with server() as client:
+        board = (await create(client, "before"))["id"]
+        path = f"{API}/boards/{board}"
+        presence = await work(client, path)
+        async with sse(board, 0, presence) as take:
+            snapshot = await next_event(take)
+            assert snapshot["data"]["title"] == "before"
+            renamed = await client.patch(path, json={"title": "after"})
+            assert renamed.status_code == 200, renamed.text
+            title = await next_event(take)
+            assert "id" not in title
+            assert (title["event"], title["data"]) == ("title", {"title": "after"})
+        async with sse(board, 0, presence) as take:
+            assert (await next_event(take))["data"]["title"] == "after"
+        assert app.state.notifier.waiters == {}
