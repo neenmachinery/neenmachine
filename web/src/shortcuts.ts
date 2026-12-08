@@ -25,12 +25,15 @@ export const shortcuts = {
     open: { keys: ['Enter'], what: 'open the focused row' },
     toggle: { keys: ['x'], what: 'select or deselect the row, in tickets' },
     all: { keys: ['a'], mod: true, what: 'select every loaded row, in tickets' },
-    close: { keys: ['Escape'], what: 'clear the selection, else close the preview' },
+    close: { keys: ['Escape'], what: 'clear the selection, else close the panel beside the list' },
   },
   artifacts: {
     up: { keys: ['Backspace'], what: 'up one folder' },
     file: { keys: ['j', 'k'], what: 'next or previous file, on a file page' },
     back: { keys: ['Escape'], what: 'back to the folder, on a file page' },
+  },
+  pages: {
+    back: { keys: ['Escape'], what: 'back to pages, in the page reader' },
   },
   'image viewer': {
     step: { keys: ['ArrowLeft', 'ArrowRight'], what: 'previous or next image' },

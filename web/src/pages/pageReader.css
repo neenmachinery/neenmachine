@@ -1,0 +1,39 @@
+/* The reader: one slim bar, then the page's frame to the bottom of the window. Nothing else scrolls. */
+.content > main.page-reader { display: flex; flex-direction: column; max-width: none; height: 100%; padding: 0; }
+.page-reader-bar {
+  display: flex; flex: none; align-items: center; gap: 4px; box-sizing: border-box; height: 40px; padding: 0 8px;
+  border-bottom: 1px solid var(--line-soft); background: var(--bg);
+}
+.page-reader-title { flex: 1; min-width: 0; margin: 0 4px; overflow: hidden; font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.page-reader-bar .button { flex: none; white-space: nowrap; }
+.page-reader-bar .icon-button { flex: none; }
+/* Shown only while focused: a way back right before the page's frame. */
+.page-reader-skip:not(:focus) { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); border: 0; }
+.page-reader-skip:focus { position: absolute; z-index: 2; top: 48px; left: 8px; background: var(--bg-pop); }
+.page-reader { position: relative; }
+.page-reader-note { display: grid; gap: 2px; max-width: 16rem; }
+.page-reader-note > strong { color: var(--fg); font-weight: 500; }
+.page-reader-link { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: all; -webkit-user-select: all; }
+.page-reader .html-preview-frame { flex: 1; min-height: 0; height: auto; border: 0; border-radius: 0; }
+.page-reader .html-preview-frame > iframe { display: block; width: 100%; height: 100%; border: 0; }
+
+@media (pointer: coarse) {
+  .page-reader-bar { height: 44px; padding: 0; }
+  .page-reader-skip:focus { top: 52px; }
+}
+
+/* Phone: the reader's bar takes the place of the app's top bar, so the page gets everything below one 44px bar. */
+@media (max-width: 700px) {
+  .app:has(> .content > main.page-reader) { grid-template-rows: minmax(0, 1fr); }
+  .app:has(> .content > main.page-reader) > .sidebar { display: none; }
+  .content > main.page-reader { padding: 0 0 env(safe-area-inset-bottom); }
+  /* The title keeps the room: the live link reads "open" here (its name stays "open live page"), quiet like the other controls. */
+  .page-reader-wide { display: none; }
+  .page-reader-bar .button { font-size: 14px; }
+  .page-reader-bar .page-reader-open { padding: 0 8px; border-color: transparent; background: none; color: var(--muted); }
+  .page-reader-skip:focus { top: calc(52px + env(safe-area-inset-top)); }
+  .page-reader-bar {
+    height: calc(44px + env(safe-area-inset-top));
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  }
+}

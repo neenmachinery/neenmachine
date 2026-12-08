@@ -267,7 +267,8 @@ async function closeWithEscape(page, dialog) {
   await dialog.waitFor({ state: 'detached' })
 }
 
-async function checkDismiss(page, dialog, opener, initial, matrix, outside = false) {
+// `open` presses the opener; a menu item opens the dialog through its menu and returns focus to the menu button (the opener).
+async function checkDismiss(page, dialog, opener, initial, matrix, outside = false, open = (target) => matrix.coarse ? target.tap() : target.click()) {
   await opener.waitFor()
   const scrollShim = await page.evaluateHandle(() => {
     const spacer = document.createElement('div')
@@ -276,7 +277,7 @@ async function checkDismiss(page, dialog, opener, initial, matrix, outside = fal
     return spacer
   })
   const alreadyLocked = await page.evaluate(() => [document.documentElement, document.body].some((el) => getComputedStyle(el).overflowY === 'hidden'))
-  await (matrix.coarse ? opener.tap() : opener.click())
+  await open(opener)
   await focused(initial)
   await dialog.evaluate((node) => Promise.all(node.getAnimations().map((animation) => animation.finished)))
   const box = await dialog.boundingBox()
@@ -293,7 +294,7 @@ async function checkDismiss(page, dialog, opener, initial, matrix, outside = fal
   await closeWithEscape(page, dialog)
   await focused(opener)
   if (outside) {
-    await (matrix.coarse ? opener.tap() : opener.click())
+    await open(opener)
     await focused(initial)
     if (matrix.coarse) await page.touchscreen.tap(4, 4)
     else await page.mouse.click(4, 4)
@@ -309,10 +310,16 @@ async function exercisePublication(page, matrix) {
   const upload = modal(page, 'publish page')
   await checkDismiss(page, upload, button(page, 'publish page'), upload.getByRole('combobox', { name: 'source kind choose…' }), matrix, true)
   await page.goto(new URL('/pages?id=ux-page-id', base).href)
+  await page.waitForURL('**/pages/ux-page-id')
+  const actions = button(page, 'page actions')
+  const fromMenu = (name) => async (trigger) => {
+    await (matrix.coarse ? trigger.tap() : trigger.click())
+    const item = page.getByRole('menuitem', { name, exact: true })
+    await (matrix.coarse ? item.tap() : item.click())
+  }
   const replace = modal(page, 'replace page')
   const source = replace.getByRole('combobox', { name: 'source kind choose…' })
-  const trigger = button(page, 'replace…')
-  await trigger.click()
+  await fromMenu('replace…')(actions)
   await focused(source)
   await source.click()
   const list = page.getByRole('listbox')
@@ -334,10 +341,10 @@ async function exercisePublication(page, matrix) {
   await button(replace, 'retry sources').click()
   await replace.getByText('no HTML or ZIP files in this batch.').waitFor()
   await closeWithEscape(page, replace)
-  await focused(trigger)
+  await focused(actions)
 
   const remove = modal(page, 'revoke ux route page?')
-  await checkDismiss(page, remove, button(page, 'revoke…'), button(remove, 'cancel'), matrix, true)
+  await checkDismiss(page, remove, actions, button(remove, 'cancel'), matrix, true, fromMenu('revoke…'))
 }
 
 async function exerciseArtifacts(page) {

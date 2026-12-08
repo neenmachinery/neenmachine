@@ -114,37 +114,25 @@ function InteractivePagePreview({ name, src, source }: { name: string; src: stri
         </div>}
         <a className="button" href={src} target="_blank" rel="noopener noreferrer">open live page</a>
       </div>
-      {showSource ? source : <HtmlFrame key={src} name={name} src={src} canShowSource={!!source} />}
+      {showSource ? source : <HtmlFrame key={src} title={`${name} interactive preview`} src={src} />}
     </>
   )
 }
 
-export function HtmlFrame({ name, src, canShowSource }: { name: string; src: string; canShowSource: boolean }) {
-  const [state, setState] = useState<'checking' | 'loading' | 'ready' | 'failed'>('checking')
+// The frame shows at once: text that arrived reads while images and media still load. A frame still loading after
+// 15 s keeps loading under a quiet hint; a failed load fires `load` too, with the browser's error in the frame.
+export function HtmlFrame({ title, src }: { title: string; src: string }) {
+  const [state, setState] = useState<'loading' | 'slow' | 'loaded'>('loading')
   useEffect(() => {
-    const controller = new AbortController()
-    const timeout = window.setTimeout(() => {
-      controller.abort()
-      setState(current => current === 'ready' ? current : 'failed')
-    }, 15_000)
-    // Frame load events also fire on failure. Check network reachability without reading the
-    // cross-origin response. HTTP errors are shown by the pages listener in the frame itself.
-    fetch(src, { method: 'HEAD', mode: 'no-cors', credentials: 'omit', cache: 'no-store', signal: controller.signal })
-      .then(() => { if (!controller.signal.aborted) setState('loading') }, () => {
-        if (!controller.signal.aborted) setState('failed')
-      })
-    return () => {
-      window.clearTimeout(timeout)
-      controller.abort()
-    }
-  }, [src])
+    const timeout = window.setTimeout(() => setState(current => current === 'loading' ? 'slow' : current), 15_000)
+    return () => window.clearTimeout(timeout)
+  }, [])
 
-  if (state === 'failed') return <p className="alert" role="alert">cannot load the interactive preview. {canShowSource ? 'switch to source or try opening it in a new tab.' : 'try opening it in a new tab.'}</p>
   return (
     <div className="html-preview-frame">
-      {state !== 'ready' && <p className="muted" role="status">loading interactive preview…</p>}
-      {state !== 'checking' && <iframe src={src} title={`${name} interactive preview`} sandbox="allow-scripts"
-        hidden={state !== 'ready'} onLoad={() => setState(current => current === 'loading' ? 'ready' : current)} />}
+      {/* `*`: WebKit does not match the default 'src' allowlist to the sandboxed frame's opaque origin. */}
+      <iframe src={src} title={title} sandbox="allow-scripts" allow="fullscreen *" onLoad={() => setState('loaded')} />
+      {state === 'slow' && <p className="html-frame-hint" role="status">still loading · <a href={src} target="_blank" rel="noopener noreferrer">open in new tab</a></p>}
     </div>
   )
 }

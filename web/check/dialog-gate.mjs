@@ -65,8 +65,8 @@ const routes = [
     path: '/artifacts?folder=ux-folder', trigger: folderActions, command, name, initial, style,
   })),
   { path: '/pages', trigger: 'publish page', name: 'publish page', style: 'publication', initial: ['combobox', 'source kind choose…'] },
-  { path: '/pages?id=ux-page', trigger: 'replace…', name: 'replace page', style: 'publication', initial: ['combobox', 'source kind choose…'], choice: true },
-  { path: '/pages?id=ux-page', trigger: 'revoke…', name: 'revoke ux route page?', style: 'publication', initial: ['button', 'cancel'] },
+  { path: '/pages/ux-page', trigger: 'page actions', item: 'replace…', name: 'replace page', style: 'publication', initial: ['combobox', 'source kind choose…'], choice: true },
+  { path: '/pages/ux-page', trigger: 'page actions', item: 'revoke…', name: 'revoke ux route page?', style: 'publication', initial: ['button', 'cancel'] },
   { path: '/tasks?view=projects&id=UX', trigger: 'move to trash', name: 'move project UX to trash?', initial: ['button', 'cancel'] },
   { path: `/board/${id}`, trigger: 'history', name: 'board history', style: boardHistoryStyle, initial: ['button', 'close'] },
 ]
@@ -156,6 +156,7 @@ async function exercise(page, spec, touch, label, keys) {
   const open = async () => {
     await activate(opener)
     if (spec.command) await activate(button(page.getByRole('dialog', { name: folderActions, exact: true }), spec.command))
+    if (spec.item) await activate(page.getByRole('menuitem', { name: spec.item, exact: true }))
     await focused(initial)
     assert.equal(await dialog.getAttribute('aria-modal'), 'true')
     assert.equal(await dialog.evaluate((node) => [...node.classList].sort().join(' ')), ['dialog', ...(spec.style?.split(' ') ?? [])].sort().join(' '))
