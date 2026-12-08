@@ -1,5 +1,5 @@
 import { type ReactNode, type Ref, useEffect, useRef, useState } from 'react'
-import { Link, useLocation, useNavigate, useNavigationType, useParams } from 'react-router'
+import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { FrameLoading, HtmlFrame } from '../ArtifactPreview'
 import { notice } from '../notice'
 import { Time } from '../Time'
@@ -36,11 +36,9 @@ export function Component() {
   const location = useLocation()
   const reader = location.state as ReaderState | null
   const back: Back = { to: reader?.library ?? '/pages', state: { focus: id } }
-  const navigationType = useNavigationType()
   const { query, online } = usePages()
   const more = useRef<HTMLButtonElement>(null)
   const backButton = useRef<HTMLButtonElement>(null)
-  const heading = useRef<HTMLHeadingElement>(null)
   const goBack = () => leave(navigate, reader, back)
   const [dialog, setDialog] = useState<{ action: 'replace' | 'revoke'; page: PublishedPage }>()
   // A revocation drops the page from the list before its dialog closes and the route changes; the reader keeps it until then.
@@ -49,12 +47,6 @@ export function Component() {
   // `reload page` mounts a new frame: the page loads again from the start.
   const [reloads, setReloads] = useState(0)
   const page = query.data?.find(page => page.id === id) ?? held
-
-  // The shell focuses the heading after a link; a reload or back/forward into the reader focuses it here.
-  const shown = !!page
-  useEffect(() => {
-    if (shown && navigationType === 'POP' && document.activeElement === document.body) heading.current?.focus({ preventScroll: true })
-  }, [shown, navigationType, location.key])
 
   useEffect(() => {
     // Keys pressed inside the page's frame never reach the app; shift+tab from the frame reaches the back control.
@@ -78,7 +70,7 @@ export function Component() {
   const open = (action: 'replace' | 'revoke') => () => { more.current?.focus(); setHeld(page); setDialog({ action, page }) }
   return <main className="page-reader">
     <title>{`${page.title} · neenmachine`}</title>
-    <ReaderBar title={page.title} onBack={goBack} backRef={backButton} headingRef={heading} cue={<FrameLoading slow={slow} />}>
+    <ReaderBar title={page.title} onBack={goBack} backRef={backButton} cue={<FrameLoading slow={slow} />}>
       <a className="button page-reader-open" href={page.url} target="_blank" rel="noopener noreferrer" aria-label="open live page"><span>open<span className="page-reader-wide"> live page</span></span></a>
       <Menu label="page actions" trigger={<button ref={more} type="button" className="icon-button" aria-label="page actions" title="page actions"><Glyph name="more" /></button>}
         note={<span className="page-reader-note"><strong>{page.title}</strong><span className="page-reader-link" title={page.url}>{page.url}</span>
@@ -103,13 +95,13 @@ export function Component() {
 
 // The way back is a button with tabIndex 0: Safari's default Tab skips links and buttons without one.
 // `cue` is a slow frame's FrameLoading, on the bar's bottom edge.
-function ReaderBar({ title, onBack, backRef, headingRef, loading, cue, children }: {
-  title: string; onBack: () => void; backRef?: Ref<HTMLButtonElement>; headingRef?: Ref<HTMLHeadingElement>; loading?: boolean; cue?: ReactNode; children?: ReactNode
+function ReaderBar({ title, onBack, backRef, loading, cue, children }: {
+  title: string; onBack: () => void; backRef?: Ref<HTMLButtonElement>; loading?: boolean; cue?: ReactNode; children?: ReactNode
 }) {
   return <header className="page-reader-bar">
     <button ref={backRef} type="button" tabIndex={0} className="button ghost page-reader-back" aria-label="back to pages" title="back to pages (esc)" onClick={onBack}><span aria-hidden="true">←</span>pages</button>
     {/* No heading while loading: the shell moves focus to the page's heading once it shows. */}
-    {loading ? <p className="page-reader-title muted" role="status">{title}</p> : <h1 ref={headingRef} tabIndex={-1} className="page-reader-title" title={title}>{title}</h1>}
+    {loading ? <p className="page-reader-title muted" role="status">{title}</p> : <h1 className="page-reader-title" title={title}>{title}</h1>}
     {children}
     {cue}
   </header>

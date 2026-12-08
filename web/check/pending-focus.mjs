@@ -31,7 +31,10 @@ const tickets = Array.from({ length: 3 }, (_, index) => ({
   status: 'todo', priority: 'none', labels: [], comment_count: 0, version: 1, created_at: now, updated_at: now,
   project: { id: project.id, key: project.key, name: project.name }, arc: null,
 }))
+const published = { id: 'e'.repeat(32), title: 'focus page', url: 'https://pages.invalid/focus/', updated_at: now, size: 1, file_count: 1,
+  subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null }
 const fixtures = {
+  '/artifacts/api/pages': [published],
   [`/artifacts/api/files/${file.id}`]: { ...file, raw_url: `/artifacts/api/files/${file.id}/raw` },
   '/board/api/boards': { items: [{ id: board, title: boardTitle, revision: 0, updated_at: now }], total: 1, limit: 50, offset: 0 },
   [`/board/api/boards/${board}/scene`]: { id: board, title: boardTitle, revision: 0, cursor: 0, updated_at: now, elements: [], tombstones: [], presence: [] },
@@ -80,6 +83,7 @@ try {
             if (slow) await new Promise((resolve) => setTimeout(resolve, loader))
             return route.fulfill({ json: fixtures[pathname] ?? empty })
           })
+          await context.route(published.url, (route) => route.fulfill({ contentType: 'text/html', body: '<p>focus page</p>' }))
           // A cold page chunk is what makes a route without a loader (the board editor) show the skeleton.
           await context.route('**/assets/*.js', async (route) => {
             if (slow) await new Promise((resolve) => setTimeout(resolve, loader))
@@ -338,6 +342,36 @@ try {
               await page.keyboard.type('ivity')
               const typed = `${await focus()} = ${await page.evaluate(() => document.activeElement?.value)}`
               return `${typed}, escape -> ${await closePalette('escape') ?? await settle(/^page h2 "focus\.txt"/)}`
+            }],
+            ['/pages -> reader', 'open a page, Back, Forward, reload', /^page h1 "focus page" -> page a ".*focus page.*" -> page h1 "focus page" -> page h1 "focus page"$/, async () => {
+              await load('/pages', page.locator('.content a[data-id]'))
+              await page.locator('.content a[data-id]').click()
+              await page.waitForURL(`**/pages/${published.id}`)
+              const open = await settle(/^page h1 "focus page"$/)
+              await page.goBack()
+              const back = (await settle(/^page a .*focus page/)).replace(/ ring$/, '')
+              await page.goForward()
+              const forward = await settle(/^page h1 "focus page"$/)
+              await page.reload()
+              return `${open} -> ${back} -> ${forward} -> ${await settle(/^page h1 "focus page"$/)}`
+            }],
+            ['/pages <- reader', 'reload, palette opened during the slow load, typing across the load, Escape', /^dialog input .* = activity, escape -> page h1 "pages"$/, async () => {
+              // Back from the reader leaves the row to focus in history state; a reload keeps it.
+              await load('/pages', page.locator('.content a[data-id]'))
+              await page.locator('.content a[data-id]').click()
+              await page.waitForURL(`**/pages/${published.id}`)
+              await page.goBack()
+              await settle(/^page a .*focus page/)
+              slow = true
+              await page.reload({ waitUntil: 'commit' })
+              await page.locator('.content main h1').first().waitFor()
+              await pressPalette()
+              await page.keyboard.type('act')
+              await page.locator('.content a[data-id]').waitFor({ timeout: 15000 })
+              await page.waitForTimeout(800)
+              await page.keyboard.type('ivity')
+              const typed = `${await focus()} = ${await page.evaluate(() => document.activeElement?.value)}`
+              return `${typed}, escape -> ${await closePalette('escape') ?? await settle(/^page h1 "pages"$/)}`
             }],
             [`/board/${board}`, 'direct load, r', /^page canvas, r = toolbar-rectangle$/, async () => {
               await load(`/board/${board}`, canvas)
