@@ -457,6 +457,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
         {toolbar}
         {!detailId && bulk.bar}
         {detailId ? scroller && items.length > 0 && VirtualRows && (
+          // `initialItemCount`: the first rows render in the commit that brings the data, not after the list measures itself.
           <VirtualRows ref={locator.attach} customScrollParent={scroller}
             className="rows" role="list" groupCounts={groups.map(([, rows]) => rows.length)}
             defaultItemHeight={window.matchMedia(phone).matches ? 70 : 36} initialItemCount={Math.min(items.length, 30)} overscan={180} endReached={loadNext}
