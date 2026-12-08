@@ -78,7 +78,7 @@ export function Component() {
       {query.isPending && online && <p className="empty-state" role="status">loading pages…</p>}
       {!query.data?.length && query.data && <div className="empty-state"><p>no published pages yet. publish from an artifact, a folder, or an HTML or ZIP file.</p>{publishButton(publish)}</div>}
       {!!query.data?.length && !items.length && <div className="empty-state"><p>no matching pages.</p>
-        <button type="button" className="button" onClick={() => setSearch('')}>clear search</button></div>}
+        <button type="button" className="button" onClick={() => setSearch('')}>show all</button></div>}
     </div>
     {publishing && <Publication command={{ action: 'publish' }} onClose={() => setPublishing(false)} onSaved={page => void navigate(pageLink(page.id), { state: { library: here } satisfies ReaderState })} />}
   </main>

@@ -97,7 +97,7 @@ export function Trash() {
               {search ? <><p>no matches</p><button type="button" className="button" onClick={() => {
                 setBox('')
                 searchBox.current?.querySelector('input')?.focus()
-              }}>clear search</button></>
+              }}>show all</button></>
                 : <><p>trash is empty</p><p className="muted">deleted files and folders stay here until you restore them or delete them permanently.</p></>}
             </div>}
             {query.data && query.data.total > query.data.items.length && <p className="list-note" role="status">
