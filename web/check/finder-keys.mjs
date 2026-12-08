@@ -66,8 +66,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     const clickHelp = () => helpButton.click()
     const hotkey = () => page.keyboard.press('?')
     const folderActions = page.getByRole('button', { name: 'nested folder actions', exact: true })
-    const folderMenu = page.getByRole('dialog', { name: 'nested folder actions', exact: true })
-    const rename = folderMenu.getByRole('button', { name: 'rename', exact: true })
+    const folderMenu = page.getByRole('menu', { name: 'nested folder actions', exact: true })
+    const rename = folderMenu.getByRole('menuitem', { name: 'rename', exact: true })
     for (const [name, open, close, target, dialog = help, initial = dialog] of [
       ['click → trigger toggle', clickHelp, clickHelp, helpButton],
       ['hotkey → Escape', hotkey, () => page.keyboard.press('Escape'), helpButton],

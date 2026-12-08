@@ -48,8 +48,8 @@ function Meta({ page }: { page: PublishedPage }) {
 function FilterMenu({ label, value, all, choices, glyphs = false, onChange }: {
   label: string; value: string; all: string; choices: FilterChoice[]; glyphs?: boolean; onChange: (value: string) => void
 }) {
-  return <span className="pages-filter-select" data-active={value ? '' : undefined}>
-    <Select label={label} value={value} onValueChange={onChange} fit options={choices.map(choice => ({ value: choice.value, label: choice.value || all,
+  return <span className="pages-filter-select">
+    <Select label={label} value={value} onValueChange={onChange} fit active={!!value} options={choices.map(choice => ({ value: choice.value, label: choice.value || all,
       hint: String(choice.count), disabled: choice.disabled,
       // `all …` keeps an empty glyph slot, so every label starts at the same edge.
       icon: glyphs ? choice.value ? <Glyph name={choice.value} /> : <svg className="glyph" width="16" height="16" aria-hidden="true" /> : undefined }))} />

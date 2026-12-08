@@ -8,7 +8,7 @@ import { textWorker, usePrefetchTextWorker, useTextWorker } from '../textWorker'
 import type { MarkdownProps } from '../Markdown'
 import { Ago, date, Time } from '../Time'
 import { readJson } from '../api'
-import { CutStart, FilterMenu, Glyph as FileGlyph, LegacyMenu as Menu, type Option, PageHeader, SearchField } from '../ui'
+import { type ChoiceOption, CutStart, Glyph as FileGlyph, PageHeader, Popover, SearchField, Select } from '../ui'
 import { kindLabel, kindOfName } from './artifactsApi'
 import { useUrlSearch } from '../useUrlSearch'
 
@@ -220,9 +220,10 @@ export function shouldRevalidate({ currentUrl, nextUrl, defaultShouldRevalidate 
 function PollStatus({ source }: { source: Source }) {
   const { name, status, last_polled_at, last_success_at, error } = source
   const dot = <StatusDot source={source} />
-  if (status === 'failed') return <Menu label={`${name} poll failed`} text={<>{dot}{name}<span>· <strong className="failed">failed</strong></span></>}>
+  if (status === 'failed') return <Popover label={`${name} poll failed`} trigger={<button type="button" className="button" title={`${name} poll failed`}>
+    <span className="label">{dot}{name}<span>· <strong className="failed">failed</strong></span></span></button>}>
     {() => <p>{error ?? 'unknown error'}. last success: {last_success_at ? date.format(new Date(last_success_at)) : 'never'}.</p>}
-  </Menu>
+  </Popover>
   return <span title={last_polled_at ? `polled ${date.format(new Date(last_polled_at))}` : undefined}>
     {dot}{name}<span className="poll-when">· {pollText(source)}</span>
   </span>
@@ -699,10 +700,10 @@ export function Component() {
   const filterBar = useRef<HTMLDivElement>(null)
 
   // The source menu carries each source's poll status, so it stays reachable on a phone.
-  const sourceOptions: Option[] = [{ value: '', label: 'all sources' }, ...sources.map(row =>
+  const sourceOptions: ChoiceOption[] = [{ value: '', label: 'all sources' }, ...sources.map(row =>
     ({ value: row.name, label: row.name, icon: <StatusDot source={row} />, hint: pollText(row) }))]
   // One source shows only its kinds; all sources group them, so "comment" says whose it is.
-  const kindOptions: Option[] = [{ value: keyActivity, label: 'key activity' }, { value: 'all', label: 'all kinds' },
+  const kindOptions: ChoiceOption[] = [{ value: keyActivity, label: 'key activity' }, { value: 'all', label: 'all kinds' },
     ...(!source || source === operationalSource ? [{ value: operational, label: 'operational issues', hint: operationalKinds.map(label).join(' · ') }] : []),
     // A source that is not configured shows only the kind a URL already picked, so the chip names it.
     ...sources.filter(({ name }) => !source || name === source).flatMap(({ name, status }) =>
@@ -716,11 +717,11 @@ export function Component() {
       </div>
     </PageHeader>
     <div ref={filterBar} className="filter-bar" role="search" aria-label="activity">
-      <FilterMenu label="source" value={source} options={sourceOptions} active={!!source} onChange={next => {
+      <Select label="source" value={source} options={sourceOptions} active={!!source} fit onValueChange={next => {
         const nextKind = !next && kind === operational ? keyActivity : kindUnder(next, kind)
         setFilter({ source: next, kind: nextKind === keyActivity ? null : nextKind })
       }} />
-      <FilterMenu label="kind" value={kind} options={kindOptions} active={kind !== keyActivity} onChange={next => setFilter({ kind: next === keyActivity ? null : next })} />
+      <Select label="kind" value={kind} options={kindOptions} active={kind !== keyActivity} fit onValueChange={next => setFilter({ kind: next === keyActivity ? null : next })} />
       {(source || kind !== keyActivity) && <button type="button" className="button ghost filter-clear" onClick={e => {
         // The button goes away: focus moves to the first filter, not the page.
         e.currentTarget.parentElement?.querySelector('button')?.focus()

@@ -1,6 +1,7 @@
 import { Checkbox as BaseCheckbox } from '@base-ui/react/checkbox'
 import { Combobox as BaseCombobox } from '@base-ui/react/combobox'
 import { Menu as BaseMenu } from '@base-ui/react/menu'
+import { Popover as BasePopover } from '@base-ui/react/popover'
 import { Radio as BaseRadio } from '@base-ui/react/radio'
 import { RadioGroup as BaseRadioGroup } from '@base-ui/react/radio-group'
 import { Select as BaseSelect } from '@base-ui/react/select'
@@ -13,9 +14,11 @@ const VirtualChoiceRows = lazy(() => import('react-virtuoso').then(({ Virtuoso }
 export type ChoiceOption = {
   value: string
   label: string
-  hint?: string
+  hint?: ReactNode
   icon?: ReactNode
   disabled?: boolean
+  // A Select shows a heading where the group changes, and the trigger names the group with the value.
+  group?: string
 }
 
 const check = <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" /></svg>
@@ -38,17 +41,30 @@ function skipDisabled(event: KeyboardEvent<HTMLElement>) {
   }
 }
 
+function SelectItem({ option }: { option: ChoiceOption }) {
+  return <BaseSelect.Item value={option.value} disabled={option.disabled} className="choice-option">
+    <BaseSelect.ItemIndicator className="choice-check" keepMounted>{check}</BaseSelect.ItemIndicator>
+    <BaseSelect.ItemText render={<span className="choice-item-text" />}><OptionCopy option={option} /></BaseSelect.ItemText>
+  </BaseSelect.Item>
+}
+
 function SelectItems({ options }: { options: ChoiceOption[] }) {
-  return options.length ? options.map((option) => (
-    <BaseSelect.Item key={option.value} value={option.value} disabled={option.disabled} className="choice-option">
-      <BaseSelect.ItemIndicator className="choice-check" keepMounted>{check}</BaseSelect.ItemIndicator>
-      <BaseSelect.ItemText render={<span className="choice-item-text" />}><OptionCopy option={option} /></BaseSelect.ItemText>
-    </BaseSelect.Item>
-  )) : <div className="choice-empty">no options</div>
+  if (!options.length) return <div className="choice-empty">no options</div>
+  const runs: ChoiceOption[][] = []
+  for (const option of options) {
+    const run = runs.at(-1)
+    if (run && run[0].group === option.group) run.push(option)
+    else runs.push([option])
+  }
+  return runs.map((run) => run[0].group
+    ? <BaseSelect.Group key={`group-${run[0].value}`}><BaseSelect.GroupLabel className="choice-group-label">{run[0].group}</BaseSelect.GroupLabel>
+      {run.map((option) => <SelectItem key={option.value} option={option} />)}</BaseSelect.Group>
+    : run.map((option) => <SelectItem key={option.value} option={option} />))
 }
 
 // `fit`: the list starts at the trigger's width and grows only for a long label (up to 20rem), so labels are never cut.
-export function Select({ label, value, options, onValueChange, placeholder, disabled = false, fit = false }: {
+// `active`: a filter whose value narrows the list (not its default), so the trigger is marked.
+export function Select({ label, value, options, onValueChange, placeholder, disabled = false, fit = false, active = false }: {
   label: string
   value: string
   options: ChoiceOption[]
@@ -56,6 +72,7 @@ export function Select({ label, value, options, onValueChange, placeholder, disa
   placeholder?: string
   disabled?: boolean
   fit?: boolean
+  active?: boolean
 }) {
   const id = useId()
   const closable = useClosable()
@@ -63,8 +80,8 @@ export function Select({ label, value, options, onValueChange, placeholder, disa
   const selected = options.find((option) => option.value === value)
   return (
     <BaseSelect.Root {...closable} items={options} value={selected?.value ?? null} onValueChange={(next) => next !== null && onValueChange(next)} disabled={disabled}>
-      <BaseSelect.Trigger className="choice-trigger" data-ui="choice-trigger" aria-labelledby={`${id}-label ${id}-value`}>
-        <span id={`${id}-label`} className="choice-trigger-label">{label}</span><BaseSelect.Value id={`${id}-value`} className="choice-value">{selected?.label ?? placeholder ?? 'choose…'}</BaseSelect.Value>
+      <BaseSelect.Trigger className="choice-trigger" data-ui="choice-trigger" data-active={active || undefined} aria-labelledby={`${id}-label ${id}-value`}>
+        <span id={`${id}-label`} className="choice-trigger-label">{label}</span><BaseSelect.Value id={`${id}-value`} className="choice-value">{selected ? selected.group ? `${selected.group} ${selected.label}` : selected.label : placeholder ?? 'choose…'}</BaseSelect.Value>
         <BaseSelect.Icon className="choice-caret">{caret}</BaseSelect.Icon>
       </BaseSelect.Trigger>
       <BaseSelect.Portal>
@@ -183,15 +200,14 @@ export function useClosable() {
   return { actionsRef, onOpenChange: (open: boolean) => void (open ? openPopups.add(actionsRef) : openPopups.delete(actionsRef)) }
 }
 
-// The dismiss layer of a modal popup (a Select list, a Menu; Base UI's default is modal): a fixed layer on the popup
-// token, under the popup and above every layer a trigger can live in (page, header, top bar, sheet, dialog), so the
-// press that closes the popup only closes it and never presses what is under it.
-export function DismissLayer({ of: Backdrop }: { of: typeof BaseSelect.Backdrop | typeof BaseMenu.Backdrop }) {
+// The dismiss layer of a modal popup (a Select list, a Menu, a Popover): a fixed layer on the popup token, under the
+// popup and above every layer a trigger can live in (page, header, top bar, sheet, dialog), so the press that closes
+// the popup only closes it and never presses what is under it.
+export function DismissLayer({ of: Backdrop }: { of: typeof BaseSelect.Backdrop | typeof BaseMenu.Backdrop | typeof BasePopover.Backdrop }) {
   return <Backdrop className="choice-backdrop" />
 }
 
-// `note` is quiet text under the items (metadata), not an item; it describes the menu, so screen readers read it too.
-export function Menu({ label, trigger, note, children }: { label: string; trigger: ReactElement; note?: ReactNode; children: ReactNode }) {
+function MenuFrame({ label, trigger, note, children }: { label: string; trigger: ReactElement; note?: ReactNode; children: ReactNode }) {
   const noteId = useId()
   const closable = useClosable()
   return <BaseMenu.Root {...closable}>
@@ -200,12 +216,59 @@ export function Menu({ label, trigger, note, children }: { label: string; trigge
       <DismissLayer of={BaseMenu.Backdrop} />
       <BaseMenu.Positioner className="choice-positioner" sideOffset={4} align="start">
         <BaseMenu.Popup className="choice-popup choice-menu" aria-label={label} aria-describedby={note ? noteId : undefined}>
-          {Children.map(children, (child) => isValidElement(child) && <BaseMenu.Item className="choice-option choice-menu-item" render={child} nativeButton />)}
+          {children}
           {note && <p id={noteId} className="choice-menu-note">{note}</p>}
         </BaseMenu.Popup>
       </BaseMenu.Positioner>
     </BaseMenu.Portal>
   </BaseMenu.Root>
+}
+
+// Each child (a button, or a link) is one item. `note` is quiet text under the items (metadata), not an item; it
+// describes the menu, so screen readers read it too.
+export function Menu({ label, trigger, note, children }: { label: string; trigger: ReactElement; note?: ReactNode; children: ReactNode }) {
+  return <MenuFrame label={label} trigger={trigger} note={note}>
+    {Children.map(children, (child) => isValidElement<{ disabled?: boolean }>(child) && (child.type === 'a'
+      ? <BaseMenu.LinkItem className="choice-option choice-menu-item" render={child} />
+      : <BaseMenu.Item className="choice-option choice-menu-item" render={child} nativeButton disabled={child.props.disabled} />))}
+  </MenuFrame>
+}
+
+// A multi-choice filter: checkbox items that stay open while you pick, in option order.
+export function CheckMenu({ label, trigger, options, values, onValuesChange }: {
+  label: string; trigger: ReactElement; options: ChoiceOption[]; values: string[]; onValuesChange: (values: string[]) => void
+}) {
+  return <MenuFrame label={label} trigger={trigger}>
+    {options.map((option) => <BaseMenu.CheckboxItem key={option.value} className="choice-option choice-menu-item" closeOnClick={false}
+      checked={values.includes(option.value)} disabled={option.disabled}
+      onCheckedChange={(checked) => onValuesChange(options.map(({ value }) => value).filter((value) => value === option.value ? checked : values.includes(value)))}>
+      <BaseMenu.CheckboxItemIndicator className="choice-check" keepMounted>{check}</BaseMenu.CheckboxItemIndicator>
+      <OptionCopy option={option} />
+    </BaseMenu.CheckboxItem>)}
+  </MenuFrame>
+}
+
+// Content that is not a list of choices (a short form, a note, a command to copy). `close(false)` leaves focus where
+// the caller puts it next, not on the trigger.
+export function Popover({ label, trigger, children }: { label: string; trigger: ReactElement; children: (close: (refocus?: boolean) => void) => ReactNode }) {
+  const closable = useClosable()
+  const refocus = useRef(true)
+  const close = (again = true) => {
+    refocus.current = again
+    closable.actionsRef.current?.close()
+  }
+  return <BasePopover.Root {...closable} modal onOpenChange={(open) => {
+    if (open) refocus.current = true
+    closable.onOpenChange(open)
+  }}>
+    <BasePopover.Trigger render={trigger} />
+    <BasePopover.Portal>
+      <DismissLayer of={BasePopover.Backdrop} />
+      <BasePopover.Positioner className="choice-positioner" sideOffset={4} align="start" collisionPadding={8}>
+        <BasePopover.Popup className="choice-popup choice-pop" aria-label={label} finalFocus={() => refocus.current}>{children(close)}</BasePopover.Popup>
+      </BasePopover.Positioner>
+    </BasePopover.Portal>
+  </BasePopover.Root>
 }
 
 export function Checkbox({ checked, onCheckedChange, label, disabled = false }: {

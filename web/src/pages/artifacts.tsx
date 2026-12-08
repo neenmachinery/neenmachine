@@ -12,7 +12,7 @@ import { usePrefetchTextWorker } from '../textWorker'
 import { size } from '../size'
 import { notice } from '../notice'
 import { shortcuts } from '../shortcuts'
-import { CutStart, Glyph, Icon, ignoreHotkey, LegacyMenu as Menu, PageHeader, PageState, SearchField, Segmented, useFinderColumns } from '../ui'
+import { CutStart, Glyph, Icon, ignoreHotkey, Menu, PageHeader, PageState, Popover, SearchField, Segmented, useFinderColumns } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 import { ArtifactHead, Where } from '../ArtifactPreview'
 import { ArtifactView, FolderPicker, useMoveFile } from './artifact'
@@ -306,9 +306,10 @@ function Browser() {
         {!current && <Link className="button ghost artifact-trash" to={trashUrl} aria-label="trash" title="trash"><Glyph name="trash" /><span className="label">trash</span></Link>}
         {current && (
           // The key resets the menu when the folder changes: it must not stay open, mid-confirm, on the parent.
-          <Menu key={current.id} label={`${current.name} folder actions`} icon="more">
-            {(close) => <><button type="button" className="button publish-trigger" disabled={!online} onClick={() => { close(); setPublishFolder(current) }}>publish folder</button>
-              <FolderCommands disabled={!online} onCommand={(mode) => { close(); onFolderCommand({ folder: current, mode }) }} /></>}
+          <Menu key={current.id} label={`${current.name} folder actions`} trigger={<button type="button" className="icon-button" aria-label={`${current.name} folder actions`} title={`${current.name} folder actions`}><Glyph name="more" /></button>}>
+            <button type="button" disabled={!online} onClick={() => setPublishFolder(current)}>publish folder</button>
+            <button type="button" aria-haspopup="dialog" disabled={!online} onClick={() => onFolderCommand({ folder: current, mode: 'rename' })}>rename</button>
+            <button type="button" disabled={!online} onClick={() => onFolderCommand({ folder: current, mode: 'trash' })}>move to trash</button>
           </Menu>
         )}
       </>}>
@@ -322,14 +323,14 @@ function Browser() {
             { value: 'all', label: 'everywhere', title: 'search every folder' },
           ]} />
         </div>
-        <Menu label="upload with curl" icon="terminal">
+        <Popover label="upload with curl" trigger={<button type="button" className="icon-button" aria-label="upload with curl" title="upload with curl"><Glyph name="terminal" /></button>}>
           {() => <div className="curl-help">
             <p>upload into {current ? <strong>{current.name}</strong> : 'artifacts'} from another machine:</p>
             <pre><code>curl -F file=@<var>path</var> {shellQuote(uploadUrl)}</code></pre>
             <CopyButton text={`curl -F file=@path ${shellQuote(uploadUrl)}`} />
           </div>}
-        </Menu>
-        <Menu key={data.folder} label="new folder" icon="folder-plus" text="new folder">
+        </Popover>
+        <Popover key={data.folder} label="new folder" trigger={<button type="button" className="button ghost" title="new folder"><Glyph name="folder-plus" /><span className="label">new folder</span></button>}>
           {(close) => <NewFolder disabled={!online || !shown} parent={data.folder} onCreated={(folder) => {
             // Focus goes to the new row, not back to this button; a search shows no folder rows, so it stays on the button.
             close(!!q)
@@ -338,7 +339,7 @@ function Browser() {
             // A Finder column shows its focused row as the selected one; `state` keeps the path of a folder still loading.
             if (showColumns) setParams((next) => { const copy = new URLSearchParams(next); copy.set('id', `folder-${folder.id}`); return copy }, { replace: true, preventScrollReset: true, state })
           }} />}
-        </Menu>
+        </Popover>
         <button type="button" className="button artifact-select" aria-pressed={selecting} disabled={!listing && !selecting} onClick={() => {
           if (selecting) setSelection(new Map())
           else if (selected) setParams((next) => { const copy = new URLSearchParams(next); copy.delete('id'); return copy }, { replace: true })

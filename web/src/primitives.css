@@ -58,6 +58,9 @@
 }
 .choice-trigger[data-disabled], .choice-input-group[data-disabled], .choice-box[data-disabled], .choice-option[data-disabled] { color: var(--faint); cursor: not-allowed; }
 .choice-trigger-label { color: var(--muted); }
+/* `active` (a filter that narrows the list) is filled once: the drawn box with a mouse, the trigger itself on touch. */
+.choice-trigger[data-active] { color: var(--fg); font-weight: 500; }
+.choice-trigger[data-active]::before { border-color: var(--line-strong); background: var(--bg-selected); }
 .choice-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .choice-caret { display: flex; flex: none; color: var(--muted); }
 .choice-caret path { fill: currentColor; }
@@ -85,7 +88,14 @@
 .choice-option[data-highlighted] { background: var(--bg-selected); }
 .choice-check { display: flex; flex: none; width: 14px; color: var(--accent); visibility: hidden; }
 .choice-check path { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-.choice-option[data-selected] .choice-check { visibility: visible; }
+.choice-option:is([data-selected], [data-checked]) .choice-check { visibility: visible; }
+.choice-group-label { padding: 8px 8px 4px; color: var(--faint); font-size: 11px; font-weight: 500; }
+.choice-hint .failed { color: var(--red); font-weight: 500; }
+/* Popover: a short form, note or command under its trigger; the text wraps, never cut. */
+.choice-pop { min-width: min(16rem, calc(100vw - 16px)); padding: 10px; font-size: 13px; overflow-wrap: anywhere; outline: 0; }
+.choice-pop p { margin: 0 0 8px; }
+.choice-pop > p:last-child { margin: 0; }
+.choice-pop .input { min-width: 0; max-width: 100%; }
 .choice-icon { display: flex; flex: none; }
 .choice-copy, .choice-item-text { display: flex; min-width: 0; flex: 1; align-items: baseline; justify-content: space-between; gap: 12px; }
 .choice-copy > span:first-child { overflow-wrap: anywhere; }
@@ -142,6 +152,7 @@
   .choice-trigger, .choice-input-group, .choice-option, .choice-check-label { min-width: var(--target-coarse); min-height: var(--target-coarse); }
   .choice-trigger { padding-block: 0; border: 1px solid var(--line-control); background: var(--bg); }
   .choice-trigger::before { display: none; }
+  .choice-trigger[data-active] { border-color: var(--line-strong); background: var(--bg-selected); }
   .choice-trigger:focus-visible { outline: var(--focus-ring-width) solid var(--accent); outline-offset: var(--focus-ring-offset); }
   .choice-popup > .choice-list { --choice-rows: calc(7.5 * var(--target-coarse) + 8px); }
   .choice-input { padding-right: var(--target-coarse); }

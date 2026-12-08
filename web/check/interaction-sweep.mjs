@@ -347,10 +347,10 @@ async function exerciseArtifacts(page) {
   await page.route('**/artifacts/api/files?*', (route) => route.fulfill({ json: { folders: [], items: [], path: [folder], total: 0 } }))
   await page.goto(new URL('/artifacts?folder=ux-folder', base).href)
   const trigger = button(page, 'ux folder folder actions')
-  const menu = modal(page, 'ux folder folder actions')
+  const menu = page.getByRole('menu', { name: 'ux folder folder actions', exact: true })
   for (const [action, name, initial] of [['rename', 'rename ux folder', 'textbox'], ['publish folder', 'publish page', 'radio']]) {
     await trigger.click()
-    await button(menu, action).click()
+    await menu.getByRole('menuitem', { name: action, exact: true }).click()
     const dialog = modal(page, name)
     await focused(dialog.getByRole(initial, { name: /^folder( name)?$/ }))
     await closeWithEscape(page, dialog)
@@ -441,10 +441,61 @@ async function replayPopupTab(browser) {
   }
 }
 
+// NM-130: the press that closes a menu, list or popover only closes it. It never opens, focuses or follows what is under it.
+async function replayDismissPress(browser, browserName, matrix) {
+  const context = await browser.newContext({ viewport: matrix.viewport, hasTouch: matrix.coarse, isMobile: matrix.coarse, serviceWorkers: 'block' })
+  const named = (page, role, name) => page.getByRole(role, { name, exact: true })
+  const either = (page, roles, name) => named(page, roles[0], name).or(named(page, roles[1], name))
+  const cases = [
+    { fixture: 'tasks', what: 'tasks status filter → project list', sheet: matrix.coarse,
+      opener: (page) => named(page, 'button', 'any status'), popup: (page) => either(page, ['menu', 'dialog'], 'filter by status'),
+      under: (page) => named(page, 'combobox', 'project all active projects') },
+    { fixture: 'activity', what: 'activity source filter → kind filter',
+      opener: (page) => either(page, ['combobox', 'button'], 'source all sources'), popup: (page) => page.getByRole('listbox'),
+      under: (page) => either(page, ['combobox', 'button'], 'kind key activity') },
+    { fixture: 'artifacts', what: 'artifacts new folder → file row',
+      opener: (page) => named(page, 'button', 'new folder'), popup: (page) => named(page, 'dialog', 'new folder'),
+      under: (page) => page.locator('.finder-rows, .list-column').getByText(artifact.name, { exact: true }) },
+  ]
+  try {
+    for (const spec of cases) {
+      const fixture = fixtures.find(({ label }) => label === spec.fixture)
+      const page = await context.newPage()
+      const label = `NM-130 ${browserName} ${matrix.name}: ${spec.what}`
+      await installFixture(page, fixture)
+      await page.goto(new URL(fixture.path, base).href)
+      await fixture.sentinel(page).waitFor({ state: 'visible' })
+      const press = async (target) => {
+        const box = await target.boundingBox()
+        const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
+        if (matrix.coarse) await page.touchscreen.tap(x, y)
+        else await page.mouse.click(x, y)
+      }
+      if (spec.sheet) await press(named(page, 'button', 'filters'))
+      const under = spec.under(page)
+      await under.waitFor()
+      const url = page.url()
+      await press(spec.opener(page))
+      await spec.popup(page).waitFor()
+      await press(under)
+      await spec.popup(page).first().waitFor({ state: 'hidden', timeout: 5000 })
+      // Give a leaked press time to open its popup, follow its link or take focus.
+      await page.waitForTimeout(300)
+      assert.equal(await page.getByRole('listbox').or(page.getByRole('menu')).count(), 0, `${label}: the closing press opened the control under it`)
+      assert.equal(page.url(), url, `${label}: the closing press followed a link under it`)
+      assert.equal(await under.evaluate((node) => (node.closest('a, button, [role="combobox"], [role="option"]') ?? node).contains(document.activeElement)), false, `${label}: the closing press focused the control under it`)
+      await page.close()
+    }
+  } finally {
+    await context.close()
+  }
+}
+
 for (const [browserName, browserType] of browsers) {
   const browser = await browserType.launch()
   try {
     await replayPopupTab(browser)
+    for (const matrix of matrices.slice(0, 2)) await replayDismissPress(browser, browserName, matrix)
     for (const matrix of matrices) for (const colorScheme of themes) for (const fixture of fixtures) {
       const context = await browser.newContext({ viewport: matrix.viewport, colorScheme, hasTouch: matrix.coarse, isMobile: matrix.coarse, serviceWorkers: 'block' })
       if (matrix.platform) await context.addInitScript((platform) => Object.defineProperty(navigator, 'platform', { value: platform }), matrix.platform)
