@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import { agentUrl, paletteOptions } from '../src/AppShell'
+import { agentUrl, paletteOptions, ticketKey } from '../src/AppShell'
 import { boardBlockedChords, shortcuts, type Shortcut } from '../src/shortcuts'
 import { shellQuote } from '../src/pages/artifactCommands'
 
@@ -25,19 +25,34 @@ test('the palette lists only pages for empty text and filters them by name or pa
   expect(paletteOptions(pages, '/re').filter((option) => !option.value.includes('?')).map((option) => option.value)).toEqual(['/relay'])
 })
 
-test('palette searches hand the exact trimmed text to activity and artifacts everywhere', () => {
+test('palette searches hand the exact trimmed text to activity, artifacts everywhere and, last, tasks', () => {
   const text = ' a&b #1 ü+? '
-  const [activity, artifacts] = paletteOptions(pages, text).slice(-2).map((option) => new URL(option.value, 'http://x'))
+  const [activity, artifacts, tasks] = paletteOptions(pages, text).slice(-3).map((option) => new URL(option.value, 'http://x'))
   expect(activity.pathname).toBe('/activity')
   expect([...activity.searchParams]).toEqual([['q', 'a&b #1 ü+?']])
   expect(artifacts.pathname).toBe('/artifacts')
   expect([...artifacts.searchParams]).toEqual([['q', 'a&b #1 ü+?'], ['everywhere', '1']])
+  expect(tasks.pathname).toBe('/tasks')
+  expect([...tasks.searchParams]).toEqual([['q', 'a&b #1 ü+?']])
 })
 
-test('the palette offers published pages by title, then a search of pages', () => {
+test('the palette offers boards and published pages by title, then a search of pages', () => {
   const published = [{ id: 'a b', title: 'Manim spike' }, { id: 'c', title: 'graph theory' }]
-  const options = paletteOptions(pages, ' manim ', published).map((option) => [option.value, option.label])
-  expect(options.slice(0, 2)).toEqual([['/pages/a%20b', 'Manim spike'], ['/pages?q=manim', 'search pages for “manim”']])
+  const boards = [{ id: 'b/1', title: 'manim storyboard' }, { id: 'b2', title: 'roadmap' }]
+  const options = paletteOptions(pages, ' manim ', { published, boards }).map((option) => [option.value, option.label])
+  expect(options.slice(0, 3)).toEqual([['/board/b%2F1', 'manim storyboard'], ['/pages/a%20b', 'Manim spike'], ['/pages?q=manim', 'search pages for “manim”']])
+})
+
+test('a ticket key is a project key, a dash and a number; anything else is not', () => {
+  for (const [text, key] of [['NM-12', 'NM-12'], [' nm-7 ', 'NM-7'], ['Ab3-1', 'AB3-1'], ['abcdefghij-999999999', 'ABCDEFGHIJ-999999999']]) expect(ticketKey(text)).toBe(key)
+  for (const text of ['', 'NM', 'NM-', '-12', 'N-12', '1NM-12', 'NM-0', 'NM-012', 'NM-1x', 'NM 12', 'NM--12', 'NM-12-3', 'abcdefghijk-1', 'NM-1234567890', 'nm_x-1', 'ÜM-1', 'NM-１'])
+    expect(ticketKey(text)).toBeNull()
+})
+
+test('a typed ticket key is the first row and opens that ticket in all tickets', () => {
+  const [first] = paletteOptions(pages, ' nm-12 ')
+  expect([first.value, first.label]).toEqual(['/tasks?view=tickets&id=NM-12', 'open ticket NM-12'])
+  expect(paletteOptions(pages, 'NM 12').some((option) => option.label.startsWith('open ticket'))).toBe(false)
 })
 
 // Every compared key has an owner; blocked canvas chords are not advertised as help.
