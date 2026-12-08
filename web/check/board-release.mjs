@@ -561,8 +561,12 @@ async function blockedMatrix(page, { stored }) {
     const close = async () => {
       if (route === 'button') await dismiss(page)
       else {
-        await pressAtBoard(page, 'Shift+Tab', 'Tab', { shift: true })
-        assert(await page.getByRole('button', { name: 'dismiss', exact: true }).evaluate(button => button === document.activeElement), 'timeout must remove a focused dismiss button')
+        const dismissButton = page.getByRole('button', { name: 'dismiss', exact: true })
+        // WebKit follows the macOS default, where Tab skips buttons, so it focuses the button directly; the keyboard
+        // path to it is checked in Chromium.
+        if (page.context().browser().browserType().name() === 'webkit') await dismissButton.focus()
+        else await pressAtBoard(page, 'Shift+Tab', 'Tab', { shift: true })
+        assert(await dismissButton.evaluate(button => button === document.activeElement), 'timeout must remove a focused dismiss button')
       }
     }
     await unchanged(page, stored, async () => {
@@ -641,8 +645,6 @@ async function blockedMatrix(page, { stored }) {
 
 async function feedbackNoSteal(page, { stored }) {
   const focus = page.getByRole('button', { name: 'history', exact: true })
-  // A loaded board lands on its title, not the canvas; the user's own focus on the canvas comes first.
-  await page.locator('.board-canvas .excalidraw').first().focus()
   await canvasFocus(page)
   await unchanged(page, stored, () => page.keyboard.press('9'), imageNotice, () => focus.focus())
   assert(await focus.evaluate(node => node === document.activeElement))
@@ -785,10 +787,10 @@ async function selectiveUndo(page, { id, apply, stored }) {
   assert.equal(items[0].board_revision, 7)
   assert.deepEqual(items[0].touched_ids, ['peer'])
   assert.equal(items.find(item => item.board_revision === 6).can_undo, false)
-  const unavailable = target.getByRole('button', { name: 'undo unavailable' })
-  await unavailable.waitFor()
+  // An operation that cannot be undone says so in text; it has no undo control.
+  await target.getByText("this operation can't be undone", { exact: true }).waitFor()
+  assert.equal(await target.getByRole('button', { name: 'undo operation' }).count(), 0)
   await namedControls(page, 'history conflict')
-  assert(await unavailable.isDisabled())
   await page.keyboard.press('Escape')
   await page.getByRole('dialog', { name: 'board history' }).waitFor({ state: 'hidden' })
   await revision(page, 7)

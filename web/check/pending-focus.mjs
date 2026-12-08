@@ -145,7 +145,16 @@ try {
         await page.keyboard.press('Escape')
         await palette.waitFor({ state: 'detached' })
         await rest('palette escape', /^page a "open \/tasks"$/)
-        // A pick does not hand focus back to its opener on the page it leaves; the skeleton takes it from the body.
+        // ⌘K over an open menu closes the menu; the palette's opener is the menu's trigger, not the closed menu's item.
+        await page.goto(base + '/tasks')
+        await page.locator('[data-task-view-trigger]').focus()
+        await page.keyboard.press('Enter')
+        await page.getByRole('menu', { name: 'ticket views' }).waitFor()
+        await pressPalette()
+        await page.keyboard.press('Escape')
+        await palette.waitFor({ state: 'detached' })
+        await rest('palette escape over a menu', /^page button "view: active"$/)
+                // A pick does not hand focus back to its opener on the page it leaves; the skeleton takes it from the body.
         await run('palette pick', '/?id=tasks', async () => {
           await openPalette()
           await page.keyboard.type('activity')
