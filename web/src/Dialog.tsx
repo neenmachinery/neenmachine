@@ -60,8 +60,8 @@ type Props = {
   description?: ReactNode
   intent?: 'default' | 'danger'
   initialFocus?: 'first' | 'cancel' | RefObject<HTMLElement | null>
-  // Default: Base UI returns focus to the element focused before open. A function moves focus itself.
-  finalFocus?: () => false
+  // Default: Base UI returns focus to the element focused before open. A function names the element, or false for none.
+  finalFocus?: () => HTMLElement | false
   busy?: boolean
   closeLabel?: string
   className?: string

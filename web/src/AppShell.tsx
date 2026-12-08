@@ -152,14 +152,11 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     paletteOpener.current = document.activeElement
     setPalette(true)
   }
-  // Close, with or without a pick, returns focus to the opener, or to the page heading when the opener is gone. A pick
-  // navigates after this, so the pending skeleton or the new page's heading then takes focus from here.
-  const paletteFocus = (): false => {
+  // A close without a pick returns focus to the opener, or to the page heading when the opener is gone.
+  const paletteReturn = () => {
     const opener = paletteOpener.current
-    paletteOpener.current = null
-    if (opener instanceof HTMLElement && opener.isConnected && opener !== document.body) opener.focus({ preventScroll: true })
-    else pageHeading(content.current!)?.focus({ preventScroll: true })
-    return false
+    if (opener instanceof HTMLElement && opener.isConnected && opener !== document.body) return opener
+    return pageHeading(content.current!) ?? false
   }
   const brandIntent = useIntent(pages[0].observe)
   const links = [...pages, { path: agentUrl(location), name: 'agent', icon: 'agent' } as const]
@@ -169,16 +166,13 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     // Leave search-only navigation to the list/dialog owners.
     if (!changed) return
     const region = content.current!
-    let held: HTMLElement | null = null
     const focusHeading = () => {
       const active = document.activeElement
       // Back/Forward: a page that restored its own focus (a list's selected row) keeps it.
-      if (navigation === 'POP' && active !== held && region.contains(active) && !active!.closest('.route-pending')) return true
-      held = pageHeading(region)
-      if (!held) return false
-      if (held !== active) held.focus({ preventScroll: true })
-      // A page's own loading view (aria-busy) holds focus on its heading until the page heading replaces it.
-      return !held.closest('[aria-busy="true"]')
+      if (navigation === 'POP' && region.contains(active) && !active!.closest('.route-pending')) return true
+      const heading = pageHeading(region)
+      heading?.focus({ preventScroll: true })
+      return heading !== null
     }
     if (focusHeading()) return
     // Query-backed pages and the board can mount their final heading after commit.
@@ -269,7 +263,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
         {!collapsed && <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={180} max={() => 360} column={() => sidebar.current} />}
       </aside>
       <div className="content" ref={content}>{children}</div>
-      <Palette open={palette} pages={links} onOpenChange={setPalette} finalFocus={paletteFocus} />
+      <Palette open={palette} pages={links} onOpenChange={setPalette} returnFocus={paletteReturn} />
       <SiteMenu open={open && !desktop} pages={links} onOpenChange={setOpen} />
     </div>
     {/* Outside the grid: Sonner's section is in flow and would add a row. */}
@@ -395,10 +389,23 @@ function SiteMenu({ open, pages, onOpenChange }: { open: boolean; pages: NavPage
 }
 
 // The dialog owns dismissal; the inline combobox owns the result list and keyboard selection.
-function Palette({ open, pages, onOpenChange, finalFocus }: { open: boolean; pages: { path: string; name: string; icon: IconName }[]; onOpenChange: (open: boolean) => void; finalFocus: () => false }) {
+function Palette({ open, pages, onOpenChange, returnFocus }: { open: boolean; pages: { path: string; name: string; icon: IconName }[]; onOpenChange: (open: boolean) => void; returnFocus: () => HTMLElement | false }) {
   const go = useGo()
+  // A pick that leaves this page hands focus to the navigation (the pending skeleton or the new page's heading), not
+  // the opener. A pick on this page (a search) changes only the query, so its opener keeps focus.
+  const leaving = useRef(false)
+  const finalFocus = () => {
+    const left = leaving.current
+    leaving.current = false
+    return !left && returnFocus()
+  }
+  const pick = (value: string, complete: (afterClose: () => void) => void) => {
+    const to = new URL(value, location.href)
+    leaving.current = to.origin !== location.origin || to.pathname !== location.pathname
+    complete(() => go(value))
+  }
   return <Dialog open={open} onOpenChange={onOpenChange} title="go to a page or search" className="palette" closeLabel="close search" finalFocus={finalFocus}>
-    {(cancel, complete) => <PaletteSearch pages={pages} pick={(value) => complete(() => go(value))} cancel={cancel} />}
+    {(cancel, complete) => <PaletteSearch pages={pages} pick={(value) => pick(value, complete)} cancel={cancel} />}
   </Dialog>
 }
 

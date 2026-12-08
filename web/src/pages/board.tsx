@@ -247,7 +247,7 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
     action={<div className="actions"><Link className="button primary" to={boardTrashPath}>open trash</Link><Link className="button ghost" to="/board">all boards</Link></div>} />
   if (!view.ready) return view.transport === 'error' || view.transport === 'resync' || view.transport === 'disconnected'
     ? <main className="board-unavailable"><title>board · neenmachine</title><h1>board unavailable</h1><p role="alert">{view.issue ?? 'the board could not connect'}</p><button className="button" onClick={session.reconnect}>retry</button></main>
-    : <main className="board-loading" aria-label="loading board" aria-busy="true"><title>board · neenmachine</title><h1 className="sr-only">board</h1><div className="board-bar-skeleton" /><div className="board-canvas-skeleton" /></main>
+    : <main className="board-loading" aria-label="loading board"><title>board · neenmachine</title><div className="board-bar-skeleton" /><div className="board-canvas-skeleton" /></main>
   const close = () => { setPanel(null); session.showHistory(false) }
   // An open edit conflict holds unsaved edits that a save cannot send; trash waits until it is resolved.
   const conflicted = view.conflict.length > 0
@@ -318,7 +318,7 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
         else session.retry()
       }
     }}>
-      <Excalidraw excalidrawAPI={attach} initialData={initialData} onChange={changed} onPointerUpdate={({ button, pointer }) => { session.setGesture(button === 'down'); session.point({ x: pointer.x, y: pointer.y }) }} theme={dark ? 'dark' : 'light'} zenModeEnabled autoFocus UIOptions={editorOptions} validateEmbeddable={() => false}
+      <Excalidraw excalidrawAPI={attach} initialData={initialData} onChange={changed} onPointerUpdate={({ button, pointer }) => { session.setGesture(button === 'down'); session.point({ x: pointer.x, y: pointer.y }) }} theme={dark ? 'dark' : 'light'} zenModeEnabled UIOptions={editorOptions} validateEmbeddable={() => false}
         onInsertScene={(elements, source) => {
           const result = classifyScene(elements, source)
           if (result.issue !== undefined) { session.notice(result.issue); return false }

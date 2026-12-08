@@ -1,7 +1,7 @@
 // After `bun run build`, run `node check/pending-focus.mjs [shots-dir]`. Starts and stops its own Vite preview.
 // A slow route shows the pending skeleton, which hides the current page. Focus inside that page moves to the
 // skeleton's heading, then to the new page's heading on commit; focus outside the page (shell, nav) stays put.
-// The palette's close returns focus to its opener; Back/Forward and a slow board load end on the page heading.
+// The palette's close returns focus to its opener, a pick does not; Back/Forward and a board load end on the page heading.
 import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -119,18 +119,22 @@ try {
           }
         }, touch ? /^shell button "go to a page or search"$/ : /^shell a "activity"$/)
         // Without a skeleton: the focus that stays once the route and the page have settled.
-        const rest = async (name, expected) => {
+        const rest = async (name, expected, settle = 300) => {
           await page.waitForFunction((source) => new RegExp(source).test(window.focused()), expected.source, { timeout: 3000 }).catch(() => {})
-          await page.waitForTimeout(300)
+          await page.waitForTimeout(settle)
           const after = await page.evaluate(() => window.focused())
           results.push({ case: `${label} ${name}`, after })
           if (!expected.test(after)) failures.push(`${label} ${name}: focus is ${after}`)
         }
         const palette = page.getByRole('dialog', { name: 'go to a page or search' })
+        const input = page.getByRole('combobox', { name: 'page or search text' })
+        const pressPalette = async () => {
+          await page.keyboard.press(await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta+k' : 'Control+k'))
+          await input.and(page.locator(':focus')).waitFor()
+        }
         const openPalette = async () => {
           await page.getByRole('link', { name: 'open /tasks' }).focus()
-          await page.keyboard.press(await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta+k' : 'Control+k'))
-          await page.getByRole('combobox', { name: 'page or search text' }).and(page.locator(':focus')).waitFor()
+          await pressPalette()
         }
         // The palette's own close returns focus to the element that opened it.
         slow = false
@@ -139,13 +143,27 @@ try {
         await page.keyboard.press('Escape')
         await palette.waitFor({ state: 'detached' })
         await rest('palette escape', /^page a "open \/tasks"$/)
-        // The palette's pick closes it first: focus goes back into the page, so the skeleton then holds it.
+        // A pick does not hand focus back to its opener on the page it leaves; the skeleton takes it from the body.
         await run('palette pick', '/?id=tasks', async () => {
           await openPalette()
           await page.keyboard.type('activity')
           await page.getByRole('option', { name: /^activity/ }).waitFor()
           await page.keyboard.press('Enter')
         }, /^skeleton h1 "activity"$/, /^page h1 "activity"$/)
+        // A second Enter just after a pick must not open the old page's opener (a board row).
+        slow = false
+        await page.goto(base + '/board')
+        slow = true
+        await page.getByRole('link', { name: boardTitle }).focus()
+        await pressPalette()
+        await page.keyboard.type('activity')
+        await page.getByRole('option', { name: /^activity/ }).waitFor()
+        await page.keyboard.press('Enter')
+        await page.waitForTimeout(200)
+        await page.keyboard.press('Enter')
+        await page.waitForURL('**/activity')
+        await rest('palette pick, second enter', /^page h1 "activity"$/, 1500)
+        if (!page.url().endsWith('/activity')) failures.push(`${label} palette pick, second enter: url is ${page.url()}`)
         // Back and Forward to another page end on its heading, slow or not.
         slow = false
         await page.goto(base + '/activity')
@@ -163,14 +181,27 @@ try {
           await page.getByRole('link', { name: boardTitle }).focus()
           await page.keyboard.press('Enter')
         }, /^skeleton h1 "board"$/)
-        // Then the editor's own loading view holds focus until the scene arrives; the canvas may take it from the title.
-        await page.locator('.board-loading').waitFor()
-        await page.waitForTimeout(100)
-        const loading = await page.evaluate(() => `${window.focused()}${document.querySelector('.board-loading') ? '' : ' (loaded)'}`)
-        results.push({ case: `${label} board loading`, after: loading })
-        if (loading !== 'page h1 "board"') failures.push(`${label} board loading: focus is ${loading}`)
+        // Then the editor lands on its title once the scene loads, and the canvas does not take focus after it.
         await page.locator('.board-editor').waitFor()
-        await rest('board loaded', /^page (h1 "focus board"|div .*Drawing canvas")$/)
+        await rest('board loaded', /^page h1 "focus board"$/, 1500)
+        // A palette opened while the board loads keeps focus and every typed key when the editor mounts.
+        slow = false
+        await page.goto(base + '/board')
+        await page.getByRole('link', { name: boardTitle }).waitFor()
+        slow = true
+        await page.getByRole('link', { name: boardTitle }).focus()
+        await page.keyboard.press('Enter')
+        await page.locator('.board-loading').waitFor()
+        await pressPalette()
+        await page.keyboard.type('artifacts sea')
+        await page.locator('.board-editor').waitFor()
+        await page.waitForTimeout(1500)
+        await page.keyboard.type('rch')
+        const typed = await page.evaluate(() => `${document.activeElement?.getAttribute('role') ?? window.focused()} = ${document.activeElement?.value}`)
+        results.push({ case: `${label} palette during board load`, after: typed })
+        if (typed !== 'combobox = artifacts search') failures.push(`${label} palette during board load: ${typed}`)
+        await page.keyboard.press('Escape')
+        await palette.waitFor({ state: 'detached' })
         slow = false
         await context.close()
       }
