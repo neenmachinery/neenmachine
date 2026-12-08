@@ -264,11 +264,13 @@ export function CheckGroup({ label, options, values, onValuesChange }: {
 }
 
 // Content that is not a list of choices (a short form, a note, a command to copy, the shortcut list). `close()`
-// returns focus to the trigger; `close(to)` sends it to the element `to` finds as the popup goes (the row a form made).
-// A function `trigger` gets the trigger props, so the caller can wrap its button (in a Tooltip).
-export function Popover({ label, trigger, side = 'bottom', children }: {
+// returns focus to the trigger; `close(to)` sends it to the element `to` finds as the popup goes (the row a form made),
+// scrolled into view (Base UI focuses it without scrolling). `focus` names the control that takes focus on open, for
+// every input type (Base UI focuses the popup itself on touch). A function `trigger` gets the trigger props, so the
+// caller can wrap its button (in a Tooltip).
+export function Popover({ label, trigger, side = 'bottom', focus, children }: {
   label: string; trigger: NonNullable<ComponentProps<typeof BasePopover.Trigger>['render']>; side?: 'top' | 'bottom'
-  children: (close: (to?: () => HTMLElement | null) => void) => ReactNode
+  focus?: string; children: (close: (to?: () => HTMLElement | null) => void) => ReactNode
 }) {
   const closable = useClosable()
   const focusTo = useRef<() => HTMLElement | null>(undefined)
@@ -284,7 +286,11 @@ export function Popover({ label, trigger, side = 'bottom', children }: {
     <BasePopover.Portal>
       <DismissLayer of={BasePopover.Backdrop} />
       <BasePopover.Positioner className="choice-positioner" side={side} sideOffset={4} align="start" collisionPadding={8}>
-        <BasePopover.Popup className="choice-popup choice-pop" aria-label={label} finalFocus={() => focusTo.current?.() ?? true}>{children(close)}</BasePopover.Popup>
+        <BasePopover.Popup className="choice-popup choice-pop" aria-label={label} initialFocus={focus ? () => document.getElementById(focus) : undefined} finalFocus={() => {
+          const to = focusTo.current?.()
+          to?.scrollIntoView({ block: 'nearest' })
+          return to ?? true
+        }}>{children(close)}</BasePopover.Popup>
       </BasePopover.Positioner>
     </BasePopover.Portal>
   </BasePopover.Root>

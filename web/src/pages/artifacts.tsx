@@ -329,7 +329,7 @@ function Browser() {
             <CopyButton text={`curl -F file=@path ${shellQuote(uploadUrl)}`} />
           </div>}
         </Popover>
-        <Popover key={data.folder} label="new folder" trigger={<button type="button" className="button ghost" title="new folder"><Glyph name="folder-plus" /><span className="label">new folder</span></button>}>
+        <Popover key={data.folder} label="new folder" focus="new-folder-name" trigger={<button type="button" className="button ghost" title="new folder"><Glyph name="folder-plus" /><span className="label">new folder</span></button>}>
           {(close) => <NewFolder disabled={!online || !shown} parent={data.folder} onCreated={(folder) => {
             // Focus goes to the new row (the list, or the folder's Finder column, until the row renders), not back to
             // this button; a search shows no folder rows, so it stays on the button.

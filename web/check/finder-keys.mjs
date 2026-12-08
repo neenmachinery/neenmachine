@@ -214,6 +214,34 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       assert.equal(inColumn, 'column', `${engine} ${mode}: focus after creating a folder (active: ${inColumn})`)
       console.log(`ok ${engine} ${mode}: a new folder takes focus in its column`)
     }
+
+    // NM-130: in the list view, a new folder sorted below the visible rows takes focus and is scrolled into view.
+    for (let i = 0; i < 60; i++) folders.push({ id: `bulk-${i}`, name: `bulk-${String(i).padStart(2, '0')}`, parent_id: 'parent', created_at })
+    await page.setViewportSize({ width: 1000, height: 800 })
+    for (const mode of ['keyboard', 'mouse']) {
+      await page.goto(`${base}/artifacts?folder=parent`)
+      const list = page.locator('.list-column')
+      await list.locator('a[data-id="folder-bulk-0"]').waitFor()
+      const trigger = page.getByRole('button', { name: 'new folder', exact: true })
+      const form = page.getByRole('dialog', { name: 'new folder', exact: true })
+      if (mode === 'keyboard') await trigger.press('Enter')
+      else await trigger.click()
+      await form.getByRole('textbox', { name: 'folder name' }).and(page.locator(':focus')).waitFor({ timeout: 2000 })
+      await page.keyboard.type(`zzz-${mode}`)
+      if (mode === 'keyboard') await page.keyboard.press('Enter')
+      else await form.getByRole('button', { name: 'create folder', exact: true }).click()
+      await form.waitFor({ state: 'hidden' })
+      const row = list.getByRole('link', { name: new RegExp(`zzz-${mode}`) })
+      await row.and(page.locator(':focus')).waitFor({ timeout: 2000 })
+      await page.waitForTimeout(300)
+      const seen = await row.evaluate((node) => {
+        const box = node.getBoundingClientRect(), view = node.closest('.list-column').getBoundingClientRect()
+        return box.top >= view.top && box.bottom <= view.bottom ? 'in view' : `row ${Math.round(box.top)}-${Math.round(box.bottom)}, list ${Math.round(view.top)}-${Math.round(view.bottom)}`
+      })
+      assert.equal(seen, 'in view', `${engine} ${mode}: the new folder row in the list view is not scrolled into view`)
+      console.log(`ok ${engine} ${mode}: a new folder in the list view is focused and in view`)
+    }
+    await page.setViewportSize({ width: 1440, height: 900 })
     folders.splice(2)
   } finally { await browser.close() }
 }
