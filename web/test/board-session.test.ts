@@ -69,7 +69,8 @@ test('wire rejects partial deltas and malformed canonical snapshots before integ
   expect(() => delta({ element_revisions: {} })).toThrow()
   expect(() => delta({ created_ids: ['a'] })).toThrow()
   expect(() => delta({}, '9007199254740992')).toThrow()
-  expect(parseWatchEvent('snapshot', { cursor: 55, presence: [] }, '')).toEqual({ type: 'snapshot', cursor: 55, presence: [] })
+  expect(parseWatchEvent('snapshot', { cursor: 55, title: 'test board', presence: [] }, '')).toEqual({ type: 'snapshot', cursor: 55, title: 'test board', presence: [] })
+  expect(parseWatchEvent('title', { title: 'renamed' }, '')).toEqual({ type: 'title', title: 'renamed' })
   const peers = ['one', 'two'].map(presence_id => ({ presence_id, actor: human, status: 'editing', connected: true, focus: [], target: null }))
   expect(parseScene({ ...head, presence: peers }, 'board').presence.map(p => p.presence_id)).toEqual(['one', 'two'])
 })
@@ -201,7 +202,7 @@ test('attached scene absorbs a queued existing delta exactly once, then reconnec
       watches++
       return new Response(new ReadableStream({ start(controller) {
         attached = controller
-        send(controller, `event: snapshot\ndata: {"cursor":${watches === 1 ? 10 : 30},"presence":[]}\n\n`)
+        send(controller, `event: snapshot\ndata: {"cursor":${watches === 1 ? 10 : 30},"title":"test board","presence":[]}\n\n`)
         if (watches > 1) send(controller, frame(30, 4, 130) + frame(90, 5, 140))
       } }), { headers: { 'Content-Type': 'text/event-stream' } })
     }
@@ -259,7 +260,7 @@ test('watch activity renews the deadline; a silent stream aborts once and a new 
       return new Response(new ReadableStream({
         start(controller) {
           attached = controller
-          send(`event: snapshot\ndata: {"cursor":${id === 'before' ? 10 : 20},"presence":[]}\n\n`)
+          send(`event: snapshot\ndata: {"cursor":${id === 'before' ? 10 : 20},"title":"test board","presence":[]}\n\n`)
         },
         cancel() { cancels++ },
       }), { headers: { 'Content-Type': 'text/event-stream' } })

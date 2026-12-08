@@ -473,6 +473,8 @@ def sse_event(event, identifier, data, after):
             and data.get("kind") in ("upsert", "remove")
             and presence_record(data.get("presence"))
         )
+    elif event == "title" and identifier is None:
+        valid = isinstance(data.get("title"), str) and bool(data["title"])
     elif event == "delta" and identifier is not None and identifier > after:
         elements, revisions = data.get("elements"), data.get("element_revisions")
         valid = (
@@ -570,7 +572,8 @@ def watch(client, path, identifier, after, emit):
                         after = frame["id"]
                         delay, deadline = 0.25, None
                     elif (
-                        frame["data"]["kind"] == "remove"
+                        frame["event"] == "presence"
+                        and frame["data"]["kind"] == "remove"
                         and frame["data"]["presence"]["presence_id"] == identifier
                     ):
                         return

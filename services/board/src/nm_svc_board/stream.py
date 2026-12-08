@@ -65,8 +65,20 @@ class Notifier:
         # A request cancellation must not hide a write that committed in its worker.
         return await asyncio.shield(commit_and_wake())
 
-    def _wake(self, board_id):
+    async def rename(self, board_id, title, author):
+        async def commit_and_announce():
+            board = await asyncio.to_thread(
+                collaboration.rename, board_id, title, author
+            )
+            self._wake(board_id, board["title"])
+            return board
+
+        return await asyncio.shield(commit_and_announce())
+
+    def _wake(self, board_id, title=None):
         for watch in self.waiters.get(board_id, ()):
+            if title is not None:
+                watch.title = title
             watch.wake.set()
 
     def close(self):
@@ -74,7 +86,7 @@ class Notifier:
         for board_id in self.waiters:
             self._wake(board_id)
 
-    def connect(self, board_id, identifier, author, after, current):
+    def connect(self, board_id, identifier, author, after, current, title):
         watch = Watch(asyncio.Event())
         # No await between attach, registration, and snapshot on the single event loop.
         self.presence.attach(board_id, identifier, author, watch)
@@ -88,7 +100,13 @@ class Notifier:
             self.presence.detach(identifier, watch)
 
         try:
-            initial = {"cursor": current, "presence": self.presence.snapshot(board_id)}
+            # shortcut: a rename that commits between watch_cursor and this attach reaches
+            # this watch only on its next connect; close it if renames become frequent.
+            initial = {
+                "cursor": current,
+                "title": title,
+                "presence": self.presence.snapshot(board_id),
+            }
             return EventStream(self._events(board_id, after, watch, initial), release)
         except BaseException:
             release()
@@ -147,6 +165,9 @@ class Notifier:
                 yield delta
             for presence in self._presence_frames(watch):
                 yield presence
+            if watch.title is not None:
+                title, watch.title = watch.title, None
+                yield _frame("title", {"title": title})
             if self._watch_ended(watch):
                 return
             if heartbeat_at - self.loop.time() <= 0:

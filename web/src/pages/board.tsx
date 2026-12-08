@@ -8,8 +8,8 @@ import { boardBlockedChords, shortcuts } from '../shortcuts'
 import { classifyScene, elbowNotice, imageNotice, invalidSceneNotice, linkNotice } from '../boardScene'
 import { Dialog, openDialog } from '../Dialog'
 import { ListMore, ListRows } from '../ListDetail'
-import { Button } from '../ui'
-import { renderPng, type Change } from './boardApi'
+import { composing, Button } from '../ui'
+import { BoardFailure, renderPng, type Change } from './boardApi'
 import { BoardSession } from './boardSession'
 import { boardFont, BOARD_FONT_FAMILY } from '../boardFont'
 import './board.css'
@@ -37,6 +37,35 @@ function transferIssue(data: DataTransfer | null | undefined) {
     if (template.content.querySelector('img[src], svg, picture')) return imageNotice
     if (template.content.querySelector('a[href]')) return linkNotice
   }
+}
+
+// Inline rename: Enter or leaving the field saves, Escape cancels; the title updates at once and rolls back on failure.
+function BoardTitle({ title, rename }: { title: string; rename: (title: string) => Promise<void> }) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const [error, setError] = useState('')
+  const trigger = useRef<HTMLButtonElement>(null)
+  const refocus = useRef(false)
+  const editing = useRef(false)
+  useLayoutEffect(() => { if (draft === null && refocus.current) { refocus.current = false; trigger.current?.focus() } }, [draft])
+  const finish = (save: boolean, focusTitle: boolean) => {
+    if (!editing.current || draft === null) return
+    editing.current = false
+    const next = draft.trim()
+    refocus.current = focusTitle
+    setDraft(null)
+    if (save && next && next !== title) rename(next).catch(e => setError(`could not rename the board: ${e instanceof BoardFailure ? e.message : 'check the connection and try again.'}`))
+  }
+  if (draft !== null) return <h1><input className="input board-title-input" aria-label="board title" autoFocus maxLength={200} value={draft}
+    onFocus={event => event.currentTarget.select()} onChange={event => setDraft(event.target.value)} onBlur={() => finish(true, false)}
+    onKeyDown={event => {
+      if (composing(event) || (event.key !== 'Enter' && event.key !== 'Escape')) return
+      event.preventDefault()
+      event.stopPropagation()
+      finish(event.key === 'Enter', true)
+    }} /></h1>
+  return <><h1><button type="button" ref={trigger} className="button ghost board-title-button" title={`${title} · rename`} aria-describedby={error ? 'board-title-error' : undefined}
+    onClick={() => { editing.current = true; setError(''); setDraft(title) }}>{title}<span className="sr-only">, rename</span></button></h1>
+    {error && <p id="board-title-error" className="board-title-error" role="alert">{error}</p>}</>
 }
 
 export function Component() {
@@ -162,7 +191,7 @@ function BoardEditor({ id }: { id: string }) {
     <title>{`${view.title} · board · neenmachine`}</title>
     <header className="board-bar">
       <Link className="button ghost board-back" to="/board" aria-label="back to boards"><span aria-hidden="true">←</span><span className="board-back-label">boards</span></Link>
-      <div className="board-title"><h1 title={view.title}>{view.title}</h1><p role="status"><span className={`board-connection ${view.transport}`}>{view.transport === 'resync' ? 'refresh required' : view.transport}</span><span>{view.saving ? 'saving…' : view.dirty ? 'draft unsaved' : `revision ${view.revision}`}</span></p></div>
+      <div className="board-title"><BoardTitle title={view.title} rename={session.rename} /><p role="status"><span className={`board-connection ${view.transport}`}>{view.transport === 'resync' ? 'refresh required' : view.transport}</span><span>{view.saving ? 'saving…' : view.dirty ? 'draft unsaved' : `revision ${view.revision}`}</span></p></div>
       <div className="board-actions">
         {view.peers.length > 0 && <details className="board-peers"><summary>{view.peers.length} here</summary><ul>{view.peers.map(peer => <li key={peer.presence_id}>{peer.actor.name} · {peer.presence_id.slice(-4)} · {peer.connected ? peer.status : 'reconnecting'}</li>)}</ul></details>}
         <button className="button" onClick={event => openDialog(event, () => { setPanel('history'); void session.showHistory(true) })}>history</button>

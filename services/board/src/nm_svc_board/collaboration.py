@@ -40,9 +40,9 @@ def _cursor(db, board_id):
     ).fetchone()[0]
 
 
-def watch_cursor(board_id: str, after: int) -> int:
+def watch_cursor(board_id: str, after: int) -> tuple[int, str]:
     with storage._transaction() as db:
-        storage._board(db, board_id)
+        title = storage._board(db, board_id)["title"]
         current = _cursor(db, board_id)
         fields = {"current_cursor": current, "retryable": False}
         if after > current:
@@ -66,7 +66,7 @@ def watch_cursor(board_id: str, after: int) -> int:
                 "watch cursor is no longer available; read the board again.",
                 fields=fields,
             )
-        return current
+        return current, title
 
 
 def presence_context(board_id: str, focus: list[str], target: dict | None) -> int:
@@ -141,6 +141,23 @@ def create(title: str, actor: Author) -> dict:
             },
         )
     return read(identifier)
+
+
+def rename(board_id: str, title: str, actor: Author) -> dict:
+    with storage._transaction(write=True) as db:
+        board = storage._board(db, board_id)
+        db.execute(
+            "UPDATE boards SET title=?, updated_at=?, updated_by=?, updated_login=? WHERE id=?",
+            (
+                title,
+                storage._now(board["updated_at"]),
+                actor.name,
+                actor.login,
+                board_id,
+            ),
+        )
+        board = storage._board(db, board_id)
+    return {key: board[key] for key in ("id", "title", "revision", "updated_at")}
 
 
 def list_boards(limit: int, offset: int) -> dict:
