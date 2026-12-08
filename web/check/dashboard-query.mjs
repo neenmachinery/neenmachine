@@ -90,7 +90,7 @@ async function check(browser, options) {
   const go = async (page, name) => {
     const menu = page.getByRole('button', { name: 'open menu' })
     if (await menu.isVisible()) await menu.click()
-    await page.getByRole('navigation', { name: 'pages' }).getByRole('link', { name, exact: true }).click()
+    await page.getByRole('navigation', { name: 'main' }).getByRole('link', { name, exact: true }).click()
   }
 
   try {

@@ -232,7 +232,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
             </IconButton>
           </Tooltip>
         </div>
-        <nav id="site-nav" aria-label="pages">
+        <nav id="site-nav" aria-label="main">
           {links.map((page) => <NavItem key={page.path} {...page} rail={collapsed && desktop} />)}
         </nav>
         <div className="sidebar-foot">
@@ -339,9 +339,9 @@ export function paletteOptions(pages: { path: string; name: string; icon: IconNa
 // takes focus, not the menu button.
 function SiteMenu({ open, pages, onOpenChange }: { open: boolean; pages: NavPage[]; onOpenChange: (open: boolean) => void }) {
   const go = useGo()
-  return <Dialog open={open} onOpenChange={onOpenChange} title="pages" className="site-menu" closeLabel="close menu">
+  return <Dialog open={open} onOpenChange={onOpenChange} title="main" className="site-menu" closeLabel="close menu">
     {(cancel, complete) => <>
-      <nav aria-label="pages">
+      <nav aria-label="main">
         {pages.map((page) => <NavItem key={page.path} {...page} rail={false} onClick={(event) => {
           if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
           event.preventDefault()
