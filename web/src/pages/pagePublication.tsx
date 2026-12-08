@@ -1,10 +1,10 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router'
+import { useNavigate } from 'react-router'
 import { UnknownWrite } from '../api'
 import { Dialog } from '../Dialog'
 import { Time } from '../Time'
 import { notice } from '../notice'
-import { Select } from '../ui'
+import { RadioGroup } from '../ui'
 import { ArtifactRefusal } from './artifactCommands'
 import { type Crumb } from './artifactsApi'
 import { pageLink, type PageSource, type PublishedPage, type SourceKind } from './pagesApi'
@@ -62,12 +62,12 @@ export function Publication({ command, onClose, onSaved }: {
   const { draft, dirty, stale, blocker, edit, flush, clear } = usePublicationDraft(
     replace ? `replace:${replace.id}` : seed ? `${seed.kind}:${seed.source.id}` : 'new',
     replace ? server?.updated_at ?? replace.updated_at : 'new',
-    { kind: seed?.kind ?? '', source: seed?.source.id ?? '', name: seed?.source.name ?? '', title: seed?.source.name ?? '', step: 1 }, write.isPending)
+    { kind: seed?.kind ?? 'upload', source: seed?.source.id ?? '', name: seed?.source.name ?? '', title: seed?.source.name ?? '', step: 1 }, write.isPending)
   const [closeForHistory, setCloseForHistory] = useState(false)
   const cleanHistory = blocker.state === 'blocked' && !dirty && !write.isPending
   useEffect(() => { if (cleanHistory) setCloseForHistory(true) }, [cleanHistory])
   const [file, setFile] = useState<File>()
-  const step = draft.kind === 'upload' && !file && draft.step === 3 ? 2 : draft.step
+  const step = draft.kind === 'upload' && !file ? 1 : draft.step
   const stage = useRef<HTMLHeadingElement>(null)
   const leaving = useRef(false)
   const lastStep = useRef(step)
@@ -86,10 +86,8 @@ export function Publication({ command, onClose, onSaved }: {
 
   function submit(event: FormEvent, saved: (page: PublishedPage) => void) {
     event.preventDefault()
-    if (blocked || !draft.kind) return
-    if (step === 1) return edit({ step: 2 })
-    if (!sourceReady) return
-    if (step === 2 && !replace) return edit({ step: 3 })
+    if (blocked || !sourceReady) return
+    if (step === 1 && !replace) return edit({ step: 2 })
     const title = draft.title.trim()
     if (!replace && !title) return
     const source = draft.kind === 'upload' ? uploadSource(file!, replace ? undefined : title) : { kind: draft.kind, id: draft.source, title }
@@ -128,33 +126,32 @@ export function Publication({ command, onClose, onSaved }: {
           <p>draft source: <strong>{draft.name}</strong>. current published page: <strong>{server?.title ?? replace?.title}</strong>.</p>
           <button type="button" className="button" onClick={() => edit({})}>apply saved draft</button>
         </div> : <fieldset disabled={write.isPending} className="publication-stage">
-          <h3 ref={stage} tabIndex={-1}>{step === 1 ? 'choose the source kind' : step === 2 ? 'choose the source' : 'name the page'}</h3>
-          {step === 1 && <Select label="source kind" value={draft.kind} options={sourceKinds} onValueChange={value => {
+          <h3 ref={stage} tabIndex={-1}>{step === 1 ? 'choose the source' : 'name the page'}</h3>
+          {step === 1 && <RadioGroup label="source kind" value={draft.kind} options={sourceKinds} onValueChange={value => {
             if (value === draft.kind) return
             const kind = value as typeof draft.kind
             setFile(undefined)
             edit({ kind, source: kind === seed?.kind ? seed?.source.id ?? '' : '', name: kind === seed?.kind ? seed?.source.name ?? '' : '' })
           }} />}
-          {step === 2 && (draft.kind === 'upload' ? <PublicationFile file={file} previous={draft.name} disabled={write.isPending} onFile={next => {
+          {step === 1 && (draft.kind === 'upload' ? <PublicationFile file={file} previous={draft.name} disabled={write.isPending} onFile={next => {
             setFile(next)
-            edit({ step: 2, name: next.name, title: draft.title || next.name.replace(/\.(html?|zip)$/i, '') })
-          }} /> : draft.kind && <PublicationSource key={draft.kind} kind={draft.kind} source={draft.source ? { id: draft.source, name: draft.name } : undefined}
+            edit({ step: 1, name: next.name, title: draft.title || next.name.replace(/\.(html?|zip)$/i, '') })
+          }} /> : <PublicationSource key={draft.kind} kind={draft.kind} source={draft.source ? { id: draft.source, name: draft.name } : undefined}
             onSource={({ id, name }) => edit({ source: id, name, title: draft.title || name })} />)}
-          {step === 3 && <label>title<input className="input" name="title" autoComplete="off" required value={draft.title}
+          {step === 2 && <label>title<input className="input" name="title" autoComplete="off" required value={draft.title}
             onChange={event => edit({ title: event.currentTarget.value })} /></label>}
         </fieldset>}
-        {step === 2 && !stale && <PublishLimits />}
+        {step === 1 && !stale && <PublishLimits />}
         <div className="actions">
           {cancel}
-          {step > 1 && !stale && <button type="button" className="button" disabled={write.isPending} onClick={() => edit({ step: step === 3 ? 2 : 1 })}>back</button>}
-          {dirty && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => {
+          {step === 2 && !stale && <button type="button" className="button" disabled={write.isPending} onClick={() => edit({ step: 1 })}>back</button>}
+          {step === 1 && dirty && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => {
             setFile(undefined); write.reset(); clear(true)
           }}>discard draft</button>}
-          {!stale && <button type="submit" className="button primary" disabled={blocked || !draft.kind || (step > 1 && !sourceReady) || (step === 3 && !draft.title.trim())}>
-            {write.isPending ? replace ? 'replacing…' : 'publishing…' : step === 1 || (step === 2 && !replace) ? 'continue' : label}
+          {!stale && <button type="submit" className="button primary" disabled={blocked || !sourceReady || (step === 2 && !draft.title.trim())}>
+            {write.isPending ? replace ? 'replacing…' : 'publishing…' : step === 1 && !replace ? 'continue' : label}
           </button>}
         </div>
-        {!write.isPending && <Link className="publication-exit" to={seed ? '/pages' : '/artifacts'}>{seed ? 'view pages' : 'view artifacts'}</Link>}
       </form>}
     </Dialog>
     {blocker.state === 'blocked' && !cleanHistory && <Dialog open title={write.isPending ? 'publication in progress' : 'leave this draft?'} initialFocus="cancel"

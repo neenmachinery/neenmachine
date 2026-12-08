@@ -9,14 +9,14 @@ import { Toaster } from 'sonner'
 import { Combobox, composing, type ChoiceOption, Glyph, Icon, IconButton, type IconName, ignoreHotkey, LinkButton, ListRow, Tooltip, underModal, useDesktop, useFinderColumns } from './ui'
 
 // localStorage that may throw (blocked site data): reads give null, writes are skipped.
-const stored = (key: string) => {
+export const stored = (key: string) => {
   try {
     return localStorage.getItem(key)
   } catch {
     return null
   }
 }
-const store = (key: string, value: string | null) => {
+export const store = (key: string, value: string | null) => {
   try {
     if (value === null) localStorage.removeItem(key)
     else localStorage.setItem(key, value)

@@ -20,7 +20,7 @@ export function usePages(search = '', enabled = true) {
   const query = useQuery({ ...pages, enabled })
   const online = useArtifactsOnline()
   const needle = search.trim().toLowerCase()
-  const items = query.data?.filter(page => page.title.toLowerCase().includes(needle)) ?? []
+  const items = query.data?.filter(page => [page.title, page.subtitle ?? '', ...page.tags].some(text => text.toLowerCase().includes(needle))) ?? []
   return { query, online, items }
 }
 
