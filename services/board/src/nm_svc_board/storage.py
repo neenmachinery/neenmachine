@@ -100,6 +100,12 @@ CREATE TABLE board_operations (
 CREATE INDEX board_operations_board_cursor ON board_operations(board_id, cursor);
 """
 ELEMENT_TABLES = ("boards", "board_elements", "board_operations")
+# v3 is ELEMENT_SCHEMA followed by TRASH_SCHEMA; the board trash feature applies it.
+TRASH_SCHEMA = """
+ALTER TABLE boards ADD COLUMN deleted_at TEXT;
+ALTER TABLE boards ADD COLUMN deleted_by TEXT;
+CREATE INDEX boards_trash ON boards(deleted_at) WHERE deleted_at IS NOT NULL;
+"""
 
 
 def element_rows(db: sqlite3.Connection, board_id: str) -> dict[str, sqlite3.Row]:

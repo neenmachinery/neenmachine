@@ -125,7 +125,9 @@ def _known():
         staging = _schema(db)
     with closing(sqlite3.connect(":memory:")) as db:
         _run(db, storage.ELEMENT_SCHEMA)
-        return v1, staging, _schema(db)
+        v2 = _schema(db)
+        _run(db, storage.TRASH_SCHEMA)
+        return v1, staging, v2, _schema(db)
 
 
 def _install(db):
@@ -360,6 +362,10 @@ def _check_foreign_keys(db):
 def _verify_v2(db, v2):
     if _schema(db) != v2:
         raise _failed("installed schema did not match v2")
+    _verify_integrity(db)
+
+
+def _verify_integrity(db):
     if [row[0] for row in db.execute("PRAGMA integrity_check")] != ["ok"]:
         raise _failed("integrity_check")
     _check_foreign_keys(db)
@@ -367,13 +373,14 @@ def _verify_v2(db, v2):
 
 def migrate(*, database: Path | None = None) -> list[OrphanHistory]:
     """Install the canonical schema and return the orphan keys removed by this run."""
-    v1, staged, v2 = _known()
+    v1, staged, v2, v3 = _known()
     with closing(storage._connection(database)) as db:
         with transaction(db):
             token = db.execute("PRAGMA data_version").fetchone()[0]
             schema = _schema(db)
-            if schema == v2:
-                _verify_v2(db, v2)
+            # Accept v3 so a rollback from the board trash release still starts.
+            if schema in (v2, v3):
+                _verify_integrity(db)
                 return []
             if schema not in (set(), v1, staged):
                 raise _failed("unrecognized board database schema")
