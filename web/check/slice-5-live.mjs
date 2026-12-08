@@ -416,7 +416,7 @@ async function checkArtifacts(page, origin, assets, arm, settle, width) {
   const fileRow = (column) => column.getByRole('option').filter({ has: page.getByText(filename, { exact: true }) })
   const move = async () => {
     await page.getByRole('button', { name: 'file actions', exact: true }).click()
-    await page.getByRole('button', { name: 'move to folder', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'move to folder', exact: true }).click()
   }
   const crumbSelector = `.crumbs a[href="/artifacts?folder=${child}"]:not(.crumb.dots:not(.up) a)`
   const crumb = page.locator(crumbSelector).filter({ visible: true })

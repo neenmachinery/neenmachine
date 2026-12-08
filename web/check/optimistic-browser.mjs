@@ -154,7 +154,7 @@ for (const [engine, browserType] of Object.entries(engines)) {
         await page.goto(`${base}/artifacts/file`)
         const move = async () => {
           await page.getByRole('button', { name: 'file actions' }).click()
-          await page.getByRole('button', { name: 'move to folder', exact: true }).click()
+          await page.getByRole('menuitem', { name: 'move to folder', exact: true }).click()
         }
         await move()
         await page.getByRole('button', { name: 'target folder' }).click()
@@ -195,7 +195,7 @@ for (const [engine, browserType] of Object.entries(engines)) {
 
         await page.goto(`${base}/artifacts?folder=target`)
         await page.getByRole('button', { name: 'target folder folder actions' }).click()
-        await page.getByRole('button', { name: 'rename', exact: true }).click()
+        await page.getByRole('menuitem', { name: 'rename', exact: true }).click()
         const rename = page.getByRole('dialog', { name: 'rename target folder' })
         const name = rename.getByRole('textbox', { name: 'folder name' })
         await name.fill('draft name')

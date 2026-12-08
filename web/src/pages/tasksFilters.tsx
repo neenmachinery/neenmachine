@@ -2,7 +2,7 @@ import { Menu as ViewMenu } from '@base-ui/react/menu'
 import { type ReactNode, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { Dialog, openDialog } from '../Dialog'
-import { type ChoiceOption, DismissLayer, FilterMenu, LegacyMenu as Menu, type Option, Select, useClosable, useDesktop } from '../ui'
+import { CheckGroup, CheckMenu, type ChoiceOption, DismissLayer, Select, useClosable, useDesktop } from '../ui'
 import { type ArcStatus, failure, priorities, query, type Priority, type SavedView, type Status, statuses } from './tasksApi'
 import { staleView, useSavedViews, useViewWrite, type ViewWrite } from './tasksViews'
 
@@ -69,8 +69,8 @@ export function ArcStatusGlyph({ status }: { status: ArcStatus }) {
   return <StatusGlyph status={mapped[status]} />
 }
 
-export const statusOptions: Option[] = statuses.map((value) => ({ value, label: statusName(value), icon: <StatusGlyph status={value} /> }))
-export const priorityOptions: Option[] = priorities.map((value) => ({ value, label: value === 'none' ? 'no priority' : value }))
+export const statusOptions: ChoiceOption[] = statuses.map((value) => ({ value, label: statusName(value), icon: <StatusGlyph status={value} /> }))
+export const priorityOptions: ChoiceOption[] = priorities.map((value) => ({ value, label: value === 'none' ? 'no priority' : value }))
 export const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`
 const parseLabels = (value: string) => value ? value.split(',').map((label) => label.trim()) : []
 const validLabels = (labels: string[]) => labels.length <= 20 && labels.every((label) => label && validLabel(label))
@@ -93,32 +93,21 @@ export function LabelFilter({ value, onChange }: { value: string[]; onChange: (l
   </>
 }
 
-// A multi-choice filter: a menu of checkboxes; the button names the chosen values.
-export function Choices({ label, all, value, onChange }: { label: string; all: Option[]; value: string[]; onChange: (value: string[]) => void }) {
+// A multi-choice filter: a menu of checkboxes whose button names the chosen values; in the phone filters sheet, the
+// checkboxes themselves (the menu would cover the sheet).
+export function Choices({ label, all, value, onChange }: { label: string; all: ChoiceOption[]; value: string[]; onChange: (value: string[]) => void }) {
+  if (!useDesktop()) return <CheckGroup label={label} options={all} values={value} onValuesChange={onChange} />
   const names = all.filter((option) => value.includes(option.value)).map((option) => option.label)
-  return (
-    <Menu label={`filter by ${label}`} text={names.length ? `${label}: ${names.join(', ')}` : `any ${label}`}>
-      {() => (
-        <fieldset className="tasks-choices">
-          <legend className="sr-only">{label}</legend>
-          {all.map((option) => (
-            <label className="menu-row" key={option.value}>
-              <input type="checkbox" checked={value.includes(option.value)}
-                onChange={(event) => onChange(all.map(({ value }) => value).filter((item) => (item === option.value ? event.target.checked : value.includes(item))))} />
-              {option.icon}<span className="menu-label">{option.label}</span>
-            </label>
-          ))}
-        </fieldset>
-      )}
-    </Menu>
-  )
+  return <CheckMenu label={`filter by ${label}`} options={all} values={value} onValuesChange={onChange}
+    trigger={<button type="button" className="button" title={`filter by ${label}`}>
+      <span className="label">{names.length ? `${label}: ${names.join(', ')}` : `any ${label}`}</span></button>} />
 }
 
 type SetFilter = (changes: Record<string, string | string[] | null>) => void
 // The project, status, priority, arc and label filters: inline in the filter bar, and on a phone ticket list
 // behind one `filters` button and sheet, so the list starts near the top.
 export function TicketFilters({ filters, listName, projectOptions, arcOptions, setFilter }: {
-  filters: Filters; listName: string; projectOptions: ChoiceOption[]; arcOptions: Option[]; setFilter: SetFilter
+  filters: Filters; listName: string; projectOptions: ChoiceOption[]; arcOptions: ChoiceOption[]; setFilter: SetFilter
 }) {
   const desktop = useDesktop()
   const [filtering, setFiltering] = useState(false)
@@ -137,8 +126,8 @@ export function TicketFilters({ filters, listName, projectOptions, arcOptions, s
         <Choices label="status" all={statusOptions} value={filters.status} onChange={(value) => setFilter({ status: value.join(',') })} />
         <Choices label="priority" all={priorityOptions} value={filters.priority} onChange={(value) => setFilter({ priority: value.join(',') })} />
       </div>
-      {project && <span className="tasks-arc-filter"><FilterMenu label="arc" value={filters.arc} active={!!filters.arc}
-        onChange={(arc) => setFilter({ arc, id: null, tab: null })}
+      {project && <span className="tasks-arc-filter"><Select label="arc" value={filters.arc} active={!!filters.arc} fit
+        onValueChange={(arc) => setFilter({ arc, id: null, tab: null })}
         options={[{ value: '', label: 'all arcs' }, { value: 'none', label: 'unassigned' }, ...arcOptions]} /></span>}
       <LabelFilter key={filters.labels.join(',')} value={filters.labels} onChange={(labels) => setFilter({ label: labels })} />
       {count > 0 && (

@@ -58,6 +58,9 @@
 }
 .choice-trigger[data-disabled], .choice-input-group[data-disabled], .choice-box[data-disabled], .choice-option[data-disabled] { color: var(--faint); cursor: not-allowed; }
 .choice-trigger-label { color: var(--muted); }
+/* `active` (a filter that narrows the list) is filled once: the drawn box with a mouse, the trigger itself on touch. */
+.choice-trigger[data-active] { color: var(--fg); font-weight: 500; }
+.choice-trigger[data-active]::before { border-color: var(--line-strong); background: var(--bg-selected); }
 .choice-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .choice-caret { display: flex; flex: none; color: var(--muted); }
 .choice-caret path { fill: currentColor; }
@@ -86,9 +89,18 @@
 .choice-check { display: flex; flex: none; width: 14px; color: var(--accent); visibility: hidden; }
 .choice-check path { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .choice-option[data-selected] .choice-check { visibility: visible; }
+.choice-group-label { padding: 8px 8px 4px; color: var(--faint); font-size: 11px; font-weight: 500; }
+.choice-hint .failed { color: var(--red); font-weight: 500; }
+/* Popover: a short form, note or command under its trigger; the text wraps, never cut. */
+.choice-pop { min-width: min(16rem, calc(100vw - 16px)); padding: 10px; font-size: 13px; overflow-wrap: anywhere; outline: 0; }
+.choice-pop p { margin: 0 0 8px; }
+.choice-pop > p:last-child { margin: 0; }
+.choice-pop .input { min-width: 0; max-width: 100%; }
 .choice-icon { display: flex; flex: none; }
 .choice-copy, .choice-item-text { display: flex; min-width: 0; flex: 1; align-items: baseline; justify-content: space-between; gap: 12px; }
 .choice-copy > span:first-child { overflow-wrap: anywhere; }
+/* A hint with no room beside its label goes under it (a narrow phone), not cut. */
+.choice-copy { flex-wrap: wrap; row-gap: 0; }
 /* `fit`: at least the trigger's width, wider only for a long label, up to 20rem; a longer label wraps, never cut. */
 .choice-popup[data-fit] { max-width: min(20rem, calc(100vw - 16px)); }
 .choice-hint { overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
@@ -105,7 +117,7 @@
 .choice-virtual { height: min(22.5rem, var(--available-height)); }
 .choice-menu { padding: 4px; }
 .choice-menu-note { margin: 4px 0 0; padding: 6px 8px 4px; border-top: 1px solid var(--line-soft); color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-.choice-menu-item { width: 100%; justify-content: space-between; border: 0; background: transparent; color: inherit; font: inherit; }
+.choice-menu-item { width: 100%; justify-content: space-between; border: 0; background: transparent; color: inherit; font: inherit; text-decoration: none; }
 .choice-menu-item.danger { color: var(--red); }
 .choice-tooltip {
   display: flex; gap: 8px; padding: 4px 7px; border: 1px solid var(--line-control); border-radius: var(--radius-control);
@@ -116,18 +128,22 @@
 /* Keyboard focus and moves between adjacent triggers open without motion. */
 .choice-tooltip[data-instant] { transition: none; }
 .choice-check-label { display: flex; min-height: var(--target-pointer); align-items: center; gap: 8px; cursor: default; touch-action: manipulation; }
+.choice-check-label > span:not(.choice-box) { display: flex; align-items: center; gap: 7px; }
 .choice-box {
   box-sizing: border-box; display: grid; width: var(--target-pointer); height: var(--target-pointer); flex: none; place-items: center;
   padding: 0; border: 0; border-radius: var(--radius-control); outline: 0 solid transparent; outline-offset: var(--focus-ring-offset);
   background: transparent; color: var(--on-accent);
 }
-.choice-box::before { content: ''; grid-area: 1 / 1; width: 16px; height: 16px; border: 1px solid var(--line-control); border-radius: 2px; background: var(--bg); }
-.choice-box[data-checked]::before { border-color: var(--accent); background: var(--accent); }
+/* The 16px box: drawn by a Checkbox, and shown in each CheckMenu item (filled when the item is checked). */
+.choice-box::before { content: ''; grid-area: 1 / 1; }
+.choice-box::before, .choice-menu-box { width: 16px; height: 16px; border: 1px solid var(--line-control); border-radius: 2px; background: var(--bg); }
+.choice-box[data-checked]::before, .choice-option[data-checked] > .choice-menu-box { border-color: var(--accent); background: var(--accent); }
+.choice-menu-box { display: grid; flex: none; place-items: center; color: var(--on-accent); }
 .choice-box-mark { z-index: 1; display: flex; grid-area: 1 / 1; }
 .choice-box-mark path { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-.choice-radio-field { margin: 0; padding: 0; border: 0; }
-.choice-radio-field legend { margin-bottom: 4px; font-weight: 600; }
-.choice-radio-group { display: grid; gap: 2px; }
+.choice-fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.choice-fieldset legend { margin-bottom: 4px; font-weight: 600; }
+.choice-fieldset-items { display: grid; gap: 2px; }
 .choice-radio::before { border-radius: 50%; }
 .choice-radio-mark { z-index: 1; grid-area: 1 / 1; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .palette .choice-field { display: block; }
@@ -142,6 +158,7 @@
   .choice-trigger, .choice-input-group, .choice-option, .choice-check-label { min-width: var(--target-coarse); min-height: var(--target-coarse); }
   .choice-trigger { padding-block: 0; border: 1px solid var(--line-control); background: var(--bg); }
   .choice-trigger::before { display: none; }
+  .choice-trigger[data-active] { border-color: var(--line-strong); background: var(--bg-selected); }
   .choice-trigger:focus-visible { outline: var(--focus-ring-width) solid var(--accent); outline-offset: var(--focus-ring-offset); }
   .choice-popup > .choice-list { --choice-rows: calc(7.5 * var(--target-coarse) + 8px); }
   .choice-input { padding-right: var(--target-coarse); }

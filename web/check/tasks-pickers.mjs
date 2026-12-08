@@ -36,11 +36,11 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     await page.getByRole('combobox', { name: 'project neenmachine', exact: true }).waitFor()
 
     await page.goto(`${base}/tasks`)
-    assert.equal(await page.getByRole('button', { name: /^arc / }).count(), 0)
+    assert.equal(await page.getByRole('combobox', { name: /^arc / }).count(), 0)
     await page.getByRole('combobox', { name: 'project all active projects', exact: true }).click()
     await page.getByRole('option', { name: /neenmachine/ }).click()
     await page.waitForURL(`${base}/tasks?project=NM`)
-    await page.getByRole('button', { name: 'arc all arcs' }).click()
+    await page.getByRole('combobox', { name: 'arc all arcs' }).click()
     await page.getByRole('option', { name: /release/ }).click()
     await page.waitForURL(`${base}/tasks?project=NM&arc=${arc.id}`)
     await page.getByRole('combobox', { name: 'project neenmachine', exact: true }).click()

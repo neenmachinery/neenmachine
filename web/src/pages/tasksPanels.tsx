@@ -6,7 +6,7 @@ import { Link, useSearchParams } from 'react-router'
 import { Markdown } from '../Markdown'
 import { Ago, Time } from '../Time'
 import { notice } from '../notice'
-import { FilterMenu, Glyph } from '../ui'
+import { Glyph, Select } from '../ui'
 import { ApiError, type Arc, arcPath, type Author, type Comment, type Doc, docPath, failure, get, isArc, isComment, isCommentAdded, isDoc, isPage, isProject, isTicket, type Page, type Priority, type Project, projectPath, query, request, type Status, statuses, type Ticket, ticketPath, type TrashEntry } from './tasksApi'
 import { focusIn, moveToTrash, offerUndo } from './tasksTrashQuery'
 import { pageSize, NEW, statusName, arcValue, StatusGlyph, ArcStatusGlyph, statusOptions, priorityOptions, plural } from './tasksFilters'
@@ -343,8 +343,8 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
       </> : <>
         <h2>{ticket.title}</h2>
         <div className="tasks-controls">
-          <FilterMenu label="status" value={ticket.status} options={statusOptions} onChange={(status) => void patch({ status: status as Status })} />
-          <FilterMenu label="priority" value={ticket.priority} options={priorityOptions} onChange={(priority) => void patch({ priority: priority as Priority })} />
+          <Select label="status" value={ticket.status} options={statusOptions} fit onValueChange={(status) => void patch({ status: status as Status })} />
+          <Select label="priority" value={ticket.priority} options={priorityOptions} fit onValueChange={(priority) => void patch({ priority: priority as Priority })} />
           {ticket.arc && <Link className="tasks-tag" to={`/tasks?view=projects&id=${encodeURIComponent(ticket.project.key)}&arc=${ticket.arc.id}`}>{ticket.arc.title}</Link>}
           {ticket.labels.map((label) => <Link key={label} className="tasks-tag" to={`/tasks?view=tickets&label=${encodeURIComponent(label)}`}>{label}</Link>)}
         </div>
