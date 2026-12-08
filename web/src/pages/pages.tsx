@@ -39,6 +39,12 @@ export function Component() {
     if (loaded && focus) list.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(focus)}"]`)?.focus()
   }, [loaded, focus])
 
+  // Touch has no hover prefetch: load the reader once the library is idle, so a first tap opens it at once. Safari has no requestIdleCallback.
+  useEffect(() => {
+    const idle = window.requestIdleCallback ?? ((run: () => void) => setTimeout(run, 1))
+    idle(() => void import('./pageReader').catch(() => {}))
+  }, [])
+
   // j/k and the arrows move between rows (enter opens the focused row's link); down from the search box enters the list.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
