@@ -24,8 +24,13 @@ export function usePages(enabled = true) {
 
 // Navigation state between the library and the reader: the reader returns to the library entry it came from
 // (with its search), and the library focuses the row of the page that was open.
-export type ReaderState = { library: string }
+// `entry`: that library entry's Navigation API key, so the reader goes back to it instead of adding a new entry.
+export type ReaderState = { library: string; entry?: string }
 export type LibraryState = { focus: string }
+
+// Call on the library entry, just before opening the reader from it.
+export const readerState = (library: string): ReaderState =>
+  ({ library, entry: 'navigation' in window ? navigation.currentEntry?.key : undefined })
 
 type Write = { source: PageSource; replace?: PublishedPage } | { revoke: PublishedPage }
 
