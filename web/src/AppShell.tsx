@@ -231,9 +231,10 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
       <SiteMenu open={open && !desktop} pages={links} onOpenChange={setOpen} />
     </div>
     {/* Outside the grid: Sonner's section is in flow and would add a row. */}
-    {/* Bottom right, clear of the sidebar's `?` button. */}
-    <Toaster position="bottom-right" visibleToasts={2} gap={8} offset={16}
-      mobileOffset={{ left: 8, right: 8, bottom: 'calc(8px + env(safe-area-inset-bottom))' }}
+    {/* Desktop: bottom right, clear of the sidebar's `?` button. Phone: at the top, clear of bottom sheets and their
+        actions, and expanded, so a second notice shows in full instead of peeking. */}
+    <Toaster position={desktop ? 'bottom-right' : 'top-center'} expand={!desktop} visibleToasts={2} gap={8} offset={16}
+      mobileOffset={{ left: 8, right: 8, top: 'calc(8px + env(safe-area-inset-top))' }}
       className="notices" containerAriaLabel="notifications" hotkey={['altKey', 'KeyN']}
       toastOptions={{ unstyled: true, classNames: { toast: 'notice', actionButton: 'button ghost' } }} />
   </>)

@@ -29,6 +29,7 @@ MAX_SNAPSHOT_BYTES = 250 * 1024**2
 MAX_FILES = 2000
 MAX_PATH_BYTES = 512
 MAX_PATH_SEGMENTS = 20
+EMPTY_INDEX = "the page's HTML (index.html) is empty; add its content and publish again"
 MANIFEST_NAME = "page.json"
 MANIFEST_SCHEMA = 1
 MAX_MANIFEST_BYTES = 64 * 1024
@@ -677,6 +678,8 @@ def check_bundle(files, problems=()):
     problems = list(problems)
     if "index.html" not in files:
         problems.append(("error", "", "no root index.html; add one at the bundle root"))
+    elif files["index.html"].size < MAX_MANIFEST_BYTES and not files["index.html"].read().strip():
+        problems.append(("error", "index.html", EMPTY_INDEX))
     if len(files) > MAX_FILES:
         problems.append(
             ("error", "", f"{len(files)} files exceed the {MAX_FILES} file limit")

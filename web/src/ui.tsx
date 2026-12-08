@@ -3,7 +3,7 @@ import { type ButtonHTMLAttributes, forwardRef, type InputHTMLAttributes, type K
 import { Link, NavLink, type LinkProps, type NavLinkProps } from 'react-router'
 import { ariaKeys, shortcuts } from './shortcuts'
 
-export { Checkbox, choiceCheck, Combobox, Menu, MultiSelect, RadioGroup, Select, Tooltip, type ChoiceOption } from './choices'
+export { Checkbox, Combobox, Menu, MultiSelect, RadioGroup, Select, Tooltip, type ChoiceOption } from './choices'
 
 const classes = (...names: (string | undefined)[]) => names.filter(Boolean).join(' ')
 
@@ -74,12 +74,12 @@ export function PageHeader({ title, children }: { title: ReactNode; children?: R
 
 // A small set of native radios drawn as one joined control: one tab stop, arrow keys switch.
 export function Segmented<T extends string>({ label, name, value, options, onChange }: {
-  label: string; name: string; value: T; options: { value: T; label: ReactNode; title?: string; disabled?: boolean }[]; onChange: (value: T) => void
+  label: string; name: string; value: T; options: { value: T; label: ReactNode; title?: string }[]; onChange: (value: T) => void
 }) {
   return <fieldset className="segmented">
     <legend className="sr-only">{label}</legend>
     {options.map((option) => <label key={option.value} title={option.title}>
-      <input type="radio" name={name} value={option.value} checked={value === option.value} disabled={option.disabled} onChange={() => onChange(option.value)} />{option.label}
+      <input type="radio" name={name} value={option.value} checked={value === option.value} onChange={() => onChange(option.value)} />{option.label}
     </label>)}
   </fieldset>
 }

@@ -88,7 +88,6 @@ export function Publication({ command, onClose, onSaved }: {
   // The title the server gives a page when none is typed: page.json's title, else the <title> in index.html, else the
   // source name without its extension. The dialog does not read the files, so it names the last fallback only.
   const derivedTitle = draft.name.replace(/\.(html?|zip)$/i, '') || draft.name
-  const plainHtml = /\.html?$/i.test(draft.name)
   const missing = !!replace && !!query.data && !server
   const uncertainServer = conflict && !!replace && query.isError
   const blocked = !online || write.isPending || stale || missing || unknown || uncertainServer
@@ -154,9 +153,8 @@ export function Publication({ command, onClose, onSaved }: {
           {step === 2 && <>
             <p className="publication-file"><span className="muted">from</span><strong>{draft.name}</strong></p>
             <label><span>title <span className="muted">(optional)</span></span><input ref={titleField} className="input" name="title" autoComplete="off" value={draft.title}
-              placeholder={plainHtml ? 'from its <title> or file name' : 'from page.json, <title> or file name'} aria-describedby="publication-title-hint" onChange={event => edit({ title: event.currentTarget.value })} /></label>
-            <p id="publication-title-hint" className="muted">{plainHtml ? `leave empty to use its <title>, or “${derivedTitle}” if it has none.`
-              : `leave empty to use the title in its page.json or index.html <title>, or “${derivedTitle}” if it has neither.`}</p>
+              placeholder="the page's own title" aria-describedby="publication-title-hint" onChange={event => edit({ title: event.currentTarget.value })} /></label>
+            <p id="publication-title-hint" className="muted">leave empty to use the page's own title, or <span className="publication-default-title">“{derivedTitle}”</span> if it has none.</p>
           </>}
         </fieldset>}
         {step === 1 && !stale && <PublishLimits />}

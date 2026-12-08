@@ -40,6 +40,7 @@ def test_mirrored_constants_match_the_server():
         "MAX_FILES",
         "MAX_PATH_BYTES",
         "MAX_PATH_SEGMENTS",
+        "EMPTY_INDEX",
     ):
         assert getattr(cli, name) == getattr(server_pages, name), name
     for name in (
@@ -233,6 +234,13 @@ def test_check_flags_html_that_breaks_on_the_pages_origin(lesson, old, new, mess
     index = lesson / "index.html"
     index.write_text(index.read_text().replace(old, new, 1))
     assert [e for e in errors(lesson) if message in e], errors(lesson)
+
+
+@pytest.mark.parametrize("blank", ["", " \n\t "])
+def test_check_refuses_a_blank_index_html(tmp_path, blank):
+    page = tmp_path / "empty.html"
+    page.write_text(blank)
+    assert errors(page) == [cli.EMPTY_INDEX]
 
 
 def test_check_accepts_links_that_load_and_warns_on_popups(lesson):

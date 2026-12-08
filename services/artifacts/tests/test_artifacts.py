@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 from nm_svc_artifacts.app import app
 from nm_svc_artifacts.page_manifest import SNIFF_BYTES, raster_type
-from nm_svc_artifacts.pages import PagePublisher
+from nm_svc_artifacts.pages import EMPTY_INDEX, PagePublisher
 
 _FILES = "/artifacts/api/files"
 _FOLDERS = "/artifacts/api/folders"
@@ -779,6 +779,7 @@ def test_multipart_publication_replaces_and_revokes(artifacts):
         ),
         ("notes.html", b"<title> </title><h1>x</h1>", "notes"),
         ("notes.html", b"<svg><title>icon</title></svg><title>later</title>", "later"),
+        ("notes.html", b"<title>a</title><title>b</title>", "a"),
         ("long.html", b"<title>" + b"a" * 300 + b"</title>", "a" * 200),
         ("site.zip", page_zip(("index.html", b"<title>Site</title>"))[1], "Site"),
     ],
@@ -789,6 +790,16 @@ def test_multipart_publication_default_title(artifacts, filename, data, expected
     assert response.status_code == 201, response.text
     assert response.json()["title"] == expected
     assert client.get(_FILES).json()["items"] == []
+
+
+@pytest.mark.parametrize("blank", [b"", b" \r\n\t "])
+def test_blank_index_html_is_refused_with_a_fix(artifacts, blank):
+    client, _ = artifacts
+    for upload_ in (("empty.html", blank), page_zip(("index.html", blank))):
+        response = client.post(_PAGES, files={"file": upload_})
+        assert response.status_code == 422, response.text
+        assert response.json()["detail"] == EMPTY_INDEX
+    assert client.get(_PAGES).json() == []
 
 
 def test_publish_and_replace_from_sources_survive_source_move_and_delete(artifacts):

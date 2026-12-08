@@ -18,8 +18,7 @@ export type ChoiceOption = {
   disabled?: boolean
 }
 
-// The selected-option check; a menu row that marks its current choice uses it too, in a `.choice-check` span.
-export const choiceCheck = <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" /></svg>
+const check = <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" /></svg>
 const caret = <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m5 6 3 3 3-3" /></svg>
 
 function OptionCopy({ option }: { option: ChoiceOption }) {
@@ -42,7 +41,7 @@ function skipDisabled(event: KeyboardEvent<HTMLElement>) {
 function SelectItems({ options }: { options: ChoiceOption[] }) {
   return options.length ? options.map((option) => (
     <BaseSelect.Item key={option.value} value={option.value} disabled={option.disabled} className="choice-option">
-      <BaseSelect.ItemIndicator className="choice-check" keepMounted>{choiceCheck}</BaseSelect.ItemIndicator>
+      <BaseSelect.ItemIndicator className="choice-check" keepMounted>{check}</BaseSelect.ItemIndicator>
       <BaseSelect.ItemText render={<span className="choice-item-text" />}><OptionCopy option={option} /></BaseSelect.ItemText>
     </BaseSelect.Item>
   )) : <div className="choice-empty">no options</div>
@@ -59,8 +58,9 @@ export function Select({ label, value, options, onValueChange, placeholder, disa
   const id = useId()
   if (options.length > 100) return <Combobox label={label} value={value} options={options} onValueChange={onValueChange} placeholder={placeholder} disabled={disabled} />
   const selected = options.find((option) => option.value === value)
+  // Modal (Base UI's default): the press that dismisses the open list only closes it, never presses what is under it.
   return (
-    <BaseSelect.Root items={options} value={selected?.value ?? null} modal={false} onValueChange={(next) => next !== null && onValueChange(next)} disabled={disabled}>
+    <BaseSelect.Root items={options} value={selected?.value ?? null} onValueChange={(next) => next !== null && onValueChange(next)} disabled={disabled}>
       <BaseSelect.Trigger className="choice-trigger" data-ui="choice-trigger" aria-labelledby={`${id}-label ${id}-value`}>
         <span id={`${id}-label`} className="choice-trigger-label">{label}</span><BaseSelect.Value id={`${id}-value`} className="choice-value">{selected?.label ?? placeholder ?? 'choose…'}</BaseSelect.Value>
         <BaseSelect.Icon className="choice-caret">{caret}</BaseSelect.Icon>
@@ -79,7 +79,7 @@ export function Select({ label, value, options, onValueChange, placeholder, disa
 function ComboItem({ option, index, count }: { option: ChoiceOption; index?: number; count?: number }) {
   return <BaseCombobox.Item index={index} value={option} disabled={option.disabled} className="choice-option"
     aria-setsize={count} aria-posinset={index === undefined ? undefined : index + 1}>
-    <BaseCombobox.ItemIndicator className="choice-check">{choiceCheck}</BaseCombobox.ItemIndicator>
+    <BaseCombobox.ItemIndicator className="choice-check">{check}</BaseCombobox.ItemIndicator>
     <OptionCopy option={option} />
   </BaseCombobox.Item>
 }
@@ -177,8 +177,7 @@ export function Menu({ label, trigger, note, children }: { label: string; trigge
     <BaseMenu.Portal>
       <BaseMenu.Positioner className="choice-positioner" sideOffset={4} align="start">
         <BaseMenu.Popup className="choice-popup choice-menu" aria-label={label} aria-describedby={note ? noteId : undefined}>
-          {Children.map(children, (child) => isValidElement<{ disabled?: boolean }>(child) &&
-            <BaseMenu.Item className="choice-option choice-menu-item" render={child} disabled={child.props.disabled} nativeButton />)}
+          {Children.map(children, (child) => isValidElement(child) && <BaseMenu.Item className="choice-option choice-menu-item" render={child} nativeButton />)}
           {note && <p id={noteId} className="choice-menu-note">{note}</p>}
         </BaseMenu.Popup>
       </BaseMenu.Positioner>
@@ -193,7 +192,7 @@ export function Checkbox({ checked, onCheckedChange, label, disabled = false }: 
   disabled?: boolean
 }) {
   return <label className="choice-check-label"><BaseCheckbox.Root className="choice-box" data-ui="choice-box" checked={checked}
-    onCheckedChange={onCheckedChange} disabled={disabled}><BaseCheckbox.Indicator className="choice-box-mark">{choiceCheck}</BaseCheckbox.Indicator>
+    onCheckedChange={onCheckedChange} disabled={disabled}><BaseCheckbox.Indicator className="choice-box-mark">{check}</BaseCheckbox.Indicator>
   </BaseCheckbox.Root><span>{label}</span></label>
 }
 

@@ -69,6 +69,15 @@ for (const [browserName, engine] of browsers) {
             await page.waitForFunction((id) => document.activeElement?.id === id, await trigger.getAttribute('id'))
             assert.equal(await trigger.evaluate((node) => node === document.activeElement), true, `${label}: select did not return focus`)
             assert.match(await trigger.innerText(), /zebra option/, `${label}: select typeahead did not select zebra option`)
+
+            // The press that dismisses an open select only closes it: it does not also press what is under it.
+            await trigger.click()
+            await page.getByRole('listbox').waitFor()
+            const outside = page.getByRole('button', { name: /^outside presses/ })
+            if (matrix.touch) await outside.tap({ force: true })
+            else await outside.click({ force: true })
+            await page.getByRole('listbox').waitFor({ state: 'hidden' })
+            assert.equal(await outside.innerText(), 'outside presses 0', `${label}: the press that closed the select also pressed the button under it`)
           }
 
           const menu = page.getByRole('button', { name: 'more choices' })

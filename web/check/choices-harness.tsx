@@ -21,9 +21,12 @@ function Harness() {
   const [many, setMany] = useState<string[]>([])
   const [checked, setChecked] = useState(false)
   const [radio, setRadio] = useState('one')
+  const [outside, setOutside] = useState(0)
   return <main style={{ maxWidth: 480, margin: '24px auto', display: 'grid', gap: 16 }}>
     <h1>choice primitive states</h1>
     <p data-loaded="true">loaded {count} choices</p>
+    {/* Under an open select's popup's dismissing press: it must not count it. */}
+    <button type="button" onClick={() => setOutside(outside + 1)}>outside presses {outside}</button>
     <Select label="select choice" value={selected} options={options} onValueChange={setSelected} disabled={disabled} />
     <Combobox label="find choice" value={selected} options={options} onValueChange={setSelected} query={query} onQueryChange={setQuery} disabled={disabled} />
     <MultiSelect label="choose several" values={many} options={options} onValuesChange={setMany} summary="choices" disabled={disabled} />

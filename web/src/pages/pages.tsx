@@ -4,9 +4,8 @@ import { openDialog } from '../Dialog'
 import { store, stored } from '../storage'
 import { Ago } from '../Time'
 import { useUrlSearch } from '../useUrlSearch'
-import { Button, Glyph, ignoreHotkey, PageHeader, SearchField, Segmented } from '../ui'
-import { filterHeightKey, PageFilterRow } from './pageFilterRow'
-import { pageFilters, visibleTags } from './pageFilters'
+import { Button, Glyph, ignoreHotkey, PageHeader, SearchField, Segmented, Select } from '../ui'
+import { type FilterChoice, pageFilters } from './pageFilters'
 import { Publication } from './pagePublication'
 import { pageLink, type PublishedPage } from './pagesApi'
 import { pagesOffline, usePages, type LibraryState, type ReaderState } from './pagesQuery'
@@ -45,6 +44,16 @@ function Meta({ page }: { page: PublishedPage }) {
   return <span className="page-meta">{page.kind && <span>{page.kind}</span>}{time && <span>{time}</span>}<Ago iso={page.updated_at} /></span>
 }
 
+// A library filter: the trigger shows the active value; options show counts, and those with no match are disabled.
+function FilterMenu({ label, value, all, choices, glyphs = false, onChange }: {
+  label: string; value: string; all: string; choices: FilterChoice[]; glyphs?: boolean; onChange: (value: string) => void
+}) {
+  return <span className="pages-filter-select" data-active={value ? '' : undefined}>
+    <Select label={label} value={value} onValueChange={onChange} options={choices.map(choice => ({ value: choice.value, label: choice.value || all,
+      hint: String(choice.count), disabled: choice.disabled, icon: glyphs && choice.value ? <Glyph name={choice.value} /> : undefined }))} />
+  </span>
+}
+
 export function Component() {
   const navigate = useNavigate()
   const location = useLocation()
@@ -57,10 +66,7 @@ export function Component() {
   const list = useRef<HTMLDivElement>(null)
   const { query, online } = usePages()
   const library = query.data ?? []
-  // How many tag chips the toolbar's width holds; the filter row measures it.
-  const [room, setRoom] = useState(visibleTags)
-  const filters = pageFilters(library, { query: search, kind: params.get('kind') ?? '', tag: params.get('tag') ?? '', room })
-  const { items, kind, tag } = filters
+  const { items, kind, tag, kinds, tagMenu } = pageFilters(library, { query: search, kind: params.get('kind') ?? '', tag: params.get('tag') ?? '' })
 
   const filter = (changes: Record<string, string>) => setParams(current => {
     const next = new URLSearchParams(current)
@@ -132,10 +138,11 @@ export function Component() {
           <Segmented label="show pages as" name="pages-view" value={view} onChange={showView}
             options={[{ value: 'cards', label: 'cards' }, { value: 'list', label: 'list' }]} />
         </div>}
-        {/* While loading, the filter row's last height (one row on a first visit) is kept, so the shelf does not jump down. */}
-        {query.isPending && stored(filterHeightKey) !== '0' && <div className="pages-filter-row" aria-hidden="true"
-          style={stored(filterHeightKey) ? { minHeight: `${stored(filterHeightKey)}px` } : undefined} />}
-        {query.data && <PageFilterRow filters={filters} onFilter={filter} onRoom={setRoom} />}
+        {/* One fixed row, kept while loading so the shelf does not jump down. */}
+        {(query.isPending || kinds.length > 0 || tagMenu.length > 0) && <div className="pages-filter-row">
+          {kinds.length > 0 && <FilterMenu label="kind" value={kind} all="all kinds" choices={kinds} glyphs onChange={value => filter({ kind: value })} />}
+          {tagMenu.length > 0 && <FilterMenu label="tags" value={tag} all="all tags" choices={tagMenu} onChange={value => filter({ tag: value })} />}
+        </div>}
         {!online && <p className="muted" role="status">{pagesOffline}{query.data && ' showing saved results.'}</p>}
         {query.isError && <div className="pages-feedback" role="alert"><p>{query.data ? 'could not refresh pages. showing saved results.' : 'could not load pages.'}</p>{retry}</div>}
       </div>

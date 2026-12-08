@@ -44,6 +44,10 @@ _DEFAULT_TITLE_SUFFIX = re.compile(r"\.(?:html?|zip)$", re.IGNORECASE)
 _BASE = re.compile(rb"<base(?=[\t\n\f\r />])", re.IGNORECASE)
 
 
+# A blank index.html would publish as a blank page.
+EMPTY_INDEX = "the page's HTML (index.html) is empty; add its content and publish again"
+
+
 class InvalidBundle(ValueError):
     pass
 
@@ -327,6 +331,8 @@ class PagePublisher:
         metadata = self._metadata(digests)
         with self.storage.blob_path(digests["index.html"]).open("rb") as file:
             head = file.read(MAX_MANIFEST_BYTES)
+        if len(head) < MAX_MANIFEST_BYTES and not head.strip():
+            raise InvalidBundle(EMPTY_INDEX)
         snapshot = Snapshot(
             uuid4().hex,
             secrets.token_urlsafe(32),
