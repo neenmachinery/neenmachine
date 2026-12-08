@@ -23,7 +23,9 @@ function leave(navigate: ReturnType<typeof useNavigate>, reader: ReaderState | n
   if (!entry) return open()
   const { committed, finished } = navigation.traverseTo(entry.key)
   committed?.catch(open)
-  finished?.catch(() => {})
+  // WebKit, after forward presses over the frame's stale entries, shows the library URL but keeps the reader's entry and
+  // state: write the library state onto it, so the library still focuses this page's row.
+  finished?.then(() => { if (navigation.currentEntry?.key !== entry.key) void navigate(back.to, { replace: true, state: back.state }) }, () => {})
 }
 
 // One published page, full width under one slim bar. The page runs in its sandboxed frame; this bar is the only app chrome.

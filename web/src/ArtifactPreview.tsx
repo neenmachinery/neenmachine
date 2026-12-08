@@ -125,14 +125,14 @@ function InteractivePagePreview({ name, src, source }: { name: string; src: stri
 export type FrameSlow = { retry: () => void }
 
 // The frame shows at once: text that arrived reads while images and media still load. `load` waits for every image
-// and script, so only a frame not loaded after 6 s is slow; its owner then shows FrameHint outside the frame, never
+// and script, so only a frame not loaded after 8 s is slow; its owner then shows FrameHint outside the frame, never
 // over the page. A failed load fires `load` too, with the browser's error in the frame.
 export function HtmlFrame({ title, src, onSlow }: { title: string; src: string; onSlow: (slow: FrameSlow | null) => void }) {
   const [attempt, setAttempt] = useState(0)
   const [state, setState] = useState<'loading' | 'slow' | 'loaded'>('loading')
   const box = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    const timeout = window.setTimeout(() => setState(current => current === 'loading' ? 'slow' : current), 6_000)
+    const timeout = window.setTimeout(() => setState(current => current === 'loading' ? 'slow' : current), 8_000)
     return () => window.clearTimeout(timeout)
   }, [attempt])
   useEffect(() => {
