@@ -143,7 +143,11 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
   const paletteReturn = () => {
     const opener = paletteOpener.current
     if (opener instanceof HTMLElement && opener.isConnected && opener !== document.body) return opener
-    return pageHeading(content.current!) ?? false
+    // Base UI would focus the heading's first tabbable child (the board's rename button), so the shell focuses the
+    // heading itself, in a microtask as Base UI does, once the dialog has released the page.
+    const heading = pageHeading(content.current!)
+    queueMicrotask(() => heading?.focus({ preventScroll: true }))
+    return false
   }
   const brandIntent = useIntent(pages[0].observe)
   const links = [...pages, { path: agentUrl(location), name: 'agent', icon: 'agent' } as const]

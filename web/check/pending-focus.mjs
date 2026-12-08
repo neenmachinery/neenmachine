@@ -1,7 +1,8 @@
 // After `bun run build`, run `node check/pending-focus.mjs [shots-dir]`. Starts and stops its own Vite preview.
 // A slow route shows the pending skeleton, which hides the current page. Focus inside that page moves to the
 // skeleton's heading, then to the new page's heading on commit; focus outside the page (shell, nav) stays put.
-// The palette's close returns focus to its opener, a pick does not; Back/Forward and a board load end on the page heading.
+// The palette's close returns focus to its opener, a pick does not; Back/Forward end on the page heading, and a board
+// lands on its canvas once the scene loads, unless a key or press came first.
 import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -33,6 +34,7 @@ const base = `http://127.0.0.1:${server.httpServer.address().port}`
 const focused = () => {
   const el = document.activeElement
   if (!el || el === document.body) return 'body'
+  if (el.matches('.excalidraw')) return 'page canvas'
   const where = el.closest('.skeleton-page.route-pending') ? 'skeleton' : el.closest('.content') ? 'page' : 'shell'
   return `${where} ${el.tagName.toLowerCase()} "${(el.getAttribute('aria-label') ?? el.textContent).trim()}"`
 }
@@ -167,9 +169,17 @@ try {
           await page.getByRole('link', { name: boardTitle }).focus()
           await page.keyboard.press('Enter')
         }, /^skeleton h1 "board"$/)
-        // Then the editor lands on its title once the scene loads, and the canvas does not take focus after it.
+        // Then the shell lands on the editor's title, and the scene load moves focus on to the canvas.
         await page.locator('.board-editor').waitFor()
-        await rest('board loaded', /^page h1 "focus board"$/, 1500)
+        await rest('board loaded', /^page canvas$/, 1500)
+        // A drawing key right after a direct load reaches the canvas: r picks the rectangle tool.
+        slow = false
+        await page.goto(`${base}/board/${board}`)
+        await page.locator('.board-editor .excalidraw').waitFor()
+        await page.keyboard.press('r')
+        const tool = await page.locator('.excalidraw input[name="editor-current-shape"]:checked').getAttribute('data-testid').catch(() => 'none')
+        results.push({ case: `${label} r after board load`, after: tool })
+        if (tool !== 'toolbar-rectangle') failures.push(`${label} r after board load: tool is ${tool}`)
         // A palette opened while the board loads keeps focus and every typed key when the editor mounts.
         slow = false
         await page.goto(base + '/board')
@@ -186,6 +196,10 @@ try {
         const typed = await page.evaluate(() => `${document.activeElement?.getAttribute('role') ?? window.focused()} = ${document.activeElement?.value}`)
         results.push({ case: `${label} palette during board load`, after: typed })
         if (typed !== 'combobox = artifacts search') failures.push(`${label} palette during board load: ${typed}`)
+        // Its opener (the body) is gone, so Escape lands on the title heading itself, not on its rename button.
+        await page.keyboard.press('Escape')
+        await palette.waitFor({ state: 'detached' })
+        await rest('palette escape after board load', /^page h1 "focus board"$/)
         // A second Enter just after a pick must not open the old page's opener (a board row). Here the palette's exit
         // ends about 30 ms after the pick and the skeleton takes focus at about 180 ms; the Enter lands between them.
         slow = false
