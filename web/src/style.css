@@ -1477,6 +1477,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .pages-toolbar > * + * { margin-top: 8px; }
 .pages-toolbar-row { display: flex; align-items: center; gap: 8px; }
 .pages-toolbar-row .segmented { margin-left: auto; }
+/* The search box takes the row's free width up to 16rem, never its content's, so the clear button appearing does not widen it. */
+.pages-toolbar-row .search-field { flex: 1; min-width: 0; max-width: 16rem; }
 /* The filter row: the kind and tags menus, one fixed row at every width (kept empty while loading). The trigger shows
    the active value; its name stays for screen readers. */
 .pages-filter-row { display: grid; grid-template-columns: repeat(2, minmax(0, 12rem)); gap: 8px; min-height: var(--target-pointer); }
