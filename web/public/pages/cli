@@ -449,6 +449,15 @@ def raster_type(head):
     return None
 
 
+def truncated_raster(data, mime):
+    """A cut-off PNG or JPEG still sniffs as an image, but browsers draw it as a broken band."""
+    if mime == "image/png":
+        return not data.endswith(b"IEND\xaeB`\x82")
+    if mime == "image/jpeg":
+        return not data.rstrip(b"\0").endswith(b"\xff\xd9")
+    return False
+
+
 def manifest_check(files):
     """(problems, fields) for page.json; fields is empty when absent or invalid."""
     if MANIFEST_NAME not in files:
@@ -468,12 +477,20 @@ def manifest_check(files):
             problems.append(
                 ("error", MANIFEST_NAME, f"cover {cover!r} is not in the bundle")
             )
-        elif raster_type(files[cover].read()[:SNIFF_BYTES]) != expected:
+        elif raster_type((data := files[cover].read())[:SNIFF_BYTES]) != expected:
             problems.append(
                 (
                     "error",
                     MANIFEST_NAME,
                     f"cover {cover!r} content is not {expected}; export a real raster image",
+                )
+            )
+        elif truncated_raster(data, expected):
+            problems.append(
+                (
+                    "error",
+                    MANIFEST_NAME,
+                    f"cover {cover!r} is cut off (no end marker); export it again",
                 )
             )
     return problems, fields
@@ -1109,7 +1126,6 @@ TEMPLATES = {
             title="Explainer title",
             subtitle="One sentence on the idea this page explains.",
             kind="explainer",
-            tags=["explainer"],
             reading_time_min=3,
         ),
     },
@@ -1201,7 +1217,6 @@ render()
             title="Interactive title",
             subtitle="Move the slider to see how the output changes.",
             kind="interactive",
-            tags=["interactive"],
         ),
     },
     "report": {
@@ -1233,7 +1248,6 @@ render()
             title="Report title",
             subtitle="What was measured, when, and the main result.",
             kind="report",
-            tags=["report"],
             reading_time_min=2,
         ),
     },

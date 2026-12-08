@@ -274,6 +274,22 @@ def test_check_rejects_svg_covers_by_name_and_by_content(lesson):
         assert [e for e in errors(lesson) if message in e], errors(lesson)
 
 
+def test_check_rejects_cut_off_raster_covers(lesson):
+    manifest = json.loads((lesson / "page.json").read_text())
+    assert not [e for e in errors(lesson) if "cut off" in e]
+    jpeg = b"\xff\xd8\xff\xe0" + b"\x00" * 64
+    for name, data in (
+        ("cut.png", (lesson / manifest["cover"]).read_bytes()[:-12]),
+        ("cut.jpg", jpeg),
+    ):
+        (lesson / name).write_bytes(data)
+        (lesson / "page.json").write_text(json.dumps({**manifest, "cover": name}))
+        assert [e for e in errors(lesson) if "cut off" in e], errors(lesson)
+    (lesson / "whole.jpg").write_bytes(jpeg + b"\xff\xd9")
+    (lesson / "page.json").write_text(json.dumps({**manifest, "cover": "whole.jpg"}))
+    assert not [e for e in errors(lesson) if "cut off" in e]
+
+
 @pytest.fixture
 def origin(monkeypatch, tmp_path):
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path / "data"))

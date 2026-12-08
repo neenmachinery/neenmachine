@@ -589,6 +589,53 @@ def test_explicit_title_wins_over_page_json(artifacts):
     assert client.post(_PAGES, files=files).json()["title"] == "M"
 
 
+def test_source_publication_title_fallback(artifacts):
+    # An explicit title wins, then the page.json title, then the source name without .html.
+    client, _ = artifacts
+
+    def folder(name, *files):
+        id = client.post(_FOLDERS, json={"name": name}).json()["id"]
+        for filename, data in files:
+            file = upload(client, filename, data)["id"]
+            assert (
+                client.patch(f"{_FILES}/{file}", json={"folder_id": id}).status_code
+                == 200
+            )
+        return id
+
+    cases = [
+        (
+            "from-artifact",
+            {"artifact_id": upload(client, "notes-on-heaps.HTML", b"x")["id"]},
+            "notes-on-heaps",
+        ),
+        (
+            "from-folder",
+            {"folder_id": folder("graph-course", ("index.html", b"x"))},
+            "graph-course",
+        ),
+        (
+            "from-folder",
+            {
+                "folder_id": folder(
+                    "named", ("index.html", b"x"), ("page.json", manifest(title="M"))
+                )
+            },
+            "M",
+        ),
+    ]
+    for form, payload, expected in cases:
+        derived = client.post(f"{_PAGES}/{form}", json=payload)
+        assert derived.status_code == 201, derived.text
+        assert derived.json()["title"] == expected
+        assert (
+            client.post(f"{_PAGES}/{form}", json=payload | {"title": "E"}).json()[
+                "title"
+            ]
+            == "E"
+        )
+
+
 @pytest.mark.parametrize(
     ("entries", "detail"),
     [

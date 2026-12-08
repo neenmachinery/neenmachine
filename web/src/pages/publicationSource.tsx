@@ -48,7 +48,7 @@ export function PublicationSource({ kind, source, onSource }: {
   const folders = (data?.folders ?? []).map(({ id, name }) => ({ value: id, label: name }))
   return <div className="publication-picker">
     {source && <p className="publication-file" role="status"><strong>{source.name}</strong><span className="muted">selected</span></p>}
-    <p className="muted">{['artifacts', ...(data?.path ?? []).map(crumb => crumb.name)].join(' / ')}</p>
+    <p className="muted publication-path">in {['artifacts', ...(data?.path ?? []).map(crumb => crumb.name)].join(' / ')}</p>
     {query.isError ? <><p role="alert" className="form-error">{failure(query.error)}</p><button type="button" className="button" onClick={() => void query.refetch()}>retry sources</button></>
       : query.isPending ? <p role="status">{query.isPaused ? 'offline. reconnect to browse sources.' : 'loading sources…'}</p>
       : data === null && <p role="status">this folder no longer exists.</p>}

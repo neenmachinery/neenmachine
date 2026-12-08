@@ -232,9 +232,8 @@ class PagePublisher:
         with self.storage.write_blobs() as affected:
             snapshot = self._create_snapshot(source, affected)
             if title is None:
-                title = snapshot.title or (
-                    _DEFAULT_TITLE_SUFFIX.sub("", source.name) or source.name
-                )
+                name = self._source_name(source)
+                title = snapshot.title or _DEFAULT_TITLE_SUFFIX.sub("", name) or name
             now = _created_at()
             db.execute(
                 "INSERT INTO pages (id, title, current_snapshot_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
@@ -244,6 +243,14 @@ class PagePublisher:
             if cancelled is not None and cancelled.is_set():
                 raise PublicationCancelled
         return page
+
+    def _source_name(self, source):
+        """The name a page is titled after when neither the caller nor page.json names one."""
+        if isinstance(source, ArtifactSource):
+            return self.storage.get(source.id)["name"]
+        if isinstance(source, FolderSource):
+            return self.storage.get_folder(source.id)["name"]
+        return source.name
 
     def replace(self, id, source, cancelled=None):
         db = self.storage.db

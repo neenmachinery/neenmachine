@@ -412,11 +412,11 @@ class FolderInput(BaseModel, extra="forbid"):
 
 
 class ArtifactCreate(ArtifactInput):
-    title: str
+    title: str | None = None
 
 
 class FolderPageCreate(FolderInput):
-    title: str
+    title: str | None = None
 
 
 def page_facts(request, row):

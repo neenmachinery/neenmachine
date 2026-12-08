@@ -12,7 +12,7 @@ import { usePrefetchTextWorker } from '../textWorker'
 import { size } from '../size'
 import { notice } from '../notice'
 import { shortcuts } from '../shortcuts'
-import { CutStart, Glyph, Icon, ignoreHotkey, LegacyMenu as Menu, PageHeader, PageState, SearchField, useFinderColumns } from '../ui'
+import { CutStart, Glyph, Icon, ignoreHotkey, LegacyMenu as Menu, PageHeader, PageState, SearchField, Segmented, useFinderColumns } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 import { ArtifactHead, Where } from '../ArtifactPreview'
 import { ArtifactView, FolderPicker, useMoveFile } from './artifact'
@@ -305,15 +305,10 @@ function Browser() {
           {/* The scope control says where; the folder name would not fit the box on a phone. */}
           <SearchField value={query} onChange={setQuery} label={everywhere ? 'search all file names' : current ? 'search file names in this folder' : 'search top-level file names'}
             placeholder={everywhere ? 'search everywhere' : 'search files'} />
-          <fieldset className="segmented">
-            <legend className="sr-only">search in</legend>
-            {[false, true].map((all) => (
-              <label key={String(all)} title={all ? 'search every folder' : current ? 'search only this folder' : 'search only files not in a folder'}>
-                <input type="radio" name="artifact-scope" checked={everywhere === all} onChange={() => setEverywhere(all)} />
-                {all ? 'everywhere' : current ? 'this folder' : 'top level'}
-              </label>
-            ))}
-          </fieldset>
+          <Segmented label="search in" name="artifact-scope" value={everywhere ? 'all' : 'here'} onChange={(scope) => setEverywhere(scope === 'all')} options={[
+            { value: 'here', label: current ? 'this folder' : 'top level', title: current ? 'search only this folder' : 'search only files not in a folder' },
+            { value: 'all', label: 'everywhere', title: 'search every folder' },
+          ]} />
         </div>
         <Menu label="upload with curl" icon="terminal">
           {() => <div className="curl-help">

@@ -28,9 +28,11 @@ const isPage = (page: any): page is PublishedPage => typeof page?.id === 'string
   countOrNull(page.duration_sec) && countOrNull(page.reading_time_min) && textOrNull(page.author) && textOrNull(page.source_ticket) &&
   (page.cover_url === null || (typeof page.cover_url === 'string' && page.cover_url.startsWith(`${api}/pages/`)))
 
+// One malformed row (a newer server field, a bad cover path) drops that row, not the whole library.
+export const pageList = (body: unknown[]) => body.filter(isPage)
+
 export async function listPages(signal: AbortSignal) {
-  return readJson<PublishedPage[]>(await fetch(`${api}/pages`, { signal, cache: 'no-store' }),
-    (body) => Array.isArray(body) && body.every(isPage))
+  return pageList(await readJson<unknown[]>(await fetch(`${api}/pages`, { signal, cache: 'no-store' }), Array.isArray))
 }
 
 export const pageLink = (id: string) => `/pages/${encodeURIComponent(id)}`

@@ -72,6 +72,18 @@ export function PageHeader({ title, children }: { title: ReactNode; children?: R
   )
 }
 
+// A small set of native radios drawn as one joined control: one tab stop, arrow keys switch.
+export function Segmented<T extends string>({ label, name, value, options, onChange }: {
+  label: string; name: string; value: T; options: { value: T; label: ReactNode; title?: string }[]; onChange: (value: T) => void
+}) {
+  return <fieldset className="segmented">
+    <legend className="sr-only">{label}</legend>
+    {options.map((option) => <label key={option.value} title={option.title}>
+      <input type="radio" name={name} checked={value === option.value} onChange={() => onChange(option.value)} />{option.label}
+    </label>)}
+  </fieldset>
+}
+
 // Text cut at its start when too long, so its end (file name, nearest folder, agent) stays in view. The rtl box
 // moves the cut to the start; the ltr isolate keeps edge characters (`_`, `-`, `/`) in their real place. The inner
 // span carries the mask of a flush cut (style.css).

@@ -24,7 +24,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       const button = name => dialog.getByRole('button', { name, exact: true })
       const open = () => page.getByRole('button', { name: 'publish page', exact: true }).click()
       const reselection = 'reselect fixture.html. the draft saved its name, not the file.'
-      const title = dialog.getByRole('textbox', { name: 'title', exact: true })
+      const title = dialog.getByRole('textbox', { name: 'title (optional)', exact: true })
       const setFile = () => dialog.locator('input[type=file]').setInputFiles({ name: 'fixture.html', mimeType: 'text/html', buffer: Buffer.from('<p>bytes are not metadata</p>') })
       // An in-app entry before /pages, so browser back is a navigation the draft blocker sees.
       await page.goto(base + '/')

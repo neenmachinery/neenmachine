@@ -62,7 +62,7 @@ export function Publication({ command, onClose, onSaved }: {
   const { draft, dirty, stale, blocker, edit, flush, clear } = usePublicationDraft(
     replace ? `replace:${replace.id}` : seed ? `${seed.kind}:${seed.source.id}` : 'new',
     replace ? server?.updated_at ?? replace.updated_at : 'new',
-    { kind: seed?.kind ?? 'upload', source: seed?.source.id ?? '', name: seed?.source.name ?? '', title: seed?.source.name ?? '', step: 1 }, write.isPending)
+    { kind: seed?.kind ?? 'upload', source: seed?.source.id ?? '', name: seed?.source.name ?? '', title: '', step: 1 }, write.isPending)
   const [closeForHistory, setCloseForHistory] = useState(false)
   const cleanHistory = blocker.state === 'blocked' && !dirty && !write.isPending
   useEffect(() => { if (cleanHistory) setCloseForHistory(true) }, [cleanHistory])
@@ -80,6 +80,11 @@ export function Publication({ command, onClose, onSaved }: {
   const sourceReady = draft.kind === 'upload' ? !!file : !!draft.source
   const unknown = !write.isPending && !!draft.awaitingResult
   const conflict = write.error instanceof ArtifactRefusal && write.error.status === 409
+  // A refused bundle (invalid ZIP, no index.html, too large, source gone) is about the source: shown at the picker.
+  const refusedSource = (error: unknown) => error instanceof ArtifactRefusal && [413, 422, ...(replace ? [] : [404])].includes(error.status)
+  const sourceError = refusedSource(write.error)
+  // The title the server gives a page when none is typed: page.json's title, else the source name without its extension.
+  const derivedTitle = draft.name.replace(/\.(html?|zip)$/i, '') || draft.name
   const missing = !!replace && !!query.data && !server
   const uncertainServer = conflict && !!replace && query.isError
   const blocked = !online || write.isPending || stale || missing || unknown || uncertainServer
@@ -88,8 +93,8 @@ export function Publication({ command, onClose, onSaved }: {
     event.preventDefault()
     if (blocked || !sourceReady) return
     if (step === 1 && !replace) return edit({ step: 2 })
-    const title = draft.title.trim()
-    if (!replace && !title) return
+    // An explicit title is sent only when one was typed; otherwise the server derives it.
+    const title = draft.title.trim() || undefined
     const source = draft.kind === 'upload' ? uploadSource(file!, replace ? undefined : title) : { kind: draft.kind, id: draft.source, title }
     edit({ awaitingResult: true })
     flush()
@@ -100,7 +105,7 @@ export function Publication({ command, onClose, onSaved }: {
         saved(page)
       },
       onError: error => {
-        if (!(error instanceof UnknownWrite)) { edit({ awaitingResult: false }); flush() }
+        if (!(error instanceof UnknownWrite)) { edit({ awaitingResult: false, ...(refusedSource(error) && { step: 1 as const }) }); flush() }
       },
     })
   }
@@ -115,7 +120,7 @@ export function Publication({ command, onClose, onSaved }: {
       }))}>
         {!online && <p role="status">{pagesOffline}</p>}
         {missing && <p role="alert">this page is no longer published. the replacement draft was not saved to the server.</p>}
-        {(write.error || unknown) && <div className="form-error" role="alert">
+        {((write.error && !sourceError) || unknown) && <div className="form-error" role="alert">
           <p>{sentence(unknown ? 'status unknown. check published pages before retrying.' : conflict ? `server conflict: ${write.error?.message}` : write.error?.message ?? '')} your draft is kept.</p>
           {uncertainServer ? <button type="button" className="button" onClick={() => void query.refetch()}>retry page refresh</button> : (conflict || unknown) && <p>{server ? <>current published page: {server.title}, updated <Time iso={server.updated_at} />.</>
             : 'the publication list shows server content, not this draft.'}</p>}
@@ -131,15 +136,23 @@ export function Publication({ command, onClose, onSaved }: {
             if (value === draft.kind) return
             const kind = value as typeof draft.kind
             setFile(undefined)
+            write.reset()
             edit({ kind, source: kind === seed?.kind ? seed?.source.id ?? '' : '', name: kind === seed?.kind ? seed?.source.name ?? '' : '' })
           }} />}
           {step === 1 && (draft.kind === 'upload' ? <PublicationFile file={file} previous={draft.name} disabled={write.isPending} onFile={next => {
             setFile(next)
-            edit({ step: 1, name: next.name, title: draft.title || next.name.replace(/\.(html?|zip)$/i, '') })
+            write.reset()
+            edit({ step: 1, name: next.name })
           }} /> : <PublicationSource key={draft.kind} kind={draft.kind} source={draft.source ? { id: draft.source, name: draft.name } : undefined}
-            onSource={({ id, name }) => edit({ source: id, name, title: draft.title || name })} />)}
-          {step === 2 && <label>title<input className="input" name="title" autoComplete="off" required value={draft.title}
-            onChange={event => edit({ title: event.currentTarget.value })} /></label>}
+            onSource={({ id, name }) => { write.reset(); edit({ source: id, name }) }} />)}
+          {step === 1 && sourceError && <p className="form-error" role="alert">{sentence(write.error?.message ?? '')} choose a different {draft.kind === 'folder' ? 'folder' : 'file'}.</p>}
+          {step === 2 && <>
+            <p className="publication-file"><span className="muted">from</span><strong>{draft.name}</strong></p>
+            <label>title <span className="muted">(optional)</span><input className="input" name="title" autoComplete="off" value={draft.title}
+              placeholder={derivedTitle} aria-describedby="publication-title-hint" onChange={event => edit({ title: event.currentTarget.value })} /></label>
+            <p id="publication-title-hint" className="muted">{/\.html?$/i.test(draft.name) ? `leave empty to use “${derivedTitle}”.`
+              : `leave empty to use the title in its page.json, or “${derivedTitle}” if it has none.`}</p>
+          </>}
         </fieldset>}
         {step === 1 && !stale && <PublishLimits />}
         <div className="actions">
@@ -148,7 +161,7 @@ export function Publication({ command, onClose, onSaved }: {
           {step === 1 && dirty && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => {
             setFile(undefined); write.reset(); clear(true)
           }}>discard draft</button>}
-          {!stale && <button type="submit" className="button primary" disabled={blocked || !sourceReady || (step === 2 && !draft.title.trim())}>
+          {!stale && <button type="submit" className="button primary" disabled={blocked || !sourceReady}>
             {write.isPending ? replace ? 'replacing…' : 'publishing…' : step === 1 && !replace ? 'continue' : label}
           </button>}
         </div>
