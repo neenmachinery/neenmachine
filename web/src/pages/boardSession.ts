@@ -403,7 +403,10 @@ export class BoardSession {
   rename = async (title: string) => {
     const previous = this.state.title
     this.publish({ title })
-    try { this.publish({ title: (await api.renameBoard(this.board, title)).title }) }
+    try {
+      const saved = (await api.renameBoard(this.board, title)).title
+      if (this.state.title === title) this.publish({ title: saved }) // a newer title (a live frame) wins over a slow reply
+    }
     catch (e) { if (this.state.title === title) this.publish({ title: previous }); throw e }
   }
   notice = (issue: string) => this.publish({ issue })

@@ -39,11 +39,14 @@
   /* The 44px field takes the whole title row while it is open. */
   .board-title:has(.board-title-input) > p[role=status] { display: none; }
 }
-/* Over the canvas below the header, so showing it moves nothing. */
-.board-title .board-title-error {
-  position: absolute; top: calc(100% + 4px); max-width: min(48ch, calc(100vw - 16px)); margin: 0; padding: 4px 8px;
-  border: 1px solid var(--line-control); border-radius: 4px; background: var(--bg-pop); color: var(--red); font-size: 12px;
+/* Over the canvas below the header and any recovery banner, so showing it moves nothing; presses pass through to the
+   canvas controls under it, except on its link. */
+.board-notices { position: relative; z-index: 6; flex: none; height: 0; }
+.board-title-error {
+  position: absolute; top: 4px; left: 12px; max-width: min(48ch, calc(100vw - 24px)); margin: 0; padding: 4px 8px;
+  border: 1px solid var(--line-control); border-radius: 4px; background: var(--bg-pop); color: var(--red); font-size: 12px; pointer-events: none;
 }
+.board-title-error a { color: inherit; text-decoration: underline; pointer-events: auto; }
 .board-title p[role=status] { display: flex; gap: 8px; min-width: 0; margin: 2px 0 0; padding-left: 11px; color: var(--muted); font-size: 12px; line-height: 14px; }
 .board-connection { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .board-connection::before { display: inline-block; width: 6px; height: 6px; margin: 0 5px 1px 0; border-radius: 50%; background: var(--yellow); content: ""; }

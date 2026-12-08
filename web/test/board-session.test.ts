@@ -3,7 +3,7 @@ import { mock } from 'node:test'
 import type { AppState } from '@excalidraw/excalidraw/types'
 import { classifyScene, closure, elbowNotice, imageNotice, invalidSceneNotice, linkNotice, parseElement } from '../src/boardScene'
 import { parseScene, parseWatchEvent, renderPng, type Delta } from '../src/pages/boardApi'
-import { advance, browserOperations, draftAgainst } from '../src/pages/boardSession'
+import { advance, BoardSession, browserOperations, draftAgainst } from '../src/pages/boardSession'
 
 const mark = (id: string, x = 100) => parseElement({ id, type: 'rectangle', x, y: 100, width: 80, height: 60, angle: 0, strokeColor: '#1e1e1e', backgroundColor: 'transparent', fillStyle: 'solid', strokeWidth: 2, strokeStyle: 'solid', roughness: 0, opacity: 100, groupIds: [], frameId: null, roundness: null, seed: 145, boundElements: null, locked: false })
 const elements = (...items: ReturnType<typeof mark>[]) => new Map(items.map(e => [e.id, e]))
@@ -172,6 +172,24 @@ test('PNG requires a revision-paired response before exposing the blob', async (
     tag = '"board-2-png-v1"'
     await expect(renderPng('board', 2, new AbortController().signal)).rejects.toThrow()
   } finally { globalThis.fetch = fetchOriginal }
+})
+
+test('a slow rename reply does not overwrite a newer remote title', async () => {
+  const originalFetch = globalThis.fetch
+  let reply!: () => void
+  const session = new BoardSession('board', input => [...input ?? []])
+  globalThis.fetch = Object.assign(() => new Promise<Response>(resolve => {
+    reply = () => resolve(Response.json({ id: 'board', title: 'mine', revision: 2, updated_at: head.updated_at }))
+  }), { preconnect: originalFetch.preconnect }) as typeof fetch
+  try {
+    const renamed = session.rename('mine')
+    expect(session.getSnapshot().title).toBe('mine')
+    // the watch stream delivers a newer rename from another client before this reply
+    ;(session as unknown as { publish(patch: { title: string }): void }).publish({ title: 'theirs' })
+    reply()
+    await renamed
+    expect(session.getSnapshot().title).toBe('theirs')
+  } finally { globalThis.fetch = originalFetch }
 })
 
 test('attached scene absorbs a queued existing delta exactly once, then reconnect uses only the fully integrated cursor', async () => {
