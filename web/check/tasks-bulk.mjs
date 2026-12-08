@@ -184,6 +184,9 @@ async function focusPaths(engine, type) {
     }],
     // Another view replaces the list; Back shows it again at the row that was first on screen, where it was.
     ['Back from another view', 0, async () => {
+      // From the top, so the wheel lands at the same place whatever the rows before left.
+      await page.locator('.tasks-tickets .list-column').evaluate(node => { node.scrollTop = 0 })
+      await scrolledStill()
       await page.mouse.move(700, 450)
       for (const step of [400, 317]) await page.mouse.wheel(0, step)
       await scrolledStill()
@@ -301,8 +304,9 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       })
       const scroller = page.locator('.tasks-tickets .list-column')
       const row = (n) => page.getByRole('link', { name: display(n), exact: true })
-      // A fine pointer hides the empty bar, so 0 selected there is no bar.
-      const selected = (n) => n === 0 && !touch ? page.getByRole('group', { name: 'selection', exact: true }).waitFor({ state: 'hidden' })
+      // A fine pointer hides the empty bar, so 0 selected there is no bar; touch keeps `select` and names no count.
+      const selected = (n) => n === 0 ? (touch ? page.waitForFunction(() => document.querySelector('.list-bulk [role=status]')?.textContent === '')
+        : page.getByRole('group', { name: 'selection', exact: true }).waitFor({ state: 'hidden' }))
         : page.getByRole('status').getByText(`${n.toLocaleString('en-US')} selected`, { exact: true }).waitFor()
       const button = (name) => page.getByRole('button', { name, exact: true })
       const labelOf = async (n) => row(n).locator('..').locator('.tasks-priority').innerText()
@@ -347,7 +351,13 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         const height = (await row(1).locator('..').boundingBox()).height
         if (!touch) assert.equal(height, 36)
         if (touch) {
+          // Idle, the touch `select` floats over the list: the list keeps the full height, and no `0 selected` shows.
+          const room = await page.evaluate(() => document.querySelector('.tasks-tickets .list-detail').getBoundingClientRect().bottom
+            - document.querySelector('.tasks-tickets .list-column').getBoundingClientRect().bottom)
+          assert.equal(room, 0, `the idle bar takes no list height (${room}px)`)
+          await selected(0)
           await button('select').tap()
+          await selected(0)
           await row(1).tap()
           await selected(1)
           await button('clear').tap()

@@ -1541,6 +1541,11 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .tasks-tickets .list-detail { grid-template-rows: minmax(0, 1fr) auto; }
 .tasks-tickets .list-bulk { position: static; grid-area: 2 / 1; border-top: 1px solid var(--line-soft); }
 .tasks-tickets .list-bulk .button { min-width: var(--target-pointer); }
+/* Idle (nothing picked, not selecting), the bar is only the touch `select` toggle. It floats over the list end, so the
+   list keeps its full height; the list's bottom room for a notice keeps the last row clear of it. */
+.tasks-tickets .list-bulk[data-idle] { grid-area: 1 / 1; place-self: end; z-index: 2; padding: 0 var(--gutter) calc(12px + env(safe-area-inset-bottom)); border: 0; background: none; pointer-events: none; }
+.tasks-tickets .list-bulk[data-idle] .button { pointer-events: auto; }
+.list-bulk [role=status]:empty { display: none; }
 /* Select mode is for touch and narrow screens; a desktop pointer selects with modifier clicks and x. */
 @media (min-width: 701px) and (pointer: fine) { .list-bulk[data-idle], .list-bulk .list-select-mode { display: none; } }
 /* A phone has one `edit` action, so the select-mode bar stays one row. */

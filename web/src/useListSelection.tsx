@@ -120,12 +120,18 @@ export function useListSelection(mode: Multiple | null, order: readonly string[]
   }
   const matching = mode?.allMatching
   const canSelectMatching = matching && ids && ids.size < matching.count && order.length > 0 && order.every((id) => ids.has(id))
+  // An open-on-click list names no empty selection: its bar shows only the `select` toggle until something is picked.
+  const counts = [
+    ids && (ids.size || !mode.openOnClick) && `${ids.size.toLocaleString('en-US')} selected`,
+    left > 0 && `${left.toLocaleString('en-US')} left this list`
+  ].filter(Boolean).join(', ')
   const bar = mode && ids && (order.length > 0 || !mode.openOnClick) && (
-    // An empty bar of an open-on-click list is for touch only: style.css hides it on fine pointers.
+    // An idle bar of an open-on-click list is only the touch `select` toggle: style.css floats it over the list end
+    // (the list keeps its height) and hides it on fine pointers.
     <div className="list-bulk" role="group" aria-label="selection" data-idle={mode.openOnClick && !selecting && !ids.size && !left ? '' : undefined}>
       {/* Leaving select mode drops the selection, as Escape does, so no hidden selection remains. */}
       {mode.openOnClick && <Button className="list-select-mode" aria-pressed={selecting} onClick={() => { if (selecting) clear(); else setSelecting(true) }}>select</Button>}
-      <span role="status">{ids.size.toLocaleString('en-US')} selected{left > 0 && `, ${left.toLocaleString('en-US')} left this list`}</span>
+      <span role="status">{counts}</span>
       {ids.size > 0 && <Button onClick={clear}>clear</Button>}
       {canSelectMatching && <Button onClick={() => {
         matching.select()

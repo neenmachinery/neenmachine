@@ -178,10 +178,10 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       await count.getByText('1 selected', { exact: true }).waitFor()
       const listed = page.url()
       await page.keyboard.press('Escape')
-      // A fine pointer hides the empty bar; touch keeps it with `select` off.
+      // A fine pointer hides the empty bar; touch keeps `select` (off) and names no count.
       if (await page.evaluate(() => matchMedia('(min-width: 701px) and (pointer: fine)').matches)) await selection.waitFor({ state: 'hidden' })
       else {
-        await count.getByText('0 selected', { exact: true }).waitFor()
+        await page.waitForFunction(() => document.querySelector('.list-bulk [role=status]')?.textContent === '')
         assert.equal(await selection.getByRole('button', { name: 'select', exact: true }).getAttribute('aria-pressed'), 'false', `${mode}: Escape leaves select mode`)
       }
       assert.equal(page.url(), listed, `${mode}: bulk selection owned first Escape`)
