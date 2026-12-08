@@ -19,6 +19,9 @@ export function publicationFields({ kind, source, name, title, step, awaitingRes
   }
 }
 
+// A new-page draft kept on this route (closed with "close and keep draft").
+export const keptPublication = (pathname: string) => !!readSessionDraft(draftKey('publication', pathname, 'new'), publicationFields)
+
 export function usePublicationDraft(entity: string, version: string, initial: DraftFields, busy: boolean) {
   const { pathname } = useLocation()
   const key = draftKey('publication', pathname, entity)

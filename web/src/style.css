@@ -1597,7 +1597,11 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .publication-path [aria-current] { max-width: none; }
 .publication-path button { padding: 2px 6px; border: 0; border-radius: 4px; background: none; color: var(--muted); font: inherit; cursor: pointer; }
 @media (hover: hover) { .publication-path button:hover { background: var(--bg-hover); color: var(--fg); } }
-@media (pointer: coarse) { .publication-path button { min-height: var(--target); } }
+@media (pointer: coarse) {
+  .publication-path button { min-height: var(--target); }
+  /* A 44px "…" hit area; it reaches over the chevron after it, which is not a control. */
+  .publication-path .dots > button { box-sizing: border-box; min-width: var(--target); margin-inline-end: -9px; }
+}
 /* A file result: its name, then its folder path under it, cut at its start so the nearest folders show. */
 .publication-files .choice-copy { flex-direction: column; align-items: stretch; gap: 0; }
 .publication-files .choice-hint { direction: rtl; text-align: left; }

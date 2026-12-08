@@ -1,7 +1,7 @@
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
-import { Combobox, Glyph } from '../ui'
-import { type Crumb, list, pageSize } from './artifactsApi'
+import { type ChoiceOption, Combobox, Glyph } from '../ui'
+import { type Crumb, type Listing, list, pageSize } from './artifactsApi'
 import { failure } from './artifactCommands'
 import { listingQuery } from './artifactsQuery'
 import { type SourceKind } from './pagesApi'
@@ -46,35 +46,65 @@ export function PublicationFile({ file, previous, onFile, disabled }: {
 }
 
 export function PublicationSource({ kind, source, onSource }: {
-  kind: SourceKind; source?: Crumb; onSource: (source: Crumb) => void
+  kind: SourceKind; source?: Crumb; onSource: (source?: Crumb) => void
 }) {
   return kind === 'artifact' ? <ArtifactSearch source={source} onSource={onSource} /> : <FolderBrowser source={source} onSource={onSource} />
 }
 
 
 // Every HTML and ZIP file in artifacts, newest first; typing searches them all by name on the server.
-function ArtifactSearch({ source, onSource }: { source?: Crumb; onSource: (source: Crumb) => void }) {
+// Select-like: out of editing, the field names the chosen file, which stays among the options (checked).
+function ArtifactSearch({ source, onSource }: { source?: Crumb; onSource: (source?: Crumb) => void }) {
   const [text, setText] = useState(source?.name ?? '')
-  const [q, setQ] = useState(text)
+  // The field showing the chosen name lists the newest files, not only that one.
+  const search = text === source?.name ? '' : text.trim()
+  const [q, setQ] = useState(search)
   useEffect(() => {
-    const timer = setTimeout(() => setQ(text.trim()), 200)
+    const timer = setTimeout(() => setQ(search), 200)
     return () => clearTimeout(timer)
-  }, [text])
+  }, [search])
   const query = useQuery({
     queryKey: ['artifacts', 'publishable', q], placeholderData: keepPreviousData, retry: false,
     queryFn: ({ signal }) => list('', q, true, 0, pageSize, signal, true),
   })
   const data = query.data
-  const options = (data?.items ?? []).map(({ id, name, folder_path = [] }) => ({ value: id, label: name, hint: ['artifacts', ...folder_path.map(folder => folder.name)].join(' › ') }))
-  return <div className="publication-picker">
-    <Combobox label="artifact file" placeholder="search HTML and ZIP files…" popupClassName="publication-files" options={options} value={source?.id ?? ''} query={text} onQueryChange={setText}
-      onValueChange={id => onSource({ id, name: options.find(option => option.value === id)!.label })} />
+  // Results belong to their query: until the field's own results arrive there is nothing to pick, so Enter has no stale target.
+  const fresh = !!data && q === search && !query.isPlaceholderData
+  const [picked, setPicked] = useState<ChoiceOption>()
+  const options: ChoiceOption[] = fresh ? data.items.map(({ id, name, folder_path = [] }) => ({ value: id, label: name,
+    // Isolated left to right: the right-to-left box cuts the path at its start without moving a trailing bracket.
+    hint: `\u2066${['artifacts', ...folder_path.map(folder => folder.name)].join(' › ')}\u2069` })) : []
+  if (fresh && source && !options.some(option => option.value === source.id)) {
+    options.push(picked?.value === source.id ? picked : { value: source.id, label: source.name })
+  }
+  // Leaving the field without a pick names the chosen file again (or nothing). Base UI's own clear on close is ignored:
+  // Enter with nothing to pick keeps the typed query, and so does the retry button.
+  return <div className="publication-picker" onBlur={event => {
+    if (!event.currentTarget.contains(event.relatedTarget)) setText(source?.name ?? '')
+  }} onKeyDownCapture={event => {
+    // Enter while searching neither picks nor submits, and the typed query keeps its highlight request for its results.
+    if (event.key === 'Enter' && !fresh && event.target instanceof HTMLInputElement) { event.preventDefault(); event.stopPropagation() }
+  }}>
+    <Combobox label="artifact file" placeholder="search HTML and ZIP files…" popupClassName="publication-files" options={options} value={source?.id ?? ''}
+      empty={fresh ? undefined : 'searching…'} query={text} onQueryChange={(next, { reason }) => { if (reason !== 'input-clear') setText(next) }}
+      onValueChange={id => {
+        const option = options.find(option => option.value === id)!
+        setPicked(option)
+        onSource({ id, name: option.label })
+      }}
+      onClear={source && (() => { setText(''); onSource(undefined) })} />
     {query.isError ? <><p role="alert" className="form-error">{failure(query.error)}</p><button type="button" className="button" onClick={() => void query.refetch()}>retry files</button></>
-      : <p className="muted" role="status">{!data ? query.isPaused ? 'offline. reconnect to find files.' : 'loading files…'
-        : !data.total ? q ? `no HTML or ZIP files match “${q}”.` : 'no HTML or ZIP files in artifacts yet.'
-        : data.total > options.length ? `${q ? 'first' : 'newest'} ${options.length} of ${data.total}. type a name to narrow.`
-        : `${data.total} ${data.total === 1 ? 'file' : 'files'}${q ? ' match' : ''}.`}</p>}
+      : <p className="muted" role="status">{fileStatus(query, q, fresh)}</p>}
   </div>
+}
+
+function fileStatus({ data, isPaused }: { data?: Listing | null; isPaused: boolean }, q: string, fresh: boolean) {
+  if (!data) return isPaused ? 'offline. reconnect to find files.' : 'loading files…'
+  if (!fresh) return 'searching…'
+  const shown = data.items.length
+  if (!data.total) return q ? `no HTML or ZIP files match “${q}”.` : 'no HTML or ZIP files in artifacts yet.'
+  if (data.total > shown) return `${q ? 'first' : 'newest'} ${shown} of ${data.total}. type a name to narrow.`
+  return `${data.total} ${data.total === 1 ? 'file' : 'files'}${q ? ' match' : ''}.`
 }
 
 function FolderBrowser({ source, onSource }: { source?: Crumb; onSource: (source: Crumb) => void }) {
@@ -91,7 +121,7 @@ function FolderBrowser({ source, onSource }: { source?: Crumb; onSource: (source
     {/* The open folder, when it is the chosen one, is named by its use button. */}
     {source && source.id !== folder && <p className="publication-file" role="status"><strong>{source.name}</strong><span className="muted">selected</span></p>}
     <nav className="crumbs publication-path" aria-label="folder">
-      {deep && <span className="crumb"><button type="button" aria-label="artifacts" title={path.map(crumb => crumb.name).join(' › ')} onClick={() => setFolder('')}>…</button></span>}
+      {deep && <span className="crumb dots"><button type="button" aria-label="artifacts" title={path.map(crumb => crumb.name).join(' › ')} onClick={() => setFolder('')}>…</button></span>}
       {(deep ? path.slice(-2) : path).map((crumb, at) => <span key={crumb.id} className="crumb">
         {(at > 0 || deep) && <Glyph name="chevron" />}
         {crumb === path.at(-1) ? <span aria-current="location"><bdi>{crumb.name}</bdi></span>

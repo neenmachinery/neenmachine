@@ -7,6 +7,7 @@ import { useUrlSearch } from '../useUrlSearch'
 import { Button, Glyph, ignoreHotkey, PageHeader, SearchField, Segmented, Select } from '../ui'
 import { type FilterChoice, pageFilters } from './pageFilters'
 import { Publication } from './pagePublication'
+import { keptPublication } from './publicationDraft'
 import { pageLink, type PublishedPage } from './pagesApi'
 import { pagesOffline, usePages, type LibraryState, type ReaderState } from './pagesQuery'
 
@@ -91,7 +92,7 @@ export function Component() {
   }
 
   const publishButton = <Button disabled={!online} aria-haspopup="dialog" onClick={event => openDialog(event, () => setPublishing(true))}>
-    <Glyph name="upload" />publish page</Button>
+    <Glyph name="upload" />{!publishing && keptPublication(location.pathname) ? 'resume draft' : 'publish page'}</Button>
   const retry = <Button disabled={!online} busy={query.isFetching} onClick={() => void query.refetch()}>retry pages</Button>
 
   // Back from the reader lands on the page that was open. After the shell's heading focus (a layout effect), so this wins.

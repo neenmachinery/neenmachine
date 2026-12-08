@@ -88,7 +88,7 @@ export function Publication({ command, onClose, onSaved }: {
   // The title the server gives a page when none is typed: page.json's title, else the <title> in index.html, else the
   // source name without its extension. A single HTML file has no page.json, so its own <title> is read here.
   const derivedTitle = draft.name.replace(/\.(html?|zip)$/i, '') || draft.name
-  const html = step === 2 && /\.html?$/i.test(draft.name)
+  const html = step === 2 && draft.kind !== 'folder' && /\.html?$/i.test(draft.name)
   const ownTitle = useHtmlTitle(html ? file ?? (draft.kind === 'artifact' ? draft.source : undefined) : undefined)
   const sourceErrorRef = useRef<HTMLParagraphElement>(null)
   // A refused source disables submit; focus moves to the refusal, not to the page body.
@@ -153,13 +153,14 @@ export function Publication({ command, onClose, onSaved }: {
             write.reset()
             edit({ step: 1, name: next?.name ?? '' })
           }} /> : <PublicationSource key={draft.kind} kind={draft.kind} source={draft.source ? { id: draft.source, name: draft.name } : undefined}
-            onSource={({ id, name }) => { write.reset(); edit({ source: id, name }) }} />)}
+            onSource={chosen => { write.reset(); edit({ source: chosen?.id ?? '', name: chosen?.name ?? '' }) }} />)}
           {step === 1 && sourceError && <p ref={sourceErrorRef} tabIndex={-1} className="form-error" role="alert">{sentence(write.error?.message ?? '')} choose a different {draft.kind === 'folder' ? 'folder' : 'file'}.</p>}
           {step === 2 && <>
             <p className="publication-file"><span className="muted">from</span><strong>{draft.name}</strong></p>
             <label><span>title <span className="muted">(optional)</span></span><input ref={titleField} className="input" name="title" autoComplete="off" value={draft.title}
-              placeholder={html ? ownTitle ?? derivedTitle : 'from page.json, index.html, or the name'} aria-describedby="publication-title-hint" onChange={event => edit({ title: event.currentTarget.value })} /></label>
-            <p id="publication-title-hint" className="muted">{html ? 'leave empty to use this title.'
+              placeholder={html ? ownTitle ?? derivedTitle : 'the page’s own title'} aria-describedby="publication-title-hint" onChange={event => edit({ title: event.currentTarget.value })} /></label>
+            {/* The hint names the default title in full; a long one is cut in the field. */}
+            <p id="publication-title-hint" className="muted">{html ? <>leave empty to use <span className="publication-default-title">“{ownTitle ?? derivedTitle}”</span>.</>
               : <>leave empty to use the title in page.json or index.html, or <span className="publication-default-title">“{derivedTitle}”</span> if neither has one.</>}</p>
           </>}
         </fieldset>}
