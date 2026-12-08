@@ -3,7 +3,7 @@ import { type ButtonHTMLAttributes, forwardRef, type InputHTMLAttributes, type K
 import { Link, NavLink, type LinkProps, type NavLinkProps } from 'react-router'
 import { ariaKeys, shortcuts } from './shortcuts'
 
-export { Checkbox, closePopups, Combobox, DismissLayer, Menu, MultiSelect, RadioGroup, Select, Tooltip, type ChoiceOption, useClosable } from './choices'
+export { Checkbox, closePopups, Combobox, DismissLayer, Menu, MultiSelect, popupsOpen, RadioGroup, Select, Tooltip, type ChoiceOption, useClosable } from './choices'
 
 const classes = (...names: (string | undefined)[]) => names.filter(Boolean).join(' ')
 
