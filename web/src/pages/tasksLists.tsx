@@ -3,13 +3,16 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Dialog, openDialog } from '../Dialog'
 import { type RefObject, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
-import { ListDetail, ListMore } from '../ListDetail'
+import { ListDetail, ListMore, loadVirtualRows } from '../ListDetail'
 import { Ago } from '../Time'
 import { Button, Glyph, Input, Select } from '../ui'
 import { type Arc, type Doc, failure, get, isArc, isDoc, isPage, isProject, parseLabels, projectPath, type Page, type Priority, type Project, type Status, type Ticket, type TicketSummary, type TrashEntry } from './tasksApi'
 import { NEW, validLabel, statusName, type Filters, StatusGlyph, plural, statusOptions, priorityOptions } from './tasksFilters'
 import { ProjectForm, TicketForm, DocForm, InTrashOrWrongLink } from './tasksForms'
 import { ProjectPanel, TicketPanel, DocPanel } from './tasksPanels'
+
+// The tickets queue is virtual: its list loads with this module, before its first page arrives.
+void loadVirtualRows()
 
 // The loader's first page, then the "more" pages added here until the next load.
 function usePaging<T extends { id: string }>(first: Page<T> | null, path: string, valid: (body: any) => boolean) {

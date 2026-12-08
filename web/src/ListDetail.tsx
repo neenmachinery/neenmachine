@@ -1,5 +1,5 @@
-import { createContext, type FocusEvent, lazy, memo, type MouseEvent, type ReactNode, type RefObject, useCallback, useContext, useEffect, useId, useLayoutEffect, Suspense, useMemo, useRef, useState } from 'react'
-import type { VirtuosoHandle } from 'react-virtuoso'
+import { createContext, type FocusEvent, memo, type MouseEvent, type ReactNode, type RefObject, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { GroupedVirtuoso, VirtuosoHandle } from 'react-virtuoso'
 import { useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router'
 import { intentPrefetch, useIntent } from './intentPrefetch'
 import { ResizeHandle } from './AppShell'
@@ -10,8 +10,11 @@ export const phone = '(max-width: 700px)'
 // The panel overlays the list here; style.css uses the same width and the same caps (85%, else 60%).
 const overlay = '(max-width: 1100px)'
 
-// Loaded with the first virtual queue. Its first rows wait for it: plain rows in the meantime would be replaced under focus.
-const VirtualRows = lazy(() => import('react-virtuoso').then(({ GroupedVirtuoso }) => ({ default: GroupedVirtuoso })))
+// The virtual queue's list, loaded apart from the other lists. A route with a virtual queue loads it with its module, so
+// its first rows render with the data: no Suspense boundary, which React reveals up to 300 ms late. Until it is loaded the
+// queue shows no rows: plain rows in the meantime would be replaced under focus.
+let VirtualRows: typeof GroupedVirtuoso | undefined
+export const loadVirtualRows = () => import('react-virtuoso').then((module) => { VirtualRows = module.GroupedVirtuoso })
 
 // The list's scroll position per history entry, so browser back returns to the same place.
 const scrolled = new Map<string, number>()
@@ -69,12 +72,27 @@ function useRowLocator(ids: readonly string[], list: RefObject<HTMLElement | nul
   const [attached, setAttached] = useState(false)
   const attach = useCallback((handle: VirtuosoHandle | null) => { virtual.current = handle; setAttached(!!handle) }, [])
   const row = (id: string) => list.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)
-  // Scrolls a virtual row into view, then runs `done` once the row is mounted (the list can render it a few frames later).
-  const reveal = (id: string, done: () => void) => {
-    const index = ids.indexOf(id)
-    let frames = 30
-    const mounted = () => { if (row(id)) done(); else if (frames-- > 0) requestAnimationFrame(mounted) }
-    if (index >= 0) virtual.current?.scrollIntoView({ index, done: () => requestAnimationFrame(mounted) })
+  // The one pending reveal. A newer reveal, show or focus (a close) and the unmount cancel it, so a stale one never moves focus.
+  const pending = useRef<{ id: string; cancel: () => void }>(null)
+  const cancel = () => { pending.current?.cancel(); pending.current = null }
+  useEffect(() => cancel, [])
+  // Centers a virtual row (as a mounted row, it then stays put on a close: `nearest` keeps it), and focuses it in the
+  // commit that mounts it when `focus` is set and focus has not moved on (the list column takes it from an unmounted row).
+  const reveal = (id: string, focus: boolean) => {
+    cancel()
+    const index = ids.indexOf(id), column = list.current
+    if (index < 0 || !column || !virtual.current) return
+    const from = document.activeElement
+    const mounted = new MutationObserver(() => {
+      const target = row(id)
+      if (!target) return
+      cancel()
+      const now = document.activeElement
+      if (focus && (now === from || now === column || now === document.body)) target.focus({ preventScroll: true })
+    })
+    mounted.observe(column, { childList: true, subtree: true })
+    pending.current = { id, cancel: () => mounted.disconnect() }
+    virtual.current.scrollIntoView({ index, align: 'center' })
   }
   // Scrolls the item's row into view without focus: now, or once the item is listed and its virtual list exists (a deep link
   // opens before both). On a phone the list scrolls under the sheet, so the row is in place when the sheet closes.
@@ -84,11 +102,17 @@ function useRowLocator(ids: readonly string[], list: RefObject<HTMLElement | nul
     if (!id || !ids.includes(id)) return
     const target = row(id)
     if (target) target.scrollIntoView({ block: 'nearest' })
-    else if (virtual.current) reveal(id, () => {})
+    else if (virtual.current) reveal(id, false)
     else return
     wanted.current = null
   }
-  const show = (id: string | null) => { wanted.current = id; settle() }
+  // A reveal of the same row (j or Enter, then the open row's show) goes on.
+  const show = (id: string | null) => {
+    if (id !== null && pending.current?.id === id) return
+    cancel()
+    wanted.current = id
+    settle()
+  }
   useEffect(settle, [attached])
   // Focuses the item's row and scrolls it into view (a virtual row is revealed first). `still` focuses only a mounted
   // row and never scrolls, so a restored or reader-chosen scroll stays. Returns false when the item is not listed.
@@ -96,9 +120,10 @@ function useRowLocator(ids: readonly string[], list: RefObject<HTMLElement | nul
     if (!id || !ids.includes(id)) return false
     const target = row(id)
     if (target) {
+      cancel()
       target.focus({ preventScroll: true })
       if (!still) target.scrollIntoView({ block: 'nearest' })
-    } else if (!still) reveal(id, () => row(id)?.focus({ preventScroll: true }))
+    } else if (!still) reveal(id, true)
     return true
   }
   // The last focused row, and whether focus is still in the list. A focused row that leaves (the feed, a delete) hands
@@ -225,6 +250,9 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   const list = useRef<HTMLDivElement>(null)
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null)
   const attachScroller = useCallback((node: HTMLDivElement | null) => { list.current = node; setScroller(node) }, [])
+  // Rows that arrive before the virtual list has loaded show once it has.
+  const [, setRowsLoaded] = useState(!!VirtualRows)
+  useEffect(() => { if (detailId && !VirtualRows) void loadVirtualRows().then(() => setRowsLoaded(true)) }, [])
   const locator = useRowLocator(ids, list)
   const { row, virtual } = locator
   const top = useRef(0)
@@ -428,14 +456,14 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
         onKeyDown={multiple ? (event) => bulk.keyDown(event, openRow, multiple.openOnClick && chosen.current ? followRow : undefined) : undefined} onScroll={(event) => { top.current = event.currentTarget.scrollTop }}>
         {toolbar}
         {!detailId && bulk.bar}
-        {detailId ? scroller && items.length > 0 && <Suspense fallback={null}>
+        {detailId ? scroller && items.length > 0 && VirtualRows && (
           <VirtualRows ref={locator.attach} customScrollParent={scroller}
             className="rows" role="list" groupCounts={groups.map(([, rows]) => rows.length)}
-            defaultItemHeight={window.matchMedia(phone).matches ? 70 : 36} overscan={180} endReached={loadNext}
+            defaultItemHeight={window.matchMedia(phone).matches ? 70 : 36} initialItemCount={Math.min(items.length, 30)} overscan={180} endReached={loadNext}
             computeItemKey={(index) => keys[index] ?? index}
             groupContent={(index) => <h2 className="group-label">{groups[index]?.[0]}</h2>}
             itemContent={(index) => items[index] && renderRow(items[index], index)} />
-        </Suspense> : groups.map(([name, rows], index) => (
+        ) : groups.map(([name, rows], index) => (
           <section key={index}>
             {group && <h2 className="group-label">{name}</h2>}
             {/* While busy the rows take no pointer events, so a press lands here: keep focus where it was. */}

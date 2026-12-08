@@ -74,8 +74,6 @@ export function ticketQuery(client: QueryClient, key: string) {
 
 export function useTicketPages(path: string) {
   const list = useInfiniteQuery(ticketListQuery(useQueryClient(), path))
-  // The virtual queue's chunk loads beside the first page, so the list column does not wait for it after the rows arrive.
-  useEffect(() => { void import('react-virtuoso') }, [])
   const pages = list.data
   const items = useMemo(() => [...new Map((pages ?? []).flatMap((page) => page?.items ?? []).map((ticket) => [ticket.id, ticket])).values()], [pages])
   return {

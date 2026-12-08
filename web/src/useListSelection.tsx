@@ -90,8 +90,9 @@ export function useListSelection(mode: Multiple | null, order: readonly string[]
     const target = event.target as HTMLElement
     const id = target.dataset.id ?? (target === event.currentTarget ? tabbable : undefined)
     if (!id) return
-    // Tab from the column (its row scrolled out of the window) goes to the list's tab stop, brought back into view.
-    if (event.key === 'Tab' && !event.shiftKey && target === event.currentTarget && !row(id)) {
+    // A key on the column (its row scrolled out of the window) acts on the list's tab stop and brings focus back to it.
+    const away = target === event.currentTarget && !row(id)
+    if (event.key === 'Tab' && !event.shiftKey && away) {
       event.preventDefault()
       focus(id)
       return
@@ -105,6 +106,7 @@ export function useListSelection(mode: Multiple | null, order: readonly string[]
     if (event.key === 'Enter' && !selecting) {
       event.preventDefault()
       open(id)
+      if (away) focus(id)
       return
     }
     // Shift+J is `J`: letters match in lower case, named keys as they are.
@@ -112,6 +114,7 @@ export function useListSelection(mode: Multiple | null, order: readonly string[]
     if (key === 'x') {
       event.preventDefault()
       change({ type: 'row', id, toggle: true })
+      if (away) focus(id)
       return
     }
     const step = ({ ArrowDown: 1, j: 1, ArrowUp: -1, k: -1 } as Record<string, 1 | -1 | undefined>)[key]

@@ -212,7 +212,51 @@ async function focusPaths(engine, type) {
   } finally { await browser.close() }
 }
 
+// The tickets list paints its rows within a frame or two of its first page, not after a Suspense reveal (about 330 ms).
+async function firstPaint(engine, type) {
+  const browser = await type.launch()
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
+    page.setDefaultTimeout(8000)
+    await page.addInitScript(() => {
+      const fetch = window.fetch
+      window.fetch = async (...args) => {
+        const response = await fetch(...args)
+        if (String(args[0]).includes('/tasks/api/tickets?')) window.ticketsAt ??= performance.now()
+        return response
+      }
+      const frame = () => {
+        if (document.querySelector('.tasks-tickets .rows [data-id]')) window.rowsAt = performance.now()
+        else requestAnimationFrame(frame)
+      }
+      requestAnimationFrame(frame)
+    })
+    await page.route('**/api/**', async route => {
+      const url = new URL(route.request().url())
+      const reply = (json) => route.fulfill({ json })
+      switch (url.pathname) {
+        case '/api/services': return reply({ services: [] })
+        case '/tasks/api/projects': return reply({ items: [resource], limit: 50, offset: 0, total: 1 })
+        case '/tasks/api/views': return reply({ items: [], limit: 100, offset: 0, total: 0 })
+        case '/tasks/api/projects/UX/arcs': return reply({ items: [], limit: 50, offset: 0, total: 0 })
+        case '/tasks/api/changes': return reply({ items: [], next_cursor: 0, has_more: false, reset_required: false })
+        // Late enough that the route's modules are loaded first, as on a real load.
+        case '/tasks/api/tickets':
+          await new Promise(resolve => setTimeout(resolve, 300))
+          return reply({ items: Array.from({ length: 50 }, (_, i) => make(i + 1)), next_cursor: '50', has_more: true })
+      }
+      return route.abort()
+    })
+    await page.goto(`${base}/tasks`)
+    await page.waitForFunction(() => window.rowsAt !== undefined && window.ticketsAt !== undefined)
+    const gap = await page.evaluate(() => window.rowsAt - window.ticketsAt)
+    assert.ok(gap < 150, `${engine}: rows paint ${Math.round(gap)} ms after the tickets arrive (want under 150)`)
+    console.log(`${engine}: rows paint ${Math.round(gap)} ms after the tickets arrive`)
+  } finally { await browser.close() }
+}
+
 for (const [engine, type] of Object.entries({ chromium, webkit })) {
+  await firstPaint(engine, type)
   await focusPaths(engine, type)
   const browser = await type.launch()
   try {
