@@ -51,8 +51,6 @@ export function PublicationSource({ kind, source, onSource }: {
   return kind === 'artifact' ? <ArtifactSearch source={source} onSource={onSource} /> : <FolderBrowser source={source} onSource={onSource} />
 }
 
-// A folder path in one short line: the two nearest folders after "…" when it is deeper.
-const short = (names: string[]) => (names.length > 3 ? ['…', ...names.slice(-2)] : names).join(' › ')
 
 // Every HTML and ZIP file in artifacts, newest first; typing searches them all by name on the server.
 function ArtifactSearch({ source, onSource }: { source?: Crumb; onSource: (source: Crumb) => void }) {
@@ -67,9 +65,9 @@ function ArtifactSearch({ source, onSource }: { source?: Crumb; onSource: (sourc
     queryFn: ({ signal }) => list('', q, true, 0, pageSize, signal, true),
   })
   const data = query.data
-  const options = (data?.items ?? []).map(({ id, name, folder_path = [] }) => ({ value: id, label: name, hint: short(['artifacts', ...folder_path.map(folder => folder.name)]) }))
+  const options = (data?.items ?? []).map(({ id, name, folder_path = [] }) => ({ value: id, label: name, hint: ['artifacts', ...folder_path.map(folder => folder.name)].join(' › ') }))
   return <div className="publication-picker">
-    <Combobox label="artifact file" placeholder="search HTML and ZIP files…" options={options} value={source?.id ?? ''} query={text} onQueryChange={setText}
+    <Combobox label="artifact file" placeholder="search HTML and ZIP files…" popupClassName="publication-files" options={options} value={source?.id ?? ''} query={text} onQueryChange={setText}
       onValueChange={id => onSource({ id, name: options.find(option => option.value === id)!.label })} />
     {query.isError ? <><p role="alert" className="form-error">{failure(query.error)}</p><button type="button" className="button" onClick={() => void query.refetch()}>retry files</button></>
       : <p className="muted" role="status">{!data ? query.isPaused ? 'offline. reconnect to find files.' : 'loading files…'

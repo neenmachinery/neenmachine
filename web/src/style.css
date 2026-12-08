@@ -1598,6 +1598,9 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .publication-path button { padding: 2px 6px; border: 0; border-radius: 4px; background: none; color: var(--muted); font: inherit; cursor: pointer; }
 @media (hover: hover) { .publication-path button:hover { background: var(--bg-hover); color: var(--fg); } }
 @media (pointer: coarse) { .publication-path button { min-height: var(--target); } }
+/* A file result: its name, then its folder path under it, cut at its start so the nearest folders show. */
+.publication-files .choice-copy { flex-direction: column; align-items: stretch; gap: 0; }
+.publication-files .choice-hint { direction: rtl; text-align: left; }
 .publication .publication-drop { width: 100%; min-height: 64px; border: 1px dashed var(--line-strong); margin-bottom: 8px; }
 .publication-file { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .publication-file > strong { min-width: 0; }
@@ -1609,9 +1612,10 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .publication :is(.button, .input, .publish-limits > summary) { min-height: var(--target); min-width: var(--target); }
 /* The dialog keeps its top edge while its steps change height, so its controls do not jump. */
 @media (min-width: 701px) { .dialog.publication { margin-top: min(12vh, 96px); } }
-/* A phone footer: secondary buttons share one row, the primary takes its own full row under them (DOM order kept). */
+/* A phone footer: secondary buttons share the rows they fit on, each label on one line; the primary takes its own full
+   row under them (DOM order kept). */
 @media (max-width: 700px) {
-  .publication form > .actions > .button { flex: 1 1 0; }
+  .publication form > .actions > .button { flex: 1 1 auto; white-space: nowrap; }
   .publication form > .actions > .button.primary { flex-basis: 100%; }
 }
 @media (max-width: 700px), (pointer: coarse) {

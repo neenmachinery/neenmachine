@@ -103,8 +103,8 @@ function ComboList({ listRef }: { listRef?: RefObject<VirtuosoHandle | null> }) 
   </>
 }
 
-function ComboField({ label, placeholder, inline, listRef }: {
-  label: string; placeholder: string; inline?: boolean; listRef?: RefObject<VirtuosoHandle | null>
+function ComboField({ label, placeholder, inline, listRef, popupClassName = '' }: {
+  label: string; placeholder: string; inline?: boolean; listRef?: RefObject<VirtuosoHandle | null>; popupClassName?: string
 }) {
   const id = useId()
   const list = <ComboList listRef={listRef} />
@@ -119,7 +119,7 @@ function ComboField({ label, placeholder, inline, listRef }: {
     </div>
     {inline ? list : <BaseCombobox.Portal>
       <BaseCombobox.Positioner className="choice-positioner" sideOffset={4} align="start">
-        <BaseCombobox.Popup className="choice-popup">{list}</BaseCombobox.Popup>
+        <BaseCombobox.Popup className={`choice-popup ${popupClassName}`}>{list}</BaseCombobox.Popup>
       </BaseCombobox.Positioner>
     </BaseCombobox.Portal>}
   </>
@@ -149,8 +149,9 @@ function useCombo({ options, virtualizeAfter = 100, query, onQueryChange, disabl
   }
 }
 
-export function Combobox({ value, onValueChange, placeholder = 'search…', inline, ...props }: ComboProps & {
-  value: string; onValueChange: (value: string) => void; placeholder?: string; inline?: boolean
+// `popupClassName` styles one list's options (the publish dialog's two-line file results).
+export function Combobox({ value, onValueChange, placeholder = 'search…', inline, popupClassName, ...props }: ComboProps & {
+  value: string; onValueChange: (value: string) => void; placeholder?: string; inline?: boolean; popupClassName?: string
 }) {
   const { root, listRef } = useCombo(props)
   return <BaseCombobox.Root {...root} value={props.options.find((option) => option.value === value) ?? null}
@@ -161,7 +162,7 @@ export function Combobox({ value, onValueChange, placeholder = 'search…', inli
     // shortcut: 'always' is typed only on Autocomplete in Base UI 1.9.0, but ComboboxRoot passes it through; recheck on upgrade (the interaction sweep asserts it).
     autoHighlight={(inline ? 'always' : true) as boolean}
     onValueChange={(option) => { if (option) onValueChange(option.value) }}>
-    <ComboField label={props.label} placeholder={placeholder} inline={inline} listRef={listRef} />
+    <ComboField label={props.label} placeholder={placeholder} inline={inline} listRef={listRef} popupClassName={popupClassName} />
   </BaseCombobox.Root>
 }
 
