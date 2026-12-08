@@ -1,6 +1,7 @@
 // Focused regression for the publish dialog's artifact file search, against worktree Vite and routed responses.
 // Results belong to their query: Enter before the typed query's results arrive picks nothing (no stale pick), and the
-// field is select-like (a blur names the chosen file again; the chosen file stays checked among the options).
+// field is select-like (a blur or Escape names the chosen file again; the chosen file stays checked among the options).
+// Any typed text searches, same-name files page with show more, and a failed search shows its failure.
 import assert from 'node:assert/strict'
 import { chromium, webkit } from 'playwright'
 
@@ -11,7 +12,10 @@ const file = (id, name) => ({
   folder_path: [], raw_url: `/raw/${id}`, download_url: `/raw/${id}`, preview_url: `/preview/${id}`,
 })
 const newest = [file('a1', 'emoji-launch.html'), file('a2', 'notes.html')]
-const listing = items => ({ items, total: items.length, folders: [], path: [] })
+// 120 files named index.html in their own folders, as agents save bundles.
+const index = Array.from({ length: 120 }, (_, at) => ({ ...file(`i${at}`, 'index.html'), folder_path: [{ id: `f${at}`, name: `web-${at}` }] }))
+const listing = (items, total = items.length) => ({ items, total, folders: [], path: [] })
+const slow = () => new Promise(resolve => setTimeout(resolve, 1200))
 
 for (const [engine, type] of Object.entries({ chromium, webkit })) {
   const browser = await type.launch()
@@ -26,7 +30,10 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         const q = url.searchParams.get('q')
         if (!q) return route.fulfill({ json: listing(newest) })
         // A slow search, as on the tailnet: the typed query's results arrive 1.2 s later.
-        await new Promise(resolve => setTimeout(resolve, 1200))
+        await slow()
+        if (q === 'down') return route.fulfill({ status: 500, json: { detail: 'down' } }).catch(() => {})
+        const offset = Number(url.searchParams.get('offset')), limit = Number(url.searchParams.get('limit'))
+        if (q === 'index.html') return route.fulfill({ json: listing(index.slice(offset, offset + limit), index.length) }).catch(() => {})
         return route.fulfill({ json: listing(q === 'harness-5' ? [file('h5', 'harness-5.html')] : []) }).catch(() => {})
       }
       return route.fulfill({ json: url.pathname === '/artifacts/api/pages' ? [] : { services: [] } })
@@ -68,8 +75,51 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     await dialog.getByRole('button', { name: 'clear artifact file' }).click()
     assert.equal(await input.inputValue(), '')
     assert.equal(await dialog.locator('button[type=submit]').isEnabled(), false, 'clear removes the selection')
+
+    // M-C: more same-name files than one page load with show more; each row names its folder.
+    await input.fill('index.html')
+    await dialog.getByText('first 50 of 120.', { exact: true }).waitFor()
+    const options = page.locator('[role=option]')
+    assert.equal(await options.count(), 51)
+    assert.equal(await options.nth(7).locator('.choice-hint').textContent(), '\u2066artifacts › web-7\u2069')
+    await page.getByRole('option', { name: /^show more/ }).click()
+    await dialog.getByText('first 100 of 120.', { exact: true }).waitFor()
+    // Over 100 rows the list is virtual: scroll to its end, as a reader would.
+    const bottom = () => page.locator('.choice-virtual').evaluate(list => { list.scrollTop = list.scrollHeight })
+    await bottom()
+    await page.getByRole('option', { name: /^show more/ }).click()
+    await dialog.getByText('120 files match.').waitFor()
+    await bottom()
+    await page.getByRole('option', { name: /web-119/ }).click()
+    assert.equal(await input.inputValue(), 'index.html')
+    // M-A: typing the chosen file's exact name searches (its results are cached: they show at once) and Enter picks a match.
+    await input.click()
+    await input.press('ControlOrMeta+a')
+    await input.press('Backspace')
+    await input.pressSequentially('index.html')
+    assert.equal(await status.textContent(), '120 files match.', 'a cached query shows its results at once')
+    await input.press('Enter')
+    assert.equal(await input.inputValue(), 'index.html')
+    assert.equal(await page.locator('[role=option]').count(), 0, 'Enter picks and closes the list')
+    // M-B: Escape with the list open closes it and names the choice; with the list closed it closes the dialog, keeping the draft.
+    await input.click()
+    await input.pressSequentially('x')
+    await input.press('Escape')
+    assert.equal(await input.inputValue(), 'index.html')
+    await input.press('Escape')
+    await dialog.waitFor({ state: 'hidden' })
+    await page.getByRole('button', { name: 'resume draft', exact: true }).click()
+    assert.equal(await input.inputValue(), 'index.html')
+    assert.equal(await dialog.locator('button[type=submit]').isEnabled(), true, 'the kept draft keeps its file')
+    // A failed search says so in the list and below the field, with retry; never endless searching.
+    await input.click()
+    await input.press('ControlOrMeta+a')
+    await input.pressSequentially('down')
+    await page.getByText('could not load files.').waitFor()
+    await dialog.locator('.publication-picker [role=alert]').waitFor()
+    assert.equal(await input.inputValue(), 'down')
     assert.deepEqual(errors, [])
-    console.log(`${engine}: no stale pick before results, blur names the selection, selection listed and clearable`)
+    console.log(`${engine}: no stale pick, blur and Escape name the selection, exact name searches, show more, failure shown`)
     await page.close()
   } finally { await browser.close() }
 }
