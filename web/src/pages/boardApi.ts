@@ -13,7 +13,7 @@ export type Operation = MoveIntent | { op: 'add'; element: CanonicalElement } | 
 export type Change = { id: string; expected_revision: number | null; current_revision: number | null }
 export type HistoryItem = { operation_id: string; cursor: number; board_revision: number; actor: Actor; summary: string; occurred_at: string; touched_ids: string[]; can_undo: boolean }
 export type Delta = { type: 'delta'; cursor: number; board_revision: number; operation_id: string; elements: Map<string, CanonicalElement | null>; revisions: Map<string, number>; created_ids: string[]; moves: Move[] }
-export type WatchEvent = Delta | { type: 'snapshot'; cursor: number; presence: Presence[] } | { type: 'presence'; remove: boolean; generation: number; presence: Presence }
+export type WatchEvent = Delta | { type: 'snapshot'; cursor: number; title: string; presence: Presence[] } | { type: 'title'; title: string } | { type: 'presence'; remove: boolean; generation: number; presence: Presence }
 
 const invalid = (): never => { throw new Error('board returned an invalid response') }
 const obj = (v: unknown): RecordValue => v && typeof v === 'object' && !Array.isArray(v) ? v as RecordValue : invalid()
@@ -62,7 +62,8 @@ export function parseScene(v: unknown, board: string): Scene {
 }
 export function parseWatchEvent(type: string, raw: unknown, rawId: string): WatchEvent {
   const r = obj(raw)
-  if (type === 'snapshot') return { type, cursor: integer(r.cursor), presence: peers(r.presence) }
+  if (type === 'snapshot') return { type, cursor: integer(r.cursor), title: str(r.title), presence: peers(r.presence) }
+  if (type === 'title') return { type, title: str(r.title) }
   if (type === 'presence' && (r.kind === 'upsert' || r.kind === 'remove')) return { type, remove: r.kind === 'remove', generation: revision(r.generation), presence: presence(r.presence) }
   if (type !== 'delta' || !/^[1-9]\d*$/.test(rawId)) return invalid()
   const elements = new Map(Object.entries(obj(r.elements)).map(([key, value]) => [id(key), nullable(value, parseElement)]))
@@ -118,6 +119,7 @@ export const purgeBoard = (board: string) => send(trashUrl(board), 'DELETE')
 export const listTrash = (limit = 50, offset = 0, signal?: AbortSignal) => json(`/board/api/trash?limit=${limit}&offset=${offset}`, signal, v => { const r = obj(v); return { items: array(r.items, trashed), total: integer(r.total), offset: integer(r.offset) } })
 // A board moved to trash answers every per-board route with this code.
 export const isTrashed = (e: unknown) => e instanceof BoardFailure && e.code === 'board_trashed'
+export const renameBoard = (board: string, title: string) => json(boardUrl(board), undefined, summary, { title }, 'PATCH')
 export const getScene = (board: string, signal: AbortSignal) => json(`${boardUrl(board)}/scene`, signal, v => parseScene(v, board))
 export const createPresence = (board: string, signal: AbortSignal) => json(`${boardUrl(board)}/presence`, signal, v => { const r = obj(v); const session = presence(r.presence); if (id(r.presence_id) !== session.presence_id) return invalid(); return { session, cursor: integer(r.cursor) } }, { status: 'editing' })
 export const updatePresence = (board: string, p: string, focus: string[], target: Presence['target'], signal: AbortSignal) => json(presenceUrl(board, p), signal, presence, { status: 'editing', focus, target }, 'PATCH')

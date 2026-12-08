@@ -41,7 +41,7 @@ class Payload(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
-class BoardCreate(Payload):
+class BoardTitle(Payload):
     title: Title
 
     @field_validator("title")

@@ -258,6 +258,7 @@ export class BoardSession {
           if (frame.type === 'snapshot') {
             if (attached) throw new Error('unexpected watch snapshot')
             attached = true
+            this.publish({ title: frame.title })
             this.replacePeers(frame.presence)
             if (fresh) {
               this.reading = true
@@ -266,7 +267,8 @@ export class BoardSession {
             elapsed = 0; latency = 200
           } else {
             if (!attached) throw new Error('watch did not attach')
-            if (frame.type === 'presence') {
+            if (frame.type === 'title') this.publish({ title: frame.title })
+            else if (frame.type === 'presence') {
               const id = frame.presence.presence_id
               if (frame.generation <= (this.generation.get(id) ?? 0)) return
               this.generation.set(id, frame.generation)
@@ -404,6 +406,19 @@ export class BoardSession {
       this.sentPresence = metadata
       void api.updatePresence(this.board, p, this.focus, this.target, signal).catch(() => {})
     }, 100)
+  }
+  rename = async (title: string) => {
+    const previous = this.state.title
+    this.publish({ title })
+    try {
+      const saved = (await api.renameBoard(this.board, title)).title
+      if (this.state.title === title) this.publish({ title: saved }) // a newer title (a live frame) wins over a slow reply
+    }
+    catch (e) {
+      if (this.state.title === title) this.publish({ title: previous })
+      // A board in trash refuses the rename: the editor shows the one trashed state, not a rename error.
+      if (!this.trashed(e)) throw e
+    }
   }
   notice = (issue: string) => this.publish({ issue })
   dismiss = () => this.publish({ issue: undefined })

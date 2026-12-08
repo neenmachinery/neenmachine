@@ -18,8 +18,35 @@
 .board-title { flex: 1; min-width: 0; }
 .board-back { flex: none; }
 .board-actions { display: flex; align-items: center; gap: 8px; }
-.board-title h1 { overflow: hidden; margin: 0; font-size: 14px; line-height: 1.3; text-overflow: ellipsis; white-space: nowrap; }
-.board-title p { display: flex; gap: 8px; min-width: 0; margin: 1px 0 0; color: var(--muted); font-size: 12px; }
+/* The rename control and the status line fill the 44px of the old title row; the ring sits inside the control. */
+.board-title h1 { display: flex; min-width: 0; margin: 0; font-size: 14px; line-height: 1.3; }
+.board-editor .board-title-button.button.ghost {
+  display: flex; gap: 6px; height: 28px; min-height: 0; max-width: 100%; color: var(--fg); font-weight: inherit; text-align: left;
+}
+.board-title-button:focus-visible { outline-offset: -2px; }
+.board-title-input:focus-visible { outline-offset: -1px; }
+.board-title-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-title-button .icon { display: none; width: 14px; height: 14px; color: var(--faint); }
+.board-title-input { width: min(100%, 40ch); padding: 0 10px; font-weight: inherit; }
+.board-title-button.button, .board-title-input { font-size: 14px; }
+@media (hover: hover) { .board-editor .board-title-button.button.ghost:hover { background: var(--bg-selected); } }
+@media (pointer: coarse) {
+  .board-title-button.button, .board-title-input { font-size: 16px; }
+  /* On touch the 28px control keeps a 44px hit area, and a pencil says it can be renamed. */
+  .board-title-button::after { position: absolute; inset: -9px 0; content: ""; }
+  .board-editor .board-title-button.button.ghost { position: relative; }
+  .board-title-button .icon { display: block; }
+  /* The 44px field takes the whole title row while it is open. */
+  .board-title:has(.board-title-input) > p[role=status] { display: none; }
+}
+/* Over the canvas below the header and any recovery banner, so showing it moves nothing; presses pass through to the
+   canvas controls under it. */
+.board-notices { position: relative; z-index: 6; flex: none; height: 0; }
+.board-title-error {
+  position: absolute; top: 4px; left: 12px; box-sizing: border-box; max-width: min(48ch, calc(100% - 24px)); margin: 0; padding: 4px 8px;
+  border: 1px solid var(--line-control); border-radius: 4px; background: var(--bg-pop); color: var(--red); font-size: 12px; pointer-events: none;
+}
+.board-title p[role=status] { display: flex; gap: 8px; min-width: 0; margin: 2px 0 0; padding-left: 11px; color: var(--muted); font-size: 12px; line-height: 14px; }
 .board-connection { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .board-connection::before { display: inline-block; width: 6px; height: 6px; margin: 0 5px 1px 0; border-radius: 50%; background: var(--yellow); content: ""; }
 .board-connection.live::before { background: var(--green); }
@@ -103,6 +130,8 @@
   .board-canvas .excalidraw .App-menu_bottom { right: auto; bottom: calc(14px + env(safe-area-inset-bottom)); left: 156px; width: auto; }
   .board-zoom { top: 8px; bottom: auto; left: 8px; }
   .board-minimap { top: 8px; right: 8px; width: 88px; height: 60px; }
+  /* Notices sit below the zoom island and the minimap (both 8px from the top), not over them. */
+  .board-title-error { top: 76px; left: 8px; max-width: calc(100% - 16px); }
 }
 @media (prefers-reduced-motion: reduce) {
   .board-editor *, .board-history-sheet *, .board-image-dialog * { animation-duration: 0s !important; transition-duration: 0s !important; }

@@ -51,7 +51,7 @@ def assert_trashed(response, board_id):
     assert response.status_code == 410, response.text
     assert response.json() == {
         "code": "board_trashed",
-        "detail": f"board {board_id} is in trash; restore it at /board?view=trash.",
+        "detail": f"board {board_id} is in trash; restore it at /board/trash.",
     }
 
 
@@ -91,6 +91,7 @@ def test_trash_hides_board_and_restore_keeps_revision_and_history(client):
             f"{path}/presence/{presence_id}", json={"status": "y"}, headers=AGENT
         ),
         client.get(f"{path}/watch?after=0&presence_id={presence_id}", headers=AGENT),
+        client.patch(path, json={"title": "renamed in trash"}),
         client.delete(path),
     ):
         assert_trashed(response, board)
@@ -214,7 +215,7 @@ async def test_open_watch_ends_with_board_trashed_and_presence_drops(anyio_backe
                 "data": {
                     "status": 410,
                     "code": "board_trashed",
-                    "detail": f"board {board} is in trash; restore it at /board?view=trash.",
+                    "detail": f"board {board} is in trash; restore it at /board/trash.",
                 },
             }
             assert await asyncio.wait_for(take(), 3) == ""

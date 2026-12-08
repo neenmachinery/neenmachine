@@ -3,7 +3,7 @@ import { mock } from 'node:test'
 import type { AppState } from '@excalidraw/excalidraw/types'
 import { classifyScene, closure, elbowNotice, imageNotice, invalidSceneNotice, linkNotice, parseElement } from '../src/boardScene'
 import { parseScene, parseWatchEvent, renderPng, type Delta } from '../src/pages/boardApi'
-import { advance, browserOperations, draftAgainst } from '../src/pages/boardSession'
+import { advance, BoardSession, browserOperations, draftAgainst } from '../src/pages/boardSession'
 
 const mark = (id: string, x = 100) => parseElement({ id, type: 'rectangle', x, y: 100, width: 80, height: 60, angle: 0, strokeColor: '#1e1e1e', backgroundColor: 'transparent', fillStyle: 'solid', strokeWidth: 2, strokeStyle: 'solid', roughness: 0, opacity: 100, groupIds: [], frameId: null, roundness: null, seed: 145, boundElements: null, locked: false })
 const elements = (...items: ReturnType<typeof mark>[]) => new Map(items.map(e => [e.id, e]))
@@ -69,7 +69,8 @@ test('wire rejects partial deltas and malformed canonical snapshots before integ
   expect(() => delta({ element_revisions: {} })).toThrow()
   expect(() => delta({ created_ids: ['a'] })).toThrow()
   expect(() => delta({}, '9007199254740992')).toThrow()
-  expect(parseWatchEvent('snapshot', { cursor: 55, presence: [] }, '')).toEqual({ type: 'snapshot', cursor: 55, presence: [] })
+  expect(parseWatchEvent('snapshot', { cursor: 55, title: 'test board', presence: [] }, '')).toEqual({ type: 'snapshot', cursor: 55, title: 'test board', presence: [] })
+  expect(parseWatchEvent('title', { title: 'renamed' }, '')).toEqual({ type: 'title', title: 'renamed' })
   const peers = ['one', 'two'].map(presence_id => ({ presence_id, actor: human, status: 'editing', connected: true, focus: [], target: null }))
   expect(parseScene({ ...head, presence: peers }, 'board').presence.map(p => p.presence_id)).toEqual(['one', 'two'])
 })
@@ -173,6 +174,35 @@ test('PNG requires a revision-paired response before exposing the blob', async (
   } finally { globalThis.fetch = fetchOriginal }
 })
 
+test('a slow rename reply does not overwrite a newer remote title', async () => {
+  const originalFetch = globalThis.fetch
+  let reply!: () => void
+  const session = new BoardSession('board', input => [...input ?? []])
+  globalThis.fetch = Object.assign(() => new Promise<Response>(resolve => {
+    reply = () => resolve(Response.json({ id: 'board', title: 'mine', revision: 2, updated_at: head.updated_at }))
+  }), { preconnect: originalFetch.preconnect }) as typeof fetch
+  try {
+    const renamed = session.rename('mine')
+    expect(session.getSnapshot().title).toBe('mine')
+    // the watch stream delivers a newer rename from another client before this reply
+    ;(session as unknown as { publish(patch: { title: string }): void }).publish({ title: 'theirs' })
+    reply()
+    await renamed
+    expect(session.getSnapshot().title).toBe('theirs')
+  } finally { globalThis.fetch = originalFetch }
+})
+
+test('a rename refused because the board is in trash ends in the trashed state, not a rename error', async () => {
+  const originalFetch = globalThis.fetch
+  const session = new BoardSession('board', input => [...input ?? []])
+  globalThis.fetch = Object.assign(async () => Response.json({ code: 'board_trashed', detail: 'board is in trash' }, { status: 410 }),
+    { preconnect: originalFetch.preconnect }) as typeof fetch
+  try {
+    await session.rename('mine')
+    expect(session.getSnapshot().transport).toBe('trashed')
+  } finally { globalThis.fetch = originalFetch }
+})
+
 test('attached scene absorbs a queued existing delta exactly once, then reconnect uses only the fully integrated cursor', async () => {
   const { BoardSession } = await import('../src/pages/boardSession')
   const originalFetch = globalThis.fetch
@@ -201,7 +231,7 @@ test('attached scene absorbs a queued existing delta exactly once, then reconnec
       watches++
       return new Response(new ReadableStream({ start(controller) {
         attached = controller
-        send(controller, `event: snapshot\ndata: {"cursor":${watches === 1 ? 10 : 30},"presence":[]}\n\n`)
+        send(controller, `event: snapshot\ndata: {"cursor":${watches === 1 ? 10 : 30},"title":"test board","presence":[]}\n\n`)
         if (watches > 1) send(controller, frame(30, 4, 130) + frame(90, 5, 140))
       } }), { headers: { 'Content-Type': 'text/event-stream' } })
     }
@@ -259,7 +289,7 @@ test('watch activity renews the deadline; a silent stream aborts once and a new 
       return new Response(new ReadableStream({
         start(controller) {
           attached = controller
-          send(`event: snapshot\ndata: {"cursor":${id === 'before' ? 10 : 20},"presence":[]}\n\n`)
+          send(`event: snapshot\ndata: {"cursor":${id === 'before' ? 10 : 20},"title":"test board","presence":[]}\n\n`)
         },
         cancel() { cancels++ },
       }), { headers: { 'Content-Type': 'text/event-stream' } })
@@ -329,7 +359,7 @@ for (const [name, ends, transport] of [
       const end = ends[watches++]
       if (typeof end === 'number') return Response.json({ code: 'board_trashed', detail: 'board is in trash' }, { status: end })
       return new Response(new ReadableStream({ start(controller) {
-        controller.enqueue(new TextEncoder().encode('event: snapshot\ndata: {"cursor":10,"presence":[]}\n\n'))
+        controller.enqueue(new TextEncoder().encode('event: snapshot\ndata: {"cursor":10,"title":"test board","presence":[]}\n\n'))
         setTimeout(() => { if (end) controller.enqueue(new TextEncoder().encode(end)); controller.close() }, 20)
       } }), { headers: { 'Content-Type': 'text/event-stream' } })
     }
@@ -366,7 +396,7 @@ test('flush saves a pending draft at once and resolves when the server holds it'
     }
     if (path.startsWith('/watch?')) return new Response(new ReadableStream({ start(controller) {
       attached = controller
-      controller.enqueue(new TextEncoder().encode('event: snapshot\ndata: {"cursor":10,"presence":[]}\n\n'))
+      controller.enqueue(new TextEncoder().encode('event: snapshot\ndata: {"cursor":10,"title":"test board","presence":[]}\n\n'))
     } }), { headers: { 'Content-Type': 'text/event-stream' } })
     return Response.json(peer)
   }, { preconnect: originalFetch.preconnect }) as typeof fetch

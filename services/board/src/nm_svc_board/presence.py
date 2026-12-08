@@ -28,6 +28,7 @@ def _expired():
 class Watch:
     wake: Event
     events: deque = field(default_factory=deque)
+    title: str | None = None  # latest unsent rename; only the newest title matters
     done: bool = False
     error: BoardError | None = None  # why the server ended this watch; its last frame
 

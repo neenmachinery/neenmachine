@@ -3,13 +3,14 @@ import type { Collaborator, ExcalidrawImperativeAPI, ExcalidrawProps, SocketId }
 import type { ExcalidrawElement } from '@excalidraw/excalidraw/element/types'
 import '@excalidraw/excalidraw/index.css'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { createPortal } from 'react-dom'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { boardBlockedChords, shortcuts } from '../shortcuts'
 import { classifyScene, elbowNotice, imageNotice, invalidSceneNotice, linkNotice } from '../boardScene'
 import { Dialog, openDialog } from '../Dialog'
 import { ListMore, ListRows } from '../ListDetail'
-import { Button, PageState } from '../ui'
-import { renderPng, type Change } from './boardApi'
+import { composing, Button, Icon, PageState } from '../ui'
+import { BoardFailure, renderPng, type Change } from './boardApi'
 import { BoardSession } from './boardSession'
 import { boardTrashPath, moveBoardToTrash } from './boardTrash'
 import { notice } from '../notice'
@@ -39,6 +40,75 @@ function transferIssue(data: DataTransfer | null | undefined) {
     if (template.content.querySelector('img[src], svg, picture')) return imageNotice
     if (template.content.querySelector('a[href]')) return linkNotice
   }
+}
+
+const TITLE_LIMIT = 200 // the board service's limit, counted in characters like Python's len()
+// The service strips Unicode White_Space (pydantic), which differs from String.trim() on U+0085 and U+FEFF.
+const trimTitle = (name: string) => name.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '')
+
+// Inline rename: Enter or a press anywhere else saves, Escape cancels. The title updates at once and rolls back on
+// failure. A failed or invalid name is never lost: a press outside an invalid field closes it, and the field opens
+// with that name again. Errors show in `notices`, below the header and any recovery banner, and let presses through.
+function BoardTitle({ title, rename, notices }: { title: string; rename: (title: string) => Promise<void>; notices: HTMLElement | null }) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const [tried, setTried] = useState(false)
+  const [failure, setFailure] = useState<string | null>(null)
+  const kept = useRef<string | null>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const field = useRef<HTMLInputElement>(null)
+  const refocus = useRef(false)
+  const editing = useRef(false)
+  const open = draft !== null
+  useLayoutEffect(() => { if (!open && refocus.current) { refocus.current = false; trigger.current?.focus() } }, [open])
+  // Excalidraw keeps focus on a canvas press (touch above all), so any press outside the field leaves it. Any press
+  // dismisses a failure; the press still reaches what is under the message.
+  useEffect(() => {
+    if (!open && !failure) return
+    const press = (event: PointerEvent) => {
+      const target = event.target instanceof Element ? event.target : null
+      if (open) { if (!field.current?.contains(target)) field.current?.blur() }
+      else setFailure(null)
+    }
+    document.addEventListener('pointerdown', press, true)
+    return () => document.removeEventListener('pointerdown', press, true)
+  }, [open, failure])
+  const length = draft === null ? 0 : [...trimTitle(draft)].length
+  const valid = length > 0 && length <= TITLE_LIMIT
+  const invalid = draft !== null && (length > TITLE_LIMIT || (tried && !length))
+  const message = invalid ? (length ? `a name can have up to ${TITLE_LIMIT} characters; this one has ${length}. shorten it to save.` : 'a board needs a name.')
+    : !failure ? null
+    : `the name was not saved (${failure}). select the title to try again.`
+  const close = (focusTitle: boolean) => { editing.current = false; refocus.current = focusTitle; setTried(false); setDraft(null) }
+  const save = (focusTitle: boolean) => {
+    if (!editing.current || draft === null) return
+    if (!valid) { setTried(true); return }
+    const next = trimTitle(draft)
+    kept.current = null
+    close(focusTitle)
+    if (next !== title) rename(next).catch(e => {
+      kept.current = next
+      setFailure(e instanceof BoardFailure ? e.message.replace(/\.$/, '') : 'no connection')
+    })
+  }
+  const leave = () => {
+    if (!editing.current || draft === null) return
+    if (valid) save(false)
+    else { kept.current = draft; close(false) }
+  }
+  const error = message && notices && createPortal(<p id="board-title-error" className="board-title-error" role="alert">{message}</p>, notices)
+  if (draft !== null) return <><h1 aria-label={title}><input ref={field} className="input board-title-input" aria-label="board title" autoFocus value={draft}
+    aria-invalid={invalid || undefined} aria-describedby={message ? 'board-title-error' : undefined}
+    onFocus={event => event.currentTarget.select()} onChange={event => setDraft(event.target.value)} onBlur={leave}
+    onKeyDown={event => {
+      if (composing(event) || (event.key !== 'Enter' && event.key !== 'Escape')) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (event.key === 'Enter') save(true)
+      else { kept.current = null; close(true) }
+    }} /></h1>{error}</>
+  return <><h1 aria-label={title}><button type="button" ref={trigger} className="button ghost board-title-button" title={title} aria-label="rename board"
+    aria-describedby={message ? 'board-title-error' : undefined}
+    onClick={() => { editing.current = true; setFailure(null); setTried(kept.current !== null); setDraft(kept.current ?? title) }}><span className="board-title-text">{title}</span><Icon name="edit" /></button></h1>{error}</>
 }
 
 export function Component() {
@@ -85,6 +155,7 @@ function BoardEditor({ id }: { id: string }) {
   const view = useSyncExternalStore(session.subscribe, session.getSnapshot)
   const dark = useDark()
   const [panel, setPanel] = useState<'history' | 'image' | null>(null)
+  const [notices, setNotices] = useState<HTMLElement | null>(null)
   const editor = useRef<ExcalidrawImperativeAPI>(null)
   const dismissButton = useRef<HTMLButtonElement>(null)
   const feedbackOrigin = useRef<HTMLElement | null>(null)
@@ -181,7 +252,7 @@ function BoardEditor({ id }: { id: string }) {
     <title>{`${view.title} · board · neenmachine`}</title>
     <header className="board-bar">
       <Link className="button ghost board-back" to="/board" aria-label="back to boards"><span aria-hidden="true">←</span><span className="board-back-label">boards</span></Link>
-      <div className="board-title"><h1 title={view.title}>{view.title}</h1><p role="status"><span className={`board-connection ${view.transport}`}>{view.transport === 'resync' ? 'refresh required' : view.transport}</span><span>{view.saving ? 'saving…' : view.dirty ? 'draft unsaved' : `revision ${view.revision}`}</span></p></div>
+      <div className="board-title"><BoardTitle title={view.title} rename={session.rename} notices={notices} /><p role="status"><span className={`board-connection ${view.transport}`}>{view.transport === 'resync' ? 'refresh required' : view.transport}</span><span>{view.saving ? 'saving…' : view.dirty ? 'draft unsaved' : `revision ${view.revision}`}</span></p></div>
       <div className="board-actions">
         {view.peers.length > 0 && <details className="board-peers"><summary>{view.peers.length} here</summary><ul>{view.peers.map(peer => <li key={peer.presence_id}>{peer.actor.name} · {peer.presence_id.slice(-4)} · {peer.connected ? peer.status : 'reconnecting'}</li>)}</ul></details>}
         <button className="button" onClick={event => openDialog(event, () => { setPanel('history'); void session.showHistory(true) })}>history</button>
@@ -199,6 +270,7 @@ function BoardEditor({ id }: { id: string }) {
         <button className="button" disabled={view.saving} title="discard unsaved board changes" onClick={() => session.recover('reload')}>reload and discard draft</button>
       </div>
     </section> : (view.issue || view.transport === 'resync' || view.transport === 'disconnected') && <section className="board-recovery"><p role="alert">{view.issue ?? 'live updates disconnected; draft stays here'}</p><div className="board-actions">{view.transport === 'resync' || view.transport === 'disconnected' ? <button className="button" onClick={session.reconnect}>reconnect</button> : view.dirty ? <button className="button" onClick={session.retry}>retry</button> : <button className="button" data-prevent-outside-click={blockedNotice ? true : undefined} ref={blockedNotice ? dismissButton : undefined} tabIndex={blockedNotice ? 0 : undefined} onClick={blockedNotice ? dismissBlockedNotice : session.dismiss}>dismiss</button>}</div></section>}
+    <div className="board-notices" ref={setNotices} />
     <section className="board-canvas" aria-label="board canvas" onPointerUpCapture={() => session.setGesture(false)} onPointerCancelCapture={() => session.setGesture(false)} onPointerLeave={() => session.point(null)} onClickCapture={event => {
       if (!(event.target instanceof Element)) return
       // Excalidraw 0.18.1 does not offer a public action veto for these controls.
