@@ -1,5 +1,5 @@
 import { type InfiniteData, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { type ChoiceOption, Combobox, Glyph } from '../ui'
 import { type Crumb, type Listing, list, pageSize } from './artifactsApi'
 import { failure } from './artifactCommands'
@@ -90,6 +90,13 @@ function ArtifactSearch({ source, onSource }: { source?: Crumb; onSource: (sourc
   const options: ChoiceOption[] = view.hits.map(({ id, name, path }) => ({ value: id, label: name, hint: path }))
   if (view.more) options.push({ value: more, action: true, label: query.isFetchingNextPage ? 'loading more…' : view.moreError ? 'retry show more' : 'show more', hint: view.moreError })
   if (failed) options.push({ value: retry, action: true, label: 'retry files', hint: field.error })
+  // Show more adds rows where it was: the first new row comes into view (a file row is taller than the action row).
+  const moreFrom = useRef<number>(undefined)
+  useLayoutEffect(() => {
+    if (moreFrom.current === undefined || view.hits.length <= moreFrom.current) return
+    document.querySelectorAll('.publication-files [role=option]')[moreFrom.current]?.scrollIntoView({ block: 'nearest' })
+    moreFrom.current = undefined
+  }, [view.hits.length])
   function again() {
     send({ type: 'retry' })
     void query.refetch()
@@ -123,7 +130,10 @@ function ArtifactSearch({ source, onSource }: { source?: Crumb; onSource: (sourc
         if (id !== more && id !== retry) return send({ type: 'pick', id })
         details.cancel()
         if (id === retry) again()
-        else if (!query.isFetchingNextPage) void query.fetchNextPage()
+        else if (!query.isFetchingNextPage) {
+          moreFrom.current = view.hits.length
+          void query.fetchNextPage()
+        }
       }}
       onClear={field.selected && (() => send({ type: 'clear' }))} />
     {/* An open list shows the failure and its retry as a row, so it never covers them here. */}
