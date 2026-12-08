@@ -37,8 +37,10 @@ test('pageFilters: every selection and query keeps the same options, with counts
     ['shelf: `all` first, kinds in fixed order, tags by count then name', base, {
       kinds: ['', 'video', 'lesson', 'explainer', 'interactive', 'report'],
       tags: ['', 'math', 'graphs', 'ops', 'algebra', 'storage', 'web', 'databases', 'sqlite', 'testing', 'typography', 'zines'] }],
-    ['one kind: no kind menu; a tag on 2 of 3 pages gets an option', at([page('a', 'lesson', ['x']), page('b', 'lesson', ['x']), page('c', 'lesson', [])]),
-      { kinds: [], tags: ['', 'x'] }],
+    ['one kind: no kind menu; tags on 2 of 4 pages get options', at([page('a', 'lesson', ['x', 'y']), page('b', 'lesson', ['x', 'y']), page('c', 'lesson', []), page('d', 'lesson', [])]),
+      { kinds: [], tags: ['', 'x', 'y'] }],
+    ['a single qualifying tag is no choice: no tags menu', at([page('a', 'lesson', ['x']), page('b', 'lesson', ['x']), page('c', 'lesson', [])]),
+      { kinds: [], tags: [] }],
     ['two kinds: the kind menu shows; no shared tag: no tags menu', at([page('a', 'lesson', []), page('b', 'report', [])]), { kinds: ['', 'lesson', 'report'], tags: [] }],
     ['a linked kind no page has filters nothing and adds no option', at([page('a', 'lesson', []), page('b', 'report', [])], '', 'video'),
       { kinds: ['', 'lesson', 'report'], kind: '' }],

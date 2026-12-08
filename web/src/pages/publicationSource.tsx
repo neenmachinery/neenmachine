@@ -14,21 +14,24 @@ export function PublicationFile({ file, previous, onFile, disabled }: {
 }) {
   const input = useRef<HTMLInputElement>(null)
   const [error, setError] = useState('')
-  function choose(files: FileList | null) {
+  async function choose(files: FileList | null) {
     if (!files?.length) return
-    if (files.length !== 1 || !publishable(files[0].name)) return setError('choose one HTML or ZIP file.')
+    const [chosen] = files
+    if (files.length !== 1 || !publishable(chosen.name)) return setError('choose one HTML or ZIP file.')
+    // A blank HTML file would publish a blank page; say so here, at the source (the server refuses it too).
+    if (/\.html?$/i.test(chosen.name) && chosen.size < 65536 && !(await chosen.text()).trim()) return setError(`${chosen.name} is empty. choose a file with content.`)
     setError('')
-    onFile(files[0])
+    onFile(chosen)
   }
   return <>
     <input hidden ref={input} type="file" accept=".html,.htm,.zip" disabled={disabled} onChange={event => {
-      choose(event.currentTarget.files)
-      event.currentTarget.value = ''
+      const input = event.currentTarget
+      void choose(input.files).finally(() => { input.value = '' })
     }} />
     <button type="button" className="button publication-drop" disabled={disabled} onClick={() => input.current?.click()}
       onDragOver={event => event.preventDefault()} onDrop={event => {
         event.preventDefault()
-        if (!disabled) choose(event.dataTransfer.files)
+        if (!disabled) void choose(event.dataTransfer.files)
       }}><Glyph name="upload" />{file ? 'choose a different file' : 'choose an HTML or ZIP file'}</button>
     {error && <p className="form-error" role="alert">{error}</p>}
     {file ? <p className="publication-file" role="status"><Glyph name="html" /><strong>{file.name}</strong><span className="muted">selected</span></p>

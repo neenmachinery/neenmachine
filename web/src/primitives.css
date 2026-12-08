@@ -52,7 +52,8 @@
   content: ''; position: absolute; inset: 6px 0; z-index: -1; border: 1px solid var(--line-control);
   border-radius: var(--radius-control); background: var(--bg);
 }
-.choice-trigger:focus-visible, .choice-input:focus-visible, .choice-input-trigger:focus-visible, .choice-box:focus-visible {
+/* A Select trigger's ring is on its drawn box (::before), not its larger hit area; on touch the trigger is the box. */
+.choice-trigger:focus-visible::before, .choice-input:focus-visible, .choice-input-trigger:focus-visible, .choice-box:focus-visible {
   outline: var(--focus-ring-width) solid var(--accent); outline-offset: var(--focus-ring-offset);
 }
 .choice-trigger[data-disabled], .choice-input-group[data-disabled], .choice-box[data-disabled], .choice-option[data-disabled] { color: var(--faint); cursor: not-allowed; }
@@ -139,6 +140,7 @@
   .choice-trigger, .choice-input-group, .choice-option, .choice-check-label { min-width: var(--target-coarse); min-height: var(--target-coarse); }
   .choice-trigger { padding-block: 0; border: 1px solid var(--line-control); background: var(--bg); }
   .choice-trigger::before { display: none; }
+  .choice-trigger:focus-visible { outline: var(--focus-ring-width) solid var(--accent); outline-offset: var(--focus-ring-offset); }
   .choice-popup > .choice-list { --choice-rows: calc(7.5 * var(--target-coarse) + 8px); }
   .choice-input { padding-right: var(--target-coarse); }
   .choice-input { height: var(--target-coarse); font-size: 16px; }

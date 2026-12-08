@@ -11,12 +11,12 @@ export type PageFilters = {
   items: PublishedPage[]
   // The kind menu: `all kinds` first, then each kind in a fixed order. Empty (no menu) when the library has < 2 kinds.
   kinds: FilterChoice[]
-  // The tags menu: `all tags` first, then the tags on at least two pages, most used first. Empty (no menu) when no
-  // tag qualifies and none is active.
+  // The tags menu: `all tags` first, then the tags on at least two pages, most used first. Empty (no menu) when fewer
+  // than two tags qualify and none is active (one tag is no choice).
   tagMenu: FilterChoice[]
 }
 
-export const matchesSearch = (page: PublishedPage, query: string) => {
+const matchesSearch = (page: PublishedPage, query: string) => {
   const needle = query.trim().toLowerCase()
   return [page.title, page.subtitle ?? '', ...page.tags].some(text => text.toLowerCase().includes(needle))
 }
@@ -49,6 +49,6 @@ export function pageFilters(library: PublishedPage[], { query, kind: kindParam, 
     kind, tag,
     items: searched.filter(page => ofKind(page) && withTag(page)),
     kinds: libraryKinds.length >= 2 ? (['', ...libraryKinds] as const).map(kindChoice) : [],
-    tagMenu: tags.length ? [tagChoice(''), ...tags.map(tagChoice)] : [],
+    tagMenu: tags.length >= 2 || tag ? [tagChoice(''), ...tags.map(tagChoice)] : [],
   }
 }

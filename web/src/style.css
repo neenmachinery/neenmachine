@@ -392,7 +392,9 @@ dd { margin: 0; }
   .sidebar nav { display: none; }
   .revision { display: none; }
   .content > main { padding: 16px 16px 48px; }
-  :root { --gutter: 16px; }
+  /* The top bar (4px padding each side, a target-high row, a 1px rule) and the page's header or reader bar below it:
+     phone notices start under both, so they never cover a header action. */
+  :root { --gutter: 16px; --phone-bars: calc(env(safe-area-inset-top) + 9px + var(--target) + var(--header-height)); }
   /* Phone: only failed sources stay in the header. */
   .poll-status span:not(:has(.failed)) { display: none; }
   .filter-bar .search-field { flex: 1 1 100%; margin-left: 0; order: -1; }
@@ -1489,7 +1491,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .pages-toolbar-row .search-field { flex: 1; min-width: 0; max-width: 16rem; }
 /* The filter row: the kind and tags menus, one fixed row at every width (kept empty while loading). The trigger shows
    the active value; its name stays for screen readers. */
-.pages-filter-row { display: grid; grid-template-columns: repeat(2, minmax(0, 12rem)); gap: 8px; min-height: var(--target-pointer); }
+/* 13rem fits a kind option with a three-digit count, so the list keeps its trigger's width. */
+.pages-filter-row { display: grid; grid-template-columns: repeat(2, minmax(0, 13rem)); gap: 8px; min-height: var(--target-pointer); }
 .pages-filter-select .choice-trigger { width: 100%; }
 .pages-filter-select .choice-trigger-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .pages-filter-select .choice-value { flex: 1; text-align: start; }
@@ -1521,7 +1524,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 /* Loading: the shelf's shape in quiet blocks, so the cards do not jump in. */
 .page-skeleton i { display: block; width: 70%; height: 10px; margin-top: 6px; border-radius: var(--radius-control); background: var(--line-soft); }
 .page-skeleton i + i { width: 45%; }
-.page-skeleton .row { align-items: center; gap: 16px; min-height: var(--target-pointer); padding-inline: var(--gutter); }
+.page-skeleton .row { align-items: center; gap: 16px; min-height: var(--row-height); padding-inline: var(--gutter); }
 .page-skeleton .row i { margin: 0; }
 .page-card-title { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
 .page-card-subtitle { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--muted); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
@@ -1537,6 +1540,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .page-card:hover .page-card-title { text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: .2em; }
 }
 .page-rows { padding-top: 4px; border-top: 1px solid var(--line-soft); }
+.pages-count { margin: 0; padding: 0 var(--gutter) 8px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.pages-count:empty { padding: 0; }
 .pages .row > a { min-height: var(--row-height); }
 .page-rows .row-title { flex: 0 1 auto; }
 .page-row-subtitle { flex: 1 1 0; min-width: 0; overflow: hidden; color: var(--muted); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
@@ -1553,7 +1558,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 }
 @media (pointer: coarse) {
   .pages-filter-row { min-height: var(--target-coarse); }
-  .pages .row > a { min-height: var(--target-coarse); }
+  :is(.pages .row > a, .page-skeleton .row) { min-height: var(--target-coarse); }
 }
 @media (prefers-color-scheme: dark) {
   .page-cover[data-kind="video"] { --kind-tone: #fb923c; }

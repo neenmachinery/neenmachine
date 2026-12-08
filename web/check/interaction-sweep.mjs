@@ -288,7 +288,9 @@ async function checkDismiss(page, dialog, opener, initial, matrix, outside = fal
     assert.equal(box.y + box.height, height)
   } else {
     assert.equal(Math.round(box.x + box.width / 2), width / 2)
-    assert.equal(Math.round(box.y + box.height / 2), height / 2)
+    // The publish dialog is top-anchored, so its height can change between steps without moving its top edge.
+    if (await dialog.evaluate((node) => node.classList.contains('publication'))) assert.equal(Math.round(box.y), Math.round(Math.min(height * .12, 96)))
+    else assert.equal(Math.round(box.y + box.height / 2), height / 2)
     assert.ok(box.width <= 560 || await dialog.evaluate((node) => node.classList.contains('viewer')))
   }
   await page.waitForFunction(() => [document.documentElement, document.body].some((el) => getComputedStyle(el).overflowY === 'hidden'), undefined, { timeout: 5000 })

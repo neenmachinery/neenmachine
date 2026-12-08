@@ -45,7 +45,7 @@ _BASE = re.compile(rb"<base(?=[\t\n\f\r />])", re.IGNORECASE)
 
 
 # A blank index.html would publish as a blank page.
-EMPTY_INDEX = "the page's HTML (index.html) is empty; add its content and publish again"
+EMPTY_INDEX = "the page's HTML is empty"
 
 
 class InvalidBundle(ValueError):
