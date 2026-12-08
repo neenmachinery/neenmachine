@@ -198,7 +198,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         await shot('ticket-trashed-elsewhere')
         await tasks(`/trash/${(await lastBatch('ticket', (await tasks(`/trash?q=${elsewhere}`)).items[0].root_id)).id}/restore`, 'POST')
         await go(`${base}${ticketList}&id=${f.key}-999`)
-        await panel.getByText(`${f.key}-999 is in trash, or the link is wrong. restore it from trash.`, { exact: true }).waitFor()
+        await panel.getByText(`${f.key}-999 does not exist. it may be in trash, or the key or link is wrong. restore it from trash.`, { exact: true }).waitFor()
         assert.equal(await panel.locator('.event-kind').textContent(), 'not found', `${mode}: heading for a wrong link`)
         await shot('ticket-wrong-link')
         // The browser logs the expected 404 reads of the missing tickets; nothing else here may fail.

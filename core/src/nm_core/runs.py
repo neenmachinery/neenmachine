@@ -43,6 +43,10 @@ class Receipt:
     log_pointer: str | None
 
 
+# Every sqlite_schema object _ensure_schema creates in a service database.
+SCHEMA_OBJECTS = ("run_receipts", "run_receipts_finished", "schedule_runs")
+
+
 def _ensure_schema(db: sqlite3.Connection) -> None:
     db.executescript("""
         CREATE TABLE IF NOT EXISTS run_receipts (
