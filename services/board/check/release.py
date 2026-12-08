@@ -255,7 +255,7 @@ def imported_history(events, turns):
 def capture_v2(path):
     with read_db(path) as db:
         verify_integrity(db)
-        require(migration._schema(db) == migration._known()[2], "v2_schema")
+        require(migration._schema(db) == migration._known()[3], "v2_schema")
         require(
             db.execute("PRAGMA foreign_key_check").fetchone() is None, "foreign_keys"
         )
@@ -1294,7 +1294,7 @@ def audit_report(report, evidence, revision):
 
 _LIVE_READY = "board startup ready:"
 _LIVE_STATUS = re.compile(
-    r"board startup ready: orphan_cleanup=(0|[1-9][0-9]?) schema=v2 integrity=ok foreign_keys=ok"
+    r"board startup ready: orphan_cleanup=(0|[1-9][0-9]?) schema=v3 integrity=ok foreign_keys=ok"
 )
 _LIVE_BODY_LIMIT = 16 * 1024 * 1024
 _LIVE_BOARD_LIMIT = 1000
@@ -1559,7 +1559,7 @@ async def _run_live_verify(origin: str, since_text: str):
     ) as client:
         count, cleanup = await _live_verify(client, since)
     print(
-        f"live verification passed: boards={count} orphan_cleanup={cleanup} schema=v2 integrity=ok foreign_keys=ok"
+        f"live verification passed: boards={count} orphan_cleanup={cleanup} schema=v3 integrity=ok foreign_keys=ok"
     )
 
 

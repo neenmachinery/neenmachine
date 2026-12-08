@@ -30,6 +30,7 @@ class Watch:
     events: deque = field(default_factory=deque)
     title: str | None = None  # latest unsent rename; only the newest title matters
     done: bool = False
+    error: BoardError | None = None  # why the server ended this watch; its last frame
 
 
 @dataclass
@@ -180,6 +181,15 @@ class Presence:
         else:
             self._remove(identifier, session)
         return {"presence_id": identifier, "done": True}
+
+    def end_board(self, board_id, error):
+        """Drop every session on a board that left; attached watches end with error."""
+        for identifier, session in list(self.sessions.items()):
+            if session.board_id == board_id:
+                if session.watch is not None:
+                    session.watch.error = error
+                    session.watch.wake.set()
+                self._remove(identifier, session)
 
     def close(self):
         for session in self.sessions.values():

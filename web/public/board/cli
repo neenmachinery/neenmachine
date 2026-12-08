@@ -259,6 +259,7 @@ def unique_keys(pairs):
 
 FIX_PRESENCE = "create a new presence with work, start watch, then read the board again before retrying."
 FIX_CURSOR = "read the board again and restart watch with the returned cursor."
+FIX_TRASHED = "the board is in trash; ask a human to restore it at /board?view=trash, then read it again."
 
 
 def api_error(response):
@@ -267,6 +268,10 @@ def api_error(response):
         body = json_object(response.read(MAX_JSON_BYTES + 1), status)
     except Failure as failure:
         return failure
+    return body_failure(status, body)
+
+
+def body_failure(status, body):
     code, detail = body.get("code"), body.get("detail")
     if not isinstance(code, str):
         code = "http_error"
@@ -274,6 +279,7 @@ def api_error(response):
         403: (5, "check your tailnet login and author name."),
         404: (3, "check the board, operation, and presence identifiers."),
         409: (4, "read the board again and retry only if the edit still applies."),
+        410: (3, FIX_TRASHED),
     }.get(status, (1, "correct the reported fields and retry."))
     if status >= 500:
         exit_code, fix = (
@@ -475,6 +481,12 @@ def sse_event(event, identifier, data, after):
         )
     elif event == "title" and identifier is None:
         valid = isinstance(data.get("title"), str) and bool(data["title"])
+    elif event == "error" and identifier is None:
+        valid = (
+            type(data.get("status")) is int
+            and isinstance(data.get("code"), str)
+            and isinstance(data.get("detail"), str)
+        )
     elif event == "delta" and identifier is not None and identifier > after:
         elements, revisions = data.get("elements"), data.get("element_revisions")
         valid = (
@@ -565,6 +577,8 @@ def watch(client, path, identifier, after, emit):
                         detail="board watch response is not text/event-stream."
                     )
                 for frame in frames(response, after):
+                    if frame["event"] == "error":
+                        raise body_failure(frame["data"]["status"], frame["data"])
                     emit(frame)
                     if frame["event"] == "snapshot":
                         established_at = time.monotonic()

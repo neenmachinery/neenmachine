@@ -345,6 +345,7 @@ def error_json(result, fix=None):
         ),
         (409, "cursor_ahead", 4, cli.FIX_CURSOR),
         (409, "cursor_pruned", 4, cli.FIX_CURSOR),
+        (410, "board_trashed", 3, cli.FIX_TRASHED),
         (503, "database_busy", 6, "wait at least one second, then retry."),
         (422, "invalid_operation", 1, "correct the reported fields and retry."),
     ],
@@ -499,4 +500,24 @@ def test_watch_terminal_errors(fake, status, code, exit_code):
     )
     assert result.returncode == exit_code
     assert error_json(result)["code"] == code
+    assert len(records) == 1
+
+
+def test_watch_ends_with_board_trashed_error_frame(fake):
+    _, records, reply, run = fake
+    trashed = {"status": 410, "code": "board_trashed", "detail": "in trash"}
+    reply(
+        frame("snapshot", SNAP) + frame("error", trashed),
+        media="text/event-stream",
+    )
+    result = run(
+        "watch", BID, "--presence", PID, "--after", "1", pre=("--as", "worker")
+    )
+    assert result.returncode == 3
+    assert [json.loads(line)["event"] for line in result.stdout.splitlines()] == [
+        "snapshot"
+    ]
+    error_line, recovery = result.stderr.decode().splitlines()
+    assert json.loads(error_line) == {"ok": False, **trashed}
+    assert recovery == f"board: in trash fix: {cli.FIX_TRASHED}"
     assert len(records) == 1

@@ -162,9 +162,12 @@ def rename(board_id: str, title: str, actor: Author) -> dict:
 
 def list_boards(limit: int, offset: int) -> dict:
     with storage._transaction() as db:
-        total = db.execute("SELECT count(*) FROM boards").fetchone()[0]
+        total = db.execute(
+            "SELECT count(*) FROM boards WHERE deleted_at IS NULL"
+        ).fetchone()[0]
         rows = db.execute(
-            "SELECT id,title,revision,updated_at FROM boards ORDER BY updated_at DESC,id LIMIT ? OFFSET ?",
+            "SELECT id,title,revision,updated_at FROM boards WHERE deleted_at IS NULL "
+            "ORDER BY updated_at DESC,id LIMIT ? OFFSET ?",
             (limit, offset),
         ).fetchall()
     return {
