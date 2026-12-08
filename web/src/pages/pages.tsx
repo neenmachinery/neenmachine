@@ -158,7 +158,7 @@ export function Component() {
             <span className="page-card-title" title={page.title}>{page.title}</span>
             {page.subtitle && <span className="page-card-subtitle">{page.subtitle}</span>}
             <Meta page={page} />
-            {!!page.tags.length && <span className="page-tags">{page.tags.slice(0, 3).map(value => <span key={value} className="page-tag">{value}</span>)}
+            {!!page.tags.length && <span className="page-tags">{page.tags.slice(0, 3).map(value => <span key={value} className="page-tag" title={value}>{value}</span>)}
               {page.tags.length > 3 && <span className="page-tag-more">+{page.tags.length - 3}</span>}</span>}
           </Link>
         </li>)}</ul>

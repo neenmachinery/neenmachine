@@ -69,7 +69,6 @@ for (const [browserName, engine] of browsers) {
             await page.waitForFunction((id) => document.activeElement?.id === id, await trigger.getAttribute('id'))
             assert.equal(await trigger.evaluate((node) => node === document.activeElement), true, `${label}: select did not return focus`)
             assert.match(await trigger.innerText(), /zebra option/, `${label}: select typeahead did not select zebra option`)
-
           }
 
           const menu = page.getByRole('button', { name: 'more choices' })

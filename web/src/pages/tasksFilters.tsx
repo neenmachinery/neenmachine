@@ -2,7 +2,7 @@ import { Menu as ViewMenu } from '@base-ui/react/menu'
 import { type ReactNode, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { Dialog, openDialog } from '../Dialog'
-import { type ChoiceOption, DismissLayer, FilterMenu, LegacyMenu as Menu, type Option, Select, useDesktop } from '../ui'
+import { type ChoiceOption, DismissLayer, FilterMenu, LegacyMenu as Menu, type Option, Select, useClosable, useDesktop } from '../ui'
 import { type ArcStatus, failure, priorities, query, type Priority, type SavedView, type Status, statuses } from './tasksApi'
 import { staleView, useSavedViews, useViewWrite, type ViewWrite } from './tasksViews'
 
@@ -171,6 +171,7 @@ export function TaskViewSwitcher({ filters }: { filters: Filters }) {
   const { data, isPending, isError, refetch } = useSavedViews()
   const navigate = useNavigate()
   const trigger = useRef<HTMLButtonElement>(null)
+  const closable = useClosable()
   const nextAction = useRef<ViewAction>(null)
   const [action, setAction] = useState<ViewAction | null>(null)
   const label = queueLabel(filters)
@@ -180,7 +181,7 @@ export function TaskViewSwitcher({ filters }: { filters: Filters }) {
     { name: 'recently done', search: query({ view: 'active', status: finished }) },
   ]
   return <>
-    <ViewMenu.Root onOpenChangeComplete={open => {
+    <ViewMenu.Root {...closable} onOpenChangeComplete={open => {
       if (!open && nextAction.current) {
         trigger.current?.focus({ preventScroll: true })
         setAction(nextAction.current)
@@ -194,7 +195,9 @@ export function TaskViewSwitcher({ filters }: { filters: Filters }) {
       <ViewMenu.Portal>
         <DismissLayer of={ViewMenu.Backdrop} />
         <ViewMenu.Positioner className="choice-positioner" align="start" sideOffset={4}>
-          <ViewMenu.Popup className="choice-popup choice-menu tasks-view-menu" aria-label="ticket views" finalFocus={trigger}>
+          <ViewMenu.Popup className="choice-popup choice-menu tasks-view-menu" aria-label="ticket views"
+            // Back to the trigger, unless a dialog took focus while the menu closed (the palette, opened over it with ⌘K).
+            finalFocus={() => !document.activeElement?.closest('[role="dialog"]') && trigger.current}>
             {queues.map(({ name, search }) => <ViewMenu.Item key={name} className="choice-option choice-menu-item"
               onClick={() => void navigate(`/tasks?${search}`)}>{name}</ViewMenu.Item>)}
             <ViewMenu.Item className="choice-option choice-menu-item" disabled={filters.view === 'trash'}

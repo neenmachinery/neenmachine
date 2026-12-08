@@ -7,7 +7,7 @@ import { type intentPrefetch, useIntent } from './intentPrefetch'
 import { ariaKeys, caps, mac, type Shortcut, shortcuts } from './shortcuts'
 import { Toaster } from 'sonner'
 import { store, stored } from './storage'
-import { Combobox, composing, type ChoiceOption, Glyph, Icon, IconButton, type IconName, ignoreHotkey, LinkButton, ListRow, Tooltip, underModal, useDesktop, useFinderColumns } from './ui'
+import { closePopups, Combobox, composing, type ChoiceOption, Glyph, Icon, IconButton, type IconName, ignoreHotkey, LinkButton, ListRow, Tooltip, underModal, useClosable, useDesktop, useFinderColumns } from './ui'
 
 // A drag handle on one edge of a resizable column (the sidebar, the preview panel). The width is the
 // root CSS variable `--<name>-width`, saved in localStorage; CSS clamps it and places the column.
@@ -185,8 +185,8 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
       event.preventDefault()
       event.stopPropagation()
       if (event.repeat || underModal()) return
-      // An open list or menu closes first (Escape closes it), so the palette's first click acts.
-      for (const popup of document.querySelectorAll('.choice-popup[data-open]')) popup.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      // An open list or menu closes first, so the palette's first click acts.
+      closePopups()
       setPalette(true)
     }
     window.addEventListener('keydown', onKeyDown, true)
@@ -252,8 +252,9 @@ function Shortcuts({ trigger }: { trigger: ReactElement }) {
   const file = useMatch('/artifacts/:id')
   const [params] = useSearchParams()
   const columns = useFinderColumns(params.get('q') ?? '') && artifacts
+  const closable = useClosable()
   return (
-    <Popover.Root>
+    <Popover.Root {...closable}>
       <Tooltip content="keyboard shortcuts" shortcut={<kbd>?</kbd>}>
         <Popover.Trigger render={trigger} />
       </Tooltip>
@@ -286,12 +287,12 @@ function Shortcuts({ trigger }: { trigger: ReactElement }) {
   )
 }
 
-// A cut-off row title, breadcrumb, or fitted list label shows its full text on hover. Checked on hover, so only the
+// A cut-off row title or breadcrumb shows its full text on hover. Checked on hover, so only the
 // hovered element is measured.
 function fullTextTip(event: MouseEvent) {
-  const target = (event.target as Element).closest<HTMLElement>('.row > a, .crumbs a, .crumbs [aria-current], .choice-popup[data-fit] .choice-option')
+  const target = (event.target as Element).closest<HTMLElement>('.row > a, .crumbs a, .crumbs [aria-current]')
   if (!target) return
-  const text = target.querySelector<HTMLElement>('.row-title, .choice-label') ?? target
+  const text = target.querySelector<HTMLElement>('.row-title') ?? target
   const clip = target.closest('.crumbs')?.getBoundingClientRect()
   const cut = text.scrollWidth > text.clientWidth || text.scrollHeight > text.clientHeight + 1 || (clip !== undefined && target.getBoundingClientRect().right > clip.right + 1)
   if (cut) target.title = text.textContent ?? ''

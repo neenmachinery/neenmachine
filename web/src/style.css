@@ -53,7 +53,7 @@
   --row-height: 36px;
   --gutter: 20px;
   --target: 44px;
-  /* App layers, bottom to top. A popup (menu, select list, tooltip) and an open Select's dismiss layer sit above every
+  /* App layers, bottom to top. A popup (menu, select list, tooltip) and an open Select's or Menu's dismiss layer sit above every
      layer their trigger can live in; notices sit above everything. */
   --layer-header: 5;
   --layer-top-bar: 8;
@@ -1558,6 +1558,9 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .page-card { display: grid; grid-template-columns: 8.5rem minmax(0, 1fr); grid-auto-rows: min-content; column-gap: 12px; }
   .page-card > :not(.page-cover) { grid-column: 2; }
   .page-cover { grid-row: 1 / span 4; margin: 0; }
+  /* The search takes the phone row's free width, so a visible count would resize it while typing; the cards are the
+     result there, and the count is only announced. */
+  .pages-count { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 @media (pointer: coarse) {
   .pages-filter-row { min-height: var(--target-coarse); }
