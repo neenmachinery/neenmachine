@@ -79,13 +79,16 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       await row.waitFor({ timeout: 5000 })
       const minimum = hasTouch || width <= 700 ? 44 : 40
       assert.ok(await page.evaluate(pointer => matchMedia(`(pointer: ${pointer})`).matches, hasTouch ? 'coarse' : 'fine'), `${mode}: expected primary pointer`)
+      // At phone width the ticket filters sit in the filters sheet (status and priority as checkboxes): measure its
+      // button, then the sheet's controls.
+      const sheet = width <= 700 ? page.getByRole('button', { name: 'filters', exact: true }) : null
       const filters = [
         page.getByRole('combobox', { name: 'project all active projects', exact: true }),
-        ...['any status', 'any priority'].map(name => page.getByRole('button', { name, exact: true })),
+        ...['status', 'priority'].map(name => sheet
+          ? page.getByRole('group', { name, exact: true }).getByRole('checkbox').first()
+          : page.getByRole('button', { name: `any ${name}`, exact: true })),
         page.getByRole('searchbox', { name: 'label', exact: true }),
       ]
-      // At phone width the ticket filters sit in the filters sheet: measure its button, then the sheet's controls.
-      const sheet = width <= 700 ? page.getByRole('button', { name: 'filters', exact: true }) : null
       const targets = [
         ...await page.getByRole('navigation', { name: 'views' }).getByRole('link').all(),
         page.getByRole('button', { name: 'view: active', exact: true }),
@@ -135,9 +138,9 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       const rowUrl = `${base}/tasks?id=UX-1`
       await page.waitForURL(rowUrl)
       const panel = page.locator('.detail-panel')
-      const status = panel.getByRole('button', { name: 'status todo', exact: true })
+      const status = panel.getByRole('combobox', { name: 'status todo', exact: true })
       await status.press('Enter')
-      const menu = panel.getByRole('listbox', { name: 'status', exact: true })
+      const menu = page.getByRole('listbox')
       await menu.waitFor()
       await page.keyboard.press('Escape')
       await menu.waitFor({ state: 'hidden' })

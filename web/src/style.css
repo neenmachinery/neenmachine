@@ -1143,12 +1143,11 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 }
 
 .shortcuts-title { margin: 0 0 2px; font-size: inherit; font-weight: 600; }
-.shortcuts-popup .shortcuts-group { margin: 12px 0 6px; color: var(--faint); font-size: 11px; font-weight: 500; }
+.shortcuts-group { margin: 12px 0 6px; color: var(--faint); font-size: 11px; font-weight: 500; }
 .shortcuts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; }
 .shortcuts div { display: contents; }
 .shortcuts dt { display: flex; flex-wrap: wrap; gap: 4px; }
 .shortcuts dd { color: var(--fg); }
-.shortcuts-popup { overflow: auto; padding: 12px; }
 
 /* Command palette: inline results and the key hint. */
 .sidebar-top .brand { margin-right: auto; }
@@ -1189,6 +1188,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .tasks-views .button,
 :is(.tasks .filter-bar, .tasks-filters) > :is(.button, .input),
 :is(.tasks .filter-bar, .tasks-filters) :is(.tasks-ticket-choices > .button, .search-field > .input, .choice-trigger) { min-height: var(--tasks-target); }
+.tasks-filters .choice-check-label { min-height: var(--tasks-target); }
+.tasks-filters .choice-box { width: var(--tasks-target); height: var(--tasks-target); }
 /* Inline in the filter bar; a wrapping group of its own in the phone filter sheet. */
 .tasks-filters { display: contents; }
 .dialog .tasks-filters { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -1507,8 +1508,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .publication-stage > label { display: grid; gap: 4px; }
 .publication .input { box-sizing: border-box; width: 100%; min-width: 0; }
 /* The source kinds sit in one row under the step heading, which already names them. */
-.publication .choice-radio-group { display: flex; flex-wrap: wrap; gap: 0 20px; margin-bottom: 8px; }
-.publication .choice-radio-field legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.publication .choice-fieldset-items { display: flex; flex-wrap: wrap; gap: 0 20px; margin-bottom: 8px; }
+.publication .choice-fieldset legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .publication-picker .actions:not(:empty) { margin-bottom: 8px; }
 .publication-picker .choice-field { display: flex; width: 100%; margin-bottom: 10px; }
 .publication-picker .publication-path { flex-wrap: wrap; margin: 0 0 8px -6px; overflow: visible; white-space: normal; }

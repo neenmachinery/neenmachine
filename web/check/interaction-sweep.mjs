@@ -449,9 +449,19 @@ async function replayDismissPress(browser, browserName, matrix) {
   const named = (page, role, name) => page.getByRole(role, { name, exact: true })
   const either = (page, roles, name) => named(page, roles[0], name).or(named(page, roles[1], name))
   const cases = [
-    { fixture: 'tasks', what: 'tasks status filter → project list', sheet: matrix.coarse,
-      opener: (page) => named(page, 'button', 'any status'), popup: (page) => either(page, ['menu', 'dialog'], 'filter by status'),
-      under: (page) => named(page, 'combobox', 'project all active projects') },
+    // On a phone the status filter is inline checkboxes in the filters sheet; there the arc list is the popup.
+    matrix.coarse
+      ? { fixture: 'tasks', what: 'tasks arc filter → project list', sheet: true, search: '?project=UX',
+        routes: async (page) => {
+          await page.route('**/tasks/api/projects/UX', (route) => route.fulfill({ json: taskProject }))
+          await page.route('**/tasks/api/projects/UX/arcs?*', (route) => route.fulfill({ json: emptyPage }))
+        },
+        opener: (page) => named(page, 'combobox', 'arc all arcs'), popup: (page) => page.getByRole('listbox'),
+        // The arc list opens down over the label field, so the press goes to the project picker above it.
+        under: (page) => named(page, 'combobox', 'project interaction sweep') }
+      : { fixture: 'tasks', what: 'tasks status filter → project list',
+        opener: (page) => named(page, 'button', 'any status'), popup: (page) => named(page, 'menu', 'filter by status'),
+        under: (page) => named(page, 'combobox', 'project all active projects') },
     { fixture: 'activity', what: 'activity source filter → kind filter',
       opener: (page) => either(page, ['combobox', 'button'], 'source all sources'), popup: (page) => page.getByRole('listbox'),
       under: (page) => either(page, ['combobox', 'button'], 'kind key activity') },
@@ -465,14 +475,15 @@ async function replayDismissPress(browser, browserName, matrix) {
       const page = await context.newPage()
       const label = `NM-130 ${browserName} ${matrix.name}: ${spec.what}`
       await installFixture(page, fixture)
-      await page.goto(new URL(fixture.path, base).href)
+      await spec.routes?.(page)
+      await page.goto(new URL(fixture.path + (spec.search ?? ''), base).href)
       await fixture.sentinel(page).waitFor({ state: 'visible' })
       // A point of the target well clear of any open popup (touch adjustment snaps a tap near an edge onto it): on a
       // phone the popup can open over part of the target.
       const press = async (target) => {
         const [x, y] = await target.evaluate((node) => {
           const box = node.getBoundingClientRect()
-          const popups = [...document.querySelectorAll('.choice-popup, .menu')].map((popup) => popup.getBoundingClientRect())
+          const popups = [...document.querySelectorAll('.choice-popup')].map((popup) => popup.getBoundingClientRect())
           const clear = (px, py) => popups.every((rect) => px < rect.left - 24 || px > rect.right + 24 || py < rect.top - 24 || py > rect.bottom + 24)
           for (const fy of [.5, .25, .75]) for (const fx of [.5, .75, .9, .25, .1]) {
             const [px, py] = [box.left + box.width * fx, box.top + box.height * fy]
@@ -486,7 +497,7 @@ async function replayDismissPress(browser, browserName, matrix) {
       // Presses land where a person would press: after the sheet and the popup have finished moving in.
       const settle = (target) => target.first().evaluate((node) => Promise.all(node.getAnimations({ subtree: true }).map((animation) => animation.finished)))
       if (spec.sheet) {
-        await press(named(page, 'button', 'filters'))
+        await press(page.getByRole('button', { name: /^filters/ }))
         await settle(page.locator('.dialog[data-open]'))
       }
       const under = spec.under(page)

@@ -88,7 +88,7 @@
 .choice-option[data-highlighted] { background: var(--bg-selected); }
 .choice-check { display: flex; flex: none; width: 14px; color: var(--accent); visibility: hidden; }
 .choice-check path { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-.choice-option:is([data-selected], [data-checked]) .choice-check { visibility: visible; }
+.choice-option[data-selected] .choice-check { visibility: visible; }
 .choice-group-label { padding: 8px 8px 4px; color: var(--faint); font-size: 11px; font-weight: 500; }
 .choice-hint .failed { color: var(--red); font-weight: 500; }
 /* Popover: a short form, note or command under its trigger; the text wraps, never cut. */
@@ -126,18 +126,22 @@
 /* Keyboard focus and moves between adjacent triggers open without motion. */
 .choice-tooltip[data-instant] { transition: none; }
 .choice-check-label { display: flex; min-height: var(--target-pointer); align-items: center; gap: 8px; cursor: default; touch-action: manipulation; }
+.choice-check-label > span:not(.choice-box) { display: flex; align-items: center; gap: 7px; }
 .choice-box {
   box-sizing: border-box; display: grid; width: var(--target-pointer); height: var(--target-pointer); flex: none; place-items: center;
   padding: 0; border: 0; border-radius: var(--radius-control); outline: 0 solid transparent; outline-offset: var(--focus-ring-offset);
   background: transparent; color: var(--on-accent);
 }
-.choice-box::before { content: ''; grid-area: 1 / 1; width: 16px; height: 16px; border: 1px solid var(--line-control); border-radius: 2px; background: var(--bg); }
-.choice-box[data-checked]::before { border-color: var(--accent); background: var(--accent); }
+/* The 16px box: drawn by a Checkbox, and shown in each CheckMenu item (filled when the item is checked). */
+.choice-box::before { content: ''; grid-area: 1 / 1; }
+.choice-box::before, .choice-menu-box { width: 16px; height: 16px; border: 1px solid var(--line-control); border-radius: 2px; background: var(--bg); }
+.choice-box[data-checked]::before, .choice-option[data-checked] > .choice-menu-box { border-color: var(--accent); background: var(--accent); }
+.choice-menu-box { display: grid; flex: none; place-items: center; color: var(--on-accent); }
 .choice-box-mark { z-index: 1; display: flex; grid-area: 1 / 1; }
 .choice-box-mark path { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-.choice-radio-field { margin: 0; padding: 0; border: 0; }
-.choice-radio-field legend { margin-bottom: 4px; font-weight: 600; }
-.choice-radio-group { display: grid; gap: 2px; }
+.choice-fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.choice-fieldset legend { margin-bottom: 4px; font-weight: 600; }
+.choice-fieldset-items { display: grid; gap: 2px; }
 .choice-radio::before { border-radius: 50%; }
 .choice-radio-mark { z-index: 1; grid-area: 1 / 1; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .palette .choice-field { display: block; }

@@ -2,7 +2,7 @@ import { Menu as ViewMenu } from '@base-ui/react/menu'
 import { type ReactNode, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { Dialog, openDialog } from '../Dialog'
-import { CheckMenu, type ChoiceOption, DismissLayer, Select, useClosable, useDesktop } from '../ui'
+import { CheckGroup, CheckMenu, type ChoiceOption, DismissLayer, Select, useClosable, useDesktop } from '../ui'
 import { type ArcStatus, failure, priorities, query, type Priority, type SavedView, type Status, statuses } from './tasksApi'
 import { staleView, useSavedViews, useViewWrite, type ViewWrite } from './tasksViews'
 
@@ -93,8 +93,10 @@ export function LabelFilter({ value, onChange }: { value: string[]; onChange: (l
   </>
 }
 
-// A multi-choice filter: a menu of checkboxes; the button names the chosen values.
+// A multi-choice filter: a menu of checkboxes whose button names the chosen values; in the phone filters sheet, the
+// checkboxes themselves (the menu would cover the sheet).
 export function Choices({ label, all, value, onChange }: { label: string; all: ChoiceOption[]; value: string[]; onChange: (value: string[]) => void }) {
+  if (!useDesktop()) return <CheckGroup label={label} options={all} values={value} onValuesChange={onChange} />
   const names = all.filter((option) => value.includes(option.value)).map((option) => option.label)
   return <CheckMenu label={`filter by ${label}`} options={all} values={value} onValuesChange={onChange}
     trigger={<button type="button" className="button" title={`filter by ${label}`}>

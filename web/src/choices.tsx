@@ -6,7 +6,7 @@ import { Radio as BaseRadio } from '@base-ui/react/radio'
 import { RadioGroup as BaseRadioGroup } from '@base-ui/react/radio-group'
 import { Select as BaseSelect } from '@base-ui/react/select'
 import { Tooltip as BaseTooltip } from '@base-ui/react/tooltip'
-import { Children, isValidElement, type KeyboardEvent, lazy, type ReactElement, type ReactNode, type RefObject, Suspense, useEffect, useId, useRef } from 'react'
+import { Children, type ComponentProps, isValidElement, type KeyboardEvent, lazy, type ReactElement, type ReactNode, type RefObject, Suspense, useEffect, useId, useRef } from 'react'
 import type { VirtuosoHandle } from 'react-virtuoso'
 
 const VirtualChoiceRows = lazy(() => import('react-virtuoso').then(({ Virtuoso }) => ({ default: Virtuoso<ChoiceOption> })))
@@ -234,23 +234,41 @@ export function Menu({ label, trigger, note, children }: { label: string; trigge
   </MenuFrame>
 }
 
-// A multi-choice filter: checkbox items that stay open while you pick, in option order.
+// The values after one option is checked or unchecked, in option order.
+const toggled = (options: ChoiceOption[], values: string[], changed: string, checked: boolean) =>
+  options.map(({ value }) => value).filter((value) => value === changed ? checked : values.includes(value))
+
+// A multi-choice filter: checkbox items that stay open while you pick.
 export function CheckMenu({ label, trigger, options, values, onValuesChange }: {
   label: string; trigger: ReactElement; options: ChoiceOption[]; values: string[]; onValuesChange: (values: string[]) => void
 }) {
   return <MenuFrame label={label} trigger={trigger}>
     {options.map((option) => <BaseMenu.CheckboxItem key={option.value} className="choice-option choice-menu-item" closeOnClick={false}
       checked={values.includes(option.value)} disabled={option.disabled}
-      onCheckedChange={(checked) => onValuesChange(options.map(({ value }) => value).filter((value) => value === option.value ? checked : values.includes(value)))}>
-      <BaseMenu.CheckboxItemIndicator className="choice-check" keepMounted>{check}</BaseMenu.CheckboxItemIndicator>
+      onCheckedChange={(checked) => onValuesChange(toggled(options, values, option.value, checked))}>
+      <span className="choice-menu-box"><BaseMenu.CheckboxItemIndicator className="choice-box-mark">{check}</BaseMenu.CheckboxItemIndicator></span>
       <OptionCopy option={option} />
     </BaseMenu.CheckboxItem>)}
   </MenuFrame>
 }
 
-// Content that is not a list of choices (a short form, a note, a command to copy). `close(false)` leaves focus where
-// the caller puts it next, not on the trigger.
-export function Popover({ label, trigger, children }: { label: string; trigger: ReactElement; children: (close: (refocus?: boolean) => void) => ReactNode }) {
+// The same multi-choice inline: a fieldset of checkboxes, where a menu has no room (a phone sheet).
+export function CheckGroup({ label, options, values, onValuesChange }: {
+  label: string; options: ChoiceOption[]; values: string[]; onValuesChange: (values: string[]) => void
+}) {
+  return <fieldset className="choice-fieldset"><legend>{label}</legend><div className="choice-fieldset-items">
+    {options.map((option) => <Checkbox key={option.value} checked={values.includes(option.value)} disabled={option.disabled}
+      onCheckedChange={(checked) => onValuesChange(toggled(options, values, option.value, checked))} label={<OptionCopy option={option} />} />)}
+  </div></fieldset>
+}
+
+// Content that is not a list of choices (a short form, a note, a command to copy, the shortcut list). `close(false)`
+// leaves focus where the caller puts it next, not on the trigger. A function `trigger` gets the trigger props, so the
+// caller can wrap its button (in a Tooltip).
+export function Popover({ label, trigger, side = 'bottom', children }: {
+  label: string; trigger: NonNullable<ComponentProps<typeof BasePopover.Trigger>['render']>; side?: 'top' | 'bottom'
+  children: (close: (refocus?: boolean) => void) => ReactNode
+}) {
   const closable = useClosable()
   const refocus = useRef(true)
   const close = (again = true) => {
@@ -264,7 +282,7 @@ export function Popover({ label, trigger, children }: { label: string; trigger: 
     <BasePopover.Trigger render={trigger} />
     <BasePopover.Portal>
       <DismissLayer of={BasePopover.Backdrop} />
-      <BasePopover.Positioner className="choice-positioner" sideOffset={4} align="start" collisionPadding={8}>
+      <BasePopover.Positioner className="choice-positioner" side={side} sideOffset={4} align="start" collisionPadding={8}>
         <BasePopover.Popup className="choice-popup choice-pop" aria-label={label} finalFocus={() => refocus.current}>{children(close)}</BasePopover.Popup>
       </BasePopover.Positioner>
     </BasePopover.Portal>
@@ -290,7 +308,7 @@ export function RadioGroup({ label, value, options, onValueChange, disabled = fa
   disabled?: boolean
 }) {
   const legendId = useId()
-  return <fieldset className="choice-radio-field"><legend id={legendId}>{label}</legend><BaseRadioGroup aria-labelledby={legendId} className="choice-radio-group" value={value}
+  return <fieldset className="choice-fieldset"><legend id={legendId}>{label}</legend><BaseRadioGroup aria-labelledby={legendId} className="choice-fieldset-items" value={value}
     onValueChange={onValueChange} disabled={disabled}>{options.map((option) => <label className="choice-check-label" key={option.value}>
       <BaseRadio.Root className="choice-box choice-radio" data-ui="choice-radio" value={option.value} disabled={option.disabled}>
         <BaseRadio.Indicator className="choice-radio-mark" />

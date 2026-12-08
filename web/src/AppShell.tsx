@@ -1,13 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
 import { Dialog, openDialog } from './Dialog'
-import { Popover } from '@base-ui/react/popover'
-import { Fragment, type MouseEvent, type PointerEvent, type ReactElement, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, type MouseEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useLocation, useMatch, useNavigate, useNavigation, useNavigationType, useSearchParams } from 'react-router'
 import { type intentPrefetch, useIntent } from './intentPrefetch'
 import { ariaKeys, caps, mac, type Shortcut, shortcuts } from './shortcuts'
 import { Toaster } from 'sonner'
 import { store, stored } from './storage'
-import { closePopups, Combobox, composing, type ChoiceOption, Glyph, Icon, IconButton, type IconName, ignoreHotkey, LinkButton, ListRow, Tooltip, underModal, useClosable, useDesktop, useFinderColumns } from './ui'
+import { closePopups, Combobox, composing, type ChoiceOption, Glyph, Icon, IconButton, type IconName, ignoreHotkey, LinkButton, ListRow, Popover, Tooltip, underModal, useDesktop, useFinderColumns } from './ui'
 
 // A drag handle on one edge of a resizable column (the sidebar, the preview panel). The width is the
 // root CSS variable `--<name>-width`, saved in localStorage; CSS clamps it and places the column.
@@ -117,7 +116,6 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
   // The rail exists only on a desktop; at phone width the menu shows the labels, so no tooltips.
   const desktop = useDesktop()
   const sidebar = useRef<HTMLElement>(null)
-  const shortcutMenu = useRef<HTMLButtonElement>(null)
   const { pathname, key } = useLocation()
   const navigation = useNavigationType()
   const nextPath = useNavigation().location?.pathname
@@ -158,7 +156,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== shortcuts.everywhere.help.keys[0] || ignoreHotkey(event)) return
       event.preventDefault()
-      shortcutMenu.current?.click()
+      document.querySelector<HTMLElement>('[data-shortcuts-trigger]')?.click()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
@@ -223,7 +221,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
         </nav>
         <div className="sidebar-foot">
           {/* `?` first: the home-only revision after it must not move it. */}
-          <Shortcuts trigger={<IconButton ref={shortcutMenu} aria-label="keyboard shortcuts" aria-keyshortcuts={shortcuts.everywhere.help.keys[0]}><Glyph name="help" /></IconButton>} />
+          <Shortcuts />
           {revision && !collapsed && <small className="revision" title="deployed git revision">deployed <code>{revision}</code></small>}
         </div>
         {!collapsed && <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={180} max={() => 360} column={() => sidebar.current} />}
@@ -247,43 +245,37 @@ export function Caps({ shortcut }: { shortcut: Shortcut }) {
 }
 
 // The `?` help adds artifact shortcuts only where they apply.
-function Shortcuts({ trigger }: { trigger: ReactElement }) {
+function Shortcuts() {
   const artifacts = useMatch('/artifacts')
   const file = useMatch('/artifacts/:id')
   const [params] = useSearchParams()
   const columns = useFinderColumns(params.get('q') ?? '') && artifacts
-  const closable = useClosable()
   return (
-    <Popover.Root {...closable}>
-      <Tooltip content="keyboard shortcuts" shortcut={<kbd>?</kbd>}>
-        <Popover.Trigger render={trigger} />
-      </Tooltip>
-      <Popover.Portal>
-        <Popover.Positioner className="choice-positioner" side="top" align="start" sideOffset={4}>
-          <Popover.Popup className="choice-popup shortcuts-popup">
-            <Popover.Title className="shortcuts-title">keyboard shortcuts</Popover.Title>
-            {Object.entries(shortcuts).map(([group, rows]) => {
-              if (group === 'finder columns' && !columns) return null
-              if (group === 'lists' && columns) return null
-              const visible: Shortcut[] = group === 'artifacts'
-                ? file ? [shortcuts.artifacts.file, shortcuts.artifacts.back] : artifacts && !columns ? [shortcuts.artifacts.up] : []
-                : Object.values(rows)
-              if (!visible.length) return null
-              return (
-                <Fragment key={group}>
-                  <h3 className="shortcuts-group">{group}</h3>
-                  <dl className="shortcuts">
-                    {visible.map((shortcut) => (
-                      <div key={shortcut.what}><dt><Caps shortcut={shortcut} /></dt><dd>{shortcut.what}</dd></div>
-                    ))}
-                  </dl>
-                </Fragment>
-              )
-            })}
-          </Popover.Popup>
-        </Popover.Positioner>
-      </Popover.Portal>
-    </Popover.Root>
+    <Popover label="keyboard shortcuts" side="top" trigger={(props) => <Tooltip content="keyboard shortcuts" shortcut={<kbd>?</kbd>}>
+      <IconButton {...props} data-shortcuts-trigger="" aria-label="keyboard shortcuts" aria-keyshortcuts={shortcuts.everywhere.help.keys[0]}><Glyph name="help" /></IconButton>
+    </Tooltip>}>
+      {() => <>
+        <h2 className="shortcuts-title">keyboard shortcuts</h2>
+        {Object.entries(shortcuts).map(([group, rows]) => {
+          if (group === 'finder columns' && !columns) return null
+          if (group === 'lists' && columns) return null
+          const visible: Shortcut[] = group === 'artifacts'
+            ? file ? [shortcuts.artifacts.file, shortcuts.artifacts.back] : artifacts && !columns ? [shortcuts.artifacts.up] : []
+            : Object.values(rows)
+          if (!visible.length) return null
+          return (
+            <Fragment key={group}>
+              <h3 className="shortcuts-group">{group}</h3>
+              <dl className="shortcuts">
+                {visible.map((shortcut) => (
+                  <div key={shortcut.what}><dt><Caps shortcut={shortcut} /></dt><dd>{shortcut.what}</dd></div>
+                ))}
+              </dl>
+            </Fragment>
+          )
+        })}
+      </>}
+    </Popover>
   )
 }
 

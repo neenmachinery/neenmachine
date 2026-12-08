@@ -62,25 +62,25 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     }
 
     const search = page.getByRole('searchbox', { name: 'search all file names' })
-    const navLink = page.getByRole('navigation', { name: 'main' }).getByRole('link', { name: 'home', exact: true })
     const clickHelp = () => helpButton.click()
+    // A press while the popover is open lands on its dismiss layer: it only closes the popover.
+    const pressAt = async (target) => {
+      const box = await target.boundingBox()
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+    }
     const hotkey = () => page.keyboard.press('?')
     const folderActions = page.getByRole('button', { name: 'nested folder actions', exact: true })
     const folderMenu = page.getByRole('menu', { name: 'nested folder actions', exact: true })
     const rename = folderMenu.getByRole('menuitem', { name: 'rename', exact: true })
     for (const [name, open, close, target, dialog = help, initial = dialog] of [
-      ['click → trigger toggle', clickHelp, clickHelp, helpButton],
+      ['click → trigger toggle', clickHelp, () => pressAt(helpButton), helpButton],
       ['hotkey → Escape', hotkey, () => page.keyboard.press('Escape'), helpButton],
       ['click → hotkey', clickHelp, hotkey, helpButton],
-      ['hotkey → outside', hotkey, () => search.click(), search],
-      ['click → hotkey with outside focus', clickHelp, async () => {
-        await navLink.focus()
-        await hotkey()
-      }, navLink],
+      ['hotkey → outside', hotkey, () => pressAt(search), helpButton],
     ]) {
       await open()
       await dialog.waitFor()
-      assert.equal(await initial.evaluate(node => document.activeElement === node), true, `${engine}: ${name} opens with expected focus`)
+      await initial.and(page.locator(':focus')).waitFor({ timeout: 2000 }).catch(() => assert.fail(`${engine}: ${name} opens with expected focus`))
       await close()
       await dialog.waitFor({ state: 'hidden' })
       const active = await target.evaluate(node => document.activeElement === node ? 'expected target' : document.activeElement.tagName)
