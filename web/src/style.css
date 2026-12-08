@@ -1100,9 +1100,12 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 
 /* Sonner owns the live region and stack. Focus expands it just like pointer hover. */
 .notices[data-sonner-toaster] { z-index: 40; font-family: inherit; }
-/* A phone dialog is a bottom sheet with its actions at the bottom: while one is open, notices show at the top. */
+/* A phone dialog is a bottom sheet with its actions at the bottom: while one is open, notices show at the top. Sonner
+   stacks them up from the list's bottom edge, so that edge goes one notice below the top inset. */
 @media (max-width: 700px) {
-  body:has(.dialog[data-open]) .notices[data-sonner-toaster][data-y-position] { top: max(8px, env(safe-area-inset-top)); bottom: auto; }
+  body:has(.dialog[data-open]) .notices[data-sonner-toaster][data-y-position] {
+    top: calc(max(8px, env(safe-area-inset-top)) + var(--front-toast-height, 0px)); bottom: auto;
+  }
 }
 .notices .notice {
   display: flex; align-items: center; gap: 8px; width: var(--width); max-width: calc(100vw - 16px);
