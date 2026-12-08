@@ -794,29 +794,17 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all;
 }
 .curl var { color: var(--muted); }
-.preview { margin-top: 20px; container-type: inline-size; }
+.preview { margin-top: 20px; }
 .preview :is(img, video, iframe) { display: block; max-width: 100%; max-height: 70vh; border-radius: 4px; outline: 1px solid var(--line-soft); outline-offset: -1px; }
 .preview audio { width: 100%; }
 .preview iframe { width: 100%; height: 70vh; border: 0; }
 .html-preview-controls, .html-preview-modes { display: flex; flex-wrap: wrap; gap: 4px; }
-.html-preview-controls { gap: 6px 12px; align-items: center; margin-bottom: 8px; }
-.html-preview-modes { margin-right: auto; }
+.html-preview-controls { gap: 6px 12px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .html-preview-frame {
   position: relative; display: grid; height: clamp(15rem, 55dvh, 44rem); border: 1px solid var(--line-soft); border-radius: 4px;
 }
-/* Faded in, so a hint that shows just before the frame loads does not blink. */
-.frame-hint { display: inline-flex; align-items: center; gap: 2px; color: var(--muted); font-size: 12px; white-space: nowrap; }
-.frame-hint * { animation: nav-progress-in 200ms cubic-bezier(.23, 1, .32, 1); }
-.frame-hint > [role='status'] { margin-right: 2px; }
-.frame-hint > .button { padding: 0 6px; color: var(--fg); font-size: 12px; }
-@media (pointer: coarse) { .frame-hint > .button { min-width: var(--target); min-height: var(--target); } }
-@media (prefers-reduced-motion: reduce) { .frame-hint * { animation: none; } }
-/* The hint fills the free room between the modes and the live link, so neither moves when it shows. Where that room
-   is too small, its own line under them is kept, empty until the frame is slow, so the frame does not move either. */
-.html-preview-controls > .frame-hint { flex: 1; justify-content: flex-end; min-width: 0; }
-@container (max-width: 460px) { .html-preview-controls > .frame-hint { flex-basis: 100%; order: 1; justify-content: flex-start; min-height: var(--control); } }
-/* Retry moves focus to the frame's box. */
-.html-preview-frame:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* A slow frame's line lies on the box's top border. */
+.html-preview-frame > .frame-loading { top: -1px; right: -1px; left: -1px; border-radius: 4px 4px 0 0; }
 .preview .html-preview-frame > iframe { height: 100%; max-height: none; outline: none; border-radius: 3px; }
 .preview .html-preview-frame > iframe:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .preview pre {
@@ -1086,15 +1074,15 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 
 /* ==== artifacts ux round 2 (/artifacts, /artifacts/:id, toasts) ==== */
 
-/* A folder or search on its way: a thin moving line under the header; the old list dims after a beat. */
-.nav-progress { position: relative; z-index: 6; flex: none; height: 2px; margin-top: -2px; overflow: hidden; }
-.nav-progress::after {
+/* Something on its way: a thin moving line, laid on an edge by its owner (which places it), so it takes no room. */
+.progress-line { position: absolute; height: 2px; overflow: hidden; pointer-events: none; }
+.progress-line::after {
   content: ''; position: absolute; inset: 0 auto 0 0; width: 30%; background: var(--accent);
-  animation: nav-progress 1s ease-in-out infinite, nav-progress-in .15s .15s both;
+  animation: progress-line 1s ease-in-out infinite, progress-line-in .15s .15s both;
 }
-@keyframes nav-progress { from { translate: -100% 0; } to { translate: 340% 0; } }
-@keyframes nav-progress-in { from { opacity: 0; } }
-@media (prefers-reduced-motion: reduce) { .nav-progress::after { width: 100%; animation: nav-progress-in .15s .15s both; } }
+@keyframes progress-line { from { translate: -100% 0; } to { translate: 340% 0; } }
+@keyframes progress-line-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .progress-line::after { width: 100%; animation: progress-line-in .15s .15s both; } }
 
 /* Search everywhere: the folder path is cut at its start, so the nearest folder shows. */
 .cell.where { text-align: right; }

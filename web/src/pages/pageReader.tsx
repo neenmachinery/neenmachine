@@ -1,6 +1,6 @@
 import { type ReactNode, type Ref, useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useNavigationType, useParams } from 'react-router'
-import { FrameHint, type FrameSlow, HtmlFrame } from '../ArtifactPreview'
+import { FrameLoading, HtmlFrame } from '../ArtifactPreview'
 import { notice } from '../notice'
 import { Time } from '../Time'
 import { size } from '../size'
@@ -45,7 +45,9 @@ export function Component() {
   const [dialog, setDialog] = useState<{ action: 'replace' | 'revoke'; page: PublishedPage }>()
   // A revocation drops the page from the list before its dialog closes and the route changes; the reader keeps it until then.
   const [held, setHeld] = useState<PublishedPage>()
-  const [slow, setSlow] = useState<FrameSlow | null>(null)
+  const [slow, setSlow] = useState(false)
+  // `reload page` mounts a new frame: the page loads again from the start.
+  const [reloads, setReloads] = useState(0)
   const page = query.data?.find(page => page.id === id) ?? held
 
   // The shell focuses the heading after a link; a reload or back/forward into the reader focuses it here.
@@ -76,20 +78,21 @@ export function Component() {
   const open = (action: 'replace' | 'revoke') => () => { more.current?.focus(); setHeld(page); setDialog({ action, page }) }
   return <main className="page-reader">
     <title>{`${page.title} · neenmachine`}</title>
-    <ReaderBar title={page.title} onBack={goBack} backRef={backButton} headingRef={heading} hint={<FrameHint slow={slow} />}>
+    <ReaderBar title={page.title} onBack={goBack} backRef={backButton} headingRef={heading} cue={<FrameLoading slow={slow} />}>
       <a className="button page-reader-open" href={page.url} target="_blank" rel="noopener noreferrer" aria-label="open live page"><span>open<span className="page-reader-wide"> live page</span></span></a>
       <Menu label="page actions" trigger={<button ref={more} type="button" className="icon-button" aria-label="page actions" title="page actions"><Glyph name="more" /></button>}
         note={<span className="page-reader-note"><strong>{page.title}</strong><span className="page-reader-link" title={page.url}>{page.url}</span>
           <span>updated <Time iso={page.updated_at} />&nbsp;· {page.file_count}&nbsp;{page.file_count === 1 ? 'file' : 'files'} · {size(page.size)}</span>
           {!online && <span>{pagesOffline}</span>}</span>}>
         <button type="button" onClick={() => void copyText(page.url, 'cannot copy here. open this menu again and select the link under the actions.')}>copy link</button>
+        <button type="button" onClick={() => setReloads(reloads => reloads + 1)}>reload page</button>
         <button type="button" disabled={!online} onClick={open('replace')}>replace…</button>
         <button type="button" className="danger" disabled={!online} onClick={open('revoke')}>revoke…</button>
       </Menu>
     </ReaderBar>
     {/* Shift+tab from the frame lands here and goes on to the back control; tab from the bar shows it as a way out. */}
     <button type="button" tabIndex={0} className="button page-reader-skip" onClick={goBack} onFocus={event => { if (!event.relatedTarget) backButton.current?.focus() }}>close page</button>
-    <HtmlFrame key={page.updated_at} title={page.title} src={page.url} onSlow={setSlow} />
+    <HtmlFrame key={`${page.updated_at} ${reloads}`} title={page.title} src={page.url} onSlow={setSlow} />
     {dialog?.action === 'replace' && <Publication command={{ action: 'replace', page: dialog.page }} onClose={close} onSaved={() => {}} />}
     {dialog?.action === 'revoke' && <RevokePublication page={dialog.page} onClose={close} onRevoked={() => {
       notice.success('page revoked. its published link no longer works.')
@@ -99,18 +102,16 @@ export function Component() {
 }
 
 // The way back is a button with tabIndex 0: Safari's default Tab skips links and buttons without one.
-// A slow frame's hint is a second line under the title, so it never moves the bar's controls or narrows the title.
-function ReaderBar({ title, onBack, backRef, headingRef, loading, hint, children }: {
-  title: string; onBack: () => void; backRef?: Ref<HTMLButtonElement>; headingRef?: Ref<HTMLHeadingElement>; loading?: boolean; hint?: ReactNode; children?: ReactNode
+// `cue` is a slow frame's FrameLoading, on the bar's bottom edge.
+function ReaderBar({ title, onBack, backRef, headingRef, loading, cue, children }: {
+  title: string; onBack: () => void; backRef?: Ref<HTMLButtonElement>; headingRef?: Ref<HTMLHeadingElement>; loading?: boolean; cue?: ReactNode; children?: ReactNode
 }) {
   return <header className="page-reader-bar">
     <button ref={backRef} type="button" tabIndex={0} className="button ghost page-reader-back" aria-label="back to pages" title="back to pages (esc)" onClick={onBack}><span aria-hidden="true">←</span>pages</button>
     {/* No heading while loading: the shell moves focus to the page's heading once it shows. */}
-    <div className="page-reader-heading">
-      {loading ? <p className="page-reader-title muted" role="status">{title}</p> : <h1 ref={headingRef} tabIndex={-1} className="page-reader-title" title={title}>{title}</h1>}
-      {hint}
-    </div>
+    {loading ? <p className="page-reader-title muted" role="status">{title}</p> : <h1 ref={headingRef} tabIndex={-1} className="page-reader-title" title={title}>{title}</h1>}
     {children}
+    {cue}
   </header>
 }
 
