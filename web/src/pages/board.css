@@ -43,7 +43,7 @@
    canvas controls under it, except on its link. */
 .board-notices { position: relative; z-index: 6; flex: none; height: 0; }
 .board-title-error {
-  position: absolute; top: 4px; left: 12px; max-width: min(48ch, calc(100vw - 24px)); margin: 0; padding: 4px 8px;
+  position: absolute; top: 4px; left: 12px; box-sizing: border-box; max-width: min(48ch, calc(100% - 24px)); margin: 0; padding: 4px 8px;
   border: 1px solid var(--line-control); border-radius: 4px; background: var(--bg-pop); color: var(--red); font-size: 12px; pointer-events: none;
 }
 .board-title-error a { color: inherit; text-decoration: underline; pointer-events: auto; }
