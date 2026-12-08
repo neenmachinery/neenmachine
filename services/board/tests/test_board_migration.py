@@ -582,3 +582,25 @@ def test_empty_database_startup_installs_verified_v2(capsys):
             "board startup ready: orphan_cleanup=0 schema=v2 integrity=ok foreign_keys=ok"
         )
         assert client.get("/board/healthz").status_code == 200
+
+
+def test_startup_accepts_trash_v3_and_serves_reads(v1, capsys):
+    board_id = old_board(title="kept")
+    migration.migrate()
+    # The on-disk shape the board trash release writes; checked against
+    # storage.TRASH_SCHEMA below, after the startup assertions.
+    with storage._transaction(write=True) as db:
+        db.execute("ALTER TABLE boards ADD COLUMN deleted_at TEXT")
+        db.execute(
+            "CREATE INDEX boards_trash ON boards(deleted_at) WHERE deleted_at IS NOT NULL"
+        )
+    with closing(storage._connection()) as db:
+        before = migration._schema(db)
+    with TestClient(app) as client:
+        boards = client.get("/board/api/boards").json()["items"]
+        assert [b["id"] for b in boards] == [board_id]
+        assert client.get(f"/board/api/boards/{board_id}/read").status_code == 200
+    assert capsys.readouterr() == ("", "")
+    with closing(storage._connection()) as db:
+        assert migration._schema(db) == before
+    assert before == migration._known()[3]
