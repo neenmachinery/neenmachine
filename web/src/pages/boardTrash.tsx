@@ -6,6 +6,7 @@ import { focusLost, notice } from '../notice'
 import { Ago } from '../Time'
 import { Button, PageHeader } from '../ui'
 import { BoardFailure, type BoardSummary, listTrash, purgeBoard, restoreBoard, type TrashedBoard, trashBoard } from './boardApi'
+import './boards.css'
 
 export const PAGE_SIZE = 50
 // Its own path, so the shell moves focus to its heading like any page change.
