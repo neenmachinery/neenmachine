@@ -38,7 +38,10 @@
   [data-ui="button"], [data-ui="input"] { height: var(--target-coarse); }
   [data-ui="icon-button"] { width: var(--target-coarse); height: var(--target-coarse); }
 }
-.choice-positioner { z-index: 30; outline: 0; }
+.choice-positioner { z-index: var(--layer-popup); outline: 0; }
+/* An open Select's dismiss layer: on the popup's layer, before the positioner, so it is above every layer the trigger
+   can live in (header, top bar, sheet, dialog) and below the list. The press on it only closes the list. */
+.choice-backdrop { position: fixed; inset: 0; z-index: var(--layer-popup); }
 .choice-trigger, .choice-input-group {
   position: relative; isolation: isolate; box-sizing: border-box; display: inline-flex; min-width: var(--target-pointer); min-height: var(--target-pointer);
   align-items: center; gap: 6px; border: 0; border-radius: var(--radius-control); outline: 0 solid transparent;

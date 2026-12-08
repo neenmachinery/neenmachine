@@ -53,6 +53,14 @@
   --row-height: 36px;
   --gutter: 20px;
   --target: 44px;
+  /* App layers, bottom to top. A popup (menu, select list, tooltip) and an open Select's dismiss layer sit above every
+     layer their trigger can live in; notices sit above everything. */
+  --layer-header: 5;
+  --layer-top-bar: 8;
+  --layer-sheet: 9;
+  --layer-dialog: 24;
+  --layer-popup: 30;
+  --layer-notice: 40;
   font: 14px/1.5 -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif;
   color: var(--fg);
   background: var(--bg);
@@ -163,9 +171,9 @@ code, kbd { font: .9em ui-monospace, 'SF Mono', Menlo, monospace; }
 .content > main { box-sizing: border-box; max-width: 60rem; padding: 24px 32px 64px; }
 
 /* Page header: one slim bar with the title left and actions right. Above the list and its panel (z 2 to 4),
-   so the header's menus open over an open panel. On a phone the top bar (z 8) and the sheet (z 9) cover it. */
+   so the header's menus open over an open panel. On a phone the top bar and the sheet cover it. */
 .page-header {
-  position: sticky; top: 0; z-index: 5; display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  position: sticky; top: 0; z-index: var(--layer-header); display: flex; align-items: center; justify-content: space-between; gap: 16px;
   box-sizing: border-box; height: var(--header-height); padding: 0 var(--gutter); border-bottom: 1px solid var(--line-soft); background: var(--bg);
 }
 .page-header h1 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: 0; }
@@ -378,7 +386,7 @@ dd { margin: 0; }
 @media (max-width: 700px) {
   /* The sidebar becomes a top bar; its menu button opens the nav in a sheet (SiteMenu). */
   .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-  .sidebar { position: relative; z-index: 8; padding: calc(4px + env(safe-area-inset-top)) 8px 4px 10px; border-right: 0; border-bottom: 1px solid var(--line-soft); }
+  .sidebar { position: relative; z-index: var(--layer-top-bar); padding: calc(4px + env(safe-area-inset-top)) 8px 4px 10px; border-right: 0; border-bottom: 1px solid var(--line-soft); }
   .sidebar-top { height: var(--target); margin-right: 0; }
   .sidebar .menu-button { display: inline-grid; }
   .sidebar nav { display: none; }
@@ -410,7 +418,7 @@ dd { margin: 0; }
   .activity .row > a { box-sizing: border-box; padding-block: 6px; }
   .activity .row-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; line-height: 1.35; white-space: normal; overflow-wrap: anywhere; }
   .detail-panel {
-    position: fixed; inset: 0; z-index: 9; height: auto; overflow: auto; overscroll-behavior: contain; border-left: 0;
+    position: fixed; inset: 0; z-index: var(--layer-sheet); height: auto; overflow: auto; overscroll-behavior: contain; border-left: 0;
     padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
   }
   .panel-bar { position: sticky; top: 0; box-sizing: border-box; height: var(--sticky-bar); padding: 8px 16px 0; background: var(--bg); }
@@ -971,7 +979,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 
 /* Modal layers stay above route panels and below portaled choices. */
 .dialog-backdrop, .dialog {
-  position: fixed; z-index: 24; opacity: 1;
+  position: fixed; z-index: var(--layer-dialog); opacity: 1;
   --ease-out: cubic-bezier(.23, 1, .32, 1);
   transition: opacity 160ms var(--ease-out);
 }
@@ -1106,7 +1114,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .artifact-page .artifact-name:focus { outline: none; }
 
 /* Sonner owns the live region and stack. Focus expands it just like pointer hover. */
-.notices[data-sonner-toaster] { z-index: 40; font-family: inherit; }
+.notices[data-sonner-toaster] { z-index: var(--layer-notice); font-family: inherit; }
 .notices .notice {
   display: flex; align-items: center; gap: 8px; width: var(--width); max-width: calc(100vw - 16px);
   padding: 8px 10px; background: var(--bg-pop); color: var(--fg); border: 1px solid var(--line-control);

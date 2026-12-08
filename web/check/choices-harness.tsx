@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Checkbox, Combobox, Menu, MultiSelect, RadioGroup, Select, Tooltip, type ChoiceOption } from '../src/choices'
+import { Dialog } from '../src/Dialog'
 import '../src/style.css'
 import '../src/primitives.css'
 
@@ -21,12 +22,9 @@ function Harness() {
   const [many, setMany] = useState<string[]>([])
   const [checked, setChecked] = useState(false)
   const [radio, setRadio] = useState('one')
-  const [outside, setOutside] = useState(0)
   return <main style={{ maxWidth: 480, margin: '24px auto', display: 'grid', gap: 16 }}>
     <h1>choice primitive states</h1>
     <p data-loaded="true">loaded {count} choices</p>
-    {/* Under an open select's popup's dismissing press: it must not count it. */}
-    <button type="button" onClick={() => setOutside(outside + 1)}>outside presses {outside}</button>
     <Select label="select choice" value={selected} options={options} onValueChange={setSelected} disabled={disabled} />
     <Combobox label="find choice" value={selected} options={options} onValueChange={setSelected} query={query} onQueryChange={setQuery} disabled={disabled} />
     <MultiSelect label="choose several" values={many} options={options} onValuesChange={setMany} summary="choices" disabled={disabled} />
@@ -39,4 +37,26 @@ function Harness() {
   </main>
 }
 
-createRoot(document.getElementById('root')!).render(<Harness />)
+// `?layers`: a Select in each app layer (page, sticky header, phone top bar, dialog). Every press on a target counts in
+// `window.presses`, so a sweep can tell whether the press that dismissed an open list also reached what is under it.
+const presses: Record<string, number> = ((window as unknown as { presses: Record<string, number> }).presses = {})
+const press = (name: string) => () => { presses[name] = (presses[name] ?? 0) + 1 }
+const few = options.slice(0, 3)
+
+function Layers() {
+  const [value, setValue] = useState(few[0].value)
+  const [dialog, setDialog] = useState(params.has('dialog'))
+  return <div className="app">
+    <aside className="sidebar"><div className="sidebar-top"><a href="#home" onClick={(event) => { event.preventDefault(); press('top bar')() }}>neenmachine</a></div></aside>
+    <div className="content"><main>
+      <header className="page-header"><h1 data-loaded="true">layers</h1><button data-ui="button" type="button" onClick={press('header')}>publish page</button></header>
+      <Select label="page choice" value={value} options={few} onValueChange={setValue} />
+      <button type="button" style={{ display: 'block', width: '100%', height: 120, marginTop: 160 }} onClick={press('card')}>card</button>
+    </main></div>
+    <Dialog open={dialog} onOpenChange={setDialog} title="dialog choice">{(cancel) =>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>{cancel}<Select label="dialog select" value={value} options={few} onValueChange={setValue} /></div>}
+    </Dialog>
+  </div>
+}
+
+createRoot(document.getElementById('root')!).render(params.has('layers') ? <Layers /> : <Harness />)
