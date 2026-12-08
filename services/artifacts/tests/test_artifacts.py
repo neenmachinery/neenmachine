@@ -321,6 +321,26 @@ def test_exclude_drops_a_folder_subtree_from_listings(artifacts):
         assert response.json() == {"detail": "Folder not found"}
 
 
+def test_publishable_search_lists_only_page_sources_everywhere(artifacts):
+    client, _ = artifacts
+    nested = create_folder(client, "deep")
+    for name in ["a.HTML", "b.htm", "c.Zip", "d.html.txt", "e.zipx", "f.h%m"]:
+        upload(client, name, b"x")
+    response = client.post(
+        _FILES, params={"folder": nested["id"]}, files={"file": ("g.html", b"x")}
+    )
+    assert response.status_code == 201
+    params = {"everywhere": "1", "publishable": "1"}
+    found = client.get(_FILES, params=params).json()
+    names = [item["name"] for item in found["items"]]
+    assert names == ["g.html", "c.Zip", "b.htm", "a.HTML"]
+    assert found["total"] == 4
+    assert found["items"][0]["folder_path"] == [{"id": nested["id"], "name": "deep"}]
+    query = client.get(_FILES, params={**params, "q": "B"}).json()
+    assert [item["name"] for item in query["items"]] == ["b.htm"]
+    assert client.get(_FILES, params={**params, "publishable": "0"}).status_code == 422
+
+
 @pytest.mark.parametrize("extra_columns", [False, True], ids=["current", "additive"])
 def test_upload_and_move_between_folders(artifacts, extra_columns):
     client, root = artifacts
