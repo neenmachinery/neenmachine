@@ -31,8 +31,10 @@ export const matchesSearch = (page: PublishedPage, query: string) => {
 // The controls come from the whole library in a fixed order, so choosing a filter or typing a search never adds,
 // removes or moves one: only counts and disabled states change.
 export function pageFilters(library: PublishedPage[], { query, kind: kindParam, tag: tagParam }: { query: string; kind: string; tag: string }): PageFilters {
-  // An unknown kind (a typo, an old link) filters nothing. Tags are stored in lower case.
-  const kind = pageKinds.find(value => value === kindParam.toLowerCase()) ?? ''
+  // A kind filters only when its control shows: an unknown kind (a typo, an old link) or one no page has filters
+  // nothing, so no control has to appear for it. Tags are stored in lower case.
+  const libraryKinds = pageKinds.filter(value => library.some(page => page.kind === value))
+  const kind = libraryKinds.length >= 2 ? libraryKinds.find(value => value === kindParam.toLowerCase()) ?? '' : ''
   const tag = tagParam.trim().toLowerCase()
   const searched = library.filter(page => matchesSearch(page, query))
   const ofKind = (page: PublishedPage, value = kind) => !value || page.kind === value
@@ -44,9 +46,7 @@ export function pageFilters(library: PublishedPage[], { query, kind: kindParam, 
   const tagChoice = (value: string) => choice(value, value === tag,
     searched.filter(page => withTag(page, value) && ofKind(page)).length, library.filter(page => withTag(page, value)).length)
 
-  const libraryKinds = pageKinds.filter(value => library.some(page => page.kind === value))
-  // A linked kind the library lacks comes last, so it can be cleared, and clearing it moves no other control.
-  const kinds = libraryKinds.length >= 2 || kind ? (['', ...libraryKinds, ...(kind && !libraryKinds.includes(kind) ? [kind] : [])] as const).map(kindChoice) : []
+  const kinds = libraryKinds.length >= 2 ? (['', ...libraryKinds] as const).map(kindChoice) : []
   // Tags worth a chip: on at least two pages (one page is found by search), not on every page, and not a kind name
   // (the kind filter has it). Most used first, then by name.
   const counts = new Map<string, number>()
