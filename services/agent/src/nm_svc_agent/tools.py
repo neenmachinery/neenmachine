@@ -25,6 +25,8 @@ PAGING = {"limit": LIMIT, "offset": OFFSET}
 SEARCH = PAGING | {"q": Q}
 MAX_BODY = 32_768
 MAX_UPSTREAM = 2**20
+TICKET_COUNT_PAGES = 5
+TICKET_COUNT_LIMIT = 200
 
 
 @dataclass(frozen=True)
@@ -55,17 +57,22 @@ class Tool:
             if field["type"] == "integer":
                 if type(v) is not int or not field["minimum"] <= v <= field["maximum"]:
                     raise ValueError
-            elif type(v) is not str or not (
-                re.fullmatch(field["pattern"], v)
-                if "pattern" in field
-                else len(v) <= field["maxLength"]
+            elif (
+                type(v) is not str
+                or ("maxLength" in field and len(v) > field["maxLength"])
+                or ("pattern" in field and not re.fullmatch(field["pattern"], v))
             ):
                 raise ValueError
         return dict(args)
 
 
 TOOLS = {
-    "tasks_projects": Tool("tasks", "/projects", "List or search projects.", SEARCH),
+    "tasks_projects": Tool(
+        "tasks",
+        "/projects",
+        "List or search projects by key (e.g. NM) or name.",
+        SEARCH,
+    ),
     "tasks_project": Tool(
         "tasks", "/projects/{id}", "Show a project.", {"id": ID}, ("id",)
     ),
@@ -80,11 +87,29 @@ TOOLS = {
     "tasks_tickets": Tool(
         "tasks",
         "/tickets",
-        "List or search tickets.",
+        "List tickets filtered by project key, status, arc, or search text (q). "
+        "Use total for the count across all matching pages, not len(items). "
+        "A null total means the count could not be completed; narrow the filters. "
+        "For the next page, pass next_cursor as cursor with the same filters.",
         {
             "q": Q,
             "limit": LIMIT,
-            "project": ID,
+            "project": {
+                "type": "string",
+                "pattern": r"^[A-Za-z][A-Za-z0-9]{1,9}$",
+                "description": "Project key, e.g. NM (not a project ID).",
+            },
+            "status": {
+                "type": "string",
+                "pattern": r"^(backlog|todo|in_progress|done|canceled)(,(backlog|todo|in_progress|done|canceled))*$",
+                "description": "One or more comma-separated statuses, e.g. in_progress.",
+                "maxLength": 100,
+            },
+            "arc": {
+                "type": "string",
+                "pattern": r"^([0-9a-f]{32}|none)$",
+                "description": "Arc ID, or none for tickets with no arc.",
+            },
             "cursor": {"type": "string", "maxLength": 1024},
         },
     ),
@@ -285,6 +310,47 @@ def _read(manifests, name, args):
         args.setdefault("limit", 20)
     if name == "artifacts_files" and args.get("q"):
         args["everywhere"] = "1"
+    value = _get(manifest, path, args, raw=raw, offset=offset)
+    if raw:
+        return value
+    if pages and isinstance(value, list):
+        value = {
+            "pages": value[offset : offset + limit],
+            "next_offset": offset + limit if offset + limit < len(value) else None,
+        }
+    if isinstance(value, dict) and isinstance(value.get("items"), list):
+        if name == "tasks_projects":
+            for item in value["items"]:
+                if isinstance(item, dict):
+                    item.pop("id", None)
+        if name == "tasks_tickets":
+            value["total"] = _ticket_total(manifest, path, args, value)
+    return project(value)
+
+
+def _ticket_total(manifest, path, args, page):
+    # Tasks returns cursors, not counts. Reuse the first page unless it starts mid-list.
+    query = args | {"limit": TICKET_COUNT_LIMIT}
+    total = 0
+    if query.pop("cursor", None) is not None:
+        page = _get(manifest, path, query)
+        remaining = TICKET_COUNT_PAGES - 1
+    else:
+        remaining = TICKET_COUNT_PAGES
+    for step in range(remaining + 1):
+        if not isinstance(page, dict) or not isinstance(page.get("items"), list):
+            return None
+        total += len(page["items"])
+        if page.get("has_more") is False:
+            return total
+        cursor = page.get("next_cursor")
+        if step == remaining or not isinstance(cursor, str) or not cursor:
+            return None
+        query["cursor"] = cursor
+        page = _get(manifest, path, query)
+
+
+def _get(manifest, path, args, *, raw=False, offset=0):
     if args:
         path += "?" + urlencode(args)
     connection = HTTPConnection(LOOPBACK, manifest.port, timeout=2)
@@ -330,15 +396,7 @@ def _read(manifests, name, args):
             data = response.read(MAX_UPSTREAM + 1)
             if len(data) > MAX_UPSTREAM:
                 return {"error": "result_too_large"}
-            value = json.loads(data)
-            if pages and isinstance(value, list):
-                value = {
-                    "pages": value[offset : offset + limit],
-                    "next_offset": offset + limit
-                    if offset + limit < len(value)
-                    else None,
-                }
-            return project(value)
+            return json.loads(data)
     except OSError, HTTPException, ValueError:
         return {"error": "upstream_unavailable"}
     finally:

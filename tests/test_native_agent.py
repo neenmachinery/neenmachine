@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from unittest.mock import MagicMock
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import pytest
@@ -304,6 +306,111 @@ def test_mcp_rejects_stale_wrong_or_missing_bearer(monkeypatch):
         assert client.post(MCP_PATH, json=frame, headers=token).status_code == 401
         monkeypatch.setattr("nm_svc_agent.tools.time.monotonic", lambda: float("inf"))
         assert client.post(MCP_PATH, json=frame, headers=latest).status_code == 401
+
+
+@pytest.fixture
+def call_task_tool(monkeypatch):
+    def setup(upstream):
+        def request(method, path, *, headers):
+            assert method == "GET"
+            body = json.dumps(upstream(path)).encode()
+            response = connection.getresponse.return_value.__enter__.return_value
+            response.status = 200
+            response.read.side_effect = lambda size: body[:size]
+
+        connection = MagicMock()
+        connection.request.side_effect = request
+        monkeypatch.setattr(
+            "nm_svc_agent.tools.HTTPConnection", lambda *a, **kw: connection
+        )
+        tools = Tools({m.name: m for m in discover(REPO_ROOT)})
+        app = FastAPI()
+        app.post(MCP_PATH)(tools.endpoint)
+        headers = tools.bind("test")[0]["headers"]
+
+        def call(name, **arguments):
+            frame = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments},
+            }
+            with TestClient(app) as client:
+                result = client.post(MCP_PATH, headers=headers, json=frame).json()[
+                    "result"
+                ]
+            return json.loads(result["content"][0]["text"])
+
+        return call
+
+    return setup
+
+
+def test_tasks_projects_exposes_key_not_opaque_id(call_task_tool):
+    opaque_id = "a" * 32
+
+    def upstream(path):
+        assert path == "/tasks/api/projects?limit=20"
+        return {"items": [{"id": opaque_id, "key": "NM", "name": "neenmachine"}]}
+
+    call = call_task_tool(upstream)
+    assert call("tasks_projects")["items"] == [{"key": "NM", "name": "neenmachine"}]
+    assert call("tasks_tickets", project=opaque_id) == {"error": "invalid_arguments"}
+
+
+@pytest.mark.parametrize("limit", [1, 20])
+def test_tasks_tickets_filters_and_returns_total_on_each_page(call_task_tool, limit):
+    tickets = [{"key": f"NM-{n}"} for n in range(1, 15)]
+    requests = []
+    filters = {"project": "NM", "status": "in_progress", "arc": "none", "q": "native"}
+
+    def upstream(url):
+        path = urlsplit(url)
+        assert path.path == "/tasks/api/tickets"
+        params = parse_qs(path.query)
+        start = int(params.pop("cursor", ["0"])[0])
+        size = int(params.pop("limit")[0])
+        assert params == {key: [value] for key, value in filters.items()}
+        requests.append((start, size))
+        end = start + size
+        more = end < len(tickets)
+        return {
+            "items": tickets[start:end],
+            "next_cursor": str(end) if more else None,
+            "has_more": more,
+        }
+
+    call = call_task_tool(upstream)
+    page = call("tasks_tickets", limit=limit, **filters)
+    assert page["total"] == 14
+    assert page["items"] == tickets[:limit]
+    assert requests[0] == (0, limit)
+    if page["next_cursor"] is not None:
+        assert requests == [(0, 1), (1, 200)]
+        page = call("tasks_tickets", limit=limit, cursor=page["next_cursor"], **filters)
+        assert page["items"] == tickets[1:2]
+        assert page["total"] == 14
+        assert requests[-2:] == [(1, 1), (0, 200)]
+    else:
+        assert requests == [(0, 20)]
+
+
+def test_tasks_tickets_does_not_return_partial_total(call_task_tool):
+    requests = []
+
+    def upstream(url):
+        requests.append(url)
+        return {
+            "items": [{"key": "NM-1"}],
+            "next_cursor": str(len(requests)),
+            "has_more": True,
+        }
+
+    page = call_task_tool(upstream)("tasks_tickets", limit=1)
+    assert page["total"] is None
+    assert page["items"] == [{"key": "NM-1"}]
+    assert page["next_cursor"] == "1"
+    assert len(requests) == 6
 
 
 @pytest.mark.parametrize(
@@ -646,6 +753,8 @@ def test_conversation_crud_and_archived_send_contract():
 _CRASH_API = r"""
 import asyncio, os, sys
 from pathlib import Path
+from unittest.mock import MagicMock
+from urllib.parse import parse_qs, urlsplit
 from nm_core.manifest import discover
 from nm_core.web import REPO_ROOT
 from nm_svc_agent import zeta_client
