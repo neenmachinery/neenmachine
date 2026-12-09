@@ -70,10 +70,11 @@ const changingHistory = new Set<string>()
 // A history write for this page is on its way: do not send another (a double press, a second Enter). A hook checks
 // before it calls mutate: a second mutate on one hook would drop the first one's callbacks (its notice and undo).
 export const historyBusy = (id: string) => changingHistory.has(id)
-// The restores this tab made. The same restore sent again (from a view not yet refreshed) is refused as `the page
-// changed`, but nothing changed that this tab did not do.
-const restoredHere = new Set<string>()
-const restoreKey = (write: { restore: PublishedPage; version: number; ifCurrent: number }) => `${write.restore.id} ${write.ifCurrent} ${write.version}`
+// The history writes this tab made. The same one sent again (from a view not yet refreshed) is refused (a restore as
+// `the page changed`, a delete as 404), but nothing changed that this tab did not do.
+const doneHere = new Set<string>()
+const doneKey = (write: Write) => 'restore' in write ? `restore ${write.restore.id} ${write.ifCurrent} ${write.version}`
+  : 'deleteVersion' in write ? `delete ${write.deleteVersion.id} ${write.deleteVersion.version}` : undefined
 
 export function pageWrites(client: QueryClient) {
   return {
@@ -91,10 +92,11 @@ export function pageWrites(client: QueryClient) {
           saved = null
         } else if ('deleteVersion' in write) {
           await deleteVersion(write.deleteVersion.id, write.deleteVersion.version)
+          doneHere.add(doneKey(write)!)
           return null
         } else if ('restore' in write) {
           saved = await restoreVersion(write.restore, write.version, write.ifCurrent)
-          restoredHere.add(restoreKey(write))
+          doneHere.add(doneKey(write)!)
         } else {
           saved = await publishPage(write.source, write.replace)
           if (write.replace && (saved.id !== write.replace.id || saved.url !== write.replace.url)) throw new Error('stable link not confirmed.')
@@ -102,7 +104,8 @@ export function pageWrites(client: QueryClient) {
       } catch (error) {
         if (error instanceof ArtifactRefusal && isWriteRefusal(error.status)) {
           if (error.status === 409 && !('deleteVersion' in write)) await refresh(client)
-          if ('restore' in write && error.message === 'the page changed' && restoredHere.has(restoreKey(write))) throw new AlreadyRestored()
+          const repeat = 'restore' in write ? error.message === 'the page changed' : error.status === 404
+          if (repeat && doneKey(write) && doneHere.has(doneKey(write)!)) throw new AlreadyDone()
           throw error
         }
         // A read can show current content, but cannot attribute a change to this request.
@@ -125,9 +128,10 @@ export function pageWrites(client: QueryClient) {
   }
 }
 
-// This tab already made this restore: the same one arrived again after it. Nothing to say; the first one said it.
-export class AlreadyRestored extends Error {
-  constructor() { super('already restored.') }
+// This tab already made this restore or delete: the same one arrived again after it. Nothing to say; the first one
+// said it.
+export class AlreadyDone extends Error {
+  constructor() { super('already done.') }
 }
 
 export const usePageWrite = () => useMutation(pageWrites(useQueryClient()))

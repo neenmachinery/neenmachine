@@ -8,13 +8,13 @@ import { Ago } from '../Time'
 import { Button } from '../ui'
 import { ArtifactRefusal } from './artifactCommands'
 import { type PageVersion, type PublishedPage } from './pagesApi'
-import { AlreadyRestored, historyBusy, pageWrites, usePages, usePageWrite, useVersions } from './pagesQuery'
+import { AlreadyDone, historyBusy, pageWrites, usePages, usePageWrite, useVersions } from './pagesQuery'
 
 const sentence = (text: string) => /[.!?]$/.test(text) ? text : `${text}.`
 
 // A refused restore in the reader's words, or nothing when this tab already made it. Every 409 has already refreshed
 // the library and the history: in history the list shows it, elsewhere the history is where to look.
-export const restoreFailure = (error: Error, inHistory = false) => error instanceof AlreadyRestored ? undefined
+export const restoreFailure = (error: Error, inHistory = false) => error instanceof AlreadyDone ? undefined
   : error instanceof ArtifactRefusal && error.status === 409 && error.message === 'the page changed'
     ? `the page changed since you looked. nothing was restored${inHistory ? '.' : '; check its history again.'}` : sentence(error.message)
 
@@ -44,7 +44,7 @@ function offerUndo(client: QueryClient, before: number, version: number, saved: 
     pageWrites(client).mutationFn({ restore: saved, version: before, ifCurrent: saved.version }).then(
       back => notice.success(`restored version ${before} as version ${back!.version}.`, { id: `${id}-undo` }),
       (error: Error) => {
-        if (error instanceof AlreadyRestored) return
+        if (error instanceof AlreadyDone) return
         notice.error(error instanceof ArtifactRefusal && error.message === 'the page changed'
           ? 'could not undo: the page changed since. open history from the page actions to see its versions.' : `could not undo. ${restoreFailure(error)}`, { id: `${id}-undo` })
       })
@@ -60,6 +60,9 @@ export function PageHistory({ page, onClose, onPreview, onRestored }: {
   const versions = useVersions(page.id, true)
   const { online } = usePages(false)
   const { restore, pending, version: restoring, error } = useRestore()
+  // A restore succeeded: the dialog is closing, and its restore buttons stay busy until it is gone.
+  const [restored, setRestored] = useState(false)
+  const restoreBusy = pending || restored
   const [deleting, setDeleting] = useState<{ version: number; opener: HTMLElement }>()
   const closeButton = useRef<HTMLElement>(null)
   const failure = error && restoreFailure(error, true)
@@ -73,9 +76,9 @@ export function PageHistory({ page, onClose, onPreview, onRestored }: {
           <Version row={row} title={page.title} />
           {!row.current && <div className="actions">
             <Button tabIndex={0} onClick={() => complete(() => onPreview(row.version))}>preview</Button>
-            <Button ref={actsOnOnePress} tabIndex={0} busy={restoring === row.version && pending} disabled={!online || (pending && restoring !== row.version)}
-              onClick={() => restore(page, row.version, () => complete(onRestored))}>restore</Button>
-            <Button tabIndex={0} className="ghost danger" disabled={!online || pending} aria-label={`delete version ${row.version}…`}
+            <Button ref={actsOnOnePress} tabIndex={0} busy={restoring === row.version && restoreBusy} disabled={!online || (restoreBusy && restoring !== row.version)}
+              onClick={() => restore(page, row.version, () => { setRestored(true); complete(onRestored) })}>restore</Button>
+            <Button tabIndex={0} className="ghost danger" disabled={!online || restoreBusy} aria-label={`delete version ${row.version}…`}
               onClick={event => setDeleting({ version: row.version, opener: event.currentTarget })}>delete…</Button>
           </div>}
         </li>)}</ol>}
@@ -111,7 +114,8 @@ function DeleteVersion({ page, version, onClose, finalFocus }: {
     deleted.current = true
     complete(() => notice.success(message))
   }
-  const gone = remove.error instanceof ArtifactRefusal && remove.error.status === 404
+  // Deleted meanwhile (404), or this tab deleted it already (AlreadyDone): no error to show.
+  const gone = remove.error instanceof AlreadyDone || (remove.error instanceof ArtifactRefusal && remove.error.status === 404)
   return <Dialog open title={`delete version ${version}?`} intent="danger" busy={remove.isPending} onOpenChange={onClose}
     finalFocus={() => finalFocus(deleted.current)}
     description={`version ${version} of ${page.title} is deleted permanently, with its files unless another version uses them. it cannot be brought back.`}>

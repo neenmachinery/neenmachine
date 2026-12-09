@@ -121,7 +121,7 @@ export function Component() {
           {/* The bar cuts the series' name on a phone, and touch has no tooltip: the menu shows it whole. */}
           {series && <span>part {series.at + 1} of {series.parts.length} · {series.title}</span>}
           <span className="page-reader-link" title={page.url}>{page.url}</span>
-          <span>version {page.version} · updated&nbsp;<Time iso={page.updated_at} />&nbsp;· {page.file_count}&nbsp;{page.file_count === 1 ? 'file' : 'files'} · {size(page.size)}</span>
+          <span>updated&nbsp;<Time iso={page.updated_at} />&nbsp;· version&nbsp;{page.version} · {page.file_count}&nbsp;{page.file_count === 1 ? 'file' : 'files'} · {size(page.size)}</span>
           {!online && <span>offline. reconnect to mark done, open history, replace, or revoke this page.</span>}</span>}>
         <button type="button" onClick={() => void copyText(page.url, 'cannot copy here. open this menu again and select the link under the actions.')}>copy link</button>
         <button type="button" onClick={() => setReloads(reloads => reloads + 1)}>reload page</button>

@@ -39,7 +39,7 @@ export function PreviewStrip({ page, preview, shown, failed, online, onLeave }: 
   const failure = error && restoreFailure(error)
   return <div className="page-reader-preview" role="region" aria-label="version preview">
     <p role="status"><strong>viewing version {preview}</strong>
-      {shown && <> · <Ago iso={shown.created_at} />{shown.note && <> · <span title={shown.note}>{shown.note}</span></>}</>}
+      {shown && <>{shown.title !== page.title && <> · titled “{shown.title}”</>} · <Ago iso={shown.created_at} />{shown.note && <> · <span title={shown.note}>{shown.note}</span></>}</>}
       {failed && <> · could not load this version.</>}</p>
     {failure && <p className="form-error" role="alert">{failure}</p>}
     <Button ref={actsOnOnePress} tabIndex={0} compact className="primary" busy={pending} disabled={!online || !shown}
