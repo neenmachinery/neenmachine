@@ -6,7 +6,7 @@ import { Link, useNavigate, useParams } from 'react-router'
 import { ArtifactMeta, Preview } from '../ArtifactPreview'
 import { Dialog } from '../Dialog'
 import { notice } from '../notice'
-import { Glyph, ignoreHotkey, LegacyMenu as Menu, PageHeader, PageState } from '../ui'
+import { Glyph, ignoreHotkey, Menu, PageHeader, PageState } from '../ui'
 import { Crumbs, Curl } from './artifacts'
 import { failure, shellQuote } from './artifactCommands'
 import { Publication, canPublish } from './pagePublication'
@@ -192,12 +192,12 @@ export function ArtifactView({ artifact, onTrashed, children, trashTrigger }: {
     <ArtifactMeta artifact={artifact} />
     {!online && <p className="muted" role="status">offline · changes are unavailable.</p>}
     <div className="artifact-actions">
-      <Menu label="file actions" icon="more" text="file actions">{(done) => <div className="artifact-action-menu">
-        <a className="menu-row" href={artifact.download_url} download={artifact.name} onClick={() => done()}>download</a>
-        {canPublish(artifact) && <button type="button" className="menu-row" disabled={!online} onClick={() => { done(); setCommand('publish') }}>publish page</button>}
-        <button type="button" className="menu-row" disabled={!online} onClick={() => { done(); setCommand('move') }}>move to folder</button>
-        <button type="button" className="menu-row" disabled={!online || trashing} onClick={() => { done(); trash() }}>move to trash</button>
-      </div>}</Menu>
+      <Menu label="file actions" trigger={<button type="button" className="button" title="file actions"><Glyph name="more" /><span className="label">file actions</span></button>}>
+        <a href={artifact.download_url} download={artifact.name}>download</a>
+        {canPublish(artifact) && <button type="button" disabled={!online} onClick={() => setCommand('publish')}>publish page</button>}
+        <button type="button" disabled={!online} onClick={() => setCommand('move')}>move to folder</button>
+        <button type="button" disabled={!online || trashing} onClick={trash}>move to trash</button>
+      </Menu>
       {children}
     </div>
     {command === 'publish' && <Publication command={{ action: 'publish', kind: 'artifact', source: artifact }} onClose={close} />}

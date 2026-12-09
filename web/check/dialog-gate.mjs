@@ -156,7 +156,7 @@ async function exercise(page, spec, touch, label, keys) {
   const wasLocked = await page.evaluate(locked)
   const open = async () => {
     await activate(opener)
-    if (spec.command) await activate(button(page.getByRole('dialog', { name: folderActions, exact: true }), spec.command))
+    if (spec.command) await activate(page.getByRole('menu', { name: folderActions, exact: true }).getByRole('menuitem', { name: spec.command, exact: true }))
     if (spec.item) await activate(page.getByRole('menuitem', { name: spec.item, exact: true }))
     await focused(initial)
     assert.equal(await dialog.getAttribute('aria-modal'), 'true')

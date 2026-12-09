@@ -21,7 +21,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     const writes = []
     await page.route('**/api/**', async (route) => {
       if (!['GET', 'HEAD'].includes(route.request().method())) {
-        writes.push(route.request().method())
+        writes.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`)
         return route.abort()
       }
       const url = new URL(route.request().url())
@@ -49,6 +49,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       const target = role ? dialog.getByRole(role, { name: control, exact: true }) : dialog
       await trigger.press('Enter')
       await target.waitFor()
+      // Base UI moves focus into the popup a frame after it shows.
+      await target.and(page.locator(':focus')).waitFor({ timeout: 1000 }).catch(() => {})
       const focus = await target.evaluate(node => {
         const active = document.activeElement
         return { matches: active === node, actual: active.tagName, label: active.getAttribute('aria-label') }
@@ -61,26 +63,41 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       assert.equal(await trigger.evaluate(node => document.activeElement === node), true, `${engine}: Escape returns focus to ${name}`)
     }
 
+    // NM-130: `/` and `?` inside an open popover are its keys, not the page's: no jump to search, no shortcuts list.
+    const curl = page.getByRole('dialog', { name: 'upload with curl', exact: true })
+    const copy = curl.getByRole('button', { name: 'copy', exact: true })
+    await page.getByRole('button', { name: 'upload with curl', exact: true }).press('Enter')
+    await copy.and(page.locator(':focus')).waitFor({ timeout: 2000 })
+    for (const key of ['/', '?']) {
+      await page.keyboard.press(key)
+      await page.waitForTimeout(100)
+      const state = await page.evaluate(() => ({ focus: document.activeElement?.textContent?.trim(), dialogs: [...document.querySelectorAll('[role="dialog"]')].map(node => node.getAttribute('aria-label')) }))
+      assert.deepEqual(state, { focus: 'copy', dialogs: ['upload with curl'] }, `${engine}: ${key} inside the open curl popover acts on the page`)
+    }
+    await page.keyboard.press('Escape')
+    await curl.waitFor({ state: 'hidden' })
+    console.log(`ok ${engine}: / and ? inside the curl popover leave the page alone`)
+
     const search = page.getByRole('searchbox', { name: 'search all file names' })
-    const navLink = page.getByRole('navigation', { name: 'main' }).getByRole('link', { name: 'home', exact: true })
     const clickHelp = () => helpButton.click()
+    // A press while the popover is open lands on its dismiss layer: it only closes the popover.
+    const pressAt = async (target) => {
+      const box = await target.boundingBox()
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+    }
     const hotkey = () => page.keyboard.press('?')
     const folderActions = page.getByRole('button', { name: 'nested folder actions', exact: true })
-    const folderMenu = page.getByRole('dialog', { name: 'nested folder actions', exact: true })
-    const rename = folderMenu.getByRole('button', { name: 'rename', exact: true })
+    const folderMenu = page.getByRole('menu', { name: 'nested folder actions', exact: true })
+    const rename = folderMenu.getByRole('menuitem', { name: 'rename', exact: true })
     for (const [name, open, close, target, dialog = help, initial = dialog] of [
-      ['click → trigger toggle', clickHelp, clickHelp, helpButton],
+      ['click → trigger toggle', clickHelp, () => pressAt(helpButton), helpButton],
       ['hotkey → Escape', hotkey, () => page.keyboard.press('Escape'), helpButton],
       ['click → hotkey', clickHelp, hotkey, helpButton],
-      ['hotkey → outside', hotkey, () => search.click(), search],
-      ['click → hotkey with outside focus', clickHelp, async () => {
-        await navLink.focus()
-        await hotkey()
-      }, navLink],
+      ['hotkey → outside', hotkey, () => pressAt(search), helpButton],
     ]) {
       await open()
       await dialog.waitFor()
-      assert.equal(await initial.evaluate(node => document.activeElement === node), true, `${engine}: ${name} opens with expected focus`)
+      await initial.and(page.locator(':focus')).waitFor({ timeout: 2000 }).catch(() => assert.fail(`${engine}: ${name} opens with expected focus`))
       await close()
       await dialog.waitFor({ state: 'hidden' })
       const active = await target.evaluate(node => document.activeElement === node ? 'expected target' : document.activeElement.tagName)
@@ -110,7 +127,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       'space — open full preview',
       'enter — rename selected folder',
       '⌘ ↑ — go to parent folder',
-      '⌘ backspace — delete selected item (asks first)',
+      '⌘ backspace — move selected item to trash',
     ].filter(row => !rows.includes(row)), [], `${engine}: desktop artifacts help is missing Finder shortcuts`)
 
     await page.keyboard.press('Escape')
@@ -121,7 +138,6 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     for (const [key, name, control, dismiss] of [
       ['Enter', 'rename nested', 'textbox', 'click'],
       ['Enter', 'rename nested', 'textbox', 'Escape'],
-      ['Meta+Backspace', 'delete nested?', 'button', 'click'],
     ]) {
       await page.goto(`${base}/artifacts?folder=nested`)
       await opener.getByRole('option', { name: 'nested', selected: true }).waitFor()
@@ -143,6 +159,16 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     assert.deepEqual(writes, [], `${engine}: same-name rename and Finder cancel must not attempt a write`)
     console.log(`ok ${engine}: zero API writes (including POST/PATCH/DELETE)`)
 
+    // ⌘⌫ moves the selected item to Trash at once, with undo in the notice: no dialog asks first.
+    await page.goto(`${base}/artifacts?folder=nested`)
+    await opener.getByRole('option', { name: 'nested', selected: true }).waitFor()
+    await opener.focus()
+    await Promise.all([page.waitForRequest(request => request.method() === 'DELETE'), page.keyboard.press('Meta+Backspace')])
+    assert.deepEqual(writes, ['DELETE /artifacts/api/folders/nested'], `${engine}: ⌘⌫ sends one move to Trash`)
+    assert.equal(await page.getByRole('dialog').count(), 0, `${engine}: ⌘⌫ opens no dialog`)
+    writes.length = 0
+    console.log(`ok ${engine}: ⌘⌫ moves the selected folder to Trash without asking`)
+
     const column = page.getByRole('listbox', { name: 'nested', exact: true })
     const preview = page.getByRole('region', { name: 'preview' }).getByRole('link', { name: 'full page' })
     for (const [key, focus, expected] of [
@@ -160,6 +186,63 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       assert.equal(new URL(page.url()).search, expected, label)
       console.log(`ok ${label}: ${expected}`)
     }
+
+    // NM-130: a folder made from the new folder popover takes focus in its Finder column, by keyboard and by mouse.
+    await page.route('**/artifacts/api/folders', async (route) => {
+      const { name, parent_id } = route.request().postDataJSON()
+      const made = { id: `made-${folders.length}`, name, parent_id, created_at }
+      folders.push(made)
+      await route.fulfill({ json: made })
+    })
+    for (const mode of ['keyboard', 'mouse']) {
+      await page.goto(`${base}/artifacts?folder=parent`)
+      const column = page.getByRole('listbox', { name: 'parent', exact: true })
+      await column.getByRole('option', { name: 'nested' }).waitFor()
+      const trigger = page.getByRole('button', { name: 'new folder', exact: true })
+      const form = page.getByRole('dialog', { name: 'new folder', exact: true })
+      const name = `ux-test-${mode}`
+      if (mode === 'keyboard') await trigger.press('Enter')
+      else await trigger.click()
+      await form.getByRole('textbox', { name: 'folder name' }).and(page.locator(':focus')).waitFor({ timeout: 2000 })
+      await page.keyboard.type(name)
+      if (mode === 'keyboard') await page.keyboard.press('Enter')
+      else await form.getByRole('button', { name: 'create folder', exact: true }).click()
+      await form.waitFor({ state: 'hidden' })
+      await column.getByRole('option', { name, selected: true }).waitFor()
+      const inColumn = await page.waitForFunction((node) => node.contains(document.activeElement), await column.elementHandle(), { timeout: 2000 })
+        .then(() => 'column', () => page.evaluate(() => document.activeElement?.tagName))
+      assert.equal(inColumn, 'column', `${engine} ${mode}: focus after creating a folder (active: ${inColumn})`)
+      console.log(`ok ${engine} ${mode}: a new folder takes focus in its column`)
+    }
+
+    // NM-130: in the list view, a new folder sorted below the visible rows takes focus and is scrolled into view.
+    for (let i = 0; i < 60; i++) folders.push({ id: `bulk-${i}`, name: `bulk-${String(i).padStart(2, '0')}`, parent_id: 'parent', created_at })
+    await page.setViewportSize({ width: 1000, height: 800 })
+    for (const mode of ['keyboard', 'mouse']) {
+      await page.goto(`${base}/artifacts?folder=parent`)
+      const list = page.locator('.list-column')
+      await list.locator('a[data-id="folder-bulk-0"]').waitFor()
+      const trigger = page.getByRole('button', { name: 'new folder', exact: true })
+      const form = page.getByRole('dialog', { name: 'new folder', exact: true })
+      if (mode === 'keyboard') await trigger.press('Enter')
+      else await trigger.click()
+      await form.getByRole('textbox', { name: 'folder name' }).and(page.locator(':focus')).waitFor({ timeout: 2000 })
+      await page.keyboard.type(`zzz-${mode}`)
+      if (mode === 'keyboard') await page.keyboard.press('Enter')
+      else await form.getByRole('button', { name: 'create folder', exact: true }).click()
+      await form.waitFor({ state: 'hidden' })
+      const row = list.getByRole('link', { name: new RegExp(`zzz-${mode}`) })
+      await row.and(page.locator(':focus')).waitFor({ timeout: 2000 })
+      await page.waitForTimeout(300)
+      const seen = await row.evaluate((node) => {
+        const box = node.getBoundingClientRect(), view = node.closest('.list-column').getBoundingClientRect()
+        return box.top >= view.top && box.bottom <= view.bottom ? 'in view' : `row ${Math.round(box.top)}-${Math.round(box.bottom)}, list ${Math.round(view.top)}-${Math.round(view.bottom)}`
+      })
+      assert.equal(seen, 'in view', `${engine} ${mode}: the new folder row in the list view is not scrolled into view`)
+      console.log(`ok ${engine} ${mode}: a new folder in the list view is focused and in view`)
+    }
+    await page.setViewportSize({ width: 1440, height: 900 })
+    folders.splice(2)
   } finally { await browser.close() }
 }
 

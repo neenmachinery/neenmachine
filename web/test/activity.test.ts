@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { diffLines } from '../src/highlight'
 import { listSkips, selectId, stepTo } from '../src/ListDetail'
 import { kindUnder, mergeNewest, prTab, readFilters, seekMore, timeline } from '../src/pages/activity'
-import { listStep, typeahead } from '../src/ui'
+import { listStep } from '../src/ui'
 
 test('notice imports without a document event listener', () => {
   // A fresh process isolates both the partial document and the notice module cache.
@@ -72,12 +72,6 @@ test('list keys move the active option and stop at the ends', () => {
   expect([listStep('Home', 2, 3), listStep('End', 0, 3), listStep('a', 0, 3)]).toEqual([0, 2, null])
 })
 
-test('type-ahead jumps to the next option starting with the letter and wraps', () => {
-  const options = ['all sources', 'github', 'Linear', 'linked', 'neenmachine'].map((label) => ({ value: label, label }))
-  expect([typeahead(options, 0, 'l'), typeahead(options, 2, 'L'), typeahead(options, 3, 'l'), typeahead(options, 4, 'a')]).toEqual([2, 3, 2, 0])
-  expect([typeahead(options, 0, 'z'), typeahead(options, 0, ' '), typeahead(options, 0, 'Enter')]).toEqual([null, null, null])
-})
-
 test('a patch cut after a newline does not end in an empty diff line', () => {
   expect(diffLines('@@ -1 +1 @@\n-a\n+b\n').map(({ text }) => text)).toEqual(['@@ -1 +1 @@', '-a', '+b'])
   expect(diffLines('@@ -1 +1 @@\r\n-a\r\n').map(({ text }) => text)).toEqual(['@@ -1 +1 @@\r', '-a'])
@@ -119,7 +113,7 @@ test('list keys reach the list from the panel tabs and buttons, not from its med
     expect(listSkips(clicked as unknown as KeyboardEvent, focused)).toBe(false)
     caret = null
     expect(listSkips(keyOn('j', 'input'), null)).toBe(true)
-    expect(listSkips(keyOn('j', '.menu'), null)).toBe(true)
+    expect(listSkips(keyOn('j', '.choice-popup'), null)).toBe(true)
     // An open modal dialog (the image viewer) takes every key.
     globalThis.document = { querySelector: () => ({}) } as unknown as Document
     expect(listSkips(keyOn('j'), null)).toBe(true)

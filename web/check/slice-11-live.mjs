@@ -266,8 +266,8 @@ async function cell(context, origin, escaped, state, phone) {
   await shell.getByRole('heading', { name: 'same.zip', exact: true, level: 2 }).waitFor()
   const actions = target(shell, 'button', 'file actions')
   await actions.click()
-  const menu = target(shell, 'dialog', 'file actions')
-  for (const control of [target(menu, 'link', 'download'), ...['publish page', 'move to folder', 'move to trash'].map((label) => target(menu, 'button', label))]) {
+  const menu = page.getByRole('menu', { name: 'file actions', exact: true })
+  for (const control of ['download', 'publish page', 'move to folder', 'move to trash'].map((label) => target(menu, 'menuitem', label))) {
     await control.waitFor()
     assert.ok((await control.boundingBox()).height >= 44, 'action row is at least 44px')
   }

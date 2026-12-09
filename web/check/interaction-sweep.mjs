@@ -233,9 +233,11 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
   if (matrix.coarse) {
     const menu = modal(page, 'main')
     await page.getByRole('button', { name: 'open menu' }).click()
+    await page.getByRole('navigation', { name: 'main' }).getByRole('link', { name: 'tasks' }).waitFor()
     // Base UI moves focus into the sheet a frame after it opens; a Tab before that starts from the opener behind it.
     await focused(menu.getByRole('link', { name: 'home' }))
-    await page.locator('.dialog[data-open]:not([data-starting-style])').evaluate((node) => Promise.all(node.getAnimations().map((animation) => animation.finished)))
+    // Measure the sheet at rest: mid-slide its scaled rows read under 44px and focus can still be outside it.
+    await page.locator('.dialog[data-open]:not([data-starting-style])').evaluate((node) => Promise.all(node.getAnimations({ subtree: true }).map((animation) => animation.finished)))
     await inspect(page, `${label} navigation menu`, matrix.minimum, tabKey)
     // The scroll lock lasts until the sheet's exit ends; later dismiss checks compare against the unlocked page.
     await closeWithEscape(page, menu)
@@ -351,10 +353,10 @@ async function exerciseArtifacts(page) {
   await page.route('**/artifacts/api/files?*', (route) => route.fulfill({ json: { folders: [], items: [], path: [folder], total: 0 } }))
   await page.goto(new URL('/artifacts?folder=ux-folder', base).href)
   const trigger = button(page, 'ux folder folder actions')
-  const menu = modal(page, 'ux folder folder actions')
+  const menu = page.getByRole('menu', { name: 'ux folder folder actions', exact: true })
   for (const [action, name, initial] of [['rename', 'rename ux folder', 'textbox'], ['publish folder', 'publish page', 'radio']]) {
     await trigger.click()
-    await button(menu, action).click()
+    await menu.getByRole('menuitem', { name: action, exact: true }).click()
     const dialog = modal(page, name)
     await focused(dialog.getByRole(initial, { name: /^folder( name)?$/ }))
     await closeWithEscape(page, dialog)
@@ -445,10 +447,160 @@ async function replayPopupTab(browser) {
   }
 }
 
+// NM-130: the press that closes a menu, list or popover only closes it. It never opens, focuses or follows what is under it.
+async function replayDismissPress(browser, browserName, matrix) {
+  const context = await browser.newContext({ viewport: matrix.viewport, hasTouch: matrix.coarse, isMobile: matrix.coarse, serviceWorkers: 'block' })
+  const named = (page, role, name) => page.getByRole(role, { name, exact: true })
+  const either = (page, roles, name) => named(page, roles[0], name).or(named(page, roles[1], name))
+  const cases = [
+    // On a phone the status filter is inline checkboxes in the filters sheet; there the arc list is the popup.
+    matrix.coarse
+      ? { fixture: 'tasks', what: 'tasks arc filter → project list', sheet: true, search: '?project=UX',
+        routes: async (page) => {
+          await page.route('**/tasks/api/projects/UX', (route) => route.fulfill({ json: taskProject }))
+          await page.route('**/tasks/api/projects/UX/arcs?*', (route) => route.fulfill({ json: emptyPage }))
+        },
+        opener: (page) => either(page, ['combobox', 'button'], 'arc all arcs'), popup: (page) => page.getByRole('listbox'),
+        // The arc list opens down over the label field, so the press goes to the project picker above it.
+        under: (page) => either(page, ['combobox', 'button'], 'project interaction sweep') }
+      : { fixture: 'tasks', what: 'tasks status filter → project list',
+        opener: (page) => named(page, 'button', 'any status'), popup: (page) => either(page, ['menu', 'dialog'], 'filter by status'),
+        under: (page) => either(page, ['combobox', 'button'], 'project all active projects') },
+    { fixture: 'activity', what: 'activity source filter → kind filter',
+      opener: (page) => either(page, ['combobox', 'button'], 'source all sources'), popup: (page) => page.getByRole('listbox'),
+      under: (page) => either(page, ['combobox', 'button'], 'kind key activity') },
+    { fixture: 'artifacts', what: 'artifacts new folder → file row',
+      opener: (page) => named(page, 'button', 'new folder'), popup: (page) => named(page, 'dialog', 'new folder'),
+      under: (page) => page.locator('.finder-rows, .list-column').getByText(artifact.name, { exact: true }) },
+  ]
+  try {
+    for (const spec of cases) {
+      const fixture = fixtures.find(({ label }) => label === spec.fixture)
+      const page = await context.newPage()
+      const label = `NM-130 ${browserName} ${matrix.name}: ${spec.what}`
+      await installFixture(page, fixture)
+      await spec.routes?.(page)
+      await page.goto(new URL(fixture.path + (spec.search ?? ''), base).href)
+      await fixture.sentinel(page).waitFor({ state: 'visible' })
+      // A point of the target well clear of any open popup (touch adjustment snaps a tap near an edge onto it): on a
+      // phone the popup can open over part of the target.
+      const press = async (target) => {
+        const [x, y] = await target.evaluate((node) => {
+          const box = node.getBoundingClientRect()
+          const popups = [...document.querySelectorAll('.choice-popup')].map((popup) => popup.getBoundingClientRect())
+          const clear = (px, py) => popups.every((rect) => px < rect.left - 24 || px > rect.right + 24 || py < rect.top - 24 || py > rect.bottom + 24)
+          for (const fy of [.5, .25, .75]) for (const fx of [.5, .75, .9, .25, .1]) {
+            const [px, py] = [box.left + box.width * fx, box.top + box.height * fy]
+            if (clear(px, py)) return [px, py]
+          }
+          throw new Error('the open popup covers the whole target')
+        })
+        if (matrix.coarse) await page.touchscreen.tap(x, y)
+        else await page.mouse.click(x, y)
+      }
+      // Presses land where a person would press: after the sheet and the popup have finished moving in.
+      const settle = (target) => target.first().evaluate((node) => Promise.all(node.getAnimations({ subtree: true }).map((animation) => animation.finished)))
+      if (spec.sheet) {
+        await press(page.getByRole('button', { name: /^filters/ }))
+        await settle(page.locator('.dialog[data-open]'))
+      }
+      const under = spec.under(page)
+      await under.waitFor()
+      const url = page.url()
+      const popups = page.getByRole('listbox').or(page.getByRole('menu'))
+      const shown = await popups.count()
+      await press(spec.opener(page))
+      await spec.popup(page).waitFor()
+      await settle(spec.popup(page))
+      await press(under)
+      await spec.popup(page).first().waitFor({ state: 'hidden', timeout: 5000 })
+      // Give a leaked press time to open its popup, follow its link or take focus.
+      await page.waitForTimeout(300)
+      assert.equal(await popups.count(), shown, `${label}: the closing press opened the control under it`)
+      assert.equal(page.url(), url, `${label}: the closing press followed a link under it`)
+      assert.equal(await under.evaluate((node) => (node.closest('a, button, [role="combobox"], [role="option"]') ?? node).contains(document.activeElement)), false, `${label}: the closing press focused the control under it`)
+      await page.close()
+    }
+  } finally {
+    await context.close()
+  }
+}
+
+// NM-130: picking the value a list already has is no change: the ticket panel sends no write.
+async function replaySameValue(browser) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
+  try {
+    const page = await context.newPage()
+    const label = `NM-130 ${browser.browserType().name()} ticket status: picking the current value`
+    const ticket = { ...taskTickets[0], body: '', links: [], created_by: { name: 'sweep', login: null }, updated_by: { name: 'sweep', login: null } }
+    const fixture = fixtures.find(({ label }) => label === 'tasks')
+    const writes = []
+    await installFixture(page, { ...fixture, responses: { ...fixture.responses,
+      '/tasks/api/tickets/UX-1': ticket, '/tasks/api/tickets/UX-1/comments': { ...emptyPage, limit: 500 },
+      '/tasks/api/projects/UX/arcs': emptyPage } })
+    await page.route('**/tasks/api/tickets/UX-1', (route) => {
+      if (route.request().method() === 'GET') return route.fallback()
+      writes.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`)
+      return route.abort()
+    })
+    await page.goto(new URL('/tasks?id=UX-1', base).href)
+    const status = page.locator('.detail-panel').getByRole('combobox', { name: 'status todo', exact: true })
+    await status.click()
+    await page.getByRole('option', { name: 'todo', exact: true }).click()
+    await page.getByRole('listbox').waitFor({ state: 'hidden', timeout: 5000 })
+    await page.waitForTimeout(300)
+    assert.deepEqual(writes, [], `${label}: sent a write`)
+  } finally {
+    await context.close()
+  }
+}
+
+// NM-130: every popup trigger marks itself open (aria-haspopup, aria-expanded="true"), so ⌘K over its open popup
+// takes the trigger as the palette's opener and Escape from the palette returns focus to it.
+async function replayPaletteOverPopup(browser) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
+  const fixture = (name) => fixtures.find(({ label }) => label === name)
+  const folderView = { ...fixture('artifacts'), responses: { ...fixture('artifacts').responses, '/artifacts/api/files': { folders: [], items: [], path: [folder], total: 0 } } }
+  const cases = [
+    [fixture('artifact detail'), '/artifacts/ux-artifact-id', (page) => button(page, 'file actions')],
+    [folderView, '/artifacts?folder=ux-folder', (page) => button(page, 'ux folder folder actions')],
+    [folderView, '/artifacts?folder=ux-folder', (page) => button(page, 'new folder')],
+    [folderView, '/artifacts?folder=ux-folder', (page) => button(page, 'upload with curl')],
+    [fixture('pages'), '/pages/ux-page-id', (page) => button(page, 'page actions')],
+    [fixture('activity'), '/activity', (page) => page.getByRole('combobox', { name: /^source / })],
+    [fixture('activity'), '/activity', (page) => page.getByRole('combobox', { name: /^kind / })],
+    [fixture('tasks'), '/tasks', (page) => page.locator('[data-task-view-trigger]')],
+    [fixture('tasks'), '/tasks', (page) => button(page, 'any status')],
+    [fixture('tasks'), '/tasks', (page) => page.getByRole('combobox', { name: /^project / })],
+  ]
+  try {
+    for (const [fixture, path, opener] of cases) {
+      const page = await context.newPage()
+      await installFixture(page, fixture)
+      await page.goto(new URL(path, base).href)
+      const trigger = opener(page)
+      const label = `NM-130 ${browser.browserType().name()} palette over ${path} ${await trigger.getAttribute('aria-label') ?? await trigger.innerText()}`
+      await trigger.click()
+      await trigger.and(page.locator('[aria-haspopup][aria-expanded="true"]')).waitFor({ timeout: 5000 }).catch(() => assert.fail(`${label}: the open trigger lacks aria-haspopup or aria-expanded="true"`))
+      await page.keyboard.press(await paletteShortcut(page))
+      const palette = modal(page, 'go to a page or search')
+      await palette.waitFor({ timeout: 5000 })
+      await closeWithEscape(page, palette)
+      await focused(trigger).catch(() => assert.fail(`${label}: Escape from the palette did not return focus to the trigger`))
+      await page.close()
+    }
+  } finally {
+    await context.close()
+  }
+}
+
 for (const [browserName, browserType] of browsers) {
   const browser = await browserType.launch()
   try {
     await replayPopupTab(browser)
+    await replayPaletteOverPopup(browser)
+    await replaySameValue(browser)
+    for (const matrix of matrices.slice(0, 2)) await replayDismissPress(browser, browserName, matrix)
     for (const matrix of matrices) for (const colorScheme of themes) for (const fixture of fixtures) {
       const context = await browser.newContext({ viewport: matrix.viewport, colorScheme, hasTouch: matrix.coarse, isMobile: matrix.coarse, serviceWorkers: 'block' })
       if (matrix.platform) await context.addInitScript((platform) => Object.defineProperty(navigator, 'platform', { value: platform }), matrix.platform)

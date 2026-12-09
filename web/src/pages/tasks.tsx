@@ -4,7 +4,7 @@ import { type MouseEvent, useCallback, useEffect, useLayoutEffect, useRef } from
 import { data, Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useLocation, useNavigation, useNavigationType, useRevalidator, useSearchParams } from 'react-router'
 import { selectId } from '../ListDetail'
 import { notice } from '../notice'
-import { type Option, PageHeader, SearchField, useDesktop } from '../ui'
+import { type ChoiceOption, PageHeader, SearchField, useDesktop } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 import { ApiError, type Arc, type Doc, get, type ChangePage, isArc, isChangePage, isDoc, isPage, isProject, type Page, type Project, projectPath, query, type TrashEntry } from './tasksApi'
 import { type View, TaskViewSwitcher, TicketFilters, pageSize, NEW, isTicketView, statusName, readFilters, ticketListPath, plural } from './tasksFilters'
@@ -193,7 +193,7 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
   const pickable = current?.archived ? [...active, current] : active
   const projectOptions = pickable.map(({ key, name, archived }) => ({ value: key, label: archived ? `${name} (archived)` : name, hint: key }))
   const viewUrl = (name: View) => `/tasks?${query({ view: name, project: name === 'projects' ? undefined : project })}`
-  const arcOptions: Option[] = (data.arcs ?? []).map(({ id, title, status }) => ({ value: id, label: title, hint: statusName(status) }))
+  const arcOptions: ChoiceOption[] = (data.arcs ?? []).map(({ id, title, status }) => ({ value: id, label: title, hint: statusName(status) }))
   const noun = { projects: 'project', tickets: 'ticket', docs: 'doc' }[listName]
   const pending = navigation.state === 'loading' && navigation.location.pathname === '/tasks'
   const missing = view === 'docs' && project && !data.list
