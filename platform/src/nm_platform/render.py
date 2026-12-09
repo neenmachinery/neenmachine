@@ -238,7 +238,11 @@ def service_plist(
 ) -> bytes:
     env = {key: value for key, value in exported.items() if key.startswith("NM_")}
     if service.name == "agent":
-        env = {k: v for k, v in env.items() if k == "NM_ALLOWED_LOGINS"}
+        env = {
+            k: v
+            for k, v in env.items()
+            if k in {"NM_ALLOWED_LOGINS", "NM_AGENT_PROVIDER"}
+        }
     if "PATH" in exported and service.name != "agent":
         env["PATH"] = exported["PATH"]
     env.update(NM_HOME=str(home), NM_LOG_DIR=str(logs), NM_DATA_DIR=str(data))

@@ -74,20 +74,53 @@ def settings(port):
     }
 
 
+def _environment(data):
+    home = data / "agent" / "zeta"
+    return {
+        "ZETA_HOME": str(home),
+        "ZETA_ACCOUNT_HOME": str(data / "agent" / "accounts"),
+        "HOME": str(data / "agent" / "home"),
+        "PATH": "/usr/bin:/bin",
+    }
+
+
+def login(repo, data, provider, account):
+    from nm_svc_agent.zeta_client import ACCOUNT_PROVIDERS
+
+    pin = (repo / "zeta.rev").read_text().strip()
+    root = repo / ".cache/zeta-releases"
+    release = root / pin
+    current = repo / ".cache/zeta"
+    executable = release / ".venv/bin/zeta"
+    if (
+        not SHA.fullmatch(pin)
+        or root.resolve() != root
+        or release.is_symlink()
+        or not current.is_symlink()
+        or current.resolve() != release
+        or executable.resolve() != executable
+        or not executable.is_file()
+        or not os.access(executable, os.X_OK)
+    ):
+        raise ValueError("pinned zeta is not provisioned; run bin/nm up agent first")
+    _verify_release(release, pin)
+    env = _environment(data)
+    for name in ("ZETA_HOME", "ZETA_ACCOUNT_HOME", "HOME"):
+        private(Path(env[name]))
+    args = [str(executable), "login", ACCOUNT_PROVIDERS[provider]]
+    if account is not None:
+        args += ["--account=" + account]
+    return subprocess.run(args, check=False, cwd=env["HOME"], env=env).returncode
+
+
 def launch(executable, data, provider, model):
     from nm_svc_agent.zeta_client import socket_path
 
     socket = socket_path(data)
     if len(os.fsencode(socket)) >= 104:
         raise ValueError("NM_DATA_DIR is too long for the agent Unix socket")
-    home = data / "agent" / "zeta"
+    env = _environment(data)
     cwd = data / "agent" / "workspace"
-    env = {
-        "ZETA_HOME": str(home),
-        "ZETA_ACCOUNT_HOME": str(data / "agent" / "accounts"),
-        "HOME": str(data / "agent" / "home"),
-        "PATH": "/usr/bin:/bin",
-    }
     args = [
         str(executable),
         "serve",
@@ -135,6 +168,15 @@ def _clean(release):
         raise ValueError("cached zeta checkout has local changes")
 
 
+def _verify_release(release, pin):
+    _clean(release)
+    if (
+        _git(release, "rev-parse", "HEAD") != pin
+        or _git(release, "rev-parse", "--abbrev-ref", "HEAD") != "HEAD"
+    ):
+        raise ValueError("cached zeta is not detached at the pinned revision")
+
+
 def install(repo, uv, installed):
     pin = (repo / "zeta.rev").read_text().strip()
     if not SHA.fullmatch(pin):
@@ -157,12 +199,7 @@ def install(repo, uv, installed):
             _git(Path(staging), "fetch", "--quiet", "--depth=1", REMOTE, pin)
             _git(Path(staging), "checkout", "--quiet", "--detach", pin)
             Path(staging).rename(release)
-    _clean(release)
-    if (
-        _git(release, "rev-parse", "HEAD") != pin
-        or _git(release, "rev-parse", "--abbrev-ref", "HEAD") != "HEAD"
-    ):
-        raise ValueError("cached zeta is not detached at the pinned revision")
+    _verify_release(release, pin)
     executable = release / ".venv/bin/zeta"
     if not executable.is_file() or release != installed:
         # Do not mutate the environment a running job uses.
@@ -241,6 +278,37 @@ def activate(repo, uv, jobs, inspected, data, logs, port, replace):
     if provider not in {"codex", "claude"}:
         raise ValueError("NM_AGENT_PROVIDER must be codex or claude")
     scratch_check(executable, repo / ".nm", port, provider, model, replace)
+    _activate_job(
+        executable,
+        repo,
+        jobs,
+        path,
+        state,
+        previous,
+        data,
+        logs,
+        port,
+        provider,
+        model,
+        replace,
+    )
+    _select_release(release, current, installed)
+
+
+def _activate_job(
+    executable,
+    repo,
+    jobs,
+    path,
+    state,
+    previous,
+    data,
+    logs,
+    port,
+    provider,
+    model,
+    replace,
+):
     args, env = launch(executable, data, provider, model)
     agent = data / "agent"
     if not agent.exists():
@@ -261,13 +329,19 @@ def activate(repo, uv, jobs, inspected, data, logs, port, replace):
                 p.unlink(missing_ok=True)
             else:
                 replace(p, contents)
-        state = jobs.inspect(NAME)[1]
-        if previous and installed:
-            jobs.up(NAME, path, state, previous)
+        failed_state = jobs.inspect(NAME)[1]
+        if previous and state is not None:
+            jobs.up(NAME, path, failed_state, previous)
         else:
-            jobs.down(NAME, state)
-            path.unlink(missing_ok=True)
+            jobs.down(NAME, failed_state)
+            if previous:
+                replace(path, previous)
+            else:
+                path.unlink(missing_ok=True)
         raise
+
+
+def _select_release(release, current, installed):
     old = current.resolve() if current.exists() else None
     prior = current.with_name("zeta-previous")
     if old != release:
@@ -279,8 +353,11 @@ def activate(repo, uv, jobs, inspected, data, logs, port, replace):
             link = Path(stage) / "current"
             link.symlink_to(release)
             link.replace(current)
-    retained = {release, old, installed, prior.resolve()}
-    for cached in release.parent.iterdir():
+    _prune(release.parent, {release, old, installed, prior.resolve()})
+
+
+def _prune(root, retained):
+    for cached in root.iterdir():
         if (
             SHA.fullmatch(cached.name)
             and cached not in retained

@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import json
 import os
 import plistlib
@@ -14,15 +15,18 @@ from nm_core.manifest import discover
 from nm_core.web import REPO_ROOT
 from nm_platform.agent_zeta import NAME, launch, settings
 from nm_platform.render import agent_plist
-from nm_svc_agent.app import Engine, Submission
-from nm_svc_agent.conversations import Conversations
+from nm_svc_agent.app import app
+from nm_svc_agent.conversations import Conversations, message
 from nm_svc_agent.tools import MCP_PATH, TOOLS, Tools
-from nm_svc_agent.zeta_client import FEATURES, Unavailable, probe
+from nm_svc_agent.zeta_client import FEATURES, Engine, Unavailable, probe
 
 
 async def wait_for(condition):
     async with asyncio.timeout(5):
-        while not condition():
+        while True:
+            value = condition()
+            if await value if inspect.isawaitable(value) else value:
+                return
             await asyncio.sleep(0.01)
 
 
@@ -86,6 +90,8 @@ class Peer:
                             "status": {"state": "running" if self.running else "idle"},
                             "messages": self.history,
                         }
+                    case "account_list":
+                        result = {"revision": "catalog", "data": {"accounts": []}}
                     case "delivery_status":
                         result = {
                             "status": "delivered"
@@ -143,30 +149,28 @@ def test_refuses_hello_without_enforcement(tmp_path):
 def test_reconciles_an_accepted_send_after_lost_ack_and_restarts(tmp_path):
     async def test(peer, path):
         peer.lose_ack = True
-        body = Submission(conversation_id=None, text="hello", delivery_id=uuid4())
-        store = Conversations()
+        delivery = str(uuid4())
+        store = await Conversations.open()
         engine = Engine(store, Tools({}), path, "pin")
         task = asyncio.create_task(engine.run())
         try:
             await wait_for(lambda: engine.status["engine"] == "ready")
-            assert store.rows() == []
-            id, value = await engine.submit(body)
+            assert await store.rows() == []
+            id, value = await engine.submit(None, "hello", delivery)
             assert value["state"] == "delivery_unknown"
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         peer.instance = "restart"
         peer.running = False
-        engine = Engine(Conversations(), Tools({}), path, "pin")
+        engine = Engine(await Conversations.open(), Tools({}), path, "pin")
         task = asyncio.create_task(engine.run())
         try:
             await wait_for(lambda: engine.status["engine"] == "ready")
-            _, reconciled = await engine.submit(
-                body.model_copy(update={"conversation_id": id})
-            )
+            _, reconciled = await engine.submit(id, "hello", delivery)
             assert reconciled == value | {"state": "sent"}
-            assert peer.sends == [str(body.delivery_id)]
-            assert [m["id"] for m in engine.store.detail(id)["messages"]] == [
+            assert peer.sends == [delivery]
+            assert [m["id"] for m in (await engine.store.detail(id))["messages"]] == [
                 value["id"]
             ]
             manifest = next(m for m in discover(REPO_ROOT) if m.name == "agent")
@@ -180,12 +184,12 @@ def test_reconciles_an_accepted_send_after_lost_ack_and_restarts(tmp_path):
 
 def test_live_delta_and_replayed_tool_project_once(tmp_path):
     async def test(peer, path):
-        engine = Engine(Conversations(), Tools({}), path, "pin")
-        body = Submission(conversation_id=None, text="hello", delivery_id=uuid4())
+        engine = Engine(await Conversations.open(), Tools({}), path, "pin")
+        delivery = str(uuid4())
         task = asyncio.create_task(engine.run())
         try:
             await wait_for(lambda: engine.status["engine"] == "ready")
-            id, _ = await engine.submit(body)
+            id, _ = await engine.submit(None, "hello", delivery)
             reply = {
                 "role": "assistant",
                 "content": [{"type": "text", "text": "hello"}],
@@ -198,8 +202,12 @@ def test_live_delta_and_replayed_tool_project_once(tmp_path):
                 "arguments": {"q": "private"},
             }
             await peer.event("tool_start", tool_call=call)
-            await wait_for(lambda: len(engine.store.detail(id)["messages"]) == 3)
-            rows = engine.store.detail(id)["messages"]
+
+            async def projected():
+                return len((await engine.store.detail(id))["messages"]) == 3
+
+            await wait_for(projected)
+            rows = (await engine.store.detail(id))["messages"]
             delta = next(
                 data for _, _, kind, data in engine.store.frames if kind == "delta"
             )
@@ -220,15 +228,17 @@ def test_live_delta_and_replayed_tool_project_once(tmp_path):
                 },
             ]
             peer.writer.close()
-            await wait_for(
-                lambda: (
-                    engine.store.detail(id)["messages"][-1]["tool"]["status"] == "done"
-                )
-            )
-            recovered = engine.store.detail(id)["messages"]
+
+            async def replayed():
+                return (await engine.store.detail(id))["messages"][-1]["tool"][
+                    "status"
+                ] == "done"
+
+            await wait_for(replayed)
+            recovered = (await engine.store.detail(id))["messages"]
             assert [m["id"] for m in rows] == [m["id"] for m in recovered]
             assert "private" not in json.dumps(recovered)
-            assert peer.sends == [str(body.delivery_id)]
+            assert peer.sends == [delivery]
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
@@ -300,3 +310,87 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
         rules["approval"]["deny"]
     )
     assert os.fspath(exe) in plist["ProgramArguments"]
+
+
+def test_unknown_delivery_returns_503_with_engine_offline():
+    delivery = str(uuid4())
+    value = message(
+        "message", "user", "hello", delivery_id=delivery, state="delivery_unknown"
+    )
+    with TestClient(app) as client:
+        client.portal.call(
+            app.state.engine.store.start, "inbox", "session", value, "old"
+        )
+        body = {"conversation_id": None, "text": "hello", "delivery_id": delivery}
+        response = client.post("/agent/api/messages", json=body)
+        assert response.status_code == 503
+        assert response.json()["error"] == "engine_unavailable"
+        client.portal.call(app.state.engine.store.confirm, delivery)
+        confirmed = client.post("/agent/api/messages", json=body)
+        assert confirmed.status_code == 202
+        assert confirmed.json() == {
+            "conversation_id": "inbox",
+            "message": value | {"state": "sent"},
+        }
+
+
+def test_missing_account_projects_safe_notice_and_turn_error(tmp_path):
+    async def test(peer, path):
+        store = await Conversations.open()
+        engine = Engine(store, Tools({}), path, "pin", provider="claude")
+        task = asyncio.create_task(engine.run())
+        try:
+            await wait_for(lambda: engine.status["engine"] == "ready")
+            id, _ = await engine.submit(None, "hello", str(uuid4()))
+            await peer.event(
+                "error", error={"code": "server_error", "message": "private body"}
+            )
+            text = "no agent account. on the host, run: bin/nm agent-login claude"
+            expected = ("turn", {"state": "idle", "error": text})
+            await wait_for(
+                lambda: (
+                    store.frames[-1][2] == "turn"
+                    and store.frames[-1][3]["state"] == "idle"
+                )
+            )
+            assert store.frames[-1][2:] == expected
+            history = await (await Conversations.open()).detail(id)
+            assert [(m["role"], m["text"]) for m in history["messages"]] == [
+                ("user", "hello"),
+                ("notice", text),
+            ]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    run_peer(tmp_path, test)
+
+
+def test_delta_cursor_survives_restart_without_per_delta_sqlite(monkeypatch):
+    from nm_svc_agent import conversations
+
+    async def run():
+        store = await Conversations.open()
+        await store.start("inbox", "session", message("user", "user", "hello"), "first")
+
+        def unexpected(*args):
+            pytest.fail("a delta opened SQLite")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(conversations, "connect", unexpected)
+            for _ in range(300):
+                await store.emit("inbox", "delta", {"text": "a"})
+
+        last = (await store.detail("inbox"))["last_event_id"]
+        assert last == store.frames[-1][1]
+        restart = await Conversations.open()
+        await restart.emit("inbox", "status", {"engine": "ready"})
+        stream = restart.events("inbox", last)
+        try:
+            frame = await asyncio.wait_for(anext(stream), 1)
+            assert int(frame.splitlines()[0].removeprefix("id: ")) > last
+            assert "event: status" in frame
+        finally:
+            await stream.aclose()
+
+    asyncio.run(run())

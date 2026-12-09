@@ -30,10 +30,12 @@ def message(id, role, text, *, delivery_id=None, state=None, tool=None):
     }
 
 
-class Conversations:
-    def __init__(self):
-        self.frames = deque(maxlen=1024)
-        self.changed = asyncio.Event()
+EVENT_BLOCK = 1 << 20
+
+
+class _Database:
+    @staticmethod
+    def initialize():
         with closing(connect("agent")) as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS conversations (
@@ -48,7 +50,23 @@ class Conversations:
                     delivery_id TEXT UNIQUE, state TEXT, tool TEXT
                 );
                 CREATE INDEX IF NOT EXISTS messages_conversation ON messages(conversation_id);
+                CREATE TABLE IF NOT EXISTS event_ids (ceiling INTEGER NOT NULL);
             """)
+
+    @staticmethod
+    def reserve_events():
+        # A restart skips the unused part of the previous block. Include IDs
+        # issued before block reservation was introduced.
+        with closing(connect("agent")) as db, transaction(db, write=True):
+            floor = db.execute("""
+                SELECT max(
+                    coalesce((SELECT ceiling FROM event_ids), 0),
+                    coalesce((SELECT max(last_event_id) FROM conversations), 0)
+                )
+            """).fetchone()[0]
+            db.execute("DELETE FROM event_ids")
+            db.execute("INSERT INTO event_ids VALUES (?)", (floor + EVENT_BLOCK,))
+        return floor
 
     def rows(self):
         with closing(connect("agent")) as db:
@@ -113,8 +131,10 @@ class Conversations:
                 "UPDATE conversations SET active_delivery=?, engine_instance=? WHERE id=?",
                 (value["delivery_id"], instance, id),
             )
-        self.emit(id, "message", value)
-        self.emit(id, "turn", {"state": "running", "error": None})
+        return [
+            (id, "message", value),
+            (id, "turn", {"state": "running", "error": None}),
+        ]
 
     def running(self, id, delivery, instance):
         with closing(connect("agent")) as db, transaction(db, write=True):
@@ -122,7 +142,7 @@ class Conversations:
                 "UPDATE conversations SET active_delivery=?, engine_instance=? WHERE id=?",
                 (delivery, instance, id),
             )
-        self.emit(id, "turn", {"state": "running", "error": None})
+        return [(id, "turn", {"state": "running", "error": None})]
 
     @staticmethod
     def _put(db, id, value):
@@ -143,51 +163,117 @@ class Conversations:
         )
         db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now(), id))
 
+    def _upsert(self, db, id, value):
+        old = db.execute("SELECT * FROM messages WHERE id=?", (value["id"],)).fetchone()
+        if old:
+            value = value | {"created_at": old["created_at"]}
+            if self._message(old) == value:
+                return []
+        self._put(db, id, value)
+        frames = [(id, "tool", value["tool"])] if value["tool"] else []
+        return frames + [(id, "message", value)]
+
     def put(self, id, value):
         with closing(connect("agent")) as db, transaction(db, write=True):
-            old = db.execute(
-                "SELECT * FROM messages WHERE id=?", (value["id"],)
-            ).fetchone()
-            if old:
-                value["created_at"] = old["created_at"]
-                if self._message(old) == value:
-                    return
-            self._put(db, id, value)
-        if value["tool"]:
-            self.emit(id, "tool", value["tool"])
-        self.emit(id, "message", value)
+            return self._upsert(db, id, value)
 
     def confirm(self, delivery):
         if found := self.delivery(delivery):
             id, value = found
-            self.put(id, value | {"state": "sent"})
+            if value["state"] != "sent":
+                return self.put(id, value | {"state": "sent"})
+        return []
 
-    def idle(self, id, error=None):
+    def idle(self, id, error, notice):
+        frames = []
         with closing(connect("agent")) as db, transaction(db, write=True):
             db.execute(
                 "UPDATE conversations SET active_delivery=NULL WHERE id=?", (id,)
             )
-        for value in self.detail(id)["messages"]:
-            if (tool := value["tool"]) and tool["status"] == "running":
-                self.put(
-                    id,
-                    value
-                    | {
-                        "tool": tool
-                        | {"status": "error", "summary": "Tool did not finish"}
-                    },
-                )
-        self.emit(id, "turn", {"state": "idle", "error": error})
+            rows = db.execute(
+                "SELECT * FROM messages WHERE conversation_id=? AND role='tool'", (id,)
+            ).fetchall()
+            for row in rows:
+                value = self._message(row)
+                if value["tool"]["status"] != "running":
+                    continue
+                value["tool"] |= {"status": "error", "summary": "Tool did not finish"}
+                frames.extend(self._upsert(db, id, value))
+            if notice:
+                frames.extend(self._upsert(db, id, notice))
+        return frames + [(id, "turn", {"state": "idle", "error": error})]
 
-    def emit(self, id, kind, data):
-        with closing(connect("agent")) as db, transaction(db, write=True):
-            seq = db.execute(
-                "UPDATE conversations SET last_event_id=last_event_id+1 WHERE id=? RETURNING last_event_id",
-                (id,),
-            ).fetchone()[0]
-        self.frames.append((id, seq, kind, data))
-        self.changed.set()
+
+class Conversations:
+    @classmethod
+    async def open(cls):
+        db = _Database()
+        await asyncio.to_thread(db.initialize)
+        return cls(db, await asyncio.to_thread(db.reserve_events))
+
+    def __init__(self, db, floor):
+        self._db = db
+        self._floor = self._seq = floor
+        self._ceiling = floor + EVENT_BLOCK
+        self._cursors = {}
+        self._publish = asyncio.Lock()
+        self.frames = deque(maxlen=1024)
         self.changed = asyncio.Event()
+
+    async def rows(self):
+        return await asyncio.to_thread(self._db.rows)
+
+    async def summaries(self):
+        return [_Database.summary(row) for row in await self.rows()]
+
+    async def row(self, id):
+        return await asyncio.to_thread(self._db.row, id)
+
+    async def detail(self, id):
+        # Capture before reading: a concurrent commit can be replayed but not skipped.
+        cursor = self._cursors.get(id, self._floor)
+        detail = await asyncio.to_thread(self._db.detail, id)
+        if detail is not None:
+            detail["last_event_id"] = cursor
+        return detail
+
+    async def delivery(self, id):
+        return await asyncio.to_thread(self._db.delivery, id)
+
+    async def start(self, id, session, value, instance):
+        await self._project(self._db.start, id, session, value, instance)
+
+    async def running(self, id, delivery, instance):
+        await self._project(self._db.running, id, delivery, instance)
+
+    async def put(self, id, value):
+        await self._project(self._db.put, id, value)
+
+    async def confirm(self, delivery):
+        await self._project(self._db.confirm, delivery)
+
+    async def idle(self, id, error=None, notice=None):
+        await self._project(self._db.idle, id, error, notice)
+
+    async def _project(self, write, *args):
+        await self._emit(await asyncio.to_thread(write, *args))
+
+    async def emit(self, id, kind, data):
+        await self._emit([(id, kind, data)])
+
+    async def _emit(self, frames):
+        if not frames:
+            return
+        async with self._publish:
+            for id, kind, data in frames:
+                if self._seq == self._ceiling:
+                    self._seq = await asyncio.to_thread(self._db.reserve_events)
+                    self._ceiling = self._seq + EVENT_BLOCK
+                self._seq += 1
+                self._cursors[id] = self._seq
+                self.frames.append((id, self._seq, kind, data))
+            self.changed.set()
+            self.changed = asyncio.Event()
 
     async def events(self, id, after):
         while True:
