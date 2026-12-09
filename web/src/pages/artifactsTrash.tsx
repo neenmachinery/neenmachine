@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { UnknownWrite } from '../api'
-import { Dialog } from '../Dialog'
+import { Dialog, openDialog } from '../Dialog'
 import { ListDetail } from '../ListDetail'
 import { notice } from '../notice'
 import { SkeletonBody } from '../Skeleton'
@@ -150,7 +150,7 @@ function TrashPanel({ row: { entry, restored }, online, held, parent, onRestore,
           setBusy(true)
           onRestore().catch(() => setBusy(false))
         }}>{busy ? 'restoring…' : 'restore'}</Button>
-        <button type="button" className="button danger" aria-haspopup="dialog" disabled={!online || busy || !!held.length} onClick={onPurge}>delete permanently</button>
+        <button type="button" className="button danger" aria-haspopup="dialog" disabled={!online || busy || !!held.length} onClick={(event) => openDialog(event, onPurge)}>delete permanently</button>
       </div>
     </>}
   </>
