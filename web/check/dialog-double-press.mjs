@@ -53,7 +53,7 @@ const folder = { id: 'ux-folder', name: 'ux folder', parent_id: null, created_at
 const file = { id: 'ux-file', name: 'ux.txt', kind: 'text', mime: 'text/plain', size: 3, sha256: '0'.repeat(64), created_at: now, folder_id: null,
   raw_url: '/artifacts/api/files/ux-file/raw', download_url: '/artifacts/api/files/ux-file/raw?download=1' }
 const trashed = { id: hex(3), root_type: 'file', root_id: file.id, name: file.name, kind: 'text', deleted_at: now, path: [], folders: 0, files: 1, size: 3 }
-const published = { id: 'ux-page', title: 'ux page', url: 'https://pages.invalid/ux/', updated_at: now, size: 1, file_count: 1,
+const published = { id: 'ux-page', title: 'ux page', url: 'https://pages.invalid/ux/', updated_at: now, version: 1, size: 1, file_count: 1,
   subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null,
   last_opened_at: null, done_at: null, progress: null, series: null }
 const machine = { id: hex(4), slug: 'laptop', created_at: now, revoked_at: null }
