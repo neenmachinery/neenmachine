@@ -175,7 +175,6 @@ async function cancelledPress(page) {
   return page.waitForURL('**/pages', { timeout: 500 }).then(() => 'ok', () => `click dropped, still at ${new URL(page.url()).pathname}`)
 }
 
-
 // A right-click on the layer (a press with no click), then a key activates a focused button within the tap's 1 s: the
 // key's click is the user's, not the tap's, so it works.
 async function rightClickThenKey(page) {
