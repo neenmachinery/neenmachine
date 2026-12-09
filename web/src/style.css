@@ -1429,8 +1429,10 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .pages-continue { padding: 4px var(--gutter) 16px; }
 .pages-continue h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
 .pages-continue ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
+/* Each item fills its grid row, so items side by side share one height. */
+.pages-continue li { display: grid; }
 .pages-continue a {
-  display: flex; align-items: center; gap: 10px; height: 100%; min-height: var(--target-pointer); padding: 8px 12px;
+  display: flex; align-items: center; gap: 10px; min-height: var(--target-pointer); padding: 8px 12px;
   border: 1px solid var(--line-soft); border-radius: var(--radius-panel); color: inherit; text-decoration: none;
 }
 .pages-continue a .glyph { flex: none; color: var(--muted); }
