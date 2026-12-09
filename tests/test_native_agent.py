@@ -714,3 +714,48 @@ def test_api_process_death_never_repeats_mutation(tmp_path, monkeypatch, phase):
             await asyncio.gather(runner, return_exceptions=True)
 
     run_peer(tmp_path, test)
+
+
+def test_engine_restart_closes_replayed_pending_approval(tmp_path):
+    async def test(peer, path):
+        tools = Tools({m.name: m for m in discover(REPO_ROOT)})
+        store = await Conversations.open()
+        row = await store.create("thread")
+        delivery = str(uuid4())
+        value = message(
+            "original", "user", "please comment", delivery_id=delivery, state="sent"
+        )
+        await store.start(row["id"], "session", value, "old-engine")
+        peer.delivery = delivery
+        peer.instance = "new-engine"
+        peer.history = [
+            {"role": "user", "delivery_id": delivery},
+            {
+                "event": "approval_request",
+                "request_id": "request",
+                "tool_call": {
+                    "id": "once",
+                    "name": "nm__tasks_comment",
+                    "arguments": {"id": "NM-1", "body": "hello"},
+                },
+            },
+        ]
+        engine = Engine(store, tools, path, "pin")
+        runner = asyncio.create_task(engine.run())
+        try:
+            await wait_for(lambda: engine.status["engine"] == "ready")
+            detail = await store.detail(row["id"])
+            assert detail["approvals"][0]["state"] == "engine_restarted"
+            assert detail["running"] is False
+            assert await store.pending() == []
+            assert peer.decisions == []
+            assert [row["result"] for row in await store.audit(row["id"])] == [
+                None,
+                None,
+                "not_run",
+            ]
+        finally:
+            runner.cancel()
+            await asyncio.wait_for(asyncio.gather(runner, return_exceptions=True), 5)
+
+    run_peer(tmp_path, test)

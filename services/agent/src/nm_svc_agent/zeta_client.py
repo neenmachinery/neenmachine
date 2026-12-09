@@ -215,6 +215,7 @@ class Engine:
         self.client = None
         self.status = self._status("unavailable", "engine not connected")
         self.instance = None
+        self.restarted_turn = False
         self.conversation = self.session = self.stream = self.delivery = None
         self.seq = self.assistant = 0
 
@@ -295,11 +296,14 @@ class Engine:
         self.seq = joined["replay"]["history_seq"]
         self.delivery = row["active_delivery"] if row else None
         self.assistant = 0
+        self.restarted_turn = bool(
+            self.delivery and row["engine_instance"] != self.instance
+        )
         if self.delivery:
-            await self._restore_turn(row, joined)
+            await self._restore_turn(joined)
         return session
 
-    async def _restore_turn(self, row, joined):
+    async def _restore_turn(self, joined):
         outcome = await self.client.call("delivery_status", delivery_id=self.delivery)
         reason = None
         if "delivered" in (outcome.get("status"), outcome.get("outcome")):
@@ -308,7 +312,7 @@ class Engine:
         for pending in joined["status"].get("pending_approvals", []):
             await self._proposal(pending, replay=True)
         if joined["status"]["state"] == "idle":
-            if reason is None and row["engine_instance"] != self.instance:
+            if self.restarted_turn and reason in (None, "disconnect", "restart"):
                 reason = "restart"
             await self._finish_turn(reason)
 
@@ -448,15 +452,16 @@ class Engine:
             digest(args),
             mutation.read,
         )
-        if not replay:
-            await self.tool(call, "running", id)
+        await self.tool(call, "running", id)
 
     async def _resolution(self, frame):
         data = frame.get("data", {})
         state = {"allow": "approved", "deny": "denied", "abort": "expired"}.get(
             data.get("decision")
         )
-        if state == "expired" and data.get("reason") == "server_restarted":
+        if state == "expired" and (
+            self.restarted_turn or data.get("reason") == "server_restarted"
+        ):
             state = "engine_restarted"
         if state and isinstance(frame.get("request_id"), str):
             await self.approvals.write(
@@ -598,6 +603,7 @@ class Engine:
         )
         await self.store.idle(self.conversation, error, notice)
         self.delivery = None
+        self.restarted_turn = False
 
     async def _no_account(self):
         # The pin can emit generic turn errors. Use its public account state,

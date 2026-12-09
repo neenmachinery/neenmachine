@@ -244,7 +244,7 @@ def run(args: argparse.Namespace) -> int | None:
     if args.command == "agent-relay-enroll":
         local_path(data_dir(), home)
         result = subprocess.run(
-            [os.fspath(REPO / ".venv/bin/python"), "-m", "nm_svc_agent.relay"],
+            [os.fspath(REPO / ".venv/bin/python"), "-I", "-m", "nm_svc_agent.relay"],
             input=args.token,
             text=True,
             cwd=REPO,
