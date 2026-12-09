@@ -1,10 +1,11 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { UnknownWrite } from '../api'
-import { Dialog, doublePress } from '../Dialog'
+import { Dialog } from '../Dialog'
 import { holdFocusForWrite } from '../formWrite'
 import { Time } from '../Time'
 import { notice } from '../notice'
+import { actsOnOnePress } from '../onePress'
 import { Button, focusLanding, RadioGroup } from '../ui'
 import { ArtifactRefusal } from './artifactCommands'
 import { api, type Crumb } from './artifactsApi'
@@ -47,7 +48,7 @@ export function RevokePublication({ page, onClose, onRevoked }: {
   // An unknown result disables revoke; focus moves to what happened (then cancel), not to the page body.
   const errorRef = useFocusWhen<HTMLParagraphElement>(write.error instanceof UnknownWrite)
   return <Dialog open title={`revoke ${page.title}?`} intent="danger" busy={write.isPending} className="publication" onOpenChange={onClose}
-    description="the published link will stop working. revocation is irreversible.">
+    description="the published link will stop working, and the page is deleted with every version in its history. revocation is irreversible.">
     {(cancel, complete) => <form onSubmit={event => {
       event.preventDefault()
       write.mutate({ revoke: page }, { onSuccess: () => complete(onRevoked) })
@@ -150,7 +151,7 @@ export function Publication({ command, onClose, onSaved }: {
   return <>
     <Dialog open={!closeForHistory} title={label} onOpenChange={() => { if (cleanHistory) blocker.reset(); flush(); onClose() }} busy={write.isPending} className="publication"
       closeLabel={dirty ? 'close and keep draft' : 'cancel'} description={replace && <>replace the files for <strong>{replace.title}</strong>. the published link stays the same.
-        a page.json title in the new files renames the page.</>}>
+        a page.json title in the new files renames the page. the current version stays in history, which keeps the newest 20 versions.</>}>
       {(cancel, complete) => <form onSubmit={event => submit(event, page => complete(() => {
         // The owner may add one sentence to the notice, for example why the library changed.
         const note = onSaved ? onSaved(page) : void navigate(pageLink(page.id))
@@ -212,38 +213,6 @@ export function Publication({ command, onClose, onSaved }: {
       </>}</div>}
     </Dialog>}
   </>
-}
-
-// One press rule for the submit button: a pointer press acts only if it began on this button while enabled, and is not
-// the second press of a double press. A press on the disabled button does nothing at all: it keeps focus in the source
-// field and its list open, so nothing names the pick again and enables the button mid-press. The button is continue,
-// then publish page in the same place, so the second tap of a quick double tap on continue would publish at once.
-// The window capture listener runs before the list's outside-press handler; a keyboard click (detail 0) has no press.
-function actsOnOnePress(button: HTMLButtonElement | null) {
-  if (!button) return
-  let pressed = false
-  let acted = -Infinity
-  const down = (event: PointerEvent) => {
-    // A double press is two presses in a row on this button.
-    if (!(event.target instanceof Node && button.contains(event.target))) return void (acted = -Infinity)
-    if (button.disabled) {
-      event.preventDefault()
-      event.stopPropagation()
-    }
-    pressed = !button.disabled && event.timeStamp - acted >= doublePress
-  }
-  const click = (event: MouseEvent) => {
-    if (!event.detail) return
-    if (pressed) acted = event.timeStamp
-    else event.preventDefault()
-    pressed = false
-  }
-  window.addEventListener('pointerdown', down, true)
-  button.addEventListener('click', click)
-  return () => {
-    window.removeEventListener('pointerdown', down, true)
-    button.removeEventListener('click', click)
-  }
 }
 
 // The <title> of an HTML file (a chosen file, or an artifact by id) from its first 64 KiB, as the server reads it.

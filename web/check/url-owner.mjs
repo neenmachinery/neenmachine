@@ -34,7 +34,7 @@ const file = (i) => ({ id: `ticket-file-${i}`, name: `ticket file ${i}.txt`, kin
 const files = [1, 2, 3].map(file)
 const trashed = [1, 2, 3].map((i) => ({ id: hex(32 + i), root_type: 'file', root_id: `gone-${i}`, name: `ticket trashed ${i}.txt`, deleted_at: now,
   path: [], folders: 0, files: 1, size: 3 }))
-const page = (i, extra) => ({ id: hex(48 + i), title: `ticket page ${i}`, url: `https://pages.invalid/${i}/`, updated_at: now, size: 1, file_count: 1,
+const page = (i, extra) => ({ id: hex(48 + i), title: `ticket page ${i}`, url: `https://pages.invalid/${i}/`, updated_at: now, version: 1, size: 1, file_count: 1,
   subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null,
   last_opened_at: null, done_at: null, progress: null, series: null, ...extra })
 const pages = [page(1, { kind: 'lesson', tags: ['math', 'ops'] }), page(2, { kind: 'report', tags: ['math', 'ops'], done_at: now }), page(3, {})]

@@ -7,6 +7,8 @@ export type PageKind = typeof pageKinds[number]
 // Metadata fields come from the bundle's optional page.json; each is null (tags: empty) when the bundle has none.
 export type PublishedPage = {
   id: string; title: string; url: string; updated_at: string; size: number; file_count: number
+  // The current version's number: 1 at publish, one more for each replace and restore, never reused.
+  version: number
   subtitle: string | null; kind: PageKind | null; tags: string[]; duration_sec: number | null; reading_time_min: number | null
   author: string | null; source_ticket: string | null; cover_url: string | null
   // Reading state: when the reader last opened the page, and when it was marked done. Replace keeps both.
@@ -30,7 +32,7 @@ const textOrNull = (value: unknown) => value === null || typeof value === 'strin
 const countOrNull = (value: unknown) => value === null || Number.isInteger(value)
 
 const isPage = (page: any): page is PublishedPage => typeof page?.id === 'string' && typeof page.title === 'string' &&
-  isPageUrl(page.url) && typeof page.updated_at === 'string' && typeof page.size === 'number' && typeof page.file_count === 'number' &&
+  isPageUrl(page.url) && typeof page.updated_at === 'string' && Number.isInteger(page.version) && typeof page.size === 'number' && typeof page.file_count === 'number' &&
   textOrNull(page.subtitle) && (page.kind === null || pageKinds.includes(page.kind)) &&
   Array.isArray(page.tags) && page.tags.every((tag: unknown) => typeof tag === 'string') &&
   countOrNull(page.duration_sec) && countOrNull(page.reading_time_min) && textOrNull(page.author) && textOrNull(page.source_ticket) &&
@@ -78,6 +80,38 @@ export async function publishPage(source: PageSource, page?: PublishedPage): Pro
 
 export async function revokePage(page: PublishedPage) {
   if (await mutate('DELETE', `/pages/${encodeURIComponent(page.id)}`) !== null) throw new Error('revocation not confirmed.')
+}
+
+// One version in a page's history. The list never carries a token: a version opens only through its view redirect.
+export type PageVersion = {
+  version: number; current: boolean; note: string | null; published_by: string | null; created_at: string
+  size: number; file_count: number; title: string; restored_from: number | null
+}
+
+const isVersion = (row: any): row is PageVersion => Number.isInteger(row?.version) && typeof row.current === 'boolean' &&
+  textOrNull(row.note) && textOrNull(row.published_by) && typeof row.created_at === 'string' && typeof row.size === 'number' &&
+  Number.isInteger(row.file_count) && typeof row.title === 'string' && countOrNull(row.restored_from)
+
+const pagePath = (id: string) => `/pages/${encodeURIComponent(id)}`
+
+// Newest first.
+export async function listVersions(id: string, signal: AbortSignal) {
+  return readJson<PageVersion[]>(await fetch(`${api}${pagePath(id)}/versions`, { signal, cache: 'no-store' }),
+    body => Array.isArray(body) && body.every(isVersion))
+}
+
+// A frame source on the app origin; the server redirects it to the version's snapshot on the pages origin.
+export const versionViewUrl = (id: string, version: number) => `${api}${pagePath(id)}/versions/${version}/view`
+
+// `ifCurrent`: the version the caller saw as current; the server refuses (409) when the page changed since.
+export async function restoreVersion(page: PublishedPage, version: number, ifCurrent: number): Promise<PublishedPage> {
+  const result = await mutate('POST', `${pagePath(page.id)}/versions/${version}/restore`, { if_current: ifCurrent })
+  if (!isPage(result) || result.id !== page.id) throw new Error('unexpected response')
+  return result
+}
+
+export async function deleteVersion(id: string, version: number) {
+  if (await mutate('DELETE', `${pagePath(id)}/versions/${version}`) !== null) throw new Error('deletion not confirmed.')
 }
 
 // One state change per request. It never changes updated_at, so the library order and the reader's frame stay.

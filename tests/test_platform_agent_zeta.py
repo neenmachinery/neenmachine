@@ -1,7 +1,9 @@
 import ast
 import json
 import plistlib
+import subprocess
 import sys
+import time
 from importlib.abc import MetaPathFinder
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -69,6 +71,7 @@ def test_first_deploy_without_service_installed(monkeypatch):
         monkeypatch.setattr(Path, "is_socket", lambda path: path == socket)
 
         commands = []
+        popen = subprocess.Popen
 
         def service(args, **kwargs):
             assert args[:4] == [
@@ -84,9 +87,12 @@ def test_first_deploy_without_service_installed(monkeypatch):
             else:
                 assert args[4:] == ["probe", str(socket)]
                 result = True
-            return SimpleNamespace(stdout=json.dumps(result))
+            return popen(
+                [sys.executable, "-I", "-c", f"print({json.dumps(result)!r})"],
+                **kwargs,
+            )
 
-        monkeypatch.setattr(agent_zeta.subprocess, "run", service)
+        monkeypatch.setattr(subprocess, "Popen", service)
         try:
             agent_zeta.activate(
                 repo,
@@ -119,6 +125,62 @@ def test_first_deploy_without_service_installed(monkeypatch):
         assert current.resolve() == executable.parents[2]
 
 
+@pytest.mark.parametrize(
+    ("script", "reason"),
+    [
+        ("import time; time.sleep(25)", "timed out"),
+        ("sys.exit(1)", "exited with status 1"),
+        ("print('not JSON')", "returned invalid JSON"),
+        ("print('true' + ' ' * (256 * 1024))", "stdout exceeded 256 KiB"),
+        ("print('{}')", "returned an invalid result"),
+    ],
+    ids=["timeout", "nonzero", "bad-json", "oversized", "wrong-shape"],
+)
+def test_ready_reports_helper_failure(tmp_path, monkeypatch, script, reason):
+    popen = subprocess.Popen
+    processes = []
+
+    def fake_helper(args, **kwargs):
+        assert args[4:] == ["probe", str(tmp_path / "z")]
+        process = popen(
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                "import sys; sys.stderr.write('discard me' + 'x' * 4096 + "
+                "'\\nModuleNotFoundError: fake dependency\\x1b\\n'); sys.stderr.flush(); "
+                + script,
+            ],
+            **kwargs,
+        )
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", fake_helper)
+    monkeypatch.setattr(Path, "is_socket", lambda _: True)
+    if reason == "timed out":
+        # Shorten the public readiness deadline without changing the process clock.
+        clock = iter([time.monotonic() - 19])
+        monkeypatch.setattr(
+            agent_zeta,
+            "time",
+            SimpleNamespace(monotonic=lambda: next(clock, time.monotonic())),
+        )
+    try:
+        agent_zeta.ready(tmp_path, tmp_path / "z")
+    except (ValueError, subprocess.CalledProcessError) as exc:
+        assert isinstance(exc, ValueError) and str(exc).startswith(
+            f"agent provisioning helper (probe) {reason}"
+        ), f"expected the probe failure reason, got {exc!r}"
+        message = str(exc)
+        assert "ModuleNotFoundError: fake dependency" in message
+        assert "discard me" not in message and "\x1b" not in message
+        assert len(message) <= 2048 + 100
+        assert all(process.returncode is not None for process in processes)
+    else:
+        pytest.fail("accepted a broken probe helper response")
+
+
 def test_platform_does_not_import_service_packages():
     source = Path(agent_zeta.__file__).resolve().parents[1]
     for path in source.rglob("*.py"):
@@ -146,7 +208,9 @@ def test_failed_readiness_restores_previous_job_and_checkout(tmp_path, monkeypat
     monkeypatch.setattr(agent_zeta, "scratch_check", lambda *_: None)
     # No socket is opened by the fake, so its actual location does not matter.
     monkeypatch.setattr(agent_zeta, "socket_path", lambda _: Path("agent.sock"))
-    monkeypatch.setattr(agent_zeta, "_settings", lambda *_: {"settings.toml": "test"})
+    monkeypatch.setattr(
+        agent_zeta, "_service", lambda *_, **__: {"settings.toml": "test"}
+    )
     monkeypatch.setattr(agent_zeta, "prepare_state", lambda *_: None)
 
     def fail(_repo, _socket):

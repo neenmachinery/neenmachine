@@ -157,6 +157,7 @@ def test_expose_stops_on_partial_failure(fake_serve, capsys, port, name):
         ("artifacts", "health", ["dashboard", "artifacts", "caddy"]),
         ("artifacts", "sync", []),
         ("artifacts", "build", []),
+        ("agent", "agent-provision", []),
     ],
 )
 def test_up(monkeypatch, tmp_path, capsys, selected, failure, expected):
@@ -186,6 +187,7 @@ def test_up(monkeypatch, tmp_path, capsys, selected, failure, expected):
             ("artifacts", "/artifacts", 8101),
             ("hello", "/hello", 8102),
             ("dashboard", "/", 8100),
+            *([("agent", "/agent", 8103)] if selected == "agent" else []),
         ]
     ]
     monkeypatch.setattr(cli, "discover", lambda _: manifests)
@@ -243,8 +245,19 @@ def test_up(monkeypatch, tmp_path, capsys, selected, failure, expected):
     monkeypatch.setattr(cli, "HTTPConnection", connect)
     monkeypatch.setattr(sys, "argv", ["nm", "up", *([selected] if selected else [])])
 
+    def fail_agent(*_):
+        raise ValueError(
+            "agent provisioning helper (settings) exited with status 1: ModuleNotFoundError"
+        )
+
+    monkeypatch.setattr(cli.agent_zeta, "activate", fail_agent)
     result = cli.main()
 
+    if failure == "agent-provision":
+        assert (
+            "could not activate pinned zeta: agent provisioning helper (settings) exited with status 1: ModuleNotFoundError"
+            in capsys.readouterr().err
+        )
     assert result == int(failure is not None), "only a healthy deploy can succeed"
     if failure in ("sync", "build"):
         assert dist.read_text() == "old", "preparation failure must preserve web/dist"
