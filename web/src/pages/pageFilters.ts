@@ -5,15 +5,28 @@ import { pageKinds, type PageKind, type PublishedPage } from './pagesApi'
 // always be cleared.
 export type FilterChoice = { value: string; count: number; active: boolean; disabled: boolean }
 
+// Reading state: never opened, opened and not done, or marked done.
+export const pageStatuses = ['unread', 'reading', 'done'] as const
+export type PageStatus = typeof pageStatuses[number]
+export const pageStatus = (page: PublishedPage): PageStatus => page.done_at ? 'done' : page.last_opened_at ? 'reading' : 'unread'
+
+// The Continue shelf: up to three pages being read, last opened first.
+export const continueShelf = (library: PublishedPage[]) => library.filter(page => pageStatus(page) === 'reading')
+  .sort((a, b) => b.last_opened_at!.localeCompare(a.last_opened_at!)).slice(0, 3)
+
 export type PageFilters = {
   kind: PageKind | ''
   tag: string
+  status: PageStatus | ''
   items: PublishedPage[]
   // The kind menu: `all kinds` first, then each kind in a fixed order. Empty (no menu) when the library has < 2 kinds.
   kinds: FilterChoice[]
   // The tags menu: `all tags` first, then the tags on at least two pages, most used first. Empty (no menu) when fewer
   // than two tags qualify and none is active (one tag is no choice).
   tagMenu: FilterChoice[]
+  // The status menu: `all statuses`, then unread, reading, done. Empty (no menu) while every page has one status and
+  // none is active.
+  statusMenu: FilterChoice[]
 }
 
 const matchesSearch = (page: PublishedPage, query: string) => {
@@ -23,19 +36,23 @@ const matchesSearch = (page: PublishedPage, query: string) => {
 
 // The options come from the whole library in a fixed order, so choosing a filter or typing a search never adds,
 // removes or moves one: only counts and disabled states change.
-export function pageFilters(library: PublishedPage[], { query, kind: kindParam, tag: tagParam }: { query: string; kind: string; tag: string }): PageFilters {
+export function pageFilters(library: PublishedPage[], { query, kind: kindParam, tag: tagParam, status: statusParam }: { query: string; kind: string; tag: string; status: string }): PageFilters {
   // A kind filters only when its menu shows: an unknown kind (a typo, an old link) or one no page has filters
   // nothing, so no option has to appear for it. Tags are stored in lower case.
   const libraryKinds = pageKinds.filter(value => library.some(page => page.kind === value))
   const kind = libraryKinds.length >= 2 ? libraryKinds.find(value => value === kindParam.toLowerCase()) ?? '' : ''
   const tag = tagParam.trim().toLowerCase()
+  const status = pageStatuses.find(value => value === statusParam.toLowerCase()) ?? ''
   const searched = library.filter(page => matchesSearch(page, query))
   const ofKind = (page: PublishedPage, value = kind) => !value || page.kind === value
   const withTag = (page: PublishedPage, value = tag) => !value || page.tags.includes(value)
+  const inStatus = (page: PublishedPage, value = status) => !value || pageStatus(page) === value
   const choice = (value: string, active: boolean, count: number): FilterChoice =>
     ({ value, count, active, disabled: value !== '' && !active && count === 0 })
-  const kindChoice = (value: PageKind | '') => choice(value, value === kind, searched.filter(page => ofKind(page, value) && withTag(page)).length)
-  const tagChoice = (value: string) => choice(value, value === tag, searched.filter(page => withTag(page, value) && ofKind(page)).length)
+  const kindChoice = (value: PageKind | '') => choice(value, value === kind, searched.filter(page => ofKind(page, value) && withTag(page) && inStatus(page)).length)
+  const tagChoice = (value: string) => choice(value, value === tag, searched.filter(page => withTag(page, value) && ofKind(page) && inStatus(page)).length)
+  const statusChoice = (value: PageStatus | '') => choice(value, value === status, searched.filter(page => inStatus(page, value) && ofKind(page) && withTag(page)).length)
+  const statuses = new Set(library.map(pageStatus))
 
   // Tags worth an option: on at least two pages (one page is found by search), not on every page, and not a kind
   // name (the kind menu has it). Most used first, then by name. An active tag without an option (from a link) joins
@@ -46,9 +63,10 @@ export function pageFilters(library: PublishedPage[], { query, kind: kindParam, 
     .sort(([a, x], [b, y]) => y - x || a.localeCompare(b)).map(([value]) => value)
   if (tag && !tags.includes(tag)) tags.push(tag)
   return {
-    kind, tag,
-    items: searched.filter(page => ofKind(page) && withTag(page)),
+    kind, tag, status,
+    items: searched.filter(page => ofKind(page) && withTag(page) && inStatus(page)),
     kinds: libraryKinds.length >= 2 ? (['', ...libraryKinds] as const).map(kindChoice) : [],
     tagMenu: tags.length >= 2 || tag ? [tagChoice(''), ...tags.map(tagChoice)] : [],
+    statusMenu: statuses.size >= 2 || status ? (['', ...pageStatuses] as const).map(statusChoice) : [],
   }
 }

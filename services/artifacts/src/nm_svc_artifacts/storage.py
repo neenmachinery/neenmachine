@@ -81,6 +81,8 @@ PAGE_METADATA_COLUMNS = {
     "author": "TEXT",
     "source_ticket": "TEXT",
 }
+# Reading state belongs to the page, so it survives replace; delete removes the row and its state.
+PAGE_STATE_COLUMNS = ("last_opened_at", "done_at")
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS files (
     id TEXT PRIMARY KEY,
@@ -287,6 +289,10 @@ class Storage:
                     db.execute(
                         f"ALTER TABLE page_snapshots ADD COLUMN {column} {type_}"
                     )
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(pages)")}
+            for column in PAGE_STATE_COLUMNS:
+                if column not in columns:
+                    db.execute(f"ALTER TABLE pages ADD COLUMN {column} TEXT")
             db.execute(
                 "CREATE INDEX IF NOT EXISTS files_trash ON files (deleted_at, trash_batch_id)"
             )

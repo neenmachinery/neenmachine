@@ -23,7 +23,7 @@ const artifact = {
 const folder = { id: 'ux-folder', name: 'ux folder', parent_id: null, created_at: now }
 const image = { ...artifact, name: 'ux image.png', kind: 'image', mime: 'image/png' }
 const publishedPage = { id: 'ux-page-id', title: 'ux route page', url: new URL('/ux-fixture-page.html', base).href, updated_at: now, size: 128, file_count: 1,
-  subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null }
+  subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null, last_opened_at: null, done_at: null }
 const fixtures = [
   {
     label: 'home', path: '/', sentinel: (page) => page.getByText('ux-shell-service', { exact: true }),
@@ -104,6 +104,10 @@ async function installFixture(page, fixture) {
     const url = new URL(request.url())
     if (url.origin !== new URL(base).origin) return route.continue()
     if (url.pathname === '/ux-fixture-page.html') return route.fulfill({ contentType: 'text/html', body: '<p>fixture</p>' })
+    // The page reader records an open: its one write, answered with the page.
+    if (request.method() === 'PATCH' && url.pathname === `/artifacts/api/pages/${publishedPage.id}` && request.postData() === '{"opened":true}') {
+      return route.fulfill({ json: publishedPage })
+    }
     if (!(url.pathname in fixture.responses)) {
       assert.ok(!url.pathname.includes('/api/') && url.pathname !== '/api/services', `missing fixture for ${url.pathname}`)
       return route.continue()
