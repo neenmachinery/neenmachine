@@ -87,7 +87,7 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
   const [closing, setClosing] = useState(false)
   // The last press that may start a double press: the one that opened the dialog, or one inside it.
   const lastPress = useRef(-Infinity)
-  // A primary action (the form's submit, or a button that ends in complete) runs once: see the popup's handlers.
+  // The last submit. With `ending`, it makes a dialog's primary action run once: see the popup's handlers.
   const lastSubmit = useRef(-Infinity)
   // Set at once, before the closing state renders: a press can arrive in between.
   const ending = useRef(false)
