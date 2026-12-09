@@ -161,7 +161,8 @@ class Approvals:
         ).fetchone()
         if inserted:
             self.record(db, inserted, "proposal")
-        return None, [view] if inserted else []
+            return [(view["conversation_id"], "approval", view)]
+        return []
 
     @staticmethod
     def intent(db, id, session, delivery, decision, actor):

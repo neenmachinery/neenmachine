@@ -477,7 +477,9 @@ class Engine:
             "created_at": now(),
             "decided_at": None,
         } | mutation.render(args)
-        await self.approvals.write(
+        await self.store.propose(
+            self.conversation,
+            self._tool_message(view["call_id"], view["tool"], "running", id),
             self.approvals.proposal,
             view,
             self.session,
@@ -486,7 +488,6 @@ class Engine:
             digest(args),
             mutation.read,
         )
-        await self.tool(call, "running", id)
 
     async def _resolution(self, frame):
         data = frame.get("data", {})
@@ -639,7 +640,7 @@ class Engine:
             )
         self.assistant += 1
 
-    async def tool(self, call, state, approval_id=None):
+    async def tool(self, call, state):
         name = call.get("name")
         call_id = call.get("id")
         if not isinstance(name, str) or not isinstance(call_id, str):
@@ -647,7 +648,7 @@ class Engine:
         id = key(self.delivery, "tool", call_id)
         name = name.removeprefix("nm__") if name.startswith("nm__") else None
         known = name in TOOLS | MUTATIONS
-        if state == "running" and approval_id is None:
+        if state == "running":
             await self.approvals.write(
                 self.approvals.record_tool,
                 id,
@@ -659,10 +660,16 @@ class Engine:
             )
         if not known:
             return
-        if self.mode == "ask" and name in MUTATIONS and approval_id is None:
+        approval_id = None
+        if self.mode == "ask" and name in MUTATIONS:
             approval_id = await self.approvals.for_call(self.conversation, id)
         if approval_id and state != "running":
             await self.approvals.write(self.approvals.tool_ended, approval_id)
+        await self.store.put(
+            self.conversation, self._tool_message(id, name, state, approval_id)
+        )
+
+    def _tool_message(self, id, name, state, approval_id):
         summary = {
             "running": (
                 "Waiting for approval" if self.mode == "ask" else "Running action"
@@ -679,7 +686,7 @@ class Engine:
             "status": state,
             "summary": summary,
         }
-        await self.store.put(self.conversation, message(id, "tool", "", tool=tool))
+        return message(id, "tool", "", tool=tool)
 
     async def _finish_turn(self, reason):
         error = {

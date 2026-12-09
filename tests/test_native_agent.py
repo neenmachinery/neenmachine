@@ -508,6 +508,19 @@ def test_approval_decision_race_and_exact_args(tmp_path, monkeypatch, decision):
 
     async def test(peer, path):
         store = await Conversations.open()
+        checked = asyncio.Event()
+        emit = store._emit
+
+        async def pause_after_proposal_commit(frames):
+            # Read while any follow-up projection is still blocked.
+            await emit(frames)
+            if any(
+                kind == "approval" and data["state"] == "pending"
+                for _, kind, data in frames
+            ):
+                await asyncio.wait_for(checked.wait(), 5)
+
+        monkeypatch.setattr(store, "_emit", pause_after_proposal_commit)
         tools = Tools({m.name: m for m in discover(REPO_ROOT)})
         engine = Engine(store, tools, path, "pin")
         runner = asyncio.create_task(engine.run())
@@ -526,6 +539,7 @@ def test_approval_decision_race_and_exact_args(tmp_path, monkeypatch, decision):
             assert (await store.detail(id))["messages"][-1]["tool"][
                 "approval_id"
             ] == approval["id"]
+            checked.set()
             headers = [f"Bearer {tools.binding[1]}"]
             assert (await engine.mutate("tasks_edit", args, headers))[
                 "error"
@@ -567,6 +581,7 @@ def test_approval_decision_race_and_exact_args(tmp_path, monkeypatch, decision):
                 else ["proposal", "decision", "result"]
             )
         finally:
+            checked.set()
             runner.cancel()
             await asyncio.gather(runner, return_exceptions=True)
 
@@ -653,13 +668,17 @@ async def run():
     tools = Tools({m.name:m for m in discover(REPO_ROOT)})
     engine = zeta_client.Engine(store,tools,Path(socket),'pin')
     zeta_client.execute = upstream
+    propose = store.propose
+    async def project_proposal(*args):
+        await propose(*args)
+        if phase == 'proposed':
+            os._exit(72)
+    store.propose = project_proposal
     original = engine.approvals.write
     async def write(operation,*args):
         if operation == engine.approvals.resolve and phase == 'forwarded':
             os._exit(72)
         value = await original(operation,*args)
-        if operation == engine.approvals.proposal and phase == 'proposed':
-            os._exit(72)
         if operation == engine.approvals.intent and phase in ('intent', 'intent_expired'):
             os._exit(72)
         return value
