@@ -1,4 +1,4 @@
-// After `bun run build`, run `node check/pending-focus.mjs [shots-dir]`. Starts and stops its own Vite preview.
+// After `bun run build`, run `SHOTS=<dir> node check/pending-focus.mjs` (SHOTS optional). Starts and stops its own Vite preview.
 // One table of where focus lands: path x condition x expected focus, in Chromium and WebKit, desktop and phone.
 // The shell owns landing: the opener, else the page's [data-landing], else its h1, never a skeleton. A slow route shows
 // the pending skeleton, which holds focus from the hidden page until commit. After commit the shell moves focus on to
@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { chromium, webkit } from 'playwright'
 import { preview } from 'vite'
 
-const shots = process.argv[2]
+const shots = process.env.SHOTS
 if (shots) mkdirSync(shots, { recursive: true })
 const loader = 800
 const now = '2026-12-07T12:00:00Z'
