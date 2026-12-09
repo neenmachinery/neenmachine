@@ -133,9 +133,14 @@ nm-pages init manim-lesson ./lesson   # or explainer, interactive, report
 nm-pages check ./lesson               # exit 0, or 1 with one line per problem
 nm-pages preview ./lesson             # http://127.0.0.1:10099/s/preview/
 nm-pages publish ./lesson [--title T] # prints the page id and stable url
-nm-pages update <page-id> ./lesson    # same id and url, new content
-nm-pages list | show <page-id> | delete <page-id>
+nm-pages update <page-id> ./lesson -m 'slowed the clip'  # same id and url; the note goes in the history
+nm-pages history <page-id>            # versions newest first: number, current (*), time, author, size, note
+nm-pages restore <page-id> <n> [-m N] # version n becomes current again as a new version
+nm-pages delete-version <page-id> <n> # delete one earlier version; the current one stays
+nm-pages list | show <page-id> | delete <page-id>  # delete revokes the page and every version
 ```
+
+writes send `--as NAME` (or `NM_PAGES_AUTHOR`) as `X-Neenmachine-Author`, the version's author; without it the server records the Serve login. `restore` sends the current version it just read as `if_current`, so a restore that races another write fails with 409 instead of making a new version.
 
 the curl API below is the base contract. send these commands to the main app, not the pages origin. replace the host and id placeholders. multipart create stores the upload only in the page-owned snapshot; it does not create an artifact. replacement keeps the page `url` and replaces the whole tree; the replaced tree stays in the page's history as an earlier version. the publication API returns the stable link, not a snapshot token. the link opens on the separate pages origin after its Serve mapping is configured.
 
