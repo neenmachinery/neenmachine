@@ -350,6 +350,7 @@ class Tools:
         self.manifests = manifests
         self.binding = None
         self.mutate = None
+        self.approval_mode = None
         self.read_slots = asyncio.Semaphore(4)
         self.relay = Relay(manifests.get("relay"))
 
@@ -415,7 +416,11 @@ class Tools:
                         "name": name,
                         "description": tool.description
                         if name in TOOLS
-                        else f"{tool.action}. Requires one-time approval.",
+                        else (
+                            f"{tool.action}. Requires one-time approval."
+                            if self.approval_mode == "ask"
+                            else f"{tool.action}."
+                        ),
                         "inputSchema": tool.schema(),
                         "annotations": {"readOnlyHint": name in TOOLS},
                     }
