@@ -37,7 +37,7 @@ const trashed = [1, 2, 3].map((i) => ({ id: hex(32 + i), root_type: 'file', root
 const page = (i, extra) => ({ id: hex(48 + i), title: `ticket page ${i}`, url: `https://pages.invalid/${i}/`, updated_at: now, size: 1, file_count: 1,
   subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null,
   last_opened_at: null, done_at: null, progress: null, series: null, ...extra })
-const pages = [page(1, { kind: 'lesson', tags: ['math'] }), page(2, { kind: 'report', tags: ['ops'], done_at: now }), page(3, {})]
+const pages = [page(1, { kind: 'lesson', tags: ['math', 'ops'] }), page(2, { kind: 'report', tags: ['math', 'ops'], done_at: now }), page(3, {})]
 const fixtures = {
   '/api/services': { checked_at: now, revision: 'fixture', error: null, storage: null, services: [] },
   '/tasks/api/projects': { items: [project], total: 1, limit: 50, offset: 0 },
@@ -108,19 +108,23 @@ try {
           if (delay) await new Promise((resolve) => setTimeout(resolve, delay))
           return route.fulfill({ json: fixtures[pathname] ?? empty })
         })
-        const p = await context.newPage()
+        // A fresh tab per row: history.length is capped at 50, and the rows count entries with it.
+        let p = await context.newPage()
         const wait = (ms) => p.waitForTimeout(ms)
         const here = () => { const url = new URL(p.url()); return url.pathname + url.search }
         const length = () => p.evaluate(() => history.length)
         const back = () => p.evaluate(() => history.back())
         const forward = () => p.evaluate(() => history.forward())
         const nav = async (name) => {
-          if (touch) await p.getByRole('button', { name: 'open menu' }).click()
-          await p.locator('#site-nav').getByRole('link', { name, exact: true }).click()
+          if (!touch) return p.locator('#site-nav').getByRole('link', { name, exact: true }).click()
+          await p.getByRole('button', { name: 'open menu' }).click()
+          await p.getByRole('dialog').getByRole('link', { name, exact: true }).click()
         }
         // Builds history in the app: home, then board, then the control page. Returns the entries' URLs.
         const open = async (place) => {
           delay = 0
+          await p.close()
+          p = await context.newPage()
           const { nav: link, path, step, ready } = places[place]
           await p.goto(base + '/')
           await p.locator('.content main h1').first().waitFor()
@@ -162,13 +166,13 @@ try {
           'tasks status': ['tasks', async () => {
             const scope = await tasksFilters()
             if (touch) return scope.getByRole('checkbox').first().click()
-            await p.getByRole('button', { name: 'filter by status' }).click()
+            await p.getByTitle('filter by status').click()
             await p.getByRole('menuitemcheckbox').first().click()
           }],
           'tasks priority': ['tasks', async () => {
             const scope = await tasksFilters()
             if (touch) return scope.getByRole('group', { name: /priority/ }).getByRole('checkbox').first().click()
-            await p.getByRole('button', { name: 'filter by priority' }).click()
+            await p.getByTitle('filter by priority').click()
             await p.getByRole('menuitemcheckbox').first().click()
           }],
           'tasks clear': ['tasks', async () => {
@@ -193,28 +197,37 @@ try {
         // B: act, then Back while the write is pending. `act` resolves once the user's last input is in.
         const backPending = async (place, act, latency, after, setup) => {
           const entries = await open(place)
-          if (setup) { await setup(); entries[entries.length - 1] = here() }
+          if (setup) {
+            const before = await length()
+            await setup()
+            if (await length() > before) entries.push(here())
+            else entries[entries.length - 1] = here()
+          }
           const start = await length()
           delay = latency
           await act()
           await wait(after)
+          // A push or replace that committed before Back is a real entry; the browser URL changes only on commit.
+          const shown = here()
+          const pushed = await length() - start
           await back()
           await wait(latency + 800)
           const landed = here()
           const added = await length() - start
           await forward()
           await wait(latency + 800)
-          const ahead = new URL(base + here())
+          const ahead = here()
           await back()
           await wait(latency + 800)
           await back()
           await wait(latency + 800)
           const before = here()
+          const previous = entries.at(pushed ? -1 : -2)
           const problems = []
-          if (landed !== entries.at(-2)) problems.push(`Back landed on ${landed}, not ${entries.at(-2)}`)
-          if (added) problems.push(`${added} entries added`)
-          if (ahead.pathname !== new URL(base + entries.at(-1)).pathname || ahead.search.includes('zq9')) problems.push(`Forward went to ${ahead.pathname}${ahead.search}`)
-          if (before !== entries.at(-3)) problems.push(`second Back landed on ${before}, not ${entries.at(-3)}`)
+          if (landed !== previous) problems.push(`Back landed on ${landed}, not ${previous}`)
+          if (added !== pushed) problems.push(`${added - pushed} entries added`)
+          if (ahead !== shown) problems.push(`Forward went to ${ahead}, not ${shown}`)
+          if (before !== entries.at(pushed ? -2 : -3)) problems.push(`second Back landed on ${before}, not ${entries.at(pushed ? -2 : -3)}`)
           return problems.join('; ') || 'ok'
         }
         const typeBox = (place) => async () => {
