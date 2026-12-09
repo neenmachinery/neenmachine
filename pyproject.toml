@@ -37,3 +37,8 @@ members = ["core", "platform", "services/*"]
 
 [tool.ruff]
 target-version = "py314"
+# The served stdlib CLIs have no .py suffix and run on the client's Python 3.11+.
+extend-include = ["web/public/*/cli"]
+
+[tool.ruff.per-file-target-version]
+"web/public/*/cli" = "py311"

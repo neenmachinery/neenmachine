@@ -12,6 +12,7 @@ import posixpath
 import re
 import sys
 import tempfile
+from datetime import datetime
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
@@ -119,7 +120,10 @@ def parser():
         sub.add_parser(name).add_argument("id", metavar="ID")
     p = sub.add_parser("publish")
     p.add_argument("path", metavar="PATH")
-    p.add_argument("--title", help="default: page.json title, else the index.html <title>, else the file name")
+    p.add_argument(
+        "--title",
+        help="default: page.json title, else the index.html <title>, else the file name",
+    )
     p = sub.add_parser("update")
     p.add_argument("id", metavar="ID")
     p.add_argument("path", metavar="PATH")
@@ -678,7 +682,10 @@ def check_bundle(files, problems=()):
     problems = list(problems)
     if "index.html" not in files:
         problems.append(("error", "", "no root index.html; add one at the bundle root"))
-    elif files["index.html"].size < MAX_MANIFEST_BYTES and not files["index.html"].read().strip():
+    elif (
+        files["index.html"].size < MAX_MANIFEST_BYTES
+        and not files["index.html"].read().strip()
+    ):
         problems.append(("error", "index.html", EMPTY_INDEX))
     if len(files) > MAX_FILES:
         problems.append(
@@ -1353,7 +1360,7 @@ def human(args, result):
     if command == "list":
         rows = [("ID", "UPDATED", "FILES", "TITLE")]
         rows += [
-            (p["id"], p["updated_at"], str(p["file_count"]), p["title"])
+            (p["id"], local_minute(p["updated_at"]), str(p["file_count"]), p["title"])
             for p in result["items"]
         ]
         widths = [max(map(len, column)) for column in zip(*rows)]
@@ -1361,7 +1368,44 @@ def human(args, result):
             "  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip()
             for row in rows
         )
-    return "\n".join(f"{key}: {value}" for key, value in sorted(result.items()))
+    if command == "show":
+        return page_lines(result)
+    verb = "published" if command == "publish" else "updated"
+    return f"{verb} {page_lines(result).removeprefix('id: ')}"
+
+
+def local_minute(stamp):
+    """Show a server UTC ISO timestamp as local `YYYY-MM-DD HH:MM`, else as sent."""
+    try:
+        when = datetime.fromisoformat(stamp)
+    except (TypeError, ValueError):
+        return stamp
+    return when.astimezone().strftime("%Y-%m-%d %H:%M")
+
+
+def page_lines(page):
+    """id and url first, then the other fields that have a value."""
+    lines = []
+    for key in ["id", "url", *sorted(page.keys() - {"id", "url"})]:
+        value = page.get(key)
+        if value in (None, "", []):
+            continue
+        if isinstance(value, list):
+            value = ", ".join(value)
+        elif key.endswith("_at"):
+            value = local_minute(value)
+        lines.append(f"{key}: {value}")
+    return "\n".join(lines)
+
+
+def error_message(detail, fix):
+    """Join a CLI, argparse, or server message with its fix in the CLI's style."""
+    if detail[:2].istitle():  # "Page not found" -> "page not found"; keeps "ZIP ..."
+        detail = detail[0].lower() + detail[1:]
+    if "\n" in detail:  # multi-line: fix aligns with the problems
+        return f"{detail}\n  fix: {fix}"
+    end = "" if detail.endswith((".", "!", "?")) else "."
+    return f"{detail}{end} fix: {fix}"
 
 
 def main():
@@ -1378,10 +1422,10 @@ def main():
             print(json.dumps(exc.error))
         else:
             detail = exc.error["detail"]
-            sep = (
-                "\n  " if "\n" in detail else " "
-            )  # multi-line: fix aligns with the problems
-            print(f"nm-pages: {detail}{sep}fix: {exc.fix}", file=sys.stderr)
+            if not detail.strip():  # human text only; --json keeps the server's detail
+                detail = f"pages returned HTTP {exc.error['status']}."
+            message = error_message(detail, exc.fix)
+            print(f"nm-pages: {message}", file=sys.stderr)
         return exc.exit_code
     return 0
 
