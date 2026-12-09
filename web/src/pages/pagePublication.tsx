@@ -150,7 +150,7 @@ export function Publication({ command, onClose, onSaved }: {
   return <>
     <Dialog open={!closeForHistory} title={label} onOpenChange={() => { if (cleanHistory) blocker.reset(); flush(); onClose() }} busy={write.isPending} className="publication"
       closeLabel={dirty ? 'close and keep draft' : 'cancel'} description={replace && <>replace the files for <strong>{replace.title}</strong>. the published link stays the same.
-        a page.json title in the new files renames the page. the current version stays in history.</>}>
+        a page.json title in the new files renames the page. the current version stays in history, which keeps the newest 20 versions.</>}>
       {(cancel, complete) => <form onSubmit={event => submit(event, page => complete(() => {
         // The owner may add one sentence to the notice, for example why the library changed.
         const note = onSaved ? onSaved(page) : void navigate(pageLink(page.id))
