@@ -12,7 +12,7 @@ const card = (page, suffix) => page.getByRole('article', { name: `fixture ${suff
 const focused = (target) => target.and(target.page().locator(':focus')).waitFor()
 
 async function fixtures(page) {
-  const api = { machines: healthFixture(), failRead: false, failWrite: false, writes: [] }
+  const api = { machines: healthFixture(), failRead: false, failWrite: false, loseWriteResponse: false, writes: [] }
   let nextRead, nextWrite
   const delay = (set) => {
     let release
@@ -48,6 +48,7 @@ async function fixtures(page) {
     if (api.failWrite) return route.fulfill({ status: 409 })
     machine.state = body.retired ? 'retired' : 'healthy'
     machine.warnings = []
+    if (api.loseWriteResponse) return route.abort()
     return route.fulfill({ json: { ok: true } })
   })
   return api
@@ -162,6 +163,13 @@ async function matrix(page, api, width, engine, theme) {
     await focused(fail ? restore : retire)
   }
   assert.deepEqual(api.writes, [true, true, false, false])
+
+  api.loseWriteResponse = true
+  await button(retired, 'restore').press('Enter')
+  // The optimistic restore shows “checking”; only the server read can show “healthy”.
+  await retired.getByText('healthy', { exact: true }).waitFor()
+  assert.equal(await page.getByRole('alert').textContent(), 'write not confirmed. current state refreshed.',
+    'lost restore response must say not confirmed after the card shows the server-refreshed state')
 }
 
 async function readStates(page, api) {

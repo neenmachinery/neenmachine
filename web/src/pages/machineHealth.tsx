@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { UnknownWrite } from '../api'
 import { Dialog, openDialog } from '../Dialog'
 import { size } from '../size'
 import { Ago, Time } from '../Time'
@@ -150,7 +151,8 @@ export function Component() {
       </div>
       {snapshot.isError && <p role="alert" className="health-reasons">refresh failed. showing the last loaded reports. try refresh again.</p>}
       {snapshot.isPaused && <p role="status" className="health-meta">waiting for a connection to refresh.</p>}
-      {change.isError && <p role="alert" className="health-reasons">could not {change.variables?.retired ? 'retire' : 'restore'} machine. {change.error.message}</p>}
+      {change.isError && <p role="alert" className="health-reasons">{!(change.error instanceof UnknownWrite) &&
+        `could not ${change.variables?.retired ? 'retire' : 'restore'} machine. `}{change.error.message}</p>}
       {!visible.length ? <StateMessage message={retired.length ? 'no active machines. use show retired to view or restore a retired machine.' : <>no reports yet. update the <code>nm-sync</code> client on a machine, then run <code>nm-sync run</code>. reports appear after its first full run.</>}
           action={!retired.length && <a className="button" data-ui="button" href="/sync/cli" download="nm-sync">download nm-sync</a>} />
         : <div className="health-grid">{visible.map((machine) => <MachineCard key={machine.id} machine={machine} locked={!!pending}

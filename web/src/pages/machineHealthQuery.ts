@@ -62,7 +62,17 @@ export function useMachineHealth() {
       client.setQueryData(query.queryKey, (data) => data && { machines: project(data.machines, update) },
         { updatedAt: client.getQueryState(query.queryKey)?.dataUpdatedAt })
     },
-    onSettled: () => { void client.invalidateQueries({ queryKey: query.queryKey }) },
+    onSettled: async (_, error) => {
+      const filter = { queryKey: query.queryKey, exact: true }
+      if (!(error instanceof UnknownWrite)) {
+        void client.invalidateQueries(filter)
+        return
+      }
+      // Invalidation also resolves on failed or paused reads; require new server data.
+      const before = client.getQueryState(query.queryKey)?.dataUpdateCount ?? 0
+      await client.invalidateQueries({ ...filter, refetchType: 'all' })
+      if ((client.getQueryState(query.queryKey)?.dataUpdateCount ?? 0) > before) error.refreshed()
+    },
   })
   // Pending fields overlay the server snapshot. On refusal, dropping them exposes the latest read, not a stale backup.
   const [pending] = useMutationState({ filters: { mutationKey: writeKey, status: 'pending' },
