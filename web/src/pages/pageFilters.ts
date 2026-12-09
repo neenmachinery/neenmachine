@@ -1,4 +1,4 @@
-import { pageKinds, type PageKind, type PublishedPage } from './pagesApi'
+import { pageKinds, type PageHit, type PageKind, type PageMatch, type PublishedPage } from './pagesApi'
 
 // One menu option. `count` is the number of results it would show (it follows the search and the other filter). An
 // option with no match is disabled in place, except the active one and `all …`, which stay enabled so a filter can
@@ -51,6 +51,9 @@ export type PageFilters = {
   tag: string
   status: PageStatus | ''
   items: PublishedPage[]
+  // The text search's hits the local search did not find, in its order, that pass the other filters: the library's
+  // copy of each page (its current reading state), with the match.
+  hits: { page: PublishedPage; match: PageMatch }[]
   // The kind menu: `all kinds` first, then each kind in a fixed order. Empty (no menu) when the library has < 2 kinds.
   kinds: FilterChoice[]
   // The tags menu: `all tags` first, then the tags on at least two pages, most used first. Empty (no menu) when fewer
@@ -82,8 +85,9 @@ const seriesTogether = (items: PublishedPage[], query: string, titles: Map<strin
 }
 
 // The options come from the whole library in a fixed order, so choosing a filter or typing a search never adds,
-// removes or moves one: only counts and disabled states change.
-export function pageFilters(library: PublishedPage[], { query, kind: kindParam, tag: tagParam, status: statusParam }: { query: string; kind: string; tag: string; status: string }): PageFilters {
+// removes or moves one: only counts and disabled states change. `text`: the text search's answer for this query; its
+// pages count as found, in the menus too.
+export function pageFilters(library: PublishedPage[], { query, kind: kindParam, tag: tagParam, status: statusParam }: { query: string; kind: string; tag: string; status: string }, text: PageHit[] = []): PageFilters {
   // A kind filters only when its menu shows: an unknown kind (a typo, an old link) or one no page has filters
   // nothing, so no option has to appear for it. Tags are stored in lower case.
   const libraryKinds = pageKinds.filter(value => library.some(page => page.kind === value))
@@ -91,7 +95,11 @@ export function pageFilters(library: PublishedPage[], { query, kind: kindParam, 
   const tag = tagParam.trim().toLowerCase()
   const status = pageStatuses.find(value => value === statusParam.toLowerCase()) ?? ''
   const titles = seriesTitles(library)
-  const searched = library.filter(page => matchesSearch(page, query, page.series ? titles.get(page.series.slug)! : ''))
+  const local = library.filter(page => matchesSearch(page, query, page.series ? titles.get(page.series.slug)! : ''))
+  const localIds = new Set(local.map(page => page.id))
+  const byId = new Map(library.map(page => [page.id, page]))
+  const textOnly = text.flatMap(({ id, match }) => !localIds.has(id) && byId.has(id) ? [{ page: byId.get(id)!, match }] : [])
+  const searched = [...local, ...textOnly.map(({ page }) => page)]
   const ofKind = (page: PublishedPage, value = kind) => !value || page.kind === value
   const withTag = (page: PublishedPage, value = tag) => !value || page.tags.includes(value)
   const inStatus = (page: PublishedPage, value = status) => !value || pageStatus(page) === value
@@ -112,7 +120,8 @@ export function pageFilters(library: PublishedPage[], { query, kind: kindParam, 
   if (tag && !tags.includes(tag)) tags.push(tag)
   return {
     kind, tag, status,
-    items: seriesTogether(searched.filter(page => ofKind(page) && withTag(page) && inStatus(page)), query, titles),
+    items: seriesTogether(local.filter(page => ofKind(page) && withTag(page) && inStatus(page)), query, titles),
+    hits: textOnly.filter(({ page }) => ofKind(page) && withTag(page) && inStatus(page)),
     kinds: libraryKinds.length >= 2 ? (['', ...libraryKinds] as const).map(kindChoice) : [],
     tagMenu: tags.length >= 2 || tag ? [tagChoice(''), ...tags.map(tagChoice)] : [],
     statusMenu: statuses.size >= 2 || status ? (['', ...pageStatuses] as const).map(statusChoice) : [],
