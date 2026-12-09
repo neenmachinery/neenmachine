@@ -46,15 +46,16 @@ function Snippet({ match }: { match: PageMatch }) {
 }
 
 // The snippet shows in two lines at most: the text before its first marked word is cut to about `lead` characters
-// (from a word start, after a `…`), so that word always shows. Text only.
+// (from a word start, after a `…`), so that word always shows. Text only. The word joiner keeps a line from breaking
+// after the `…` alone, which would cost a whole line of a narrow card.
 const lead = 40
-export function nearHit(parts: PageMatch['snippet']): PageMatch['snippet'] {
+function nearHit(parts: PageMatch['snippet']): PageMatch['snippet'] {
   const first = parts.findIndex(part => part.hit)
   const before = [...parts.slice(0, Math.max(first, 0)).map(part => part.text).join('')]
   if (first < 0 || before.length <= lead) return parts
   const kept = before.slice(-lead).join('')
   const word = kept.search(/\s\S/)
-  return [{ text: `…${word >= 0 && word < lead / 2 ? kept.slice(word + 1) : kept}`, hit: false }, ...parts.slice(first)]
+  return [{ text: `…\u2060${word >= 0 && word < lead / 2 ? kept.slice(word + 1) : kept}`, hit: false }, ...parts.slice(first)]
 }
 
 function Cover({ page }: { page: PublishedPage }) {
