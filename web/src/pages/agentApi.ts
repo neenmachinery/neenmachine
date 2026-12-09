@@ -1,14 +1,44 @@
 import { isWriteRefusal, readJson } from '../api'
 
+import { agentFrames } from './agentSse'
+
 const api = '/agent/api'
 export const conversationPath = (id: string) => `/conversations/${encodeURIComponent(id)}`
 export type Engine = 'ready' | 'connecting' | 'unavailable'
-export type Tool = { call_id: string; name: string; status: 'running' | 'done' | 'error'; summary: string }
+export type Tool = { call_id: string; name: string; status: 'running' | 'done' | 'error'; summary: string; approval_id?: string | null }
 export type Message = {
   id: string; role: 'user' | 'assistant' | 'tool' | 'notice'; text: string
   delivery_id: string | null; state: 'sent' | 'delivery_unknown' | null; tool: Tool | null
 }
-export type Conversation = { id: string; title: string; running: boolean; last_event_id: number; messages: Message[] }
+export type Conversation = {
+  id: string; title: string; running: boolean; updated_at: string; archived_at: string | null
+}
+export type ConversationRow = Conversation & {
+  preview: string; pending_approvals: number; match?: { message_id: string; snippet: { text: string; hit: boolean }[] }
+}
+export type Snapshot = Conversation & { last_event_id: number; messages: Message[]; approvals: Approval[] }
+const approvalStates = ['pending', 'approved', 'denied', 'expired', 'engine_restarted', 'stale'] as const
+export type Approval = {
+  id: string; conversation_id: string; call_id: string; action: string
+  target: { kind: string; id: string; label: string }
+  changes: { field: string; before: string | null; after: string }[] | null
+  body: string | null; reversible: boolean; undo: string | null; state: typeof approvalStates[number]
+}
+export type Decision = 'approve' | 'deny'
+export type AuditEvent = { id: string; at: string; type: string; tool: string | null; summary: string | null; approval_id: string | null; decision: string | null; result: string | null; delivery_id: string | null }
+
+const text = (value: unknown): value is string => typeof value === 'string'
+const nullableText = (value: unknown) => value === null || text(value)
+const isApproval = (body: any): body is Approval => body && [body.id, body.conversation_id, body.call_id, body.action,
+  body.target?.kind, body.target?.id, body.target?.label].every(text) && approvalStates.includes(body.state)
+  && nullableText(body.body) && typeof body.reversible === 'boolean' && nullableText(body.undo)
+  && (body.changes === null || (Array.isArray(body.changes) && body.changes.every((change: any) =>
+    text(change?.field) && nullableText(change.before) && text(change.after))))
+const isConversation = (row: any): row is Conversation => text(row?.id) && text(row.title) && text(row.updated_at)
+  && typeof row.running === 'boolean' && nullableText(row.archived_at)
+const isRow = (row: any) => text(row?.preview) && isId(row.pending_approvals)
+  && (row.match == null || (Array.isArray(row.match.snippet) && row.match.snippet.every((part: any) =>
+    text(part?.text) && typeof part.hit === 'boolean'))) && isConversation(row)
 export type Delivery = { conversation_id: string | null; text: string; delivery_id: string }
 
 const isEngine = (value: unknown): value is Engine => value === 'ready' || value === 'connecting' || value === 'unavailable'
@@ -26,28 +56,45 @@ export async function readEngine(signal: AbortSignal) {
   return (await readJson<{ engine: Engine }>(await get('/status', signal), (body) => isEngine(body?.engine))).engine
 }
 
-export async function latestConversation(signal: AbortSignal) {
-  const { conversations } = await readJson<{ conversations: { id: string }[] }>(await get('/conversations', signal),
-    (body) => Array.isArray(body?.conversations) && body.conversations.every((row: any) => typeof row?.id === 'string'))
-  return conversations[0]?.id ?? null
+export async function listConversations(archived: boolean, q: string, signal: AbortSignal) {
+  const query = `?archived=${archived}${q ? `&q=${encodeURIComponent(q)}` : ''}`
+  const { conversations } = await readJson<{ conversations: ConversationRow[] }>(await get(`/conversations${query}`, signal),
+    (body) => Array.isArray(body?.conversations) && body.conversations.every(isRow))
+  return conversations
 }
 
 export async function readConversation(id: string, signal: AbortSignal) {
-  return readJson<Conversation>(await get(conversationPath(id), signal), (body) => body?.id === id
-    && typeof body.title === 'string' && typeof body.running === 'boolean' && isId(body.last_event_id)
-    && Array.isArray(body.messages) && body.messages.every(isMessage))
+  const response = await get(conversationPath(id), signal)
+  if (response.status === 404) throw new AgentRefusal('not_found', 'conversation not found.')
+  return readJson<Snapshot>(response, (body) => body?.id === id
+    && isId(body.last_event_id) && Array.isArray(body.messages) && body.messages.every(isMessage)
+    && Array.isArray(body.approvals) && body.approvals.every((row: any) => isApproval(row) && row.conversation_id === id)
+    && isConversation(body))
+}
+
+export async function pendingApprovals(signal: AbortSignal) {
+  const { approvals } = await readJson<{ approvals: Approval[] }>(await get('/approvals?state=pending', signal),
+    (body) => Array.isArray(body?.approvals) && body.approvals.every((row: any) => isApproval(row) && row.state === 'pending'))
+  return approvals
+}
+
+export async function readAudit(id: string, signal: AbortSignal) {
+  const { events } = await readJson<{ events: AuditEvent[] }>(await get(`${conversationPath(id)}/audit`, signal),
+    (body) => Array.isArray(body?.events) && body.events.every((row: any) => text(row?.id)
+      && text(row.at) && text(row.type) && [row.tool, row.summary, row.approval_id, row.decision, row.result, row.delivery_id].every(nullableText)))
+  return events
 }
 
 export class AgentRefusal extends Error {
   constructor(readonly code: string, detail: string) { super(detail) }
 }
 
-async function post(path: string, body?: Delivery) {
+async function write(path: string, status: number, body?: object, method = 'POST') {
   const response = await fetch(api + path, {
-    method: 'POST', signal: AbortSignal.timeout(20_000),
+    method, signal: AbortSignal.timeout(20_000),
     ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   })
-  if (response.status !== 202) {
+  if (response.status !== status) {
     const error = await response.json().catch(() => null)
     if (isWriteRefusal(response.status) || (response.status === 503 && error?.error === 'engine_unavailable')) {
       throw new AgentRefusal(typeof error?.error === 'string' ? error.error : '',
@@ -59,18 +106,32 @@ async function post(path: string, body?: Delivery) {
 }
 
 export async function sendDelivery(body: Delivery) {
-  return readJson<{ conversation_id: string; message: Message }>(await post('/messages', body),
+  return readJson<{ conversation_id: string; message: Message }>(await write('/messages', 202, body),
     (result) => typeof result?.conversation_id === 'string' && isMessage(result.message)
       && result.message.delivery_id === body.delivery_id)
 }
 
 export async function abortTurn(id: string) {
-  await post(`${conversationPath(id)}/abort`)
+  await write(`${conversationPath(id)}/abort`, 202)
 }
 
-type AgentEvent = { type: 'delta'; key: string; text: string } | { type: 'message'; message: Message }
+export async function createConversation() {
+  return readJson<Conversation>(await write('/conversations', 201, {}), isConversation)
+}
+
+export async function updateConversation(id: string, change: { title: string } | { archived: boolean }) {
+  return readJson<Conversation>(await write(conversationPath(id), 200, change, 'PATCH'),
+    (body) => body?.id === id && isConversation(body))
+}
+
+export async function decideApproval(id: string, decision: Decision) {
+  return readJson<Approval>(await write(`/approvals/${encodeURIComponent(id)}/${decision}`, 200),
+    (body) => isApproval(body) && body.id === id && body.state !== 'pending')
+}
+
+export type AgentEvent = { type: 'delta'; key: string; text: string } | { type: 'message'; message: Message }
   | { type: 'tool'; tool: Tool } | { type: 'turn'; running: boolean; error: string | null }
-  | { type: 'status'; engine: Engine }
+  | { type: 'status'; engine: Engine } | { type: 'approval'; approval: Approval }
 
 function decode(type: string, body: any): AgentEvent | undefined {
   if (type === 'delta' && typeof body?.message_key === 'string' && typeof body.text === 'string') {
@@ -80,6 +141,7 @@ function decode(type: string, body: any): AgentEvent | undefined {
   if (type === 'tool' && isTool(body)) return { type, tool: body }
   if (type === 'turn' && (body?.state === 'running' || body?.state === 'idle')
     && (body.error === null || typeof body.error === 'string')) return { type, running: body.state === 'running', error: body.error }
+  if (type === 'approval' && isApproval(body)) return { type, approval: body }
   if (type === 'status' && isEngine(body?.engine)) return { type, engine: body.engine }
 }
 
@@ -104,28 +166,16 @@ export async function watchEvents(id: string, after: number, stop: AbortSignal, 
     open()
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
     try {
-      let buffer = ''
-      while (true) {
+      const frames = agentFrames()
+      while (!stop.aborted) {
         const { value, done } = await reader.read()
-        if (done) break
+        if (done || stop.aborted) break
         heartbeat()
-        buffer += value
-        // The API emits LF or CRLF-delimited frames. Keep a split frame until its blank line arrives.
-        const frames = buffer.split(/\r?\n\r?\n/)
-        buffer = frames.pop()!
-        for (const frame of frames) {
-          let type = '', rawId = ''
-          const data: string[] = []
-          for (const line of frame.split(/\r?\n/)) {
-            if (line.startsWith('event:')) type = line.slice(6).trimStart()
-            if (line.startsWith('id:')) rawId = line.slice(3).trim()
-            if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''))
-          }
-          const eventId = Number(rawId)
-          if (!rawId || !isId(eventId) || eventId <= after || !data.length) continue
-          const event = decode(type, JSON.parse(data.join('\n')))
-          if (event) receive(eventId, event)
-          after = eventId
+        for (const frame of frames(value)) {
+          if (frame.id <= after) continue
+          const event = decode(frame.type, JSON.parse(frame.data))
+          if (event) receive(frame.id, event)
+          after = frame.id
         }
       }
     } finally {

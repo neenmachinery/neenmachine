@@ -1,236 +1,123 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Button, composing, PageHeader, StateMessage } from '../ui'
-import { abortTurn, AgentRefusal, type Delivery, type Engine, latestConversation, type Message, readConversation, readEngine, sendDelivery, type Tool, watchEvents } from './agentApi'
-
-function upsert(messages: Message[], message: Message) {
-  return messages.some(({ id }) => id === message.id)
-    ? messages.map((row) => row.id === message.id ? message : row)
-    : [...messages, message]
-}
-
-function ToolText({ tool }: { tool: Tool }) {
-  return <><div className="chat-byline"><strong>{tool.name}</strong><span>{tool.status}</span></div>
-    {tool.summary && <p className="chat-text">{tool.summary}</p>}</>
-}
+import { useEffect, useReducer, useRef, useState } from 'react'
+import { ListDetail } from '../ListDetail'
+import { Button, Input, PageHeader, StateMessage } from '../ui'
+import { selectRow, setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
+import { ApprovalCard } from './AgentApproval'
+import { AgentRefusal, type ConversationRow, createConversation, type Engine, listConversations, readEngine } from './agentApi'
+import { AgentThread, AgentTime } from './AgentThread'
+import { useAgentApprovals } from './useAgentApprovals'
+import { useAgentDrafts } from './useAgentDelivery'
 
 export function Component() {
-  const [id, setId] = useState<string | null>()
-  const [title, setTitle] = useState('conversation')
+  const params = useUrlParams()
+  const id = params.get('id')
+  const archived = params.get('archived') === 'true'
+  const q = (params.get('q') ?? '').trim().slice(0, 200)
+  const [search, setSearch] = useUrlSearch({ drop: [], trim: true })
+  const [version, changed] = useReducer((n: number) => n + 1, 0)
+  const [list, setList] = useState<{ archived: boolean; q: string; rows: ConversationRow[] }>()
+  const [listError, setListError] = useState('')
   const [engine, setEngine] = useState<Engine>()
-  const [connected, setConnected] = useState(false)
   const [checking, setChecking] = useState(false)
-  const [messages, setMessages] = useState<Message[]>([])
-  const [partial, setPartial] = useState<{ id: string; text: string }>()
-  const [tools, setTools] = useState<Tool[]>([])
-  const [running, setRunning] = useState(false)
-  const [error, setError] = useState('')
-  const [draft, setDraft] = useState('')
-  const [failed, setFailed] = useState<{ body: Delivery; unknown: boolean }>()
-  const [sending, setSending] = useState(false)
-  const [aborting, setAborting] = useState(false)
-  const busy = useRef(false)
-  const scroll = useRef<HTMLDivElement>(null)
-  const follow = useRef(true)
-  const composer = useRef<HTMLTextAreaElement>(null)
-  const statusRead = useRef<AbortController | null>(null)
+  const [creating, setCreating] = useState(false)
+  const [createError, setCreateError] = useState('')
+  const statusRead = useRef<AbortController>(null)
+  const createPending = useRef(false)
+  const selection = useRef({ id, archived })
+  selection.current = { id, archived }
+  const approvals = useAgentApprovals(changed)
+  const drafts = useAgentDrafts()
 
-  async function checkStatus(loadLatest: boolean) {
+  function check() {
     statusRead.current?.abort()
     const ctrl = new AbortController()
     statusRead.current = ctrl
     setChecking(true)
-    if (loadLatest) void latestConversation(ctrl.signal).then((latest) => {
-      if (!ctrl.signal.aborted) setId(latest)
-    }, () => {
-      if (!ctrl.signal.aborted) setError('cannot load conversations. retry to check again.')
-    })
-    try {
-      const state = await readEngine(ctrl.signal)
-      if (!ctrl.signal.aborted) setEngine(state)
-    } catch {
+    void readEngine(ctrl.signal).then((next) => { if (!ctrl.signal.aborted) setEngine(next) }, () => {
       if (!ctrl.signal.aborted) setEngine('unavailable')
-    } finally {
-      if (!ctrl.signal.aborted) setChecking(false)
-    }
+    }).finally(() => { if (!ctrl.signal.aborted) setChecking(false) })
   }
 
   useEffect(() => {
-    void checkStatus(true)
-    return () => statusRead.current?.abort()
+    check()
+    const resume = () => { if (!document.hidden) { check(); changed() } }
+    window.addEventListener('focus', resume)
+    document.addEventListener('visibilitychange', resume)
+    return () => {
+      statusRead.current?.abort()
+      window.removeEventListener('focus', resume)
+      document.removeEventListener('visibilitychange', resume)
+    }
   }, [])
 
   useEffect(() => {
-    if (!id) return
     const ctrl = new AbortController()
-    let cursor: number | undefined
-    let retry: ReturnType<typeof setTimeout>
-    async function connect(conversationId: string) {
-      try {
-        const snapshot = await readConversation(conversationId, ctrl.signal)
-        if (ctrl.signal.aborted) return
-        const watermark = snapshot.last_event_id
-        const committed = new Set(snapshot.messages.map((message) => message.id))
-        const committedTools = new Set(snapshot.messages.map((message) => message.tool?.call_id))
-        setTitle(snapshot.title)
-        setMessages(snapshot.messages)
-        setRunning(snapshot.running)
-        setPartial((row) => row && snapshot.running && !committed.has(row.id) ? row : undefined)
-        setTools((rows) => snapshot.running ? rows.filter((row) => !committedTools.has(row.call_id)) : [])
-        await watchEvents(conversationId, cursor ?? watermark, ctrl.signal, () => setConnected(true), (eventId, event) => {
-          cursor = eventId
-          // The snapshot already includes committed events through its watermark. Replay only missing transient text/tools.
-          if (event.type === 'delta' && !committed.has(event.key) && (eventId > watermark || snapshot.running)) {
-            setPartial((row) => ({ id: event.key, text: (row?.id === event.key ? row.text : '') + event.text }))
-          } else if (event.type === 'tool' && !committedTools.has(event.tool.call_id) && (eventId > watermark || snapshot.running)) {
-            const { tool } = event
-            setTools((rows) => [...rows.filter((row) => row.call_id !== tool.call_id), tool])
-          } else if (event.type === 'message' && eventId > watermark) {
-            const { message } = event
-            committed.add(message.id)
-            if (message.tool) committedTools.add(message.tool.call_id)
-            setMessages((rows) => upsert(rows, message))
-            setPartial((row) => row?.id === message.id ? undefined : row)
-            setTools((rows) => rows.filter((row) => row.call_id !== message.tool?.call_id))
-          } else if (event.type === 'turn') {
-            if (!event.running) {
-              setPartial(undefined)
-              setTools((rows) => rows.filter((row) => row.status !== 'running'))
-            }
-            if (eventId > watermark) {
-              setRunning(event.running)
-              if (event.error) setError(event.error)
-            }
-          } else if (event.type === 'status' && eventId > watermark) {
-            setEngine(event.engine)
-          }
-        })
-      } catch {
-        // History remains on screen on either a failed snapshot or a dropped stream.
-      }
-      if (ctrl.signal.aborted) return
-      setConnected(false)
-      retry = setTimeout(() => {
-        void checkStatus(false)
-        void connect(conversationId)
-      }, 2_000)
-    }
-    void connect(id)
-    return () => { ctrl.abort(); clearTimeout(retry) }
-  }, [id])
+    setListError('')
+    void listConversations(archived, q, ctrl.signal).then((rows) => {
+      if (!ctrl.signal.aborted) setList({ archived, q, rows })
+    }, () => { if (!ctrl.signal.aborted) setListError('cannot load conversations.') })
+    return () => ctrl.abort()
+  }, [archived, q, version])
 
-  useLayoutEffect(() => {
-    if (follow.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
-  }, [messages, partial, tools])
+  async function create() {
+    if (createPending.current) return
+    const from = selection.current
+    createPending.current = true
+    setCreating(true)
+    setCreateError('')
+    try {
+      const row = await createConversation()
+      changed()
+      if (selection.current.id === from.id && selection.current.archived === from.archived) {
+        await setUrlParams({ id: row.id, archived: null, tab: null, q: null }, { push: true })
+      }
+    } catch (cause) {
+      setCreateError(cause instanceof AgentRefusal ? cause.message : 'creation not confirmed. check the list before retrying.')
+      changed()
+    } finally { createPending.current = false; setCreating(false) }
+  }
 
   const unavailable = engine === 'unavailable' || engine === 'connecting'
-  const ready = engine === 'ready' && id !== undefined && (id === null || connected)
-  const canWrite = ready && !running && !sending
-  const unresolved = messages.some((message) => message.state === 'delivery_unknown')
-  const blocked = !ready || running || !!failed || unresolved || !draft.trim()
-  const failedOnServer = messages.find((message) => failed && message.delivery_id === failed.body.delivery_id)
-  const usingTool = tools.some((tool) => tool.status === 'running') || messages.some((message) => message.tool?.status === 'running')
-  const status = unavailable ? '' : !ready ? 'reconnecting' : running && usingTool ? 'using tool' : running || sending ? 'thinking' : ''
+  const listed = list?.archived === archived && list.q === q
+  const rows = listed ? list.rows.map((row) => ({ ...row, unavailable, needsApproval: row.pending_approvals > 0
+    || approvals.pending.some((approval) => approval.conversation_id === row.id) })) : []
+  const thread = (threadId: string | null) => <AgentThread key={threadId} id={threadId} engine={engine} checking={checking}
+    approvals={approvals} drafts={drafts} check={check} setEngine={setEngine} changed={changed} onFirstSend={(resolved) => {
+      if (selection.current.id === null && !selection.current.archived) void setUrlParams({ id: resolved }, { push: true })
+    }} />
 
-  useEffect(() => {
-    if (failedOnServer?.state === 'sent') {
-      setFailed(undefined)
-      setDraft((text) => text.trim() === failedOnServer.text ? '' : text)
-      setError('')
-    }
-  }, [failedOnServer])
-
-  async function deliver(body: Delivery) {
-    if (!canWrite || busy.current) return
-    busy.current = true
-    setSending(true)
-    setError('')
-    try {
-      const result = await sendDelivery(body)
-      follow.current = true
-      // An SSE confirmation can beat an older POST response. Never downgrade a confirmed delivery.
-      setMessages((rows) => rows.some((row) => row.id === result.message.id && row.state === 'sent')
-        ? rows : upsert(rows, result.message))
-      setId(result.conversation_id)
-      setFailed(result.message.state === 'delivery_unknown' ? { body, unknown: true } : undefined)
-      if (!unresolved) setDraft('')
-    } catch (cause) {
-      if (cause instanceof AgentRefusal) {
-        if (cause.code === 'engine_unavailable') setEngine('unavailable')
-        setError(cause.message)
-      }
-      setFailed((previous) => ({ body, unknown: previous?.unknown === true || !(cause instanceof AgentRefusal) }))
-    } finally {
-      busy.current = false
-      setSending(false)
-    }
-  }
-
-  async function abort() {
-    if (!id || aborting) return
-    setAborting(true)
-    setError('')
-    try { await abortTurn(id) } catch (cause) {
-      setError(cause instanceof AgentRefusal ? cause.message : 'abort not confirmed. try again if the turn is still running.')
-    } finally { setAborting(false) }
-  }
-
-  return <main className="agent">
-    <PageHeader title="agent"><span className="agent-status" role="status">{status}</span></PageHeader>
-    <section className="agent-thread" aria-label={title}>
-      {id && <h2 className="agent-title">{title}</h2>}
-      <div className="chat-scroll" ref={scroll} role="region" aria-label="message history" tabIndex={0}
-        onScroll={(event) => {
-          const box = event.currentTarget
-          follow.current = box.scrollHeight - box.clientHeight - box.scrollTop < 32
-        }}>
-        {messages.length || partial || tools.length ? <ol className="chat-bubbles">
-          {messages.map((message) => <li className={`chat-bubble${message.role === 'user' ? ' right' : ''}`} key={message.id}>
-            {message.tool ? <ToolText tool={message.tool} /> : <>
-              <div className="chat-byline"><strong>{message.role === 'user' ? 'you' : message.role === 'assistant' ? 'agent' : message.role}</strong></div>
-              {message.text && <p className="chat-text">{message.text}</p>}
-            </>}
-            {message.state === 'delivery_unknown' && message.delivery_id && <div className="agent-delivery">
-              <span>delivery unknown</span><Button disabled={!ready || running} busy={sending} onClick={() => void deliver(
-                failed?.body.delivery_id === message.delivery_id ? failed.body :
-                  { conversation_id: id ?? null, delivery_id: message.delivery_id!, text: message.text })}>retry delivery</Button>
-            </div>}
-          </li>)}
-          {tools.map((tool) => <li className="chat-bubble" key={`tool:${tool.call_id}`}><ToolText tool={tool} /></li>)}
-          {partial && <li className="chat-bubble" key={partial.id}>
-            <div className="chat-byline"><strong>agent</strong></div><p className="chat-text">{partial.text}</p>
-          </li>}
-        </ol> : id === null && <div className="agent-empty"><StateMessage message="send a message to start a conversation." /></div>}
-      </div>
-      <form className="agent-form" onSubmit={(event) => {
-        event.preventDefault()
-        if (blocked || sending) return
-        void deliver({ conversation_id: id ?? null, text: draft.trim(), delivery_id: crypto.randomUUID() })
-      }}>
-        {unavailable && <div className="agent-delivery"><span role="status">agent unavailable</span>
-          <Button busy={checking} onClick={() => { setError(''); void checkStatus(id === undefined) }}>retry</Button></div>}
-        {/* a committed notice already shows this text in the history: announce it, do not show it twice */}
-        {error && <p className={messages.at(-1)?.role === 'notice' && messages.at(-1)?.text === error ? 'sr-only' : 'agent-error'}
-          role="alert">{error}</p>}
-        {!unavailable && id === undefined && error && <Button busy={checking} onClick={() => { setError(''); void checkStatus(true) }}>retry</Button>}
-        {failed && !failedOnServer && <div className="agent-delivery">
-          <span role="status">{failed.unknown ? 'delivery unknown' : 'message not sent'}</span>
-          <Button disabled={!ready || running} busy={sending} onClick={() => void deliver(failed.body)}>retry delivery</Button>
-          {!failed.unknown && <Button busy={sending} onClick={() => { setFailed(undefined); setError(''); composer.current?.focus() }}>edit message</Button>}
-        </div>}
-        <label className="sr-only" htmlFor="agent-message">message</label>
-        <div className="agent-compose"><textarea id="agent-message" className="input" ref={composer} rows={2} maxLength={8000}
-          placeholder="write a message" disabled={!ready} readOnly={!!failed || sending} value={draft} onChange={(event) => setDraft(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || composing(event)
-              || window.matchMedia('(pointer: coarse)').matches) return
-            event.preventDefault()
-            if (!blocked && !sending) event.currentTarget.form?.requestSubmit()
-          }} />
-          {running ? <Button busy={aborting} onClick={() => void abort()}>abort</Button> :
-            <Button type="submit" className="primary" disabled={blocked} busy={sending}>send</Button>}
-        </div>
-        <p className="agent-status agent-compose-hint">enter to send, shift+enter for a new line</p>
-      </form>
-    </section>
+  return <main className={`agent${id ? ' agent-selected' : ''}${archived ? ' agent-archived' : ''}`}>
+    <PageHeader title="agent"><span className="agent-status" role="status">{unavailable ? 'agent unavailable' : engine ? '' : 'checking connection'}</span>
+      {unavailable && <Button busy={checking} onClick={check}>retry connection</Button>}
+    </PageHeader>
+    {!!(approvals.pending.length || approvals.readError || approvals.error) && <aside className="agent-tray" aria-labelledby="agent-tray-title">
+      <div className="agent-tray-heading"><h2 id="agent-tray-title">needs approval <span>{approvals.pending.length || ''}</span></h2></div>
+      {approvals.error && <p role="alert" className="agent-error">{approvals.error}</p>}
+      {approvals.readError && <div className="agent-actions"><p role="alert" className="agent-error">{approvals.readError}</p><Button onClick={approvals.refresh}>retry</Button></div>}
+      {approvals.pending.length > 0 && <div className="agent-tray-cards" role="region" aria-label="pending approval requests" tabIndex={0}>
+        {approvals.pending.map((approval) => <ApprovalCard key={approval.id} approval={approval} approvals={approvals} />)}
+      </div>}
+    </aside>}
+    <div className="agent-workspace">
+      <ListDetail items={rows} title={(row) => <span className="row-title">{row.title}</span>} href={() => null} backLabel="conversations"
+        meta={(row) => <div className="agent-row-meta">
+          <span className="agent-preview">{row.match ? row.match.snippet.map(({ text, hit }, i) => hit ? <mark key={i}>{text}</mark> : text) : row.preview || 'no messages yet'}</span>
+          <span className="agent-row-facts"><AgentTime at={row.updated_at} />
+            {row.needsApproval && <span className="agent-needs">needs approval</span>}
+            {row.running && !row.unavailable && <span>running</span>}{row.unavailable && <span>unavailable</span>}
+          </span>
+        </div>} panel={(threadId) => thread(threadId)} toolbar={<div className="agent-list-tools">
+          <div className="agent-actions"><Button className="primary" busy={creating} onClick={() => void create()}>new conversation</Button>
+            <Button aria-pressed={archived} onClick={() => void setUrlParams({ ...selectRow(params, null), archived: archived ? null : 'true' })}>archived</Button></div>
+          <Input type="search" aria-label="search conversations" placeholder="search conversations" maxLength={200}
+            value={search} onChange={(event) => setSearch(event.target.value)} />
+          {createError && <p role="alert" className="agent-error">{createError}</p>}
+        </div>}>
+        {listError ? <StateMessage role="alert" message={listError} action={<Button onClick={changed}>retry list</Button>} />
+          : !listed ? <StateMessage message="loading conversations…" />
+          : !rows.length && <StateMessage message={q ? 'no matching conversations.' : archived ? 'no archived conversations.' : 'no conversations yet.'} />}
+      </ListDetail>
+      {!id && !archived && thread(null)}
+    </div>
   </main>
 }
