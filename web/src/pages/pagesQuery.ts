@@ -81,6 +81,15 @@ export const usePageWrite = () => useMutation(pageWrites(useQueryClient()))
 const setPage = (client: QueryClient, id: string, update: (page: PublishedPage) => PublishedPage) =>
   client.setQueryData(pages.queryKey, current => current?.map(page => page.id === id ? update(page) : page))
 
+// Every reading-state write (open, done, and any later field) shares one scope, so they reach the server one after
+// another in the order they were made, and their replies land in that order.
+const pageStateScope = 'page-state'
+// Another state write for this page still waits or runs: its reply is newer, so this one must not overwrite the row.
+const laterState = (client: QueryClient, id: string) => client.getMutationCache().findAll({
+  status: 'pending', predicate: mutation => mutation.options.scope?.id === pageStateScope
+    && (mutation.state.variables as { page: PublishedPage } | undefined)?.page.id === id,
+}).length > 1
+
 // Reading state, shown at once. It keeps the page's place in the library (updated_at does not change). A failed write
 // puts the page back as it was, then reads the list again in case the server took it.
 export function usePageState() {
@@ -88,6 +97,7 @@ export function usePageState() {
   return useMutation({
     networkMode: 'always',
     retry: false,
+    scope: { id: pageStateScope },
     mutationFn: ({ page, change }: { page: PublishedPage; change: PageStateChange }) => setPageState(page, change),
     onMutate: async ({ page, change }) => {
       await client.cancelQueries(pages)
@@ -96,8 +106,9 @@ export function usePageState() {
       setPage(client, page.id, row => ({ ...row, ...('opened' in change ? { last_opened_at: now } : { done_at: change.done ? now : null }) }))
       return before
     },
-    onSuccess: saved => setPage(client, saved.id, () => saved),
+    onSuccess: saved => { if (!laterState(client, saved.id)) setPage(client, saved.id, () => saved) },
     onError: (_error, { page }, before) => {
+      if (laterState(client, page.id)) return
       if (before) setPage(client, page.id, () => before)
       void refresh(client)
     },

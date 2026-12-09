@@ -190,8 +190,8 @@ export function Component() {
         <h2 id="pages-continue-title">continue</h2>
         <ul>{shelf.map(page => <li key={page.id}>
           <Link to={pageLink(page.id)} onClick={event => read(event, page.id)}><Glyph name={page.kind ?? 'page'} />
-            <span className="row-title" title={page.title}>{page.title}</span>
-            <span className="page-meta"><span>opened <Ago iso={page.last_opened_at!} /></span></span></Link>
+            <span className="pages-continue-text"><span className="pages-continue-name" title={page.title}>{page.title}</span>
+              <span className="page-meta">{page.kind && <span>{page.kind}</span>}<span>opened <Ago iso={page.last_opened_at!} /></span></span></span></Link>
         </li>)}</ul>
       </section>}
       {!!items.length && (view === 'cards'

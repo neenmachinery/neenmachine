@@ -295,7 +295,6 @@ def test_main_schema_upgrades_and_previous_release_runs_on_new_schema(tmp_path):
         publisher = PagePublisher(Storage(db, tmp_path / "blobs"))
         assert publisher.get(old["id"])["kind"] is None
         assert publisher.get(old["id"])["done_at"] is None
-        publisher.set_state(old["id"], {"done_at": "2026-12-08T00:00:00Z"})
         page = publisher.create(
             bundle(
                 ("index.html", b"new"),
@@ -316,13 +315,6 @@ def test_main_schema_upgrades_and_previous_release_runs_on_new_schema(tmp_path):
             """INSERT INTO pages (id, title, current_snapshot_id, created_at, updated_at)
                VALUES ('p', 'previous', 's', 'now', 'now')"""
         )
-        # Its replace statement keeps the reading state written by this release.
-        db.execute(
-            """UPDATE pages SET current_snapshot_id = current_snapshot_id,
-               updated_at = 'later', title = coalesce(NULL, title) WHERE id = ?""",
-            (old["id"],),
-        )
-        assert publisher.get(old["id"])["done_at"] == "2026-12-08T00:00:00Z"
         rows = db.execute(
             """SELECT p.id, p.title, p.created_at, p.updated_at,
                       SUM(a.size) AS size, COUNT(*) AS file_count

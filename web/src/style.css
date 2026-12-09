@@ -1424,17 +1424,18 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 /* Filter chips (pages library, activity) show only the value; the active fill marks a set filter, and the name stays for screen readers. */
 :is(.pages-filter-select, .activity .filter-bar) .choice-trigger-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 :is(.pages-filter-select, .activity .filter-bar) .choice-value { flex: 1; text-align: start; }
-/* Continue: up to three pages being read, above the library. Same column widths as the card grid. */
+/* Continue: up to three pages being read, above the library. The items share the row; the title reads over two lines
+   with its kind and open time under it, as on the cards. */
 .pages-continue { padding: 4px var(--gutter) 16px; }
 .pages-continue h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
-.pages-continue ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(16.5rem, 1fr)); gap: 8px 20px; margin: 0; padding: 0; list-style: none; }
+.pages-continue ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
 .pages-continue a {
-  display: flex; align-items: center; gap: 10px; min-height: var(--target-pointer); padding: 6px 12px;
+  display: flex; align-items: center; gap: 10px; height: 100%; min-height: var(--target-pointer); padding: 8px 12px;
   border: 1px solid var(--line-soft); border-radius: var(--radius-panel); color: inherit; text-decoration: none;
 }
-.pages-continue a .glyph { color: var(--muted); }
-.pages-continue .row-title { flex: 1; min-width: 0; font-weight: 500; }
-.pages-continue .page-meta { flex: none; }
+.pages-continue a .glyph { flex: none; color: var(--muted); }
+.pages-continue-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pages-continue-name { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-weight: 500; line-height: 1.35; overflow-wrap: anywhere; }
 .pages-continue a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (hover: hover) { .pages-continue a:hover { border-color: var(--line-strong); background: var(--bg-hover); } }
 @media (pointer: coarse) { .pages-continue a { min-height: var(--target-coarse); } }

@@ -1152,6 +1152,7 @@ def test_page_reading_state(artifacts):
         {"done": 1},
         {"done": None},
         {"progress": {}},
+        {"done": True, "x": 1},
     ):
         assert client.patch(url, json=body).status_code == 422, body
     assert client.patch(f"{_PAGES}/missing", json={"done": True}).status_code == 404

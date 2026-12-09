@@ -89,8 +89,10 @@ export function Component() {
           {!online && <span>{pagesOffline}</span>}</span>}>
         <button type="button" onClick={() => void copyText(page.url, 'cannot copy here. open this menu again and select the link under the actions.')}>copy link</button>
         <button type="button" onClick={() => setReloads(reloads => reloads + 1)}>reload page</button>
-        <button type="button" disabled={!online} onClick={() => pageState.mutate({ page, change: { done: !page.done_at } },
-          { onError: () => notice.error(page.done_at ? 'could not mark the page not done. try again.' : 'could not mark the page done. try again.') })}>
+        <button type="button" disabled={!online} onClick={() => pageState.mutate({ page, change: { done: !page.done_at } }, {
+          onSuccess: () => notice.success(page.done_at ? 'marked not done.' : 'marked done.'),
+          onError: () => notice.error(page.done_at ? 'could not mark the page not done. try again.' : 'could not mark the page done. try again.'),
+        })}>
           {page.done_at ? 'mark not done' : 'mark done'}</button>
         <button type="button" disabled={!online} onClick={open('replace')}>replace…</button>
         <button type="button" className="danger" disabled={!online} onClick={open('revoke')}>revoke…</button>
