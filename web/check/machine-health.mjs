@@ -27,6 +27,7 @@ async function fixtures(page) {
     const url = new URL(req.url())
     assert.equal(url.origin, new URL(base).origin)
     if (!url.pathname.includes('/api/')) return route.continue()
+    if (url.pathname === '/api/services') return route.fulfill({ json: { services: [], checked_at: new Date().toISOString() } })
     if (url.pathname === '/api/machines') {
       assert.equal(req.method(), 'GET')
       assert.equal(url.searchParams.get('include_retired'), '1')
@@ -91,7 +92,6 @@ async function matrix(page, api, width, engine, theme) {
   await card(page, 'failed sync').getByText('last full sync: failed', { exact: true }).waitFor()
   await card(page, 'missing data').getByText('disk unavailable', { exact: true }).waitFor()
   await card(page, 'missing data').getByText('sync result unavailable', { exact: true }).waitFor()
-  await stale.getByText('stale', { exact: true }).waitFor()
   await stale.getByText(/last known/).waitFor()
   assert.equal(await stale.getByText(/^last received/).locator('time').getAttribute('datetime'), api.machines.at(-1).last_report_at)
   assert.equal(await retired.count(), 0, 'retired is hidden by default')
@@ -163,13 +163,98 @@ async function matrix(page, api, width, engine, theme) {
     await focused(fail ? restore : retire)
   }
   assert.deepEqual(api.writes, [true, true, false, false])
+}
 
-  api.loseWriteResponse = true
-  await button(retired, 'restore').press('Enter')
-  // The optimistic restore shows “checking”; only the server read can show “healthy”.
-  await retired.getByText('healthy', { exact: true }).waitFor()
-  assert.equal(await page.getByRole('alert').textContent(), 'write not confirmed. current state refreshed.',
-    'lost restore response must say not confirmed after the card shows the server-refreshed state')
+const refreshed = 'write not confirmed. current state refreshed.'
+const unknown = 'status unknown. refresh before retrying.'
+const refused = 'could not restore machine. the server refused the change.'
+const cases = [
+  { name: 'direct success', notice: [] },
+  { name: 'definitive refusal', failWrite: true, notice: [refused] },
+  { name: 'lost PATCH + automatic read success', loseWriteResponse: true, notice: [refreshed] },
+  { name: 'lost PATCH + failed automatic read + manual refresh', loseWriteResponse: true, recover: 'manual', notice: [refreshed] },
+  { name: 'lost PATCH + failed automatic read + route remount', loseWriteResponse: true, recover: 'remount', notice: [refreshed] },
+  { name: 'duplicate manual refreshes', loseWriteResponse: true, duplicate: true, notice: [refreshed] },
+  { name: 'stale + warning badge', suffix: 'stale', badge: 'warning' },
+  { name: 'stale + critical badge', suffix: 'critical disk', badge: 'critical' },
+]
+
+async function behaviorCases(page, api, engine) {
+  const failures = []
+  const restored = card(page, 'retired')
+  const refresh = button(page, 'refresh')
+  const ready = () => refresh.and(page.locator(':not([aria-disabled="true"])')).waitFor()
+  const alerts = page.locator('main').getByRole('alert')
+  const nav = page.locator('#site-nav')
+  const machinesRead = () => page.waitForResponse((response) => new URL(response.url()).pathname === '/api/machines')
+  async function refreshOnce() {
+    const [response] = await Promise.all([machinesRead(), refresh.click()])
+    assert.equal(response.status(), 200)
+    await ready()
+  }
+  for (const { name, failWrite = false, loseWriteResponse = false, recover, duplicate, notice, suffix, badge } of cases) {
+    try {
+      Object.assign(api, { machines: healthFixture(), failRead: false, failWrite, loseWriteResponse, writes: [] })
+      if (duplicate) api.machines[0].state = 'retired'
+      await page.goto(`${base}/health`)
+      await ready()
+      if (badge) {
+        const machine = card(page, suffix)
+        const report = api.machines.find(({ name }) => name === `fixture ${suffix}`)
+        await machine.getByText(/last known/).waitFor()
+        assert.equal(await machine.getByText(/^last received/).locator('time').getAttribute('datetime'), report.last_report_at)
+        assert.equal(await machine.locator('.health-state').textContent(), badge, 'last-known card must show the authoritative badge')
+        assert.equal(await machine.locator('.health-state').getAttribute('data-state'), badge, 'badge styling must match the authoritative state')
+      } else {
+        await button(page, 'show retired').click()
+        api.failRead = !!recover
+        await button(restored, 'restore').click()
+        let whileRemounting
+        if (recover) {
+          await alerts.filter({ hasText: /^refresh failed/ }).waitFor()
+          await ready()
+          assert.ok((await alerts.allTextContents()).includes(unknown), 'failed automatic read must leave the write unknown')
+          await restored.getByText('retired', { exact: true }).waitFor()
+          api.failRead = false
+          if (recover === 'manual') await refreshOnce()
+          else {
+            await nav.getByRole('link', { name: 'home', exact: true }).click()
+            await page.getByRole('heading', { name: 'machine health', exact: true }).waitFor({ state: 'detached' })
+            const release = api.holdRead()
+            try {
+              await nav.getByRole('link', { name: 'machine health', exact: true }).click()
+              await button(page, 'refreshing…').waitFor()
+              whileRemounting = await alerts.allTextContents()
+            } finally { release() }
+          }
+        }
+        if (failWrite) await alerts.filter({ hasText: refused }).waitFor()
+        await restored.getByText(failWrite ? 'retired' : 'healthy', { exact: true }).waitFor()
+        await ready()
+        assert.deepEqual(await alerts.allTextContents(), notice, 'settled read must show the expected write notice exactly once')
+        if (whileRemounting) assert.ok(whileRemounting.includes(unknown), 'remount before read success must still say unknown')
+        assert.deepEqual(api.writes, [false])
+        if (duplicate) {
+          const original = await alerts.elementHandle()
+          for (let i = 0; i < 2; i++) {
+            await refreshOnce()
+            assert.deepEqual(await alerts.allTextContents(), notice, 'duplicate reads must not duplicate or regress the notice')
+            assert.equal(await alerts.evaluate((node, first) => node === first, original), true, 'duplicate reads must not reinsert the alert')
+          }
+          api.loseWriteResponse = false
+          await button(card(page, 'desktop'), 'restore').click()
+          await card(page, 'desktop').getByText('healthy', { exact: true }).waitFor()
+          await refreshOnce()
+          assert.deepEqual(await alerts.allTextContents(), [], 'a read after a new confirmed write must not revive the old notice')
+        }
+      }
+      console.log(`PASS ${engine} /health :: ${name}`)
+    } catch (error) {
+      console.error(`FAIL ${engine} /health :: ${name}`, error)
+      failures.push(name)
+    }
+  }
+  return failures
 }
 
 async function readStates(page, api) {
@@ -205,6 +290,7 @@ async function readStates(page, api) {
   await card(page, 'desktop').waitFor()
 }
 
+const failures = []
 for (const [engine, type] of Object.entries({ chromium, webkit })) {
   const browser = await type.launch()
   try {
@@ -218,6 +304,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       try {
         const api = await fixtures(page)
         await matrix(page, api, width, engine, theme)
+        if (width === 1440 && theme === 'light') failures.push(...await behaviorCases(page, api, engine))
         if (width === 390 && theme === 'light') await readStates(page, api)
         assert.deepEqual(errors, [])
         console.log(`PASS ${engine} ${width} ${theme}`)
@@ -225,3 +312,4 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     }
   } finally { await browser.close() }
 }
+assert.deepEqual(failures, [], 'machine health behavior cases')

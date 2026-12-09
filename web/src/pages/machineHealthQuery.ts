@@ -23,14 +23,19 @@ export type Machine = {
   latest: Report | null
   history: { observed_at: string; disk_free_bytes: number }[]
 }
-type Snapshot = { machines: Machine[] }
+type Snapshot = { machines: Machine[]; ambiguity?: 'unresolved' | 'reconciled' }
 type Change = { id: string; retired: boolean }
 
 // One snapshot lets the visibility toggle and the active summary use the same report data.
 const query = queryOptions({
   queryKey: ['machine-health'],
-  queryFn: async ({ signal }) => readJson<Snapshot>(await fetch('/api/machines?include_retired=1', { signal }),
-    (body) => Array.isArray(body?.machines)),
+  queryFn: async ({ signal, client, queryKey }): Promise<Snapshot> => {
+    const { machines } = await readJson<Pick<Snapshot, 'machines'>>(
+      await fetch('/api/machines?include_retired=1', { signal }), (body) => Array.isArray(body?.machines))
+    // Commit reconciliation with the server snapshot, regardless of what triggered the read.
+    const ambiguity = client.getQueryData<Snapshot>(queryKey)?.ambiguity
+    return { machines, ambiguity: ambiguity && 'reconciled' }
+  },
   retry: false,
 })
 const writeKey = ['machine-health', 'retirement']
@@ -52,31 +57,35 @@ async function save(change: Change) {
 export function useMachineHealth() {
   const client = useQueryClient()
   const snapshot = useQuery(query)
+  const filter = { queryKey: query.queryKey, exact: true }
+  const updateSnapshot = (apply: (data: Snapshot) => Snapshot) => client.setQueryData(query.queryKey,
+    (data) => data && apply(data), { updatedAt: client.getQueryState(query.queryKey)?.dataUpdatedAt })
   const change = useMutation({
     mutationKey: writeKey,
     mutationFn: save,
-    onMutate: () => client.cancelQueries({ queryKey: query.queryKey }),
+    onMutate: async () => {
+      await client.cancelQueries(filter)
+      if (client.getQueryData(query.queryKey)?.ambiguity) updateSnapshot((data) => ({ ...data, ambiguity: undefined }))
+    },
     onSuccess: async (_, update) => {
-      // A focus refresh can start while the PATCH is in flight. Discard it before committing the confirmed fields.
-      await client.cancelQueries({ queryKey: query.queryKey })
-      client.setQueryData(query.queryKey, (data) => data && { machines: project(data.machines, update) },
-        { updatedAt: client.getQueryState(query.queryKey)?.dataUpdatedAt })
+      // A focus refresh can start while the PATCH is in flight. Discard it before applying the write outcome.
+      await client.cancelQueries(filter)
+      updateSnapshot((data) => ({ ...data, machines: project(data.machines, update) }))
     },
-    onSettled: async (_, error) => {
-      const filter = { queryKey: query.queryKey, exact: true }
-      if (!(error instanceof UnknownWrite)) {
-        void client.invalidateQueries(filter)
-        return
-      }
-      // Invalidation also resolves on failed or paused reads; require new server data.
-      const before = client.getQueryState(query.queryKey)?.dataUpdateCount ?? 0
-      await client.invalidateQueries({ ...filter, refetchType: 'all' })
-      if ((client.getQueryState(query.queryKey)?.dataUpdateCount ?? 0) > before) error.refreshed()
+    onError: async (error) => {
+      if (!(error instanceof UnknownWrite)) return
+      await client.cancelQueries(filter)
+      updateSnapshot((data) => ({ ...data, ambiguity: 'unresolved' }))
     },
+    onSettled: () => { void client.invalidateQueries(filter) },
   })
   // Pending fields overlay the server snapshot. On refusal, dropping them exposes the latest read, not a stale backup.
   const [pending] = useMutationState({ filters: { mutationKey: writeKey, status: 'pending' },
     select: (mutation) => mutation.state.variables as Change })
-  const machines = snapshot.data?.machines
-  return { snapshot, change, pending, machines: machines && pending ? project(machines, pending) : machines }
+  const { machines, ambiguity } = snapshot.data ?? {}
+  const notice = ambiguity === 'reconciled' ? 'write not confirmed. current state refreshed.'
+    : ambiguity === 'unresolved' ? 'status unknown. refresh before retrying.'
+    : change.isError && !(change.error instanceof UnknownWrite)
+      ? `could not ${change.variables?.retired ? 'retire' : 'restore'} machine. ${change.error.message}` : undefined
+  return { snapshot, change: change.mutate, pending, notice, machines: machines && pending ? project(machines, pending) : machines }
 }

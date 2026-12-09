@@ -1,5 +1,4 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { UnknownWrite } from '../api'
 import { Dialog, openDialog } from '../Dialog'
 import { size } from '../size'
 import { Ago, Time } from '../Time'
@@ -50,11 +49,9 @@ function MachineCard({ machine, locked, onRetire, onRestore }: {
   machine: Machine; locked: boolean; onRetire: (opener: HTMLButtonElement) => void; onRestore: () => void
 }) {
   const id = useId()
-  const { latest, history, warnings } = machine
-  const retired = machine.state === 'retired'
-  const stale = machine.state === 'stale' || warnings.includes('stale')
-  const lastKnown = retired || stale || machine.state === 'checking'
-  const state = stale ? 'stale' : machine.state
+  const { latest, history, warnings, state } = machine
+  const retired = state === 'retired'
+  const lastKnown = retired || state === 'stale' || state === 'checking' || warnings.includes('stale')
   const reasons = warnings.filter((reason) => reason !== 'stale' && !unavailable.has(reason))
   const { disk, sync, scratch, worktrees, system, battery } = latest ?? {}
 
@@ -120,7 +117,7 @@ function RefreshAge({ at }: { at: number }) {
 }
 
 export function Component() {
-  const { snapshot, machines, change, pending } = useMachineHealth()
+  const { snapshot, machines, change, pending, notice } = useMachineHealth()
   const [showRetired, setShowRetired] = useState(false)
   const [confirm, setConfirm] = useState<Machine>()
   const refresh = useRef<HTMLButtonElement>(null)
@@ -132,7 +129,7 @@ export function Component() {
 
   const active = machines.filter(({ state }) => state !== 'retired')
   const retired = machines.filter(({ state }) => state === 'retired')
-  const warnings = active.filter(({ state, warnings }) => state === 'warning' || state === 'critical' || state === 'stale' || warnings.includes('stale')).length
+  const warnings = active.filter(({ state }) => state === 'warning' || state === 'critical' || state === 'stale').length
   const checking = active.some(({ state }) => state === 'checking')
   const incomplete = active.some(({ warnings }) => warnings.some((warning) => warning !== 'battery unavailable' && unavailable.has(warning)))
   const summary = !active.length ? 'no active machines' : `${count(active.length, 'machine')} · ${warnings ? count(warnings, 'warning') :
@@ -151,12 +148,11 @@ export function Component() {
       </div>
       {snapshot.isError && <p role="alert" className="health-reasons">refresh failed. showing the last loaded reports. try refresh again.</p>}
       {snapshot.isPaused && <p role="status" className="health-meta">waiting for a connection to refresh.</p>}
-      {change.isError && <p role="alert" className="health-reasons">{!(change.error instanceof UnknownWrite) &&
-        `could not ${change.variables?.retired ? 'retire' : 'restore'} machine. `}{change.error.message}</p>}
+      {notice && <p role="alert" className="health-reasons">{notice}</p>}
       {!visible.length ? <StateMessage message={retired.length ? 'no active machines. use show retired to view or restore a retired machine.' : <>no reports yet. update the <code>nm-sync</code> client on a machine, then run <code>nm-sync run</code>. reports appear after its first full run.</>}
           action={!retired.length && <a className="button" data-ui="button" href="/sync/cli" download="nm-sync">download nm-sync</a>} />
         : <div className="health-grid">{visible.map((machine) => <MachineCard key={machine.id} machine={machine} locked={!!pending}
-          onRetire={(button) => { opener.current = button; setConfirm(machine) }} onRestore={() => change.mutate({ id: machine.id, retired: false })} />)}</div>}
+          onRetire={(button) => { opener.current = button; setConfirm(machine) }} onRestore={() => change({ id: machine.id, retired: false })} />)}</div>}
     </div>
     <Dialog open={!!confirm} onOpenChange={(open) => { if (!open) setConfirm(undefined) }} title="retire machine?" initialFocus="cancel"
       finalFocus={() => opener.current?.isConnected ? opener.current : refresh.current ?? false}
@@ -169,7 +165,7 @@ export function Component() {
               focusLanding(refresh.current)
               refresh.current.scrollIntoView({ block: 'nearest' })
             }
-            change.mutate({ id: confirm.id, retired: true })
+            change({ id: confirm.id, retired: true })
           })
         }}>retire machine</Button>
       </div>}

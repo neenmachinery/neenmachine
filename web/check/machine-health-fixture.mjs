@@ -34,7 +34,7 @@ export function healthFixture() {
   return [
     machine(1, 'fixture desktop', 'healthy', ['battery unavailable'], 142, { desktop: true }),
     machine(2, 'fixture low disk', 'warning', ['low disk'], 42, { aggregate: true }),
-    machine(3, 'fixture critical disk', 'critical', ['critical disk', 'sync failed'], 8, { failed: true }),
+    machine(3, 'fixture critical disk', 'critical', ['critical disk', 'sync failed', 'stale'], 8, { failed: true, stale: true }),
     machine(4, 'fixture failed sync', 'warning', ['sync failed'], 98, { failed: true }),
     machine(5, 'fixture missing data', 'healthy', ['disk unavailable', 'sync result unavailable', 'battery unavailable'], 0, { missing: true }),
     machine(6, 'fixture retired', 'retired'),
