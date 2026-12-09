@@ -23,6 +23,8 @@ function ignore(event: SyntheticEvent) {
   event.stopPropagation()
 }
 
+const onSubmitButton = (target: EventTarget) => target instanceof Element && !!target.closest('[type="submit"]')
+
 function tabOrder(node: HTMLElement) {
   return node.tabIndex > 0 ? node.tabIndex : Infinity
 }
@@ -85,7 +87,7 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
   const [closing, setClosing] = useState(false)
   // The last press that may start a double press: the one that opened the dialog, or one inside it.
   const lastPress = useRef(-Infinity)
-  // A primary action (the form's submit, or a button that ends in complete) runs once per opening: see the popup's handlers.
+  // A primary action (the form's submit, or a button that ends in complete) runs once: see the popup's handlers.
   const lastSubmit = useRef(-Infinity)
   // Set at once, before the closing state renders: a press can arrive in between.
   const ending = useRef(false)
@@ -127,12 +129,19 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
     <Base.Portal>
       <Base.Backdrop className="dialog-backdrop" />
       <Base.Popup className={`dialog ${className}`} aria-modal="true" aria-busy={busy || undefined} onKeyDown={containTab}
-        onPointerDown={(event) => { lastPress.current = event.timeStamp }}
-        // A closing dialog takes no press. A submit does nothing while busy, or as the second press of a double press:
-        // a mutation's busy state renders a task after its press, and a step's submit (continue) becomes the next one.
-        onClickCapture={(event) => { if (ending.current) ignore(event) }}
+        onPointerDown={(event) => {
+          lastPress.current = event.timeStamp
+          // A double press is two presses in a row on the submit button.
+          if (!onSubmitButton(event.target)) lastSubmit.current = -Infinity
+        }}
+        // A closing dialog takes no press, and a busy one no submit. A pointer press on a submit button does nothing as
+        // the second press of a double press: a mutation's busy state renders a task after its press, and a step's
+        // submit (continue) becomes the next step's. A keyboard click (detail 0) is not a double press.
+        onClickCapture={(event) => {
+          if (ending.current || event.detail && onSubmitButton(event.target) && event.timeStamp - lastSubmit.current < doublePress) ignore(event)
+        }}
         onSubmitCapture={(event) => {
-          if (ending.current || busy || event.timeStamp - lastSubmit.current < doublePress) ignore(event)
+          if (ending.current || busy) ignore(event)
           else lastSubmit.current = event.timeStamp
         }}
         onFocus={(event) => {
