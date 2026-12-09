@@ -38,7 +38,7 @@ const fixtures = {
   '/artifacts/api/files/ux-video': video,
   '/artifacts/api/limits': { max_bytes: 2_000_000 },
   '/artifacts/api/pages': [{ id: 'ux-page', title: 'ux route page', url: new URL('/ux-fixture-page.html', base).href, updated_at: now, size: 128, file_count: 1,
-    subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null, last_opened_at: null, done_at: null }],
+    subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null, last_opened_at: null, done_at: null, progress: null }],
   '/tasks/api/projects': { ...emptyPage, items: [project], total: 1 },
   '/tasks/api/projects/UX': project,
   '/tasks/api/projects/UX/arcs': emptyPage,

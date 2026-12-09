@@ -103,7 +103,7 @@ export function usePageState() {
       await client.cancelQueries(pages)
       const before = client.getQueryData(pages.queryKey)?.find(row => row.id === page.id)
       const now = new Date().toISOString()
-      setPage(client, page.id, row => ({ ...row, ...('opened' in change ? { last_opened_at: now } : { done_at: change.done ? now : null }) }))
+      setPage(client, page.id, row => ({ ...row, ...('opened' in change ? { last_opened_at: now } : 'progress' in change ? change : { done_at: change.done ? now : null }) }))
       return before
     },
     onSuccess: saved => { if (!laterState(client, saved.id)) setPage(client, saved.id, () => saved) },

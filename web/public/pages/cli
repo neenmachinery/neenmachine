@@ -1287,7 +1287,7 @@ $$\int_0^1 x^2\,dx = \frac{1}{3}$$
 {lede}
 <section id="watch">
 <figure>
-<video playsinline controls preload="metadata" crossorigin="anonymous" poster="poster.png">
+<video id="lesson" playsinline controls preload="metadata" crossorigin="anonymous" poster="poster.png">
 <source src="lesson.mp4" type="video/mp4">
 <track kind="captions" src="captions.vtt" srclang="en" label="English" default>
 </video>

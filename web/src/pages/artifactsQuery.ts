@@ -250,7 +250,7 @@ export function artifactChange(client: QueryClient) {
       const id = entityId(entity)
       const path = `/${entity.kind === 'file' ? 'files' : 'folders'}/${encodeURIComponent(id)}`
       try {
-        const value = await mutate('PATCH', path, 'folder' in change ? { folder_id: change.folder } : { name: change.name }, signal)
+        const value = await mutate('PATCH', path, 'folder' in change ? { folder_id: change.folder } : { name: change.name }, { signal })
         if (value?.id !== id || (entity.kind === 'file' ? !isArtifact(value) || value.folder_id !== ('folder' in change && change.folder) : typeof (value as Folder).name !== 'string')) {
           throw new Error('the artifacts service sent a response this page cannot read.')
         }
@@ -357,7 +357,7 @@ export function uploadLimits() {
 export async function artifactWrite(client: QueryClient, method: string, path: string, body?: object, refreshOnSuccess = true) {
   if (globalThis.navigator?.onLine === false) throw new Error('offline. changes are unavailable.')
   try {
-    const value = await mutate(method, path, body, AbortSignal.timeout(15_000))
+    const value = await mutate(method, path, body, { signal: AbortSignal.timeout(15_000) })
     if (refreshOnSuccess) void refreshArtifacts(client)
     return value
   } catch (error) {
