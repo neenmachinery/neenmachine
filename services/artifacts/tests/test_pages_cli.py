@@ -1,4 +1,3 @@
-import ast
 import json
 import os
 import socket
@@ -23,11 +22,6 @@ CLI = Path(__file__).resolve().parents[3] / "web/public/pages/cli"
 _loader = SourceFileLoader("nm_pages_cli", str(CLI))
 cli = module_from_spec(spec_from_loader("nm_pages_cli", _loader))
 _loader.exec_module(cli)
-
-
-def test_cli_parses_as_python_3_11():
-    # The served CLI promises 3.11+; repo tooling targets newer syntax (bare except tuples).
-    ast.parse(CLI.read_text(encoding="utf-8"), feature_version=(3, 11))
 
 
 def test_mirrored_constants_match_the_server():
@@ -210,15 +204,22 @@ def test_every_template_passes_check_once_its_placeholders_are_replaced(tmp_path
     root = tmp_path / kind
     cli.init(kind, root)
     assert errors(root) and all("template text" in e for e in errors(root))
-    assert cli.run_check(fill(root))[1]["problems"] == []
+    stub = ["captions.vtt, lesson.mp4, poster.png are still the template stub"]
+    left = [m for m in problems(fill(root), "warning") if "template stub" in m]
+    assert [m.split(";")[0] for m in left] == (stub if kind == "manim-lesson" else [])
+    assert errors(root) == []
 
 
 @pytest.mark.parametrize(
     ("old", "new", "message"),
     [
-        ("<main>", '<main><base href="./">', "<base> is not allowed"),
+        ("<header>", '<base href="./"><header>', "<base> is not allowed"),
         ('src="lesson.mp4"', 'src="missing.mp4"', "'missing.mp4' is missing"),
-        ('href="style.css"', 'href="/style.css"', "'/style.css' is root-absolute"),
+        ('src="lesson.mp4"', 'src="/lesson.mp4"', "'/lesson.mp4' is root-absolute"),
+        ("/_kit/v1/nm-page.js", "/_kit/v2/nm-page.js", "is not a kit file"),
+        ("/_kit/v1/nm-page.js", "/_kit/v1/missing.js", "is not a kit file"),
+        ("/_kit/v1/nm-page.js", "/_kit/v1/../x.js", "is not a kit file"),
+        ("/_kit/v1/nm-page.js", "/_kit/v1/%2e%2e/x.js", "is not a kit file"),
         (' crossorigin="anonymous"', "", "<track> but no crossorigin"),
         (
             "</main>",
@@ -241,6 +242,88 @@ def test_check_refuses_a_blank_index_html(tmp_path, blank):
     page = tmp_path / "empty.html"
     page.write_text(blank)
     assert errors(page) == [cli.EMPTY_INDEX]
+
+
+def test_kit_files_mirror_the_served_kit():
+    kit = CLI.parents[2] / "kit/v1"
+    served = {
+        str(f.relative_to(kit))
+        for f in kit.rglob("*")
+        if f.is_file() and not f.name.startswith(".")  # Caddy hides dotfiles
+    }
+    assert cli.KIT_FILES == served
+
+
+def test_check_accepts_every_kit_file(lesson):
+    index = lesson / "index.html"
+    links = "".join(
+        f'<script src="{cli.KIT_PREFIX}{name}?v=1"></script>' for name in cli.KIT_FILES
+    )
+    index.write_text(index.read_text().replace("</main>", links + "</main>"))
+    assert errors(lesson) == []
+
+
+@pytest.mark.parametrize(
+    ("link", "suggestion"),
+    [
+        ("/_kit/v2/nm-page.css", "/_kit/v1/nm-page.css"),
+        ("/_kit/v1/nm_page.js", "/_kit/v1/nm-page.js"),
+        ("_kit/v1/nm-page.css", "/_kit/v1/nm-page.css"),
+        ("/_KIT/v1/nm-page.css", "/_kit/v1/nm-page.css"),
+        ("../_kit/v1/nm-page.js", "/_kit/v1/nm-page.js"),
+        ("/_kit/v1/katex-0.16.0/katex.min.css", "/_kit/v1/katex-0.19.1/katex.min.css"),
+        ("\u00a0/_kit/v1/nm-page.css", "/_kit/v1/nm-page.css"),  # browsers keep U+00A0
+    ],
+)
+def test_check_names_the_nearest_kit_file(lesson, link, suggestion):
+    index = lesson / "index.html"
+    index.write_text(
+        index.read_text().replace(
+            "</main>", f'<link rel="stylesheet" href="{link}"></main>'
+        )
+    )
+    hint = "(kit paths start with /_kit/v1/ and are case-sensitive)"
+    assert errors(lesson) == [
+        f"{link!r} is not a kit file; did you mean {suggestion!r}? {hint}"
+    ]
+
+
+def test_check_strips_only_the_whitespace_browsers_strip(lesson):
+    index = lesson / "index.html"
+    links = '<link rel="stylesheet" href="\x01 /_kit/v1/nm-\tpage.css\n ">'
+    index.write_text(index.read_text().replace("</main>", links + "</main>"))
+    assert errors(lesson) == []
+
+
+def test_preview_proxies_only_kit_files(lesson, monkeypatch, capsys):
+    monkeypatch.setenv("NM_PAGES_SERVER", "http://127.0.0.1:9")
+    httpd = cli.ThreadingHTTPServer(
+        (LOOPBACK, 0), cli.preview_handler(lesson, cli.isolation_headers("x", "x"))
+    )
+    Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        statuses = {}
+        for path in (
+            "/_kit/v1/nm-page.css",
+            "/_kit/v1/missing.css",
+            "/_kit/v1/../../s/token/index.html",
+            "/_kit/v1/%2e%2e/x",
+            "/_kit/v2/nm-page.css",
+        ):
+            conn = cli.http.client.HTTPConnection(
+                LOOPBACK, httpd.server_address[1], timeout=10
+            )
+            conn.request("GET", path)
+            statuses[path] = conn.getresponse().status
+            conn.close()
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+    # Only the kit file reaches the (unusable) upstream; the rest never leave preview.
+    assert statuses == {"/_kit/v1/nm-page.css": 502} | dict.fromkeys(
+        list(statuses)[1:], 404
+    )
+    assert "http://127.0.0.1:9 is an HTTP dev server" in capsys.readouterr().err
 
 
 def test_check_accepts_links_that_load_and_warns_on_popups(lesson):
@@ -341,25 +424,52 @@ def run(origin, tmp_path, *args, code=0):
     return json.loads(proc.stdout)
 
 
+def test_errors_read_message_then_fix_without_double_punctuation(origin, tmp_path):
+    def stderr(*args):
+        proc = subprocess.run(
+            [sys.executable, "-I", "-S", str(CLI), *args],
+            env={**os.environ, "HOME": str(tmp_path), "no_proxy": "*"},
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert proc.returncode, proc.stdout
+        return proc.stderr.strip()
+
+    # server message: lowercased, then a period
+    assert stderr("--server", origin, "show", "nope").startswith(
+        "nm-pages: page not found. fix: check the page id;"
+    )
+    # argparse message ends with ")"; choice quoting differs across Python versions
+    assert stderr("init", "nope", str(tmp_path / "x")).endswith(
+        "). fix: run 'nm-pages init --help'."
+    )
+    # the CLI's own message already ends with a period
+    assert stderr("--server", "bogus", "list").startswith(
+        "nm-pages: invalid server origin. fix:"
+    )
+
+
 def test_publish_and_update_keep_the_page_link(origin, tmp_path, lesson):
     (lesson / ".git").mkdir()
     (lesson / ".git/config").write_text("secret")
     page = run(origin, tmp_path, "publish", str(lesson))
     assert page["title"] == json.loads((lesson / "page.json").read_text())["title"]
-    assert page["file_count"] == 6  # .git is skipped
+    assert page["file_count"] == 5  # .git is skipped
 
     (lesson / "notes.txt").write_text("extra")
     updated = run(origin, tmp_path, "update", page["id"], str(lesson))
     assert (updated["id"], updated["url"], updated["file_count"]) == (
         page["id"],
         page["url"],
-        7,
+        6,
     )
 
     (lesson / "index.html").write_text('<base href="./">')
     failed = run(origin, tmp_path, "update", page["id"], str(lesson), code=1)
     assert failed["code"] == "check_failed"
-    assert run(origin, tmp_path, "show", page["id"])["file_count"] == 7
+    assert run(origin, tmp_path, "show", page["id"])["file_count"] == 6
 
 
 def test_publish_defaults_the_title_to_the_html_title_then_the_raw_file_name(

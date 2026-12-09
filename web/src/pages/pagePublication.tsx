@@ -6,7 +6,7 @@ import { Time } from '../Time'
 import { notice } from '../notice'
 import { RadioGroup } from '../ui'
 import { ArtifactRefusal } from './artifactCommands'
-import { type Crumb } from './artifactsApi'
+import { api, type Crumb } from './artifactsApi'
 import { pageLink, type PageSource, type PublishedPage, type SourceKind } from './pagesApi'
 import { pagesOffline, usePages, usePageWrite } from './pagesQuery'
 import { usePublicationDraft } from './publicationDraft'
@@ -67,6 +67,18 @@ export function Publication({ command, onClose, onSaved }: {
   const cleanHistory = blocker.state === 'blocked' && !dirty && !write.isPending
   useEffect(() => { if (cleanHistory) setCloseForHistory(true) }, [cleanHistory])
   const [file, setFile] = useState<File>()
+  // The draft keeps a chosen artifact while its field is edited; it is not ready to continue until the field names it.
+  const [sourceNamed, setSourceNamed] = useState(true)
+  // The draft owns what the source field shows: every draft change the field did not make (a kind switch, discard,
+  // apply saved draft) goes through `replaceDraft`, which remounts the field from the new draft, ready.
+  const [generation, setGeneration] = useState(0)
+  function replaceDraft(apply: () => void) {
+    setFile(undefined)
+    setSourceNamed(true)
+    write.reset()
+    setGeneration(at => at + 1)
+    apply()
+  }
   const step = draft.kind === 'upload' && !file ? 1 : draft.step
   const stage = useRef<HTMLHeadingElement>(null)
   const titleField = useRef<HTMLInputElement>(null)
@@ -79,15 +91,20 @@ export function Publication({ command, onClose, onSaved }: {
   }, [step])
 
   const label = replace ? 'replace page' : 'publish page'
-  const sourceReady = draft.kind === 'upload' ? !!file : !!draft.source
+  const sourceReady = draft.kind === 'upload' ? !!file : !!draft.source && sourceNamed
   const unknown = !write.isPending && !!draft.awaitingResult
   const conflict = write.error instanceof ArtifactRefusal && write.error.status === 409
   // A refused bundle (invalid ZIP, no index.html, too large, source gone) is about the source: shown at the picker.
   const refusedSource = (error: unknown) => error instanceof ArtifactRefusal && [413, 422, ...(replace ? [] : [404])].includes(error.status)
   const sourceError = refusedSource(write.error)
   // The title the server gives a page when none is typed: page.json's title, else the <title> in index.html, else the
-  // source name without its extension. The dialog does not read the files, so it names the last fallback only.
+  // source name without its extension. A single HTML file has no page.json, so its own <title> is read here.
   const derivedTitle = draft.name.replace(/\.(html?|zip)$/i, '') || draft.name
+  const html = step === 2 && draft.kind !== 'folder' && /\.html?$/i.test(draft.name)
+  const ownTitle = useHtmlTitle(html ? file ?? (draft.kind === 'artifact' ? draft.source : undefined) : undefined)
+  const sourceErrorRef = useRef<HTMLParagraphElement>(null)
+  // A refused source disables submit; focus moves to the refusal, not to the page body.
+  useEffect(() => { if (sourceError) sourceErrorRef.current?.focus() }, [sourceError])
   const missing = !!replace && !!query.data && !server
   const uncertainServer = conflict && !!replace && query.isError
   const blocked = !online || write.isPending || stale || missing || unknown || uncertainServer
@@ -133,39 +150,37 @@ export function Publication({ command, onClose, onSaved }: {
         {stale ? <div className="publication-review">
           <p>draft saved <Time iso={new Date(draft.savedAt).toISOString()} />. its server version differs from the current page.</p>
           <p>draft source: <strong>{draft.name}</strong>. current published page: <strong>{server?.title ?? replace?.title}</strong>.</p>
-          <button type="button" className="button" onClick={() => edit({})}>apply saved draft</button>
+          <button type="button" className="button" onClick={() => replaceDraft(() => edit({}))}>apply saved draft</button>
         </div> : <fieldset disabled={write.isPending} className="publication-stage">
           <h3 ref={stage} tabIndex={-1}>{step === 1 ? 'choose the source' : 'name the page'}</h3>
           {step === 1 && <RadioGroup label="source kind" value={draft.kind} options={sourceKinds} onValueChange={value => {
             if (value === draft.kind) return
             const kind = value as typeof draft.kind
-            setFile(undefined)
-            write.reset()
-            edit({ kind, source: kind === seed?.kind ? seed?.source.id ?? '' : '', name: kind === seed?.kind ? seed?.source.name ?? '' : '' })
+            replaceDraft(() => edit({ kind, source: kind === seed?.kind ? seed?.source.id ?? '' : '', name: kind === seed?.kind ? seed?.source.name ?? '' : '' }))
           }} />}
           {step === 1 && (draft.kind === 'upload' ? <PublicationFile file={file} previous={draft.name} disabled={write.isPending} onFile={next => {
             setFile(next)
             write.reset()
             edit({ step: 1, name: next?.name ?? '' })
-          }} /> : <PublicationSource key={draft.kind} kind={draft.kind} source={draft.source ? { id: draft.source, name: draft.name } : undefined}
-            onSource={({ id, name }) => { write.reset(); edit({ source: id, name }) }} />)}
-          {step === 1 && sourceError && <p className="form-error" role="alert">{sentence(write.error?.message ?? '')} choose a different {draft.kind === 'folder' ? 'folder' : 'file'}.</p>}
+          }} /> : <PublicationSource key={generation} kind={draft.kind} source={draft.source ? { id: draft.source, name: draft.name } : undefined}
+            onSource={(chosen, ready = true) => { write.reset(); setSourceNamed(ready); edit({ source: chosen?.id ?? '', name: chosen?.name ?? '' }) }} />)}
+          {step === 1 && sourceError && <p ref={sourceErrorRef} tabIndex={-1} className="form-error" role="alert">{sentence(write.error?.message ?? '')} choose a different {draft.kind === 'folder' ? 'folder' : 'file'}.</p>}
           {step === 2 && <>
             <p className="publication-file"><span className="muted">from</span><strong>{draft.name}</strong></p>
-            <label><span>title <span className="muted">(optional)</span></span><input ref={titleField} className="input" name="title" autoComplete="off" value={draft.title}
-              placeholder="the page's own title" aria-describedby="publication-title-hint" onChange={event => edit({ title: event.currentTarget.value })} /></label>
-            <p id="publication-title-hint" className="muted">leave empty to use the page's own title, or <span className="publication-default-title">“{derivedTitle}”</span> if it has none.</p>
+            <label><span>title <span className="muted">(optional)</span></span><input ref={titleField} className="input" name="title" autoComplete="off" enterKeyHint="go" value={draft.title}
+              placeholder={html ? ownTitle ?? derivedTitle : 'the page’s own title'} aria-describedby="publication-title-hint" onChange={event => edit({ title: event.currentTarget.value })} /></label>
+            {/* The hint names the default title in full; a long one is cut in the field. */}
+            <p id="publication-title-hint" className="muted">{html ? <>leave empty to use <span className="publication-default-title">“{ownTitle ?? derivedTitle}”</span>.</>
+              : <>leave empty to use the title in page.json or index.html, or <span className="publication-default-title">“{derivedTitle}”</span> if neither has one.</>}</p>
           </>}
         </fieldset>}
         {step === 1 && !stale && <PublishLimits />}
         <div className="actions">
           {cancel}
           {step === 2 && !stale && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => edit({ step: 1 })}>back</button>}
-          {step === 1 && dirty && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => {
-            setFile(undefined); write.reset(); clear(true)
-          }}>discard draft</button>}
+          {dirty && !stale && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => replaceDraft(() => clear(true))}>discard draft</button>}
           {/* A refused source stays refused: choose another before trying again. */}
-          {!stale && <button type="submit" className="button primary" disabled={blocked || !sourceReady || (step === 1 && sourceError)}>
+          {!stale && <button ref={actsIfEnabledAtPress} type="submit" className="button primary" disabled={blocked || !sourceReady || (step === 1 && sourceError)}>
             {write.isPending ? replace ? 'replacing…' : 'publishing…' : step === 1 && !replace ? 'continue' : label}
           </button>}
         </div>
@@ -179,6 +194,38 @@ export function Publication({ command, onClose, onSaved }: {
       </>}</div>}
     </Dialog>}
   </>
+}
+
+// A pointer press acts only if the button was enabled when the press began. A press on a disabled button closes the
+// source list and blurs the field, which names the pick again and enables the button before the click lands on it.
+// The window capture listener runs before the list's own outside-press handler; a keyboard click (detail 0) has no press.
+function actsIfEnabledAtPress(button: HTMLButtonElement | null) {
+  if (!button) return
+  let enabled = false
+  const down = (event: PointerEvent) => { if (event.target instanceof Node && button.contains(event.target)) enabled = !button.disabled }
+  const click = (event: MouseEvent) => { if (event.detail && !enabled) event.preventDefault() }
+  window.addEventListener('pointerdown', down, true)
+  button.addEventListener('click', click)
+  return () => {
+    window.removeEventListener('pointerdown', down, true)
+    button.removeEventListener('click', click)
+  }
+}
+
+// The <title> of an HTML file (a chosen file, or an artifact by id) from its first 64 KiB, as the server reads it.
+// undefined while it loads or when there is none.
+function useHtmlTitle(source?: File | string) {
+  const [title, setTitle] = useState<{ source: File | string; text?: string }>()
+  useEffect(() => {
+    if (!source) return
+    const controller = new AbortController()
+    const head = typeof source === 'string'
+      ? fetch(`${api}/files/${encodeURIComponent(source)}/raw`, { headers: { Range: 'bytes=0-65535' }, signal: controller.signal }).then(response => response.ok ? response.text() : '')
+      : source.slice(0, 65536).text()
+    void head.then(text => setTitle({ source, text: new DOMParser().parseFromString(text, 'text/html').title || undefined }), () => {})
+    return () => controller.abort()
+  }, [source])
+  return title && title.source === source ? title.text : undefined
 }
 
 function uploadSource(file: File, title?: string): PageSource {

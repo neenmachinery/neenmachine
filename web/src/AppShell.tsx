@@ -324,12 +324,12 @@ function Shortcuts() {
   )
 }
 
-// A cut-off row title or breadcrumb shows its full text on hover. Checked on hover, so only the
+// A cut-off row title, breadcrumb or choice value shows its full text on hover. Checked on hover, so only the
 // hovered element is measured.
 function fullTextTip(event: MouseEvent) {
-  const target = (event.target as Element).closest<HTMLElement>('.row > a, .crumbs a, .crumbs [aria-current]')
+  const target = (event.target as Element).closest<HTMLElement>('.row > a, .crumbs a, .crumbs [aria-current], .choice-trigger')
   if (!target) return
-  const text = target.querySelector<HTMLElement>('.row-title') ?? target
+  const text = target.querySelector<HTMLElement>('.row-title, .choice-value') ?? target
   const clip = target.closest('.crumbs')?.getBoundingClientRect()
   const cut = text.scrollWidth > text.clientWidth || text.scrollHeight > text.clientHeight + 1 || (clip !== undefined && target.getBoundingClientRect().right > clip.right + 1)
   if (cut) target.title = text.textContent ?? ''

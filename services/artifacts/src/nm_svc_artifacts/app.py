@@ -257,6 +257,7 @@ async def list_files(
     folder: str | None = None,
     everywhere: Literal["1"] | None = None,
     exclude: str | None = None,
+    publishable: Literal["1"] | None = None,
 ):
     rows, total, folders, path = await request.app.state.run_storage(
         request.app.state.storage.list,
@@ -266,6 +267,7 @@ async def list_files(
         folder,
         everywhere == "1",
         exclude,
+        publishable == "1",
     )
     return {
         "folders": folders,

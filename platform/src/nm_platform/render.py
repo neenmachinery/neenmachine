@@ -13,7 +13,7 @@ from nm_core.pages import PAGES_DISPATCH, isolation_headers, pages_origins
 from .ports import listener_ports
 
 
-def _pages_site(port, upstream, origins):
+def _pages_site(port, upstream, origins, kit):
     policy = [
         f"header >{key} {json.dumps(value)}"
         for key, value in isolation_headers(*origins).items()
@@ -29,6 +29,18 @@ def _pages_site(port, upstream, origins):
         "\t\thandle @write {",
         '\t\t\theader Allow "GET, HEAD"',
         '\t\t\trespond "Method not allowed" 405',
+        "\t\t}",
+        # The page kit: committed files, no listing; fonts load as CORS from opaque pages.
+        "\t\thandle_path /_kit/* {",
+        f"\t\t\troot * {json.dumps(str(kit), ensure_ascii=False)}",
+        "\t\t\theader Access-Control-Allow-Origin null",
+        '\t\t\theader /v1/katex-* Cache-Control "public, max-age=31536000, immutable"',
+        "\t\t\tencode zstd gzip",
+        # Not file_server `hide .*`: it matches every path component, so it would hide
+        # the whole kit in a checkout under `.worktrees/`.
+        "\t\t\t@dotfile path_regexp /\\.",
+        "\t\t\terror @dotfile 404",
+        "\t\t\tfile_server",
         "\t\t}",
         "\t\t@pages path /p/* /a/* /s/*",
         f"\t\treverse_proxy @pages {LOOPBACK}:{upstream} {{",
@@ -155,7 +167,10 @@ def caddyfile(
             service.port for service in manifests if service.name == "artifacts"
         )
         lines += _pages_site(
-            isolated, upstream, pages_origins(environ.get("NM_PAGES_ORIGIN", ""))
+            isolated,
+            upstream,
+            pages_origins(environ.get("NM_PAGES_ORIGIN", "")),
+            repo.resolve() / "web/kit",
         )
     return "\n".join([*lines, ""])
 

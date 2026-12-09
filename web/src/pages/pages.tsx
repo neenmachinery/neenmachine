@@ -7,6 +7,7 @@ import { useUrlSearch } from '../useUrlSearch'
 import { Button, focusLanding, Glyph, holdsFocus, ignoreHotkey, PageHeader, SearchField, Segmented, Select } from '../ui'
 import { type FilterChoice, pageFilters } from './pageFilters'
 import { Publication } from './pagePublication'
+import { keptPublication } from './publicationDraft'
 import { pageLink, type PublishedPage } from './pagesApi'
 import { pagesOffline, readerState, usePages, type LibraryState } from './pagesQuery'
 // The reader's styles come with the library, so a tap before the idle prefetch finishes does not wait on them.
@@ -52,7 +53,8 @@ function LibraryFilter({ label, value, all, choices, glyphs = false, onChange }:
 }) {
   return <span className="pages-filter-select">
     <Select label={label} value={value} onValueChange={onChange} fit active={!!value} options={choices.map(choice => ({ value: choice.value, label: choice.value || all,
-      hint: String(choice.count), disabled: choice.disabled,
+      // No count on `all …`: pages with no kind or several tags keep the counts from adding up to it.
+      hint: choice.value ? String(choice.count) : undefined, disabled: choice.disabled,
       // `all …` keeps an empty glyph slot, so every label starts at the same edge.
       icon: glyphs ? choice.value ? <Glyph name={choice.value} /> : <svg className="glyph" width="16" height="16" aria-hidden="true" /> : undefined }))} />
   </span>
@@ -97,7 +99,7 @@ export function Component() {
   }
 
   const publishButton = <Button disabled={!online} aria-haspopup="dialog" onClick={event => openDialog(event, () => setPublishing(true))}>
-    <Glyph name="upload" />publish page</Button>
+    <Glyph name="upload" />{!publishing && keptPublication(location.pathname) ? 'resume draft' : 'publish page'}</Button>
   const retry = <Button disabled={!online} busy={query.isFetching} onClick={() => void query.refetch()}>retry pages</Button>
 
   // Back from the reader lands on the page that was open, or on the heading when it was revoked. After the shell's

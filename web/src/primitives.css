@@ -53,7 +53,7 @@
   border-radius: var(--radius-control); background: var(--bg);
 }
 /* A Select trigger's ring is on its drawn box (::before), not its larger hit area; on touch the trigger is the box. */
-.choice-trigger:focus-visible::before, .choice-input:focus-visible, .choice-input-trigger:focus-visible, .choice-box:focus-visible {
+.choice-trigger:focus-visible::before, .choice-input:focus-visible, .choice-input-trigger:focus-visible, .choice-input-clear:focus-visible, .choice-box:focus-visible {
   outline: var(--focus-ring-width) solid var(--accent); outline-offset: var(--focus-ring-offset);
 }
 .choice-trigger[data-disabled], .choice-input-group[data-disabled], .choice-box[data-disabled], .choice-option[data-disabled] { color: var(--faint); cursor: not-allowed; }
@@ -86,6 +86,9 @@
   gap: 7px; padding: 6px 8px; border-radius: var(--radius-control); outline: 0; cursor: default; user-select: none;
 }
 .choice-option[data-highlighted] { background: var(--bg-selected); }
+/* An action row (show more, retry) reads as a command after the values; its color mixes the accent toward the text
+   color, so it keeps text contrast in both modes. */
+.choice-option[data-action] { margin-top: 4px; border-top: 1px solid var(--line-soft); border-radius: 0 0 var(--radius-control) var(--radius-control); color: color-mix(in srgb, var(--accent) 60%, var(--fg)); font-weight: 500; }
 .choice-check { display: flex; flex: none; width: 14px; color: var(--accent); visibility: hidden; }
 .choice-check path { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .choice-option[data-selected] .choice-check { visibility: visible; }
@@ -105,6 +108,8 @@
 .choice-popup[data-fit] { max-width: min(20rem, calc(100vw - 16px)); }
 .choice-hint { overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .choice-empty { padding: 12px; color: var(--muted); }
+/* Combobox.Empty stays mounted as a live region; with no message it must take no space. */
+.choice-empty:empty { padding: 0; }
 .choice-field { display: inline-flex; flex-direction: column; gap: 3px; }
 .choice-field-label { font-size: 12px; font-weight: 600; }
 .choice-input-group { gap: 0; }
@@ -114,6 +119,9 @@
 }
 .choice-input-trigger { position: absolute; right: 0; display: grid; width: var(--target-pointer); height: var(--target-pointer); place-items: center; border: 0; background: transparent; color: var(--muted); }
 .choice-input-trigger path { fill: currentColor; }
+.choice-input-clear { position: absolute; right: var(--target-pointer); display: grid; width: var(--target-pointer); height: var(--target-pointer); place-items: center; padding: 0; border: 0; background: transparent; color: var(--muted); }
+.choice-input-clear path { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
+.choice-input-group:has(.choice-input-clear) .choice-input { padding-right: calc(2 * var(--target-pointer)); }
 .choice-virtual { height: min(22.5rem, var(--available-height)); }
 .choice-menu { padding: 4px; }
 .choice-menu-note { margin: 4px 0 0; padding: 6px 8px 4px; border-top: 1px solid var(--line-soft); color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
@@ -162,6 +170,8 @@
   .choice-trigger:focus-visible { outline: var(--focus-ring-width) solid var(--accent); outline-offset: var(--focus-ring-offset); }
   .choice-popup > .choice-list { --choice-rows: calc(7.5 * var(--target-coarse) + 8px); }
   .choice-input { padding-right: var(--target-coarse); }
+  .choice-input-clear { right: var(--target-coarse); width: var(--target-coarse); height: var(--target-coarse); }
+  .choice-input-group:has(.choice-input-clear) .choice-input { padding-right: calc(2 * var(--target-coarse)); }
   .choice-input { height: var(--target-coarse); font-size: 16px; }
   .choice-input-trigger, .choice-box { width: var(--target-coarse); height: var(--target-coarse); }
   .tooltip-positioner { display: none; }
