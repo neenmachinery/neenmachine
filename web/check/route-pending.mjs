@@ -1,7 +1,8 @@
 // Local browser check against Vite preview (see header-width.mjs for Playwright setup):
 // node web/check/route-pending.mjs http://localhost:4173
-// Back/Forward and sidebar hops across tasks, activity and relay, sampled every ~10 ms, at 0, 220 and 600 ms of API latency.
-// A fast hop must keep the old page until the new one is ready; a slow hop may show the skeleton only after a beat.
+// Back/Forward and sidebar hops across tasks, activity and relay, sampled every ~10 ms, at 0, 100, 220 and 600 ms of API latency.
+// A fast hop must keep the old page until the new one is ready; a slow hop may show the skeleton only after a beat, and
+// then keeps it at least 200 ms (main.tsx `pendingMin`, less sampling slack) so it does not read as a flicker.
 // Changing target mid-hop (a second click, or Back every 300 ms) must not bring the starting page back once the skeleton shows.
 import assert from 'node:assert/strict'
 
@@ -59,24 +60,27 @@ const collect = async (page, row, path, start) => {
   const samples = await page.evaluate(() => window.__samples)
   const done = samples.findIndex(sample => sample.path === path && sample.heading === path.slice(1) && !sample.skeleton)
   const first = samples.findIndex(sample => sample.skeleton)
+  const gone = first < 0 ? -1 : samples.findIndex((sample, i) => i > first && !sample.skeleton)
   // The starting page shown again after the skeleton appeared, before the target is ready.
   const flash = first < 0 ? undefined : samples.slice(first, done < 0 ? undefined : done).find(sample => !sample.skeleton && sample.heading === start)
   Object.assign(row, {
     readyMs: samples[done]?.t ?? null, skeletonFromMs: samples[first]?.t ?? null,
-    skeletonFrames: samples.filter(sample => sample.skeleton).length, flashMs: flash?.t ?? null,
+    skeletonFrames: samples.filter(sample => sample.skeleton).length, skeletonMs: gone < 0 ? null : samples[gone].t - samples[first].t,
+    flashMs: flash?.t ?? null,
   })
   results.push(row)
   const label = `${row.engine} ${row.latency}ms ${row.hop}`
   if (row.readyMs === null) failures.push(`${label}: never showed ${path}`)
   else if (!row.latency && row.skeletonFrames) failures.push(`${label}: blank skeleton at ${row.skeletonFromMs} ms on a fast hop`)
   else if (row.skeletonFrames && row.skeletonFromMs < 100) failures.push(`${label}: skeleton at ${row.skeletonFromMs} ms, before the delay`)
+  else if (row.skeletonMs !== null && row.skeletonMs < 180) failures.push(`${label}: skeleton shown only ${row.skeletonMs} ms, a flicker`)
   else if (flash) failures.push(`${label}: ${start} page back at ${flash.t} ms after the skeleton showed`)
 }
 
 for (const [engine, type] of Object.entries({ chromium, webkit })) {
   const browser = await type.launch()
   try {
-    for (const latency of [0, 220, 600]) {
+    for (const latency of [0, 100, 220, 600]) {
       const open = async () => {
         const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
         page.latency = 0
@@ -121,4 +125,4 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
   }
 }
 console.table(results)
-assert.equal(failures.join('\n'), '', 'a fast hop keeps the old page; a slow hop shows its skeleton only after the delay, and keeps it until idle')
+assert.equal(failures.join('\n'), '', 'a fast hop keeps the old page; a slow hop shows its skeleton only after the delay, for at least the minimum, and keeps it until idle')
