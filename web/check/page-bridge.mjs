@@ -44,7 +44,10 @@ with scratch_gateway(manifests, root / "caddy") as gateway:
     print(json.dumps({"gateway": gateway.port, "pages": gateway.pages_port}), flush=True)
     stop.wait()
 server.should_exit = True
-`, root, repo], { cwd: repo, stdio: ['ignore', 'pipe', 'inherit'] })
+`, root, repo], { cwd: repo, stdio: ['ignore', 'pipe', 'inherit'], detached: true })
+// The whole group (uv, python, caddy) stops with this script, even on a crash.
+const stopStack = () => { try { process.kill(-stack.pid, 'SIGTERM') } catch {} }
+process.on('exit', stopStack)
 const ports = await new Promise((resolve, reject) => {
   stack.stdout.once('data', data => resolve(JSON.parse(String(data))))
   stack.once('exit', code => reject(new Error(`stack exited ${code}`)))
@@ -282,7 +285,7 @@ try {
   }
 } finally {
   redirectServer.close()
-  stack.kill('SIGTERM')
+  stopStack()
   await new Promise(resolve => stack.once('exit', resolve))
   rmSync(root, { recursive: true, force: true })
 }
