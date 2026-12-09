@@ -1,0 +1,107 @@
+/* nm-page.css: the neenmachine pages house style (paper and ink). Serif for reading, sans for UI and captions.
+   Served at /_kit/v1/nm-page.css. v1 changes are additive; a breaking class change goes to /_kit/v2/. */
+:root {
+  color-scheme: light dark;
+  --paper: #ffffff; --panel: #fbf6ec; --grid: #ece3d2;
+  --ink: #282828; --muted: #6b665e; --line: #e4ddd0;
+  --accent: #2e6b4f; --bad: #c8342b; --p1: #b4541a; --p2: #2f5d9e;
+  --pill: #ececea;
+  --serif: "Iowan Old Style", "Iowan Old Style BT", Charter, "Bitstream Charter", Georgia, serif;
+  --sans: -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Segoe UI", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #161513; --panel: #1f1d19; --grid: #2c2923;
+    --ink: #e9e4da; --muted: #a39d92; --line: #34312b;
+    --accent: #6fc29a; --bad: #ff7b70; --p1: #e8955c; --p2: #8fb2ea;
+    --pill: #2a2824;
+  }
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0; background: var(--paper); color: var(--ink);
+  font: 17px/1.6 var(--serif); -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
+}
+
+/* layout: one 660px reading column (figures too); a fixed contents list to its left on wide screens */
+.page { width: min(660px, 100% - 2.5rem); margin: 0 auto; padding: 4.5rem 0 6rem; }
+.toc { display: none; }
+@media (min-width: 1180px) {
+  .toc { display: block; position: fixed; top: 7rem; left: calc(50% - 330px - 14rem); width: 11rem; font: 13.5px/1.5 var(--sans); }
+  .toc ol { list-style: none; margin: 0; padding: 0; }
+  .toc a { display: block; padding: 0.2rem 0 0.2rem 0.9rem; color: var(--muted); text-decoration: none; position: relative; }
+  .toc a:hover, .toc a[aria-current="true"] { color: var(--ink); }
+  .toc a[aria-current="true"]::before { content: ""; position: absolute; left: 0; top: 0.75em; width: 5px; height: 5px; border-radius: 50%; background: var(--ink); }
+}
+
+header { text-align: center; margin-bottom: 2.75rem; }
+h1 { font: 600 clamp(1.7rem, 4.5vw, 2.05rem)/1.3 var(--serif); margin: 0 0 0.6rem; text-wrap: balance; }
+.meta { font: 14.5px/1.4 var(--sans); color: var(--muted); margin: 0; }
+.lede { font-size: 1.15rem; line-height: 1.55; }
+h2 { font: 600 1.45rem/1.35 var(--serif); margin: 3.5rem 0 0.75rem; scroll-margin-top: 1.5rem; }
+h3 { font: italic 400 1.3rem/1.35 var(--serif); margin: 2.25rem 0 0.5rem; }
+p { margin: 0 0 1.1rem; text-wrap: pretty; }
+ul, ol { padding-left: 1.3rem; margin: 0 0 1.1rem; }
+li { margin: 0.25rem 0; }
+a { color: inherit; text-decoration-color: var(--muted); text-underline-offset: 0.18em; }
+code { font: 0.86em var(--mono); background: var(--panel); padding: 0.08em 0.3em; border-radius: 3px; }
+strong { font-weight: 600; }
+
+/* figures: a cream panel with ink drawings, "Figure N - title:" caption in sans */
+figure { margin: 2.25rem 0; }
+.panel { background: var(--panel); padding: clamp(1rem, 3vw, 2rem); }
+.panel.grid { background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px); background-size: 22px 22px; background-position: -1px -1px; }
+figcaption { font: 13.5px/1.5 var(--sans); color: var(--muted); margin-top: 0.6rem; }
+figcaption b { color: var(--ink); font-weight: 600; }
+svg { display: block; width: 100%; height: auto; overflow: visible; }
+svg text { font-family: var(--sans); fill: var(--ink); }
+svg .serif { font-family: var(--serif); }
+svg .mono { font-family: var(--mono); }
+video { display: block; width: 100%; aspect-ratio: 16 / 9; background: var(--panel); }
+
+/* pills: the only button style */
+button {
+  font: 500 14px/1 var(--sans); color: var(--ink); background: var(--pill); border: 0; border-radius: 999px;
+  min-height: 40px; padding: 0 1.05rem; cursor: pointer; display: inline-flex; align-items: center; gap: 0.45rem;
+}
+button:hover { filter: brightness(0.95); }
+button[aria-pressed="true"], button[aria-current="true"] { background: var(--ink); color: var(--paper); }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+.pills { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.5rem; margin: 1rem 0 0; padding: 0; list-style: none; }
+.pills span { color: var(--muted); font-variant-numeric: tabular-nums; }
+button[aria-current="true"] span, button[aria-pressed="true"] span { color: inherit; opacity: 0.7; }
+
+/* check-yourself questions */
+details { border-top: 1px solid var(--line); padding: 0.9rem 0; }
+details:last-of-type { border-bottom: 1px solid var(--line); margin-bottom: 1.1rem; }
+summary { cursor: pointer; list-style: none; font-weight: 600; display: flex; gap: 0.6rem; }
+summary::-webkit-details-marker { display: none; }
+summary::before { content: "+"; font: 500 1.1rem/1.45 var(--sans); color: var(--muted); width: 0.8rem; flex: none; }
+details[open] summary::before { content: "\2212"; }
+details p { margin: 0.6rem 0 0 1.4rem; }
+
+.callout { border-left: 3px solid var(--ink); padding: 0.1rem 0 0.1rem 1.1rem; margin: 1.75rem 0; font-size: 1.1rem; }
+.sources { font: 14.5px/1.6 var(--sans); color: var(--muted); }
+
+/* data: tables and a stat row for reports; .scroll lets a wide table or figure scroll sideways */
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; margin: 0 0 1.1rem; font: 14.5px/1.45 var(--sans); font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--line); }
+th:not(:first-child), td:not(:first-child) { text-align: right; }
+th { color: var(--muted); font-weight: 600; }
+tr:last-child td { border-bottom: 0; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: 0.75rem; margin: 1.75rem 0; }
+.stats > * { background: var(--panel); padding: 0.8rem 1rem; }
+.stats strong { display: block; font: 600 clamp(1.3rem, 5vw, 1.65rem)/1.2 var(--serif); font-variant-numeric: tabular-nums; }
+.stats span { font: 13.5px/1.4 var(--sans); color: var(--muted); }
+
+/* display math scrolls sideways instead of widening a phone page */
+.katex-display { overflow-x: auto; overflow-y: hidden; padding: 0.2rem 0; }
+
+/* controls for interactive figures */
+input[type="range"] { width: 100%; min-height: 40px; margin: 0; accent-color: var(--ink); }
+output { font: 600 14.5px/1.4 var(--sans); font-variant-numeric: tabular-nums; }
+
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
