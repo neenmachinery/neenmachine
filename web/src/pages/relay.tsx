@@ -190,7 +190,10 @@ function AccessDialog({ relay, action, close }: { relay: Relay; action: 'enroll'
     return () => controller.abort()
   }, [])
   const enrollment = action === 'enroll'
-  return <Dialog open onOpenChange={close} busy={relay.busy} className="relay-dialog"
+  // A revoke removes its opener from the panel; focus then goes to the panel, which now shows the result.
+  const [opener] = useState(() => document.activeElement)
+  const finalFocus = () => opener instanceof HTMLElement && opener.isConnected ? opener : document.querySelector<HTMLElement>('.relay .detail-panel') ?? false
+  return <Dialog open onOpenChange={close} busy={relay.busy} className="relay-dialog" finalFocus={finalFocus}
     title={enrollment ? 'add machine' : `revoke ${action.label}?`} intent={enrollment ? 'default' : 'danger'}
     description={enrollment ? 'create a one-time token. run the enrollment command on the new machine.' : action.name === 'machines'
       ? 'this ends the machine credential and makes its joins stale. this cannot be undone.' : 'this token will no longer enroll a machine.'}>

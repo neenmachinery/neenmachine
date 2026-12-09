@@ -122,6 +122,7 @@ export function Publication({ command, onClose, onSaved }: {
   const checkRef = useFocusWhen<HTMLButtonElement>(write.error instanceof UnknownWrite)
   const missing = !!replace && !!query.data && !server
   const uncertainServer = conflict && !!replace && query.isError
+  const refreshRef = useFocusWhen<HTMLButtonElement>(uncertainServer)
   const blocked = !online || write.isPending || stale || missing || unknown || uncertainServer
 
   function submit(event: FormEvent<HTMLFormElement>, saved: (page: PublishedPage) => void) {
@@ -159,7 +160,7 @@ export function Publication({ command, onClose, onSaved }: {
         {missing && <p role="alert">this page is no longer published. the replacement draft was not saved to the server.</p>}
         {((write.error && !sourceError) || unknown) && <div className="form-error" role="alert">
           <p>{sentence(unknown ? 'status unknown. check published pages before retrying.' : conflict ? `server conflict: ${write.error?.message}` : write.error?.message ?? '')} your draft is kept.</p>
-          {uncertainServer ? <button type="button" className="button" onClick={() => void query.refetch()}>retry page refresh</button> : (conflict || unknown) && <p>{server ? <>current published page: {server.title}, updated <Time iso={server.updated_at} />.</>
+          {uncertainServer ? <button ref={refreshRef} type="button" className="button" onClick={() => void query.refetch()}>retry page refresh</button> : (conflict || unknown) && <p>{server ? <>current published page: {server.title}, updated <Time iso={server.updated_at} />.</>
             : 'the publication list shows server content, not this draft.'}</p>}
           {unknown && <button ref={checkRef} type="button" className="button" onClick={() => { write.reset(); edit({ awaitingResult: false }) }}>i checked published pages</button>}
         </div>}

@@ -284,9 +284,9 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
       <div role="alert"><strong>changes overlap. your draft is kept.</strong><Revisions changes={view.conflict} /></div>
       <div className="board-actions">
         {view.deletedConflict && <p><code>{view.deletedConflict}</code> was deleted</p>}
-        <Button busy={view.saving} onClick={() => session.recover('current')}>use current board</Button>
-        <Button busy={view.saving} disabled={!!view.deletedConflict || view.transport !== 'live'} onClick={() => session.recover('retry')}>retry my changes</Button>
-        <Button busy={view.saving} title="discard unsaved board changes" onClick={() => session.recover('reload')}>reload and discard draft</Button>
+        <Button compact busy={view.saving} onClick={() => session.recover('current')}>use current board</Button>
+        <Button compact busy={view.saving} disabled={!!view.deletedConflict || view.transport !== 'live'} onClick={() => session.recover('retry')}>retry my changes</Button>
+        <Button compact busy={view.saving} title="discard unsaved board changes" onClick={() => session.recover('reload')}>reload and discard draft</Button>
       </div>
     </section> : (view.issue || view.transport === 'resync' || view.transport === 'disconnected') && <section className="board-recovery"><p role="alert">{view.issue ?? 'live updates disconnected; draft stays here'}</p><div className="board-actions">{view.transport === 'resync' || view.transport === 'disconnected' ? <button className="button" onClick={session.reconnect}>reconnect</button> : view.dirty ? <button className="button" onClick={session.retry}>retry</button> : <button className="button" data-prevent-outside-click={blockedNotice ? true : undefined} ref={blockedNotice ? dismissButton : undefined} tabIndex={blockedNotice ? 0 : undefined} onClick={blockedNotice ? dismissBlockedNotice : session.dismiss}>dismiss</button>}</div></section>}
     <div className="board-notices" ref={setNotices} />

@@ -193,9 +193,9 @@ h2 { margin: 2rem 0 .75rem; font-size: 15px; font-weight: 600; }
 .button.primary { border-color: transparent; background: var(--accent); color: var(--on-accent); }
 .button.ghost { border-color: transparent; background: none; color: var(--muted); }
 @media (hover: hover) {
-  .button:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--line-strong); }
-  .button.ghost:hover:not(:disabled) { border-color: transparent; color: var(--fg); }
-  .button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, black); }
+  .button:hover:not(:disabled, [aria-disabled='true']) { background: var(--bg-hover); border-color: var(--line-strong); }
+  .button.ghost:hover:not(:disabled, [aria-disabled='true']) { border-color: transparent; color: var(--fg); }
+  .button.primary:hover:not(:disabled, [aria-disabled='true']) { background: color-mix(in srgb, var(--accent) 88%, black); }
 }
 .button:is(:disabled, [aria-disabled='true']) { opacity: .55; cursor: default; }
 .input { padding: 0 8px; }
@@ -627,6 +627,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .curl-help var { color: var(--muted); }
 .form-error { margin: 0; color: var(--red); font-size: 12px; }
 .form-error:empty { display: none; }
+/* Focus lands on an error to read it, not to act on it: no control ring around the text. */
+.form-error:focus { outline: none; }
 
 .button.filter-clear { padding: 0 6px; font-weight: 400; }
 /* Menu rows share a growing target and reserve space for icons/selection outside the text. */

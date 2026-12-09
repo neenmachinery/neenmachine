@@ -461,7 +461,7 @@ function NewFolder({ parent, onCreated, disabled }: { parent: string; onCreated:
       <label htmlFor="new-folder-name">folder name</label>
       <NameInput id="new-folder-name" invalid={!!error} describedBy="new-folder-error" />
       <p id="new-folder-error" className="form-error" role="alert">{error}</p>
-      <Button type="submit" className="primary" busy={busy} disabled={disabled}>{busy ? 'creating…' : 'create folder'}</Button>
+      <Button compact type="submit" className="primary" busy={busy} disabled={disabled}>{busy ? 'creating…' : 'create folder'}</Button>
     </form>
   )
 }

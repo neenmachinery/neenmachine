@@ -91,8 +91,10 @@ const file = { id: 'ux-file', name: 'ux.txt', kind: 'text', mime: 'text/plain', 
   raw_url: '/artifacts/api/files/ux-file/raw', download_url: '/artifacts/api/files/ux-file/raw?download=1' }
 const trashed = { id: hex(3), root_type: 'file', root_id: file.id, name: file.name, kind: 'text', deleted_at: now, path: [], folders: 0, files: 1, size: 3 }
 const published = { id: 'ux-page', title: 'ux page', url: 'https://pages.invalid/ux/', updated_at: now, size: 1, file_count: 1,
-  subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null }
+  subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null,
+  last_opened_at: null, done_at: null }
 const machine = { id: hex(4), slug: 'laptop', created_at: now, revoked_at: null }
+const token = { id: hex(20), created_at: now, expires_at: future }
 const message = (n) => ({ id: hex(10 + n), from: 'laptop/ux/a', to: 'desk/ux/b', from_session_id: hex(5), to_session_id: hex(6), kind: 'info',
   title: `message ${n}`, body: '', in_reply_to: null, created_at: at(n), expires_at: future, delivery_state: 'acknowledged', acknowledged_at: at(n) })
 const writeFixtures = {
@@ -112,6 +114,7 @@ const writeFixtures = {
   '/board/api/boards': { items: [], total: 0, limit: 50, offset: 0 },
   '/board/api/trash': { items: [{ id: hex(8), title: 'ux board', deleted_at: now, purge_at: future }], total: 1, offset: 0 },
   '/relay/api/admin/machines': { items: [machine], next_cursor: null },
+  '/relay/api/admin/enrollment-tokens': { items: [token], next_cursor: null },
   '/relay/api/admin/joins': { items: [], next_cursor: null },
   '/relay/api/admin/messages': { items: [message(0), message(1)], next_cursor: '5' },
 }
@@ -125,6 +128,12 @@ const publish = { name: 'pages publish', path: '/pages', open: async (page) => {
   await page.locator('input[type=file]').setInputFiles({ name: 'ux.html', mimeType: 'text/html', buffer: Buffer.from('<title>ux</title>') })
   await press('continue')(page)
 }, button: 'publish page', write: 'POST /artifacts/api/pages', status: 503, reply: { detail: 'unavailable' } }
+// A save pressed within a few ms of opening the ticket form (faster than a person) can show an idle save button while
+// its request runs; not covered here. The pause stands in for the time a person takes to reach a field.
+const editTicket = async (page) => {
+  await press('edit')(page)
+  await page.waitForTimeout(300)
+}
 const revoke = { name: 'pages revoke', path: '/pages/ux-page', open: menu('page actions', 'revoke…'), button: 'revoke page', write: 'DELETE /artifacts/api/pages/ux-page', reply: null }
 const writes = [
   { name: 'tasks archive', path: `/tasks?view=projects&id=${key}`, button: 'archive', write: `PATCH /tasks/api/projects/${key}`, reply: { ...uxProject, archived: true, version: 2 } },
@@ -133,6 +142,12 @@ const writes = [
   { name: 'tasks project save', path: `/tasks?view=projects&id=${key}`, open: press('edit'), button: 'save', write: `PATCH /tasks/api/projects/${key}`, reply: { ...uxProject, version: 2 } },
   { name: 'tasks project save from field', path: `/tasks?view=projects&id=${key}`, open: press('edit'), from: 'name', button: 'save',
     write: `PATCH /tasks/api/projects/${key}`, reply: { ...uxProject, version: 2 } },
+  // Ticket edit saves through its own mutation, not the form write helper. A conflict keeps the form open.
+  { name: 'tasks ticket save from title 409', path: '/tasks?view=tickets&id=UX-1', open: editTicket, from: 'title', button: 'save',
+    write: 'PATCH /tasks/api/tickets/UX-1', status: 409, reply: { detail: 'ticket changed' } },
+  // A save closes the form (NM-83 owns focus after that), so only the busy state is checked.
+  { name: 'tasks ticket save from description', path: '/tasks?view=tickets&id=UX-1', open: editTicket, from: /^description/, key: 'ControlOrMeta+Enter',
+    button: 'save', write: 'PATCH /tasks/api/tickets/UX-1', reply: { ...ticket, title: 'ux ticket', version: 2 }, leaves: true },
   { name: 'tasks ticket trash', path: '/tasks?view=tickets&id=UX-1', button: 'move to trash', write: 'DELETE /tasks/api/tickets/UX-1',
     reply: { id: hex(7), root_id: ticket.id, root_type: 'ticket', key: 'UX-1', title: ticket.title, project: ticket.project, deleted_at: now, counts: { arcs: 0, tickets: 0, docs: 0 } } },
   { name: 'tasks project trash', path: `/tasks?view=projects&id=${key}`, open: press('move to trash'), button: `move ${key} to trash`,
@@ -160,8 +175,13 @@ const writes = [
     reply: { id: hex(8), title: 'ux board', revision: 0, updated_at: now }, leaves: true },
   { name: 'board trash purge', path: '/board/trash', open: press('delete ux board permanently'), button: 'delete permanently',
     write: `DELETE /board/api/trash/${hex(8)}`, reply: {} },
-  { name: 'relay revoke', path: `/relay?view=machines&id=m-${machine.id}`, open: press('revoke machine…'), button: 'confirm revoke',
-    write: `DELETE /relay/api/admin/machines/${machine.id}`, reply: { ok: true } },
+  // `after`: the lists the server returns once the write is done. A revoke removes its own opener from the panel.
+  { name: 'relay revoke machine', path: `/relay?view=machines&id=m-${machine.id}`, open: press('revoke machine…'), button: 'confirm revoke',
+    write: `DELETE /relay/api/admin/machines/${machine.id}`, reply: { ok: true },
+    after: { '/relay/api/admin/machines': { items: [{ ...machine, revoked_at: now }], next_cursor: null } } },
+  { name: 'relay revoke token', path: `/relay?view=machines&id=t-${token.id}`, open: press('revoke token…'), button: 'confirm revoke',
+    write: `DELETE /relay/api/admin/enrollment-tokens/${token.id}`, reply: { ok: true },
+    after: { '/relay/api/admin/enrollment-tokens': { items: [], next_cursor: null } } },
   { name: 'relay enroll', path: '/relay?view=machines', open: press('add machine'), fill: ['machine name', 'desk'], button: 'create token',
     write: 'POST /relay/api/admin/enrollment-tokens', reply: { id: hex(9), created_at: now, expires_at: future, token: 'x'.repeat(43) } },
   // The chat loads older messages as its start shows; the failed load leaves a retry there.
@@ -176,6 +196,7 @@ async function pressWrite(browser, engine, viewport, row) {
   const label = `${engine} ${viewport.width} ${row.name}`
   let failed = !row.fail
   let sent = 0
+  let written = false
   let release
   const held = new Promise(resolve => { release = resolve })
   await page.route('**/api/**', async route => {
@@ -188,10 +209,11 @@ async function pressWrite(browser, engine, viewport, row) {
       }
       sent++
       await held
+      written = true
       return route.fulfill({ status: row.status ?? 200, json: row.reply })
     }
     if (request.method() !== 'GET') return route.abort()
-    return route.fulfill({ json: writeFixtures[`${url.pathname}?folder=${url.searchParams.get('folder')}`] ?? writeFixtures[url.pathname] ?? {} })
+    return route.fulfill({ json: (written && row.after?.[url.pathname]) || writeFixtures[`${url.pathname}?folder=${url.searchParams.get('folder')}`] || writeFixtures[url.pathname] || {} })
   })
   const focus = () => page.evaluate(async () => {
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
@@ -203,7 +225,7 @@ async function pressWrite(browser, engine, viewport, row) {
     await row.open?.(page)
     if (row.fill) await page.getByLabel(row.fill[0], { exact: true }).fill(row.fill[1])
     await (row.from ? page.getByLabel(row.from, { exact: typeof row.from === 'string' }) : page.getByRole('button', { name: row.button, exact: true })).focus()
-    await page.keyboard.press('Enter')
+    await page.keyboard.press(row.key ?? 'Enter')
     for (let wait = 0; !sent && wait < 100; wait++) await page.waitForTimeout(50)
     const busy = await focus()
     if (busy !== 'BUTTON busy') failures.push(`${label} busy: expected the busy button, got ${busy}`)

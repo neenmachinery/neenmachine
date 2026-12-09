@@ -10,8 +10,10 @@ const classes = (...names: (string | undefined)[]) => names.filter(Boolean).join
 
 // `busy`: the button is working (loading, refreshing, retrying). It stays focusable and ignores presses, because a
 // `disabled` button drops keyboard focus to the page. Use `disabled` only for an action that is not available.
-export const Button = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement> & { busy?: boolean }>(function Button({ className, type = 'button', busy, onClick, ...props }, ref) {
-  return <button {...props} ref={ref} type={type} className={classes('button', className)} data-ui="button"
+// `compact`: the plain `.button` control height (28px on a desktop), for a row of plain `.button` siblings; without it,
+// the primitive's pointer target height.
+export const Button = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement> & { busy?: boolean; compact?: boolean }>(function Button({ className, type = 'button', busy, compact, onClick, ...props }, ref) {
+  return <button {...props} ref={ref} type={type} className={classes('button', className)} data-ui={compact ? undefined : 'button'}
     aria-disabled={busy || props['aria-disabled']} onClick={busy ? (event) => event.preventDefault() : onClick} />
 })
 
