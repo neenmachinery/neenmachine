@@ -227,6 +227,7 @@ export function DismissLayer({ of: Backdrop }: { of: typeof BaseSelect.Backdrop 
 // option a few px away, which would pick it. They are dropped, up to the tap's click, unless they hit the layer itself;
 // a dropped click still closes the list, as a tap on the layer does. A press with no click (a cancelled touch, a swipe,
 // a right-click) ends at the next press, its cancel or a key, so it never eats the user's next click or key activation.
+// The cancel end covers a click with no press or key after a cancelled touch, such as an assistive-tech activation.
 const tapEvents = ['mousedown', 'mouseup', 'click']
 const endEvents = ['pointerdown', 'pointercancel', 'keydown']
 function swallowTap() {
