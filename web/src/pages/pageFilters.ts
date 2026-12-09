@@ -10,9 +10,34 @@ export const pageStatuses = ['unread', 'reading', 'done'] as const
 export type PageStatus = typeof pageStatuses[number]
 export const pageStatus = (page: PublishedPage): PageStatus => page.done_at ? 'done' : page.last_opened_at ? 'reading' : 'unread'
 
-// The Continue shelf: up to three pages being read, last opened first.
+// The Continue shelf: up to three pages being read, last opened first, with only the last opened part of a series
+// (stepping through a series opens each part; the series card already leads there).
 export const continueShelf = (library: PublishedPage[]) => library.filter(page => pageStatus(page) === 'reading')
-  .sort((a, b) => b.last_opened_at!.localeCompare(a.last_opened_at!)).slice(0, 3)
+  .sort((a, b) => b.last_opened_at!.localeCompare(a.last_opened_at!))
+  .filter((page, at, reading) => !page.series || reading.findIndex(other => other.series?.slug === page.series!.slug) === at).slice(0, 3)
+
+// A series: the live pages that share a page.json series slug, by position. A revoked page has left the library, so
+// part numbers count only live parts and previous and next skip it.
+const inSeriesOrder = (a: PublishedPage, b: PublishedPage) => a.series!.position - b.series!.position || a.id.localeCompare(b.id)
+export const seriesParts = (library: PublishedPage[], slug: string) => library.filter(page => page.series?.slug === slug).sort(inSeriesOrder)
+
+// A series' one title, wherever it shows or is searched: its lowest-position live part's, as parts may disagree.
+export const seriesTitle = (parts: PublishedPage[]) => parts[0].series!.title
+const seriesTitles = (library: PublishedPage[]) => {
+  const titles = new Map<string, string>()
+  for (const page of library.filter(page => page.series).sort(inSeriesOrder)) if (!titles.has(page.series!.slug)) titles.set(page.series!.slug, page.series!.title)
+  return titles
+}
+
+// The Series shelf: one entry per series with at least two live parts, in library order (a series where its newest
+// part is). It opens the first part not done, or the first part once all are done.
+export type SeriesEntry = { slug: string; title: string; parts: PublishedPage[]; done: number; next: PublishedPage }
+export const seriesShelf = (library: PublishedPage[]): SeriesEntry[] =>
+  [...new Set(library.flatMap(page => page.series ? [page.series.slug] : []))].map(slug => seriesParts(library, slug))
+    .filter(parts => parts.length >= 2).map(parts => ({
+      slug: parts[0].series!.slug, title: seriesTitle(parts), parts,
+      done: parts.filter(page => page.done_at).length, next: parts.find(page => !page.done_at) ?? parts[0],
+    }))
 
 export type PageFilters = {
   kind: PageKind | ''
@@ -29,9 +54,10 @@ export type PageFilters = {
   statusMenu: FilterChoice[]
 }
 
-const matchesSearch = (page: PublishedPage, query: string) => {
+// A search matches a page's title, subtitle, tags, or its series' title, so a series' name finds all its parts.
+const matchesSearch = (page: PublishedPage, query: string, series: string) => {
   const needle = query.trim().toLowerCase()
-  return [page.title, page.subtitle ?? '', ...page.tags].some(text => text.toLowerCase().includes(needle))
+  return [page.title, page.subtitle ?? '', ...page.tags, series].some(text => text.toLowerCase().includes(needle))
 }
 
 // The options come from the whole library in a fixed order, so choosing a filter or typing a search never adds,
@@ -43,7 +69,8 @@ export function pageFilters(library: PublishedPage[], { query, kind: kindParam, 
   const kind = libraryKinds.length >= 2 ? libraryKinds.find(value => value === kindParam.toLowerCase()) ?? '' : ''
   const tag = tagParam.trim().toLowerCase()
   const status = pageStatuses.find(value => value === statusParam.toLowerCase()) ?? ''
-  const searched = library.filter(page => matchesSearch(page, query))
+  const titles = seriesTitles(library)
+  const searched = library.filter(page => matchesSearch(page, query, page.series ? titles.get(page.series.slug)! : ''))
   const ofKind = (page: PublishedPage, value = kind) => !value || page.kind === value
   const withTag = (page: PublishedPage, value = tag) => !value || page.tags.includes(value)
   const inStatus = (page: PublishedPage, value = status) => !value || pageStatus(page) === value

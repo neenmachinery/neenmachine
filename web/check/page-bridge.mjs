@@ -1,5 +1,6 @@
 // nm-bridge isolation check: the built app and the real artifacts service behind a scratch Caddy gateway, so every page
-// response carries the real pages isolation headers (CSP sandbox, frame-ancestors). Chromium and WebKit.
+// response carries the real pages isolation headers (CSP sandbox, frame-ancestors). Chromium and WebKit. It also steps
+// through a series in the reader, where each part is a new frame.
 // Needs caddy, uv, zip, ffmpeg, and a build: bun run build && node check/page-bridge.mjs
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -72,8 +73,9 @@ const kit = '<link rel="stylesheet" href="/_kit/v1/nm-page.css"><script defer sr
 const sections = ['s1', 's2', 's3'].map(id => `<section id="${id}"><h2>${id}</h2><button id="b-${id}">${id}</button><p style="height:1400px">${id}</p></section>`).join('')
 const toc = '<nav class="toc"><a href="#s1">s1</a> <a href="#s2">s2</a> <a href="#s3">s3</a></nav>'
 // In-page links the kit must handle without a fragment navigation: to the top, a malformed escape, a same-document
-// relative URL, an image-map area, SVG and xlink.
+// relative URL, an image-map area, SVG and xlink, a native control, and an element inside a closed details.
 const links = '<p><a id="l-hash" href="#">hash</a> <a id="l-top" href="#top">top</a> <a id="l-bad" href="#100%">bad</a> ' +
+  '<a id="l-control" href="#b-s2">control</a> <a id="l-inside" href="#inside">inside</a> ' +
   '<a id="l-rel" href="./#s3">rel</a> <img id="l-map" src="map.svg" width="40" height="20" usemap="#m" alt="map">' +
   '<map name="m"><area id="l-area" shape="rect" coords="0,0,40,20" href="#s2" alt="area"></map> ' +
   '<svg width="160" height="20"><a id="l-svg" href="#s2"><text x="0" y="15">svg</text></a><a id="l-xlink" xlink:href="#s3"><text x="60" y="15">xlink</text></a></svg></p>'
@@ -131,7 +133,8 @@ addEventListener('load', () => {
 })
 </script>`
 const fixtures = {
-  kit: `<!doctype html><title>kit</title>${kit}<main class="page">${toc}${links}<video id="v" src="clip.mp4" muted playsinline controls preload="metadata"></video>${sections}</main>`,
+  kit: `<!doctype html><title>kit</title>${kit}<main class="page">${toc}${links}<video id="v" src="clip.mp4" muted playsinline controls preload="metadata"></video>${sections}` +
+    '<details id="dt"><summary>answer</summary><p id="inside">inside</p></details></main>',
   other: `<!doctype html><title>other</title>${kit}${shared('other', '')}<main class="page">${toc}${sections}</main>`,
   hostile: `<!doctype html><title>hostile</title>${hostile}<main><p>hostile</p></main>`,
   // A page whose own script uses the names the kit once declared at the top level.
@@ -143,10 +146,11 @@ document.documentElement.dataset.own = [BRIDGE_ID, restoreMedia, reportMedia, ty
   plain: `<!doctype html><title>plain</title><main class="page">${toc}<video id="v" src="clip.mp4" muted></video>${sections}</main>`,
 }
 
-async function publish(name, html) {
+async function publish(name, html, manifest) {
   const dir = join(root, 'bundles', name)
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'index.html'), html)
+  if (manifest) writeFileSync(join(dir, 'page.json'), JSON.stringify({ schema: 1, ...manifest }))
   copyFileSync(join(root, 'clip.mp4'), join(dir, 'clip.mp4'))
   writeFileSync(join(dir, 'map.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20"/></svg>')
   execFileSync('zip', ['-qr', `../${name}.zip`, '.'], { cwd: dir })
@@ -171,6 +175,8 @@ try {
   // A navigating page: the same script, pointed at `other` (another token) or at a reload of itself.
   ids.navOther = await publish('navOther', fixtures.other.replace(shared('other', ''), shared('other', ids.other)))
   ids.navReload = await publish('navReload', fixtures.other.replace(shared('other', ''), shared('reload', '')))
+  const parts = []
+  for (const position of [1, 2, 3]) parts.push(await publish(`part${position}`, fixtures.plain, { series: { slug: 'steps', title: 'Steps', position } }))
 
   for (const [engine, type] of Object.entries({ chromium, webkit })) {
     const browser = await type.launch()
@@ -293,6 +299,32 @@ try {
           assert.deepEqual(next, [`b-${id}`, true], `${link}: Tab goes to the first control after the target and the page stays there`)
         }
         await leave()
+      })
+
+      // As native fragment navigation: closed details around the target open, and a native control keeps its Tab order.
+      await step(`${engine}: a link into a closed details opens it and focuses the target in view`, async () => {
+        await open(ids.kit)
+        const frame = await frameOf()
+        await frame.locator('#l-inside').click()
+        // The kit's CSS scrolls smoothly: wait for the target to settle in view (on failure the assertion below reports).
+        const inView = () => {
+          const rect = document.getElementById('inside').getBoundingClientRect()
+          return rect.height > 0 && rect.top >= 0 && rect.bottom <= innerHeight
+        }
+        await frame.waitForFunction(inView, null, { timeout: 3000 }).catch(() => {})
+        const inside = [...await frame.evaluate(() => [document.getElementById('dt').open, document.activeElement?.id]), await frame.evaluate(inView)]
+        await leave()
+        assert.deepEqual(inside, [true, 'inside', true], 'the details opened and its target is in view with focus')
+      })
+
+      await step(`${engine}: a link to a button focuses it and keeps it in the Tab order`, async () => {
+        await open(ids.kit)
+        const frame = await frameOf()
+        await frame.locator('#l-control').click()
+        await frame.waitForFunction(() => Math.abs(document.getElementById('b-s2').getBoundingClientRect().top) < 60)
+        const control = await frame.evaluate(() => [document.activeElement?.id, document.getElementById('b-s2').tabIndex])
+        await leave()
+        assert.deepEqual(control, ['b-s2', 0], 'the button has focus and stays in the Tab order')
       })
 
       // The kit adds no global names: a page's own script may use any of them, and both still run.
@@ -425,6 +457,26 @@ try {
         await page.waitForTimeout(1500)
         assert.equal(progressWrites().length, before)
         assert.equal(await progress(ids.plain), null)
+      })
+      // A series step keeps focus on the step control used (on the other one at the series' end), so Enter steps again
+      // and never lands on back to pages.
+      await step(`${engine}: Enter on a series step keeps focus on a step control, so Enter steps again`, async () => {
+        const focusAfter = async (id, expected) => {
+          await page.waitForURL(`${APP}/pages/${id}`)
+          const deadline = Date.now() + 3000
+          let label
+          while ((label = await page.evaluate(() => document.activeElement?.getAttribute('aria-label'))) !== expected && Date.now() < deadline) await page.waitForTimeout(100)
+          assert.equal(label, expected, `focus after the step to ${id}`)
+        }
+        await open(parts[0])
+        await page.getByRole('link', { name: 'next part: part2' }).focus()
+        await page.keyboard.press('Enter')
+        await focusAfter(parts[1], 'next part: part3')
+        await page.keyboard.press('Enter')
+        await focusAfter(parts[2], 'previous part: part2')
+        await page.keyboard.press('Enter')
+        await focusAfter(parts[1], 'previous part: part1')
+        await leave()
       })
       await step(`${engine}: a frame's fragment survives a 302 without one, as /p/ -> /s/ needs`, async () => {
         await page.goto(`${redirects}/host`)

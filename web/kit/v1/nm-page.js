@@ -103,11 +103,18 @@
     const target = linkTarget(fragment)
     if (target === 'top') return scrollTo(0, 0)
     if (!target) return
+    // Like native fragment navigation, open the closed `details` around the target first.
+    for (let d = target.closest('details:not([open])'); d; d = d.parentElement?.closest('details:not([open])')) d.open = true
     target.scrollIntoView()
     // Like a native anchor, the next Tab goes on from the target: focus moves there, with a ring only for a keyboard
     // activation (detail 0). A pointer click asks for no ring: WebKit shows one for any script focus otherwise.
-    if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1')
-    target.focus({ preventScroll: true, focusVisible: event.detail === 0 })
+    // A natively focusable target (input, button, link, video) keeps its Tab order: tabindex only when focus did not land.
+    const focus = { preventScroll: true, focusVisible: event.detail === 0 }
+    target.focus(focus)
+    if (document.activeElement !== target && !target.hasAttribute('tabindex')) {
+      target.setAttribute('tabindex', '-1')
+      target.focus(focus)
+    }
   })
 
   // The bridge: returns the restored section (or null) and the section reporter the TOC calls.

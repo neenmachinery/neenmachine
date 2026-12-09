@@ -378,6 +378,8 @@ class PagePublisher:
             raise InvalidBundle(f"{MANIFEST_NAME}: {exc}") from None
         if "tags" in fields:
             fields["tags_json"] = json.dumps(fields.pop("tags"))
+        if series := fields.pop("series", None):
+            fields |= {f"series_{key}": value for key, value in series.items()}
         if cover := fields.pop("cover", None):
             if cover not in digests:
                 raise InvalidBundle(

@@ -295,21 +295,36 @@ def test_main_schema_upgrades_and_previous_release_runs_on_new_schema(tmp_path):
         publisher = PagePublisher(Storage(db, tmp_path / "blobs"))
         assert publisher.get(old["id"])["kind"] is None
         assert publisher.get(old["id"])["done_at"] is None
+        assert publisher.get(old["id"])["series_slug"] is None
         page = publisher.create(
             bundle(
                 ("index.html", b"new"),
-                ("page.json", b'{"schema": 1, "kind": "report", "tags": ["a"]}'),
+                (
+                    "page.json",
+                    (
+                        b'{"schema": 1, "kind": "report", "tags": ["a"],'
+                        b' "series": {"slug": "la", "title": "LA", "position": 3}}'
+                    ),
+                ),
             ),
             None,
         )
-        assert (page["title"], page["kind"], page["tags_json"]) == (
-            "site",
-            "report",
-            '["a"]',
-        )
-        # The previous release's named-column write and read still work.
+        assert tuple(
+            page[key]
+            for key in (
+                "title",
+                "kind",
+                "tags_json",
+                "series_slug",
+                "series_title",
+                "series_position",
+            )
+        ) == ("site", "report", '["a"]', "la", "LA", 3)
+        # The previous release's named-column write and read still work: the
+        # series columns are nullable, so a snapshot without them stays valid.
         db.execute(
-            "INSERT INTO page_snapshots (id, token, created_at) VALUES ('s', 't', 'now')"
+            """INSERT INTO page_snapshots (id, token, created_at, kind, tags_json)
+               VALUES ('s', 't', 'now', 'report', '[]')"""
         )
         db.execute(
             """INSERT INTO pages (id, title, current_snapshot_id, created_at, updated_at)

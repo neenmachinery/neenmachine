@@ -92,7 +92,7 @@ const file = { id: 'ux-file', name: 'ux.txt', kind: 'text', mime: 'text/plain', 
 const trashed = { id: hex(3), root_type: 'file', root_id: file.id, name: file.name, kind: 'text', deleted_at: now, path: [], folders: 0, files: 1, size: 3 }
 const published = { id: 'ux-page', title: 'ux page', url: 'https://pages.invalid/ux/', updated_at: now, size: 1, file_count: 1,
   subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null,
-  last_opened_at: null, done_at: null }
+  last_opened_at: null, done_at: null, progress: null, series: null }
 const machine = { id: hex(4), slug: 'laptop', created_at: now, revoked_at: null }
 const token = { id: hex(20), created_at: now, expires_at: future }
 const message = (n) => ({ id: hex(10 + n), from: 'laptop/ux/a', to: 'desk/ux/b', from_session_id: hex(5), to_session_id: hex(6), kind: 'info',

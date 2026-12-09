@@ -47,7 +47,18 @@ MAX_TAGS = 12
 TAG_PATTERN = r"^[a-z0-9][a-z0-9-]{0,31}$"
 MAX_TEXT_CHARS = {"title": 200, "subtitle": 300, "author": 100, "source_ticket": 64}
 MAX_INTEGERS = {"duration_sec": 24 * 60 * 60, "reading_time_min": 600}
-MANIFEST_KEYS = ("schema", *MAX_TEXT_CHARS, "kind", "cover", "tags", *MAX_INTEGERS)
+SERIES_KEYS = ("slug", "title", "position")
+SERIES_SLUG_PATTERN = r"^[a-z0-9][a-z0-9-]{0,63}$"
+MAX_SERIES_POSITION = 999
+MANIFEST_KEYS = (
+    "schema",
+    *MAX_TEXT_CHARS,
+    "kind",
+    "cover",
+    "tags",
+    *MAX_INTEGERS,
+    "series",
+)
 SNIFF_BYTES = 64
 _BASE = re.compile(rb"<base(?=[\t\n\f\r />])", re.IGNORECASE)
 
@@ -419,6 +430,22 @@ def _text(key, value, limit):
     return value
 
 
+def _series(series):
+    if not isinstance(series, dict) or set(series) != set(SERIES_KEYS):
+        raise ManifestError(
+            f"series must be an object with exactly {', '.join(SERIES_KEYS)}"
+        )
+    slug, position = series["slug"], series["position"]
+    if not isinstance(slug, str) or not re.fullmatch(SERIES_SLUG_PATTERN, slug):
+        raise ManifestError(f"series slug must match {SERIES_SLUG_PATTERN}")
+    if type(position) is not int or not 1 <= position <= MAX_SERIES_POSITION:
+        raise ManifestError(
+            f"series position must be an integer from 1 to {MAX_SERIES_POSITION}"
+        )
+    title = _text("series title", series["title"], MAX_TEXT_CHARS["title"])
+    return {"slug": slug, "title": title, "position": position}
+
+
 def parse_manifest(raw):
     if len(raw) > MAX_MANIFEST_BYTES:
         raise ManifestError(f"file exceeds {MAX_MANIFEST_BYTES} bytes")
@@ -475,6 +502,8 @@ def parse_manifest(raw):
             if type(value) is not int or not 0 <= value <= limit:
                 raise ManifestError(f"{key} must be an integer from 0 to {limit}")
             fields[key] = value
+    if "series" in data:
+        fields["series"] = _series(data["series"])
     return fields
 
 
@@ -698,6 +727,16 @@ def ref_problem(files, source, tag, attrs, url):
         return (
             "error",
             f"{url!r} is missing from the bundle{expected}; add the file or fix the path",
+        )
+    # The reader opens the page at its directory URL, so naming index.html is another URL: a frame load.
+    if (
+        tag in {"a", "area"}
+        and source == target == "index.html"
+        and parts.path.rsplit("/", 1)[-1] == "index.html"
+    ):
+        return (
+            "warning",
+            f"{url!r} reloads the page frame, which stops resume in the reader; link to {'#' + (parts.fragment or 'top')!r} instead",
         )
     return None
 

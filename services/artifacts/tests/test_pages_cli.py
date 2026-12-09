@@ -49,6 +49,9 @@ def test_mirrored_constants_match_the_server():
         "MAX_INTEGERS",
         "MANIFEST_KEYS",
         "SNIFF_BYTES",
+        "SERIES_KEYS",
+        "SERIES_SLUG_PATTERN",
+        "MAX_SERIES_POSITION",
     ):
         assert getattr(cli, name) == getattr(manifest, name), name
     assert (cli._BASE.pattern, cli._BASE.flags) == (
@@ -119,6 +122,22 @@ MANIFESTS = [
     _manifest(duration_sec=True),
     _manifest(duration_sec=1.0),
     _manifest(extra=1),
+    _manifest(series={"slug": "linear-algebra", "title": " LA ", "position": 1}),
+    _manifest(series={"slug": "a" * 64, "title": "x" * 200, "position": 999}),
+    _manifest(series={"slug": "a" * 65, "title": "t", "position": 1}),
+    _manifest(series={"slug": "Linear", "title": "t", "position": 1}),
+    _manifest(series={"slug": "-a", "title": "t", "position": 1}),
+    _manifest(series={"slug": 1, "title": "t", "position": 1}),
+    _manifest(series={"slug": "a", "title": "", "position": 1}),
+    _manifest(series={"slug": "a", "title": "x" * 201, "position": 1}),
+    _manifest(series={"slug": "a", "title": 1, "position": 1}),
+    _manifest(series={"slug": "a", "title": "t", "position": 0}),
+    _manifest(series={"slug": "a", "title": "t", "position": 1000}),
+    _manifest(series={"slug": "a", "title": "t", "position": 1.0}),
+    _manifest(series={"slug": "a", "title": "t", "position": True}),
+    _manifest(series={"slug": "a", "title": "t", "position": 1, "x": 1}),
+    _manifest(series={"slug": "a", "title": "t"}),
+    _manifest(series=["a"]),
     b'{"schema": 2}',
     b'{"schema": true}',
     b"{}",
@@ -338,6 +357,24 @@ def test_check_accepts_links_that_load_and_warns_on_popups(lesson):
     )
     assert errors(lesson) == []
     assert [w for w in problems(lesson, "warning") if "target=" in w]
+
+
+def test_check_warns_on_links_to_the_page_through_its_file_name(lesson):
+    index = lesson / "index.html"
+    index.write_text(
+        index.read_text().replace(
+            "</main>",
+            '<a href="#a">a</a><a href="./#b">b</a><a href="index.html#c">c</a>'
+            '<map name="m"><area href="./index.html#d"></map></main>',
+        )
+    )
+    assert errors(lesson) == []
+    assert [
+        w for w in problems(lesson, "warning") if "reloads the page frame" in w
+    ] == [
+        "'index.html#c' reloads the page frame, which stops resume in the reader; link to '#c' instead",
+        "'./index.html#d' reloads the page frame, which stops resume in the reader; link to '#d' instead",
+    ]
 
 
 def test_check_mirrors_server_path_rules_for_directories_and_zips(lesson, tmp_path):
