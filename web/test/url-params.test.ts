@@ -1,6 +1,8 @@
 import { expect, test } from 'bun:test'
-import type { Location } from 'react-router'
-import { type ParamChanges, planWrite, type Snapshot, type Unwritten } from '../src/urlParams'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { createMemoryRouter, type Location, RouterProvider } from 'react-router'
+import { attachRouter, type ParamChanges, planWrite, type Snapshot, type Unwritten, useUrlSearch } from '../src/urlParams'
 
 const at = (href: string, key: string, state: unknown = null): Location => {
   const url = new URL(href, 'http://x.invalid')
@@ -48,9 +50,48 @@ test("a write during the owner's own pending write builds on it, and is a push i
   expect(plan(pushed, { status: 'todo' })?.push).toBe(true)
 })
 
+test("a write folded into the owner's pending push keeps that push's state", () => {
+  const pushed = { ...idle, pending: at('/artifacts?folder=f2', 'k2', { finderPath: ['f1', 'f2'] }), own: { href: '/artifacts?folder=f2', push: true } }
+  expect(plan(pushed, { q: 'a' })).toEqual({ to: '/artifacts?folder=f2&q=a', push: true, state: { finderPath: ['f1', 'f2'] } })
+})
+
 test('a write that does not name q carries the typed search, dropping the params the box drops unless it sets them (NM-163)', () => {
   const box = { text: 'ticket', drop: ['id', 'tab'] }
   expect(plan(idle, { id: 'A-2' }, { push: true }, box)?.to).toBe('/tasks?view=active&id=A-2&q=ticket')
   expect(plan(idle, { status: 'todo' }, {}, box)?.to).toBe('/tasks?view=active&status=todo&q=ticket')
   expect(plan(idle, { q: 'other' }, {}, box)?.to).toBe('/tasks?view=active&id=A-1&q=other')
+})
+
+test("a commit the owner did not write resets the box to the URL's q and cancels its timer", async () => {
+  // Just enough DOM for react-dom to mount a page that renders nothing.
+  const listen = { addEventListener() {}, removeEventListener() {} }
+  const doc: Record<string, unknown> = { nodeType: 9, ...listen }
+  const container = { nodeType: 1, nodeName: 'DIV', tagName: 'DIV', ownerDocument: doc, ...listen }
+  doc.documentElement = container
+  let shown = ''
+  let type = (_: string) => {}
+  function Page() {
+    ;[shown, type] = useUrlSearch({ drop: ['id'] })
+    return null
+  }
+  const router = createMemoryRouter([{ path: '/tasks', Component: Page }], { initialEntries: ['/tasks?q=a'] })
+  const saved = { window: globalThis.window, act: Reflect.get(globalThis, 'IS_REACT_ACT_ENVIRONMENT') }
+  doc.defaultView = { event: undefined, document: doc, HTMLIFrameElement: class {}, history: { get state() { return { key: router.state.location.key } } } }
+  Object.assign(globalThis, { window: doc.defaultView, IS_REACT_ACT_ENVIRONMENT: true })
+  const root = createRoot(container as unknown as Element)
+  try {
+    attachRouter(router)
+    await act(async () => root.render(createElement(RouterProvider, { router })))
+    await act(async () => type('abc'))
+    expect(shown).toBe('abc')
+    // A link to the same page: the box shows its q, and the typed text (with its drop of id) is never written.
+    await act(async () => { await router.navigate('/tasks?q=zz&id=7') })
+    expect(shown).toBe('zz')
+    await act(() => new Promise((resolve) => setTimeout(resolve, 400)))
+    expect(router.state.location.search).toBe('?q=zz&id=7')
+  } finally {
+    await act(async () => root.unmount())
+    router.dispose()
+    Object.assign(globalThis, { window: saved.window, IS_REACT_ACT_ENVIRONMENT: saved.act })
+  }
 })

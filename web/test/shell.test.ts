@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import { agentUrl, paletteOptions, ticketKey } from '../src/AppShell'
+import { paletteOptions, ticketKey } from '../src/AppShell'
 import { boardBlockedChords, shortcuts, type Shortcut } from '../src/shortcuts'
 import { shellQuote } from '../src/pages/artifactCommands'
 
@@ -12,9 +12,11 @@ test('shellQuote makes any filename one inert shell word', () => {
   }
 })
 
-test('the agent link keeps the protocol and host and moves to Serve port 8443', () => {
-  expect(agentUrl(new URL('https://box.example.ts.net/tasks?x=1'))).toBe('https://box.example.ts.net:8443/')
-  expect(agentUrl(new URL('http://127.0.0.1:8080/'))).toBe('http://127.0.0.1:8443/')
+test('the nav lists one agent page at the internal route', async () => {
+  const source = await Bun.file(new URL('../src/main.tsx', import.meta.url)).text()
+  const pages = /const pages: Page\[\] = \[([\s\S]*?)\n\]/.exec(source)?.[1] ?? ''
+  const agentPaths = [...pages.matchAll(/\{ path: '([^']+)', name: 'agent'/g)].map((match) => match[1])
+  expect(agentPaths).toEqual(['/agent'])
 })
 
 const pages = [{ path: '/', name: 'home', icon: 'home' }, { path: '/activity', name: 'activity', icon: 'activity' }, { path: '/artifacts', name: 'artifacts', icon: 'artifacts' }, { path: '/health', name: 'machine health', icon: 'health' }, { path: '/relay', name: 'relay', icon: 'relay' }]

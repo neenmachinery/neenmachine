@@ -8,6 +8,7 @@ members = [
     "neenmachine-core",
     "neenmachine-platform",
     "neenmachine-service-activity",
+    "neenmachine-service-agent",
     "neenmachine-service-artifacts",
     "neenmachine-service-board",
     "neenmachine-service-relay",
@@ -176,6 +177,7 @@ dependencies = [
     { name = "neenmachine-core" },
     { name = "neenmachine-platform" },
     { name = "neenmachine-service-activity" },
+    { name = "neenmachine-service-agent" },
     { name = "neenmachine-service-artifacts" },
     { name = "neenmachine-service-board" },
     { name = "neenmachine-service-relay" },
@@ -196,6 +198,7 @@ requires-dist = [
     { name = "neenmachine-core", editable = "core" },
     { name = "neenmachine-platform", editable = "platform" },
     { name = "neenmachine-service-activity", editable = "services/activity" },
+    { name = "neenmachine-service-agent", editable = "services/agent" },
     { name = "neenmachine-service-artifacts", editable = "services/artifacts" },
     { name = "neenmachine-service-board", editable = "services/board" },
     { name = "neenmachine-service-relay", editable = "services/relay" },
@@ -245,6 +248,17 @@ requires-dist = [
 name = "neenmachine-service-activity"
 version = "0.1.0"
 source = { editable = "services/activity" }
+dependencies = [
+    { name = "neenmachine-core" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "neenmachine-core", editable = "core" }]
+
+[[package]]
+name = "neenmachine-service-agent"
+version = "0.1.0"
+source = { editable = "services/agent" }
 dependencies = [
     { name = "neenmachine-core" },
 ]

@@ -13,12 +13,14 @@ import { type DataRouter, type Location, useLocation, useNavigation, useSearchPa
 //   selectRow(params, id)           the changes that open row `id` (or close with null), dropping the old row's `tab`.
 //
 // Rules, so two writers can never undo each other:
-// - A write lands only on the entry the user sees: none while a Back/Forward or a navigation the owner did not start
-//   is pending (it resolves null). A Back drops the text not yet written, with the entry it was typed on.
-// - Writes compose: a write while the owner's own write is pending builds on it, and is a push if either is.
+// - A write lands only on the entry the user sees: any param write (a filter, a row click, j/k, a search) is refused,
+//   resolving null, while a Back/Forward or a navigation the owner did not start is pending. A Back drops the text not
+//   yet written, with the entry it was typed on.
+// - Writes compose: a write while the owner's own write is pending builds on it, is a push if either is, and keeps
+//   that write's state (such as Finder's `finderPath`) unless `how.state` is given.
 // - A write that does not name `q` carries the box's unwritten text with it (so a row click keeps the search); a write
 //   that names `q` sets the box. Any commit the owner did not write (Back, Forward, a link) resets the box to its q.
-// - A replace keeps the entry's state unless `how.state` is given; a push carries only `how.state`. A push to the
+// - A replace keeps the entry's state unless `how.state` is given; a new push carries only `how.state`. A push to the
 //   URL already shown is a replace.
 //
 // Not param writes, so not owned here: a link or `navigate()` to a complete URL (another page, or a same-page URL built
@@ -75,7 +77,7 @@ export function planWrite({ entry, location, pending, own }: Snapshot, changes: 
   }
   const to = hrefOf({ pathname: at.pathname, search: applyChanges(new URLSearchParams(at.search), all).toString() })
   const push = !!(how.push || mine?.push) && to !== hrefOf(location)
-  return { to, push, state: 'state' in how ? how.state : push ? undefined : at.state }
+  return { to, push, state: 'state' in how ? how.state : push && !mine?.push ? undefined : at.state }
 }
 
 // Once, in main.tsx, right after the router is made.
