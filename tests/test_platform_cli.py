@@ -7,12 +7,15 @@ from unittest.mock import Mock, call
 
 import pytest
 from nm_core import config
+from nm_core.agent import APPROVALS_ENV, approval_mode
 from nm_core.manifest import Manifest
 from nm_platform import cli
 
 
 def test_agents_operations_match_cli(monkeypatch):
     instructions = (cli.REPO / "AGENTS.md").read_text(encoding="utf-8")
+    monkeypatch.delenv(APPROVALS_ENV, raising=False)
+    assert f"`{APPROVALS_ENV}` defaults to `{approval_mode()}`" in instructions
     assert "origin/dev" not in instructions and "against `dev`" not in instructions, (
         "use main for deploys and PRs in AGENTS.md"
     )

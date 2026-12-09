@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from nm_core.db import connect, transaction
 
-from .approvals import SCHEMA, audit, views
+from .approvals import SCHEMA, audit, initialize_audit, views
 
 
 def now():
@@ -75,6 +75,7 @@ class _Database:
 
             db.executescript(SCHEMA)
             with transaction(db, write=True):
+                initialize_audit(db)
                 if not any(
                     row[1] == "archived_at"
                     for row in db.execute("PRAGMA table_info(conversations)")

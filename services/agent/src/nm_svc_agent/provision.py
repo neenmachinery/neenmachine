@@ -5,6 +5,7 @@ import json
 import sys
 from pathlib import Path
 
+from nm_core.agent import approval_mode
 from nm_core.manifest import LOOPBACK
 
 from .mutations import MUTATIONS
@@ -39,12 +40,19 @@ DENY = [
 
 
 def settings(port):
-    allow = json.dumps([f"nm__{name}" for name in TOOLS])
-    ask = json.dumps([f"nm__{name}" for name in MUTATIONS])
-    offered = json.dumps([f"nm__{name}" for name in TOOLS | MUTATIONS])
-    deny = json.dumps(DENY)
+    enforce = approval_mode() == "ask"
+    offered = [f"nm__{name}" for name in TOOLS | MUTATIONS]
+    allow = [f"nm__{name}" for name in TOOLS] if enforce else offered
+    ask = [f"nm__{name}" for name in MUTATIONS] if enforce else []
+    # At this pin the registry checks `tools` before approval, denying unlisted
+    # calls. Hello's approval default is only ask/allow; never enable yolo.
     return {
-        "settings.toml": f"enforce_approvals = true\ntools = {offered}\ndisallowed_tools = {deny}\n\n[approval]\nallow = {allow}\nask = {ask}\ndeny = {deny}\n",
+        "settings.toml": (
+            f"enforce_approvals = {json.dumps(enforce)}\nyolo = false\n"
+            f"tools = {json.dumps(offered)}\ndisallowed_tools = {json.dumps(DENY)}\n"
+            f"\n[approval]\nallow = {json.dumps(allow)}\nask = {json.dumps(ask)}\n"
+            f"deny = {json.dumps(DENY)}\n"
+        ),
         "mcp.json": json.dumps(
             {
                 "servers": {
@@ -61,10 +69,13 @@ def settings(port):
 def main():
     command, value = sys.argv[1:]
     if command == "settings":
-        result = settings(int(value))
+        try:
+            result = settings(int(value))
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from None
     elif command == "probe":
         try:
-            asyncio.run(probe(Path(value)))
+            asyncio.run(probe(Path(value), approval_mode()))
             result = True
         except Rejected, Unavailable, TimeoutError:
             result = False
