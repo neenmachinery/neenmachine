@@ -280,6 +280,9 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         const request = route.request()
         const url = new URL(request.url())
         const boardPresence = spec.style === boardHistoryStyle && (request.method() === 'POST' && url.pathname === `/board/api/boards/${id}/presence` || ['PATCH', 'DELETE'].includes(request.method()) && url.pathname === `/board/api/boards/${id}/presence/gate`)
+        // The page reader records an open: its one write, answered with the page.
+        const readerOpen = request.method() === 'PATCH' && url.pathname.startsWith('/artifacts/api/pages/') && request.postData() === '{"opened":true}'
+        if (readerOpen) return route.fulfill({ json: fixtures['/artifacts/api/pages'].find(row => url.pathname.endsWith(`/${row.id}`)) })
         if (!boardPresence && !['GET', 'HEAD'].includes(request.method())) {
           errors.push(`unexpected mutation blocked: ${request.method()} ${url.pathname}`)
           return route.abort()

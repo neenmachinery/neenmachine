@@ -191,7 +191,7 @@ export function Component() {
         <ul>{shelf.map(page => <li key={page.id}>
           <Link to={pageLink(page.id)} onClick={event => read(event, page.id)}><Glyph name={page.kind ?? 'page'} />
             <span className="row-title" title={page.title}>{page.title}</span>
-            <span className="page-meta">opened <Ago iso={page.last_opened_at!} /></span></Link>
+            <span className="page-meta"><span>opened <Ago iso={page.last_opened_at!} /></span></span></Link>
         </li>)}</ul>
       </section>}
       {!!items.length && (view === 'cards'

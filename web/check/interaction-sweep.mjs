@@ -104,6 +104,10 @@ async function installFixture(page, fixture) {
     const url = new URL(request.url())
     if (url.origin !== new URL(base).origin) return route.continue()
     if (url.pathname === '/ux-fixture-page.html') return route.fulfill({ contentType: 'text/html', body: '<p>fixture</p>' })
+    // The page reader records an open: its one write, answered with the page.
+    if (request.method() === 'PATCH' && url.pathname === `/artifacts/api/pages/${publishedPage.id}` && request.postData() === '{"opened":true}') {
+      return route.fulfill({ json: publishedPage })
+    }
     if (!(url.pathname in fixture.responses)) {
       assert.ok(!url.pathname.includes('/api/') && url.pathname !== '/api/services', `missing fixture for ${url.pathname}`)
       return route.continue()
