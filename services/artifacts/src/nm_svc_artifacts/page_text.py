@@ -11,7 +11,10 @@ _LOG = logging.getLogger(__name__)
 MAX_READ_BYTES = 2 * 1024**2  # index.html, and all .vtt files together
 MAX_BODY_CHARS = 256 * 1024
 MAX_CAPTION_CHARS = 256 * 1024
-GROUP_CHARS = 240  # consecutive cues join into one search row until it holds this many
+# Consecutive cues join into one search row until it holds GROUP_CHARS, or until a cue starts
+# GROUP_SECONDS after the row's first cue, so a hit's time is never far before its words.
+GROUP_CHARS = 240
+GROUP_SECONDS = 30
 MAX_SECONDS = 86400
 MAX_TERMS = 12
 # snippet() wraps hits in these; clean() removes them from indexed text so a page cannot forge one.
@@ -80,7 +83,7 @@ def captions(files: list[bytes]) -> list[tuple[int, str]]:
         for raw in files:
             text = raw.decode("utf-8-sig", errors="replace")
             text = text.replace("\r\n", "\n").replace("\r", "\n")
-            at, cues = None, []
+            at, cues = 0, []
             for block in _BLANK_LINE.split(text):
                 lines = block.strip("\n").split("\n")
                 if lines[0].split(maxsplit=1)[:1] in (["NOTE"], ["STYLE"], ["REGION"]):
@@ -95,14 +98,18 @@ def captions(files: list[bytes]) -> list[tuple[int, str]]:
                 cue = cue[: MAX_CAPTION_CHARS - total]
                 if not cue:
                     continue
-                if at is None:
-                    hours, minutes, seconds = _TIMING.match(lines[timed]).groups()
-                    at = int(hours or 0) * 3600 + int(minutes) * 60 + int(seconds)
+                hours, minutes, seconds = _TIMING.match(lines[timed]).groups()
+                start = int(hours or 0) * 3600 + int(minutes) * 60 + int(seconds)
+                if cues and start - at > GROUP_SECONDS:
+                    groups.append((min(at, MAX_SECONDS), " ".join(cues)))
+                    cues = []
+                if not cues:
+                    at = start
                 cues.append(cue)
                 total += len(cue)
                 if total >= MAX_CAPTION_CHARS or sum(map(len, cues)) >= GROUP_CHARS:
                     groups.append((min(at, MAX_SECONDS), " ".join(cues)))
-                    at, cues = None, []
+                    cues = []
                 if total >= MAX_CAPTION_CHARS:
                     return groups
             if cues:

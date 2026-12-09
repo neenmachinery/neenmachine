@@ -69,7 +69,10 @@ VTT = (
 
 
 def test_captions_parse_cues_and_skip_other_blocks():
-    assert captions([VTT.encode()]) == [(1, "Hello & welcome second cue here later")]
+    assert captions([VTT.encode()]) == [
+        (1, "Hello & welcome second cue here"),
+        (3723, "later"),
+    ]
 
 
 def test_captions_group_until_the_group_is_long_and_start_at_its_first_cue():
@@ -80,6 +83,13 @@ def test_captions_group_until_the_group_is_long_and_start_at_its_first_cue():
     assert captions([vtt.encode()]) == [
         (0, " ".join([cue] * 3)),
         (3, " ".join([cue] * 3)),
+    ]
+    # A cue long after the group's first one starts a new group.
+    assert captions(
+        [b"00:01.000 --> 00:02.000\nearly\n\n00:40.000 --> 00:41.000\nlate"]
+    ) == [
+        (1, "early"),
+        (40, "late"),
     ]
     # A second file starts its own group.
     assert captions(
