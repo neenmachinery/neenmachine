@@ -1686,3 +1686,22 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   /* A tap shows the row's own state (picked or not), not a lingering tap highlight. */
   .tasks-tickets .list-column { -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
 }
+
+/* Agent uses the relay's transcript primitives, with a composer in place of the list. */
+.content > main.agent { display: flex; flex-direction: column; max-width: none; height: 100%; padding: 0; }
+.agent .page-header { flex: none; }
+.agent-status, .agent-title { color: var(--muted); }
+.agent-thread { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.agent-title { flex: none; min-width: 0; margin: 0; padding: 10px var(--gutter); border-bottom: 1px solid var(--line-soft);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-wrap: nowrap; }
+.agent .chat-bubbles, .agent-form { max-width: 52rem; }
+.agent .chat-text { font-size: 14px; }
+.agent-empty { margin: auto; padding-inline: var(--gutter); text-align: center; }
+.agent-form { box-sizing: border-box; width: 100%; margin-inline: auto; padding: 12px var(--gutter) max(12px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line-soft); display: grid; gap: 8px; }
+.agent-compose, .agent-delivery { display: flex; gap: 8px; align-items: center; }
+.agent-compose { align-items: end; }
+.agent-compose > textarea.input { flex: 1; min-width: 0; font-size: 16px; resize: none; }
+.agent-delivery { flex-wrap: wrap; color: var(--muted); }
+.chat-bubble .agent-delivery { margin-top: 8px; }
+.agent-error { margin: 0; overflow-wrap: anywhere; }
