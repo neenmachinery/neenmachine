@@ -230,7 +230,7 @@ async function cell(context, origin, escaped, state, phone) {
   const upload = target(shell, 'button', 'upload')
   // Under 360px the upload button keeps only its icon and accessible name (style.css, .artifacts-browser .artifact-upload).
   const narrow = page.viewportSize().width < 360
-  assert.ok((await upload.boundingBox()).width >= 44, 'upload keeps a 44px target')
+  assert.ok((await upload.boundingBox()).width >= (phone ? 44 : 40), 'upload meets the pointer target')
   assert.equal(await upload.getByText('upload', { exact: true }).isVisible(), !narrow, 'upload label shows from 360px')
   if (phone) {
     await shell.getByText('this folder is empty', { exact: true }).waitFor()
@@ -272,7 +272,8 @@ async function cell(context, origin, escaped, state, phone) {
   const menu = page.getByRole('menu', { name: 'file actions', exact: true })
   for (const control of ['download', 'publish page', 'move to folder', 'move to trash'].map((label) => target(menu, 'menuitem', label))) {
     await control.waitFor()
-    assert.ok((await control.boundingBox()).height >= 44, 'action row is at least 44px')
+    // primitives.css: 40px rows for a fine pointer, 44px for a coarse one.
+    assert.ok((await control.boundingBox()).height >= (phone ? 44 : 40), 'action row meets the pointer target')
   }
   state.step = 'close actions'
   await page.keyboard.press('Escape')
