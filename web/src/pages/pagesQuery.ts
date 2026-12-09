@@ -1,9 +1,9 @@
-import { keepPreviousData, onlineManager, queryOptions, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { onlineManager, queryOptions, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { isWriteRefusal, UnknownWrite } from '../api'
 import { store, stored } from '../storage'
 import { ArtifactRefusal } from './artifactCommands'
 import { useArtifactsOnline } from './artifactsQuery'
-import { listPages, publishPage, searchPages, revokePage, setPageState, type PageSource, type PageStateChange, type PublishedPage } from './pagesApi'
+import { listPages, publishPage, searchPages, revokePage, setPageState, type PageHit, type PageSource, type PageStateChange, type PublishedPage } from './pagesApi'
 
 const pages = queryOptions({
   queryKey: ['pages'],
@@ -15,12 +15,21 @@ const pages = queryOptions({
   refetchOnReconnect: 'always',
 })
 
-// The text search for the URL q, from 2 characters. Its own key root: the list's cancel and refresh must not reach it.
-// The last answer stays shown while the next q loads; a newer q's answer always wins.
-export const usePageSearch = (q: string) => useQuery({
-  queryKey: ['pages-search', q.trim()], queryFn: ({ signal }) => searchPages(q.trim(), signal), enabled: q.trim().length >= 2,
-  staleTime: 15_000, retry: false, placeholderData: keepPreviousData,
-})
+// The text search for the q the local filter shows now (the trimmed search box), from 2 characters. A request runs
+// once the URL has that q (the box, 250 ms later); a saved answer for this q shows at once. Another q's answer never
+// shows, so a click can never open it. Its own key root: the list's cancel and refresh must not reach it.
+// `waiting`: no answer for this q yet. `offline`: none, and no connection to get one.
+export type TextSearch = { state: 'off' | 'waiting' | 'offline' | 'failed' | 'answer'; hits: PageHit[]; retry: () => Promise<unknown>; retrying: boolean }
+export function useTextSearch(box: string, url: string): TextSearch {
+  const q = box.trim()
+  const online = useArtifactsOnline()
+  const query = useQuery({
+    queryKey: ['pages-search', q], queryFn: ({ signal }) => searchPages(q, signal), enabled: q.length >= 2 && q === url.trim(),
+    staleTime: 15_000, gcTime: 10 * 60_000, retry: false,
+  })
+  const state = q.length < 2 ? 'off' : query.data ? 'answer' : query.isError ? 'failed' : online ? 'waiting' : 'offline'
+  return { state, hits: state === 'answer' ? query.data! : [], retry: query.refetch, retrying: query.isFetching }
+}
 
 export const pagesOffline = 'offline. reconnect to publish, replace, or revoke a page.'
 

@@ -1,4 +1,4 @@
-import { type MouseEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { Link, replace, type LoaderFunctionArgs, useLocation, useNavigate, useSearchParams } from 'react-router'
 import { openDialog } from '../Dialog'
@@ -10,7 +10,7 @@ import { continueShelf, type FilterChoice, pageFilters, type SeriesEntry, series
 import { Publication } from './pagePublication'
 import { keptPublication } from './publicationDraft'
 import { pageLink, type PageMatch, type PublishedPage } from './pagesApi'
-import { libraryFocus, pagesOffline, readerState, usePages, usePageSearch, type LibraryState } from './pagesQuery'
+import { libraryFocus, pagesOffline, readerState, usePages, useTextSearch, type LibraryState, type TextSearch } from './pagesQuery'
 // The reader's styles come with the library, so a tap before the idle prefetch finishes does not wait on them.
 import './pageReader.css'
 
@@ -123,6 +123,43 @@ function SeriesShelf({ series, view, read }: { series: SeriesEntry[]; view: View
   </section>
 }
 
+// The card in the next grid row up or down, nearest to this one's left edge. The local results and the text hits are
+// separate grids, so each group keeps its own columns.
+function nextRow(rows: HTMLElement[], from: HTMLElement, direction: 1 | -1) {
+  const box = from.getBoundingClientRect()
+  const beyond = rows.map(row => ({ row, rect: row.getBoundingClientRect() })).filter(({ rect }) => (rect.top - box.top) * direction > 1)
+  if (!beyond.length) return from
+  const edge = direction > 0 ? Math.min(...beyond.map(({ rect }) => rect.top)) : Math.max(...beyond.map(({ rect }) => rect.top))
+  return beyond.filter(({ rect }) => Math.abs(rect.top - edge) <= 1)
+    .reduce((best, item) => Math.abs(item.rect.left - box.left) < Math.abs(best.rect.left - box.left) ? item : best).row
+}
+
+type Shown = { page: PublishedPage; match?: PageMatch }[]
+
+// The text search's part of a search, under the local results: its hits, each with the snippet it matched on, or why
+// there are none for this query. `others`: the local search found pages.
+function TextHits({ text, hits, others, results }: { text: TextSearch; hits: Shown; others: boolean; results: (shown: Shown) => ReactNode }) {
+  const section = useRef<HTMLElement>(null)
+  const retried = useRef(false)
+  // The retry button goes once a retry works: focus goes on to the first hit, else stays in this section. Not when
+  // focus has moved on meanwhile (typing a new search).
+  useEffect(() => {
+    if (!retried.current || text.state === 'failed') return
+    retried.current = false
+    if (document.activeElement === document.body) focusLanding(section.current!.querySelector<HTMLElement>('a[data-id]') ?? section.current!)
+  }, [text.state])
+  return <section ref={section} tabIndex={-1} className="pages-text" aria-labelledby={hits.length ? 'pages-text-title' : undefined}
+    aria-label={hits.length ? undefined : 'in page text'} aria-busy={text.state === 'waiting' || undefined}>
+    {!!hits.length && <><h2 id="pages-text-title" className="pages-all-title">in page text</h2>{results(hits)}</>}
+    {text.state === 'offline' && <p className="pages-text-note" role="status">text search needs a connection.</p>}
+    {text.state === 'failed' && <div className="pages-text-note" role="alert"><p>could not search page text.</p>
+      <Button busy={text.retrying} onClick={() => { retried.current = true; void text.retry() }}>retry text search</Button></div>}
+    {/* Shown only when the answer is slow, so a quick one does not flash it. */}
+    {text.state === 'waiting' && <p className="pages-text-note pages-text-wait" role="status">searching page text…</p>}
+    {text.state === 'answer' && !hits.length && others && <p className="pages-text-note">no other matches in page text.</p>}
+  </section>
+}
+
 export function Component() {
   const navigate = useNavigate()
   const location = useLocation()
@@ -141,16 +178,9 @@ export function Component() {
   const { query, online } = usePages()
   const library = query.data ?? []
   const filterParams = { query: search, kind: params.get('kind') ?? '', tag: params.get('tag') ?? '', status: params.get('status') ?? '' }
-  const { items, kind, tag, status, kinds, tagMenu, statusMenu } = pageFilters(library, filterParams)
-  // The server's text search runs on the URL q (the box, 250 ms later). Its hits show under the local results, never
-  // among them: only pages the local search did not find that pass the other filters, as the library has them.
-  const text = usePageSearch(params.get('q') ?? '')
-  const local = new Set(items.map(page => page.id))
-  const filtered = new Map(pageFilters(library, { ...filterParams, query: '' }).items.map(page => [page.id, page]))
-  const textOn = text.isEnabled && !!library.length
-  const hits = textOn ? (text.data ?? []).flatMap(hit => !local.has(hit.id) && filtered.has(hit.id) ? [{ page: filtered.get(hit.id)!, match: hit.match }] : []) : []
-  // Until the answer for this q is in, `no pages match` would be a guess.
-  const textWaits = textOn && online && !text.isError && (text.isPending || text.isPlaceholderData)
+  // The server's text search for the box's query. Its hits show under the local results, never among them.
+  const text = useTextSearch(search, params.get('q') ?? '')
+  const { items, hits, kind, tag, status, kinds, tagMenu, statusMenu } = pageFilters(library, filterParams, text.hits)
   const found = items.length + hits.length
 
   const narrowed = !!(search.trim() || kind || tag || status)
@@ -183,16 +213,21 @@ export function Component() {
 
   // Back from the reader lands on the page that was open, or on the heading when it was revoked. After the shell's
   // heading focus (a layout effect), so this wins. A reload keeps the state: a palette opened during the load keeps focus.
+  // A text hit's row waits for this query's answer. Lands once per page: a later answer does not take focus back.
   const loaded = !!query.data
+  const landed = useRef<string>(undefined)
   useEffect(() => {
-    if (!loaded || !focus || holdsFocus()) return
+    if (!loaded || !focus || landed.current === focus) return
     const row = list.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(focus)}"]`)
+    if (!row && text.state === 'waiting') return
+    landed.current = focus
+    if (holdsFocus()) return
     if (row) row.focus()
     else {
       const heading = document.querySelector<HTMLElement>('main.pages h1')
       if (heading) focusLanding(heading)
     }
-  }, [loaded, focus])
+  }, [loaded, focus, text.state])
 
   // Touch has no hover prefetch: load the reader once the library is idle, so a first tap opens it at once. Safari has no requestIdleCallback.
   useEffect(() => {
@@ -213,12 +248,13 @@ export function Component() {
       const rows = [...list.current?.querySelectorAll<HTMLElement>('a[data-id]') ?? []]
       if (!rows.length) return
       const grid = !!list.current?.querySelector(':scope > .page-cards, :scope > .pages-text > .page-cards')
-      const columns = grid ? rows.filter(row => row.offsetTop === rows[0].offsetTop).length : 1
-      const step = ({ j: 1, k: -1, ArrowDown: columns, ArrowUp: -columns, ...(grid && { ArrowRight: 1, ArrowLeft: -1 }) } as Record<string, number>)[event.key]
+      const step = ({ j: 1, k: -1, ArrowDown: 1, ArrowUp: -1, ...(grid && { ArrowRight: 1, ArrowLeft: -1 }) } as Record<string, number>)[event.key]
       if (!step) return
       event.preventDefault()
       const at = rows.indexOf(document.activeElement as HTMLElement)
-      rows[at < 0 ? 0 : Math.min(Math.max(at + step, 0), rows.length - 1)].focus()
+      if (at < 0) rows[0].focus()
+      else if (grid && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) nextRow(rows, rows[at], step as 1 | -1).focus()
+      else rows[Math.min(Math.max(at + step, 0), rows.length - 1)].focus()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
@@ -240,7 +276,7 @@ export function Component() {
   }
   const open = (page: PublishedPage) => ({ to: pageLink(page.id), 'data-id': page.id, onClick: (event: MouseEvent<HTMLAnchorElement>) => read(event, page.id) })
   // The library's pages as cards or rows; a text hit shows its snippet in place of the subtitle.
-  const results = (shown: { page: PublishedPage; match?: PageMatch }[]) => view === 'cards'
+  const results = (shown: Shown) => view === 'cards'
     ? <ul className="page-cards">{shown.map(({ page, match }) => <li key={page.id}>
       <Link {...open(page)} className="page-card">
         <Cover key={page.cover_url} page={page} />
@@ -291,15 +327,7 @@ export function Component() {
       {!narrowed && !!series.length && <SeriesShelf series={series} view={view} read={read} />}
       {shelved && !!items.length && <h2 className="pages-all-title">all pages</h2>}
       {!!items.length && results(items.map(page => ({ page })))}
-      {textOn && <section className="pages-text" aria-labelledby={hits.length ? 'pages-text-title' : undefined} aria-busy={textWaits || undefined}>
-        {!!hits.length && <><h2 id="pages-text-title" className="pages-all-title">in page text</h2>{results(hits)}</>}
-        {!online && !text.data && <p className="pages-text-note" role="status">text search needs a connection.</p>}
-        {text.isError && <div className="pages-text-note" role="alert"><p>could not search page text.</p>
-          <Button disabled={!online} busy={text.isFetching} onClick={() => void text.refetch()}>retry text search</Button></div>}
-        {/* Shown only when the answer is slow, so a quick one does not flash it. */}
-        {textWaits && !hits.length && <p className="pages-text-note pages-text-wait" role="status">searching page text…</p>}
-        {text.isSuccess && !text.isPlaceholderData && !hits.length && !!items.length && <p className="pages-text-note">no other matches in page text.</p>}
-      </section>}
+      {text.state !== 'off' && !!library.length && <TextHits text={text} hits={hits} others={!!items.length} results={results} />}
       {query.isPending && online && <>
         <span className="sr-only" role="status">loading pages…</span>
         <ul className={`page-skeleton ${view === 'cards' ? 'page-cards' : 'rows page-rows'}`} aria-hidden="true">
@@ -309,7 +337,7 @@ export function Component() {
         </ul>
       </>}
       {!query.data?.length && query.data && <div className="empty-state"><p>no published pages yet. publish from an artifact, a folder, or an HTML or ZIP file.</p>{publishButton}</div>}
-      {!!query.data?.length && !found && !textWaits && <div className="empty-state"><p>no pages match{search.trim() && ` “${search.trim()}”`}{(kind || tag) && (search.trim() ? ' with these filters' : ' these filters')}.</p>
+      {!!query.data?.length && !found && (text.state === 'off' || text.state === 'answer') && <div className="empty-state"><p>no pages match{search.trim() && ` “${search.trim()}”`}{(kind || tag) && (search.trim() ? ' with these filters' : ' these filters')}.</p>
         <Button onClick={showAll}>show all</Button></div>}
     </div>
     {publishing && <Publication command={{ action: 'publish' }} onClose={() => setPublishing(false)} onSaved={published} />}
