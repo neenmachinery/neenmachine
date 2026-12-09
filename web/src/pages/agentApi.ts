@@ -7,11 +7,16 @@ export const conversationPath = (id: string) => `/conversations/${encodeURICompo
 export type Engine = 'ready' | 'connecting' | 'unavailable'
 export type EngineStatus = { engine: Engine; reason?: string }
 
-export function connectionFailure(step: 'status' | 'list' | 'snapshot' | 'stream', cause: unknown) {
+export function connectionFailureMessage(step: 'status' | 'list' | 'snapshot' | 'stream', cause: unknown) {
   const message = cause instanceof SyntaxError ? 'invalid response JSON'
     : cause instanceof Error ? cause.message : 'unknown error'
-  console.error(`[agent] ${step}: ${message}`)
   return `${step}: ${message}`
+}
+
+export function connectionFailure(step: 'status' | 'list', cause: unknown) {
+  const message = connectionFailureMessage(step, cause)
+  console.error(`[agent] ${message}`)
+  return message
 }
 export type Tool = { call_id: string; name: string; status: 'running' | 'done' | 'error'; summary: string; approval_id?: string | null }
 export type Message = {
