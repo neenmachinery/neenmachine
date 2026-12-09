@@ -1702,6 +1702,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .agent-compose, .agent-delivery { display: flex; gap: 8px; align-items: center; }
 .agent-compose { align-items: end; }
 .agent-compose > textarea.input { flex: 1; min-width: 0; font-size: 16px; resize: none; }
+.agent-compose-hint { display: none; margin: 0; }
+@media (pointer: fine) { .agent-compose-hint { display: block; } }
 .agent-delivery { flex-wrap: wrap; color: var(--muted); }
 .chat-bubble .agent-delivery { margin-top: 8px; }
 .agent-error { margin: 0; overflow-wrap: anywhere; }

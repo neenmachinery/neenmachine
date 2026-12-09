@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Button, PageHeader, StateMessage } from '../ui'
+import { Button, composing, PageHeader, StateMessage } from '../ui'
 import { abortTurn, AgentRefusal, type Delivery, type Engine, latestConversation, type Message, readConversation, readEngine, sendDelivery, type Tool, watchEvents } from './agentApi'
 
 function upsert(messages: Message[], message: Message) {
@@ -126,6 +126,7 @@ export function Component() {
   const ready = engine === 'ready' && id !== undefined && (id === null || connected)
   const canWrite = ready && !running && !sending
   const unresolved = messages.some((message) => message.state === 'delivery_unknown')
+  const blocked = !ready || running || !!failed || unresolved || !draft.trim()
   const failedOnServer = messages.find((message) => failed && message.delivery_id === failed.body.delivery_id)
   const usingTool = tools.some((tool) => tool.status === 'running') || messages.some((message) => message.tool?.status === 'running')
   const status = unavailable ? '' : !ready ? 'reconnecting' : running && usingTool ? 'using tool' : running || sending ? 'thinking' : ''
@@ -202,7 +203,7 @@ export function Component() {
       </div>
       <form className="agent-form" onSubmit={(event) => {
         event.preventDefault()
-        if (!canWrite || failed || unresolved || !draft.trim()) return
+        if (blocked || sending) return
         void deliver({ conversation_id: id ?? null, text: draft.trim(), delivery_id: crypto.randomUUID() })
       }}>
         {unavailable && <div className="agent-delivery"><span role="status">agent unavailable</span>
@@ -218,10 +219,17 @@ export function Component() {
         </div>}
         <label className="sr-only" htmlFor="agent-message">message</label>
         <div className="agent-compose"><textarea id="agent-message" className="input" ref={composer} rows={2} maxLength={8000}
-          placeholder="write a message" disabled={!ready} readOnly={!!failed || sending} value={draft} onChange={(event) => setDraft(event.target.value)} />
+          placeholder="write a message" disabled={!ready} readOnly={!!failed || sending} value={draft} onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || composing(event)
+              || window.matchMedia('(pointer: coarse)').matches) return
+            event.preventDefault()
+            if (!blocked && !sending) event.currentTarget.form?.requestSubmit()
+          }} />
           {running ? <Button busy={aborting} onClick={() => void abort()}>abort</Button> :
-            <Button type="submit" className="primary" disabled={!ready || !!failed || unresolved || !draft.trim()} busy={sending}>send</Button>}
+            <Button type="submit" className="primary" disabled={blocked} busy={sending}>send</Button>}
         </div>
+        <p className="agent-status agent-compose-hint">enter to send, shift+enter for a new line</p>
       </form>
     </section>
   </main>

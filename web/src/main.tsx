@@ -20,6 +20,7 @@ type Page = { path: string; name: string; icon?: IconName; lazy: () => Promise<o
 const home: Page = { path: '/', name: 'home', icon: 'home', shape: 'home', lazy: () => import('./pages/dashboard') }
 const pages: Page[] = [
   { path: '/activity', name: 'activity', icon: 'activity', lazy: () => import('./pages/activity') },
+  { path: '/agent', name: 'agent', icon: 'agent', shape: 'chat', lazy: () => import('./pages/agent') },
   { path: '/artifacts', name: 'artifacts', icon: 'artifacts', shape: 'finder', lazy: () => import('./pages/artifacts') },
   { path: '/board', name: 'board', icon: 'board', lazy: () => import('./pages/boards') },
   { path: '/pages', name: 'pages', icon: 'pages', lazy: () => import('./pages/pages') },
@@ -29,7 +30,6 @@ const pages: Page[] = [
 
 // Detail routes: pages that are not in the nav.
 const details: Page[] = [
-  { path: '/agent', name: 'agent', shape: 'chat', lazy: () => import('./pages/agent') },
   { path: '/artifacts/:id', name: 'artifacts', lazy: () => import('./pages/artifact') },
   { path: '/board/trash', name: 'board trash', lazy: () => import('./pages/boardTrash') },
   { path: '/board/:id', name: 'board', lazy: () => import('./pages/board') },
