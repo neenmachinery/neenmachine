@@ -241,6 +241,21 @@ try {
         assert.deepEqual(progressWrites().slice(before), [{ progress: expected }])
       }
 
+      // WebKit fires the frame's load on an in-page # navigation: the kit must handle the TOC link without navigating.
+      await step(`${engine}: a TOC click followed by a later section report is still stored`, async () => {
+        await fetch(`${api}/${ids.kit}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ progress: { media: {}, section: null } }) })
+        await open(ids.kit)
+        const frame = await frameOf()
+        await frame.locator('nav.toc a[href="#s2"]').click()
+        await frame.waitForFunction(() => Math.abs(document.getElementById('s2').getBoundingClientRect().top) < 60)
+        assert.deepEqual(await frame.evaluate(() => [location.hash, document.activeElement?.id]), ['', 's2'], 'no fragment navigation; focus moves to the target')
+        await page.waitForTimeout(500)
+        await frame.evaluate(() => document.getElementById('s3').scrollIntoView({ behavior: 'instant' }))
+        await page.waitForTimeout(900)
+        const before = await leave()
+        await expectWrite(before, { media: {}, section: 's3' })
+      })
+
       for (const [name, label] of [['navOther', 'navigates its frame to another token'], ['navReload', 'reloads its own token']]) {
         const before = { writes: 0 }
         await step(`${engine}: a page that ${label}: no restore reaches the new document`, async () => {

@@ -4,7 +4,7 @@
 // 3. nm-bridge, only when the neenmachine reader opened the page with `#nm1.<nonce>[.<restore>]`: it removes that
 //    fragment, restores the stored video times (`video[id]`, 2 s earlier, no autoplay) and section, then reports each
 //    `video[id]` time and the TOC section (null above the first one) to the reader. Ids are `[A-Za-z0-9_-]{1,64}`.
-//    Without the fragment it sends nothing.
+//    In the reader, in-page `#` links scroll without navigating. Without the fragment it does none of this.
 
 // The bridge: returns the restored section (or null) and the section reporter the TOC calls.
 const nmBridge = () => {
@@ -64,6 +64,18 @@ const nmBridge = () => {
       for (const type of inputs) addEventListener(type, read, { capture: true, passive: true })
     }
   }
+  // WebKit fires the frame's `load` on every in-page `#` navigation and history step, and the reader stops the bridge
+  // at a second load. So in the reader an in-page link scrolls without navigating: no URL or history change.
+  addEventListener('click', (event) => {
+    const link = event.target instanceof Element && event.target.closest('a[href^="#"]')
+    const target = link && document.getElementById(decodeURIComponent(link.hash.slice(1)))
+    if (!target || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    event.preventDefault()
+    target.scrollIntoView()
+    // Keep a link's keyboard meaning: the next Tab goes on from the target (a pointer click shows no ring: :focus-visible).
+    if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1')
+    target.focus({ preventScroll: true })
+  })
   let reported = section ? section.id : null
   return {
     restored: section,
