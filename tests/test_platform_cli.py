@@ -407,9 +407,20 @@ def test_only_the_deploy_checkout_changes_live_state(
 
     monkeypatch.setattr(cli, "Jobs", jobs)
     monkeypatch.setattr(cli, "create_backup", lambda _: live.append("backup"))
-    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: live.append(a[0][0]))
+
+    def subprocess_run(argv, **kwargs):
+        live.append(argv[0])
+        if command == "agent-relay-enroll":
+            assert kwargs["input"] == "test-enrollment-token"
+            assert kwargs["input"] not in argv
+        return Mock(returncode=0)
+
+    monkeypatch.setattr(cli.subprocess, "run", subprocess_run)
     monkeypatch.setattr(cli.agent_zeta, "login", lambda *_: live.append("login"))
-    extra = ["codex"] if command == "agent-login" else []
+    extra = {
+        "agent-login": ["codex"],
+        "agent-relay-enroll": ["test-enrollment-token"],
+    }.get(command, [])
     monkeypatch.setattr(sys, "argv", ["nm", command, *extra])
 
     cli.main()

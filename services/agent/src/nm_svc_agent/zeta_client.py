@@ -4,13 +4,17 @@ import asyncio
 import json
 import random
 import stat
+import time
+from collections import deque
 from uuid import uuid4
 
 from nm_core.agent import ACCOUNT_PROVIDERS
 from nm_core.db import DatabaseBusy
 
-from .conversations import key, message
-from .tools import TOOLS
+from .approvals import Approvals
+from .conversations import key, message, now
+from .mutations import MUTATIONS, digest, execute
+from .tools import TOOLS, project
 
 FEATURES = (
     "session_mcp_bindings",
@@ -19,6 +23,9 @@ FEATURES = (
     "user_message_delivery_id",
     "multi_controller",
     "approval_reconnect",
+    "approval_history",
+    "approval_restart_reason",
+    "mcp_management_v1",
     "turn_reconnect",
     "resume_attach",
     "session_replay_seq",
@@ -72,6 +79,15 @@ class Client:
             or not isinstance(info.get("instance_id"), str)
         ):
             raise Unavailable("engine capabilities do not match the pin")
+        listing = await self.call("mcp_server_list", scope="effective")
+        if not any(
+            item.get("name") == "nm"
+            and item.get("scope") == "user"
+            and item.get("enabled") is True
+            and item.get("trusted") is True
+            for item in listing.get("data", {}).get("items", [])
+        ):
+            raise Unavailable("trusted agent MCP server is not configured")
         return info["instance_id"]
 
     async def call(self, method, **params):
@@ -171,6 +187,9 @@ DISCONNECTED = (
 )
 
 
+DECISION_STATE = {"approve": "approved", "deny": "denied"}
+
+
 class Problem(Exception):
     def __init__(self, status, code, detail):
         self.status, self.code, self.detail = status, code, detail
@@ -189,9 +208,13 @@ class Engine:
         self.store, self.tools, self.path, self.revision = store, tools, path, revision
         self.provider = provider
         self.lock = asyncio.Lock()
+        self.approvals = Approvals(store, revision)
+        self.tools.mutate = self.mutate
+        self.rate = deque()
         self.client = None
         self.status = self._status("unavailable", "engine not connected")
         self.instance = None
+        self.restarted_turn = False
         self.conversation = self.session = self.stream = self.delivery = None
         self.seq = self.assistant = 0
 
@@ -211,6 +234,7 @@ class Engine:
             await self.store.emit(row["id"], "status", status)
 
     async def run(self):
+        await self.approvals.write(self.approvals.settle)
         pause = 0.25
         while True:
             try:
@@ -237,8 +261,9 @@ class Engine:
             self.conversation = self.session = self.stream = self.delivery = None
             rows = await self.store.rows()
             if rows:
-                row = next((row for row in rows if row["active_delivery"]), rows[0])
-                await self.attach(row["id"], row)
+                row = next((row for row in rows if row["active_delivery"]), None)
+                if row:
+                    await self.attach(row["id"], row)
             await self.set_status("ready")
 
     async def _consume_events(self):
@@ -270,18 +295,29 @@ class Engine:
         self.seq = joined["replay"]["history_seq"]
         self.delivery = row["active_delivery"] if row else None
         self.assistant = 0
+        self.restarted_turn = bool(
+            self.delivery and row["engine_instance"] != self.instance
+        )
         if self.delivery:
-            await self._restore_turn(row, joined)
+            await self._restore_turn(joined)
         return session
 
-    async def _restore_turn(self, row, joined):
+    async def _restore_turn(self, joined):
         outcome = await self.client.call("delivery_status", delivery_id=self.delivery)
         reason = None
         if "delivered" in (outcome.get("status"), outcome.get("outcome")):
             await self.store.confirm(self.delivery)
             reason = await self.replay(joined)
-        if joined["status"]["state"] == "idle":
-            if reason is None and row["engine_instance"] != self.instance:
+        status = joined["status"]
+        pending_approvals = status.get("pending_approvals", [])
+        for pending in pending_approvals:
+            await self._proposal(pending, replay=True)
+            request = pending.get("request_id")
+            if isinstance(request, str) and not pending.get("resolution_pending"):
+                await self._retry_decision(request)
+        # An idle resumed session can still execute a pending tool on approval.
+        if status["state"] == "idle" and not pending_approvals:
+            if self.restarted_turn and reason in (None, "disconnect", "restart"):
                 reason = "restart"
             await self._finish_turn(reason)
 
@@ -324,6 +360,10 @@ class Engine:
                     call = block.get("tool_call", block)
                     calls[call.get("id")] = call
                     await self.tool(call, "running")
+        elif row.get("event") == "approval_request":
+            await self._proposal(row, replay=True)
+        elif row.get("event") == "approval_end":
+            await self._resolution(row)
         elif result := row.get("tool_result"):
             if call := calls.get(result.get("tool_call_id")):
                 await self.tool(call, "error" if result.get("is_error") else "done")
@@ -366,9 +406,171 @@ class Engine:
                 )
                 await self.tool(frame["tool_call"], state)
             case "approval_request":
-                await self.client.call("deny", request_id=frame["request_id"])
+                await self._proposal(frame)
+            case "approval_end":
+                await self._resolution(frame)
+            case "served_turn_end":
+                await self._finish_turn(frame.get("reason"))
             case "error" | "turn_aborted" | "agent_end":
                 await self._finish_turn(kind)
+
+    def approval_id(self, request_id):
+        return key(self.session, self.delivery, "approval", request_id)
+
+    async def _proposal(self, frame, *, replay=False):
+        call, request_id = frame.get("tool_call", {}), frame.get("request_id")
+        if not isinstance(request_id, str):
+            return
+        name, call_id = call.get("name"), call.get("id")
+        try:
+            mutation = MUTATIONS[name.removeprefix("nm__")]
+            if (
+                not name.startswith("nm__")
+                or not isinstance(call_id, str)
+                or frame.get("delegated")
+            ):
+                raise ValueError
+            args = mutation.validate(call.get("arguments"))
+        except AttributeError, ValueError, KeyError:
+            if not replay:
+                try:
+                    await self.client.call("deny", request_id=request_id, scope="once")
+                except Rejected:
+                    pass
+            return
+        id = self.approval_id(request_id)
+        view = {
+            "id": id,
+            "conversation_id": self.conversation,
+            "call_id": key(self.delivery, "tool", call_id),
+            "tool": name.removeprefix("nm__"),
+            "state": "pending",
+            "created_at": now(),
+            "decided_at": None,
+        } | mutation.render(args)
+        await self.approvals.write(
+            self.approvals.proposal,
+            view,
+            self.session,
+            request_id,
+            self.delivery,
+            digest(args),
+            mutation.read,
+        )
+        await self.tool(call, "running", id)
+
+    async def _resolution(self, frame):
+        data = frame.get("data", {})
+        state = {"allow": "approved", "deny": "denied", "abort": "expired"}.get(
+            data.get("decision")
+        )
+        if state == "expired" and (
+            self.restarted_turn or data.get("reason") == "server_restarted"
+        ):
+            state = "engine_restarted"
+        if state and isinstance(frame.get("request_id"), str):
+            await self.approvals.write(
+                self.approvals.resolve, self.approval_id(frame["request_id"]), state
+            )
+
+    async def _retry_decision(self, request):
+        id = self.approval_id(request)
+        # History was replayed first, so a known terminal decision is never resent.
+        if decision := await self.approvals.pending_intent(id):
+            await self._forward_decision(id, request, decision)
+
+    async def _forward_decision(self, id, request, decision):
+        result = await self.client.call(decision, request_id=request, scope="once")
+        if (
+            result.get("accepted") is not True
+            or result.get("request_id") != request
+            or result.get("decision") != decision
+        ):
+            raise Unavailable("invalid decision reply")
+        return await self.approvals.write(
+            self.approvals.resolve, id, DECISION_STATE[decision]
+        )
+
+    async def decide(self, id, decision, actor):
+        async with self.lock:
+            if intent := await self.approvals.pending_intent(id):
+                raise Problem(
+                    409,
+                    "decision_pending_delivery",
+                    f"already {DECISION_STATE[intent]}; waiting to reach the engine",
+                )
+            self._require_ready()
+            claim = asyncio.create_task(
+                self.approvals.write(
+                    self.approvals.intent,
+                    id,
+                    self.session,
+                    self.delivery,
+                    decision,
+                    actor,
+                )
+            )
+            try:
+                request = await asyncio.shield(claim)
+                if not request:
+                    raise Problem(
+                        409, "not_pending", "Approval is not available for a decision."
+                    )
+                return await self._forward_decision(id, request, decision)
+            except asyncio.CancelledError:
+                # The intent can still commit on the DB thread. Reconnect after it settles.
+                try:
+                    await asyncio.gather(claim, return_exceptions=True)
+                finally:
+                    self.client.writer.close()
+                raise
+            except (Rejected, Unavailable, DatabaseBusy) as exc:
+                self.client.writer.close()
+                if isinstance(exc, Rejected) and exc.code == -32006:
+                    raise Problem(
+                        409, "not_pending", "Approval is no longer pending."
+                    ) from None
+                raise unavailable() from None
+
+    async def mutate(self, name, args, headers):
+        mutation = MUTATIONS[name]
+        async with self.lock:
+            if (
+                not self.tools.valid(headers)
+                or self.tools.binding[0] != self.conversation
+                or not self.delivery
+            ):
+                return {"error": "approval_required"}
+            id = await self.approvals.write(
+                self.approvals.claim, self.conversation, name, digest(args)
+            )
+        if not id:
+            if await self.approvals.unknown(self.conversation, name, digest(args)):
+                return {
+                    "error": "outcome_unknown",
+                    "detail": f"outcome unknown: read {mutation.read} before trying again",
+                }
+            return {"error": "approval_required"}
+        result, value = await asyncio.to_thread(
+            execute,
+            self.tools.manifests[mutation.service],
+            self.tools.relay,
+            name,
+            args,
+            id,
+        )
+        await self.approvals.write(self.approvals.result, id, result)
+        if result == "done":
+            return {"ok": True, "receipt": project(value)}
+        if result in ("stale", "unknown"):
+            text = {"stale": "conflict: repeat", "unknown": "outcome unknown: read"}[
+                result
+            ]
+            return {
+                "error": "conflict" if result == "stale" else "outcome_unknown",
+                "detail": f"{text} {mutation.read} before trying again",
+            }
+        return value or {"error": "write_failed"}
 
     def assistant_id(self):
         return key(self.delivery, "assistant", self.assistant)
@@ -385,24 +587,30 @@ class Engine:
             )
         self.assistant += 1
 
-    async def tool(self, call, state):
+    async def tool(self, call, state, approval_id=None):
         name = call.get("name")
         call_id = call.get("id")
         if (
             not isinstance(name, str)
             or not isinstance(call_id, str)
-            or name.removeprefix("nm__") not in TOOLS
+            or name.removeprefix("nm__") not in TOOLS | MUTATIONS
         ):
             return
         id = key(self.delivery, "tool", call_id)
+        name = name.removeprefix("nm__")
+        if name in MUTATIONS and approval_id is None:
+            approval_id = await self.approvals.for_call(self.conversation, id)
+        if approval_id and state != "running":
+            await self.approvals.write(self.approvals.tool_ended, approval_id)
         summary = {
-            "running": "Reading",
-            "done": "Read complete",
-            "error": "Read failed",
+            "running": "Waiting for approval" if name in MUTATIONS else "Reading",
+            "done": "Action complete" if name in MUTATIONS else "Read complete",
+            "error": "Action failed" if name in MUTATIONS else "Read failed",
         }[state]
         tool = {
             "call_id": id,
-            "name": name.removeprefix("nm__"),
+            "name": name,
+            "approval_id": approval_id,
             "status": state,
             "summary": summary,
         }
@@ -419,8 +627,12 @@ class Engine:
         if reason in ("error", "rejected") and await self._no_account():
             error = f"no agent account. on the host, run: bin/nm agent-login {self.provider}"
             notice = message(key(self.delivery, "no_account"), "notice", error)
+        await self.approvals.write(
+            self.approvals.settle, self.conversation, self.delivery, reason == "restart"
+        )
         await self.store.idle(self.conversation, error, notice)
         self.delivery = None
+        self.restarted_turn = False
 
     async def _no_account(self):
         # The pin can emit generic turn errors. Use its public account state,
@@ -436,7 +648,7 @@ class Engine:
         except DISCONNECTED:
             return False
 
-    async def submit(self, conversation, text, delivery):
+    async def submit(self, conversation, text, delivery, actor=None):
         async with self.lock:
             found = await self.store.delivery(delivery)
             if found:
@@ -446,8 +658,10 @@ class Engine:
                     return found
             else:
                 id = await self._target(conversation)
-            self._require_ready()
             row = await self.store.row(id)
+            if not found and row and row["archived_at"]:
+                raise Problem(409, "conversation_archived", "Conversation is archived.")
+            self._require_ready()
             active = next(
                 (
                     r["active_delivery"]
@@ -458,6 +672,15 @@ class Engine:
             )
             if active and active != delivery:
                 raise Problem(409, "turn_running", "A turn is already running.")
+            if not found:
+                at = time.monotonic()
+                while self.rate and self.rate[0][0] <= at - 60:
+                    self.rate.popleft()
+                if sum(identity == actor for _, identity in self.rate) >= 20:
+                    raise Problem(
+                        429, "rate_limited", "Wait before sending another message."
+                    )
+                self.rate.append((at, actor))
             if not active:
                 await self._begin_turn(id, row, text, delivery, found)
             await self._send(text, delivery, already_running=bool(active))
@@ -482,7 +705,10 @@ class Engine:
                 raise not_found()
             return conversation
         rows = await self.store.rows()
-        return rows[0]["id"] if rows else uuid4().hex
+        return (
+            next((row["id"] for row in rows if row["archived_at"] is None), None)
+            or uuid4().hex
+        )
 
     def _require_ready(self):
         if (
