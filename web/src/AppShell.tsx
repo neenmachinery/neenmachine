@@ -132,8 +132,10 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
   const dockPanel = useAgentPanel()
   const dockVisible = dock && !onAgentPage
   const dockTrigger = useRef<HTMLButtonElement>(null)
+  const previewDockTrigger = useRef<HTMLButtonElement>(null)
   const dockOpener = useRef<HTMLElement>(null)
-  const returnDockFocus = () => dockOpener.current?.isConnected ? dockOpener.current : dockTrigger.current ?? false
+  const visibleDockTrigger = () => previewDockTrigger.current?.getClientRects().length ? previewDockTrigger.current : dockTrigger.current
+  const returnDockFocus = () => dockOpener.current?.isConnected ? dockOpener.current : visibleDockTrigger()
   const toggleDock = () => {
     if (dockVisible) {
       const target = returnDockFocus()
@@ -141,7 +143,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     }
     else {
       const opener = document.activeElement
-      dockOpener.current = opener instanceof HTMLElement && opener !== document.body ? opener : dockTrigger.current
+      dockOpener.current = opener instanceof HTMLElement && opener !== document.body ? opener : visibleDockTrigger()
       closePopups()
     }
     setDock(!dockVisible)
@@ -261,7 +263,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
   })
 
   const agentTrigger = (preview: boolean) => !onAgentPage && <Tooltip content="agent dock" shortcut={<Caps shortcut={shortcuts.everywhere.agent} />}>
-    <IconButton ref={preview ? undefined : dockTrigger} className={preview ? 'agent-preview-trigger' : 'agent-shell-trigger'}
+    <IconButton ref={preview ? previewDockTrigger : dockTrigger} className={preview ? 'agent-preview-trigger' : 'agent-shell-trigger'}
       aria-label="agent dock" aria-expanded={dockVisible} aria-haspopup={dockPanel ? undefined : 'dialog'}
       aria-keyshortcuts={ariaKeys(shortcuts.everywhere.agent)} onClick={(event) => openDialog(event, toggleDock)}>
       <Icon name="agent" />
