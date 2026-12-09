@@ -1,5 +1,6 @@
 import json
 import os
+import runpy
 import shutil
 import socket
 import subprocess
@@ -128,6 +129,7 @@ class Repos:
             timeout=120,
             check=False,
         )
+        self.stderr = proc.stderr
         return proc.returncode, json.loads(proc.stdout)
 
 
@@ -271,3 +273,49 @@ def test_only_upload_removes_no_worktree_and_only_worktrees_needs_no_server(repo
     assert code == 1 and clean.exists() and not report["worktrees"]["removed"]
     code, report = repos.cli("run", "--only", "worktrees")
     assert code == 0 and report["error"] is None and not clean.exists()
+
+
+def test_health_sizes_only_retained_direct_managed_worktrees(repos, monkeypatch):
+    cli = runpy.run_path(str(CLI))
+    root = repos.repo("private-repo")
+    removed = repos.worktree(root, ".worktrees/cold")
+    kept = [repos.worktree(root, f".worktrees/kept-{i}", idle=False) for i in range(6)]
+    repos.worktree(root, ".worktrees/group/nested")
+    (root / ".worktrees/unregistered").mkdir()
+    report = {"worktrees": {"kept": [], "removed": []}, "failed": []}
+    worktree_pass = cli["worktree_pass"]
+    monkeypatch.setitem(worktree_pass.__globals__, "process_cwds", lambda: {Path("/")})
+    managed = worktree_pass({"scratch": str(repos.zeta / "scratch")}, False, report)
+    assert not removed.exists() and not report["failed"]
+    assert managed == {p.resolve() for p in kept}
+
+    sizes = cli["worktrees_health"]
+    aggregate = sizes(managed, False)
+    named = sizes(managed, True)
+    assert aggregate == {**named, "largest": []}
+    assert named["count"] == 6 and named["bytes"] > 0
+    labels = [row["path"] for row in named["largest"]]
+    assert len(labels) == 5 and set(labels) <= {
+        f"$REPO/.worktrees/{p.name}" for p in kept
+    }
+    assert str(root) not in json.dumps(named) and root.name not in json.dumps(named)
+    with pytest.raises(ValueError, match="inventory unavailable"):
+        sizes(
+            {Path(f"/never-stat-{i}") for i in range(cli["MAX_HEALTH_WORKTREES"] + 1)},
+            True,
+        )
+
+
+def test_unavailable_worktree_size_does_not_keep_an_eligible_worktree(repos):
+    root = repos.repo("machine")
+    clean = repos.worktree(root, ".worktrees/clean")
+    repos.configure()
+    repos.lsof("printf 'p1\\nn/\\n'")
+    du = repos.tmp / "bin/du"
+    du.write_text("#!/bin/sh\nprintf 'malformed size output\\n'\n")
+    du.chmod(0o755)
+    code, report = repos.cli("run", "--only", "worktrees")
+    assert code == 0 and not clean.exists() and report["ok"]
+    assert report["worktrees"]["removed"][0]["bytes"] is None
+    assert "removed_worktree_size_unavailable" in repos.stderr
+    assert "malformed size output" not in repos.stderr
