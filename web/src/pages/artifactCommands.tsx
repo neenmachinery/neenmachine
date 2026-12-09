@@ -34,9 +34,9 @@ export async function refusal(response: Response) {
 }
 
 // Send a JSON mutation; throw the API's detail text when it fails.
-export async function mutate(method: string, path: string, body?: object | FormData, signal?: AbortSignal) {
+export async function mutate(method: string, path: string, body?: object | FormData, init?: RequestInit) {
   const response = await fetch(`${api}${path}`, {
-    method, signal, ...(body instanceof FormData ? { body } : body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+    method, ...init, ...(body instanceof FormData ? { body } : body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   })
   if (!response.ok) throw await refusal(response)
   return response.status === 204 ? null : response.json()

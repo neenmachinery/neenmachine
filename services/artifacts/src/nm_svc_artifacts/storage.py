@@ -82,7 +82,8 @@ PAGE_METADATA_COLUMNS = {
     "source_ticket": "TEXT",
 }
 # Reading state belongs to the page, so it survives replace; delete removes the row and its state.
-PAGE_STATE_COLUMNS = ("last_opened_at", "done_at")
+# progress_json: the reader's video times and section (nm-bridge), the server's own compact JSON.
+PAGE_STATE_COLUMNS = ("last_opened_at", "done_at", "progress_json")
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS files (
     id TEXT PRIMARY KEY,

@@ -11,7 +11,10 @@ export type PublishedPage = {
   author: string | null; source_ticket: string | null; cover_url: string | null
   // Reading state: when the reader last opened the page, and when it was marked done. Replace keeps both.
   last_opened_at: string | null; done_at: string | null
+  // Where the reader was in a kit page (nm-bridge): video times by element id, and the current section.
+  progress: PageProgress | null
 }
+export type PageProgress = { media: Record<string, number>; section: string | null }
 export type SourceKind = 'artifact' | 'folder'
 
 function isPageUrl(value: unknown) {
@@ -28,8 +31,21 @@ const isPage = (page: any): page is PublishedPage => typeof page?.id === 'string
   textOrNull(page.subtitle) && (page.kind === null || pageKinds.includes(page.kind)) &&
   Array.isArray(page.tags) && page.tags.every((tag: unknown) => typeof tag === 'string') &&
   countOrNull(page.duration_sec) && countOrNull(page.reading_time_min) && textOrNull(page.author) && textOrNull(page.source_ticket) &&
-  textOrNull(page.last_opened_at) && textOrNull(page.done_at) &&
+  textOrNull(page.last_opened_at) && textOrNull(page.done_at) && (page.progress === null || isProgress(page.progress)) &&
   (page.cover_url === null || (typeof page.cover_url === 'string' && page.cover_url.startsWith(`${api}/pages/`)))
+
+// The nm-bridge rules, the same as the server's: an id is a plain word, a time is 0 s to 24 h, at most 8 videos.
+export const bridgeId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value)
+export const bridgeTime = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 86_400
+export const maxBridgeMedia = 8
+export const plainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && Object.getPrototypeOf(value) === Object.prototype
+export const exactKeys = (value: object, keys: string[]) =>
+  Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key))
+
+export const isProgress = (value: unknown): value is PageProgress => plainObject(value) && exactKeys(value, ['media', 'section']) &&
+  plainObject(value.media) && Object.keys(value.media).length <= maxBridgeMedia &&
+  Object.entries(value.media).every(([id, t]) => bridgeId(id) && bridgeTime(t)) && (value.section === null || bridgeId(value.section))
 
 // One malformed row (a newer server field, a bad cover path) drops that row, not the whole library.
 export const pageList = (body: unknown[]) => body.filter(isPage)
@@ -58,10 +74,12 @@ export async function revokePage(page: PublishedPage) {
 }
 
 // One state change per request. It never changes updated_at, so the library order and the reader's frame stay.
-export type PageStateChange = { opened: true } | { done: boolean }
+export type PageStateChange = { opened: true } | { done: boolean } | { progress: PageProgress }
 
 export async function setPageState(page: PublishedPage, change: PageStateChange): Promise<PublishedPage> {
-  const result = await mutate('PATCH', `/pages/${encodeURIComponent(page.id)}`, change)
+  // keepalive: the last progress write is sent as the reader or the tab closes. The timeout: a hung write must not hold
+  // back the writes queued behind it in the page-state scope.
+  const result = await mutate('PATCH', `/pages/${encodeURIComponent(page.id)}`, change, { keepalive: true, signal: AbortSignal.timeout(15_000) })
   if (!isPage(result) || result.id !== page.id) throw new Error('unexpected response')
   return result
 }

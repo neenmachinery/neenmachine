@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { artifactQuery, listingQuery } from './pages/artifactsQuery'
 import { failure } from './pages/artifactCommands'
-import { Fragment, type ReactNode, useEffect, useLayoutEffect, useState } from 'react'
+import { Fragment, type ReactNode, type Ref, useEffect, useLayoutEffect, useState } from 'react'
 import { Link } from 'react-router'
 import { Code, languageOf } from './Code'
 import type { Table } from './csv'
@@ -123,7 +123,10 @@ function InteractivePagePreview({ name, src, source }: { name: string; src: stri
 // The frame shows at once: text that arrived reads while images and media still load. `load` waits for every image
 // and script, so only a frame not loaded after 8 s is slow; its owner then draws FrameLoading on an edge next to the
 // frame. A failed load fires `load` too, with the browser's error in the frame.
-export function HtmlFrame({ title, src, onSlow, children }: { title: string; src: string; onSlow: (slow: boolean) => void; children?: ReactNode }) {
+// `frameRef` and `onLoad`: only the pages reader passes them, for its nm-bridge. Artifact previews never get a bridge.
+export function HtmlFrame({ title, src, onSlow, frameRef, onLoad, children }: {
+  title: string; src: string; onSlow: (slow: boolean) => void; frameRef?: Ref<HTMLIFrameElement>; onLoad?: () => void; children?: ReactNode
+}) {
   const [state, setState] = useState<'loading' | 'slow' | 'loaded'>('loading')
   useEffect(() => {
     const timeout = window.setTimeout(() => setState(current => current === 'loading' ? 'slow' : current), 8_000)
@@ -139,7 +142,7 @@ export function HtmlFrame({ title, src, onSlow, children }: { title: string; src
   return (
     <div className="html-preview-frame">
       {/* `*`: WebKit does not match the default 'src' allowlist to the sandboxed frame's opaque origin. */}
-      <iframe src={src} title={title} sandbox="allow-scripts" allow="fullscreen *" onLoad={() => setState('loaded')} />
+      <iframe ref={frameRef} src={src} title={title} sandbox="allow-scripts" allow="fullscreen *" onLoad={() => { setState('loaded'); onLoad?.() }} />
       {children}
     </div>
   )

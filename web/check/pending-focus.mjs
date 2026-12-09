@@ -32,7 +32,7 @@ const tickets = Array.from({ length: 3 }, (_, index) => ({
   project: { id: project.id, key: project.key, name: project.name }, arc: null,
 }))
 const published = { id: 'e'.repeat(32), title: 'focus page', url: 'https://pages.invalid/focus/', updated_at: now, size: 1, file_count: 1,
-  subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null, last_opened_at: null, done_at: null }
+  subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null, last_opened_at: null, done_at: null, progress: null }
 const events = (length) => Array.from({ length }, (_, i) => ({ id: i + 1, source: 'neenmachine', kind: 'artifact_uploaded', title: `uploaded focus-${i + 1}.txt`, url: null, occurred_at: now }))
 const fixtures = {
   '/artifacts/api/pages': [published],

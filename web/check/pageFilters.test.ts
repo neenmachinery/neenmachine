@@ -7,7 +7,7 @@ const page = (id: string, kind: PageKind | null, tags: string[], title = `page $
   id, title, url: `https://pages.test:10000/p/${id}/`, updated_at: '2026-12-01T00:00:00Z', size: 1, file_count: 1,
   subtitle: null, kind, tags, duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null,
   last_opened_at: status === 'unread' ? null : `2026-12-${String(opened).padStart(2, '0')}T00:00:00Z`,
-  done_at: status === 'done' ? '2026-12-02T00:00:00Z' : null,
+  done_at: status === 'done' ? '2026-12-02T00:00:00Z' : null, progress: null,
 })
 
 // 12 pages, all five kinds. `notes` is on every page and `solo` on one (no option); `interactive` is a kind name (no

@@ -6,6 +6,7 @@ import { Time } from '../Time'
 import { size } from '../size'
 import { Button, Glyph, ignoreHotkey, Menu, PageState } from '../ui'
 import { copyText } from './artifactCommands'
+import { useBridge } from './pageBridge'
 import { Publication, RevokePublication } from './pagePublication'
 import { type PublishedPage } from './pagesApi'
 import { pagesOffline, usePages, usePageState, type LibraryState, type ReaderState } from './pagesQuery'
@@ -101,13 +102,19 @@ export function Component() {
     </ReaderBar>
     {/* Shift+tab from the frame lands here and goes on to the back control; tab from the bar shows it as a way out. */}
     <button type="button" tabIndex={0} className="button page-reader-skip" onClick={goBack} onFocus={event => { if (!event.relatedTarget) backButton.current?.focus() }}>close page</button>
-    <HtmlFrame key={`${page.updated_at} ${reloads}`} title={page.title} src={page.url} onSlow={setSlow} />
+    <PageFrame key={`${page.updated_at} ${reloads}`} page={page} onSlow={setSlow} />
     {dialog?.action === 'replace' && <Publication command={{ action: 'replace', page: dialog.page }} onClose={close} onSaved={() => {}} />}
     {dialog?.action === 'revoke' && <RevokePublication page={dialog.page} onClose={close} onRevoked={() => {
       notice.success('page revoked. its published link no longer works.')
       goBack()
     }} />}
   </main>
+}
+
+// One open of the page: its frame, with the nm-bridge that resumes the page where it was left.
+function PageFrame({ page, onSlow }: { page: PublishedPage; onSlow: (slow: boolean) => void }) {
+  const bridge = useBridge(page)
+  return <HtmlFrame title={page.title} onSlow={onSlow} {...bridge} />
 }
 
 // The way back is a button with tabIndex 0: Safari's default Tab skips links and buttons without one. It is the page's
