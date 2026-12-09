@@ -243,9 +243,7 @@ def api_error(response):
     return Failure(
         exit_code,
         "http_error",
-        detail
-        if isinstance(detail, str) and detail.strip()
-        else f"pages returned HTTP {status}.",
+        detail if isinstance(detail, str) else f"pages returned HTTP {status}.",
         fix,
         status=status,
     )
@@ -1377,19 +1375,27 @@ def human(args, result):
 
 
 def local_minute(stamp):
-    """Show a server UTC ISO timestamp as local `YYYY-MM-DD HH:MM`."""
-    when = datetime.fromisoformat(stamp)
+    """Show a server UTC ISO timestamp as local `YYYY-MM-DD HH:MM`, else as sent."""
+    try:
+        when = datetime.fromisoformat(stamp)
+    except (TypeError, ValueError):
+        return stamp
     return when.astimezone().strftime("%Y-%m-%d %H:%M")
 
 
 def page_lines(page):
     """id and url first, then the other fields that have a value."""
-    keys = ["id", "url", *sorted(page.keys() - {"id", "url"})]
-    return "\n".join(
-        f"{key}: {', '.join(value) if isinstance(value, list) else value}"
-        for key in keys
-        if (value := page.get(key)) not in (None, "", [])
-    )
+    lines = []
+    for key in ["id", "url", *sorted(page.keys() - {"id", "url"})]:
+        value = page.get(key)
+        if value in (None, "", []):
+            continue
+        if isinstance(value, list):
+            value = ", ".join(value)
+        elif key.endswith("_at"):
+            value = local_minute(value)
+        lines.append(f"{key}: {value}")
+    return "\n".join(lines)
 
 
 def error_message(detail, fix):
@@ -1415,7 +1421,10 @@ def main():
         if json_mode:
             print(json.dumps(exc.error))
         else:
-            message = error_message(exc.error["detail"], exc.fix)
+            detail = exc.error["detail"]
+            if not detail.strip():  # human text only; --json keeps the server's detail
+                detail = f"pages returned HTTP {exc.error['status']}."
+            message = error_message(detail, exc.fix)
             print(f"nm-pages: {message}", file=sys.stderr)
         return exc.exit_code
     return 0
