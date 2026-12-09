@@ -152,7 +152,27 @@ curl -fsS -X DELETE "$page"
 curl -fsS "$api/limits"
 ```
 
-artifacts startup requires `NM_PAGES_ORIGIN=https://<machine>.<tailnet>.ts.net:10000` with no trailing slash. publish a built ZIP or folder with `index.html` at its root; a standalone `.html` or `.htm` becomes `index.html`. use relative asset paths. authored `<base>`, root-absolute paths, server router fallback, and direct relative classic or module workers are unsupported. do not use external APIs, forms, frames, popups (`target="_blank"` links do nothing), or persistent storage. limits: one file (and the uploaded ZIP) at most 100 MiB, one bundle at most 250 MiB, at most 2,000 files. only script and stylesheet loads from jsdelivr, unpkg, cdnjs, and esm.sh are allowed outside the pages origin.
+artifacts startup requires `NM_PAGES_ORIGIN=https://<machine>.<tailnet>.ts.net:10000` with no trailing slash. publish a built ZIP or folder with `index.html` at its root; a standalone `.html` or `.htm` becomes `index.html`. use relative asset paths. authored `<base>`, root-absolute paths (except the kit below), server router fallback, and direct relative classic or module workers are unsupported. do not use external APIs, forms, frames, popups (`target="_blank"` links do nothing), or persistent storage. limits: one file (and the uploaded ZIP) at most 100 MiB, one bundle at most 250 MiB, at most 2,000 files. only script and stylesheet loads from jsdelivr, unpkg, cdnjs, and esm.sh are allowed outside the pages origin.
+
+the pages origin serves a shared page kit from the repo's `web/kit/v1/` at `/_kit/v1/`. a page opts in by linking it; pages that do not link it are unchanged. `/_kit/v1/<file>` is the one allowed root-absolute path. v1 changes are additive; a breaking change goes to `/_kit/v2/`. the kit is static files only (GET and HEAD, no listing) and never reaches artifacts.
+
+- `/_kit/v1/nm-page.css`: the house style (paper and ink): `.page` reading column, `nav.toc`, centered `header` with `.meta`, `.lede`, `figure .panel`/`.panel.grid`, pill `button`s, `.pills`, `details`, `.callout`, `.sources`, `table`, `.stats`, `.scroll`, `pre` code blocks, range `input` with its `label` and `output`, light and dark.
+- `/_kit/v1/nm-page.js`: load with `defer`. chapter `button[data-time]` seeks the nearest preceding `<video>` and marks the current chapter; `nav.toc a[href^="#"]` marks the section in view (the last one at the page end, a clicked one at once). it never messages the parent app.
+- `/_kit/v1/katex-0.19.1/`: KaTeX with its woff2 fonts (MIT, `LICENSE` there), cached as immutable. CDN KaTeX cannot load its fonts on the pages origin; use this copy. it holds `LICENSE`, `dist/katex.min.js`, `dist/katex.min.css`, `dist/contrib/auto-render.min.js`, and `dist/fonts/*.woff2` from the npm tarball `katex@0.19.1` (sha256 `24da5a599eb2fcede2e270b99a6ff48bca816beecc95feeb84e8cccbd1bb34fd`). to update, copy the same files from `npm pack katex@<version>` into a new `web/kit/v1/katex-<version>/` and point the docs at it; never change or delete a versioned directory, since it is cached as immutable and published pages link it.
+- Caddy serves only `web/kit/` and hides dotfiles there; keep only kit files in that tree.
+
+house files revalidate (`no-cache` with an `ETag`), so a style fix reaches every page at once. `nm-pages check` does not accept `/_kit/` paths yet; publish such a page with the curl API.
+
+```html
+<link rel="stylesheet" href="/_kit/v1/nm-page.css">
+<link rel="stylesheet" href="/_kit/v1/katex-0.19.1/katex.min.css">
+<script defer src="/_kit/v1/katex-0.19.1/katex.min.js"></script>
+<script defer src="/_kit/v1/katex-0.19.1/contrib/auto-render.min.js" onload="renderMathInElement(document.body)"></script>
+<script defer src="/_kit/v1/nm-page.js"></script>
+<!-- then write \(x^2\) inline and $$\int_0^1 x^2\,dx$$ as display math -->
+<!-- a video with captions needs crossorigin: the sandboxed page has an opaque origin -->
+<video src="clip.mp4" crossorigin="anonymous" controls playsinline><track kind="captions" src="captions.vtt" default></video>
+```
 
 publish refuses a blank `index.html` and a cut-off PNG or JPEG cover. the page title is the typed title, else `page.json` `title`, else the HTML `<title>`, else the file name.
 
