@@ -226,9 +226,9 @@ export function DismissLayer({ of: Backdrop }: { of: typeof BaseSelect.Backdrop 
 // The whole tap on the layer only closes: WebKit's touch adjustment can send its mouse events and click to the nearest
 // option a few px away, which would pick it. They are dropped, up to the tap's click, unless they hit the layer itself;
 // a dropped click still closes the list, as a tap on the layer does. A press with no click (a cancelled touch, a swipe,
-// a right-click) ends at the next press or its cancel, so it never eats the user's next click.
+// a right-click) ends at the next press, its cancel or a key, so it never eats the user's next click or key activation.
 const tapEvents = ['mousedown', 'mouseup', 'click']
-const endEvents = ['pointerdown', 'pointercancel']
+const endEvents = ['pointerdown', 'pointercancel', 'keydown']
 function swallowTap() {
   const swallow = (event: Event) => {
     if (event.type === 'click') done()

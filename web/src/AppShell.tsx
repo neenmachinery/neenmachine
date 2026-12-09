@@ -21,7 +21,7 @@ function pageLanding(region: HTMLElement) {
 }
 
 // A page still loading: a skeleton, a page marked busy, or a landing whose control has not mounted (the board's canvas).
-const pageLoading = '.skeleton-page, main[aria-busy="true"], [data-landing]:not([tabindex]):not(:has([tabindex]))'
+const pageLoading = '.skeleton-page:has([role=status]), main[aria-busy="true"], [data-landing]:not([tabindex]):not(:has([tabindex]))'
 
 // A drag handle on one edge of a resizable column (the sidebar, the preview panel). The width is the
 // root CSS variable `--<name>-width`, saved in localStorage; CSS clamps it and places the column.

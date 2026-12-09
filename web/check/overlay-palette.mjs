@@ -86,12 +86,14 @@ try {
         results.push({ case: `${engine.name()} ${width} touch`, overlay: 'Select dismiss layer', rule: `tap +${below}px`, actual, ok: actual === 'ok' })
         await context.close()
       }
-      const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
-      context.setDefaultTimeout(5000)
-      await context.route('**/api/**', (route) => route.fulfill({ json: fixtures[new URL(route.request().url()).pathname] ?? empty }))
-      const actual = await cancelledPress(await context.newPage()).catch((error) => `error: ${error.message.split('\n')[0]}`)
-      results.push({ case: `${engine.name()} 1440`, overlay: 'Select dismiss layer', rule: 'cancelled press, then a click', actual, ok: actual === 'ok' })
-      await context.close()
+      for (const [rule, run] of [['cancelled press, then a click', cancelledPress], ['right-click, then Enter on a button', rightClickThenKey]]) {
+        const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
+        context.setDefaultTimeout(5000)
+        await context.route('**/api/**', (route) => route.fulfill({ json: fixtures[new URL(route.request().url()).pathname] ?? empty }))
+        const actual = await run(await context.newPage()).catch((error) => `error: ${error.message.split('\n')[0]}`)
+        results.push({ case: `${engine.name()} 1440`, overlay: 'Select dismiss layer', rule, actual, ok: actual === 'ok' })
+        await context.close()
+      }
     } finally {
       await browser.close()
     }
@@ -171,6 +173,23 @@ async function cancelledPress(page) {
   await page.locator('.choice-popup[data-open]').waitFor({ state: 'detached' })
   await page.locator('#site-nav').getByRole('link', { name: 'pages', exact: true }).click()
   return page.waitForURL('**/pages', { timeout: 500 }).then(() => 'ok', () => `click dropped, still at ${new URL(page.url()).pathname}`)
+}
+
+
+// A right-click on the layer (a press with no click), then a key activates a focused button within the tap's 1 s: the
+// key's click is the user's, not the tap's, so it works.
+async function rightClickThenKey(page) {
+  await page.goto(base + '/activity')
+  await page.getByRole('combobox', { name: 'source all sources', exact: true }).click()
+  const box = await page.locator('.choice-popup').boundingBox()
+  await page.mouse.click(box.x + 20, box.y + box.height + 40, { button: 'right' })
+  // WebKit keeps the list open after a right-click.
+  if (await page.locator('.choice-popup[data-open]').count()) await page.keyboard.press('Escape')
+  await page.locator('.choice-popup[data-open]').waitFor({ state: 'detached' })
+  await button('keyboard shortcuts')(page).focus()
+  await page.keyboard.press('Enter')
+  return page.getByRole('dialog', { name: 'keyboard shortcuts' }).waitFor({ timeout: 500 })
+    .then(() => 'ok', async () => `Enter dropped (focus on ${await active(page)})`)
 }
 
 function active(page) {
