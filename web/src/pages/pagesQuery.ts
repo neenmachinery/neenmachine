@@ -27,7 +27,9 @@ export function useTextSearch(box: string, url: string): TextSearch {
     queryKey: ['pages-search', q], queryFn: ({ signal }) => searchPages(q, signal), enabled: q.length >= 2 && q === url.trim(),
     staleTime: 15_000, gcTime: 10 * 60_000, retry: false,
   })
-  const state = q.length < 2 ? 'off' : query.data ? 'answer' : query.isError ? 'failed' : online ? 'waiting' : 'offline'
+  // A new fetch after a failure clears the error: it stays `failed` (the retry busy) until an answer is in.
+  const failed = query.isError || (query.isFetching && query.errorUpdatedAt > query.dataUpdatedAt)
+  const state = q.length < 2 ? 'off' : query.data ? 'answer' : failed ? 'failed' : online ? 'waiting' : 'offline'
   return { state, hits: state === 'answer' ? query.data! : [], retry: query.refetch, retrying: query.isFetching }
 }
 
