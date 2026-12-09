@@ -248,12 +248,13 @@ try {
         const frame = await frameOf()
         await frame.locator('nav.toc a[href="#s2"]').click()
         await frame.waitForFunction(() => Math.abs(document.getElementById('s2').getBoundingClientRect().top) < 60)
-        assert.deepEqual(await frame.evaluate(() => [location.hash, document.activeElement?.id]), ['', 's2'], 'no fragment navigation; focus moves to the target')
+        const seen = await frame.evaluate(() => [location.hash, document.activeElement?.id])
         await page.waitForTimeout(500)
         await frame.evaluate(() => document.getElementById('s3').scrollIntoView({ behavior: 'instant' }))
         await page.waitForTimeout(900)
         const before = await leave()
         await expectWrite(before, { media: {}, section: 's3' })
+        assert.deepEqual(seen, ['', 's2'], 'no fragment navigation; focus moves to the target')
       })
 
       for (const [name, label] of [['navOther', 'navigates its frame to another token'], ['navReload', 'reloads its own token']]) {
