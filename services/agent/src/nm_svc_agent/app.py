@@ -16,6 +16,8 @@ from nm_core.manifest import discover
 from nm_core.web import REPO_ROOT, install_guard
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
+from . import context
+from .context import ContextRef
 from .conversations import Conversations
 from .tools import MCP_PATH, Tools
 from .zeta_client import Engine, Problem, not_found
@@ -28,6 +30,7 @@ class Submission(BaseModel):
     conversation_id: str | None = Field(max_length=100)
     text: str = Field(min_length=1, max_length=8000)
     delivery_id: UUID
+    context: ContextRef | None = None
 
 
 Title = Annotated[str, Field(min_length=1, max_length=200)]
@@ -99,6 +102,7 @@ async def no_store(request, call_next):
     return response
 
 
+@app.exception_handler(context.ContextError)
 @app.exception_handler(Problem)
 async def problem(_request, exc):
     return JSONResponse(
@@ -107,7 +111,11 @@ async def problem(_request, exc):
 
 
 @app.exception_handler(RequestValidationError)
-async def invalid(_request, _exc):
+async def invalid(request, exc):
+    if request.url.path == API + "/messages" and any(
+        e["loc"][:2] == ("body", "context") for e in exc.errors()
+    ):
+        return await problem(request, context.invalid())
     return JSONResponse(
         {"error": "invalid", "detail": "Invalid agent request."}, status_code=422
     )
@@ -186,7 +194,11 @@ async def audit(id: str):
 @app.post(API + "/messages", status_code=202)
 async def submit(body: Submission, request: Request):
     id, value = await app.state.engine.submit(
-        body.conversation_id, body.text, str(body.delivery_id), identity(request)
+        body.conversation_id,
+        body.text,
+        str(body.delivery_id),
+        identity(request),
+        body.context,
     )
     return {"conversation_id": id, "message": value}
 
