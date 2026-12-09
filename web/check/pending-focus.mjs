@@ -483,6 +483,23 @@ try {
               const after = await state()
               return `${pressed} -> ${after}${after === pressed ? ' same' : ''}`
             }, { desktop: true }], // The phone layout shows no plain text on /activity.
+            // The pending hold's data strategy commits a hop without a loader a tick late: a search box must not take
+            // its text straight from the URL, or keys land at the end and fast keys are lost.
+            ['/tasks?view=trash', 'search: edit in the middle, then type fast', /^abXYcd caret 4 \| quick brown fox q=quick brown fox$/, async () => {
+              await load('/tasks?view=trash')
+              const box = page.getByRole('searchbox', { name: 'search Trash' })
+              await box.click()
+              await page.keyboard.type('abcd', { delay: 30 })
+              await page.keyboard.press('ArrowLeft')
+              await page.keyboard.press('ArrowLeft')
+              await page.keyboard.type('XY', { delay: 30 })
+              await page.waitForTimeout(100)
+              const middle = await box.evaluate((el) => `${el.value} caret ${el.selectionStart}`)
+              await box.fill('')
+              await page.keyboard.type('quick brown fox')
+              await page.waitForTimeout(400)
+              return `${middle} | ${await box.inputValue()} q=${new URL(page.url()).searchParams.get('q')}`
+            }],
           ]
           if (index === rows.length) {
             await context.close()

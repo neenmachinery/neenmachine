@@ -63,14 +63,25 @@ let skeletonShown: Promise<number> | undefined
 
 // The minimum lives on the data path: a hop whose skeleton showed resolves only once that skeleton had its minimum,
 // so the page commits (and restores its scroll and focus) as visible as on a fast hop. A newer hop aborts the wait.
+// A hidden tab never holds: it paints no frames, so nothing would end the wait until the tab shows.
+// Any custom strategy turns off the router's synchronous commit for hops without a loader; no page relies on it,
+// since URL-kept search boxes use `useUrlSearch` (a local box, a debounced URL write).
+// shortcut: route middleware is not run; no route has middleware. call it here if one is added.
 const dataStrategy: DataStrategyFunction = async ({ matches, request: { signal } }) => {
   const loading = matches.filter((match) => match.shouldLoad)
   const results = await Promise.all(loading.map((match) => match.resolve()))
   const shown = skeletonShown
-  if (shown) await new Promise<void>((resolve) => {
+  if (shown && document.visibilityState === 'visible') await new Promise<void>((resolve) => {
     let timer: ReturnType<typeof setTimeout> | undefined
-    const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve() }
+    const done = () => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', done)
+      document.removeEventListener('visibilitychange', done)
+      resolve()
+    }
     signal.addEventListener('abort', done)
+    // The only change from visible is to hidden.
+    document.addEventListener('visibilitychange', done)
     void shown.then((at) => { if (!signal.aborted) timer = setTimeout(done, at + pendingMin - performance.now()) })
   })
   return Object.fromEntries(loading.map(({ route }, index) => [route.id, results[index]]))
