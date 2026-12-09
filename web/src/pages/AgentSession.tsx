@@ -9,12 +9,20 @@ import { useAgentThread } from './useAgentThread'
 const Session = createContext<ReturnType<typeof useSession> | undefined>(undefined)
 
 function useSession(dockOpen: boolean, onPage: boolean) {
-  const { search } = useLocation()
+  const { key, search } = useLocation()
   const params = new URLSearchParams(search)
-  const selected = onPage ? params.get('id') : null
+  const selected = onPage ? params.get('id') || null : null
   const [retained, retain] = useState<string | null>(null)
   if (selected && selected !== retained) retain(selected)
-  const id = onPage ? selected : retained
+  // Resume on entry, not when the page dismisses a thread to show its conversation list.
+  const [entry, setEntry] = useState({ onPage, resumeKey: null as string | null })
+  const resumeKey = onPage === entry.onPage ? entry.resumeKey : onPage && !selected && retained ? key : null
+  if (onPage !== entry.onPage) setEntry({ onPage, resumeKey })
+  const resume = onPage && resumeKey === key && !selected ? retained : null
+  const id = onPage ? selected ?? resume : retained
+  useEffect(() => {
+    if (resume) void setUrlParams({ id: resume })
+  }, [resume])
   const [activated, activate] = useState(false)
   if (!activated && (onPage || dockOpen)) activate(true)
   const [version, changed] = useReducer((n: number) => n + 1, 0)

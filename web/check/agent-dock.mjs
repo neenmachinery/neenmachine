@@ -118,11 +118,25 @@ try {
             await dock.getByText('Service restart · canonical', { exact: true }).waitFor()
           }
           await composer.fill('unsent draft to share')
-          await dock.getByRole('link', { name: 'open agent page' }).click()
+          const historyLength = await page.evaluate(() => history.length)
+          if (touch) await dock.getByRole('link', { name: 'open agent page' }).click()
+          else {
+            const nav = page.getByRole('navigation', { name: 'main' }).getByRole('link', { name: 'agent', exact: true })
+            assert.equal(await nav.getAttribute('href'), '/agent')
+            await nav.click()
+          }
+          await page.locator('main.agent').getByText('Service restart · canonical', { exact: true }).waitFor()
+            .catch(error => assert.fail(`${touch ? 'dock link' : 'plain /agent from sidebar'} keeps the dock conversation visible: ${error.message}`))
           await page.waitForURL(`${base}/agent?id=example`)
-          await page.getByText('Service restart · canonical', { exact: true }).waitFor()
           assert.equal(await page.getByRole('textbox', { name: 'message', exact: true }).inputValue(), 'unsent draft to share')
+          assert.equal(await page.evaluate(() => history.length), historyLength + 1, 'restoring the id replaces the nav entry')
           assert.equal(mock.opens, 1, 'route and surface switches reuse the original event stream')
+          assert.equal(mock.feeds.size, 1, 'the original event stream is still open')
+          if (touch) {
+            await page.getByRole('button', { name: 'conversations', exact: true }).click()
+            await page.waitForURL(`${base}/agent`)
+            await page.getByRole('link', { name: /service overview/ }).waitFor()
+          }
           mock.capable = false
           await page.goto(`${base}/activity?id=1`)
           if (touch) await trigger.tap()
