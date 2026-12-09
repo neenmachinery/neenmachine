@@ -10,7 +10,7 @@
 //   the first keydown only (a held Enter on continue would otherwise publish from the name field once the window ends).
 // A press on a disabled button does nothing at all: it keeps focus where it was, so a popup it would close stays open.
 // A double press is two presses within the platform's default double-click time (500 ms on macOS and Windows).
-// check/interaction-sweep.mjs and check/dialog-double-press.mjs mirror this value.
+// check/interaction-sweep.mjs, check/dialog-double-press.mjs, and check/pages-file-search.mjs mirror this value.
 export const doublePress = 500
 
 const buttons = new Set<HTMLButtonElement>()
