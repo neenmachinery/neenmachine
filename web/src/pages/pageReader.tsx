@@ -109,7 +109,7 @@ function ReaderBar({ title, onBack, backRef, loading, cue, children }: {
 
 // The list is still loading, or this page is not in it.
 function Missing({ pending, online, error, back, onBack, retry }: { pending: boolean; online: boolean; error: boolean; back: Back; onBack: () => void; retry: ReactNode }) {
-  if (pending) return <main className="page-reader"><title>pages · neenmachine</title><ReaderBar title="loading page…" onBack={onBack} loading /></main>
+  if (pending) return <main className="page-reader" aria-busy="true"><title>pages · neenmachine</title><ReaderBar title="loading page…" onBack={onBack} loading /></main>
   const message = !online ? `${pagesOffline} this page is not in the saved results.`
     : error ? 'could not load this page.' : 'the link is wrong, or the page is no longer published.'
   return <PageState title={error || !online ? 'page unavailable' : 'page not found'} page="pages" role={error ? 'alert' : undefined} message={message}

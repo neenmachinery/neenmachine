@@ -1,7 +1,7 @@
 // After `bun run build`, run `node check/overlay-palette.mjs`. Starts and stops its own Vite preview.
 // One table of ⌘K over each open overlay, in Chromium and WebKit, desktop and phone where the overlay exists. Then the
 // dismiss layer's tap: a press on it, and the click that follows (WebKit's touch adjustment can send that click to the
-// nearest option), only closes the list and never picks an option.
+// nearest option), closes the list and never picks an option; a press on it with no click does not eat the next click.
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { chromium, webkit } from 'playwright'
@@ -19,7 +19,8 @@ const fixtures = {
   '/activity/api/sources': {
     sources: [{ name: 'github', status: 'failed', last_polled_at: now, last_success_at: null, error: 'fixture failure' },
       ...['linear', 'neenmachine'].map((name) => ({ name, status: 'ok', last_polled_at: now, last_success_at: now, error: null }))],
-    kinds: { github: ['pr_opened'], linear: ['issue_created'], neenmachine: ['service_up'] },
+    // Over 100 kinds, so the kind Select is a Combobox with its own popup.
+    kinds: { github: Array.from({ length: 120 }, (_, index) => `kind_${index}`), linear: ['issue_created'], neenmachine: ['service_up'] },
   },
   '/activity/api/events': { next: null, events: [{ id: 1, source: 'neenmachine', kind: 'service_up', title: 'overlay event', url: null, scope: null, actor: null, occurred_at: now }] },
   '/artifacts/api/files': { folders: [], path: [], items: [], total: 0 },
@@ -32,7 +33,7 @@ const fixtures = {
 }
 
 // The overlay table: one row per overlay kind. A new overlay kind adds one row here and names its rule:
-// - `palette` (a popup: Menu, Select, CheckMenu, Popover): ⌘K closes the popup and opens the palette; the typed text is in
+// - `palette` (a popup: Menu, Select, CheckMenu, Popover, Combobox): ⌘K closes the popup and opens the palette; the typed text is in
 //   the palette's input; one Escape closes only the palette, the popup stays closed, and focus is on the popup's opener.
 // - `modal` (a Dialog or sheet): ⌘K opens no palette; the modal stays open with focus inside it; the typed text goes to
 //   the modal's focused field or nowhere, never to the page; one Escape closes the modal, and focus is on its opener.
@@ -41,6 +42,7 @@ const button = (name) => (page) => page.getByRole('button', { name, exact: true 
 const overlays = [
   { kind: 'Menu', rule: 'palette', path: '/tasks', opener: (page) => page.locator('[data-task-view-trigger]'), overlay: (page) => page.getByRole('menu', { name: 'ticket views' }) },
   { kind: 'Select', rule: 'palette', path: '/activity', opener: (page) => page.getByRole('combobox', { name: 'source all sources', exact: true }), overlay: (page) => page.locator('.choice-popup [role=listbox]'), desktop: true },
+  { kind: 'Combobox (Select over 100 options)', rule: 'palette', path: '/activity', opener: (page) => page.getByRole('combobox', { name: 'kind', exact: true }), overlay: (page) => page.locator('.choice-popup [role=listbox]'), desktop: true },
   { kind: 'CheckMenu', rule: 'palette', path: '/tasks', opener: button('any status'), overlay: (page) => page.getByRole('menu', { name: 'filter by status' }), desktop: true },
   { kind: 'Popover (failed source)', rule: 'palette', path: '/activity', opener: (page) => page.getByTitle('github poll failed'), overlay: (page) => page.getByRole('dialog', { name: 'github poll failed' }) },
   { kind: 'Popover (new folder)', rule: 'palette', path: '/artifacts', opener: button('new folder'), overlay: (page) => page.getByRole('dialog', { name: 'new folder' }) },
@@ -84,6 +86,12 @@ try {
         results.push({ case: `${engine.name()} ${width} touch`, overlay: 'Select dismiss layer', rule: `tap +${below}px`, actual, ok: actual === 'ok' })
         await context.close()
       }
+      const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
+      context.setDefaultTimeout(5000)
+      await context.route('**/api/**', (route) => route.fulfill({ json: fixtures[new URL(route.request().url()).pathname] ?? empty }))
+      const actual = await cancelledPress(await context.newPage()).catch((error) => `error: ${error.message.split('\n')[0]}`)
+      results.push({ case: `${engine.name()} 1440`, overlay: 'Select dismiss layer', rule: 'cancelled press, then a click', actual, ok: actual === 'ok' })
+      await context.close()
     } finally {
       await browser.close()
     }
@@ -144,7 +152,25 @@ async function dismissTouch(page, below) {
   await page.waitForTimeout(400)
   const problems = await page.evaluate(() => window.reached)
   if (new URL(page.url()).searchParams.has('source')) problems.push(`picked ${new URL(page.url()).search}`)
+  // A Select keeps its closed list mounted, marked data-closed.
+  if (await page.locator('.choice-popup[data-open]').count()) problems.push('list still open')
   return problems.join('; ') || 'ok'
+}
+
+// A press on the layer that ends with no click (a cancelled touch, a swipe), then the list closes by key: the user's
+// next click, within the tap's 1 s, still works.
+async function cancelledPress(page) {
+  await page.goto(base + '/activity')
+  await page.getByRole('combobox', { name: 'source all sources', exact: true }).click()
+  await page.locator('.choice-popup [role=listbox]').waitFor()
+  await page.locator('.choice-backdrop').evaluate((layer) => {
+    layer.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch', isPrimary: true }))
+    layer.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, pointerType: 'touch', isPrimary: true }))
+  })
+  await page.keyboard.press('Escape')
+  await page.locator('.choice-popup[data-open]').waitFor({ state: 'detached' })
+  await page.locator('#site-nav').getByRole('link', { name: 'pages', exact: true }).click()
+  return page.waitForURL('**/pages', { timeout: 500 }).then(() => 'ok', () => `click dropped, still at ${new URL(page.url()).pathname}`)
 }
 
 function active(page) {

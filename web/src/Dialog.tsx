@@ -8,6 +8,8 @@ export function openDialog(event: MouseEvent<HTMLButtonElement>, open: () => voi
 }
 
 export const modalSelector = '.dialog[data-open]'
+// Focus is in an open dialog: one took it from a closing popup (the palette, opened over it with ⌘K).
+export const focusInModal = () => !!document.activeElement?.closest(modalSelector)
 
 const mediaControls = 'audio[controls], video[controls]'
 const nativeStops = `${mediaControls}, details > summary:first-of-type, [contenteditable]:not([contenteditable="false"])`

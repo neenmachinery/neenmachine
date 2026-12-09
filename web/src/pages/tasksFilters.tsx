@@ -1,7 +1,7 @@
 import { Menu as ViewMenu } from '@base-ui/react/menu'
 import { type ReactNode, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
-import { Dialog, openDialog } from '../Dialog'
+import { Dialog, focusInModal, openDialog } from '../Dialog'
 import { CheckGroup, CheckMenu, type ChoiceOption, DismissLayer, Select, useClosable, useDesktop } from '../ui'
 import { type ArcStatus, failure, priorities, query, type Priority, type SavedView, type Status, statuses } from './tasksApi'
 import { staleView, useSavedViews, useViewWrite, type ViewWrite } from './tasksViews'
@@ -186,7 +186,7 @@ export function TaskViewSwitcher({ filters }: { filters: Filters }) {
         <ViewMenu.Positioner className="choice-positioner" align="start" sideOffset={4}>
           <ViewMenu.Popup className="choice-popup choice-menu tasks-view-menu" aria-label="ticket views"
             // Back to the trigger, unless a dialog took focus while the menu closed (the palette, opened over it with ⌘K).
-            finalFocus={() => !document.activeElement?.closest('[role="dialog"]') && trigger.current}>
+            finalFocus={() => !focusInModal() && trigger.current}>
             {queues.map(({ name, search }) => <ViewMenu.Item key={name} className="choice-option choice-menu-item"
               onClick={() => void navigate(`/tasks?${search}`)}>{name}</ViewMenu.Item>)}
             <ViewMenu.Item className="choice-option choice-menu-item" disabled={filters.view === 'trash'}

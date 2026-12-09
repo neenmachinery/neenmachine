@@ -20,6 +20,9 @@ function pageLanding(region: HTMLElement) {
   return heading
 }
 
+// A page still loading: a skeleton, a page marked busy, or a landing whose control has not mounted (the board's canvas).
+const pageLoading = '.skeleton-page, main[aria-busy="true"], [data-landing]:not([tabindex]):not(:has([tabindex]))'
+
 // A drag handle on one edge of a resizable column (the sidebar, the preview panel). The width is the
 // root CSS variable `--<name>-width`, saved in localStorage; CSS clamps it and places the column.
 // It is set in a layout effect, so the first paint already has the saved width. Double-click resets.
@@ -154,8 +157,9 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
   const links = [...pages, { path: agentUrl(location), name: 'agent', icon: 'agent' } as const]
   // The first load and each route change land focus on the page. Back/Forward to a page that restored its own focus
   // (a list's selected row) keeps it. A later landing (the heading a query-backed page mounts, then the board's canvas)
-  // takes focus while it is still where the shell put it, or on the body, until focus goes anywhere else: the user's
-  // Tab or press on a control, a dialog or a popup. A key or press that leaves focus on the body does not stop it.
+  // takes focus while it is still where the shell put it, or on the body, until focus goes anywhere else (the user's
+  // Tab or press on a control, a dialog or a popup), or the user's first key or press once the page is ready. A key or
+  // press during the load that leaves focus on the body does not stop it.
   useLayoutEffect(() => {
     const changed = previousPath.current !== pathname
     previousPath.current = pathname
@@ -177,11 +181,16 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     const observer = new MutationObserver(land)
     observer.observe(region, { childList: true, subtree: true })
     const moved = (event: FocusEvent) => { if (event.target !== placed) stop() }
+    const acted = () => { if (!region.querySelector(pageLoading)) stop() }
     const stop = () => {
       observer.disconnect()
       document.removeEventListener('focusin', moved, true)
+      document.removeEventListener('pointerdown', acted, true)
+      document.removeEventListener('keydown', acted, true)
     }
     document.addEventListener('focusin', moved, true)
+    document.addEventListener('pointerdown', acted, true)
+    document.addEventListener('keydown', acted, true)
     return stop
   }, [key, navigation, pathname])
   // A route change or a resize across phone width closes the phone menu, so narrowing again does not reopen it.

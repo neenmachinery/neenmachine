@@ -444,6 +444,22 @@ try {
               await canvas.waitFor({ timeout: 15000 })
               return settle(/^page canvas$/, 800)
             }],
+            // On a ready page the first press ends the landing: a press that selects plain text leaves focus on the body,
+            // and a later change in the page (a refetch, a live row) must not take focus or the selection.
+            ['/activity', 'ready page: select plain text, then the page changes', /^body sel="\S.*" -> body sel="\S.*" same$/, async () => {
+              await load('/activity', page.getByText('uploaded focus-1.txt'))
+              await settle(/^page h1 "activity"$/)
+              const text = await page.evaluateHandle(() => [...document.querySelectorAll('.content main *')].find((el) => !el.children.length
+                && el.textContent.trim().length > 3 && !el.closest('a, button, input, label, h1, [tabindex], [role=option], [role=row]')))
+              const box = await text.asElement().boundingBox()
+              await page.mouse.click(box.x + 2, box.y + box.height / 2, { clickCount: 3 })
+              const state = () => page.evaluate(() => `${window.focused()} sel="${getSelection().toString().trim()}"`)
+              const pressed = await state()
+              await page.evaluate(() => document.querySelector('.content main').append(document.createElement('span')))
+              await page.waitForTimeout(300)
+              const after = await state()
+              return `${pressed} -> ${after}${after === pressed ? ' same' : ''}`
+            }],
           ]
           if (index === rows.length) {
             await context.close()
