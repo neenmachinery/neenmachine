@@ -310,7 +310,9 @@ def test_preview_proxies_only_kit_files(lesson, monkeypatch, capsys):
             "/_kit/v1/%2e%2e/x",
             "/_kit/v2/nm-page.css",
         ):
-            conn = cli.http.client.HTTPConnection(LOOPBACK, httpd.server_address[1])
+            conn = cli.http.client.HTTPConnection(
+                LOOPBACK, httpd.server_address[1], timeout=10
+            )
             conn.request("GET", path)
             statuses[path] = conn.getresponse().status
             conn.close()
