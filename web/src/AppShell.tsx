@@ -107,15 +107,6 @@ const collapsedKey = 'nm.sidebar-collapsed'
 // At phone width the sidebar is a top bar whose menu button opens the nav.
 type NavPage = { path: string; name: string; icon: IconName; observe?: ReturnType<typeof intentPrefetch> }
 
-// Hosted Achilles is a separate app on this host's Serve port 8443. Only a link: neenmachine never calls it.
-export const agentUrl = ({ protocol, hostname }: { protocol: string; hostname: string }) => `${protocol}//${hostname}:8443/`
-
-// A path is a route here; an absolute URL (the agent) is another app, so it loads as a document.
-function useGo() {
-  const navigate = useNavigate()
-  return (to: string) => to.startsWith('/') ? navigate(to, { viewTransition: true }) : location.assign(to)
-}
-
 // The collapsed rail hides the label visually, so the tooltip names the link; expanded, the label is visible.
 function NavItem({ path, name, icon, observe, rail, onClick }: NavPage & { rail: boolean; onClick?: (event: MouseEvent<HTMLAnchorElement>) => void }) {
   return <Tooltip content={name} placement="right" disabled={!rail}>
@@ -155,7 +146,6 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     queueMicrotask(() => { if (target) focusLanding(target) })
   }
   const brandIntent = useIntent(pages[0].observe)
-  const links = [...pages, { path: agentUrl(location), name: 'agent', icon: 'agent' } as const]
   // The first load and each route change land focus on the page. Back/Forward to a page that restored its own focus
   // (a list's selected row) keeps it. A later landing (the heading a query-backed page mounts, then the board's canvas)
   // takes focus while it is still where the shell put it, or on the body, until focus goes anywhere else (the user's
@@ -263,7 +253,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
           </Tooltip>
         </div>
         <nav id="site-nav" aria-label="main">
-          {links.map((page) => <NavItem key={page.path} {...page} rail={collapsed && desktop} />)}
+          {pages.map((page) => <NavItem key={page.path} {...page} rail={collapsed && desktop} />)}
         </nav>
         <div className="sidebar-foot">
           {/* `?` first: the home-only revision after it must not move it. */}
@@ -273,8 +263,8 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
         {!collapsed && <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={180} max={() => 360} column={() => sidebar.current} />}
       </aside>
       <div className="content" ref={content}>{children}</div>
-      <Palette open={palette} pages={links} onOpenChange={setPalette} returnFocus={paletteReturn} />
-      <SiteMenu open={open && !desktop} pages={links} onOpenChange={setOpen} />
+      <Palette open={palette} pages={pages} onOpenChange={setPalette} returnFocus={paletteReturn} />
+      <SiteMenu open={open && !desktop} pages={pages} onOpenChange={setOpen} />
     </div>
     {/* Outside the grid: Sonner's section is in flow and would add a row. */}
     {/* Bottom right, clear of the sidebar's `?` button. */}
@@ -377,14 +367,14 @@ export function paletteOptions(pages: { path: string; name: string; icon: IconNa
 // the menu button. A link closes the sheet first and then navigates (as the palette does), so the new page's heading
 // takes focus, not the menu button.
 function SiteMenu({ open, pages, onOpenChange }: { open: boolean; pages: NavPage[]; onOpenChange: (open: boolean) => void }) {
-  const go = useGo()
+  const navigate = useNavigate()
   return <Dialog open={open} onOpenChange={onOpenChange} title="main" className="site-menu" closeLabel="close menu">
     {(cancel, complete) => <>
       <nav aria-label="main">
         {pages.map((page) => <NavItem key={page.path} {...page} rail={false} onClick={(event) => {
           if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
           event.preventDefault()
-          complete(() => go(page.path))
+          complete(() => navigate(page.path, { viewTransition: true }))
         }} />)}
       </nav>
       {cancel}
@@ -394,7 +384,7 @@ function SiteMenu({ open, pages, onOpenChange }: { open: boolean; pages: NavPage
 
 // The dialog owns dismissal; the inline combobox owns the result list and keyboard selection.
 function Palette({ open, pages, onOpenChange, returnFocus }: { open: boolean; pages: { path: string; name: string; icon: IconName }[]; onOpenChange: (open: boolean) => void; returnFocus: () => void }) {
-  const go = useGo()
+  const navigate = useNavigate()
   // A pick that leaves this page hands focus to the navigation (the pending skeleton or the new page's heading), not
   // the opener. A pick on this page (a search) changes only the query, so its opener keeps focus.
   const leaving = useRef(false)
@@ -405,8 +395,8 @@ function Palette({ open, pages, onOpenChange, returnFocus }: { open: boolean; pa
   }
   const pick = (value: string, complete: (afterClose: () => void) => void) => {
     const to = new URL(value, location.href)
-    leaving.current = to.origin !== location.origin || to.pathname !== location.pathname
-    complete(() => go(value))
+    leaving.current = to.pathname !== location.pathname
+    complete(() => navigate(value, { viewTransition: true }))
   }
   return <Dialog open={open} onOpenChange={onOpenChange} title="go to a page or search" className="palette" closeLabel="close search" finalFocus={finalFocus}>
     {(cancel, complete) => <PaletteSearch pages={pages} pick={(value) => pick(value, complete)} cancel={cancel} />}
