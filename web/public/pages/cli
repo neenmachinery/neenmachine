@@ -704,8 +704,8 @@ def ref_problem(files, source, tag, attrs, url):
             "error",
             f"{url!r} is root-absolute and breaks under the page link; use a relative path such as {url.lstrip('/')!r} (only {KIT_PREFIX} kit files may be root-absolute)",
         )
-    if not parts.path:  # query only: the same document
-        return None
+    if not parts.path:  # query only: the same document at another URL
+        return reload_warning(url, parts) if tag in {"a", "area"} and source == "index.html" else None
     target = posixpath.normpath(
         posixpath.join(posixpath.dirname(source), unquote(parts.path))
     )
@@ -734,11 +734,16 @@ def ref_problem(files, source, tag, attrs, url):
         and source == target == "index.html"
         and parts.path.rsplit("/", 1)[-1] == "index.html"
     ):
-        return (
-            "warning",
-            f"{url!r} reloads the page frame, which stops resume in the reader; link to {'#' + (parts.fragment or 'top')!r} instead",
-        )
+        return reload_warning(url, parts)
     return None
+
+
+def reload_warning(url, parts):
+    """The warning for a link that loads the reader's own page again."""
+    return (
+        "warning",
+        f"{url!r} reloads the page frame, which stops resume in the reader; link to {'#' + (parts.fragment or 'top')!r} instead",
+    )
 
 
 def html_problems(files, path):

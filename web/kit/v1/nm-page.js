@@ -103,17 +103,23 @@
     const target = linkTarget(fragment)
     if (target === 'top') return scrollTo(0, 0)
     if (!target) return
-    // Like native fragment navigation, open the closed `details` around the target first.
-    for (let d = target.closest('details:not([open])'); d; d = d.parentElement?.closest('details:not([open])')) d.open = true
+    // Like native fragment navigation, open the closed `details` whose content holds the target: not a details that
+    // is the target, nor one whose summary holds it.
+    for (let d = target.parentElement?.closest('details:not([open])'); d; d = d.parentElement?.closest('details:not([open])')) {
+      if (!d.querySelector(':scope > summary')?.contains(target)) d.open = true
+    }
     target.scrollIntoView()
     // Like a native anchor, the next Tab goes on from the target: focus moves there, with a ring only for a keyboard
-    // activation (detail 0). A pointer click asks for no ring: WebKit shows one for any script focus otherwise.
-    // A natively focusable target (input, button, link, video) keeps its Tab order: tabindex only when focus did not land.
-    const focus = { preventScroll: true, focusVisible: event.detail === 0 }
+    // activation (detail 0). A pointer click asks for no ring: WebKit shows one for any script focus otherwise. A text
+    // field gets the browser's own rule, which always shows its ring, as native.
+    // A natively focusable target (input, button, link, video) keeps its Tab order: tabindex only when focus did not
+    // land, and none left behind on a target that cannot take focus at all (disabled, hidden).
+    const focus = target.matches('input, textarea, select') ? { preventScroll: true } : { preventScroll: true, focusVisible: event.detail === 0 }
     target.focus(focus)
     if (document.activeElement !== target && !target.hasAttribute('tabindex')) {
       target.setAttribute('tabindex', '-1')
       target.focus(focus)
+      if (document.activeElement !== target) target.removeAttribute('tabindex')
     }
   })
 
