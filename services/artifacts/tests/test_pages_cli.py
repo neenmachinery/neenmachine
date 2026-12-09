@@ -210,9 +210,13 @@ def test_every_template_passes_check_once_its_placeholders_are_replaced(tmp_path
 @pytest.mark.parametrize(
     ("old", "new", "message"),
     [
-        ("<main>", '<main><base href="./">', "<base> is not allowed"),
+        ("<header>", '<base href="./"><header>', "<base> is not allowed"),
         ('src="lesson.mp4"', 'src="missing.mp4"', "'missing.mp4' is missing"),
-        ('href="style.css"', 'href="/style.css"', "'/style.css' is root-absolute"),
+        ('src="lesson.mp4"', 'src="/lesson.mp4"', "'/lesson.mp4' is root-absolute"),
+        ("/_kit/v1/nm-page.js", "/_kit/v2/nm-page.js", "is not a kit file"),
+        ("/_kit/v1/nm-page.js", "/_kit/v1/missing.js", "is not a kit file"),
+        ("/_kit/v1/nm-page.js", "/_kit/v1/../x.js", "is not a kit file"),
+        ("/_kit/v1/nm-page.js", "/_kit/v1/%2e%2e/x.js", "is not a kit file"),
         (' crossorigin="anonymous"', "", "<track> but no crossorigin"),
         (
             "</main>",
@@ -235,6 +239,21 @@ def test_check_refuses_a_blank_index_html(tmp_path, blank):
     page = tmp_path / "empty.html"
     page.write_text(blank)
     assert errors(page) == [cli.EMPTY_INDEX]
+
+
+def test_kit_files_mirror_the_served_kit():
+    kit = CLI.parents[2] / "kit/v1"
+    served = {str(f.relative_to(kit)) for f in kit.rglob("*") if f.is_file()}
+    assert cli.KIT_FILES == served
+
+
+def test_check_accepts_every_kit_file(lesson):
+    index = lesson / "index.html"
+    links = "".join(
+        f'<script src="{cli.KIT_PREFIX}{name}?v=1"></script>' for name in cli.KIT_FILES
+    )
+    index.write_text(index.read_text().replace("</main>", links + "</main>"))
+    assert errors(lesson) == []
 
 
 def test_check_accepts_links_that_load_and_warns_on_popups(lesson):
@@ -367,20 +386,20 @@ def test_publish_and_update_keep_the_page_link(origin, tmp_path, lesson):
     (lesson / ".git/config").write_text("secret")
     page = run(origin, tmp_path, "publish", str(lesson))
     assert page["title"] == json.loads((lesson / "page.json").read_text())["title"]
-    assert page["file_count"] == 6  # .git is skipped
+    assert page["file_count"] == 5  # .git is skipped
 
     (lesson / "notes.txt").write_text("extra")
     updated = run(origin, tmp_path, "update", page["id"], str(lesson))
     assert (updated["id"], updated["url"], updated["file_count"]) == (
         page["id"],
         page["url"],
-        7,
+        6,
     )
 
     (lesson / "index.html").write_text('<base href="./">')
     failed = run(origin, tmp_path, "update", page["id"], str(lesson), code=1)
     assert failed["code"] == "check_failed"
-    assert run(origin, tmp_path, "show", page["id"])["file_count"] == 7
+    assert run(origin, tmp_path, "show", page["id"])["file_count"] == 6
 
 
 def test_publish_defaults_the_title_to_the_html_title_then_the_raw_file_name(

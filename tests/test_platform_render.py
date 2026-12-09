@@ -182,12 +182,18 @@ def test_gateway_proxies_requests_with_tailnet_host(tmp_path, monkeypatch):
         finally:
             connection.close()
 
+    # A dotted checkout path, like the deploy checkout under `.worktrees/`.
+    root = tmp_path / ".worktrees"
+    shutil.copytree(REPO / "web/kit", root / "web/kit")
+    (root / "web/kit/v1/.secret").write_text("not kit")
+    (root / "web/kit/v1/.hidden").mkdir()
+    (root / "web/kit/v1/.hidden/x.css").write_text("not kit")
     with HTTPServer((LOOPBACK, 0), Upstream) as upstream:
         server = threading.Thread(target=upstream.serve_forever)
         server.start()
         try:
             with scratch_gateway(
-                [manifest("artifacts", "/artifacts", upstream.server_port)], tmp_path
+                [manifest("artifacts", "/artifacts", upstream.server_port)], root
             ) as gateway:
                 gateway_port, pages_port = gateway.port, gateway.pages_port
                 status, received = request("/artifacts/api/status")
@@ -244,6 +250,51 @@ def test_gateway_proxies_requests_with_tailnet_host(tmp_path, monkeypatch):
                     == received["Content-Security-Policy"]
                 )
                 assert headers["Cache-Control"] == "no-cache"
+
+                # The page kit is served by Caddy alone, with the pages policy.
+                policy = received["Content-Security-Policy"]
+                count = len(captured)
+                css = "/_kit/v1/nm-page.css"
+                status, headers = request(css, denied, port=pages_port)
+                assert status == 200
+                assert headers.get_all("Content-Security-Policy") == [policy]
+                for key in ("Referrer-Policy", "X-Content-Type-Options"):
+                    assert headers[key] == received[key]
+                assert headers["Access-Control-Allow-Origin"] == "null"
+                assert headers["Cache-Control"] == "no-cache"
+                etag = headers["ETag"]
+                assert etag
+                status, _ = request(css, {"If-None-Match": etag}, port=pages_port)
+                assert status == 304
+                font = "/_kit/v1/katex-0.19.1/fonts/KaTeX_Main-Regular.woff2"
+                status, headers = request(font, denied, port=pages_port)
+                assert (status, headers["Content-Type"]) == (200, "font/woff2")
+                assert headers["Cache-Control"] == "public, max-age=31536000, immutable"
+                assert headers["Access-Control-Allow-Origin"] == "null"
+                status, headers = request(css, denied, port=pages_port, method="POST")
+                assert (status, headers["Allow"]) == (405, "GET, HEAD")
+                for path in (
+                    "/_kit",
+                    "/_kit/",
+                    "/_kit/v1",
+                    "/_kit/v1/",
+                    "/_kit/v1/katex-0.19.1/",
+                    "/_kit/v1/missing.css",
+                    "/_kit/v1/katex-0.19.1/missing.css",
+                    "/_kit/v1/../../AGENTS.md",
+                    "/_kit/v1/%2e%2e/%2e%2e/AGENTS.md",
+                    "/_kit/v1/%2E%2E%2F%2E%2E%2FAGENTS.md",
+                    "/_kit/../web/kit/v1/nm-page.css",
+                    "/_kit/%2e%2e/web/kit/v1/nm-page.css",
+                    "/_kit/v1/.secret",
+                    "/_kit/v1/%2esecret",
+                    "/_kit/v1/.hidden/x.css",
+                ):
+                    status, headers = request(path, denied, port=pages_port)
+                    assert status == 404, path
+                    assert headers.get_all("Content-Security-Policy") == [policy]
+                    assert headers["Cache-Control"] == "no-cache", path
+                assert len(captured) == count, "a kit request reached artifacts"
         finally:
             upstream.shutdown()
             server.join()

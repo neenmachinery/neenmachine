@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit",
-    "lint": "oxlint src public/sw.js check",
+    "lint": "oxlint src public/sw.js check kit/v1/nm-page.js",
     "build": "vite build",
     "test": "bun test",
     "test:interactions": "node check/interaction-sweep.mjs",
