@@ -16,6 +16,8 @@ from unicodedata import category, is_normalized
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZIP_MAX_COMMENT, ZIP_STORED, BadZipFile, ZipFile
 
+from nm_core.db import transaction
+
 from .page_manifest import (
     COVER_TYPES,
     MANIFEST_NAME,
@@ -29,7 +31,7 @@ from .page_manifest import (
     raster_type,
 )
 from .presentation import is_html, mime_type
-from .storage import PAGE_METADATA_COLUMNS, Storage, _created_at
+from .storage import PAGE_METADATA_COLUMNS, PAGE_STATE_COLUMNS, Storage, _created_at
 
 MAX_ARCHIVE_BYTES = MAX_ASSET_BYTES = 100 * 1024**2
 MAX_SNAPSHOT_BYTES = 250 * 1024**2
@@ -175,7 +177,7 @@ def _read_asset(file: BinaryIO, size: int, html: bool, target: BinaryIO | None =
 
 
 _PAGE_FACTS = f"""
-    SELECT p.id, p.title, p.created_at, p.updated_at,
+    SELECT p.id, p.title, p.created_at, p.updated_at, p.last_opened_at, p.done_at,
            SUM(a.size) AS size, COUNT(*) AS file_count,
            {", ".join(f"s.{column}" for column in PAGE_METADATA_COLUMNS)},
            (SELECT c.sha256 FROM page_assets c
@@ -281,6 +283,19 @@ class PagePublisher:
             if cancelled is not None and cancelled.is_set():
                 raise PublicationCancelled
         return page
+
+    def set_state(self, id, state):
+        """Write reading-state columns. updated_at stays: it orders the library and keys the reader's frame."""
+        if not state or not set(state) <= set(PAGE_STATE_COLUMNS):
+            raise ValueError(f"Unknown page state: {sorted(state)}")
+        with transaction(self.storage.db, write=True):
+            updated = self.storage.db.execute(
+                f"UPDATE pages SET {', '.join(f'{column} = ?' for column in state)} WHERE id = ?",
+                (*state.values(), id),
+            ).rowcount
+            if not updated:
+                raise PageNotFound
+            return self.get(id)
 
     def list(self):
         return self.storage.db.execute(

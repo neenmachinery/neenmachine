@@ -148,9 +148,12 @@ curl -fsS "$page"
 curl -fsS -X PUT -F file=@bundle.zip "$page"
 curl -fsS -X PUT --json '{"artifact_id":"<artifact-id>"}' "$page/from-artifact"
 curl -fsS -X PUT --json '{"folder_id":"<folder-id>"}' "$page/from-folder"
+curl -fsS -X PATCH --json '{"done":true}' "$page"
 curl -fsS -X DELETE "$page"
 curl -fsS "$api/limits"
 ```
+
+`PATCH` sets reading state with exactly one key: `{"opened": true}` records an open (`last_opened_at`), `{"done": true|false}` sets or clears `done_at`. it never changes `updated_at`. replace keeps both fields; delete removes them with the page.
 
 artifacts startup requires `NM_PAGES_ORIGIN=https://<machine>.<tailnet>.ts.net:10000` with no trailing slash. publish a built ZIP or folder with `index.html` at its root; a standalone `.html` or `.htm` becomes `index.html`. use relative asset paths. authored `<base>`, root-absolute paths (except the kit below), server router fallback, and direct relative classic or module workers are unsupported. do not use external APIs, forms, frames, popups (`target="_blank"` links do nothing), or persistent storage. limits: one file (and the uploaded ZIP) at most 100 MiB, one bundle at most 250 MiB, at most 2,000 files. only script and stylesheet loads from jsdelivr, unpkg, cdnjs, and esm.sh are allowed outside the pages origin.
 

@@ -20,7 +20,7 @@ from nm_core.manifest import load_manifest
 from nm_core.pages import PAGES_DISPATCH, pages_origins
 from nm_core.scheduler import scheduled
 from nm_core.web import install_guard
-from pydantic import AfterValidator, BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field, model_validator
 from starlette.datastructures import MutableHeaders
 
 from .delivery import deliver
@@ -49,6 +49,7 @@ from .storage import (
     Storage,
     TrashConflict,
     TrashNotFound,
+    _created_at,
 )
 from .upload import read_upload
 
@@ -421,6 +422,20 @@ class FolderPageCreate(FolderInput):
     title: str | None = None
 
 
+class PageStateChange(BaseModel, extra="forbid", strict=True):
+    """Exactly one key per request; a later key joins as another optional field."""
+
+    opened: bool | None = None
+    done: bool | None = None
+
+    @model_validator(mode="after")
+    def one_key(self):
+        sent = self.model_dump(exclude_unset=True)
+        if len(sent) != 1 or None in sent.values() or self.opened is False:
+            raise ValueError("send exactly one of: opened (true), done")
+        return self
+
+
 def page_facts(request, row):
     facts = dict(row)
     cover_path, cover_sha = facts.pop("cover_path"), facts.pop("cover_sha256")
@@ -546,6 +561,20 @@ async def page_cover(pinned: Annotated[tuple, Depends(pin_cover, scope="request"
             "ETag": f'"{row["sha256"]}"',
             "Cache-Control": "private, max-age=86400",
         },
+    )
+
+
+@api.patch(f"{_PAGES}/{{id}}")
+async def update_page_state(request: Request, id: str, change: PageStateChange):
+    now = _created_at()
+    state = (
+        {"last_opened_at": now}
+        if change.opened
+        else {"done_at": now if change.done else None}
+    )
+    publisher = request.app.state.publisher
+    return page_facts(
+        request, await request.app.state.run_storage(publisher.set_state, id, state)
     )
 
 

@@ -40,7 +40,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     }
     let published = []
     const record = id => ({ id, title: id, url: `http://127.0.0.1:9/${id}/`, updated_at: '2026-12-01T00:00:00Z', size: 10, file_count: 1,
-      subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null })
+      subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null, last_opened_at: null, done_at: null })
     const publishes = []
     const respond = async route => {
       const url = new URL(route.request().url())
@@ -324,6 +324,11 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     await twice(tap, 600)(dialog.locator('button[type=submit]'))
     await page.waitForURL('**/pages/p3')
     assert.deepEqual(publishes, ['a2', 'a2'], 'two taps 600 ms apart continue and then publish')
+    // A fresh page: navigating /pages/p3 away mid-fetch makes WebKit log the aborted fetch as a pageerror.
+    await page.close()
+    page = await open({ viewport: { width: 390, height: 800 }, hasTouch: true })
+    dialog = page.getByRole('dialog', { name: 'publish page', exact: true })
+    input = dialog.getByRole('combobox', { name: 'artifact file', exact: true })
     await page.goto(base + '/artifacts/a1')
     await openPublish()
     await input.tap()

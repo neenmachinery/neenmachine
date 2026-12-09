@@ -18,7 +18,7 @@ from nm_svc_artifacts.pages import (
     PagePublisher,
     UploadSource,
 )
-from nm_svc_artifacts.storage import PAGE_METADATA_COLUMNS, Storage
+from nm_svc_artifacts.storage import PAGE_METADATA_COLUMNS, PAGE_STATE_COLUMNS, Storage
 
 
 @pytest.fixture
@@ -289,9 +289,12 @@ def test_main_schema_upgrades_and_previous_release_runs_on_new_schema(tmp_path):
         # Leave exactly the page_snapshots table main created, then reopen.
         for column in PAGE_METADATA_COLUMNS:
             db.execute(f"ALTER TABLE page_snapshots DROP COLUMN {column}")
+        for column in PAGE_STATE_COLUMNS:
+            db.execute(f"ALTER TABLE pages DROP COLUMN {column}")
         db.commit()
         publisher = PagePublisher(Storage(db, tmp_path / "blobs"))
         assert publisher.get(old["id"])["kind"] is None
+        assert publisher.get(old["id"])["done_at"] is None
         page = publisher.create(
             bundle(
                 ("index.html", b"new"),
@@ -307,6 +310,10 @@ def test_main_schema_upgrades_and_previous_release_runs_on_new_schema(tmp_path):
         # The previous release's named-column write and read still work.
         db.execute(
             "INSERT INTO page_snapshots (id, token, created_at) VALUES ('s', 't', 'now')"
+        )
+        db.execute(
+            """INSERT INTO pages (id, title, current_snapshot_id, created_at, updated_at)
+               VALUES ('p', 'previous', 's', 'now', 'now')"""
         )
         rows = db.execute(
             """SELECT p.id, p.title, p.created_at, p.updated_at,
