@@ -228,7 +228,10 @@ async function cell(context, origin, escaped, state, phone) {
   await folder.click()
   await waitForArtifactFolder(page, child.name, childPath)
   const upload = target(shell, 'button', 'upload')
-  assert.ok((await upload.boundingBox()).width >= 44 && await upload.getByText('upload', { exact: true }).isVisible())
+  // Under 360px the upload button keeps only its icon and accessible name (style.css, .artifacts-browser .artifact-upload).
+  const narrow = page.viewportSize().width < 360
+  assert.ok((await upload.boundingBox()).width >= 44, 'upload keeps a 44px target')
+  assert.equal(await upload.getByText('upload', { exact: true }).isVisible(), !narrow, 'upload label shows from 360px')
   if (phone) {
     await shell.getByText('this folder is empty', { exact: true }).waitFor()
     state.step = 'return to root on phone'
