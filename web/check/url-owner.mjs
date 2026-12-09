@@ -6,6 +6,8 @@
 // - L: a sidebar link clicked while a write is pending lands on the link; Back returns to the page, not overwritten.
 // - R: a row clicked 80 or 200 ms after typing (0 or +220 ms latency) keeps both the search and the opened row,
 //   in one new entry; Back shows the list as it was. Pages opens its reader, and Back keeps the search.
+// - F: an artifacts folder clicked 80 or 200 ms after typing (0 or +220 ms latency) opens the folder to browse it, without
+//   the search (which would switch its scope to that folder), in one new entry; Back shows the top level with an empty box.
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { chromium, webkit } from 'playwright'
@@ -32,6 +34,8 @@ const pr = { type: 'github_pr', number: 7, url: 'https://github.invalid/pr/7', t
 const file = (i) => ({ id: `ticket-file-${i}`, name: `ticket file ${i}.txt`, kind: 'text', mime: 'text/plain', size: 7, sha256: '0'.repeat(64),
   created_at: now, folder_id: null, raw_url: `/artifacts/api/files/ticket-file-${i}/raw`, download_url: `/artifacts/api/files/ticket-file-${i}/raw?download=1` })
 const files = [1, 2, 3].map(file)
+const folder = { id: hex(64), name: 'zz folder', parent_id: null, created_at: now }
+const inside = { ...file(9), name: 'inside file.txt', folder_id: folder.id }
 const trashed = [1, 2, 3].map((i) => ({ id: hex(32 + i), root_type: 'file', root_id: `gone-${i}`, name: `ticket trashed ${i}.txt`, deleted_at: now,
   path: [], folders: 0, files: 1, size: 3 }))
 const page = (i, extra) => ({ id: hex(48 + i), title: `ticket page ${i}`, url: `https://pages.invalid/${i}/`, updated_at: now, size: 1, file_count: 1,
@@ -50,7 +54,7 @@ const fixtures = {
     kinds: { github: ['pr_opened'], linear: [], neenmachine: ['artifact_uploaded'] } },
   '/activity/api/events': { events, next: null },
   ...Object.fromEntries(events.map((event) => [`/activity/api/events/${event.id}/detail`, { event, detail: event.id === 1 ? pr : null, error: null }])),
-  '/artifacts/api/files': { path: [], folders: [], items: files, total: files.length },
+  '/artifacts/api/files': { path: [], folders: [folder], items: files, total: files.length },
   ...Object.fromEntries(files.map((row) => [`/artifacts/api/files/${row.id}`, row])),
   '/artifacts/api/trash': { items: trashed, total: trashed.length },
   '/artifacts/api/limits': { max_bytes: 1048576 },
@@ -106,6 +110,12 @@ try {
           const { pathname } = new URL(route.request().url())
           if (route.request().method() !== 'GET') return route.abort()
           if (delay) await new Promise((resolve) => setTimeout(resolve, delay))
+          // The folder lists its own file; a search in it finds nothing.
+          const query = new URL(route.request().url()).searchParams
+          if (pathname === '/artifacts/api/files' && query.get('folder') === folder.id) {
+            const items = query.get('q') ? [] : [inside]
+            return route.fulfill({ json: { path: [{ id: folder.id, name: folder.name }], folders: [], items, total: items.length } })
+          }
           return route.fulfill({ json: fixtures[pathname] ?? empty })
         })
         // A fresh tab per row: history.length is capped at 50, and the rows count entries with it.
@@ -291,6 +301,30 @@ try {
           } else if (here() !== entries.at(-1) || box !== '') problems.push(`Back showed ${here()} with box "${box}", not ${entries.at(-1)}`)
           return problems.join('; ') || 'ok'
         }
+        // F: type `ticket` at the top level, click the folder `after` ms later.
+        const folderClick = async (latency, after) => {
+          const entries = await open('artifacts')
+          const start = await length()
+          delay = latency
+          await boxes.artifacts(p).click()
+          await p.keyboard.type('ticket')
+          await wait(after)
+          await p.locator('.list-column a[data-id], .finder [role="option"]').filter({ hasText: folder.name }).first().click()
+          await wait(latency + 1000)
+          const problems = []
+          if (here() !== `/artifacts?folder=${folder.id}`) problems.push(`opened ${here()}`)
+          const box = await boxes.artifacts(p).inputValue().catch(() => 'no box')
+          if (box !== '') problems.push(`box "${box}"`)
+          if (!await p.getByText(inside.name).count()) problems.push(`the folder's file is not shown`)
+          if (await p.getByText('no matches').count()) problems.push('shows no matches')
+          const added = await length() - start
+          if (added !== 1) problems.push(`${added} entries added, not 1`)
+          await back()
+          await wait(latency + 800)
+          const box2 = await boxes.artifacts(p).inputValue().catch(() => 'no box')
+          if (here() !== entries.at(-1) || box2 !== '') problems.push(`Back showed ${here()} with box "${box2}", not ${entries.at(-1)}`)
+          return problems.join('; ') || 'ok'
+        }
         const rowOf = {
           tasks: () => p.locator('.list-column a[data-id]', { hasText: 'ticket row 2' }),
           activity: () => p.locator('.list-column a[data-id]', { hasText: 'ticket event 2' }),
@@ -315,6 +349,9 @@ try {
         for (const place of Object.keys(rowOf)) for (const latency of [0, 220]) for (const after of [80, 200]) {
           const name = place === 'artifacts' && !touch ? 'artifacts Finder columns' : place
           rows.push([`R ${name} +${latency} click ${after}ms`, () => rowClick(place, latency, after, rowOf[place])])
+        }
+        for (const latency of [0, 220]) for (const after of [80, 200]) {
+          rows.push([`F artifacts ${touch ? 'list' : 'Finder columns'} folder +${latency} click ${after}ms`, () => folderClick(latency, after)])
         }
 
         for (const [name, run] of rows) {
