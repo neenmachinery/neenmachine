@@ -324,6 +324,11 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     await twice(tap, 600)(dialog.locator('button[type=submit]'))
     await page.waitForURL('**/pages/p3')
     assert.deepEqual(publishes, ['a2', 'a2'], 'two taps 600 ms apart continue and then publish')
+    // A fresh page: navigating /pages/p3 away mid-fetch makes WebKit log the aborted fetch as a pageerror.
+    await page.close()
+    page = await open({ viewport: { width: 390, height: 800 }, hasTouch: true })
+    dialog = page.getByRole('dialog', { name: 'publish page', exact: true })
+    input = dialog.getByRole('combobox', { name: 'artifact file', exact: true })
     await page.goto(base + '/artifacts/a1')
     await openPublish()
     await input.tap()

@@ -749,6 +749,8 @@ def test_multipart_publication_replaces_and_revokes(artifacts):
         "updated_at": page["updated_at"],
         "size": 5,
         "file_count": 1,
+        "last_opened_at": None,
+        "done_at": None,
         **_NO_METADATA,
     }
     assert token not in response.text
@@ -1123,3 +1125,52 @@ def test_disconnect_before_publication_commit_rolls_back(artifacts, monkeypatch)
     assert snapshot_bytes(root, token) == {"index.html": b"old"}
     assert [blob.read_bytes() for blob in root.glob("*/*")] == [b"old"]
     assert not list(root.glob(".upload-*"))
+
+
+def test_page_reading_state(artifacts):
+    client, _ = artifacts
+    page = client.post(_PAGES, files={"file": ("a.html", b"a")}).json()
+    other = client.post(_PAGES, files={"file": ("b.html", b"b")}).json()
+    id, url = page["id"], f"{_PAGES}/{page['id']}"
+    assert (page["last_opened_at"], page["done_at"]) == (None, None)
+
+    opened = client.patch(url, json={"opened": True})
+    assert opened.status_code == 200, opened.text
+    assert opened.json()["last_opened_at"] and opened.json()["done_at"] is None
+    done = client.patch(url, json={"done": True}).json()
+    assert done["done_at"] and done["last_opened_at"] == opened.json()["last_opened_at"]
+    # State never touches updated_at, which orders the library and keys the reader's frame.
+    assert done["updated_at"] == page["updated_at"]
+    assert [row["id"] for row in client.get(_PAGES).json()] == [other["id"], id]
+
+    for body in (
+        {},
+        {"opened": True, "done": True},
+        {"opened": False},
+        {"opened": 1},
+        {"done": "true"},
+        {"done": 1},
+        {"done": None},
+        {"progress": {}},
+    ):
+        assert client.patch(url, json=body).status_code == 422, body
+    assert client.patch(f"{_PAGES}/missing", json={"done": True}).status_code == 404
+    assert (
+        client.patch(url, json={"done": False}, headers={"Origin": "null"}).status_code
+        == 403
+    )
+    assert client.get(url).json() == done
+
+    # Replace keeps the state; done stays done.
+    replaced = client.put(url, files={"file": ("a.html", b"a2")}).json()
+    assert (replaced["last_opened_at"], replaced["done_at"]) == (
+        done["last_opened_at"],
+        done["done_at"],
+    )
+    undone = client.patch(url, json={"done": False}).json()
+    assert undone["done_at"] is None and undone["last_opened_at"]
+
+    # Delete removes the page with its state.
+    assert client.delete(url).status_code == 204
+    assert client.patch(url, json={"opened": True}).status_code == 404
+    assert client.get(url).status_code == 404

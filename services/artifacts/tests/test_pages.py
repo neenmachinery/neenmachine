@@ -18,7 +18,7 @@ from nm_svc_artifacts.pages import (
     PagePublisher,
     UploadSource,
 )
-from nm_svc_artifacts.storage import PAGE_METADATA_COLUMNS, Storage
+from nm_svc_artifacts.storage import PAGE_METADATA_COLUMNS, PAGE_STATE_COLUMNS, Storage
 
 
 @pytest.fixture
@@ -289,9 +289,13 @@ def test_main_schema_upgrades_and_previous_release_runs_on_new_schema(tmp_path):
         # Leave exactly the page_snapshots table main created, then reopen.
         for column in PAGE_METADATA_COLUMNS:
             db.execute(f"ALTER TABLE page_snapshots DROP COLUMN {column}")
+        for column in PAGE_STATE_COLUMNS:
+            db.execute(f"ALTER TABLE pages DROP COLUMN {column}")
         db.commit()
         publisher = PagePublisher(Storage(db, tmp_path / "blobs"))
         assert publisher.get(old["id"])["kind"] is None
+        assert publisher.get(old["id"])["done_at"] is None
+        publisher.set_state(old["id"], {"done_at": "2026-12-08T00:00:00Z"})
         page = publisher.create(
             bundle(
                 ("index.html", b"new"),
@@ -308,6 +312,17 @@ def test_main_schema_upgrades_and_previous_release_runs_on_new_schema(tmp_path):
         db.execute(
             "INSERT INTO page_snapshots (id, token, created_at) VALUES ('s', 't', 'now')"
         )
+        db.execute(
+            """INSERT INTO pages (id, title, current_snapshot_id, created_at, updated_at)
+               VALUES ('p', 'previous', 's', 'now', 'now')"""
+        )
+        # Its replace statement keeps the reading state written by this release.
+        db.execute(
+            """UPDATE pages SET current_snapshot_id = current_snapshot_id,
+               updated_at = 'later', title = coalesce(NULL, title) WHERE id = ?""",
+            (old["id"],),
+        )
+        assert publisher.get(old["id"])["done_at"] == "2026-12-08T00:00:00Z"
         rows = db.execute(
             """SELECT p.id, p.title, p.created_at, p.updated_at,
                       SUM(a.size) AS size, COUNT(*) AS file_count
