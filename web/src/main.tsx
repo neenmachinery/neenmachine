@@ -23,6 +23,7 @@ const pages: Page[] = [
   { path: '/agent', name: 'agent', icon: 'agent', shape: 'chat', lazy: () => import('./pages/agent') },
   { path: '/artifacts', name: 'artifacts', icon: 'artifacts', shape: 'finder', lazy: () => import('./pages/artifacts') },
   { path: '/board', name: 'board', icon: 'board', lazy: () => import('./pages/boards') },
+  { path: '/health', name: 'machine health', icon: 'health', lazy: () => import('./pages/machineHealth') },
   { path: '/pages', name: 'pages', icon: 'pages', lazy: () => import('./pages/pages') },
   { path: '/relay', name: 'relay', icon: 'relay', shape: 'chat', lazy: () => import('./pages/relay') },
   { path: '/tasks', name: 'tasks', icon: 'tasks', shape: 'tasks', lazy: () => import('./pages/tasks') },
