@@ -13,6 +13,7 @@ import re
 import sys
 import tempfile
 from datetime import datetime
+from difflib import get_close_matches
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
@@ -597,7 +598,14 @@ _CSS_URL = re.compile(r"""url\(\s*(['"]?)(.*?)\1\s*\)""", re.IGNORECASE | re.DOT
 _FONT = re.compile(r"\.(woff2?|ttf|otf|eot)$", re.IGNORECASE)
 _FONT_CSS = re.compile(r"font|katex|icon", re.IGNORECASE)
 _NO_LOAD_RELS = {"preconnect", "dns-prefetch", "canonical"}
-_FONT_BLOCKED = "is blocked (font-src allows only the pages origin and data:)"
+_FONT_BLOCKED = "(font-src allows only the pages origin and data:)"
+# Browsers drop leading and trailing C0 controls and spaces and every tab or newline
+# from a URL; other whitespace, such as U+00A0, stays part of it.
+_URL_TRIM = "".join(map(chr, range(0x21)))
+# Kit files in suggestion order: the house files first.
+_KIT_URLS = sorted(
+    (KIT_PREFIX + f for f in KIT_FILES), key=lambda u: ("nm-page" not in u, u)
+)
 
 
 def external_problem(tag, attrs, url, parts):
@@ -611,12 +619,15 @@ def external_problem(tag, attrs, url, parts):
         if "stylesheet" in attrs.get("rel", "").lower() and _FONT_CSS.search(url):
             return (
                 "warning",
-                f"fonts this stylesheet loads from {host} {_FONT_BLOCKED}; for KaTeX link "
+                f"fonts this stylesheet loads from {host} are blocked {_FONT_BLOCKED}; for KaTeX link "
                 + f"{KIT_PREFIX}{KATEX}katex.min.css and its scripts from the kit, else bundle the font files",
             )
         return None
     if tag == "css" and _FONT.search(parts.path):
-        return ("error", f"font from {host} {_FONT_BLOCKED}; bundle the font file")
+        return (
+            "error",
+            f"font from {host} is blocked {_FONT_BLOCKED}; bundle the font file",
+        )
     return (
         "error",
         f"{url!r} loads from external host {host}, which is blocked; bundle the file "
@@ -624,9 +635,21 @@ def external_problem(tag, attrs, url, parts):
     )
 
 
+def kit_problem(url, path):
+    """Error for a kit link in the wrong form, naming the nearest kit file."""
+    lower = {u.lower(): u for u in _KIT_URLS}
+    near = get_close_matches("/" + path.lower().lstrip("/"), lower, n=1)
+    hint = (
+        f"did you mean {lower[near[0]]!r}? (kit paths start with {KIT_PREFIX} and are case-sensitive)"
+        if near
+        else f"link one of {', '.join(u for u in _KIT_URLS if u.endswith(('.css', '.js')))}"
+    )
+    return ("error", f"{url!r} is not a kit file; {hint}")
+
+
 def ref_problem(files, source, tag, attrs, url):
     """(level, message) for a URL in `source`, or None when it will load."""
-    url = url.strip()
+    url = re.sub("[\t\n\r]", "", url).strip(_URL_TRIM)
     if not url or url.startswith("#"):
         return None
     if tag in {"iframe", "frame", "embed"}:
@@ -641,14 +664,13 @@ def ref_problem(files, source, tag, attrs, url):
         return None
     if parts.scheme or url.startswith("//"):
         return None if tag == "a" else external_problem(tag, attrs, url, parts)
-    if url.startswith("/_kit/"):
-        if parts.path.removeprefix(KIT_PREFIX) in KIT_FILES:
-            return None
-        return (
-            "error",
-            f"{url!r} is not a kit file; link one of {', '.join(KIT_PREFIX + f for f in sorted(KIT_FILES) if f.endswith(('.css', '.js')))}",
-        )
+    # A path with a _kit/ segment is a kit link, maybe mistyped.
+    kit = re.search(r"(^|/)_kit/", parts.path, re.IGNORECASE)
     if url.startswith("/"):
+        if parts.path in _KIT_URLS:
+            return None
+        if kit:
+            return kit_problem(url, parts.path)
         return (
             "error",
             f"{url!r} is root-absolute and breaks under the page link; use a relative path such as {url.lstrip('/')!r} (only {KIT_PREFIX} kit files may be root-absolute)",
@@ -659,6 +681,8 @@ def ref_problem(files, source, tag, attrs, url):
         posixpath.join(posixpath.dirname(source), unquote(parts.path))
     )
     if target == ".." or target.startswith("../"):
+        if kit:
+            return kit_problem(url, parts.path)
         return ("error", f"{url!r} points outside the bundle root")
     if target == ".":
         target = "index.html"  # delivery maps only the bundle root to index.html
@@ -668,6 +692,8 @@ def ref_problem(files, source, tag, attrs, url):
             f"{url!r} is a directory link, which does not resolve on the pages origin; link to {parts.path + 'index.html'!r}",
         )
     if target not in files:
+        if kit:
+            return kit_problem(url, parts.path)
         expected = "" if target == url else f" (expected {target})"
         return (
             "error",
@@ -787,7 +813,27 @@ def check_bundle(files, problems=()):
         if "index.html" in files
         else ""
     )
-    return problems + title_problems(index, titles, fields)
+    return problems + title_problems(index, titles, fields) + stub_problems(files)
+
+
+def stub_problems(files):
+    """The manim-lesson stub media left in place: the page works but shows a blank clip."""
+    left = [
+        name
+        for name, data in STUB_MEDIA.items()
+        if name in files
+        and files[name].size == len(data)
+        and files[name].read() == data
+    ]
+    if not left:
+        return []
+    return [
+        (
+            "warning",
+            "",
+            f"{', '.join(left)} {'is' if len(left) == 1 else 'are'} still the template stub; replace with your render",
+        )
+    ]
 
 
 def title_problems(index, texts, fields):
@@ -948,34 +994,65 @@ def isolation_headers(pages, app):
     }
 
 
+# Upper bound for one proxied kit file; the largest (katex.min.js) is about 270 KiB.
+MAX_KIT_BYTES = 1024**2
+
+
 def kit_origin():
     """The configured server's pages origin, which serves the kit to preview."""
-    base = urlsplit(server(None))
-    if base.scheme != "https":
-        raise Failure(2, "no_kit", "a loopback dev server has no pages origin.", "")
-    return f"https://{base.hostname}:10000"
+    base = server(None)
+    if urlsplit(base).scheme != "https":
+        raise Failure(
+            2,
+            "no_kit",
+            f"{base} is an HTTP dev server, which has no pages origin for the kit.",
+            "run 'nm-pages configure https://<machine>.<tailnet>.ts.net' to preview with the kit.",
+        )
+    return f"https://{urlsplit(base).hostname}:10000"
 
 
 def preview_handler(root, policy):
-    warned = []
+    warned = set()
+
+    def warn(cause, message):
+        """One stderr line per distinct cause, so a page load does not repeat it."""
+        if cause not in warned:
+            warned.add(cause)
+            print(f"preview: kit files ({KIT_PREFIX}): {message}", file=sys.stderr)
 
     class Handler(BaseHTTPRequestHandler):
         def kit(self, path):
             try:
-                url = kit_origin() + path
-                with build_opener(NoRedirect()).open(url, timeout=30) as response:
-                    status, body = response.status, response.read()
+                origin = kit_origin()
+            except Failure as exc:
+                warn(exc.error["code"], f"{exc} {exc.fix}")
+                return self.reply(502, {"Content-Type": "text/plain"}, b"Bad gateway")
+            try:
+                with build_opener(NoRedirect()).open(
+                    origin + path, timeout=30
+                ) as response:
+                    status, body = response.status, response.read(MAX_KIT_BYTES + 1)
                     mime = response.headers.get("Content-Type", "text/plain")
+                if len(body) > MAX_KIT_BYTES:
+                    warn(
+                        "size",
+                        f"{origin}{path} is over {MAX_KIT_BYTES} bytes; not served",
+                    )
+                    return self.reply(
+                        502, {"Content-Type": "text/plain"}, b"Bad gateway"
+                    )
             except HTTPError as exc:
                 with exc:
-                    status, body, mime = exc.code, exc.read(), "text/plain"
-            except (Failure, OSError, http.client.HTTPException):
-                if not warned:
-                    warned.append(path)
-                    print(
-                        f"preview: kit files ({KIT_PREFIX}) need the configured server; run 'nm-pages configure https://<machine>.<tailnet>.ts.net' and connect to the tailnet",
-                        file=sys.stderr,
-                    )
+                    status, body, mime = exc.code, exc.read(MAX_KIT_BYTES), "text/plain"
+                warn(status, f"{origin}{path} returned HTTP {status}")
+            except (OSError, http.client.HTTPException) as exc:
+                # URLError wraps the DNS, TLS, or socket error in .reason.
+                cause = getattr(exc, "reason", exc)
+                kind = type(cause).__name__
+                warn(
+                    kind,
+                    f"cannot reach {origin} ({kind}: {cause}); connect to the tailnet and check the configured server",
+                )
                 return self.reply(502, {"Content-Type": "text/plain"}, b"Bad gateway")
             # Kit fonts are CORS loads from the opaque sandbox origin.
             headers = {"Content-Type": mime, "Access-Control-Allow-Origin": "null"}
@@ -998,7 +1075,7 @@ def preview_handler(root, policy):
             path = urlsplit(self.path).path
             if path in {"", "/", PREVIEW_PREFIX.rstrip("/")}:
                 return self.reply(302, {"Location": PREVIEW_PREFIX})
-            if path.startswith(KIT_PREFIX):
+            if path in _KIT_URLS:  # anything else under /_kit/ is a local 404
                 return self.kit(path)
             files = bundle(root)[0] if path.startswith(PREVIEW_PREFIX) else {}
             name = unquote(path.removeprefix(PREVIEW_PREFIX)) or "index.html"
@@ -1179,7 +1256,9 @@ TEMPLATES = {
 <h2 id="why">Why it works</h2>
 <p>Explain the mechanism in plain words. Write inline math as \(a^2 + b^2 = c^2\) and display math on its own line:</p>
 $$\int_0^1 x^2\,dx = \frac{1}{3}$$
-<p>Then give one worked example.</p>
+<p>Then give one worked example. Show code in a block; a long line scrolls sideways:</p>
+<pre><code>def area(r):
+    return 3.14159 * r ** 2</code></pre>
 <p class="callout">State the one thing to remember.</p>
 <h2 id="check">Check yourself</h2>
 <details><summary>A question the reader can answer after this page.</summary><p>The answer, and one line on why.</p></details>
@@ -1200,24 +1279,27 @@ $$\int_0^1 x^2\,dx = \frac{1}{3}$$
             "Lesson · 2 min read · 1 s video",
             """<nav class="toc" aria-label="Contents">
 <ol>
+<li><a href="#watch">Watch</a></li>
 <li><a href="#notice">What to notice</a></li>
 <li><a href="#check">Check yourself</a></li>
 </ol>
 </nav>
 {lede}
+<section id="watch">
 <figure>
 <video playsinline controls preload="metadata" crossorigin="anonymous" poster="poster.png">
 <source src="lesson.mp4" type="video/mp4">
 <track kind="captions" src="captions.vtt" srclang="en" label="English" default>
 </video>
-<!-- Set each data-time and shown time to the chapter start in your render (the stub clip is 1 s). -->
+<!-- Set each data-time (seconds) and shown time to a chapter start in your render. -->
 <ol class="pills" aria-label="Chapters">
 <li><button type="button" data-time="0"><span>0:00</span> Introduction</button></li>
-<li><button type="button" data-time="0.3"><span>0:00.3</span> Main idea</button></li>
-<li><button type="button" data-time="0.6"><span>0:00.6</span> Pause and ponder</button></li>
+<li><button type="button" data-time="3"><span>0:03</span> Main idea</button></li>
+<li><button type="button" data-time="6"><span>0:06</span> Pause and ponder</button></li>
 </ol>
 <figcaption><b>Figure 1 - the whole idea in one clip.</b> Say what to watch for.</figcaption>
 </figure>
+</section>
 <h2 id="notice">What to notice</h2>
 <p>Summarize what the animation shows and the one step worth replaying.</p>
 <h2 id="check">Check yourself</h2>
@@ -1250,7 +1332,7 @@ $$\int_0^1 x^2\,dx = \frac{1}{3}$$
 <rect x="0" y="11.5" width="400" height="1" fill="currentColor" opacity="0.3"/>
 <rect id="bar" x="0" y="4" height="16" rx="3" fill="currentColor"/>
 </svg>
-<p>Output: <output id="result" for="input" aria-live="polite"></output></p>
+<p><label for="result">Output:</label> <output id="result" for="input" aria-live="polite"></output></p>
 <div class="pills"><button type="button" id="reset">Reset</button></div>
 </div>
 <figcaption><b>Figure 1 - the square of the input.</b> Say what the widget shows and what to try.</figcaption>
@@ -1321,6 +1403,12 @@ render()
             reading_time_min=2,
         ),
     },
+}
+# check warns while these are still the untouched stubs.
+STUB_MEDIA = {
+    name: content if isinstance(content, bytes) else content.encode()
+    for name, content in TEMPLATES["manim-lesson"].items()
+    if name in {"lesson.mp4", "poster.png", "captions.vtt"}
 }
 # check refuses a page that still shows these.
 PLACEHOLDERS = {

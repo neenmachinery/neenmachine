@@ -59,6 +59,8 @@ pre code { font: inherit; background: none; padding: 0; border-radius: 0; }
 figure { margin: 2.25rem 0; }
 .panel { background: var(--panel); padding: clamp(1rem, 3vw, 2rem); }
 .panel.grid { background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px); background-size: 22px 22px; background-position: -1px -1px; }
+/* a figure right under its heading keeps the heading's own gap */
+:is(h2, h3) + figure { margin-top: 0; }
 figcaption { font: 13.5px/1.5 var(--sans); color: var(--muted); margin-top: 0.6rem; }
 figcaption b { color: var(--ink); font-weight: 600; }
 svg { display: block; width: 100%; height: auto; overflow: visible; }
@@ -110,6 +112,8 @@ tr:last-child td { border-bottom: 0; }
 input[type="range"] { width: 100%; min-height: 40px; margin: 0; accent-color: var(--ink); }
 figure label, .panel label { font: 13.5px/1.4 var(--sans); color: var(--muted); }
 output { font: 600 14.5px/1.4 var(--sans); font-variant-numeric: tabular-nums; }
+/* a readout line under a drawing gets room above it */
+.panel svg + p { margin-top: 0.75rem; }
 
 /* sideways scrollers keep a visible thin scrollbar, so a cut-off line reads as "scroll", not "truncated" */
 .katex-display::-webkit-scrollbar, pre::-webkit-scrollbar, .scroll::-webkit-scrollbar { height: 6px; }
