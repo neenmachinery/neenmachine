@@ -1,7 +1,7 @@
 import { focusManager, QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { createBrowserRouter, isRouteErrorResponse, Link, matchPath, Outlet, useLocation, useNavigation, useRouteError } from 'react-router'
+import { createBrowserRouter, type DataStrategyFunction, isRouteErrorResponse, Link, matchPath, Outlet, useLocation, useNavigation, useRouteError } from 'react-router'
 import { RouterProvider } from 'react-router/dom'
 import { AppShell, Caps } from './AppShell'
 import { dashboardQuery } from './pages/dashboardQuery'
@@ -54,6 +54,28 @@ focusManager.setEventListener((notify) => {
   }
 })
 
+// A slow hop shows its skeleton after a beat, then keeps it at least a minimum so it does not read as a flicker.
+const pendingDelay = 150
+const pendingMin = 200
+
+// The shown pending skeleton's first-frame time; `Layout` sets it while the skeleton shows and settles it at 0 when it goes.
+let skeletonShown: Promise<number> | undefined
+
+// The minimum lives on the data path: a hop whose skeleton showed resolves only once that skeleton had its minimum,
+// so the page commits (and restores its scroll and focus) as visible as on a fast hop. A newer hop aborts the wait.
+const dataStrategy: DataStrategyFunction = async ({ matches, request: { signal } }) => {
+  const loading = matches.filter((match) => match.shouldLoad)
+  const results = await Promise.all(loading.map((match) => match.resolve()))
+  const shown = skeletonShown
+  if (shown) await new Promise<void>((resolve) => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve() }
+    signal.addEventListener('abort', done)
+    void shown.then((at) => { if (!signal.aborted) timer = setTimeout(done, at + pendingMin - performance.now()) })
+  })
+  return Object.fromEntries(loading.map(({ route }, index) => [route.id, results[index]]))
+}
+
 const router = createBrowserRouter([
   {
     Component: Layout,
@@ -68,46 +90,35 @@ const router = createBrowserRouter([
       { path: '*', Component: NotFound },
     ],
   },
-])
-
-// A slow hop shows its skeleton after a beat, then keeps it for a minimum so it does not read as a flicker.
-const pendingDelay = 150
-const pendingMin = 300
+], { dataStrategy })
 
 function Layout() {
-  const { pathname, search } = useLocation()
+  const { pathname } = useLocation()
   const next = useNavigation().location
   const home = pathname === '/'
   const target = next && next.pathname !== pathname ? routes.find(({ path }) => matchPath(path, next.pathname)) : undefined
   // A fast or cached hop keeps the current page until the next one is ready; a slow one shows its skeleton after a beat.
   // The beat starts once per pending stretch: a newer navigation keeps the shown skeleton until the router is idle.
-  // Once shown, the skeleton stays at least `pendingMin`; past commit it stands for the page it hides.
   const navigating = target !== undefined
   const [late, setLate] = useState(false)
-  // Timed from the skeleton's first frame, not the timer: a busy main thread (a cold page chunk) can paint it well after.
-  const shownAt = useRef(0)
+  useEffect(() => {
+    if (!navigating) return
+    const timer = setTimeout(() => setLate(true), pendingDelay)
+    return () => { clearTimeout(timer); setLate(false) }
+  }, [navigating])
+  // Timed from the first frame, not the commit: a busy main thread (a cold page chunk) can paint it well after.
   useLayoutEffect(() => {
     if (!late) return
-    shownAt.current = performance.now()
-    const frame = requestAnimationFrame(() => { shownAt.current = performance.now() })
-    return () => cancelAnimationFrame(frame)
+    let painted = (_at: number) => {}
+    skeletonShown = new Promise((resolve) => { painted = resolve })
+    const frame = requestAnimationFrame(() => painted(performance.now()))
+    return () => { cancelAnimationFrame(frame); painted(0); skeletonShown = undefined }
   }, [late])
-  useEffect(() => {
-    if (navigating) {
-      if (late) return
-      const timer = setTimeout(() => setLate(true), pendingDelay)
-      return () => clearTimeout(timer)
-    }
-    if (!late) return
-    const timer = setTimeout(() => setLate(false), shownAt.current + pendingMin - performance.now())
-    return () => clearTimeout(timer)
-  }, [navigating, late])
-  const shown = target ?? routes.find(({ path }) => matchPath(path, pathname))
   // Share Home's snapshot without keeping its request alive on other routes.
   const { data } = useQuery({ ...dashboardQuery, subscribed: home, select: (snapshot) => snapshot.revision })
   return <AppShell pages={nav} revision={home ? data : undefined}>
     <Outlet />
-    {late && shown && <SkeletonPage pending name={shown.name} shape={shown.shape} search={target ? next!.search : search} />}
+    {late && next && target && <SkeletonPage pending name={target.name} shape={target.shape} search={next.search} />}
   </AppShell>
 }
 

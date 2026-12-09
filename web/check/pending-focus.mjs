@@ -33,6 +33,7 @@ const tickets = Array.from({ length: 3 }, (_, index) => ({
 }))
 const published = { id: 'e'.repeat(32), title: 'focus page', url: 'https://pages.invalid/focus/', updated_at: now, size: 1, file_count: 1,
   subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null, last_opened_at: null, done_at: null }
+const events = (length) => Array.from({ length }, (_, i) => ({ id: i + 1, source: 'neenmachine', kind: 'artifact_uploaded', title: `uploaded focus-${i + 1}.txt`, url: null, occurred_at: now }))
 const fixtures = {
   '/artifacts/api/pages': [published],
   [`/artifacts/api/files/${file.id}`]: { ...file, raw_url: `/artifacts/api/files/${file.id}/raw` },
@@ -44,7 +45,7 @@ const fixtures = {
     sources: ['github', 'linear', 'neenmachine'].map((name) => ({ name, status: 'ok', last_polled_at: null })),
     kinds: { github: [], linear: [], neenmachine: ['artifact_uploaded'] },
   },
-  '/activity/api/events': { events: Array.from({ length: 5 }, (_, i) => ({ id: i + 1, source: 'neenmachine', kind: 'artifact_uploaded', title: `uploaded focus-${i + 1}.txt`, url: null, occurred_at: now })), next: null },
+  '/activity/api/events': { events: events(5), next: null },
   '/tasks/api/projects': { items: [project], total: 1, limit: 50, offset: 0 },
   '/tasks/api/tickets': { items: tickets, next_cursor: null, has_more: false },
   '/tasks/api/changes': { items: [], next_cursor: 0, has_more: false, reset_required: false },
@@ -76,12 +77,14 @@ try {
           context.setDefaultTimeout(5000)
           let slow = false
           let delay = loader
+          let long = false
           await context.route('**/api/**', async (route) => {
             const { pathname } = new URL(route.request().url())
             // The open board's presence is its only write.
             if (route.request().method() !== 'GET' && !pathname.startsWith(`/board/api/boards/${board}/presence`)) return route.abort()
             if (pathname === '/api/services') return route.fulfill({ json: services })
             if (slow) await new Promise((resolve) => setTimeout(resolve, delay))
+            if (long && pathname === '/activity/api/events') return route.fulfill({ json: { events: events(80), next: null } })
             return route.fulfill({ json: fixtures[pathname] ?? empty })
           })
           await context.route(published.url, (route) => route.fulfill({ contentType: 'text/html', body: '<p>focus page</p>' }))
@@ -274,20 +277,25 @@ try {
               await skeleton.waitFor()
               return focus()
             }],
-            // The load ends while the skeleton keeps its minimum show time: the heading under it lands once it goes.
-            ['/ -> /activity', 'route commit inside the skeleton minimum, focus in the shell', touch ? /^shell button "go to a page or search" -> page h1 "activity"$/ : /^shell a "activity" -> page h1 "activity"$/, async () => {
-              await load('/')
-              slow = true
-              delay = 120
-              if (touch) await page.getByRole('button', { name: 'go to a page or search' }).focus()
-              else await page.locator('#site-nav').getByRole('link', { name: 'activity', exact: true }).focus()
-              await page.locator('#site-nav a[href="/activity"]').evaluate((link) => link.click())
-              await skeleton.waitFor()
-              await page.waitForURL('**/activity')
-              const during = await skeleton.count() ? await focus() : 'skeleton gone at commit'
-              await skeleton.waitFor({ state: 'detached' })
-              return `${during} -> ${await settle(/^page h1 "activity"$/)}`
-            }],
+            // Back over a slow load (the pending skeleton shows, then holds its minimum): the list restores its scroll and
+            // focuses the selected row, as on a fast Back. The page must not mount hidden under the skeleton.
+            ...[200, 300].map((ms) => ['/activity?id=60 <- /tasks', `Back restores the list scroll and selected row, ${ms} ms load`,
+              /^scroll kept, page a ".*focus-60\.txt.*"$/, async () => {
+                long = true
+                await load('/activity', page.getByText('focus-60.txt'))
+                await page.locator('.content a[data-id="60"]').click()
+                await page.waitForURL('**/activity?id=60')
+                const saved = await page.evaluate(() => document.querySelector('.list-column').scrollTop)
+                await page.locator('#site-nav a[href="/tasks"]').evaluate((link) => link.click())
+                await page.getByText('focus ticket 1').waitFor()
+                slow = true
+                delay = ms
+                await page.goBack()
+                await page.waitForURL('**/activity?id=60')
+                const row = (await settle(/^page a ".*focus-60/)).replace(/ ring$/, '')
+                const top = await page.evaluate(() => document.querySelector('.list-column').scrollTop)
+                return `${saved > 0 && top === saved ? 'scroll kept' : `scroll ${saved} -> ${top}`}, ${row}`
+              }]),
             ['/activity <- /tasks', 'Back, no row to restore', /^page h1 "tasks" -> page h1 "activity" -> page h1 "tasks"$/, async () => {
               await load('/activity')
               await page.locator('#site-nav a[href="/tasks"]').evaluate((link) => link.click())

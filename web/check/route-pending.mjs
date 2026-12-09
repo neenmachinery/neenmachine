@@ -2,7 +2,7 @@
 // node web/check/route-pending.mjs http://localhost:4173
 // Back/Forward and sidebar hops across tasks, activity and relay, sampled every ~10 ms, at 0, 100, 220 and 600 ms of API latency.
 // A fast hop must keep the old page until the new one is ready; a slow hop may show the skeleton only after a beat, and
-// then keeps it at least 300 ms (main.tsx `pendingMin`, less sampling slack) so it does not read as a flicker.
+// then keeps it at least 200 ms (main.tsx `pendingMin`, less sampling slack) so it does not read as a flicker.
 // Changing target mid-hop (a second click, or Back every 300 ms) must not bring the starting page back once the skeleton shows.
 import assert from 'node:assert/strict'
 
@@ -73,7 +73,7 @@ const collect = async (page, row, path, start) => {
   if (row.readyMs === null) failures.push(`${label}: never showed ${path}`)
   else if (!row.latency && row.skeletonFrames) failures.push(`${label}: blank skeleton at ${row.skeletonFromMs} ms on a fast hop`)
   else if (row.skeletonFrames && row.skeletonFromMs < 100) failures.push(`${label}: skeleton at ${row.skeletonFromMs} ms, before the delay`)
-  else if (row.skeletonMs !== null && row.skeletonMs < 280) failures.push(`${label}: skeleton shown only ${row.skeletonMs} ms, a flicker`)
+  else if (row.skeletonMs !== null && row.skeletonMs < 180) failures.push(`${label}: skeleton shown only ${row.skeletonMs} ms, a flicker`)
   else if (flash) failures.push(`${label}: ${start} page back at ${flash.t} ms after the skeleton showed`)
 }
 
