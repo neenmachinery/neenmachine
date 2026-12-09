@@ -1,4 +1,6 @@
 import { expect, test } from 'bun:test'
+import { mock } from 'node:test'
+
 import { listConversations, readConversation, readEngine, watchEvents } from '../src/pages/agentApi'
 
 const row = { id: 'inbox', title: 'inbox', running: false, updated_at: '2026-12-09', archived_at: null }
@@ -81,42 +83,109 @@ test('a failed list request shows its step and message by the composer and is lo
   }
 })
 
-test('a stream error after pagehide is not reported', async () => {
+async function withThread(fetch: (url: string) => Response, check: (fixture: {
+  win: EventTarget; logs: unknown[][]; thread: () => ReturnType<typeof import('../src/pages/useAgentThread').useAgentThread>
+  act: typeof import('react').act; tick: (ms: number) => Promise<void>
+}) => Promise<void>) {
   const { act, createElement } = await import('react')
   const { createRoot } = await import('react-dom/client')
   const { useAgentThread } = await import('../src/pages/useAgentThread')
   const win = Object.assign(new EventTarget(), { HTMLIFrameElement: class {} })
   const doc = Object.assign(new EventTarget(), { nodeType: 9, defaultView: win })
   const container = Object.assign(new EventTarget(), { nodeType: 1, tagName: 'DIV', ownerDocument: doc })
-  const saved = { window: globalThis.window, IS_REACT_ACT_ENVIRONMENT: Reflect.get(globalThis, 'IS_REACT_ACT_ENVIRONMENT') }
-  const fetch = globalThis.fetch
+  const saved = { fetch: globalThis.fetch, window: globalThis.window, IS_REACT_ACT_ENVIRONMENT: Reflect.get(globalThis, 'IS_REACT_ACT_ENVIRONMENT') }
   const error = console.error
   const logs: unknown[][] = []
-  let stream!: ReadableStreamDefaultController
-  const body = new ReadableStream({ start(controller) { stream = controller } })
-  globalThis.fetch = (async (url: string) => url.endsWith('/events')
-    ? new Response(body, { headers: { 'Content-Type': 'text/event-stream' } })
-    : Response.json({ ...row, last_event_id: 7, messages: [], approvals: [] })) as typeof fetch
-  Object.assign(globalThis, { window: win, IS_REACT_ACT_ENVIRONMENT: true })
+  Object.assign(globalThis, { window: win, IS_REACT_ACT_ENVIRONMENT: true, fetch: async (url: string) => fetch(url) })
   const root = createRoot(container as unknown as Element)
   let thread!: ReturnType<typeof useAgentThread>
   function Page() {
     thread = useAgentThread(row.id, { engine() {}, approval() {}, reconnect() {}, changed() {} })
     return null
   }
+  mock.timers.enable({ apis: ['setTimeout'] })
+  console.error = (...args) => { logs.push(args) }
   try {
     await act(async () => root.render(createElement(Page)))
-    expect(thread.connected).toBe(true)
-    console.error = (...args) => { logs.push(args) }
-    await act(async () => {
-      win.dispatchEvent(new Event('pagehide'))
-      stream.error(new TypeError('Load failed'))
-    })
-    expect(logs).toEqual([])
-    expect(thread.loadError).toBe('')
+    await check({ win, logs, thread: () => thread, act, tick: (ms) => act(async () => { mock.timers.tick(ms) }) })
   } finally {
     await act(async () => root.unmount())
-    Object.assign(globalThis, saved, { fetch })
+    mock.timers.reset()
+    Object.assign(globalThis, saved)
     console.error = error
   }
-})
+}
+
+const snapshot = () => Response.json({ ...row, last_event_id: 7, messages: [], approvals: [] })
+function openStream() {
+  let stream!: ReadableStreamDefaultController
+  const body = new ReadableStream({ start(controller) { stream = controller } })
+  return { response: new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }), stream }
+}
+
+for (const order of ['after', 'before']) {
+  test(`a stream error ${order} pagehide is not reported`, async () => {
+    const { response, stream } = openStream()
+    await withThread((url) => url.endsWith('/events') ? response : snapshot(), async ({ win, logs, thread, act, tick }) => {
+      expect(thread().connected).toBe(true)
+      const hide = () => win.dispatchEvent(new Event('pagehide'))
+      if (order === 'after') hide()
+      // Let the rejection reach the hook before dispatching pagehide.
+      await act(async () => stream.error(new TypeError('Load failed')))
+      if (order === 'before') hide()
+      await tick(1_000)
+      expect(logs).toEqual([])
+      expect(thread().loadError).toBe('')
+    })
+  })
+}
+
+for (const step of ['snapshot', 'stream']) {
+  test(`${step} logs only changed failures until that step succeeds`, async () => {
+    let status = 503
+    let requests = 0
+    const { response, stream } = openStream()
+    const expected = `${step}: request failed (503)`
+    const entry = [`[agent] ${expected}`]
+    await withThread((url) => {
+      const actualStep = url.endsWith('/events') ? 'stream' : 'snapshot'
+      if (actualStep === step) {
+        requests++
+        if (status !== 200) return new Response(null, { status })
+      }
+      return actualStep === 'stream' ? response : snapshot()
+    }, async ({ logs, thread, act, tick }) => {
+      await tick(1_000)
+      expect(thread().loadError).toBe(expected)
+      expect(logs).toEqual([entry])
+      await tick(1_000)
+      await tick(1_000)
+      expect(requests).toBe(2)
+      expect(logs).toEqual([entry])
+
+      status = 502
+      await tick(3_000)
+      await tick(1_000)
+      expect(logs).toEqual([entry, [`[agent] ${step}: request failed (502)`]])
+      status = 503
+      await tick(7_000)
+      await tick(1_000)
+      expect(logs.at(-1)).toEqual(entry)
+
+      status = 200
+      await tick(15_000)
+      expect(thread().connected).toBe(true)
+      expect(thread().loadError).toBe('')
+      const reported = logs.length
+      // For stream, fail the newly opened body with the same message as the last failed request.
+      await act(async () => stream.error(new Error('request failed (503)')))
+      if (step === 'snapshot') {
+        status = 503
+        await tick(2_000)
+      }
+      await tick(1_000)
+      expect(thread().loadError).toBe(expected)
+      expect(logs.slice(reported).filter(([message]) => message === entry[0])).toEqual([entry])
+    })
+  })
+}

@@ -1,5 +1,5 @@
 import { useEffect, useReducer, useRef, useState } from 'react'
-import { abortTurn, AgentRefusal, connectionFailure, type AgentEvent, type Approval, type Conversation, type EngineStatus, type Message, readConversation, type Snapshot, type Tool, watchEvents } from './agentApi'
+import { abortTurn, AgentRefusal, connectionFailureMessage, type AgentEvent, type Approval, type Conversation, type EngineStatus, type Message, readConversation, type Snapshot, type Tool, watchEvents } from './agentApi'
 
 type ThreadState = {
   conversation?: Conversation
@@ -92,17 +92,22 @@ export function useAgentThread(id: string | null, signals: ThreadSignals) {
     if (!id) return
     let ctrl = new AbortController()
     let cursor: number | undefined
+    let report: ReturnType<typeof setTimeout>
     let retry: ReturnType<typeof setTimeout>
     let delay = 2_000
+    type Step = 'snapshot' | 'stream'
+    const lastFailure: Partial<Record<Step, string>> = {}
 
     async function connect(conversationId: string, signal: AbortSignal) {
-      let step: 'snapshot' | 'stream' = 'snapshot'
+      let step: Step = 'snapshot'
       try {
         const snapshot = await readConversation(conversationId, signal)
         if (signal.aborted) return
+        delete lastFailure.snapshot
         dispatch({ snapshot })
         step = 'stream'
         await watchEvents(conversationId, cursor ?? snapshot.last_event_id, signal, () => {
+          delete lastFailure.stream
           delay = 2_000
           setLoadError('')
           setConnected(true)
@@ -117,8 +122,16 @@ export function useAgentThread(id: string | null, signals: ThreadSignals) {
         })
       } catch (cause) {
         if (signal.aborted) return
-        setLoadError(connectionFailure(step, cause))
-        setConnected(false)
+        const message = connectionFailureMessage(step, cause)
+        // WebKit can reject the stream before pagehide aborts it on reload.
+        report = setTimeout(() => {
+          if (lastFailure[step] !== message) {
+            console.error(`[agent] ${message}`)
+            lastFailure[step] = message
+          }
+          setLoadError(message)
+          setConnected(false)
+        }, 1_000)
         if (cause instanceof AgentRefusal && cause.code === 'not_found') return
         retry = setTimeout(() => {
           latest.current.reconnect()
@@ -127,7 +140,11 @@ export function useAgentThread(id: string | null, signals: ThreadSignals) {
         delay = Math.min(delay * 2, 30_000)
       }
     }
-    const stop = () => { ctrl.abort(); clearTimeout(retry) }
+    const stop = () => {
+      ctrl.abort()
+      clearTimeout(report)
+      clearTimeout(retry)
+    }
     const resume = (event: PageTransitionEvent) => {
       if (!event.persisted || !ctrl.signal.aborted) return
       ctrl = new AbortController()
