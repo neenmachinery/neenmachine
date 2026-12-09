@@ -4,7 +4,7 @@ import { Dialog, openDialog } from '../Dialog'
 import { ListDetail, ListMore, ListRows } from '../ListDetail'
 import { SkeletonBody } from '../Skeleton'
 import { Time } from '../Time'
-import { Button, PageHeader, StateMessage } from '../ui'
+import { Button, focusLanding, PageHeader, StateMessage } from '../ui'
 import { CopyButton, shellQuote } from './artifactCommands'
 import { slugPattern, type Collection, type Join, type Machine, type Token } from './relayApi'
 import type { Bubble, Conversation } from './relayConversations'
@@ -161,15 +161,15 @@ function Machines({ relay, onRevoke }: { relay: Relay; onRevoke: (credential: Cr
     title={row => <span className="row-title">{'machine' in row ? row.machine.slug : 'enrollment token'}</span>}
     meta={row => <span className="relay-row-state">{'machine' in row ? row.machine.revoked_at ? 'revoked' : 'active' : <>expires <ChatTime iso={row.token.expires_at} /></>}</span>}
     panel={(_, row) => {
-      if (!row) return <><h2>access record unavailable</h2><p>the record is not loaded, or the token was used, revoked, or expired.</p></>
+      if (!row) return <><h2 tabIndex={-1}>access record unavailable</h2><p>the record is not loaded, or the token was used, revoked, or expired.</p></>
       if ('token' in row) return <article className="event-detail">
-        <h2>pending enrollment</h2><DetailStatus relay={relay} /><Facts rows={[[ 'expires', <Time iso={row.token.expires_at} />], ['id', <code>{row.token.id}</code>]]} />
+        <h2 tabIndex={-1}>pending enrollment</h2><DetailStatus relay={relay} /><Facts rows={[[ 'expires', <Time iso={row.token.expires_at} />], ['id', <code>{row.token.id}</code>]]} />
         <p className="muted">the token value is only shown when it is created.</p>
         {revoke({ name: 'enrollment-tokens', id: row.token.id, label: 'enrollment token' })}
       </article>
       const { machine } = row
       return <article className="event-detail">
-        <h2>{machine.slug}</h2><DetailStatus relay={relay} />
+        <h2 tabIndex={-1}>{machine.slug}</h2><DetailStatus relay={relay} />
         <Facts rows={[[ 'enrolled', <Time iso={machine.created_at} />], ['revoked', machine.revoked_at && <Time iso={machine.revoked_at} />], ['id', <code>{machine.id}</code>]]} />
         {machine.revoked_at ? <p>this machine is revoked. enroll it again to give it a new credential.</p>
           : revoke({ name: 'machines', id: machine.id, label: machine.slug })}
@@ -190,12 +190,15 @@ function AccessDialog({ relay, action, close }: { relay: Relay; action: 'enroll'
     return () => controller.abort()
   }, [])
   const enrollment = action === 'enroll'
-  // A revoke removes its opener from the panel; focus then goes to the panel, which now shows the result. It is focused
+  // A revoke removes its opener from the panel; focus then lands on the panel's heading, above the result. It is focused
   // here, as the shell does: Base UI would move focus from the panel to its first control.
   const [opener] = useState(() => document.activeElement)
   const finalFocus = () => {
     if (opener instanceof HTMLElement && opener.isConnected) return opener
-    queueMicrotask(() => document.querySelector<HTMLElement>('.relay .detail-panel')?.focus())
+    queueMicrotask(() => {
+      const heading = document.querySelector<HTMLElement>('.relay .detail-panel h2')
+      if (heading) focusLanding(heading)
+    })
     return false as const
   }
   return <Dialog open onOpenChange={close} busy={relay.busy} className="relay-dialog" finalFocus={finalFocus}

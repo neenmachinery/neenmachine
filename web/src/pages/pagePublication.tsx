@@ -5,7 +5,7 @@ import { Dialog } from '../Dialog'
 import { holdFocusForWrite } from '../formWrite'
 import { Time } from '../Time'
 import { notice } from '../notice'
-import { Button, RadioGroup } from '../ui'
+import { Button, focusLanding, RadioGroup } from '../ui'
 import { ArtifactRefusal } from './artifactCommands'
 import { api, type Crumb } from './artifactsApi'
 import { pageLink, type PageSource, type PublishedPage, type SourceKind } from './pagesApi'
@@ -32,7 +32,7 @@ function PublishLimits() {
 // A write result that disables the focused submit moves focus to the element this ref marks, not to the page body.
 function useFocusWhen<T extends HTMLElement>(when: boolean) {
   const ref = useRef<T>(null)
-  useEffect(() => { if (when) ref.current?.focus() }, [when])
+  useEffect(() => { if (when && ref.current) focusLanding(ref.current) }, [when])
   return ref
 }
 

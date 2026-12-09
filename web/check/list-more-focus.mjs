@@ -236,6 +236,12 @@ async function pressWrite(browser, engine, viewport, row) {
     await page.waitForTimeout(300)
     const done = await focus()
     if (done === 'BODY') failures.push(`${label} done: focus on BODY`)
+    // The write was keyed, so where focus lands must show it.
+    // A list row draws the ring of its focused link (`.row:has(> a:focus-visible)`).
+    else if (!await page.evaluate(() => {
+      const active = document.activeElement
+      return active.matches(':focus-visible') && [active, active.parentElement].some(element => getComputedStyle(element).outlineStyle !== 'none')
+    })) failures.push(`${label} done: no visible focus on ${done}`)
   } catch (error) {
     failures.push(`${label}: ${error.message.split('\n')[0]}`)
   } finally {

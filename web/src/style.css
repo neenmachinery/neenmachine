@@ -226,13 +226,13 @@ h2 { margin: 2rem 0 .75rem; font-size: 15px; font-weight: 600; }
 /* Press, focus and disabled states, one set for every control (buttons, icon buttons, tabs, chips, crumbs, nav and
    menu rows). Hover tints only where there is a pointer that hovers. A press shows at once in the selected tint, with
    no motion, so a tap, a click and a key press look the same. Focus is the accent ring. Disabled is faded and inert. */
-.button:active:not(:disabled), .icon-button:active:not(:disabled), :is(.crumbs a, :is(.sidebar, .site-menu) nav a, .file-list a, :is(button, a).menu-row:not(:disabled),
+.button:active:not(:disabled, [aria-disabled='true']), .icon-button:active:not(:disabled), :is(.crumbs a, :is(.sidebar, .site-menu) nav a, .file-list a, :is(button, a).menu-row:not(:disabled),
   .segmented label:not(:has(:checked))):active {
   background: var(--bg-selected); color: var(--fg); transition-duration: 0s;
 }
-.button:active:not(:disabled):not(.ghost, .primary) { border-color: var(--line-strong); }
-.button.primary:active:not(:disabled) { background: color-mix(in srgb, var(--accent) 78%, black); color: var(--on-accent); }
-.button.danger:active:not(:disabled) { color: var(--red); }
+.button:active:not(:disabled, [aria-disabled='true']):not(.ghost, .primary) { border-color: var(--line-strong); }
+.button.primary:active:not(:disabled, [aria-disabled='true']) { background: color-mix(in srgb, var(--accent) 78%, black); color: var(--on-accent); }
+.button.danger:active:not(:disabled, [aria-disabled='true']) { color: var(--red); }
 :is(.icon-button, button.menu-row):disabled { opacity: .35; cursor: default; }
 .viewer-button:active:not(:disabled), .viewer-nav:active { background: rgb(255 255 255 / .16); color: #fff; }
 
@@ -627,8 +627,6 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .curl-help var { color: var(--muted); }
 .form-error { margin: 0; color: var(--red); font-size: 12px; }
 .form-error:empty { display: none; }
-/* Focus lands on an error to read it, not to act on it: no control ring around the text. */
-.form-error:focus { outline: none; }
 
 .button.filter-clear { padding: 0 6px; font-weight: 400; }
 /* Menu rows share a growing target and reserve space for icons/selection outside the text. */
@@ -935,7 +933,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .dialog-actions { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
 .dialog-actions .button { min-height: var(--target-pointer); }
 .dialog fieldset { border: 0; padding: 0; margin: 0; }
-.dialog fieldset .input { box-sizing: border-box; width: 100%; }
+.dialog form .input { box-sizing: border-box; width: 100%; }
 @media (max-width: 700px) {
   .dialog { inset: auto 0 0; width: 100%; max-height: calc(100dvh - max(12px, env(safe-area-inset-top)));
     padding: 16px max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
