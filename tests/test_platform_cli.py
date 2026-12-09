@@ -173,8 +173,8 @@ def test_up(monkeypatch, tmp_path, capsys, selected, failure, expected):
     monkeypatch.setattr(config, "DEPLOY", Path("repo"))
     monkeypatch.setattr(Path, "home", lambda: home)
     monkeypatch.setattr(cli.os, "getuid", lambda: 501)
-    monkeypatch.setattr(cli, "load_env", Mock())
     monkeypatch.setenv("NM_HOME", str(repo))
+    monkeypatch.setenv("NM_DATA_DIR", str(repo / "data"))
     monkeypatch.setenv("NM_LOG_DIR", str(home / "logs"))
     monkeypatch.setenv("NM_DATA_DIR", str(home / "data"))
     monkeypatch.delenv("NM_GATEWAY_PORT", raising=False)
@@ -385,6 +385,7 @@ def test_only_the_deploy_checkout_changes_live_state(
     monkeypatch.setenv("ACHILLES_HOSTED_APP_PORT", "5261")
     monkeypatch.setattr(cli, "tool", lambda name: f"/example/{name}")
     monkeypatch.setenv("NM_HOME", str(repo))
+    monkeypatch.setenv("NM_DATA_DIR", str(repo / "data"))
     live = []
 
     def jobs(agents):
@@ -394,7 +395,9 @@ def test_only_the_deploy_checkout_changes_live_state(
     monkeypatch.setattr(cli, "Jobs", jobs)
     monkeypatch.setattr(cli, "create_backup", lambda _: live.append("backup"))
     monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: live.append(a[0][0]))
-    monkeypatch.setattr(sys, "argv", ["nm", command])
+    monkeypatch.setattr(cli.agent_zeta, "login", lambda *_: live.append("login"))
+    extra = ["codex"] if command == "agent-login" else []
+    monkeypatch.setattr(sys, "argv", ["nm", command, *extra])
 
     cli.main()
 

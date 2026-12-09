@@ -1,0 +1,541 @@
+"""The private zeta serve wire protocol. Never expose error bodies to callers."""
+
+import asyncio
+import json
+import random
+import stat
+from uuid import uuid4
+
+from nm_core.db import DatabaseBusy
+
+from .conversations import key, message
+from .tools import TOOLS
+
+FEATURES = (
+    "session_mcp_bindings",
+    "delivery_id",
+    "delivery_session_guard",
+    "user_message_delivery_id",
+    "multi_controller",
+    "approval_reconnect",
+    "turn_reconnect",
+    "resume_attach",
+    "session_replay_seq",
+    "in_flight_replay",
+    "served_turn_end",
+    "account_list_idle_v1",
+)
+
+
+def socket_path(data):
+    return data / "agent" / "s" / "z"
+
+
+class Unavailable(Exception):
+    pass
+
+
+class Rejected(Exception):
+    def __init__(self, code):
+        self.code = code
+
+
+class Client:
+    def __init__(self, reader, writer):
+        self.writer = writer
+        self.requests = {}
+        self.events = asyncio.Queue(maxsize=256)
+        self.number = 0
+        self.reader = asyncio.create_task(self._read(reader))
+
+    @classmethod
+    async def connect(cls, path):
+        try:
+            if stat.S_IMODE(path.parent.stat().st_mode) != 0o700:
+                raise Unavailable("engine socket directory is not private")
+            if not stat.S_ISSOCK(path.lstat().st_mode):
+                raise Unavailable("engine socket is invalid")
+            async with asyncio.timeout(2):
+                return cls(*await asyncio.open_unix_connection(path, limit=2**20))
+        except OSError, TimeoutError:
+            raise Unavailable("engine socket unavailable") from None
+
+    async def hello(self):
+        info = await self.call("hello", protocol_version="1.2", features=FEATURES)
+        if (
+            info.get("enforce_approvals") is not True
+            or info.get("default_approval_mode") != "ask"
+            or info.get("persistent_approval_grants_allowed") is not False
+        ):
+            raise Unavailable("engine approval enforcement is not active")
+        if (
+            info.get("protocol_version") != "1.2"
+            or not set(FEATURES)
+            <= set(info.get("capabilities", {}).get("features", []))
+            or not isinstance(info.get("instance_id"), str)
+        ):
+            raise Unavailable("engine capabilities do not match the pin")
+        return info["instance_id"]
+
+    async def call(self, method, **params):
+        if self.reader.done():
+            raise Unavailable("engine disconnected")
+        self.number += 1
+        number = self.number
+        future = asyncio.get_running_loop().create_future()
+        self.requests[number] = future
+        try:
+            async with asyncio.timeout(15 if method != "hello" else 3):
+                self.writer.write(
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": number,
+                            "method": method,
+                            "params": params,
+                        }
+                    ).encode()
+                    + b"\n"
+                )
+                await self.writer.drain()
+                frame = await future
+            if frame is None:
+                raise Unavailable("engine disconnected")
+            if "error" in frame:
+                raise Rejected(frame["error"].get("code"))
+            result = frame.get("result")
+            if not isinstance(result, dict):
+                raise Unavailable("invalid engine reply")
+            return result
+        except OSError, TimeoutError:
+            self.writer.close()
+            raise Unavailable("engine did not respond") from None
+        finally:
+            self.requests.pop(number, None)
+
+    async def _read(self, reader):
+        try:
+            while line := await reader.readline():
+                frame = json.loads(line)
+                if frame.get("method") == "event":
+                    self.events.put_nowait(frame["params"])
+                    # Let the consumer drain a burst already buffered by the socket.
+                    if self.events.qsize() % 64 == 0:
+                        await asyncio.sleep(0)
+                elif (
+                    future := self.requests.get(frame.get("id"))
+                ) and not future.done():
+                    future.set_result(frame)
+        except (
+            ValueError,
+            TypeError,
+            AttributeError,
+            KeyError,
+            OSError,
+            asyncio.QueueFull,
+        ):
+            pass
+        finally:
+            self.writer.close()
+            for future in self.requests.values():
+                if not future.done():
+                    future.set_result(None)
+            if self.events.full():
+                self.events.get_nowait()
+            self.events.put_nowait(None)
+
+    async def close(self):
+        self.writer.close()
+        self.reader.cancel()
+        await asyncio.gather(self.reader, return_exceptions=True)
+        try:
+            async with asyncio.timeout(1):
+                await self.writer.wait_closed()
+        except OSError, TimeoutError:
+            pass
+
+
+async def probe(path):
+    client = await Client.connect(path)
+    try:
+        await client.hello()
+    finally:
+        await client.close()
+
+
+ACCOUNT_PROVIDERS = {"claude": "anthropic", "codex": "codex"}
+DISCONNECTED = (
+    Unavailable,
+    Rejected,
+    DatabaseBusy,
+    ValueError,
+    KeyError,
+    TypeError,
+    AttributeError,
+)
+
+
+class Problem(Exception):
+    def __init__(self, status, code, detail):
+        self.status, self.code, self.detail = status, code, detail
+
+
+def unavailable():
+    return Problem(503, "engine_unavailable", "The agent engine is unavailable.")
+
+
+def not_found():
+    return Problem(404, "not_found", "Conversation not found.")
+
+
+class Engine:
+    def __init__(self, store, tools, path, revision, provider="codex"):
+        self.store, self.tools, self.path, self.revision = store, tools, path, revision
+        self.provider = provider
+        self.lock = asyncio.Lock()
+        self.client = None
+        self.status = self._status("unavailable", "engine not connected")
+        self.instance = None
+        self.conversation = self.session = self.stream = self.delivery = None
+        self.seq = self.assistant = 0
+
+    def _status(self, state, reason):
+        return {"engine": state, "reason": reason, "zeta_revision": self.revision}
+
+    async def set_status(self, state, reason=None):
+        status = self._status(state, reason)
+        if status == self.status:
+            return
+        self.status = status
+        try:
+            rows = await self.store.rows()
+        except DatabaseBusy:
+            return
+        for row in rows:
+            await self.store.emit(row["id"], "status", status)
+
+    async def run(self):
+        pause = 0.25
+        while True:
+            try:
+                await self.set_status("connecting")
+                await self._connect_and_replay()
+                pause = 0.25
+                await self._consume_events()
+            except DISCONNECTED as exc:
+                reason = (
+                    str(exc)
+                    if isinstance(exc, Unavailable)
+                    else "engine session unavailable"
+                )
+                await self.set_status("unavailable", reason)
+            finally:
+                await self._disconnect()
+            await asyncio.sleep(random.uniform(pause / 2, pause))
+            pause = min(pause * 2, 8)
+
+    async def _connect_and_replay(self):
+        async with self.lock:
+            self.client = await Client.connect(self.path)
+            self.instance = await self.client.hello()
+            self.conversation = self.session = self.stream = self.delivery = None
+            rows = await self.store.rows()
+            if rows:
+                row = next((row for row in rows if row["active_delivery"]), rows[0])
+                await self.attach(row["id"], row)
+            await self.set_status("ready")
+
+    async def _consume_events(self):
+        while (frame := await self.client.events.get()) is not None:
+            async with self.lock:
+                await self.event(frame)
+        raise Unavailable("engine disconnected")
+
+    async def _disconnect(self):
+        async with self.lock:
+            client, self.client = self.client, None
+            self.tools.binding = None
+            if client:
+                await client.close()
+
+    async def attach(self, id, row=None):
+        session = row["zeta_session"] if row else None
+        bindings = self.tools.bind(id)
+        if session:
+            await self.client.call("resume", session_id=session, mcp_bindings=bindings)
+        else:
+            result = await self.client.call("new_session", mcp_bindings=bindings)
+            session = result["session"]["session_id"]
+        joined = await self.client.call(
+            "session_history_and_subscribe", session_id=session
+        )
+        self.conversation, self.session = id, session
+        self.stream = joined["replay"]["stream_id"]
+        self.seq = joined["replay"]["history_seq"]
+        self.delivery = row["active_delivery"] if row else None
+        self.assistant = 0
+        if self.delivery:
+            await self._restore_turn(row, joined)
+        return session
+
+    async def _restore_turn(self, row, joined):
+        outcome = await self.client.call("delivery_status", delivery_id=self.delivery)
+        reason = None
+        if "delivered" in (outcome.get("status"), outcome.get("outcome")):
+            await self.store.confirm(self.delivery)
+            reason = await self.replay(joined)
+        if joined["status"]["state"] == "idle":
+            if reason is None and row["engine_instance"] != self.instance:
+                reason = "restart"
+            await self._finish_turn(reason)
+
+    async def replay(self, joined):
+        # Only an active delivery can have unprojected rows: its completion and
+        # preceding sequenced events are applied before a new delivery can start.
+        pages = [joined["messages"]]
+        before = joined.get("next_before")
+        while before is not None and not any(
+            m.get("delivery_id") == self.delivery for m in pages[-1]
+        ):
+            page = await self.client.call(
+                "session_history",
+                session_id=self.session,
+                before=before,
+                history_validator=joined["history_validator"],
+            )
+            pages.append(page["messages"])
+            before = page.get("next_before")
+        return await self._project_history(
+            row for page in reversed(pages) for row in page
+        )
+
+    async def _project_history(self, rows):
+        found = False
+        reason = None
+        calls = {}
+        for row in rows:
+            if row.get("delivery_id") == self.delivery:
+                found = True
+            if found:
+                reason = await self._project_row(row, calls) or reason
+        return reason
+
+    async def _project_row(self, row, calls):
+        if row.get("role") == "assistant":
+            await self.reply(row)
+            for block in row.get("content", []):
+                if block.get("type") == "tool_use":
+                    call = block.get("tool_call", block)
+                    calls[call.get("id")] = call
+                    await self.tool(call, "running")
+        elif result := row.get("tool_result"):
+            if call := calls.get(result.get("tool_call_id")):
+                await self.tool(call, "error" if result.get("is_error") else "done")
+        elif row.get("event") == "served_turn_end":
+            return row.get("data", {}).get("reason")
+        return None
+
+    async def event(self, frame):
+        kind = frame.get("event")
+        if kind == "server_closing":
+            raise Unavailable("engine stopped")
+        if not self.stream or frame.get("stream_id") != self.stream:
+            return
+        if kind == "replay_stream_ended" or frame.get("seq") != self.seq + 1:
+            raise Unavailable("engine stream interrupted")
+        self.seq += 1
+        if self.delivery:
+            await self._turn_event(kind, frame)
+
+    async def _turn_event(self, kind, frame):
+        match kind:
+            case "user_message" if frame.get("delivery_id") == self.delivery:
+                await self.store.confirm(self.delivery)
+            case "assistant_delta" if frame.get("kind") == "assistant":
+                await self.store.emit(
+                    self.conversation,
+                    "delta",
+                    {"message_key": self.assistant_id(), "text": frame["delta"][:8000]},
+                )
+            case "assistant_message":
+                await self.reply(frame["message"])
+            case "assistant_reset":
+                # Reconnect clears transient text and replays the replacement reply.
+                raise Unavailable("engine reply restarted")
+            case "tool_start":
+                await self.tool(frame["tool_call"], "running")
+            case "tool_end":
+                state = (
+                    "error" if frame.get("tool_result", {}).get("is_error") else "done"
+                )
+                await self.tool(frame["tool_call"], state)
+            case "approval_request":
+                await self.client.call("deny", request_id=frame["request_id"])
+            case "error" | "turn_aborted" | "agent_end":
+                await self._finish_turn(kind)
+
+    def assistant_id(self):
+        return key(self.delivery, "assistant", self.assistant)
+
+    async def reply(self, value):
+        text = "".join(
+            part["text"]
+            for part in value.get("content", [])
+            if part.get("type") == "text" and isinstance(part.get("text"), str)
+        )[:64_000]
+        if text:
+            await self.store.put(
+                self.conversation, message(self.assistant_id(), "assistant", text)
+            )
+        self.assistant += 1
+
+    async def tool(self, call, state):
+        name = call.get("name")
+        call_id = call.get("id")
+        if (
+            not isinstance(name, str)
+            or not isinstance(call_id, str)
+            or name.removeprefix("nm__") not in TOOLS
+        ):
+            return
+        id = key(self.delivery, "tool", call_id)
+        summary = {
+            "running": "Reading",
+            "done": "Read complete",
+            "error": "Read failed",
+        }[state]
+        tool = {
+            "call_id": id,
+            "name": name.removeprefix("nm__"),
+            "status": state,
+            "summary": summary,
+        }
+        await self.store.put(self.conversation, message(id, "tool", "", tool=tool))
+
+    async def _finish_turn(self, reason):
+        error = {
+            "error": "The model turn failed.",
+            "rejected": "The engine did not accept this message.",
+            "disconnect": "Engine disconnected before the turn finished.",
+            "restart": "Engine restarted before the turn finished.",
+        }.get(reason)
+        notice = None
+        if reason in ("error", "rejected") and await self._no_account():
+            error = f"no agent account. on the host, run: bin/nm agent-login {self.provider}"
+            notice = message(key(self.delivery, "no_account"), "notice", error)
+        await self.store.idle(self.conversation, error, notice)
+        self.delivery = None
+
+    async def _no_account(self):
+        # The pin can emit generic turn errors. Use its public account state,
+        # never the provider's error body (or the account label).
+        try:
+            catalog = await self.client.call("account_list")
+            accounts = catalog["data"]["accounts"]
+            prefix = ACCOUNT_PROVIDERS[self.provider] + ":"
+            return isinstance(accounts, list) and not any(
+                row["account"].startswith(prefix) and row["available"] is True
+                for row in accounts
+            )
+        except DISCONNECTED:
+            return False
+
+    async def submit(self, conversation, text, delivery):
+        async with self.lock:
+            found = await self.store.delivery(delivery)
+            if found:
+                id, value = found
+                await self._check_retry(conversation, text, id, value)
+                if value["state"] == "sent":
+                    return found
+            else:
+                id = await self._target(conversation)
+            self._require_ready()
+            row = await self.store.row(id)
+            active = next(
+                (
+                    r["active_delivery"]
+                    for r in await self.store.rows()
+                    if r["active_delivery"]
+                ),
+                None,
+            )
+            if active and active != delivery:
+                raise Problem(409, "turn_running", "A turn is already running.")
+            if not active:
+                await self._begin_turn(id, row, text, delivery, found)
+            await self._send(text, delivery, already_running=bool(active))
+            return await self.store.delivery(delivery)
+
+    async def _check_retry(self, conversation, text, id, value):
+        if conversation and conversation != id:
+            await self._target(conversation)
+            raise Problem(
+                409,
+                "delivery_conflict",
+                "Delivery belongs to a different conversation.",
+            )
+        if value["text"] != text:
+            raise Problem(
+                409, "delivery_conflict", "Delivery already has different text."
+            )
+
+    async def _target(self, conversation):
+        if conversation is not None:
+            if not await self.store.row(conversation):
+                raise not_found()
+            return conversation
+        rows = await self.store.rows()
+        return rows[0]["id"] if rows else uuid4().hex
+
+    def _require_ready(self):
+        if (
+            self.status["engine"] != "ready"
+            or not self.client
+            or self.client.reader.done()
+        ):
+            raise unavailable()
+
+    async def _begin_turn(self, id, row, text, delivery, found):
+        try:
+            # Refresh the bearer before handing off a new turn.
+            session = await self.attach(id, row)
+        except DISCONNECTED:
+            self.client.writer.close()
+            raise unavailable() from None
+        self.delivery, self.assistant = delivery, 0
+        if found:
+            await self.store.running(id, delivery, self.instance)
+        else:
+            value = message(
+                uuid4().hex,
+                "user",
+                text,
+                delivery_id=delivery,
+                state="delivery_unknown",
+            )
+            await self.store.start(id, session, value, self.instance)
+
+    async def _send(self, text, delivery, *, already_running):
+        try:
+            result = await self.client.call(
+                "send", session_id=self.session, text=text, delivery_id=delivery
+            )
+        except Rejected:
+            await self._finish_turn("rejected")
+            return
+        except Unavailable:
+            self.client.writer.close()
+            return
+        if result.get("accepted") is True:
+            await self.store.confirm(delivery)
+        if result.get("duplicate") and not already_running:
+            await self._finish_turn(None)
+
+    async def abort(self, id):
+        async with self.lock:
+            if id == self.conversation and self.delivery and self.client:
+                try:
+                    await self.client.call("abort", session_id=self.session)
+                except DISCONNECTED:
+                    pass
