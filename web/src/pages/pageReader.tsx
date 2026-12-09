@@ -10,7 +10,7 @@ import { useBridge } from './pageBridge'
 import { seriesParts, seriesTitle } from './pageFilters'
 import { Publication, RevokePublication } from './pagePublication'
 import { pageLink, type PublishedPage } from './pagesApi'
-import { pagesOffline, usePages, usePageState, type LibraryState, type ReaderState } from './pagesQuery'
+import { pagesOffline, recordStep, usePages, usePageState, type LibraryState, type ReaderState } from './pagesQuery'
 import './pageReader.css'
 
 // Where back goes: the library entry the reader was opened from (with its search), else the library, focusing this page's row.
@@ -103,7 +103,7 @@ export function Component() {
     <title>{`${page.title} · neenmachine`}</title>
     <ReaderBar title={page.title} onBack={goBack} backRef={backButton} cue={<FrameLoading slow={slow} />}
       label={series && <span className="page-reader-label" title={series.title}>part {series.at + 1} of {series.parts.length} · {series.title}</span>}>
-      {series && <SeriesNav {...series} reader={reader} navRef={steps} onStep={(step, to) => { stepped.current = { step, to } }} />}
+      {series && <SeriesNav {...series} reader={reader} navRef={steps} onStep={(step, to) => { stepped.current = { step, to }; recordStep(reader, to) }} />}
       <a className="button page-reader-open" href={page.url} target="_blank" rel="noopener noreferrer" aria-label="open live page"><span>open<span className="page-reader-wide"> live page</span></span></a>
       <Menu label="page actions" trigger={<button ref={more} type="button" className="icon-button" aria-label="page actions" title="page actions"><Glyph name="more" /></button>}
         note={<span className="page-reader-note"><strong>{page.title}</strong>

@@ -10,7 +10,7 @@ import { continueShelf, type FilterChoice, pageFilters, type SeriesEntry, series
 import { Publication } from './pagePublication'
 import { keptPublication } from './publicationDraft'
 import { pageLink, type PublishedPage } from './pagesApi'
-import { pagesOffline, readerState, usePages, type LibraryState } from './pagesQuery'
+import { libraryFocus, pagesOffline, readerState, usePages, type LibraryState } from './pagesQuery'
 // The reader's styles come with the library, so a tap before the idle prefetch finishes does not wait on them.
 import './pageReader.css'
 
@@ -116,7 +116,7 @@ function SeriesShelf({ series, view, read }: { series: SeriesEntry[]; view: View
 export function Component() {
   const navigate = useNavigate()
   const location = useLocation()
-  const focus = (location.state as LibraryState | null)?.focus
+  const focus = libraryFocus(location.state as LibraryState | null)
   const [search, setSearch] = useUrlSearch({ drop: [] })
   const [params, setParams] = useSearchParams()
   // q from the search box, not the URL: the URL takes the latest search 250 ms after the last key. kind and tag stay.

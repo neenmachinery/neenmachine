@@ -11,10 +11,12 @@ export type PageStatus = typeof pageStatuses[number]
 export const pageStatus = (page: PublishedPage): PageStatus => page.done_at ? 'done' : page.last_opened_at ? 'reading' : 'unread'
 
 // The Continue shelf: up to three pages being read, last opened first, with only the last opened part of a series
-// (stepping through a series opens each part; the series card already leads there).
-export const continueShelf = (library: PublishedPage[]) => library.filter(page => pageStatus(page) === 'reading')
+// (stepping through a series opens each part; the series card already leads there). A series whose last opened part
+// is done is not offered: the parts stepped through on the way are not being read.
+export const continueShelf = (library: PublishedPage[]) => library.filter(page => page.last_opened_at)
   .sort((a, b) => b.last_opened_at!.localeCompare(a.last_opened_at!))
-  .filter((page, at, reading) => !page.series || reading.findIndex(other => other.series?.slug === page.series!.slug) === at).slice(0, 3)
+  .filter((page, at, opened) => !page.series || opened.findIndex(other => other.series?.slug === page.series!.slug) === at)
+  .filter(page => !page.done_at).slice(0, 3)
 
 // A series: the live pages that share a page.json series slug, by position. A revoked page has left the library, so
 // part numbers count only live parts and previous and next skip it.
