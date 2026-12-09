@@ -6,6 +6,8 @@
 //   A pointerdown anywhere else ends a double press.
 // - keyboard (detail 0), or a click with no pointerdown before it (some assistive tech): acts unless a guarded button
 //   acted within the window, even with a pointerdown elsewhere in between (Enter pressed twice while a dialog closes).
+// - a held key: its repeats never act. Enter on a guarded button, or in a field of a form whose submit is guarded, acts on
+//   the first keydown only (a held Enter on continue would otherwise publish from the name field once the window ends).
 // A press on a disabled button does nothing at all: it keeps focus where it was, so a popup it would close stays open.
 // A double press is two presses within the platform's default double-click time (500 ms on macOS and Windows).
 // check/interaction-sweep.mjs and check/dialog-double-press.mjs mirror this value.
@@ -15,8 +17,10 @@ const buttons = new Set<HTMLButtonElement>()
 // When a guarded button last acted; when the current double press began (a pointerdown elsewhere ends it).
 let acted = -Infinity
 let pressed = -Infinity
-// The pointerdown since the last click: on which guarded button (null: elsewhere), and whether it may act.
-let down: { on: HTMLButtonElement | null; acts: boolean } | undefined
+// The pointerdown since the last click: on which guarded button (null: elsewhere), and whether it may act. A pointerdown
+// whose click never came (a drag released off the window) stops counting `doublePress` ms after its pointerup, so it
+// cannot swallow a later click with no pointerdown (some assistive tech).
+let down: { on: HTMLButtonElement | null; acts: boolean; until?: number } | undefined
 
 const guarded = (event: Event) => [...buttons].find(button => button.contains(event.target as Node | null))
 
@@ -37,7 +41,7 @@ function onDown(event: PointerEvent) {
 
 function onClick(event: MouseEvent) {
   const button = guarded(event)
-  const press = down
+  const press = down && (down.until === undefined || event.timeStamp <= down.until) ? down : undefined
   down = undefined
   if (!button) return
   const acts = event.detail && press ? press.on === button && press.acts : event.timeStamp - acted >= doublePress
@@ -48,9 +52,23 @@ function onClick(event: MouseEvent) {
   }
 }
 
-// A touch that turns into a scroll has a pointerdown and no click.
+function onUp(event: PointerEvent) {
+  if (down) down.until = event.timeStamp + doublePress
+}
+
+// A touch that turns into a scroll, or a press that opens a context menu, has a pointerdown and no click.
 const onCancel = () => { down = undefined }
-const listeners = [['pointerdown', onDown], ['click', onClick], ['pointercancel', onCancel]] as const
+
+// Enter activates a button, and submits a form from its fields, on keydown; Space activates on keyup, so it never repeats.
+function onKey(event: KeyboardEvent) {
+  if (!event.repeat || event.key !== 'Enter') return
+  const target = event.target as HTMLInputElement
+  const form = target.localName === 'input' ? target.form : null
+  if (guarded(event) || form && [...buttons].some(button => button.type === 'submit' && button.form === form)) event.preventDefault()
+}
+
+const listeners = [['pointerdown', onDown], ['pointerup', onUp], ['click', onClick], ['pointercancel', onCancel],
+  ['contextmenu', onCancel], ['keydown', onKey]] as const
 
 export function actsOnOnePress(button: HTMLButtonElement | null) {
   if (!button) return

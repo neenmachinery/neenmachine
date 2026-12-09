@@ -114,8 +114,10 @@ function DeleteVersion({ page, version, onClose, finalFocus }: {
     deleted.current = true
     complete(() => notice.success(message))
   }
-  // Deleted meanwhile (404), or this tab deleted it already (AlreadyDone): no error to show.
-  const gone = remove.error instanceof AlreadyDone || (remove.error instanceof ArtifactRefusal && remove.error.status === 404)
+  // Deleted meanwhile (404), or this tab deleted it already (AlreadyDone): no error to show. A dialog that is closing
+  // after its own delete says nothing more; one opened on a row the list still shows closes and says so.
+  const isGone = (error: Error | null) => error instanceof AlreadyDone || (error instanceof ArtifactRefusal && error.status === 404)
+  const gone = isGone(remove.error)
   return <Dialog open title={`delete version ${version}?`} intent="danger" busy={remove.isPending} onOpenChange={onClose}
     finalFocus={() => finalFocus(deleted.current)}
     description={`version ${version} of ${page.title} is deleted permanently, with its files unless another version uses them. it cannot be brought back.`}>
@@ -124,7 +126,7 @@ function DeleteVersion({ page, version, onClose, finalFocus }: {
       if (historyBusy(page.id)) return
       remove.mutate({ deleteVersion: { id: page.id, version } }, {
         onSuccess: () => done(complete, `deleted version ${version}.`),
-        onError: error => { if (error instanceof ArtifactRefusal && error.status === 404) done(complete, `version ${version} was already deleted.`) },
+        onError: error => { if (isGone(error) && !deleted.current) done(complete, `version ${version} was already deleted.`) },
       })
     }}>
       {remove.error && !gone && <p className="form-error" role="alert">{sentence(remove.error.message)}</p>}
