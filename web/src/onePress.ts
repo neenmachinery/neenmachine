@@ -7,7 +7,8 @@
 // - keyboard (detail 0), or a click with no pointerdown before it (some assistive tech): acts unless a guarded button
 //   acted within the window, even with a pointerdown elsewhere in between (Enter pressed twice while a dialog closes).
 // A press on a disabled button does nothing at all: it keeps focus where it was, so a popup it would close stays open.
-// 500 ms: the macOS default double-click interval.
+// A double press is two presses within the platform's default double-click time (500 ms on macOS and Windows).
+// check/interaction-sweep.mjs and check/dialog-double-press.mjs mirror this value.
 export const doublePress = 500
 
 const buttons = new Set<HTMLButtonElement>()
