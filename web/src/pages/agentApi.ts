@@ -19,8 +19,12 @@ export function connectionFailure(step: 'status' | 'list', cause: unknown) {
   return message
 }
 export type Tool = { call_id: string; name: string; status: 'running' | 'done' | 'error'; summary: string; approval_id?: string | null }
+const contextKinds = ['ticket', 'artifact', 'page', 'board', 'activity'] as const
+export type ContextRef = { kind: typeof contextKinds[number]; id: string }
+export type ContextLabel = ContextRef & { label: string }
 export type Message = {
   id: string; role: 'user' | 'assistant' | 'tool' | 'notice'; text: string
+  context?: ContextLabel | null
   delivery_id: string | null; state: 'sent' | 'delivery_unknown' | null; tool: Tool | null
 }
 export type Conversation = {
@@ -52,13 +56,15 @@ const isConversation = (row: any): row is Conversation => text(row?.id) && text(
 const isRow = (row: any) => text(row?.preview) && isId(row.pending_approvals)
   && (row.match == null || (Array.isArray(row.match.snippet) && row.match.snippet.every((part: any) =>
     text(part?.text) && typeof part.hit === 'boolean'))) && isConversation(row)
-export type Delivery = { conversation_id: string | null; text: string; delivery_id: string }
+export type Delivery = { conversation_id: string | null; text: string; delivery_id: string; context?: ContextRef }
 
 const isEngine = (value: unknown): value is Engine => value === 'ready' || value === 'connecting' || value === 'unavailable'
 const isTool = (body: any): body is Tool => body && typeof body.call_id === 'string' && typeof body.name === 'string'
   && ['running', 'done', 'error'].includes(body.status) && typeof body.summary === 'string'
 const isMessage = (body: any): body is Message => body && typeof body.id === 'string' && typeof body.text === 'string'
   && ['user', 'assistant', 'tool', 'notice'].includes(body.role) && (body.tool === null || isTool(body.tool))
+  && (body.context == null || (contextKinds.includes(body.context.kind) && text(body.context.id)
+    && text(body.context.label) && body.context.label.length > 0 && [...body.context.label].length <= 80))
   && (body.delivery_id === null || typeof body.delivery_id === 'string') && [null, 'sent', 'delivery_unknown'].includes(body.state)
 const isId = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 // Own the timeout and forward cancellation for as long as the response body is in use.
@@ -92,9 +98,9 @@ function get<T>(path: string, signal: AbortSignal, valid: (body: any) => boolean
   return request(path, { cache: 'no-store', signal }, 10_000, (response) => readJson<T>(response, valid))
 }
 
-export async function readEngine(signal: AbortSignal): Promise<EngineStatus & { auto: boolean }> {
-  const body = await get<{ engine: Engine; reason?: unknown; approval_mode?: unknown }>('/status', signal, (body) => isEngine(body?.engine))
-  return { engine: body.engine, reason: text(body.reason) ? body.reason : undefined, auto: body.approval_mode === 'auto' }
+export async function readEngine(signal: AbortSignal): Promise<EngineStatus & { auto: boolean; hostContext: boolean }> {
+  const body = await get<{ engine: Engine; reason?: unknown; approval_mode?: unknown; host_context?: unknown }>('/status', signal, (body) => isEngine(body?.engine))
+  return { engine: body.engine, reason: text(body.reason) ? body.reason : undefined, auto: body.approval_mode === 'auto', hostContext: body.host_context === true }
 }
 
 export async function listConversations(archived: boolean, q: string, signal: AbortSignal) {

@@ -1,3 +1,4 @@
+import { useAgentContextRef } from '../AgentContextRef'
 import { CaptureUpdateAction, Excalidraw, FONT_FAMILY, restoreElements } from '@excalidraw/excalidraw'
 import type { Collaborator, ExcalidrawImperativeAPI, ExcalidrawProps, SocketId } from '@excalidraw/excalidraw/types'
 import type { ExcalidrawElement } from '@excalidraw/excalidraw/element/types'
@@ -172,6 +173,7 @@ function Revisions({ changes }: { changes: Change[] }) {
 function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
   const [session] = useState(() => new BoardSession(id, restoreElements))
   const view = useSyncExternalStore(session.subscribe, session.getSnapshot)
+  useAgentContextRef('board', view.ready && view.transport !== 'trashed' ? id : null, view.title)
   const dark = useDark()
   const [panel, setPanel] = useState<'history' | 'image' | null>(null)
   const [notices, setNotices] = useState<HTMLElement | null>(null)

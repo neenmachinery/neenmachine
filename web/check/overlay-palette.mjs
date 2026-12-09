@@ -15,6 +15,9 @@ const project = { id: '1'.repeat(32), key: 'ZETA', name: 'overlay', description:
 const ticket = { id: '2'.repeat(32), key: 'ZETA-1', number: 1, title: 'overlay ticket', status: 'todo', priority: 'none', labels: [],
   comment_count: 0, version: 1, created_at: now, updated_at: now, project: { id: project.id, key: project.key, name: project.name }, arc: null }
 const fixtures = {
+  '/agent/api/status': { engine: 'ready', host_context: false },
+  '/agent/api/approvals': { approvals: [] },
+  '/agent/api/conversations': { conversations: [] },
   '/api/services': { checked_at: now, revision: 'fixture', error: null, storage: null, services: [] },
   '/activity/api/sources': {
     sources: [{ name: 'github', status: 'failed', last_polled_at: now, last_success_at: null, error: 'fixture failure' },
@@ -50,6 +53,7 @@ const overlays = [
   { kind: 'Popover (? shortcuts)', rule: 'palette', path: '/activity', opener: button('keyboard shortcuts'), overlay: (page) => page.getByRole('dialog', { name: 'keyboard shortcuts' }), desktop: true },
   { kind: 'Dialog (publish page)', rule: 'modal', path: '/pages', opener: button('publish page'), overlay: (page) => page.getByRole('dialog', { name: 'publish page' }) },
   { kind: 'sheet (phone filters)', rule: 'modal', path: '/tasks', opener: (page) => page.getByRole('button', { name: /^filters/ }), overlay: (page) => page.locator('.dialog[data-open]'), phone: true },
+  { kind: 'sheet (agent dock)', rule: 'modal', path: '/activity', opener: button('agent dock'), overlay: (page) => page.getByRole('dialog', { name: 'agent', exact: true }), phone: true },
   { kind: 'sheet (phone menu)', rule: 'modal', path: '/activity', opener: button('open menu'), overlay: (page) => page.getByRole('dialog', { name: 'main' }), phone: true },
 ]
 
