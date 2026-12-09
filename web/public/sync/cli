@@ -15,11 +15,13 @@ import math
 import os
 import plistlib
 import re
+import shutil
 import sqlite3
 import subprocess
 import tempfile
 import time
 import unicodedata
+import uuid
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from fnmatch import fnmatchcase
@@ -28,6 +30,12 @@ from stat import S_ISDIR, S_ISREG
 from urllib.parse import quote, urlencode, urlsplit
 
 API = "/artifacts/api"
+SCRATCH_LABEL = "~/.zeta/scratch"
+WORKTREES_LABEL = "$ZETA_REPOS/.worktrees"
+MAX_HEALTH_WORKTREES = 256
+SIZE_BUDGET = 30  # seconds per health size section
+REMOVAL_DU_TIMEOUT = 5
+INT64_MAX = (1 << 63) - 1
 CONFIG = Path.home() / ".config/nm-sync/config.json"
 STATE = Path.home() / ".local/state/nm-sync/state.sqlite3"
 LOCK = STATE.with_suffix(".lock")
@@ -164,6 +172,7 @@ def parser():
         help="staged rollout: write the config but no LaunchAgent; run 'install'"
         " again to add it",
     )
+    install.add_argument("--path-detail", choices=("aggregate", "named"))
     run = commands.add_parser(
         "run", help="upload new files, free cold ones, remove idle worktrees"
     )
@@ -277,8 +286,9 @@ def default_machine():
             capture_output=True,
             text=True,
             check=True,
+            timeout=5,
         ).stdout.strip()
-    except (OSError, subprocess.CalledProcessError):
+    except (OSError, subprocess.SubprocessError):
         name = ""
     if not name:
         raise Failure(2, "no_machine", "cannot read LocalHostName.", "pass --machine.")
@@ -288,7 +298,15 @@ def default_machine():
 def read_config():
     try:
         config = json.loads(CONFIG.read_text(encoding="utf-8"))
-        return {key: str(config[key]) for key in ("server", "machine", "scratch")}
+        result = {key: str(config[key]) for key in ("server", "machine", "scratch")}
+        result["path_detail"] = (
+            "named" if config.get("path_detail") == "named" else "aggregate"
+        )
+        if isinstance(machine_id := config.get("machine_id"), str) and re.fullmatch(
+            r"[0-9a-f]{32}", machine_id
+        ):
+            result["machine_id"] = machine_id
+        return result
     except FileNotFoundError:
         raise Failure(
             2,
@@ -328,7 +346,7 @@ def open_state():
 
 
 class Server:
-    """One keep-alive connection to the artifacts API."""
+    """One keep-alive connection to the configured server."""
 
     def __init__(self, server):
         url = urlsplit(server)
@@ -352,6 +370,8 @@ class Server:
         method,
         path,
         *,
+        base_path=API,
+        timeout=120,
         query=None,
         payload=None,
         body=None,
@@ -362,7 +382,7 @@ class Server:
 
         With a sink, a 200 body is passed to it in chunks instead.
         """
-        url = API + path + (f"?{urlencode(query)}" if query else "")
+        url = base_path + path + (f"?{urlencode(query)}" if query else "")
         headers = {"Accept": "application/json", **(headers or {})}
         if payload is not None:
             body = json.dumps(payload).encode()
@@ -371,7 +391,9 @@ class Server:
         if self.connection is not None and time.monotonic() - self.last_used > 2:
             self.close()
         if self.connection is None:
-            self.connection = self.connection_class(self.host, self.port, timeout=120)
+            self.connection = self.connection_class(
+                self.host, self.port, timeout=timeout
+            )
         try:
             self.connection.request(method, url, body=body, headers=headers)
             response = self.connection.getresponse()
@@ -909,11 +931,283 @@ def worktree_keep(root, first, path, attrs, cwds, cutoff):
     return None
 
 
+def health_command(*args, timeout=5):
+    return subprocess.run(
+        args,
+        capture_output=True,
+        check=True,
+        timeout=timeout,
+        env={**os.environ, "LC_ALL": "C"},
+    ).stdout
+
+
+def uint(value, limit=INT64_MAX):
+    if type(value) is not int or not 0 <= value <= limit:
+        raise ValueError("counter out of bounds")
+    return value
+
+
+def system_health():
+    version = health_command("sw_vers", "-productVersion").strip()
+    boot = health_command("sysctl", "-n", "kern.boottime").strip()
+    stamp = re.match(rb"\{ sec = ([0-9]{1,12}), usec = [0-9]{1,6} \}", boot)
+    if not re.fullmatch(rb"[0-9]{1,3}(?:\.[0-9]{1,3}){0,2}", version) or not stamp:
+        raise ValueError("invalid system stats")
+    uptime = uint(int(time.time()) - int(stamp[1]), 10 * 365 * 86400)
+    return {
+        "os": "macOS",
+        "os_version": version.decode("ascii"),
+        "uptime_seconds": uptime,
+    }
+
+
+def disk_health():
+    disk = shutil.disk_usage("/")
+    if not uint(disk.total):
+        raise ValueError("empty disk")
+    return {
+        "path": "/",
+        "total_bytes": disk.total,
+        "free_bytes": uint(disk.free, disk.total),
+    }
+
+
+def battery_health():
+    data = json.loads(health_command("system_profiler", "SPPowerDataType", "-json"))
+    conditions = {
+        "Normal": "normal",
+        "Service Recommended": "service_recommended",
+        "Replace Soon": "replace_soon",
+        "Replace Now": "replace_now",
+        "Service Battery": "service_battery",
+    }
+    for item in data["SPPowerDataType"]:
+        if "sppower_battery_health_info" not in item:
+            continue
+        health = item["sppower_battery_health_info"]
+        capacity = health["sppower_battery_health_maximum_capacity"]
+        if not isinstance(capacity, str) or not re.fullmatch(r"[0-9]{1,3}%", capacity):
+            raise ValueError("invalid battery capacity")
+        cycle = health["sppower_battery_cycle_count"]
+        if isinstance(cycle, str) and re.fullmatch(r"[0-9]{1,19}", cycle):
+            cycle = int(cycle)
+        return {
+            "maximum_capacity_percent": uint(int(capacity[:-1]), 100),
+            "cycle_count": uint(cycle),
+            "condition": conditions[health["sppower_battery_health"]],
+        }
+    return None  # no battery (desktop)
+
+
+def du_bytes(path, timeout):
+    # An absolute argument cannot be an option; -P never follows symlinks.
+    kib, sep, _ = health_command(
+        "du", "-skP", path.absolute(), timeout=timeout
+    ).partition(b"\t")
+    if not sep or not re.fullmatch(rb"[0-9]{1,19}", kib):
+        raise ValueError("invalid size")
+    return uint(int(kib) * 1024)
+
+
+def allocated_bytes(info):
+    return uint(info.st_blocks * 512 if hasattr(info, "st_blocks") else info.st_size)
+
+
+def safe_health_label(name, pattern):
+    return (
+        re.fullmatch(pattern, name)
+        and not re.search(r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}", name)
+        and not matches(name, SECRET_NAMES)
+        and not SECRET_CONTENT.search(name)
+    )
+
+
+def size_health(root_label, entries, named, base=0):
+    """Walk only the supplied groups, with a shared deadline and five safe labels."""
+    deadline = time.monotonic() + SIZE_BUDGET
+    total, largest = base, []
+    for path, prefix, info in entries:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        size = (
+            du_bytes(path, remaining)
+            if prefix is not None and S_ISDIR(info.st_mode)
+            else allocated_bytes(info)
+        )
+        total = uint(total + size)
+        if (
+            named
+            and prefix is not None
+            and safe_health_label(
+                path.name, r"[A-Za-z0-9_](?:[A-Za-z0-9_. -]{0,98}[A-Za-z0-9_.-])?"
+            )
+        ):
+            largest = sorted(
+                [*largest, (size, prefix + path.name)],
+                key=lambda row: (-row[0], row[1]),
+            )[:5]
+    return {
+        "path": root_label,
+        "bytes": total,
+        "largest": [{"path": path, "bytes": size} for size, path in largest],
+    }
+
+
+def scratch_health(root, named):
+    info = root.lstat()
+    if not S_ISDIR(info.st_mode):
+        raise ValueError("not a scratch directory")
+    if not named:
+        return {
+            "path": SCRATCH_LABEL,
+            "bytes": du_bytes(root, SIZE_BUDGET),
+            "largest": [],
+        }
+    return size_health(SCRATCH_LABEL, scratch_groups(root), True, allocated_bytes(info))
+
+
+def scratch_groups(root):
+    with os.scandir(root) as entries:
+        for entry in entries:
+            path, info = Path(entry.path), entry.stat(follow_symlinks=False)
+            if entry.name == "lanes" and S_ISDIR(info.st_mode):
+                # Use None as the label prefix for the lanes directory's own blocks.
+                yield path, None, info
+                with os.scandir(path) as lanes:
+                    for lane in lanes:
+                        yield (
+                            Path(lane.path),
+                            f"{SCRATCH_LABEL}/lanes/",
+                            lane.stat(follow_symlinks=False),
+                        )
+            else:
+                yield path, f"{SCRATCH_LABEL}/", info
+
+
+def worktrees_health(managed, named):
+    if managed is None or len(managed) > MAX_HEALTH_WORKTREES:
+        raise ValueError("worktree inventory unavailable")
+
+    def entries():
+        for path in sorted(managed):
+            info = path.lstat()
+            if S_ISDIR(info.st_mode) and path.resolve() == path:
+                yield path, "$REPO/.worktrees/", info
+
+    direct = list(entries())
+    return {**size_health(WORKTREES_LABEL, direct, named), "count": len(direct)}
+
+
+def sync_health(report, started, finished):
+    removed = report["worktrees"]["removed"]
+    if started > finished:
+        raise ValueError("invalid run time")
+    return {
+        "started_at": started,
+        "finished_at": finished,
+        "ok": report["ok"],
+        "error_code": None if report["ok"] else "sync_failed",
+        "failed_count": uint(len(report["failed"])),
+        "uploaded_bytes": uint(sum(row["bytes"] for row in report["upload"].values())),
+        "freed_bytes": uint(sum(row["bytes"] for row in report["free"].values())),
+        "worktrees_removed": uint(len(removed)),
+        "worktrees_freed_bytes": uint(sum(row["bytes"] or 0 for row in removed)),
+    }
+
+
+def collect_health(config, managed, report, started, finished):
+    """Read-only collector; never opens the transport, config, or run DB."""
+    detail = config["path_detail"]
+    named = detail == "named"
+    errors = []
+    payload = {
+        "version": 1,
+        "machine_id": config["machine_id"],
+        "name": config["machine"],
+        "observed_at": now(),
+        "path_detail": detail,
+        "collection_errors": errors,
+    }
+    for section, measure in (
+        ("system", system_health),
+        ("disk", disk_health),
+        ("battery", battery_health),
+        ("scratch", lambda: scratch_health(Path(config["scratch"]), named)),
+        ("worktrees", lambda: worktrees_health(managed, named)),
+        ("sync", lambda: sync_health(report, started, finished)),
+    ):
+        try:
+            payload[section] = measure()
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            RuntimeError,
+            subprocess.SubprocessError,
+        ):
+            payload[section] = None
+        if payload[section] is None:
+            suffix = (
+                "_size_unavailable"
+                if section in {"scratch", "worktrees"}
+                else "_unavailable"
+            )
+            errors.append(section + suffix)
+    return payload
+
+
+def health_warning(reason):
+    try:
+        print(f"nm-sync: machine health: {reason}", file=sys.stderr, flush=True)
+    except OSError:
+        pass  # even a broken log sink must not change sync's exit code
+
+
+def post_health(server, config, managed, report, started, finished):
+    """Best effort, after commit: never change the run result or retry the POST."""
+    try:
+        if "machine_id" not in config:
+            config = {**config, "machine_id": uuid.uuid4().hex}
+            try:
+                write_config(config)
+            except OSError:
+                health_warning("cannot save machine id")
+                return
+        name = config["machine"]
+        if (
+            not safe_health_label(name, r"[A-Za-z0-9_][A-Za-z0-9_ -]{0,99}")
+            or name != name.strip()
+        ):
+            health_warning("invalid machine display name for reporting")
+            return
+        payload = collect_health(config, managed, report, started, finished)
+        for error in payload["collection_errors"]:
+            health_warning(error)
+        with closing(server):
+            status, _ = server.request(
+                "POST",
+                "/machines/reports",
+                base_path="/api",
+                timeout=10,
+                payload=payload,
+            )
+        if status not in (200, 201):
+            health_warning(f"report rejected (HTTP {status})")
+    except Failure:
+        health_warning("report unreachable")
+    except Exception:  # noqa: BLE001 - telemetry must not fail the committed run
+        health_warning("report failed")
+
+
 def worktree_pass(config, dry_run, report):
     """Remove clean, pushed, idle worktrees; never with --force."""
     passed = report["worktrees"]
     cutoff = time.time_ns() - WORKTREE_AFTER_DAYS * 86_400 * 10**9
     cwds = process_cwds()
+    managed = set()
+    listed_all = True
     for root in repo_roots(config):
         if not os.path.isdir(root):  # a deleted or moved repo
             passed["kept"].append({"path": root, "rule": "missing_repo"})
@@ -921,9 +1215,11 @@ def worktree_pass(config, dry_run, report):
         try:
             listed = git("-C", root, "worktree", "list", "--porcelain", "-z")
         except (OSError, subprocess.SubprocessError) as exc:
+            listed_all = False
             report["failed"].append({"path": root, "error": type(exc).__name__})
             continue
         if listed.returncode:
+            listed_all = False
             report["failed"].append({"path": root, "error": "worktree list failed"})
             continue
         blocks = [b for b in listed.stdout.split("\0\0") if b.strip("\0")]
@@ -931,15 +1227,24 @@ def worktree_pass(config, dry_run, report):
             fields = block.strip("\0").split("\0")
             path = fields[0].removeprefix("worktree ")
             attrs = {field.split(" ", 1)[0] for field in fields[1:]}
+            candidate = Path(path)
+            if (
+                index
+                and "prunable" not in attrs
+                and candidate.parent == Path(root) / ".worktrees"
+            ):
+                managed.add(candidate)
             try:
                 rule = worktree_keep(root, index == 0, path, attrs, cwds, cutoff)
                 if rule:
                     passed["kept"].append({"path": path, "rule": rule})
                     continue
-                size = subprocess.run(
-                    ["du", "-sk", path], capture_output=True, text=True, check=False
-                ).stdout.split()
-                size = int(size[0]) * 1024 if size else None
+                try:
+                    size = du_bytes(candidate, REMOVAL_DU_TIMEOUT)
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    # Size is never a precondition for a safe removal.
+                    size = None
+                    health_warning("removed_worktree_size_unavailable")
                 code, error = 0, ""
                 if not dry_run:
                     removed = git("-C", root, "worktree", "remove", path)
@@ -951,6 +1256,8 @@ def worktree_pass(config, dry_run, report):
                 passed["kept"].append({"path": path, "rule": "failed"})
             else:
                 passed["removed"].append({"path": path, "bytes": size})
+                managed.discard(candidate)
+    return managed if listed_all else None
 
 
 def install(args):
@@ -1007,7 +1314,19 @@ def install(args):
                     "INSERT INTO folders VALUES (?, ?)",
                     [("scratch", scratch_id), (f"scratch/{machine}", existing)],
                 )
-    config = {"server": server_url, "machine": machine, "scratch": str(scratch)}
+    config = {
+        "server": server_url,
+        "machine": machine,
+        "scratch": str(scratch),
+        "path_detail": args.path_detail
+        or (
+            (previous or {}).get("path_detail", "aggregate")
+            if not reset
+            else "aggregate"
+        ),
+    }
+    if previous and not reset and "machine_id" in previous:
+        config["machine_id"] = previous["machine_id"]
     try:
         write_config(config)
     except OSError:
@@ -1054,9 +1373,9 @@ def launchctl(*args):
     """Return the launchctl exit code."""
     try:
         return subprocess.run(
-            ["launchctl", *args], check=False, capture_output=True
+            ["launchctl", *args], check=False, capture_output=True, timeout=30
         ).returncode
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
         raise Failure(
             2, "no_launchctl", "cannot run launchctl.", "install on macOS."
         ) from None
@@ -1118,16 +1437,20 @@ def run(dry_run, only=None):
             report["error"] = report["error"] or exc.error["detail"]
         finally:
             server.close()
-        if "worktrees" in passes:
-            worktree_pass(config, dry_run, report)
+        managed = (
+            worktree_pass(config, dry_run, report) if "worktrees" in passes else None
+        )
         report["ok"] = not report["error"] and not report["failed"]
         if not dry_run:
+            finished = now()
             with db:
                 # runs.ok marks a full success; only that feeds the 20-hour guard.
                 db.execute(
                     "INSERT INTO runs VALUES (?, ?, ?, ?)",
-                    (started, now(), report["ok"] and not only, json.dumps(report)),
+                    (started, finished, report["ok"] and not only, json.dumps(report)),
                 )
+            if not only:
+                post_health(server, config, managed, report, started, finished)
     return report
 
 

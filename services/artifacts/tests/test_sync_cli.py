@@ -4,6 +4,7 @@ import json
 import os
 import plistlib
 import re
+import runpy
 import socket
 import sqlite3
 import stat
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import time
 from contextlib import closing
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import Thread
 from urllib.parse import urlencode
@@ -20,9 +22,11 @@ import pytest
 import uvicorn
 from nm_core.manifest import LOOPBACK
 from nm_svc_artifacts.app import app
+from nm_svc_dashboard.machine_health import _validate
 
 CLI = Path(__file__).resolve().parents[3] / "web/public/sync/cli"
 API = "/artifacts/api"
+HEALTH = ("POST", "/api/machines/reports")
 MAX_BYTES = 4096
 MUTATING = {"POST", "PUT", "PATCH", "DELETE"}
 OLD = time.time_ns() - 30 * 86_400 * 10**9  # older than the CLI's FREE_AFTER_DAYS
@@ -36,6 +40,7 @@ class Harness:
         self.scratch = tmp_path / "zeta/scratch"
         self.scratch.mkdir(parents=True)
         self.home.mkdir()
+        self.config = self.home / ".config/nm-sync/config.json"
         self.state = self.home / ".local/state/nm-sync/state.sqlite3"
         self.url = url
         self.log = log
@@ -66,6 +71,7 @@ class Harness:
             timeout=60,
         )
         assert proc.returncode == code, proc.stdout + proc.stderr
+        self.stderr = proc.stderr
         return json.loads(proc.stdout)
 
     def install(self, *args, machine="mini", code=0):
@@ -77,6 +83,7 @@ class Harness:
             with closing(sqlite3.connect(self.state)) as db, db:
                 db.execute("UPDATE runs SET finished_at = '2000-01-01T00:00:00+00:00'")
         self.log.clear()
+        self.health.clear()
         return self.cli("run", *args, code=code)
 
     def api(self, method, path, query=None, payload=None):
@@ -140,6 +147,7 @@ def sync(monkeypatch, tmp_path):
     monkeypatch.delenv("NM_ARTIFACTS_DIR", raising=False)
     log = []
     tamper = set()  # (method, path) whose response sha256 is corrupted
+    health, health_status = [], [201]
     before = {}  # (method, path) -> callable run before the app answers
 
     async def logged(scope, receive, send):
@@ -149,6 +157,27 @@ def sync(monkeypatch, tmp_path):
         log.append(request)
         if request in before:
             before[request]()
+        if request == HEALTH:
+            body = bytearray()
+            while True:
+                chunk = await receive()
+                body += chunk["body"]
+                if not chunk.get("more_body"):
+                    break
+            health.append(json.loads(body))
+            status = health_status[0]
+            headers = [] if status is not None else [(b"content-length", b"2")]
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": status or 201,
+                    "headers": headers,
+                }
+            )
+            if status is not None:
+                await send({"type": "http.response.body", "body": b"{}"})
+            # With no final body, uvicorn closes the socket before completing the response.
+            return
 
         async def send_tampered(message):
             if message["type"] == "http.response.body":
@@ -173,6 +202,7 @@ def sync(monkeypatch, tmp_path):
             assert thread.is_alive() and time.monotonic() < deadline, "no startup"
             time.sleep(0.02)
         harness = Harness(tmp_path, f"http://{LOOPBACK}:{sock.getsockname()[1]}", log)
+        harness.health, harness.health_status = health, health_status
         harness.tamper = tamper
         harness.before = before
         yield harness
@@ -208,6 +238,7 @@ def test_install_writes_config_and_refuses_a_taken_machine_name(sync):
         "server": sync.url,
         "machine": "mini",
         "scratch": str(sync.scratch),
+        "path_detail": "aggregate",
     }
     path = sync.home / ".config/nm-sync/config.json"
     assert json.loads(path.read_text()) == config
@@ -258,11 +289,10 @@ def test_nested_tree_uploads_once_and_dry_run_never_writes(sync):
     }
     assert sync.state.exists() and not sync.state.is_relative_to(sync.scratch)
 
-    # (b) a second run sends zero POSTs.
+    # (b) a second run sends no artifact writes.
     report = sync.run()
     assert report["unchanged"] == len(TREE) and not report["upload"]
-    assert not [entry for entry in sync.log if entry[0] == "POST"]
-    assert not sync.mutations()
+    assert sync.mutations() == [HEALTH]
 
     status = sync.cli("status")
     assert status["files"] == len(TREE) and status["last_run"]["unchanged"] == len(TREE)
@@ -286,6 +316,7 @@ def test_changed_file_uploads_once_and_trashes_the_old_version(sync):
     assert sync.mutations() == [
         ("POST", f"{API}/files"),
         ("DELETE", f"{API}/files/{old['id']}"),
+        HEALTH,
     ]
     assert sync.synced()["project/plan.md"]["sha256"] == sha("version two")
     trash = sync.api("GET", "/trash")["items"]
@@ -451,7 +482,7 @@ def test_lost_state_reconciles_without_new_rows(sync):
     sync.state.unlink()
     report = sync.run()
     assert report["ok"] and report["reconciled"] == len(TREE)
-    assert not sync.mutations()
+    assert sync.mutations() == [HEALTH]
     assert sync.rows() == before
     assert sync.run()["unchanged"] == len(TREE)
 
@@ -785,7 +816,7 @@ def test_an_only_run_runs_one_pass_and_is_never_a_full_success(sync):
 
     report = sync.run("--only", "upload")
     assert report["ok"] and report["upload"] and report["free"] == {}
-    assert (sync.scratch / "cold/a.txt").exists()
+    assert (sync.scratch / "cold/a.txt").exists() and not sync.health
     # Not a full success: the next plain run is not stopped by the 20-hour guard.
     assert sync.run(fresh=False)["free"] == {"cold": {"files": 1, "bytes": 1}}
     # The guard stops only plain runs; a manual --only run still works.
@@ -805,3 +836,197 @@ def test_a_concurrent_run_exits_on_the_lock(sync):
         assert sync.run(code=1)["code"] == "busy"
         assert sync.log == []
     assert sync.run()["ok"]
+
+
+def test_health_migrates_old_config_and_posts_after_commit(sync):
+    sync.install("--no-agent")
+    original = json.loads(sync.config.read_text())
+    original.pop("path_detail")
+    sync.config.write_text(json.dumps(original))
+    sync.config.chmod(0o644)
+    cold = sync.write("cold-private/note.txt", "cold")
+    sync.age("cold-private")
+    sync.write("lanes/local-private/name.txt", "keep")
+    assert not sync.run("--dry-run")["failed"] and not sync.health
+    assert json.loads(sync.config.read_text()) == original
+
+    committed = []
+
+    def read_last_run():
+        with closing(sqlite3.connect(sync.state)) as db:
+            committed.append(
+                db.execute("SELECT * FROM runs ORDER BY rowid DESC LIMIT 1").fetchone()
+            )
+
+    sync.before[HEALTH] = read_last_run
+    result = sync.run()
+    assert len(sync.health) == len(committed) == 1
+    payload = sync.health[0]
+    _validate(payload, datetime.now(UTC))
+    stored = json.loads(sync.config.read_text())
+    machine_id = stored["machine_id"]
+    assert re.fullmatch(r"[0-9a-f]{12}4[0-9a-f]{19}", machine_id)
+    assert payload["machine_id"] == machine_id
+    assert stored == {**original, "machine_id": machine_id, "path_detail": "aggregate"}
+    assert stat.S_IMODE(sync.config.stat().st_mode) == 0o600
+    started, finished, ok, report_json = committed[0]
+    assert json.loads(report_json) == result and ok and not cold.exists()
+    assert payload["sync"] == {
+        "started_at": started,
+        "finished_at": finished,
+        "ok": True,
+        "error_code": None,
+        "failed_count": 0,
+        "uploaded_bytes": 8,
+        "freed_bytes": 4,
+        "worktrees_removed": 0,
+        "worktrees_freed_bytes": 0,
+    }
+    assert payload["scratch"]["largest"] == payload["worktrees"]["largest"] == []
+    assert "private" not in json.dumps(payload)
+
+    assert (
+        sync.install("--no-agent", "--path-detail", "named")["machine_id"] == machine_id
+    )
+    assert sync.install("--no-agent")["path_detail"] == "named"
+    assert sync.run()["ok"] and len(sync.health) == 1
+    assert sync.health[0]["machine_id"] == machine_id
+    assert {row["path"] for row in sync.health[0]["scratch"]["largest"]} == {
+        "~/.zeta/scratch/lanes/local-private"
+    }
+    assert "machine_id" not in sync.install("--no-agent", machine="other")
+    assert json.loads(sync.config.read_text())["path_detail"] == "aggregate"
+
+
+@pytest.mark.parametrize("status", [404, 409, 422, 500, None])
+def test_health_report_failure_does_not_change_sync_or_frees(sync, status):
+    sync.install("--no-agent")
+    file = sync.write("cold/note.txt", "free after verification")
+    excluded = sync.write("cold/.env", "do not send")
+    sync.age("cold")
+    sync.health_status[0] = status
+    result = sync.run()
+    assert result["ok"] and result["error"] is None and len(sync.health) == 1
+    assert not file.exists() and excluded.exists()
+    assert set(sync.synced()) == {"cold/note.txt"}
+    reason = (
+        "report unreachable" if status is None else f"report rejected (HTTP {status})"
+    )
+    assert f"nm-sync: machine health: {reason}" in sync.stderr
+
+
+@pytest.mark.parametrize(
+    "power,expected_error",
+    [
+        ("laptop", False),
+        ("desktop", True),
+        ("missing", True),
+        ("malformed", True),
+        ("range", True),
+        ("bad-condition", True),
+    ],
+)
+def test_health_only_reports_allowlisted_measurements(
+    tmp_path, monkeypatch, power, expected_error
+):
+    cli = runpy.run_path(str(CLI))
+    collect = cli["collect_health"]
+    power_health = {
+        "sppower_battery_health_maximum_capacity": "91%"
+        if power != "range"
+        else "101%",
+        "sppower_battery_cycle_count": 248,
+        "sppower_battery_health": "Normal"
+        if power != "bad-condition"
+        else "private-condition",
+        "sppower_battery_serial_number": "private-serial",
+    }
+
+    def command(name, *_args, timeout=5):
+        assert 0 < timeout <= (30 if name == "du" else 5)
+        if name == "system_profiler":
+            if power == "missing":
+                raise FileNotFoundError
+            if power == "malformed":
+                return b"private-malformed"
+            battery = (
+                {}
+                if power == "desktop"
+                else {"sppower_battery_health_info": power_health}
+            )
+            return json.dumps({"SPPowerDataType": [battery]}).encode()
+        if name == "sw_vers":
+            return b"26.1\n" if power == "laptop" else b"private-version"
+        if name == "sysctl":
+            return f"{{ sec = {int(time.time()) - 600}, usec = 1 }}".encode()
+        if name == "du":
+            raise subprocess.TimeoutExpired(name, timeout)
+        pytest.fail(f"unexpected command {name}")
+
+    monkeypatch.setitem(collect.__globals__, "health_command", command)
+    (tmp_path / "group").mkdir()
+    report = {
+        "ok": False,
+        "error": "private error",
+        "upload": {"private": {"bytes": 2**63 - 1}},
+        "free": {"another-private": {"bytes": 4}},
+        "failed": [{"path": "private path"}],
+        "worktrees": {"removed": [{"bytes": 7}, {"bytes": 9}]},
+    }
+    config = {
+        "machine": "mini",
+        "machine_id": "a" * 32,
+        "scratch": str(tmp_path),
+        "path_detail": "aggregate",
+    }
+    stamp = cli["now"]()
+    payload = collect(config, set(), report, stamp, stamp)
+    _validate(payload, datetime.now(UTC))
+    assert (payload["battery"] is None) == expected_error
+    assert ("battery_unavailable" in payload["collection_errors"]) == expected_error
+    if power == "laptop":
+        assert payload["system"]["os_version"] == "26.1"
+        assert payload["system"]["uptime_seconds"] in (600, 601)
+        assert payload["battery"] == {
+            "maximum_capacity_percent": 91,
+            "cycle_count": 248,
+            "condition": "normal",
+        }
+    else:
+        assert (
+            payload["system"] is None
+            and "system_unavailable" in payload["collection_errors"]
+        )
+    assert (
+        payload["scratch"] is None
+        and "scratch_size_unavailable" in payload["collection_errors"]
+    )
+    assert payload["sync"] == {
+        "started_at": stamp,
+        "finished_at": stamp,
+        "ok": False,
+        "error_code": "sync_failed",
+        "failed_count": 1,
+        "uploaded_bytes": 2**63 - 1,
+        "freed_bytes": 4,
+        "worktrees_removed": 2,
+        "worktrees_freed_bytes": 16,
+    }
+    assert "private" not in json.dumps(payload)
+    report["upload"]["overflow"] = {"bytes": 1}
+    overflow = collect(config, set(), report, stamp, stamp)
+    assert (
+        overflow["sync"] is None and "sync_unavailable" in overflow["collection_errors"]
+    )
+
+
+def test_health_reports_a_failed_full_run_to_a_reachable_server(sync):
+    sync.install("--no-agent")
+    sync.scratch.rmdir()
+    result = sync.run(code=1)
+    assert not result["ok"] and "not a directory" in result["error"]
+    assert len(sync.health) == 1
+    payload = sync.health[0]
+    assert not payload["sync"]["ok"] and payload["sync"]["error_code"] == "sync_failed"
+    assert payload["scratch"] is None and "scratch_size_unavailable" in sync.stderr
+    assert str(sync.scratch) not in json.dumps(payload)
