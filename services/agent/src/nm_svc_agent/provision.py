@@ -7,6 +7,7 @@ from pathlib import Path
 
 from nm_core.manifest import LOOPBACK
 
+from .mutations import MUTATIONS
 from .tools import MCP_PATH, TOOLS
 from .zeta_client import Rejected, Unavailable, probe
 
@@ -39,9 +40,11 @@ DENY = [
 
 def settings(port):
     allow = json.dumps([f"nm__{name}" for name in TOOLS])
+    ask = json.dumps([f"nm__{name}" for name in MUTATIONS])
+    offered = json.dumps([f"nm__{name}" for name in TOOLS | MUTATIONS])
     deny = json.dumps(DENY)
     return {
-        "settings.toml": f"enforce_approvals = true\ntools = {allow}\ndisallowed_tools = {deny}\n\n[approval]\nallow = {allow}\ndeny = {deny}\n",
+        "settings.toml": f"enforce_approvals = true\ntools = {offered}\ndisallowed_tools = {deny}\n\n[approval]\nallow = {allow}\nask = {ask}\ndeny = {deny}\n",
         "mcp.json": json.dumps(
             {
                 "servers": {

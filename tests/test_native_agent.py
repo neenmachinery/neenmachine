@@ -344,11 +344,12 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
     )
     rules = tomllib.loads(files["settings.toml"])
     assert rules["enforce_approvals"] is True
-    assert (
-        rules["tools"]
-        == rules["approval"]["allow"]
-        == [f"nm__{name}" for name in TOOLS]
+    assert rules["approval"]["allow"] == [f"nm__{name}" for name in TOOLS]
+    assert rules["approval"]["ask"] == [f"nm__{name}" for name in mutations.MUTATIONS]
+    assert set(rules["tools"]) == set(
+        rules["approval"]["allow"] + rules["approval"]["ask"]
     )
+    assert not set(rules["approval"]["allow"]) & set(rules["approval"]["ask"])
     assert {"bash", "read", "write", "agent", "websearch", "task"} <= set(
         rules["approval"]["deny"]
     )
