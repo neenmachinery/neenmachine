@@ -352,9 +352,9 @@ def test_errors_read_message_then_fix_without_double_punctuation(origin, tmp_pat
     assert stderr("--server", origin, "show", "nope").startswith(
         "nm-pages: page not found. fix: check the page id;"
     )
-    # argparse message ends with ")"
+    # argparse message ends with ")"; choice quoting differs across Python versions
     assert stderr("init", "nope", str(tmp_path / "x")).endswith(
-        "'report'). fix: run 'nm-pages init --help'."
+        "). fix: run 'nm-pages init --help'."
     )
     # the CLI's own message already ends with a period
     assert stderr("--server", "bogus", "list").startswith(
