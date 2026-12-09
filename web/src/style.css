@@ -1424,11 +1424,13 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 /* Filter chips (pages library, activity) show only the value; the active fill marks a set filter, and the name stays for screen readers. */
 :is(.pages-filter-select, .activity .filter-bar) .choice-trigger-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 :is(.pages-filter-select, .activity .filter-bar) .choice-value { flex: 1; text-align: start; }
-/* Continue: up to three pages being read, above the library. The items share the row; the title reads over two lines
-   with its kind and open time under it, as on the cards. */
-.pages-continue { padding: 4px var(--gutter) 16px; }
+/* Continue: up to three pages being read, above the library. The items sit on the card grid's tracks (below), so their
+   edges line up with the cards; the title reads over two lines with its kind and open time under it, as on the cards. */
+.pages-continue { padding: 4px var(--gutter) 16px; container-type: inline-size; }
 .pages-continue h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
-.pages-continue ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
+.pages-continue ul { display: grid; row-gap: 8px; margin: 0; padding: 0; list-style: none; }
+/* Three items on two tracks would leave one alone on a row: below three tracks (3 x 16.5rem + 2 x 20px = 52rem) they stack. */
+@container (width < 52rem) { .pages-continue ul:has(> :nth-child(3)) { grid-template-columns: minmax(0, 1fr); } }
 /* Each item fills its grid row, so items side by side share one height. */
 .pages-continue li { display: grid; }
 .pages-continue a {
@@ -1441,14 +1443,14 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .pages-continue a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (hover: hover) { .pages-continue a:hover { border-color: var(--line-strong); background: var(--bg-hover); } }
 @media (pointer: coarse) { .pages-continue a { min-height: var(--target-coarse); } }
-/* Done: a check in the meta line of cards and rows. */
-.page-done { display: inline-flex; align-items: center; gap: 3px; }
+/* Done: a check at the start of the meta line of cards and rows, with no separator after it, so the line stays one line. */
+.page-done { position: relative; display: inline-flex; align-items: center; margin-inline-end: -8px; }
+.page-done + *::before { content: none; }
 .page-done .glyph { width: 12px; height: 12px; color: var(--green); }
 /* The card grid: covers on the page background with the text under them, no box around each card. */
-.page-cards {
-  display: grid; grid-template-columns: repeat(auto-fill, minmax(16.5rem, 1fr)); gap: 28px 20px;
-  margin: 0; padding: 8px var(--gutter) 40px; list-style: none;
-}
+/* The library's tracks, shared with the continue shelf above it. */
+.page-cards, .pages-continue ul { grid-template-columns: repeat(auto-fill, minmax(16.5rem, 1fr)); column-gap: 20px; }
+.page-cards { display: grid; row-gap: 28px; margin: 0; padding: 8px var(--gutter) 40px; list-style: none; }
 .page-card { display: flex; flex-direction: column; gap: 2px; color: inherit; text-decoration: none; border-radius: var(--radius-float); }
 .page-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 .page-cover {

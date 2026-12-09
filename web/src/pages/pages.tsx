@@ -44,7 +44,7 @@ function Cover({ page }: { page: PublishedPage }) {
 
 function Meta({ page }: { page: PublishedPage }) {
   const time = length(page)
-  return <span className="page-meta">{page.done_at && <span className="page-done"><Glyph name="done" />done</span>}
+  return <span className="page-meta">{page.done_at && <span className="page-done" title="done"><Glyph name="done" /><span className="sr-only">done</span></span>}
     {page.kind && <span>{page.kind}</span>}{time && <span>{time}</span>}<Ago iso={page.updated_at} /></span>
 }
 
