@@ -3,6 +3,7 @@ import inspect
 import json
 import os
 import plistlib
+import sys
 import tomllib
 from pathlib import Path
 from uuid import uuid4
@@ -102,6 +103,17 @@ class Peer:
                     case "approve" | "deny":
                         assert params["scope"] == "once"
                         self.decisions.append((method, params["request_id"]))
+                        self.history.append(
+                            {
+                                "event": "approval_end",
+                                "request_id": params["request_id"],
+                                "data": {
+                                    "decision": "allow"
+                                    if method == "approve"
+                                    else "deny"
+                                },
+                            }
+                        )
                         result = {
                             "accepted": True,
                             "request_id": params["request_id"],
@@ -574,3 +586,131 @@ def test_conversation_crud_and_archived_send_contract():
             ]
             is None
         )
+
+
+_CRASH_API = r"""
+import asyncio, os, sys
+from pathlib import Path
+from nm_core.manifest import discover
+from nm_core.web import REPO_ROOT
+from nm_svc_agent import zeta_client
+from nm_svc_agent.conversations import Conversations
+from nm_svc_agent.tools import Tools
+
+socket, phase, journal, delivery = sys.argv[1:]
+
+def upstream(*args):
+    with open(journal, 'ab') as file:
+        file.write(b'one mutation\n')
+        file.flush()
+        os.fsync(file.fileno())
+    if phase == 'dispatched':
+        os._exit(72)
+    return 'done', {}
+
+async def run():
+    store = await Conversations.open()
+    tools = Tools({m.name:m for m in discover(REPO_ROOT)})
+    engine = zeta_client.Engine(store,tools,Path(socket),'pin')
+    zeta_client.execute = upstream
+    original = engine.approvals.write
+    async def write(operation,*args):
+        if operation == engine.approvals.resolve and phase == 'forwarded':
+            os._exit(72)
+        value = await original(operation,*args)
+        if operation == engine.approvals.proposal and phase == 'proposed':
+            os._exit(72)
+        return value
+    engine.approvals.write = write
+    asyncio.create_task(engine.run())
+    async with asyncio.timeout(4):
+        while engine.status['engine'] != 'ready':
+            await asyncio.sleep(.01)
+        await engine.submit(None,'comment',delivery)
+        while not (pending := await store.pending()):
+            await asyncio.sleep(.01)
+        await engine.decide(pending[0]['id'],'approve','hash')
+        result = await tools.mutate('tasks_comment',{'id':'NM-1','body':'one exact comment'},[f'Bearer {tools.binding[1]}'])
+        assert result['ok'] is True
+        os._exit(72)
+asyncio.run(run())
+"""
+
+
+@pytest.mark.parametrize("phase", ["proposed", "forwarded", "dispatched", "recorded"])
+def test_api_process_death_never_repeats_mutation(tmp_path, monkeypatch, phase):
+    journal = tmp_path / "product-action"
+    args = {"id": "NM-1", "body": "one exact comment"}
+    call = {"id": "call", "name": "nm__tasks_comment", "arguments": args}
+
+    def upstream(*_):
+        with journal.open("a") as file:
+            file.write("one mutation\n")
+        return "done", {}
+
+    monkeypatch.setattr("nm_svc_agent.zeta_client.execute", upstream)
+
+    async def test(peer, path):
+        delivery = str(uuid4())
+        process = await asyncio.create_subprocess_exec(
+            sys.executable, "-c", _CRASH_API, str(path), phase, str(journal), delivery
+        )
+        try:
+            await wait_for(lambda: peer.delivery == delivery)
+            proposal = {
+                "event": "approval_request",
+                "request_id": "request",
+                "tool_call": call,
+            }
+            peer.history.append(proposal)
+            await peer.event("approval_request", request_id="request", tool_call=call)
+            assert await asyncio.wait_for(process.wait(), 5) == 72
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await asyncio.wait_for(process.wait(), 5)
+        store = await Conversations.open()
+        id = (await store.rows())[0]["id"]
+        tools = Tools({m.name: m for m in discover(REPO_ROOT)})
+        engine = Engine(store, tools, path, "pin")
+        runner = asyncio.create_task(engine.run())
+        try:
+            await wait_for(lambda: engine.status["engine"] == "ready")
+            approval = (await store.detail(id))["approvals"][0]
+            headers = [f"Bearer {tools.binding[1]}"]
+            if phase == "proposed":
+                assert peer.decisions == []
+                assert approval["state"] == "pending"
+                await engine.decide(approval["id"], "approve", "hash")
+            else:
+                assert approval["state"] == "approved"
+                with pytest.raises(Problem) as rejected:
+                    await engine.decide(approval["id"], "approve", "hash")
+                assert rejected.value.code == "not_pending"
+            result = await tools.mutate("tasks_comment", args, headers)
+            if phase in ("proposed", "forwarded"):
+                assert result == {"ok": True, "receipt": {}}
+            elif phase == "dispatched":
+                assert (
+                    result["error"] == "outcome_unknown"
+                    and "tasks_comments" in result["detail"]
+                )
+            else:
+                assert result["error"] == "approval_required"
+            assert peer.decisions == [("approve", "request")]
+            audit = await store.audit(id)
+            assert [row["type"] for row in audit] == [
+                "proposal",
+                "decision",
+                "dispatched",
+                "result",
+            ]
+            assert audit[-1]["result"] == (
+                "unknown" if phase == "dispatched" else "done"
+            )
+            assert journal.read_text().splitlines() == ["one mutation"]
+        finally:
+            runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
+
+    run_peer(tmp_path, test)
