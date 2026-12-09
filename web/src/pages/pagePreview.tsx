@@ -1,27 +1,27 @@
 import { useEffect } from 'react'
-import { useNavigate, useSearchParams } from 'react-router'
 import { notice } from '../notice'
 import { actsOnOnePress } from '../onePress'
 import { Ago } from '../Time'
 import { Button } from '../ui'
+import { setUrlParams, useUrlParams } from '../urlParams'
 import { restoreFailure, useRestore } from './pageHistory'
 import { type PageVersion, type PublishedPage } from './pagesApi'
-import { useVersions, type ReaderState } from './pagesQuery'
+import { useVersions } from './pagesQuery'
 
 // Preview: `?version=n` shows that earlier version, read-only, with no bridge and no recorded open.
 // `asked`: the parameter, whatever it holds. `preview`: the earlier version it names; `shown`: its row, once loaded.
 // An unknown or current version shows the current page and drops the parameter; a link to a version that is gone
 // (deleted, or past the 20 kept) says so once.
-export function usePreview(id: string, page: PublishedPage | undefined, reader: ReaderState | null) {
-  const navigate = useNavigate()
-  const [search] = useSearchParams()
+export function usePreview(id: string, page: PublishedPage | undefined) {
+  const search = useUrlParams()
   const asked = search.has('version') ? Number(search.get('version')) : undefined
   const preview = asked !== undefined && Number.isSafeInteger(asked) && asked >= 1 && asked !== page?.version ? asked : undefined
   const versions = useVersions(id, preview !== undefined)
   const shown = preview === undefined ? undefined : versions.data?.find(row => row.version === preview)
   const drop = asked !== undefined && !!page && (preview === undefined || (versions.isSuccess && (!shown || shown.current)))
   const gone = drop && preview !== undefined && !shown && preview < page.version
-  const toCurrent = () => void navigate({ search: '' }, { replace: true, state: reader })
+  // A replace keeps the entry's reader state: a preview never adds a history entry.
+  const toCurrent = () => void setUrlParams({ version: null })
   useEffect(() => {
     if (!drop) return
     if (gone) notice.error(`version ${preview} no longer exists; showing the current version.`, { id: `page-version-gone-${id}-${preview}` })

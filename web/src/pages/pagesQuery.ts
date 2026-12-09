@@ -126,7 +126,8 @@ export function pageWrites(client: QueryClient) {
         const key = doneKey(write)
         if (key) doneHere.add(key)
       } catch (error) {
-        return failed(client, write, error)
+        // Awaited, so the finally keeps the history lock through failed's refresh.
+        return await failed(client, write, error)
       } finally {
         if (history) {
           changingHistory.delete(history)

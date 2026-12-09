@@ -5,6 +5,7 @@ import { notice } from '../notice'
 import { Time } from '../Time'
 import { size } from '../size'
 import { Button, focusLanding, Glyph, ignoreHotkey, Menu, PageState } from '../ui'
+import { setUrlParams } from '../urlParams'
 import { copyText } from './artifactCommands'
 import { useBridge } from './pageBridge'
 import { PageHistory } from './pageHistory'
@@ -52,7 +53,7 @@ export function Component() {
   const [reloads, setReloads] = useState(0)
   const page = query.data?.find(page => page.id === id) ?? held
   const pageState = usePageState()
-  const { asked, preview, shown, failed, toCurrent } = usePreview(id, page, reader)
+  const { asked, preview, shown, failed, toCurrent } = usePreview(id, page)
   // The page this reader recorded as opened: a reload, a replaced page, or a refetch is the same open.
   const recorded = useRef('')
   // The step control a series step used and the part it opened, and the series' step controls.
@@ -146,7 +147,7 @@ export function Component() {
       : shown ? <HtmlFrame key={`${page.id} version ${preview} ${reloads}`} title={`${page.title}, version ${preview}`} src={versionViewUrl(page.id, preview)} onSlow={setSlow} />
       : <div className="html-preview-frame" />}
     {dialog?.action === 'history' && <PageHistory page={page} onClose={close} onPreview={version =>
-      void navigate({ search: `?version=${version}` }, { replace: true, state: reader })} onRestored={() => { if (asked !== undefined) toCurrent() }} />}
+      void setUrlParams({ version: String(version) })} onRestored={() => { if (asked !== undefined) toCurrent() }} />}
     {dialog?.action === 'replace' && <Publication command={{ action: 'replace', page: dialog.page }} onClose={close} onSaved={() => {}} />}
     {dialog?.action === 'revoke' && <RevokePublication page={dialog.page} onClose={close} onRevoked={() => {
       notice.success('page revoked. its published link no longer works.')
