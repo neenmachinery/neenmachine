@@ -146,6 +146,15 @@ _SCHEMA = (
     "CREATE INDEX IF NOT EXISTS page_assets_sha256 ON page_assets (sha256)",
     """CREATE VIEW IF NOT EXISTS blob_references AS
     SELECT sha256 FROM files UNION ALL SELECT sha256 FROM page_assets""",
+    # Search text of each page's current snapshot; derived, so startup rebuilds what is missing.
+    # No REFERENCES (FTS5 has none): the previous release deletes snapshots without knowing it.
+    # FTS5 cannot add columns: a new shape is a new table name that startup fills.
+    """CREATE VIRTUAL TABLE IF NOT EXISTS page_text USING fts5(
+    snapshot_id UNINDEXED,
+    at UNINDEXED,
+    title, meta, body,
+    tokenize = 'unicode61 remove_diacritics 2'
+)""",
 )
 
 
@@ -787,9 +796,13 @@ class Storage:
                 "SELECT sha256 FROM page_assets WHERE snapshot_id = ?", (id,)
             )
         )
-        return bool(
-            self.db.execute("DELETE FROM page_snapshots WHERE id = ?", (id,)).rowcount
-        )
+        removed = self.db.execute(
+            "DELETE FROM page_snapshots WHERE id = ? RETURNING page_id", (id,)
+        ).fetchall()
+        if removed and removed[0]["page_id"]:  # previews have no search text
+            # shortcut: snapshot_id is UNINDEXED, so this scans page_text; index it if deletes get slow.
+            self.db.execute("DELETE FROM page_text WHERE snapshot_id = ?", (id,))
+        return bool(removed)
 
     def prune_versions(self, page_id: str, affected: set[str]):
         """Remove the page's versions past the newest KEEP_VERSIONS; never its current one."""
