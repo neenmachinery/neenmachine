@@ -15,10 +15,11 @@ from nm_core.manifest import discover
 from nm_core.web import REPO_ROOT
 from nm_platform.agent_zeta import NAME, launch, settings
 from nm_platform.render import agent_plist
+from nm_svc_agent import mutations, relay
 from nm_svc_agent.app import app
 from nm_svc_agent.conversations import Conversations, message
 from nm_svc_agent.tools import MCP_PATH, TOOLS, Tools
-from nm_svc_agent.zeta_client import FEATURES, Engine, Unavailable, probe
+from nm_svc_agent.zeta_client import FEATURES, Engine, Problem, Unavailable, probe
 
 
 async def wait_for(condition):
@@ -33,11 +34,15 @@ async def wait_for(condition):
 class Peer:
     def __init__(self):
         self.enforce = True
+        self.mcp_servers = [
+            {"name": "nm", "scope": "user", "enabled": True, "trusted": True}
+        ]
         self.lose_ack = False
         self.instance = "first"
         self.running = False
         self.sequence = 0
         self.sends = []
+        self.decisions = []
         self.history = []
         self.writer = None
         self.delivery = None
@@ -78,6 +83,8 @@ class Peer:
                             "protocol_version": "1.2",
                             "capabilities": {"features": FEATURES},
                         }
+                    case "mcp_server_list":
+                        result = {"data": {"items": self.mcp_servers}}
                     case "new_session" | "resume":
                         assert params["mcp_bindings"][0]["headers"][
                             "Authorization"
@@ -92,6 +99,14 @@ class Peer:
                         }
                     case "account_list":
                         result = {"revision": "catalog", "data": {"accounts": []}}
+                    case "approve" | "deny":
+                        assert params["scope"] == "once"
+                        self.decisions.append((method, params["request_id"]))
+                        result = {
+                            "accepted": True,
+                            "request_id": params["request_id"],
+                            "decision": method,
+                        }
                     case "delivery_status":
                         result = {
                             "status": "delivered"
@@ -414,3 +429,148 @@ def test_conversation_search_treats_fts_operators_as_text():
         assert (await store.summaries(archived=True, q="alpha"))[0]["id"] == id
 
     asyncio.run(run())
+
+
+def test_refuses_readiness_without_trusted_global_mcp(tmp_path):
+    async def test(peer, path):
+        peer.mcp_servers = [
+            {"name": "nm", "scope": "project", "enabled": True, "trusted": True}
+        ]
+        with pytest.raises(
+            Unavailable, match="trusted agent MCP server is not configured"
+        ):
+            await probe(path)
+
+    run_peer(tmp_path, test)
+
+
+@pytest.mark.parametrize("decision", ["approve", "deny"])
+def test_approval_decision_race_and_exact_args(tmp_path, monkeypatch, decision):
+    calls = []
+
+    def upstream(manifest, method, path, payload, bearer, *, author):
+        calls.append((method, path, payload, author))
+        return 409, {"code": "stale_update"}
+
+    monkeypatch.setattr(mutations, "request", upstream)
+
+    async def test(peer, path):
+        store = await Conversations.open()
+        tools = Tools({m.name: m for m in discover(REPO_ROOT)})
+        engine = Engine(store, tools, path, "pin")
+        runner = asyncio.create_task(engine.run())
+        try:
+            await wait_for(lambda: engine.status["engine"] == "ready")
+            id, _ = await engine.submit(None, "please update", str(uuid4()))
+            args = {"id": "NM-1", "version": 2, "title": "New"}
+            call = {"id": "call", "name": "nm__tasks_edit", "arguments": args}
+            await peer.event("approval_request", request_id="request", tool_call=call)
+            await wait_for(store.pending)
+            approval = (await store.pending())[0]
+            assert approval["changes"] == [
+                {"field": "version", "before": None, "after": "2"},
+                {"field": "title", "before": None, "after": "New"},
+            ]
+            assert (await store.detail(id))["messages"][-1]["tool"][
+                "approval_id"
+            ] == approval["id"]
+            headers = [f"Bearer {tools.binding[1]}"]
+            assert (await engine.mutate("tasks_edit", args, headers))[
+                "error"
+            ] == "approval_required"
+            decisions = await asyncio.gather(
+                *[engine.decide(approval["id"], decision, "hash") for _ in range(2)],
+                return_exceptions=True,
+            )
+            assert (
+                decisions[0]["state"]
+                == {"approve": "approved", "deny": "denied"}[decision]
+            )
+            assert isinstance(decisions[1], Problem) and decisions[1].status == 409
+            assert peer.decisions == [(decision, "request")]
+            if decision == "approve":
+                assert (
+                    await engine.mutate("tasks_edit", args | {"version": 3}, headers)
+                )["error"] == "approval_required"
+                result = await engine.mutate("tasks_edit", args, headers)
+                assert (
+                    result["error"] == "conflict" and "tasks_ticket" in result["detail"]
+                )
+                assert (await engine.mutate("tasks_edit", args, headers))[
+                    "error"
+                ] == "approval_required"
+                assert calls == [
+                    ("PATCH", "/tickets/NM-1", {"title": "New", "version": 2}, True)
+                ]
+                assert (await store.detail(id))["approvals"][0]["state"] == "stale"
+            else:
+                assert (await engine.mutate("tasks_edit", args, headers))[
+                    "error"
+                ] == "approval_required"
+                assert not calls
+            audit = await store.audit(id)
+            assert [r["type"] for r in audit] == (
+                ["proposal", "decision", "dispatched", "result"]
+                if decision == "approve"
+                else ["proposal", "decision", "result"]
+            )
+        finally:
+            runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
+
+    run_peer(tmp_path, test)
+
+
+def test_relay_enrollment_keeps_bearer_private(monkeypatch):
+    secret = "b" * 43
+    assert "agent-relay-enroll" in relay.Relay(None).read("relay_inbox", {})["detail"]
+    monkeypatch.setattr(relay, "request", lambda *args: (201, {"bearer": secret}))
+    relay.enroll("a" * 43, None)
+    assert relay.relay_file().stat().st_mode & 0o777 == 0o600
+    assert relay.load_bearer() == secret
+    relay.relay_file().chmod(0o644)
+    assert relay.load_bearer() is None
+
+
+def test_conversation_crud_and_archived_send_contract():
+    with TestClient(app) as client:
+        prefix = "/agent/api/conversations"
+        assert client.get(prefix).json() == {"conversations": []}
+        created = client.post(prefix, json={"title": "first"})
+        assert created.status_code == 201
+        id = created.json()["id"]
+        assert (
+            client.patch(
+                f"{prefix}/{id}", json={"title": "second", "archived": True}
+            ).status_code
+            == 422
+        )
+        assert (
+            client.patch(f"{prefix}/{id}", json={"title": "second"}).json()["title"]
+            == "second"
+        )
+        assert client.patch(f"{prefix}/{id}", json={"archived": True}).json()[
+            "archived_at"
+        ]
+        assert client.get(prefix).json() == {"conversations": []}
+        assert client.get(f"{prefix}/{id}").json()["approvals"] == []
+        assert (
+            client.get(prefix, params={"archived": "true"}).json()["conversations"][0][
+                "id"
+            ]
+            == id
+        )
+        response = client.post(
+            "/agent/api/messages",
+            json={"conversation_id": id, "text": "hello", "delivery_id": str(uuid4())},
+        )
+        assert (response.status_code, response.json()["error"]) == (
+            409,
+            "conversation_archived",
+        )
+        assert (
+            client.patch(f"{prefix}/{id}", json={"archived": False}).json()[
+                "archived_at"
+            ]
+            is None
+        )

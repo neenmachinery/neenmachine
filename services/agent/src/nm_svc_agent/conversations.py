@@ -11,6 +11,8 @@ from uuid import uuid4
 
 from nm_core.db import connect, transaction
 
+from .approvals import SCHEMA, audit, views
+
 
 def now():
     return datetime.now(UTC).isoformat()
@@ -37,7 +39,8 @@ EVENT_BLOCK = 1 << 20
 
 _SUMMARY = """SELECT c.*, coalesce((SELECT substr(text, 1, 200) FROM messages m
     WHERE m.conversation_id=c.id AND m.role IN ('user','assistant') AND m.text<>''
-    ORDER BY m.rowid DESC LIMIT 1), '') AS preview FROM conversations c"""
+    ORDER BY m.rowid DESC LIMIT 1), '') AS preview, (SELECT count(*) FROM approvals a WHERE a.conversation_id=c.id
+    AND a.state='pending' AND a.intent IS NULL) AS pending_approvals FROM conversations c"""
 
 
 def snippet_parts(text, start, end):
@@ -70,6 +73,7 @@ class _Database:
                 CREATE TABLE IF NOT EXISTS event_ids (ceiling INTEGER NOT NULL);
             """)
 
+            db.executescript(SCHEMA)
             with transaction(db, write=True):
                 if not any(
                     row[1] == "archived_at"
@@ -124,10 +128,10 @@ class _Database:
                         f"{_SUMMARY} WHERE {archived_clause} ORDER BY c.updated_at DESC, c.id"
                     )
                 ]
-            terms = [term for term in q.split() if any(ch.isalnum() for ch in term)]
+            terms = re.findall(r"[^\W_]+", q)
             if not terms:
                 return []
-            query = " ".join('"' + term.replace('"', '""') + '"*' for term in terms)
+            query = " ".join(f'"{term}"*' for term in terms)
             marker = uuid4().hex
             start, end = f"{marker}START", f"{marker}END"
             matches = db.execute(
@@ -198,7 +202,7 @@ class _Database:
             "running": row["active_delivery"] is not None,
             "archived_at": row["archived_at"],
             "preview": row["preview"],
-            "pending_approvals": 0,
+            "pending_approvals": row["pending_approvals"],
         }
 
     def detail(self, id):
@@ -211,7 +215,7 @@ class _Database:
             )
             return self.summary(row) | {
                 "last_event_id": row["last_event_id"],
-                "approvals": [],
+                "approvals": views(db, conversation=id),
                 "messages": [self._message(m) for m in rows],
             }
 
@@ -219,8 +223,22 @@ class _Database:
     def _message(row):
         value = dict(row)
         del value["conversation_id"]
-        value["tool"] = json.loads(value["tool"]) if value["tool"] else None
+        value["tool"] = (
+            ({"approval_id": None} | json.loads(value["tool"]))
+            if value["tool"]
+            else None
+        )
         return value
+
+    @staticmethod
+    def pending():
+        with closing(connect("agent")) as db:
+            return views(db)
+
+    @staticmethod
+    def audit(id):
+        with closing(connect("agent")) as db:
+            return audit(db, id)
 
     def delivery(self, id):
         with closing(connect("agent")) as db:
@@ -360,6 +378,12 @@ class Conversations:
         if detail is not None:
             detail["last_event_id"] = cursor
         return detail
+
+    async def pending(self):
+        return await asyncio.to_thread(self._db.pending)
+
+    async def audit(self, id):
+        return await asyncio.to_thread(self._db.audit, id)
 
     async def delivery(self, id):
         return await asyncio.to_thread(self._db.delivery, id)

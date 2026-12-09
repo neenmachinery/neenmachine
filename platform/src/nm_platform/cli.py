@@ -191,6 +191,9 @@ def parser() -> argparse.ArgumentParser:
     )
     login.add_argument("provider", choices=("codex", "claude"))
     login.add_argument("--account")
+    commands.add_parser(
+        "agent-relay-enroll", help="enroll the agent in relay"
+    ).add_argument("token")
     commands.add_parser("status")
     commands.add_parser("backup", help="back up service databases to NM_BACKUP_DIR")
     commands.add_parser("doctor", help="check deployment trust and configuration")
@@ -237,6 +240,22 @@ def run(args: argparse.Namespace) -> int | None:
         return agent_zeta.login(
             REPO, local_path(data_dir(), home), args.provider, args.account
         )
+
+    if args.command == "agent-relay-enroll":
+        local_path(data_dir(), home)
+        result = subprocess.run(
+            [os.fspath(REPO / ".venv/bin/python"), "-m", "nm_svc_agent.relay"],
+            input=args.token,
+            text=True,
+            cwd=REPO,
+            capture_output=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            raise ValueError(
+                "Agent relay enrollment failed; check the token and relay availability."
+            )
+        return
 
     if args.command == "unexpose":
         unexpose(os.environ)

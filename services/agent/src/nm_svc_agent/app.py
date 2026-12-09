@@ -1,9 +1,10 @@
 """The agent HTTP service. The inbox owns one resident zeta session."""
 
 import asyncio
+import hashlib
 import os
 from contextlib import asynccontextmanager
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import FastAPI, Query, Request
@@ -65,11 +66,13 @@ async def lifespan(app):
     )
     app.state.engine = engine
     task = asyncio.create_task(engine.run())
+    relay = asyncio.create_task(tools.relay.maintain())
     try:
         yield
     finally:
         task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        relay.cancel()
+        await asyncio.gather(task, relay, return_exceptions=True)
 
 
 app = FastAPI(lifespan=lifespan, openapi_url=None, redirect_slashes=False)
@@ -150,10 +153,32 @@ async def conversation(id: str):
     return detail
 
 
+def identity(request):
+    values = request.headers.getlist("tailscale-user-login")
+    login = values[0].strip().casefold() if len(values) == 1 else ""
+    return hashlib.sha256(login.encode()).hexdigest() if login else None
+
+
+@app.get(API + "/approvals")
+async def approvals(state: Literal["pending"] = "pending"):
+    return {"approvals": await app.state.engine.store.pending()}
+
+
+@app.post(API + "/approvals/{id}/{decision}")
+async def decide(id: str, decision: Literal["approve", "deny"], request: Request):
+    return await app.state.engine.decide(id, decision, identity(request))
+
+
+@app.get(API + "/conversations/{id}/audit")
+async def audit(id: str):
+    store = await require_conversation(id)
+    return {"events": await store.audit(id)}
+
+
 @app.post(API + "/messages", status_code=202)
-async def submit(body: Submission):
+async def submit(body: Submission, request: Request):
     id, value = await app.state.engine.submit(
-        body.conversation_id, body.text, str(body.delivery_id)
+        body.conversation_id, body.text, str(body.delivery_id), identity(request)
     )
     return {"conversation_id": id, "message": value}
 
