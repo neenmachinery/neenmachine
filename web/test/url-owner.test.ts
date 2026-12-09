@@ -11,10 +11,15 @@ const patterns = [
   /\blocation\s*\.\s*(?:search|href|hash)\s*=(?!=)/g,
   /\blocation\s*\.\s*replace\s*\(/g,
   /\bnavigation\s*\.\s*(?:navigate|reload)\b/g,
+  /\b(?:window|document)\s*\.\s*location\s*=(?!=)/g,
   // navigate('?…'), navigate(`${pathname}?…`), <Link to="?…">: a target built on this page's URL.
-  /\b(?:navigate\(|to=\{?)\s*[`'"](?:\?|\$\{(?:location\.)?pathname\})/g,
+  /\b(?:navigate\s*\(|to=\{?)\s*[`'"](?:\?|\$\{(?:location\.)?pathname\})/g,
+  // navigate(pathname + '?…'): the same, concatenated.
+  /\b(?:navigate\s*\(|to=\{)\s*(?:location\.)?pathname\s*\+\s*[`'"]\?/g,
+  // navigate('/x' + location.search), to={`/x${searchParams}`}: a target that carries this page's search.
+  /\b(?:navigate\s*\(|to=\{)[^;)]*\b(?:location\.search|searchParams)\b/g,
   // navigate({ search }), to={{ search: … }}: an object target with a search, over any number of lines.
-  /\b(?:navigate\(|to=\{)\s*\{[^}]*\bsearch\b\s*[:,}]/g,
+  /\b(?:navigate\s*\(|to=\{)\s*\{[^}]*\bsearch\b\s*[:,}]/g,
 ]
 
 // Comments become spaces (lines kept, for line numbers); strings and template literals stay as they are.
@@ -52,6 +57,15 @@ test.each([
   ['navigate({ search: "?q=a" })'],
   ['<Link to={{ pathname, search }}>'],
   ['navigate({\n  pathname,\n  search: next,\n})'],
+  ["navigate(location.pathname + '?q=a')"],
+  ['navigate(pathname + `?q=${q}`)'],
+  ["navigate('/tasks' + location.search)"],
+  ['navigate(`/tasks${location.search}`)'],
+  ['<Link to={`/x?${searchParams.toString()}`}>'],
+  ['navigate (`${pathname}?q`)'],
+  ["window.location = '?q=a'"],
+  ['document.location = url'],
+  ['window.location.href = "?q=a"'],
 ])('catches %j', (source) => {
   expect(urlWrites(source, 'src/x.ts')).toHaveLength(1)
 })
@@ -67,6 +81,9 @@ test.each([
   ['// navigate("?q=a") in a comment'],
   ['/* history.pushState() */ const ok = 1'],
   ['const url = "https://x.invalid/a"; navigate(url)'],
+  ["navigate(pathname + '/edit')"],
+  ['if (window.location === here) go()'],
+  ['const location = useLocation()'],
 ])('ignores %j', (source) => {
   expect(urlWrites(source, 'src/x.ts')).toEqual([])
 })

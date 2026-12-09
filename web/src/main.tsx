@@ -29,6 +29,7 @@ const pages: Page[] = [
 
 // Detail routes: pages that are not in the nav.
 const details: Page[] = [
+  { path: '/agent', name: 'agent', shape: 'chat', lazy: () => import('./pages/agent') },
   { path: '/artifacts/:id', name: 'artifacts', lazy: () => import('./pages/artifact') },
   { path: '/board/trash', name: 'board trash', lazy: () => import('./pages/boardTrash') },
   { path: '/board/:id', name: 'board', lazy: () => import('./pages/board') },

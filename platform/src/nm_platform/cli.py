@@ -19,6 +19,7 @@ from nm_core.logging import private_log_dir
 from nm_core.manifest import LOOPBACK, Manifest, discover
 from nm_core.runs import Runs
 
+from . import agent_zeta
 from .doctor import doctor
 from .ports import admin_port, gateway_port, listener_ports
 from .render import (
@@ -185,6 +186,11 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("new").add_argument("name")
     for command in ("up", "down"):
         commands.add_parser(command).add_argument("name", nargs="?")
+    login = commands.add_parser(
+        "agent-login", help="sign in to the private agent account store"
+    )
+    login.add_argument("provider", choices=("codex", "claude"))
+    login.add_argument("--account")
     commands.add_parser("status")
     commands.add_parser("backup", help="back up service databases to NM_BACKUP_DIR")
     commands.add_parser("doctor", help="check deployment trust and configuration")
@@ -227,6 +233,11 @@ def run(args: argparse.Namespace) -> int | None:
     if args.command != "doctor":
         load_env(REPO)
 
+    if args.command == "agent-login":
+        return agent_zeta.login(
+            REPO, local_path(data_dir(), home), args.provider, args.account
+        )
+
     if args.command == "unexpose":
         unexpose(os.environ)
         return
@@ -235,6 +246,8 @@ def run(args: argparse.Namespace) -> int | None:
     for path in services.glob("*/service.toml"):
         local_path(path, services)
     manifests = {m.name: m for m in discover(REPO)}
+    if agent_zeta.NAME in manifests:
+        raise ValueError("service name 'agent-zeta' is reserved")
     if "caddy" in manifests:
         raise ValueError("service name 'caddy' is reserved")
 
@@ -331,6 +344,8 @@ def _selected(name: str | None, manifests: dict[str, Manifest]) -> list[str]:
 
 def _down(selected: str | None, manifests: dict[str, Manifest], home: Path) -> None:
     names = _selected(selected, manifests)
+    if "agent" in names:
+        names.insert(0, agent_zeta.NAME)
     if selected is None:
         names.append("caddy")
     jobs = Jobs(local_path(home / "Library/LaunchAgents", home))
@@ -343,7 +358,10 @@ def _down(selected: str | None, manifests: dict[str, Manifest], home: Path) -> N
 
 def _status(manifests: dict[str, Manifest], home: Path) -> None:
     jobs = Jobs(local_path(home / "Library/LaunchAgents", home))
-    inspected = {name: jobs.inspect(name) for name in (*manifests, "caddy")}
+    names = [*manifests, "caddy"]
+    if "agent" in manifests and is_deploy_checkout(REPO):
+        names.append(agent_zeta.NAME)
+    inspected = {name: jobs.inspect(name) for name in names}
     for name, (_, state) in inspected.items():
         suffix = f"; healthz: {health(manifests[name])}" if name in manifests else ""
         print(f"{name}: {state or 'not loaded'}{suffix}")
@@ -370,7 +388,7 @@ def _runs(manifest: Manifest, limit: int, home: Path) -> None:
 
 
 def _logs(name: str, follow: bool, manifests: dict[str, Manifest], home: Path) -> None:
-    if name != "caddy":
+    if name not in {"caddy", agent_zeta.NAME}:
         _selected(name, manifests)
     logs = local_path(log_dir(), home)
     # launchd capture (startup errors, tracebacks) first, then the app log.
@@ -453,6 +471,28 @@ def _up(
     for directory in (agents, data, state_dir):
         directory.mkdir(parents=True, exist_ok=True)
     private_log_dir()
+    agent_failure = False
+    if "agent" in plists:
+        try:
+            for path in log_paths(logs, agent_zeta.NAME):
+                local_path(path, logs)
+            agent_zeta.activate(
+                REPO,
+                tool("uv"),
+                jobs,
+                jobs.inspect(agent_zeta.NAME),
+                data,
+                logs,
+                manifests["agent"].port,
+                replace,
+            )
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            print("agent: zeta provisioning or readiness failed", file=sys.stderr)
+            if selected == "agent":
+                raise ValueError("could not activate pinned zeta") from exc
+            del plists["agent"]
+            names.remove("agent")
+            agent_failure = True
     if not config.exists() or config.read_bytes() != content:
         replace(config, content)
     for name, plist in plists.items():
@@ -463,6 +503,8 @@ def _up(
     reload = [caddy, "reload", *caddy_args, "--address", f"{LOOPBACK}:{admin}"]
     jobs.up("caddy", *inspected["caddy"], gateway, reload=reload if admin else None)
     _wait_for_health(names, manifests)
+    if agent_failure:
+        raise ValueError("other services activated; agent was left unchanged")
 
 
 def _wait_for_health(names: list[str], manifests: dict[str, Manifest]) -> None:
