@@ -178,6 +178,7 @@ def _read_asset(file: BinaryIO, size: int, html: bool, target: BinaryIO | None =
 
 _PAGE_FACTS = f"""
     SELECT p.id, p.title, p.created_at, p.updated_at, p.last_opened_at, p.done_at,
+           p.progress_json,
            SUM(a.size) AS size, COUNT(*) AS file_count,
            {", ".join(f"s.{column}" for column in PAGE_METADATA_COLUMNS)},
            (SELECT c.sha256 FROM page_assets c

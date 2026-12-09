@@ -92,6 +92,8 @@ const laterState = (client: QueryClient, id: string) => client.getMutationCache(
 
 // Reading state, shown at once. It keeps the page's place in the library (updated_at does not change). A failed write
 // puts the page back as it was, then reads the list again in case the server took it.
+// Progress is the exception: the bridge holds its newest value until the server has it, so a progress write shows
+// nothing early, rolls nothing back, and does not cancel a library read; the bridge sends a failed one again.
 export function usePageState() {
   const client = useQueryClient()
   return useMutation({
@@ -100,6 +102,7 @@ export function usePageState() {
     scope: { id: pageStateScope },
     mutationFn: ({ page, change }: { page: PublishedPage; change: PageStateChange }) => setPageState(page, change),
     onMutate: async ({ page, change }) => {
+      if ('progress' in change) return
       await client.cancelQueries(pages)
       const before = client.getQueryData(pages.queryKey)?.find(row => row.id === page.id)
       const now = new Date().toISOString()
@@ -107,8 +110,8 @@ export function usePageState() {
       return before
     },
     onSuccess: saved => { if (!laterState(client, saved.id)) setPage(client, saved.id, () => saved) },
-    onError: (_error, { page }, before) => {
-      if (laterState(client, page.id)) return
+    onError: (_error, { page, change }, before) => {
+      if ('progress' in change || laterState(client, page.id)) return
       if (before) setPage(client, page.id, () => before)
       void refresh(client)
     },

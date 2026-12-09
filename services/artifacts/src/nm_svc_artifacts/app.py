@@ -422,17 +422,41 @@ class FolderPageCreate(FolderInput):
     title: str | None = None
 
 
+BridgeId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
+MAX_PROGRESS_BYTES = 1024
+
+
+class PageProgress(BaseModel, extra="forbid", strict=True):
+    """What a kit page reported to its reader (nm-bridge): video times by element id, and the current section."""
+
+    media: Annotated[
+        dict[BridgeId, Annotated[float, Field(ge=0, le=86400, allow_inf_nan=False)]],
+        Field(max_length=8),
+    ]
+    section: BridgeId | None
+
+    def canonical(self):
+        return json.dumps(self.model_dump(), separators=(",", ":"), sort_keys=True)
+
+    @model_validator(mode="after")
+    def fits(self):
+        if len(self.canonical().encode()) > MAX_PROGRESS_BYTES:
+            raise ValueError(f"progress is over {MAX_PROGRESS_BYTES} bytes")
+        return self
+
+
 class PageStateChange(BaseModel, extra="forbid", strict=True):
     """Exactly one key per request; a later key joins as another optional field."""
 
     opened: bool | None = None
     done: bool | None = None
+    progress: PageProgress | None = None
 
     @model_validator(mode="after")
     def one_key(self):
         sent = self.model_dump(exclude_unset=True)
         if len(sent) != 1 or None in sent.values() or self.opened is False:
-            raise ValueError("send exactly one of: opened (true), done")
+            raise ValueError("send exactly one of: opened (true), done, progress")
         return self
 
 
@@ -442,6 +466,7 @@ def page_facts(request, row):
     return facts | {
         "url": f"{request.app.state.pages_origin}/p/{row['id']}/",
         "tags": json.loads(facts.pop("tags_json") or "[]"),
+        "progress": json.loads(facts.pop("progress_json") or "null"),
         # The digest changes with the bytes, so a replaced cover gets a fresh cached URL.
         "cover_url": cover_path and f"{_PAGES}/{row['id']}/cover?v={cover_sha[:16]}",
     }
@@ -567,11 +592,12 @@ async def page_cover(pinned: Annotated[tuple, Depends(pin_cover, scope="request"
 @api.patch(f"{_PAGES}/{{id}}")
 async def update_page_state(request: Request, id: str, change: PageStateChange):
     now = _created_at()
-    state = (
-        {"last_opened_at": now}
-        if change.opened
-        else {"done_at": now if change.done else None}
-    )
+    if change.opened:
+        state = {"last_opened_at": now}
+    elif change.progress is not None:
+        state = {"progress_json": change.progress.canonical()}
+    else:
+        state = {"done_at": now if change.done else None}
     publisher = request.app.state.publisher
     return page_facts(
         request, await request.app.state.run_storage(publisher.set_state, id, state)

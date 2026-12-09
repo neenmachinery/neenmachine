@@ -751,6 +751,7 @@ def test_multipart_publication_replaces_and_revokes(artifacts):
         "file_count": 1,
         "last_opened_at": None,
         "done_at": None,
+        "progress": None,
         **_NO_METADATA,
     }
     assert token not in response.text
@@ -1175,3 +1176,97 @@ def test_page_reading_state(artifacts):
     assert client.delete(url).status_code == 204
     assert client.patch(url, json={"opened": True}).status_code == 404
     assert client.get(url).status_code == 404
+
+
+def test_page_progress_is_validated_and_stored_compact(artifacts):
+    client, root = artifacts
+    page = client.post(_PAGES, files={"file": ("a.html", b"a")}).json()
+    url = f"{_PAGES}/{page['id']}"
+    assert page["progress"] is None
+
+    def stored():
+        with closing(sqlite3.connect(root.parent / "artifacts.db")) as db:
+            return db.execute(
+                "SELECT progress_json FROM pages WHERE id = ?", (page["id"],)
+            ).fetchone()[0]
+
+    progress = {"media": {"v": 12.5, "b_2-x": 3}, "section": "part-2"}
+    saved = client.patch(url, json={"progress": progress})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["progress"] == {
+        "media": {"b_2-x": 3.0, "v": 12.5},
+        "section": "part-2",
+    }
+    # The server stores its own compact, sorted serialization, never the request bytes.
+    assert stored() == '{"media":{"b_2-x":3.0,"v":12.5},"section":"part-2"}'
+    # Progress never touches updated_at, which orders the library and keys the reader's frame.
+    assert saved.json()["updated_at"] == page["updated_at"]
+
+    ok_media = {"v": 1.0}
+    long_id = "a" * 64
+    for body in (
+        {"progress": {"media": ok_media}},
+        {"progress": {"section": None}},
+        {"progress": {"media": ok_media, "section": None, "x": 1}},
+        {"progress": {"media": {"v": {"t": 1}}, "section": None}},
+        {"progress": {"media": {"v": [1]}, "section": None}},
+        {"progress": {"media": [["v", 1]], "section": None}},
+        {"progress": {"media": ok_media, "section": {"id": "a"}}},
+        {"progress": {"media": {"v": True}, "section": None}},
+        {"progress": {"media": {"v": "5"}, "section": None}},
+        {"progress": {"media": {"v": -1}, "section": None}},
+        {"progress": {"media": {"v": 86400.01}, "section": None}},
+        {"progress": {"media": {"<b>": 1}, "section": None}},
+        {"progress": {"media": {"a.b": 1}, "section": None}},
+        {"progress": {"media": {"": 1}, "section": None}},
+        {"progress": {"media": {long_id + "a": 1}, "section": None}},
+        {"progress": {"media": {"v\n": 1}, "section": None}},
+        {"progress": {"media": ok_media, "section": "<img src=x>"}},
+        {"progress": {"media": ok_media, "section": ""}},
+        {"progress": {"media": ok_media, "section": 5}},
+        {"progress": {"media": ok_media, "section": True}},
+        {
+            "progress": {
+                "media": {f"{i}{long_id[1:]}": 1 for i in range(9)},
+                "section": None,
+            }
+        },
+        {"progress": {"media": {f"v{i}": 1 for i in range(9)}, "section": None}},
+        {"progress": {"media": ok_media, "section": "a" * 2000}},
+        {"progress": None},
+        {"progress": []},
+        {"progress": "{}"},
+        {"progress": {"media": ok_media, "section": None}, "done": True},
+        {"progress": {"media": ok_media, "section": None}, "opened": True},
+    ):
+        assert client.patch(url, json=body).status_code == 422, body
+    # Python's json reads NaN and Infinity; the model refuses them.
+    for raw in ("NaN", "Infinity", "-Infinity"):
+        body = '{"progress": {"media": {"v": RAW}, "section": null}}'.replace(
+            "RAW", raw
+        )
+        response = client.patch(
+            url, content=body, headers={"Content-Type": "application/json"}
+        )
+        assert response.status_code == 422, raw
+    assert stored() == '{"media":{"b_2-x":3.0,"v":12.5},"section":"part-2"}'
+
+    # At most 8 ids of 64 characters fit; the limits allow nothing over 1 KiB.
+    full = {"media": {f"{i}{long_id[1:]}": 86400 for i in range(8)}, "section": long_id}
+    assert client.patch(url, json={"progress": full}).status_code == 200
+    assert len(stored().encode()) <= 1024
+    assert client.patch(f"{_PAGES}/missing", json={"progress": full}).status_code == 404
+    assert (
+        client.patch(
+            url, json={"progress": full}, headers={"Origin": "null"}
+        ).status_code
+        == 403
+    )
+
+    # Replace keeps the progress; delete removes it with the page.
+    replaced = client.put(url, files={"file": ("a.html", b"a2")}).json()
+    assert replaced["progress"] == client.get(url).json()["progress"]
+    assert replaced["progress"]["section"] == long_id
+    assert client.delete(url).status_code == 204
+    with closing(sqlite3.connect(root.parent / "artifacts.db")) as db:
+        assert db.execute("SELECT COUNT(*) FROM pages").fetchone()[0] == 0
