@@ -12,7 +12,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from nm_core.manifest import load_manifest
 from nm_core.scheduler import scheduled
-from nm_core.web import install_guard
+from nm_core.web import install_guard, request_author
 
 from . import storage
 from .model import (
@@ -90,19 +90,11 @@ async def unexpected_error(request: Request, exc: Exception):
 
 
 def _author(request: Request) -> Author:
-    logins = request.headers.getlist("tailscale-user-login")
-    login = (logins[0] or None) if len(logins) == 1 else None
-    claims = request.headers.getlist("x-neenmachine-author")
-    if not claims:
-        return Author(login or "local", login)
-    claim = claims[0].strip()
-    if len(claims) != 1 or not 1 <= len(claim) <= 100 or not claims[0].isprintable():
-        raise TaskError(
-            422,
-            "invalid_request",
-            "X-Neenmachine-Author must be a single name of 1–100 printable characters.",
-        )
-    return Author(claim, login)
+    try:
+        claim, login = request_author(request)
+    except ValueError as exc:
+        raise TaskError(422, "invalid_request", str(exc)) from None
+    return Author(claim or login or "local", login)
 
 
 def _choices(field, value, accepted):

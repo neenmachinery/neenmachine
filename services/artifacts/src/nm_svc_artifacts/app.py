@@ -12,14 +12,15 @@ from typing import Annotated, Literal
 from unicodedata import category, normalize
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi import Path as PathParam
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from nm_core.config import data_dir
 from nm_core.db import connect
 from nm_core.manifest import load_manifest
 from nm_core.pages import PAGES_DISPATCH, pages_origins
 from nm_core.scheduler import scheduled
-from nm_core.web import install_guard
+from nm_core.web import install_guard, request_author
 from pydantic import AfterValidator, BaseModel, Field, model_validator
 from starlette.datastructures import MutableHeaders
 
@@ -41,6 +42,8 @@ from .pages import (
     PagePublisher,
     PublicationCancelled,
     UploadSource,
+    VersionConflict,
+    VersionNotFound,
 )
 from .presentation import file_headers, kind, mime_type, sanitize_name
 from .storage import (
@@ -68,6 +71,7 @@ def open_publisher(root: Path):
         storage.recover()
         publisher = PagePublisher(storage)
         publisher.backfill_artifact_previews()
+        publisher.reconcile_versions()
         yield publisher
 
 
@@ -406,6 +410,41 @@ async def page_not_found(request: Request, exc: PageNotFound):
     return JSONResponse({"detail": "Page not found"}, 404)
 
 
+@api.exception_handler(VersionNotFound)
+async def version_not_found(request: Request, exc: VersionNotFound):
+    return JSONResponse({"detail": "Version not found"}, 404)
+
+
+@api.exception_handler(VersionConflict)
+async def version_conflict(request: Request, exc: VersionConflict):
+    return JSONResponse({"detail": str(exc)}, 409)
+
+
+def validate_note(note: str) -> str:
+    note = note.strip()
+    if not 1 <= len(note) <= 500 or any(
+        category(char) in {"Cc", "Cf", "Cs"} for char in note
+    ):
+        raise ValueError("Use 1–500 characters without control characters")
+    return note
+
+
+Note = Annotated[str, AfterValidator(validate_note)]
+VersionNumber = Annotated[int, PathParam(ge=1, le=2**31 - 1)]
+
+
+def published_by(request: Request) -> str | None:
+    """Who makes a version: the author claim, else the Serve login, else nobody."""
+    try:
+        claim, login = request_author(request)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    return claim or login
+
+
+Author = Annotated[str | None, Depends(published_by)]
+
+
 class ArtifactInput(BaseModel, extra="forbid"):
     artifact_id: str
 
@@ -420,6 +459,20 @@ class ArtifactCreate(ArtifactInput):
 
 class FolderPageCreate(FolderInput):
     title: str | None = None
+
+
+class ArtifactReplace(ArtifactInput):
+    note: Note | None = None
+
+
+class FolderReplace(FolderInput):
+    note: Note | None = None
+
+
+class VersionRestore(BaseModel, extra="forbid", strict=True):
+    note: Note | None = None
+    # The version the caller saw as current; a stale undo or tab gets 409 instead of a new version.
+    if_current: Annotated[int, Field(ge=1, le=2**31 - 1)] | None = None
 
 
 BridgeId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
@@ -512,33 +565,40 @@ async def page_upload(request, *, text_field):
 
 
 @api.post(_PAGES, status_code=201)
-async def create_page(request: Request):
+async def create_page(request: Request, by: Author):
     async with page_upload(request, text_field=b"title") as (source, title):
         return await publish(
             request,
             request.app.state.publisher.create,
             source,
             title,
+            by,
         )
 
 
 @api.post(f"{_PAGES}/from-artifact", status_code=201)
-async def create_page_from_artifact(request: Request, source: ArtifactCreate):
+async def create_page_from_artifact(
+    request: Request, source: ArtifactCreate, by: Author
+):
     return await publish(
         request,
         request.app.state.publisher.create,
         ArtifactSource(source.artifact_id),
         source.title,
+        by,
     )
 
 
 @api.post(f"{_PAGES}/from-folder", status_code=201)
-async def create_page_from_folder(request: Request, source: FolderPageCreate):
+async def create_page_from_folder(
+    request: Request, source: FolderPageCreate, by: Author
+):
     return await publish(
         request,
         request.app.state.publisher.create,
         FolderSource(source.folder_id),
         source.title,
+        by,
     )
 
 
@@ -607,29 +667,88 @@ async def update_page_state(request: Request, id: str, change: PageStateChange):
 
 
 @api.put(f"{_PAGES}/{{id}}")
-async def replace_page(request: Request, id: str):
-    async with page_upload(request, text_field=None) as (source, _):
-        return await publish(request, request.app.state.publisher.replace, id, source)
+async def replace_page(request: Request, id: str, by: Author):
+    async with page_upload(request, text_field=b"note") as (source, note):
+        if note is not None:
+            try:
+                note = validate_note(note)
+            except ValueError as exc:
+                raise HTTPException(422, f"note: {exc}") from None
+        return await publish(
+            request, request.app.state.publisher.replace, id, source, note, by
+        )
 
 
 @api.put(f"{_PAGES}/{{id}}/from-artifact")
-async def replace_page_from_artifact(request: Request, id: str, source: ArtifactInput):
+async def replace_page_from_artifact(
+    request: Request, id: str, source: ArtifactReplace, by: Author
+):
     return await publish(
         request,
         request.app.state.publisher.replace,
         id,
         ArtifactSource(source.artifact_id),
+        source.note,
+        by,
     )
 
 
 @api.put(f"{_PAGES}/{{id}}/from-folder")
-async def replace_page_from_folder(request: Request, id: str, source: FolderInput):
+async def replace_page_from_folder(
+    request: Request, id: str, source: FolderReplace, by: Author
+):
     return await publish(
         request,
         request.app.state.publisher.replace,
         id,
         FolderSource(source.folder_id),
+        source.note,
+        by,
     )
+
+
+@api.get(f"{_PAGES}/{{id}}/versions")
+async def list_versions(request: Request, id: str):
+    state = request.app.state
+    return [
+        dict(row) | {"current": bool(row["current"])}
+        for row in await state.run_storage(state.publisher.versions, id)
+    ]
+
+
+@api.get(f"{_PAGES}/{{id}}/versions/{{version}}/view")
+async def view_version(request: Request, id: str, version: VersionNumber):
+    """The one place a non-current token leaves the server, in a Location header only."""
+    state = request.app.state
+    token = await state.run_storage(state.publisher.version_token, id, version)
+    return RedirectResponse(
+        f"{state.pages_origin}/s/{token}/",
+        302,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@api.post(f"{_PAGES}/{{id}}/versions/{{version}}/restore")
+async def restore_version(
+    request: Request,
+    id: str,
+    version: VersionNumber,
+    by: Author,
+    body: VersionRestore | None = None,
+):
+    body = body or VersionRestore()
+    state = request.app.state
+    row = await state.run_storage(
+        state.publisher.restore, id, version, body.note, by, body.if_current
+    )
+    return page_facts(request, row)
+
+
+@api.delete(f"{_PAGES}/{{id}}/versions/{{version}}", status_code=204)
+async def delete_version(request: Request, id: str, version: VersionNumber):
+    state = request.app.state
+    await state.run_storage(state.publisher.delete_version, id, version)
+    return Response(status_code=204)
 
 
 @api.delete(f"{_PAGES}/{{id}}", status_code=204)

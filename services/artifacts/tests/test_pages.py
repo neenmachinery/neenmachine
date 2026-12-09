@@ -18,7 +18,12 @@ from nm_svc_artifacts.pages import (
     PagePublisher,
     UploadSource,
 )
-from nm_svc_artifacts.storage import PAGE_METADATA_COLUMNS, PAGE_STATE_COLUMNS, Storage
+from nm_svc_artifacts.storage import (
+    PAGE_METADATA_COLUMNS,
+    PAGE_STATE_COLUMNS,
+    PAGE_VERSION_COLUMNS,
+    Storage,
+)
 
 
 @pytest.fixture
@@ -285,14 +290,28 @@ def test_main_schema_upgrades_and_previous_release_runs_on_new_schema(tmp_path):
     with closing(sqlite3.connect(tmp_path / "artifacts.db")) as db:
         store = Storage(db, tmp_path / "blobs")
         publisher = PagePublisher(store)
-        old = publisher.create(html(b"old"), "old page")
+        old = publisher.create(html(b"old"), "old page", None)
         # Leave exactly the page_snapshots table main created, then reopen.
-        for column in PAGE_METADATA_COLUMNS:
+        db.execute("DROP INDEX page_snapshots_page_version")
+        for column in [*PAGE_METADATA_COLUMNS, *PAGE_VERSION_COLUMNS]:
             db.execute(f"ALTER TABLE page_snapshots DROP COLUMN {column}")
-        for column in PAGE_STATE_COLUMNS:
+        for column in [*PAGE_STATE_COLUMNS, "last_version"]:
             db.execute(f"ALTER TABLE pages DROP COLUMN {column}")
         db.commit()
         publisher = PagePublisher(Storage(db, tmp_path / "blobs"))
+        publisher.reconcile_versions()
+        (version,) = publisher.versions(old["id"])
+        assert dict(version) | {"created_at": None} == {
+            "version": 1,
+            "current": 1,
+            "note": None,
+            "published_by": None,
+            "created_at": None,
+            "size": 3,
+            "file_count": 1,
+            "title": "old page",
+            "restored_from": None,
+        }
         assert publisher.get(old["id"])["kind"] is None
         assert publisher.get(old["id"])["done_at"] is None
         assert publisher.get(old["id"])["series_slug"] is None
@@ -307,6 +326,7 @@ def test_main_schema_upgrades_and_previous_release_runs_on_new_schema(tmp_path):
                     ),
                 ),
             ),
+            None,
             None,
         )
         assert tuple(
