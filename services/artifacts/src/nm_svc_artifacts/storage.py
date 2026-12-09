@@ -468,6 +468,7 @@ class Storage:
         folder: str | None,
         everywhere: bool,
         exclude: str | None,
+        publishable: bool,
     ):
         folder_id = folder or None
         path = self._folder_path(folder_id)
@@ -502,6 +503,11 @@ class Storage:
         if q:
             clauses.append("casefold(name) LIKE ? ESCAPE '\\'")
             params.append(_like(q))
+        if publishable:
+            # The files a page can be published from (pages.is_html or .zip); LIKE ignores ASCII case, like str.lower.
+            clauses.append(
+                "(name LIKE '%.html' OR name LIKE '%.htm' OR name LIKE '%.zip')"
+            )
         where = "WHERE " + " AND ".join(clauses)
         total = self.db.execute(
             f"SELECT count(*) FROM files {where}", params

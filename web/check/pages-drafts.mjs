@@ -36,8 +36,10 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       await title.fill('restored page title')
       await button('close and keep draft').click()
       await dialog.waitFor({ state: 'hidden' })
+      // A kept draft shows on the page: the publish button resumes it.
+      await page.getByRole('button', { name: 'resume draft', exact: true }).waitFor()
       await page.reload()
-      await open()
+      await page.getByRole('button', { name: 'resume draft', exact: true }).click()
       await dialog.getByText(reselection, { exact: true }).waitFor()
       assert.equal(await button('continue').isEnabled(), false)
       const record = await page.evaluate(() => JSON.parse(sessionStorage.getItem('nm:publication:["/pages","new"]')))

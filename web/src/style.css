@@ -1445,7 +1445,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .page-cover[data-kind="report"] { --kind-tone: #0f766e; }
 .page-cover:not([data-kind="page"]):has(> .page-cover-fallback) { background: color-mix(in srgb, var(--kind-tone) 9%, var(--bg-group)); }
 /* Loading: the shelf's shape in quiet blocks, so the cards do not jump in. A card has a block per line of a typical
-   card (title, two subtitle lines, meta, tags), each on its loaded line height (a tag chip is 18px plus its border). */
+   card (title, two subtitle lines, meta, tags), each on its loaded line height (a tag line is 20px). */
 .page-skeleton i { display: block; --bar: linear-gradient(var(--line-soft), var(--line-soft)); }
 .page-skeleton .row { align-items: center; gap: 16px; min-height: var(--row-height); padding-inline: var(--gutter); }
 .page-skeleton .row i { width: 70%; height: 10px; border-radius: var(--radius-control); background: var(--line-soft); }
@@ -1456,14 +1456,17 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .page-skeleton i.page-tags { width: 48px; height: 20px; border-radius: var(--radius-control); background: var(--line-soft); }
 .page-card-title { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
 .page-card-subtitle { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--muted); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
-.page-meta { display: flex; flex-wrap: wrap; gap: 0 6px; color: var(--muted); font-size: 12px; white-space: nowrap; }
-.page-meta > * + *::before { content: '·'; margin-right: 6px; color: var(--faint); }
+.page-meta { display: flex; flex-wrap: wrap; gap: 0 13px; overflow: hidden; color: var(--muted); font-size: 12px; white-space: nowrap; }
+/* Each separator sits in the gap before its item; an item that wraps to a new line takes its separator past the
+   start edge, where it is clipped, so no line starts with "·". */
+.page-meta > * + * { position: relative; }
+.page-meta > * + *::before { content: '·'; position: absolute; inset-inline-start: -9px; color: var(--faint); }
 .page-card .page-meta { margin-top: 2px; }
-.page-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
-/* A long tag is cut to the card's width, not wrapped inside its chip. */
-.page-tag, .page-tag-more { box-sizing: border-box; max-width: 100%; height: 20px; padding: 0 6px; overflow: hidden; border-radius: var(--radius-control); font-size: 11px; font-weight: 500; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
-.page-tag { border: 1px solid var(--line-soft); color: var(--muted); }
-.page-tag-more { color: var(--faint); }
+.page-tags { display: flex; flex-wrap: wrap; gap: 0 8px; margin-top: 6px; }
+/* Tags are quiet text inside the card's link, not chips: they do not filter, so they do not look pressable.
+   A long tag is cut to the card's width. */
+.page-tag, .page-tag-more { max-width: 100%; overflow: hidden; color: var(--faint); font-size: 12px; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.page-tag::before { content: '#'; }
 @media (hover: hover) {
   .page-card:hover .page-cover { border-color: var(--line-strong); }
   .page-card:hover .page-card-title { text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: .2em; }
@@ -1477,6 +1480,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 @media (max-width: 700px) {
   /* A phone row keeps the title and the time; the glyph names the kind. */
   .page-row-subtitle, .page-rows .page-meta > :not(:last-child) { display: none; }
+  /* The title is the row: it wraps instead of being cut. */
+  .page-rows .row-title { white-space: normal; overflow-wrap: anywhere; }
   .page-rows .page-meta > :last-child::before { content: none; }
   /* On a phone a card is a row: a small cover on the left, its text on the right. */
   .page-cards { gap: 20px; }
@@ -1510,26 +1515,38 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .publication .choice-fieldset legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .publication-picker .actions:not(:empty) { margin-bottom: 8px; }
 .publication-picker .choice-field { display: flex; width: 100%; margin-bottom: 10px; }
-.publication-picker .publication-path { flex-wrap: wrap; margin: 0 0 8px -6px; overflow: visible; white-space: normal; }
+/* One line: the open folder is cut at its end, a long parent at 10rem. */
+.publication-picker .publication-path { margin: 0 0 8px -6px; }
+.publication-path .crumb:last-child { min-width: 0; }
+.publication-path :is(button, [aria-current]) { min-width: 0; max-width: 10rem; overflow: hidden; text-overflow: ellipsis; }
+.publication-path [aria-current] { max-width: none; }
 .publication-path button { padding: 2px 6px; border: 0; border-radius: 4px; background: none; color: var(--muted); font: inherit; cursor: pointer; }
 @media (hover: hover) { .publication-path button:hover { background: var(--bg-hover); color: var(--fg); } }
-@media (pointer: coarse) { .publication-path button { min-height: var(--target); } }
+@media (pointer: coarse) {
+  .publication-path button { min-height: var(--target); }
+  /* A 44px "…" hit area; it reaches over the chevron after it, which is not a control. */
+  .publication-path .dots > button { box-sizing: border-box; min-width: var(--target); margin-inline-end: -9px; }
+}
+/* A file result: its name, then its folder path under it, cut at its start so the nearest folders show. */
+.publication-files .choice-copy { flex-direction: column; align-items: stretch; gap: 0; }
+.publication-files .choice-hint { direction: rtl; text-align: left; }
 .publication .publication-drop { width: 100%; min-height: 64px; border: 1px dashed var(--line-strong); margin-bottom: 8px; }
 .publication-file { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .publication-file > strong { min-width: 0; }
 .publication .form-error { margin: 8px 0 12px; }
 .publication .form-error > :last-child { margin-bottom: 0; }
 /* The default title wraps as one piece, so a short name does not break at its hyphens; a name wider than the line still wraps. */
-.publication-default-title { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
+.publication-default-title { overflow-wrap: anywhere; }
 .publish-limits { color: var(--muted); }
 .publish-limits > summary { cursor: pointer; width: fit-content; align-content: center; }
 .publish-limits > p:first-of-type { margin-top: 8px; }
 .publication :is(.button, .input, .publish-limits > summary) { min-height: var(--target); min-width: var(--target); }
 /* The dialog keeps its top edge while its steps change height, so its controls do not jump. */
 @media (min-width: 701px) { .dialog.publication { margin-top: min(12vh, 96px); } }
-/* A phone footer: secondary buttons share one row, the primary takes its own full row under them (DOM order kept). */
+/* A phone footer: secondary buttons share the rows they fit on, each label on one line; the primary takes its own full
+   row under them (DOM order kept). */
 @media (max-width: 700px) {
-  .publication form > .actions > .button { flex: 1 1 0; }
+  .publication form > .actions > .button { flex: 1 1 auto; white-space: nowrap; }
   .publication form > .actions > .button.primary { flex-basis: 100%; }
 }
 @media (max-width: 700px), (pointer: coarse) {

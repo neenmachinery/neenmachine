@@ -340,8 +340,8 @@ async function exercisePublication(page, matrix) {
   })
   await replace.getByRole('radio', { name: 'artifact' }).click()
   await replace.getByRole('alert').waitFor()
-  await button(replace, 'retry sources').click()
-  await replace.getByText('no HTML or ZIP files in this batch.').waitFor()
+  await button(replace, 'retry files').click()
+  await replace.getByText('no HTML or ZIP files in artifacts yet.').waitFor()
   await closeWithEscape(page, replace)
   await focused(actions)
 

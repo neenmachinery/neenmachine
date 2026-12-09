@@ -19,6 +19,9 @@ export function publicationFields({ kind, source, name, title, step, awaitingRes
   }
 }
 
+// A new-page draft kept on this route (closed with "close and keep draft").
+export const keptPublication = (pathname: string) => !!readSessionDraft(draftKey('publication', pathname, 'new'), publicationFields)
+
 export function usePublicationDraft(entity: string, version: string, initial: DraftFields, busy: boolean) {
   const { pathname } = useLocation()
   const key = draftKey('publication', pathname, entity)
@@ -29,7 +32,13 @@ export function usePublicationDraft(entity: string, version: string, initial: Dr
   const blocker = useDraftBlocker(() => busy || slot.dirty(), true)
   useDraftUnload(dirty || busy, slot.flush)
 
-  function edit(fields: Partial<DraftFields>) { slot.save({ ...(slot.get() ?? draft), ...fields }, version) }
+  function edit(fields: Partial<DraftFields>) {
+    const next = { ...(slot.get() as DraftFields | undefined ?? draft), ...fields }
+    // A draft is something the user chose or typed; a source kind alone is not one.
+    if (next.source || next.name || next.title) return slot.save(next, version)
+    if (slot.record) slot.clear()
+    setClean({ ...next, savedAt: Date.now() })
+  }
   function clear(reset = false) {
     setClean(reset ? { ...initial, savedAt: Date.now() } : draft)
     slot.clear()
