@@ -1,7 +1,7 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { UnknownWrite } from '../api'
-import { Dialog, doublePress } from '../Dialog'
+import { Dialog } from '../Dialog'
 import { holdFocusForWrite } from '../formWrite'
 import { Time } from '../Time'
 import { notice } from '../notice'
@@ -197,7 +197,7 @@ export function Publication({ command, onClose, onSaved }: {
           {step === 2 && !stale && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => edit({ step: 1 })}>back</button>}
           {dirty && !stale && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => replaceDraft(() => clear(true), true)}>discard draft</button>}
           {/* A refused source stays refused: choose another before trying again. */}
-          {!stale && <Button ref={actsOnOnePress} type="submit" className="primary" busy={write.isPending}
+          {!stale && <Button ref={actsOnEnabledPress} type="submit" className="primary" busy={write.isPending}
             disabled={!online || stale || missing || unknown || uncertainServer || !sourceReady || (step === 1 && sourceError)}>
             {write.isPending ? replace ? 'replacing…' : 'publishing…' : step === 1 && !replace ? 'continue' : label}
           </Button>}
@@ -214,28 +214,23 @@ export function Publication({ command, onClose, onSaved }: {
   </>
 }
 
-// One press rule for the submit button: a pointer press acts only if it began on this button while enabled, and is not
-// the second press of a double press. A press on the disabled button does nothing at all: it keeps focus in the source
-// field and its list open, so nothing names the pick again and enables the button mid-press. The button is continue,
-// then publish page in the same place, so the second tap of a quick double tap on continue would publish at once.
-// The window capture listener runs before the list's outside-press handler; a keyboard click (detail 0) has no press.
-function actsOnOnePress(button: HTMLButtonElement | null) {
+// A pointer press on the submit button acts only if it began on this button while enabled. A press on the disabled
+// button does nothing at all: it keeps focus in the source field and its list open, so nothing names the pick again and
+// enables the button mid-press. The window capture listener runs before the list's outside-press handler; a keyboard
+// click (detail 0) has no press. The Dialog ignores the second press of a double press (continue, then publish).
+function actsOnEnabledPress(button: HTMLButtonElement | null) {
   if (!button) return
   let pressed = false
-  let acted = -Infinity
   const down = (event: PointerEvent) => {
-    // A double press is two presses in a row on this button.
-    if (!(event.target instanceof Node && button.contains(event.target))) return void (acted = -Infinity)
+    if (!(event.target instanceof Node && button.contains(event.target))) return
     if (button.disabled) {
       event.preventDefault()
       event.stopPropagation()
     }
-    pressed = !button.disabled && event.timeStamp - acted >= doublePress
+    pressed = !button.disabled
   }
   const click = (event: MouseEvent) => {
-    if (!event.detail) return
-    if (pressed) acted = event.timeStamp
-    else event.preventDefault()
+    if (event.detail && !pressed) event.preventDefault()
     pressed = false
   }
   window.addEventListener('pointerdown', down, true)

@@ -1,5 +1,5 @@
 import { Dialog as Base } from '@base-ui/react/dialog'
-import { type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
+import { type KeyboardEvent, type MouseEvent, type ReactNode, type SyntheticEvent, type RefObject, useEffect, useRef, useState } from 'react'
 
 // WebKit does not focus buttons on pointer activation. Give Base UI the real opener.
 export function openDialog(event: MouseEvent<HTMLButtonElement>, open: () => void) {
@@ -17,6 +17,11 @@ const nativeStops = `${mediaControls}, details > summary:first-of-type, [content
 // A double press is two presses within the platform's default double-click time (500 ms on macOS and Windows).
 // check/interaction-sweep.mjs and check/dialog-double-press.mjs mirror this value.
 export const doublePress = 500
+
+function ignore(event: SyntheticEvent) {
+  event.preventDefault()
+  event.stopPropagation()
+}
 
 function tabOrder(node: HTMLElement) {
   return node.tabIndex > 0 ? node.tabIndex : Infinity
@@ -80,10 +85,19 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
   const [closing, setClosing] = useState(false)
   // The last press that may start a double press: the one that opened the dialog, or one inside it.
   const lastPress = useRef(-Infinity)
-  useEffect(() => { if (open) lastPress.current = performance.now() }, [open])
+  // A primary action (the form's submit, or a button that ends in complete) runs once per opening: see the popup's handlers.
+  const lastSubmit = useRef(-Infinity)
+  // Set at once, before the closing state renders: a press can arrive in between.
+  const ending = useRef(false)
+  useEffect(() => {
+    if (!open) return
+    lastPress.current = performance.now()
+    lastSubmit.current = -Infinity
+  }, [open])
   const afterClose = useRef<(() => void) | undefined>(undefined)
   const complete = (action?: () => void) => {
     afterClose.current = action
+    ending.current = true
     setClosing(true)
   }
 
@@ -105,6 +119,7 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
     // Keep session callers mounted through Base UI's exit transition.
     onOpenChange(false)
     setClosing(false)
+    ending.current = false
     const action = afterClose.current
     afterClose.current = undefined
     action?.()
@@ -113,6 +128,13 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
       <Base.Backdrop className="dialog-backdrop" />
       <Base.Popup className={`dialog ${className}`} aria-modal="true" aria-busy={busy || undefined} onKeyDown={containTab}
         onPointerDown={(event) => { lastPress.current = event.timeStamp }}
+        // A closing dialog takes no press. A submit does nothing while busy, or as the second press of a double press:
+        // a mutation's busy state renders a task after its press, and a step's submit (continue) becomes the next one.
+        onClickCapture={(event) => { if (ending.current) ignore(event) }}
+        onSubmitCapture={(event) => {
+          if (ending.current || busy || event.timeStamp - lastSubmit.current < doublePress) ignore(event)
+          else lastSubmit.current = event.timeStamp
+        }}
         onFocus={(event) => {
           // Native media controls can consume keyboard events before they reach the popup.
           const popup = event.currentTarget
