@@ -2,6 +2,9 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { chromium, webkit } from 'playwright'
 
+// Mirrors doublePress in src/Dialog.tsx, which node cannot import.
+const doublePress = 500
+
 const [origin, expected, mode, config] = process.argv.slice(2)
 assert.ok(origin && /^[a-f0-9]{40}$/.test(expected) && ['local', 'live'].includes(mode),
   'usage: node check/dialog-gate.mjs ORIGIN FULL_SHA local|live [fixture-overrides.json]')
@@ -227,6 +230,8 @@ async function exercise(page, spec, touch, label, keys) {
   await outside.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)))
   const pointOutside = await outside.evaluate(node => !node.contains(document.elementFromPoint(4, 4)))
   assert.equal(pointOutside, !(touch && spec.style === 'viewer'), `${label}: pointer hit contract`)
+  // An outside press inside the Dialog's double-press window after it opens does not close it.
+  await page.waitForTimeout(doublePress + 100)
   await (touch ? page.touchscreen.tap(4, 4) : page.mouse.click(4, 4))
   if (!pointOutside) {
     assert.ok(await outside.evaluate(node => node.hasAttribute('data-open') && node.contains(document.activeElement)), 'full-screen viewer blocks a corner press')

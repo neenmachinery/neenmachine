@@ -9,6 +9,9 @@ import { fileURLToPath } from 'node:url'
 import { chromium, webkit } from 'playwright'
 import { preview } from 'vite'
 
+// Mirrors doublePress in src/Dialog.tsx, which node cannot import.
+const doublePress = 500
+
 const shots = process.env.SHOTS
 if (shots) mkdirSync(shots, { recursive: true })
 const loader = 800
@@ -137,7 +140,11 @@ try {
           }
           const closePalette = async (how) => {
             if (how === 'escape') await page.keyboard.press('Escape')
-            else await page.mouse.click(4, touch ? 840 : 896)
+            else {
+              // An outside press inside the Dialog's double-press window after it opens does not close it.
+              await page.waitForTimeout(doublePress + 100)
+              await page.mouse.click(4, touch ? 840 : 896)
+            }
             await palette.waitFor({ state: 'detached', timeout: 1500 }).catch(() => {})
             return palette.count().then((open) => open ? 'palette still open' : null)
           }
