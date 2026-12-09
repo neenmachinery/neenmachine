@@ -227,7 +227,7 @@ async function check(browser, width, colorScheme) {
     await visible(page.locator('main.artifacts-browser').getByRole('status').filter({ hasText: 'loading files…' }))
     limits()
     files()
-    await visible(page.getByText(file.name, { exact: true }))
+    await visible(page.locator(`[data-id="${file.id}"]`))
     await page.waitForFunction(() => document.activeElement === document.querySelector('main.artifacts:not(.skeleton-page) h1'))
     if (phone) {
       const metadata = `/artifacts/api/files/${file.id}`
@@ -252,7 +252,7 @@ async function check(browser, width, colorScheme) {
       // A row that leaves the tree with its pointer observer still active loses its timer.
       const metadata = `/artifacts/api/files/${file.id}`
       await go('artifacts')
-      await visible(page.getByText(file.name, { exact: true }))
+      await visible(page.locator(`[data-id="${file.id}"]`))
       await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 1000))
       const before = count(metadata)
       await page.evaluate((id) => {
