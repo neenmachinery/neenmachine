@@ -29,15 +29,17 @@ const seriesTitles = (library: PublishedPage[]) => {
   return titles
 }
 
-// The Series shelf: one entry per series with at least two live parts, in library order (a series where its newest
-// part is). It opens the first part not done, or the first part once all are done.
+// The Series shelf: one entry per series with at least two live parts. Series in progress first, then those not
+// started, then finished ones, so a narrow shelf's first slots go to what is being read; library order within each (a
+// series where its newest part is). It opens the first part not done, or the first part once all are done.
 export type SeriesEntry = { slug: string; title: string; parts: PublishedPage[]; done: number; next: PublishedPage }
+const shelfRank = ({ parts, done }: SeriesEntry) => done === parts.length ? 2 : done || parts.some(page => page.last_opened_at) ? 0 : 1
 export const seriesShelf = (library: PublishedPage[]): SeriesEntry[] =>
   [...new Set(library.flatMap(page => page.series ? [page.series.slug] : []))].map(slug => seriesParts(library, slug))
     .filter(parts => parts.length >= 2).map(parts => ({
       slug: parts[0].series!.slug, title: seriesTitle(parts), parts,
       done: parts.filter(page => page.done_at).length, next: parts.find(page => !page.done_at) ?? parts[0],
-    }))
+    })).sort((a, b) => shelfRank(a) - shelfRank(b))
 
 export type PageFilters = {
   kind: PageKind | ''
@@ -58,6 +60,20 @@ export type PageFilters = {
 const matchesSearch = (page: PublishedPage, query: string, series: string) => {
   const needle = query.trim().toLowerCase()
   return [page.title, page.subtitle ?? '', ...page.tags, series].some(text => text.toLowerCase().includes(needle))
+}
+
+// A search that matches a series' title lists the parts it found together, in position order, where the first of them is.
+const seriesTogether = (items: PublishedPage[], query: string, titles: Map<string, string>) => {
+  const needle = query.trim().toLowerCase()
+  const slug = (page: PublishedPage) => needle && page.series && titles.get(page.series.slug)!.toLowerCase().includes(needle) ? page.series.slug : ''
+  const listed = new Set<string>()
+  return items.flatMap(page => {
+    const series = slug(page)
+    if (!series) return [page]
+    if (listed.has(series)) return []
+    listed.add(series)
+    return items.filter(part => part.series?.slug === series).sort(inSeriesOrder)
+  })
 }
 
 // The options come from the whole library in a fixed order, so choosing a filter or typing a search never adds,
@@ -91,7 +107,7 @@ export function pageFilters(library: PublishedPage[], { query, kind: kindParam, 
   if (tag && !tags.includes(tag)) tags.push(tag)
   return {
     kind, tag, status,
-    items: searched.filter(page => ofKind(page) && withTag(page) && inStatus(page)),
+    items: seriesTogether(searched.filter(page => ofKind(page) && withTag(page) && inStatus(page)), query, titles),
     kinds: libraryKinds.length >= 2 ? (['', ...libraryKinds] as const).map(kindChoice) : [],
     tagMenu: tags.length >= 2 || tag ? [tagChoice(''), ...tags.map(tagChoice)] : [],
     statusMenu: statuses.size >= 2 || status ? (['', ...pageStatuses] as const).map(statusChoice) : [],

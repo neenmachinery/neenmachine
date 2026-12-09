@@ -1427,15 +1427,17 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 /* Continue: up to three pages being read, above the library, as tiles. Tiles sit on the card grid's tracks (below), so
    their edges line up with the cards; the title reads over two lines with its meta under it, as on the cards. */
 /* Series: one item per series with two or more live parts, on the same tracks: a card with a stack edge, or a tile in
-   list view. One row of tracks until `show all`; then `all pages` heads the library. */
-.pages-continue, .pages-series { container-type: inline-size; padding: 4px var(--gutter) 16px; }
+   list view. One row of tracks until `show n more series`; then `all pages` heads the library. */
+.pages-continue, .pages-series { padding: 4px var(--gutter) 16px; }
+.pages-continue { container-type: inline-size; }
 :is(.pages-continue, .pages-series) h2, .pages-all-title { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
 .pages-all-title { margin: 0; padding: 4px var(--gutter) 0; }
 .pages-all-title:has(+ .page-rows) { padding-bottom: 8px; }
-/* The heading keeps its line height: `show all` overlaps the space around it, its text on the gutter's edge. */
+/* `show n more series` overlaps the space above the heading, its text on the gutter's edge; below, its box and focus
+   ring stay clear of the first card. */
 .pages-shelf-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .pages-shelf-head h2 { margin: 0; }
-.pages-shelf-head .button { margin: -12px -11px -12px 0; }
+.pages-shelf-head .button { margin: -12px -11px -2px 0; }
 .pages-series .page-cards { padding: 0; }
 .page-tiles { display: grid; row-gap: 8px; margin: 0; padding: 0; list-style: none; }
 /* Three items on two tracks would leave one alone on a row: below three tracks (3 x 16.5rem + 2 x 20px) they stack. */
@@ -1460,17 +1462,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   border: 1px solid var(--line-strong); border-radius: var(--radius-panel); background: var(--bg-group);
 }
 .page-stack::after { top: -4px; inset-inline: 7px; }
-/* One row of tracks: a track is 16.5rem with 20px between, so n tracks fit from n x 16.5rem + (n - 1) x 20px.
-   shortcut: rules stop at 8 tracks (about 2300px of shelf); a wider shelf shows every series. */
-.pages-series .pages-series-more { display: none; }
-@container (width < calc(2 * 16.5rem + 20px)) { .pages-series:has(li:nth-child(2)) .pages-series-more { display: inline-flex; } .pages-series:not([data-all]) li:nth-child(n + 2) { display: none; } }
-@container (width < calc(3 * 16.5rem + 40px)) { .pages-series:has(li:nth-child(3)) .pages-series-more { display: inline-flex; } .pages-series:not([data-all]) li:nth-child(n + 3) { display: none; } }
-@container (width < calc(4 * 16.5rem + 60px)) { .pages-series:has(li:nth-child(4)) .pages-series-more { display: inline-flex; } .pages-series:not([data-all]) li:nth-child(n + 4) { display: none; } }
-@container (width < calc(5 * 16.5rem + 80px)) { .pages-series:has(li:nth-child(5)) .pages-series-more { display: inline-flex; } .pages-series:not([data-all]) li:nth-child(n + 5) { display: none; } }
-@container (width < calc(6 * 16.5rem + 100px)) { .pages-series:has(li:nth-child(6)) .pages-series-more { display: inline-flex; } .pages-series:not([data-all]) li:nth-child(n + 6) { display: none; } }
-@container (width < calc(7 * 16.5rem + 120px)) { .pages-series:has(li:nth-child(7)) .pages-series-more { display: inline-flex; } .pages-series:not([data-all]) li:nth-child(n + 7) { display: none; } }
-@container (width < calc(8 * 16.5rem + 140px)) { .pages-series:has(li:nth-child(8)) .pages-series-more { display: inline-flex; } .pages-series:not([data-all]) li:nth-child(n + 8) { display: none; } }
-@container (width < calc(9 * 16.5rem + 160px)) { .pages-series:has(li:nth-child(9)) .pages-series-more { display: inline-flex; } .pages-series:not([data-all]) li:nth-child(n + 9) { display: none; } }
+/* On a dark background the light sheet border is too faint to read as a stack at 1x. */
+@media (prefers-color-scheme: dark) { .page-stack::before, .page-stack::after { border-color: rgb(255 255 255 / .3); background: var(--bg-pop); } }
 /* Done: a check at the start of the meta line of cards and rows, with no separator after it, so the line stays one line. */
 .page-done { position: relative; display: inline-flex; align-items: center; margin-inline-end: -8px; }
 .page-done .glyph { width: 12px; height: 12px; color: var(--green); }

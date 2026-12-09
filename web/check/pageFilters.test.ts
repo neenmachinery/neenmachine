@@ -128,3 +128,13 @@ test('series: one title per series, its name finds every part, and Continue keep
   expect(found('graphs')).toEqual(['solo'])
   expect(continueShelf(library).map(page => page.id)).toEqual(['c', 'x'])
 })
+
+test('search: a match on a series title lists its parts together in position order, where the first one found is', () => {
+  const part = (id: string, position: number): PublishedPage => ({ ...page(id, 'lesson', []), series: { slug: 'la', title: 'Linear algebra', position } })
+  // Library order is newest first: the last part comes first, and another page that matches sits between the parts.
+  const library = [page('p', null, [], 'plain'), part('c', 3), page('x', null, [], 'linear algebra notes'), part('a', 1), part('b', 2)]
+  const found = (query: string) => pageFilters(library, { query, kind: '', tag: '', status: '' }).items.map(page => page.id)
+  expect(found('linear algebra')).toEqual(['a', 'b', 'c', 'x'])
+  // A search that matches the parts' own titles only keeps library order.
+  expect(found('page')).toEqual(['c', 'a', 'b'])
+})
