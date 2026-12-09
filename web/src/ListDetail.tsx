@@ -1,9 +1,10 @@
 import { createContext, type FocusEvent, memo, type MouseEvent, type ReactNode, type RefObject, useEffect, useId, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router'
+import { useLocation, useNavigate, useNavigationType } from 'react-router'
 import { intentPrefetch, useIntent } from './intentPrefetch'
 import { ResizeHandle } from './AppShell'
 import { Button, handledKey, Icon, ignoreHotkey } from './ui'
 import { useListSelection, type ListSelection } from './useListSelection'
+import { selectRow, setUrlParams, useUrlHref, useUrlParams } from './urlParams'
 
 export const phone = '(max-width: 700px)'
 // The panel overlays the list here; style.css uses the same width and the same caps (85%, else 60%).
@@ -18,15 +19,6 @@ let handoff = false
 type PrefetchItem = (id: string) => Promise<unknown> | void
 
 type RowProps<T> = { item: T; href?: string; selected: boolean; current?: boolean; picked?: boolean; tabbable: boolean; title: (item: T) => ReactNode; meta: (item: T) => ReactNode; prefetchItem?: PrefetchItem }
-
-// `?tab=` is the open panel's view. It belongs to the selected row, so choosing another row (or none) drops it.
-export function selectId(params: URLSearchParams, id: string | null) {
-  const next = new URLSearchParams(params)
-  if (id !== params.get('id')) next.delete('tab')
-  if (id) next.set('id', id)
-  else next.delete('id')
-  return next
-}
 
 // The keys the focused element in the panel handles itself: Enter activates its links and buttons, and
 // arrows seek media or scroll a focused text box. Its other keys (j/k, arrows on a tab or a button) move
@@ -163,9 +155,10 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
     return input.filter(({ id }) => !seen.has(id) && !!seen.add(id))
   }, [input, !!multiple])
   const ids = useMemo(() => items.map(({ id }) => id), [items])
-  const [params, setParams] = useSearchParams()
+  const params = useUrlParams()
+  const urlHref = useUrlHref()
   const navigate = useNavigate()
-  const { pathname, key } = useLocation()
+  const { key } = useLocation()
   const navigation = useNavigationType()
   const selected = params.get('id')
   // Fast or repeated keys arrive before the URL change renders: move from the last chosen row.
@@ -189,7 +182,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
     event.currentTarget.setAttribute('aria-labelledby', heading.id)
   }
 
-  const replace = (id: string | null) => setParams(selectId(params, id), { replace: true, preventScrollReset: true })
+  const replace = (id: string | null) => void setUrlParams(selectRow(params, id))
   const dismissPanel = () => {
     if (!chosen.current) return false
     chosen.current = null
@@ -311,7 +304,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
 
   // Follow a plain click on a row link in place; modified clicks keep the browser's new tab or window.
   // The open row again (a click or Enter) adds no history entry.
-  const openRow = (id: string) => { if (id !== selected) setParams(selectId(params, id), { preventScrollReset: true }) }
+  const openRow = (id: string) => { if (id !== selected) void setUrlParams(selectRow(params, id), { push: true }) }
   // With the panel open, j/k show the next row in it, as in single lists; the move replaces the history entry.
   const followRow = (id: string) => { chosen.current = id; replace(id) }
   // While busy the rows are stale: Enter on a focused one does nothing, like a click (the rows take no pointer events).
@@ -323,13 +316,16 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
       if (id !== undefined && !event.defaultPrevented) bulk.selectMode(event, id, () => openRow(id))
       return
     }
-    const link = target.closest<HTMLAnchorElement>('a[data-id]')
-    if (!link || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    const row = target.closest<HTMLAnchorElement>('a[data-id]')
+    if (!row || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     event.preventDefault()
-    const to = link.getAttribute('href')!
-    navigate(to, { preventScrollReset: true, replace: to === window.location.pathname + window.location.search })
+    const item = items.find(({ id }) => id === row.dataset.id)
+    // A row with its own link (a folder) goes there; any other row opens here, with the search typed so far.
+    const to = item && link?.(item)
+    if (to) navigate(to, { preventScrollReset: true })
+    else void setUrlParams(selectRow(params, row.dataset.id!), { push: true })
   }
-  const select = (id: string) => `${pathname}?${selectId(params, id)}`
+  const select = (id: string) => urlHref(selectRow(params, id))
 
   // The last focused row is the tab stop while no row is open (after a close, or a load moved focus to a new row).
   const tabbable = multiple ? bulk.tabbable : listed ? selected : locator.focused !== undefined && ids.includes(locator.focused) ? locator.focused : ids[0]
