@@ -149,11 +149,13 @@ _SCHEMA = (
     # Search text of each page's current snapshot; derived, so startup rebuilds what is missing.
     # No REFERENCES (FTS5 has none): the previous release deletes snapshots without knowing it.
     # FTS5 cannot add columns: a new shape is a new table name that startup fills.
+    # Every query word is a prefix; the 1- and 2-character prefix index keeps short words fast.
     """CREATE VIRTUAL TABLE IF NOT EXISTS page_text USING fts5(
     snapshot_id UNINDEXED,
     at UNINDEXED,
     title, meta, body,
-    tokenize = 'unicode61 remove_diacritics 2'
+    tokenize = 'unicode61 remove_diacritics 2',
+    prefix = '1 2'
 )""",
 )
 
