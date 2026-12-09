@@ -1433,9 +1433,9 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 :is(.pages-continue, .pages-series) h2, .pages-all-title { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
 .pages-all-title { margin: 0; padding: 4px var(--gutter) 0; }
 .pages-all-title:has(+ .page-rows) { padding-bottom: 8px; }
-/* `show n more series` overlaps the space above the heading, its text on the gutter's edge; below, its box and focus
-   ring stay clear of the first card. */
-.pages-shelf-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+/* `show n more series` overlaps the space above the heading, its text on the gutter's edge and the heading's baseline;
+   below, its box and focus ring stay clear of the first card. */
+.pages-shelf-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .pages-shelf-head h2 { margin: 0; }
 .pages-shelf-head .button { margin: -12px -11px -2px 0; }
 .pages-series .page-cards { padding: 0; }

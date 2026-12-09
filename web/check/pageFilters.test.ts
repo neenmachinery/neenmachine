@@ -127,6 +127,11 @@ test('series: one title per series, its name finds every part, and Continue keep
   expect(found('renamed')).toEqual([])
   expect(found('graphs')).toEqual(['solo'])
   expect(continueShelf(library).map(page => page.id)).toEqual(['c', 'x'])
+  // The shelf: in progress first, the series opened most recently first among them (not library order); then unread; then all done.
+  const shelfOf = (...parts: PublishedPage[]) => seriesShelf(parts).map(entry => entry.slug)
+  expect(shelfOf(part('n1', 1, 'New', 'reading', 5, 'new'), part('n2', 2, 'New', 'unread', 1, 'new'), part('u1', 1, 'Unread', 'unread', 1, 'unread'),
+    part('u2', 2, 'Unread', 'unread', 1, 'unread'), part('d1', 1, 'Done', 'done', 1, 'done'), part('d2', 2, 'Done', 'done', 1, 'done'), ...library))
+    .toEqual(['la', 'new', 'unread', 'done'])
 })
 
 test('search: a match on a series title lists its parts together in position order, where the first one found is', () => {

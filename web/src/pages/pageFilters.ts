@@ -30,16 +30,19 @@ const seriesTitles = (library: PublishedPage[]) => {
 }
 
 // The Series shelf: one entry per series with at least two live parts. Series in progress first, then those not
-// started, then finished ones, so a narrow shelf's first slots go to what is being read; library order within each (a
-// series where its newest part is). It opens the first part not done, or the first part once all are done.
+// started, then finished ones, so a narrow shelf's first slots go to what is being read. In progress: the newest open of
+// any part first; library order within the others (a series where its newest part is). It opens the first part not
+// done, or the first part once all are done.
 export type SeriesEntry = { slug: string; title: string; parts: PublishedPage[]; done: number; next: PublishedPage }
 const shelfRank = ({ parts, done }: SeriesEntry) => done === parts.length ? 2 : done || parts.some(page => page.last_opened_at) ? 0 : 1
+// ISO times sort as text.
+const lastOpened = ({ parts }: SeriesEntry) => parts.reduce((last, page) => page.last_opened_at && page.last_opened_at > last ? page.last_opened_at : last, '')
 export const seriesShelf = (library: PublishedPage[]): SeriesEntry[] =>
   [...new Set(library.flatMap(page => page.series ? [page.series.slug] : []))].map(slug => seriesParts(library, slug))
     .filter(parts => parts.length >= 2).map(parts => ({
       slug: parts[0].series!.slug, title: seriesTitle(parts), parts,
       done: parts.filter(page => page.done_at).length, next: parts.find(page => !page.done_at) ?? parts[0],
-    })).sort((a, b) => shelfRank(a) - shelfRank(b))
+    })).sort((a, b) => shelfRank(a) - shelfRank(b) || (shelfRank(a) ? 0 : lastOpened(b).localeCompare(lastOpened(a))))
 
 export type PageFilters = {
   kind: PageKind | ''
