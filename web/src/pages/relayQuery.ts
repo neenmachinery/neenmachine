@@ -74,6 +74,8 @@ export function useRelay(scope: string) {
   const intent = useRef<Collection>(undefined)
   const writing = useRef(false)
   const [busy, setBusy] = useState(false)
+  // The collection whose older page is loading: only its button shows the load, not the background refresh.
+  const [loadingOlder, setLoadingOlder] = useState<Collection>()
   const [secret, setSecret] = useState<(Shown & { scope: string }) | null>(null)
   const [dismissal, setDismissal] = useState('')
   const query = useQuery({
@@ -159,10 +161,13 @@ export function useRelay(scope: string) {
   return {
     data, shown, dismissal, clear, online, canWrite, busy, failed: query.isError, pending: query.isPending, fetching: query.isFetching,
     retry: () => { void query.refetch({ cancelRefetch: false }) },
+    loadingOlder,
     older(name: Collection) {
-      if (!onlineNow() || writing.current || client.isFetching({ queryKey: key })) return
+      if (!onlineNow() || writing.current || loadingOlder) return
       intent.current = name
-      void query.refetch({ cancelRefetch: false })
+      setLoadingOlder(name)
+      // Replaces a background refresh in flight, so the press always loads.
+      void query.refetch().finally(() => setLoadingOlder(undefined))
     },
     enroll: (slug: string, view: AbortSignal) => write(issueToken, (token, fresh) => {
       if (view.aborted) return

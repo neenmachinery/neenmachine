@@ -203,17 +203,12 @@ export function Component() {
 function PurgeDialog({ board, onClose, onPurged }: { board: TrashedBoard; onClose: () => void; onPurged: (already: boolean) => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const confirm = useRef<HTMLButtonElement>(null)
-  // A failed delete keeps the dialog open; focus returns to its button once it is enabled again.
-  useEffect(() => { if (error && !busy) confirm.current?.focus() }, [error, busy])
   return <Dialog open title={`delete ${board.title} permanently?`} intent="danger" busy={busy} onOpenChange={onClose}
     description="the board and its history are deleted. this cannot be undone.">
     {(cancel, complete) => <>
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="actions dialog-actions">{cancel}
-        <button ref={confirm} type="button" className="button danger" disabled={busy} onClick={async (event) => {
-          // The button is disabled while deleting; focus stays in the dialog, not on the page.
-          event.currentTarget.closest<HTMLElement>('[role=dialog]')?.focus()
+        <Button className="danger" busy={busy} onClick={async () => {
           setBusy(true)
           setError('')
           try {
@@ -223,7 +218,7 @@ function PurgeDialog({ board, onClose, onPurged }: { board: TrashedBoard; onClos
             if (goneFromTrash(error)) complete(() => onPurged(true))
             else setError(failure(error))
           } finally { setBusy(false) }
-        }}>{busy ? 'deleting…' : 'delete permanently'}</button>
+        }}>{busy ? 'deleting…' : 'delete permanently'}</Button>
       </div>
     </>}
   </Dialog>

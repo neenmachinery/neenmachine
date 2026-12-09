@@ -2,9 +2,10 @@ import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { UnknownWrite } from '../api'
 import { Dialog } from '../Dialog'
+import { holdFocusForWrite } from '../formWrite'
 import { Time } from '../Time'
 import { notice } from '../notice'
-import { RadioGroup } from '../ui'
+import { Button, focusLanding, RadioGroup } from '../ui'
 import { ArtifactRefusal } from './artifactCommands'
 import { api, type Crumb } from './artifactsApi'
 import { pageLink, type PageSource, type PublishedPage, type SourceKind } from './pagesApi'
@@ -28,6 +29,13 @@ function PublishLimits() {
   </details>
 }
 
+// A write result that disables the focused submit moves focus to the element this ref marks, not to the page body.
+function useFocusWhen<T extends HTMLElement>(when: boolean) {
+  const ref = useRef<T>(null)
+  useEffect(() => { if (when && ref.current) focusLanding(ref.current) }, [when])
+  return ref
+}
+
 // Server messages may lack a final period ("invalid ZIP archive"); the draft note follows as its own sentence.
 const sentence = (text: string) => /[.!?]$/.test(text) ? text : `${text}.`
 
@@ -36,6 +44,8 @@ export function RevokePublication({ page, onClose, onRevoked }: {
 }) {
   const { online } = usePages(false)
   const write = usePageWrite()
+  // An unknown result disables revoke; focus moves to what happened (then cancel), not to the page body.
+  const errorRef = useFocusWhen<HTMLParagraphElement>(write.error instanceof UnknownWrite)
   return <Dialog open title={`revoke ${page.title}?`} intent="danger" busy={write.isPending} className="publication" onOpenChange={onClose}
     description="the published link will stop working. revocation is irreversible.">
     {(cancel, complete) => <form onSubmit={event => {
@@ -43,9 +53,9 @@ export function RevokePublication({ page, onClose, onRevoked }: {
       write.mutate({ revoke: page }, { onSuccess: () => complete(onRevoked) })
     }}>
       {!online && <p role="status">{pagesOffline}</p>}
-      {write.error && <p className="form-error" role="alert">{write.error.message}</p>}
-      <div className="actions">{cancel}<button type="submit" className="button danger"
-        disabled={!online || write.isPending || write.error instanceof UnknownWrite}>{write.isPending ? 'revoking…' : 'revoke page'}</button></div>
+      {write.error && <p ref={errorRef} tabIndex={-1} className="form-error" role="alert">{write.error.message}</p>}
+      <div className="actions">{cancel}<Button type="submit" className="danger" busy={write.isPending}
+        disabled={!online || write.error instanceof UnknownWrite}>{write.isPending ? 'revoking…' : 'revoke page'}</Button></div>
     </form>}
   </Dialog>
 }
@@ -107,20 +117,22 @@ export function Publication({ command, onClose, onSaved }: {
   const derivedTitle = draft.name.replace(/\.(html?|zip)$/i, '') || draft.name
   const html = step === 2 && draft.kind !== 'folder' && /\.html?$/i.test(draft.name)
   const ownTitle = useHtmlTitle(html ? file ?? (draft.kind === 'artifact' ? draft.source : undefined) : undefined)
-  const sourceErrorRef = useRef<HTMLParagraphElement>(null)
-  // A refused source disables submit; focus moves to the refusal, not to the page body.
-  useEffect(() => { if (sourceError) sourceErrorRef.current?.focus() }, [sourceError])
+  // A refused source disables submit; focus moves to the refusal. An unknown result: to the check the user must do next.
+  const sourceErrorRef = useFocusWhen<HTMLParagraphElement>(sourceError)
+  const checkRef = useFocusWhen<HTMLButtonElement>(write.error instanceof UnknownWrite)
   const missing = !!replace && !!query.data && !server
   const uncertainServer = conflict && !!replace && query.isError
+  const refreshRef = useFocusWhen<HTMLButtonElement>(uncertainServer)
   const blocked = !online || write.isPending || stale || missing || unknown || uncertainServer
 
-  function submit(event: FormEvent, saved: (page: PublishedPage) => void) {
+  function submit(event: FormEvent<HTMLFormElement>, saved: (page: PublishedPage) => void) {
     event.preventDefault()
     if (blocked || !sourceReady) return
     if (step === 1 && !replace) return edit({ step: 2 })
     // An explicit title is sent only when one was typed; otherwise the server derives it.
     const title = draft.title.trim() || undefined
     const source = draft.kind === 'upload' ? uploadSource(file!, replace ? undefined : title) : { kind: draft.kind, id: draft.source, title }
+    holdFocusForWrite(event.currentTarget)
     edit({ awaitingResult: true })
     flush()
     write.mutate({ source, replace: server ?? replace }, {
@@ -148,9 +160,9 @@ export function Publication({ command, onClose, onSaved }: {
         {missing && <p role="alert">this page is no longer published. the replacement draft was not saved to the server.</p>}
         {((write.error && !sourceError) || unknown) && <div className="form-error" role="alert">
           <p>{sentence(unknown ? 'status unknown. check published pages before retrying.' : conflict ? `server conflict: ${write.error?.message}` : write.error?.message ?? '')} your draft is kept.</p>
-          {uncertainServer ? <button type="button" className="button" onClick={() => void query.refetch()}>retry page refresh</button> : (conflict || unknown) && <p>{server ? <>current published page: {server.title}, updated <Time iso={server.updated_at} />.</>
+          {uncertainServer ? <button ref={refreshRef} type="button" className="button" onClick={() => void query.refetch()}>retry page refresh</button> : (conflict || unknown) && <p>{server ? <>current published page: {server.title}, updated <Time iso={server.updated_at} />.</>
             : 'the publication list shows server content, not this draft.'}</p>}
-          {unknown && <button type="button" className="button" onClick={() => { write.reset(); edit({ awaitingResult: false }) }}>i checked published pages</button>}
+          {unknown && <button ref={checkRef} type="button" className="button" onClick={() => { write.reset(); edit({ awaitingResult: false }) }}>i checked published pages</button>}
         </div>}
         {stale ? <div className="publication-review">
           <p>draft saved <Time iso={new Date(draft.savedAt).toISOString()} />. its server version differs from the current page.</p>
@@ -185,9 +197,10 @@ export function Publication({ command, onClose, onSaved }: {
           {step === 2 && !stale && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => edit({ step: 1 })}>back</button>}
           {dirty && !stale && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => replaceDraft(() => clear(true), true)}>discard draft</button>}
           {/* A refused source stays refused: choose another before trying again. */}
-          {!stale && <button ref={actsOnOnePress} type="submit" className="button primary" disabled={blocked || !sourceReady || (step === 1 && sourceError)}>
+          {!stale && <Button ref={actsOnOnePress} type="submit" className="primary" busy={write.isPending}
+            disabled={!online || stale || missing || unknown || uncertainServer || !sourceReady || (step === 1 && sourceError)}>
             {write.isPending ? replace ? 'replacing…' : 'publishing…' : step === 1 && !replace ? 'continue' : label}
-          </button>}
+          </Button>}
         </div>
       </form>}
     </Dialog>

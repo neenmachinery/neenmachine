@@ -65,7 +65,7 @@ export function Component() {
           <div className="board-create-controls">
             <Input ref={titleInput} id="board-title" name="title" autoComplete="off" maxLength={200} required value={title}
               aria-invalid={createError ? true : undefined} onChange={(event) => setTitle(event.target.value)} />
-            <Button className="primary" type="submit" disabled={creating}>{creating ? 'creating…' : 'create board'}</Button>
+            <Button className="primary" type="submit" busy={creating}>{creating ? 'creating…' : 'create board'}</Button>
           </div>
           {createError && <p id="board-create-error" className="boards-error" role="alert" tabIndex={-1} ref={createErrorRef}>{createError}</p>}
         </form>
