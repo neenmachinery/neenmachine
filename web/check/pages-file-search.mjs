@@ -4,7 +4,7 @@
 // Any typed text searches, same-name files page with show more, and a failed search shows its failure.
 // The field never holds a choice its text does not name: an edit drops the choice, Enter with nothing to pick does
 // nothing, and closing the list (caret, outside) names the chosen file again; with the list closed on a choice, Enter
-// continues. Usage: node check/pages-file-search.mjs http://127.0.0.1:<vite port>
+// continues. Discard and resume show the draft's file. Usage: node check/pages-file-search.mjs http://127.0.0.1:<vite port>
 import assert from 'node:assert/strict'
 import { chromium, webkit } from 'playwright'
 
@@ -39,6 +39,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         if (q === 'index.html') return route.fulfill({ json: listing(index.slice(offset, offset + limit), index.length) }).catch(() => {})
         return route.fulfill({ json: listing(q === 'harness-5' ? [file('h5', 'harness-5.html')] : []) }).catch(() => {})
       }
+      const one = newest.find(item => url.pathname === `/artifacts/api/files/${item.id}`)
+      if (one) return route.fulfill({ json: one })
       return route.fulfill({ json: url.pathname === '/artifacts/api/pages' ? [] : { services: [] } })
     })
     const dialog = page.getByRole('dialog', { name: 'publish page', exact: true })
@@ -159,8 +161,48 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     assert.equal(await input.inputValue(), 'index.html', 'a reload during an edit keeps the pick')
     await input.press('Enter')
     await dialog.locator('input[name=title]').waitFor()
+
+    // r6: the draft owns what the field shows. From an artifact page (source A), discard after picking B shows A and
+    // continues with A; discard during an edit is not undone by the next blur; a resumed draft shows its file.
+    await page.goto(base + '/artifacts/a1')
+    const openPublish = async () => {
+      await page.getByRole('button', { name: 'file actions' }).click()
+      await page.getByRole('menuitem', { name: 'publish page' }).click()
+    }
+    const discard = dialog.locator('.actions button', { hasText: 'discard draft' }) // by markup: an open list hides it
+    const from = dialog.locator('.publication-file strong')
+    await openPublish()
+    assert.equal(await input.inputValue(), 'emoji-launch.html')
+    await input.click()
+    await page.getByRole('option', { name: /^notes\.html/ }).click()
+    assert.equal(await input.inputValue(), 'notes.html')
+    await discard.click()
+    assert.equal(await input.inputValue(), 'emoji-launch.html', 'discard shows the draft source again')
+    assert.equal(await discard.count(), 0)
+    await dialog.getByRole('button', { name: 'continue', exact: true }).click()
+    assert.equal(await from.textContent(), 'emoji-launch.html', 'continue goes on with the source the field shows')
+    await dialog.getByRole('button', { name: 'back', exact: true }).click()
+    await input.click()
+    await page.getByRole('option', { name: /^notes\.html/ }).click()
+    await input.pressSequentially('x')
+    await discard.click()
+    assert.equal(await input.inputValue(), 'emoji-launch.html', 'discard during an edit shows the draft source')
+    await input.focus()
+    await dialog.locator('h3').click()
+    assert.equal(await input.inputValue(), 'emoji-launch.html', 'a blur after discard does not bring the discarded pick back')
+    assert.equal(await discard.count(), 0, 'a blur after discard does not save a draft again')
+    await dialog.getByRole('button', { name: 'continue', exact: true }).click()
+    assert.equal(await from.textContent(), 'emoji-launch.html')
+    await dialog.getByRole('button', { name: 'back', exact: true }).click()
+    await input.click()
+    await page.getByRole('option', { name: /^notes\.html/ }).click()
+    await page.reload()
+    await openPublish()
+    assert.equal(await input.inputValue(), 'notes.html', 'a resumed draft shows its file')
+    await dialog.getByRole('button', { name: 'continue', exact: true }).click()
+    assert.equal(await from.textContent(), 'notes.html')
     assert.deepEqual(errors, [])
-    console.log(`${engine}: no stale pick, blur and Escape name the selection, exact name searches, show more keeps its place, an edit drops the choice, failure as a retry row, Enter continues, a reload keeps the pick`)
+    console.log(`${engine}: no stale pick, blur and Escape name the selection, exact name searches, show more keeps its place, an edit drops the choice, failure as a retry row, Enter continues, a reload keeps the pick, discard and resume show the draft's file`)
     await page.close()
   } finally { await browser.close() }
 }

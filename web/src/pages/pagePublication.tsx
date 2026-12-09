@@ -69,6 +69,16 @@ export function Publication({ command, onClose, onSaved }: {
   const [file, setFile] = useState<File>()
   // The draft keeps a chosen artifact while its field is edited; it is not ready to continue until the field names it.
   const [sourceNamed, setSourceNamed] = useState(true)
+  // The draft owns what the source field shows: every draft change the field did not make (a kind switch, discard)
+  // goes through `replaceDraft`, which remounts the field from the new draft.
+  const [generation, setGeneration] = useState(0)
+  function replaceDraft(apply: () => void) {
+    setFile(undefined)
+    setSourceNamed(true)
+    write.reset()
+    setGeneration(at => at + 1)
+    apply()
+  }
   const step = draft.kind === 'upload' && !file ? 1 : draft.step
   const stage = useRef<HTMLHeadingElement>(null)
   const titleField = useRef<HTMLInputElement>(null)
@@ -146,16 +156,13 @@ export function Publication({ command, onClose, onSaved }: {
           {step === 1 && <RadioGroup label="source kind" value={draft.kind} options={sourceKinds} onValueChange={value => {
             if (value === draft.kind) return
             const kind = value as typeof draft.kind
-            setFile(undefined)
-            setSourceNamed(true)
-            write.reset()
-            edit({ kind, source: kind === seed?.kind ? seed?.source.id ?? '' : '', name: kind === seed?.kind ? seed?.source.name ?? '' : '' })
+            replaceDraft(() => edit({ kind, source: kind === seed?.kind ? seed?.source.id ?? '' : '', name: kind === seed?.kind ? seed?.source.name ?? '' : '' }))
           }} />}
           {step === 1 && (draft.kind === 'upload' ? <PublicationFile file={file} previous={draft.name} disabled={write.isPending} onFile={next => {
             setFile(next)
             write.reset()
             edit({ step: 1, name: next?.name ?? '' })
-          }} /> : <PublicationSource key={draft.kind} kind={draft.kind} source={draft.source ? { id: draft.source, name: draft.name } : undefined}
+          }} /> : <PublicationSource key={generation} kind={draft.kind} source={draft.source ? { id: draft.source, name: draft.name } : undefined}
             onSource={(chosen, ready = true) => { write.reset(); setSourceNamed(ready); edit({ source: chosen?.id ?? '', name: chosen?.name ?? '' }) }} />)}
           {step === 1 && sourceError && <p ref={sourceErrorRef} tabIndex={-1} className="form-error" role="alert">{sentence(write.error?.message ?? '')} choose a different {draft.kind === 'folder' ? 'folder' : 'file'}.</p>}
           {step === 2 && <>
@@ -171,9 +178,7 @@ export function Publication({ command, onClose, onSaved }: {
         <div className="actions">
           {cancel}
           {step === 2 && !stale && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => edit({ step: 1 })}>back</button>}
-          {dirty && !stale && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => {
-            setFile(undefined); write.reset(); clear(true)
-          }}>discard draft</button>}
+          {dirty && !stale && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => replaceDraft(() => clear(true))}>discard draft</button>}
           {/* A refused source stays refused: choose another before trying again. */}
           {!stale && <button type="submit" className="button primary" disabled={blocked || !sourceReady || (step === 1 && sourceError)}>
             {write.isPending ? replace ? 'replacing…' : 'publishing…' : step === 1 && !replace ? 'continue' : label}
