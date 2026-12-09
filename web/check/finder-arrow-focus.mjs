@@ -151,5 +151,81 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     await column.getByRole('option', { name: /ux-test-made/, selected: true }).waitFor()
     await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'artifacts')
     console.log(`ok ${engine}: new folder row is selected in its focused column`)
+
+    // NM-78: every case below starts from a deep link or Back, where the column's own scroll is the user's place.
+    const gaps = []
+    const expect = (ok, label) => { if (!ok) gaps.push(label) }
+    const at = (listbox) => listbox.evaluate((node) => {
+      const option = document.getElementById(node.getAttribute('aria-activedescendant'))
+      const box = node.getBoundingClientRect(), row = option?.getBoundingClientRect()
+      return { scroll: Math.round(node.scrollTop), selected: option?.textContent ?? null, visible: !!row && row.top >= box.top && row.bottom <= box.bottom }
+    })
+    const opened = (name) => page.getByRole('listbox', { name, exact: true }).getByRole('option').first().waitFor()
+
+    // A deep link shows each ancestor selected in its column, so a press lands on the row under the pointer.
+    await page.goto(`${base}/artifacts?folder=f39`)
+    await opened('folder 39')
+    const deep = await at(column)
+    expect(deep.visible && deep.selected === 'folder 39', `${engine}: deep link shows folder 39 selected in column 1 (${JSON.stringify(deep)})`)
+    const box = await column.boundingBox()
+    const target = await column.evaluate((node, y) => [...node.querySelectorAll('[role=option]')].find((option) => {
+      const row = option.getBoundingClientRect()
+      return row.top <= y && row.bottom >= y
+    })?.textContent, box.y + box.height / 2)
+    await page.mouse.click(box.x + 40, box.y + box.height / 2)
+    await page.waitForURL((url) => url.search !== '?folder=f39', { timeout: 1000 }).catch(() => {})
+    expect(new URL(page.url()).search === `?folder=f${Number(target?.slice(-2))}`, `${engine}: the first press into column 1 opens ${target}`)
+    await settle()
+
+    // The strip hides only whole columns: none is cut at its edge.
+    await page.goto(`${base}/artifacts?folder=f0b`)
+    await opened('folder 00b')
+    const cut = await page.locator('.finder-strip').evaluate((strip) => {
+      const view = strip.getBoundingClientRect()
+      return [...strip.children].map((node) => node.getBoundingClientRect()).filter((col) => col.left < view.left - 1 && col.right > view.left + 1 || col.right > view.right + 1 && col.left < view.right - 1).length
+    })
+    expect(cut === 0, `${engine}: ${cut} Finder column cut at the strip edge`)
+
+    // Space on a folder has no preview and does not scroll the column; ← from the open folder's column with nothing
+    // selected keeps that folder selected in the parent column.
+    await page.goto(`${base}/artifacts?folder=f39`)
+    await opened('folder 39')
+    await column.focus()
+    const before = await at(column)
+    await page.keyboard.press(' ')
+    await page.waitForTimeout(200)
+    const space = { ...await at(column), url: new URL(page.url()).search }
+    expect(JSON.stringify(space) === JSON.stringify({ ...before, url: '?folder=f39' }), `${engine}: Space on a folder moves nothing (${JSON.stringify(space)})`)
+    await page.keyboard.press('ArrowRight')
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'folder 39')
+    await page.keyboard.press('ArrowLeft')
+    await page.waitForTimeout(200)
+    const back = { url: new URL(page.url()).search, focus: await focused(), selected: (await at(column)).selected }
+    expect(JSON.stringify(back) === JSON.stringify({ url: '?folder=f39', focus: 'artifacts', selected: 'folder 39' }), `${engine}: → then ← returns to folder 39 in column 1 (${JSON.stringify(back)})`)
+
+    // Back to the Finder returns each column to its scroll.
+    await page.goto(`${base}/artifacts?id=top0`)
+    await column.getByRole('option', { name: /top0\.txt/, selected: true }).waitFor()
+    // The user's own scroll, away from the selected row.
+    await column.evaluate((node) => { node.scrollTop = 400 })
+    const left = (await at(column)).scroll
+    await page.getByRole('link', { name: 'activity' }).first().click()
+    await page.waitForURL((url) => url.pathname === '/activity')
+    await page.goBack()
+    await column.getByRole('option', { name: /top0\.txt/, selected: true }).waitFor()
+    const restored = (await at(column)).scroll
+    expect(restored === left, `${engine}: Back to the Finder keeps the column scroll (${left} → ${restored})`)
+
+    // The move picker's folders take ↓ and ↑ like a menu.
+    await page.getByRole('region', { name: 'preview' }).getByRole('button', { name: 'file actions' }).click()
+    await page.getByRole('menuitem', { name: 'move to folder' }).click()
+    const picker = page.getByRole('dialog', { name: 'move top0.txt' })
+    await picker.getByRole('button', { name: 'folder 00' }).and(page.locator(':focus')).waitFor()
+    await page.keyboard.press('ArrowDown')
+    expect(await page.evaluate(() => document.activeElement?.textContent) === 'folder 01', `${engine}: ↓ in the move picker moves to the next folder`)
+    await page.keyboard.press('Escape')
+    await picker.waitFor({ state: 'hidden' })
+    assert.deepEqual(gaps, [], `${engine}: Finder place after a deep link, Back, Space, ← and the move picker`)
+    console.log(`ok ${engine}: deep link, cut columns, Space, → ←, Back scroll and the move picker keep the user's place`)
   } finally { await browser.close() }
 }
