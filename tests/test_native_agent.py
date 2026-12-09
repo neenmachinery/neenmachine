@@ -3,6 +3,7 @@ import inspect
 import json
 import os
 import plistlib
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -14,7 +15,7 @@ from fastapi.testclient import TestClient
 from nm_core.config import data_dir
 from nm_core.manifest import discover
 from nm_core.web import REPO_ROOT
-from nm_platform.agent_zeta import NAME, launch, settings
+from nm_platform.agent_zeta import NAME, launch, ready
 from nm_platform.render import agent_plist
 from nm_svc_agent import mutations, relay
 from nm_svc_agent.app import app
@@ -169,6 +170,10 @@ def test_refuses_hello_without_enforcement(tmp_path):
         peer.enforce = False
         with pytest.raises(Unavailable, match="enforcement"):
             await probe(path)
+        with pytest.raises(ValueError, match="approval enforcement"):
+            await asyncio.to_thread(ready, REPO_ROOT, path)
+        peer.enforce = True
+        await asyncio.to_thread(ready, REPO_ROOT, path)
 
     run_peer(tmp_path, test)
 
@@ -326,7 +331,18 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
         "HOME": "/scratch/data/agent/home",
         "PATH": "/usr/bin:/bin",
     }
-    rules = tomllib.loads(settings(8107)["settings.toml"])
+    rendered = subprocess.run(
+        [sys.executable, "-I", "-m", "nm_svc_agent.provision", "settings", "8107"],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    files = json.loads(rendered.stdout)
+    assert json.loads(files["mcp.json"])["servers"]["nm"]["url"] == (
+        f"http://127.0.0.1:8107{MCP_PATH}"
+    )
+    rules = tomllib.loads(files["settings.toml"])
     assert rules["enforce_approvals"] is True
     assert (
         rules["tools"]

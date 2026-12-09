@@ -13,6 +13,7 @@ from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
+from nm_core.agent import ACCOUNT_PROVIDERS
 from nm_core.backup import create_backup
 from nm_core.config import DEPLOY, data_dir, is_deploy_checkout, load_env, log_dir
 from nm_core.logging import private_log_dir
@@ -189,7 +190,7 @@ def parser() -> argparse.ArgumentParser:
     login = commands.add_parser(
         "agent-login", help="sign in to the private agent account store"
     )
-    login.add_argument("provider", choices=("codex", "claude"))
+    login.add_argument("provider", choices=ACCOUNT_PROVIDERS)
     login.add_argument("--account")
     commands.add_parser(
         "agent-relay-enroll", help="enroll the agent in relay"

@@ -10,6 +10,7 @@ from uuid import UUID
 from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
+from nm_core.agent import socket_path
 from nm_core.config import data_dir
 from nm_core.manifest import discover
 from nm_core.web import REPO_ROOT, install_guard
@@ -17,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from .conversations import Conversations
 from .tools import MCP_PATH, Tools
-from .zeta_client import Engine, Problem, not_found, socket_path
+from .zeta_client import Engine, Problem, not_found
 
 API = "/agent/api"
 

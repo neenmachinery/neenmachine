@@ -8,6 +8,7 @@ import time
 from collections import deque
 from uuid import uuid4
 
+from nm_core.agent import ACCOUNT_PROVIDERS
 from nm_core.db import DatabaseBusy
 
 from .approvals import Approvals
@@ -32,10 +33,6 @@ FEATURES = (
     "served_turn_end",
     "account_list_idle_v1",
 )
-
-
-def socket_path(data):
-    return data / "agent" / "s" / "z"
 
 
 class Unavailable(Exception):
@@ -179,7 +176,6 @@ async def probe(path):
         await client.close()
 
 
-ACCOUNT_PROVIDERS = {"claude": "anthropic", "codex": "codex"}
 DISCONNECTED = (
     Unavailable,
     Rejected,
