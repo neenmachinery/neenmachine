@@ -6,6 +6,10 @@
 // Openers: every dialog opener sits outside the centered dialog (1440) or above the bottom sheet (390), so on the backdrop.
 // The rows cover each opener place: a page header (publish page, add machine), the shell (search, menu), a toolbar (filters).
 // Openers that need data first (row actions, trash, board, viewer) sit in the same places and share the one Dialog rule.
+// A double press on a dialog's primary action sends its write once: the dialog ignores a press while it is closing, and a
+// submit while busy or within a double press. The server answers at once. Two rows per primary action: a fast double
+// press (the second press can land before a mutation's busy state renders), and a second press on the closing dialog.
+// A settled write ends the double press: a quick retry after a failed write acts. A slow server takes no second Enter.
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { chromium, webkit } from 'playwright'
@@ -40,10 +44,98 @@ const openers = [
   { dialog: 'main', path: '/', opener: button('open menu'), phone: true },
   { dialog: 'filter dialog', path: '/tasks', opener: page => page.getByRole('button', { name: /^filters/ }), phone: true },
 ]
+const hex = n => n.toString(16).padStart(32, '0')
+const who = { name: 'dialog', login: null }
+const ticket = { id: hex(2), key: 'ZETA-1', number: 1, title: 'dialog ticket', status: 'todo', priority: 'none', labels: [], comment_count: 0,
+  version: 1, created_at: now, updated_at: now, project: { id: project.id, key: project.key, name: project.name }, arc: null, body: '', links: [],
+  created_by: who, updated_by: who }
+const folder = { id: 'ux-folder', name: 'ux folder', parent_id: null, created_at: now }
+const file = { id: 'ux-file', name: 'ux.txt', kind: 'text', mime: 'text/plain', size: 3, sha256: '0'.repeat(64), created_at: now, folder_id: null,
+  raw_url: '/artifacts/api/files/ux-file/raw', download_url: '/artifacts/api/files/ux-file/raw?download=1' }
+const trashed = { id: hex(3), root_type: 'file', root_id: file.id, name: file.name, kind: 'text', deleted_at: now, path: [], folders: 0, files: 1, size: 3 }
+const published = { id: 'ux-page', title: 'ux page', url: 'https://pages.invalid/ux/', updated_at: now, version: 1, size: 1, file_count: 1,
+  subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null,
+  last_opened_at: null, done_at: null, progress: null, series: null }
+const machine = { id: hex(4), slug: 'laptop', created_at: now, revoked_at: null }
+const enrollment = { id: hex(5), created_at: now, expires_at: '2099-01-01T00:00:00Z' }
+const writeFixtures = {
+  ...fixtures,
+  '/tasks/api/projects/ZETA': project,
+  '/tasks/api/projects/ZETA/arcs': { items: [], total: 0, limit: 50, offset: 0 },
+  '/tasks/api/tickets': { items: [ticket], next_cursor: null, has_more: false },
+  '/tasks/api/tickets/ZETA-1': ticket,
+  '/artifacts/api/files': { folders: [folder], items: [], path: [], total: 0 },
+  '/artifacts/api/files?folder=ux-folder': { folders: [], items: [], path: [folder], total: 0 },
+  '/artifacts/api/files/ux-file': file,
+  '/artifacts/api/trash': { items: [trashed], total: 1 },
+  '/artifacts/api/pages': [published],
+  '/board/api/boards': { items: [], total: 0, limit: 50, offset: 0 },
+  '/board/api/trash': { items: [{ id: hex(8), title: 'ux board', deleted_at: now, purge_at: '2099-01-01T00:00:00Z' }], total: 1, offset: 0 },
+  '/relay/api/admin/machines': { items: [machine], next_cursor: null },
+  '/relay/api/admin/enrollment-tokens': { items: [enrollment], next_cursor: null },
+}
+const html = { name: 'ux.html', mimeType: 'text/html', buffer: Buffer.from('<title>ux</title><p>ux</p>') }
+const click = name => page => page.getByRole('button', { name, exact: true }).click()
+const menu = (trigger, item) => async page => {
+  await trigger(page).click()
+  await page.getByRole('menuitem', { name: item, exact: true }).click()
+}
+const pageActions = item => menu(button('page actions'), item)
+// `open` reaches the dialog, `ready` fills it, `primary` names its primary action, `write` is the one request it sends.
+// `desktop`: the row's opener needs a pointer modifier (shift-click selects a range), so it runs at 1440 only.
+const primaries = [
+  { dialog: 'add machine', path: '/relay?view=machines', open: click('add machine'), ready: dialog => dialog.getByLabel('machine name').fill('desk'),
+    primary: 'create token', write: 'POST /relay/api/admin/enrollment-tokens', reply: { ...enrollment, id: hex(9), token: 'x'.repeat(43) },
+    after: { '/relay/api/admin/enrollment-tokens': { items: [{ ...enrollment, id: hex(9) }, enrollment], next_cursor: null } } },
+  // Relay checks the lists after its write before the dialog closes.
+  { dialog: 'revoke laptop?', path: `/relay?view=machines&id=m-${machine.id}`, open: click('revoke machine…'), primary: 'confirm revoke',
+    write: `DELETE /relay/api/admin/machines/${machine.id}`, reply: { ok: true },
+    after: { '/relay/api/admin/machines': { items: [{ ...machine, revoked_at: now }], next_cursor: null } } },
+  { dialog: 'publish page', path: '/pages', open: click('publish page'), ready: async dialog => {
+    await dialog.locator('input[type=file]').setInputFiles(html)
+    await dialog.getByRole('button', { name: 'continue', exact: true }).click()
+  }, primary: 'publish page', write: 'POST /artifacts/api/pages', reply: published },
+  { dialog: 'replace page', path: '/pages/ux-page', open: pageActions('replace…'), ready: async dialog => {
+    await dialog.locator('input[type=file]').setInputFiles(html)
+  }, primary: 'replace page', write: 'PUT /artifacts/api/pages/ux-page', reply: published },
+  { dialog: 'revoke ux page?', path: '/pages/ux-page', open: pageActions('revoke…'), primary: 'revoke page', write: 'DELETE /artifacts/api/pages/ux-page', reply: null },
+  { dialog: 'save view', path: '/tasks?status=todo', open: menu(page => page.locator('[data-task-view-trigger]'), 'save current filters'),
+    ready: dialog => dialog.getByRole('textbox', { name: 'name' }).fill('ux view'), primary: 'save view', write: 'POST /tasks/api/views',
+    reply: { id: hex(6), name: 'ux view', url: '/tasks?status=todo', filter: {}, version: 1, created_at: now, updated_at: now, created_by: who, updated_by: who } },
+  { dialog: 'edit priority for 1 ticket', path: '/tasks', desktop: true, open: async page => {
+    await page.getByRole('link', { name: /^ZETA-1/ }).click({ modifiers: ['Shift'] })
+    await click('priority')(page)
+  }, ready: async dialog => {
+    await dialog.getByRole('combobox', { name: /priority/ }).click()
+    await dialog.page().getByRole('option', { name: 'high', exact: true }).click()
+  }, primary: 'apply', write: 'PATCH /tasks/api/tickets', reply: { items: [{ outcome: 'updated', key: ticket.key, ticket: { ...ticket, priority: 'high', version: 2 } }] } },
+  { dialog: 'move project ZETA to trash?', path: '/tasks?view=projects&id=ZETA', open: click('move to trash'), primary: 'move ZETA to trash',
+    write: 'DELETE /tasks/api/projects/ZETA', reply: { id: hex(7), root_id: project.id, root_type: 'project', key: 'ZETA', title: project.name,
+      project: { id: project.id, key: 'ZETA', name: project.name }, deleted_at: now, counts: { arcs: 0, tickets: 1, docs: 0 } } },
+  { dialog: 'rename ux folder', path: '/artifacts?folder=ux-folder', open: menu(button('ux folder folder actions'), 'rename'),
+    ready: dialog => dialog.getByLabel('folder name').fill('ux renamed'), primary: 'save', write: 'PATCH /artifacts/api/folders/ux-folder', reply: { ...folder, name: 'ux renamed' } },
+  { dialog: 'move ux.txt', path: '/artifacts/ux-file', open: menu(button('file actions'), 'move to folder'),
+    ready: dialog => dialog.getByRole('button', { name: 'ux folder', exact: true }).click(), primary: 'move to ux folder',
+    write: 'PATCH /artifacts/api/files/ux-file', reply: { ...file, folder_id: folder.id } },
+  { dialog: 'delete ux.txt permanently?', path: `/artifacts?view=trash&id=${trashed.id}`, open: click('delete permanently'), primary: 'delete permanently',
+    write: `DELETE /artifacts/api/trash/${trashed.id}`, reply: {} },
+  { dialog: 'delete ux board permanently?', path: '/board/trash', open: click('delete ux board permanently'), primary: 'delete permanently',
+    write: `DELETE /board/api/trash/${hex(8)}`, reply: {} },
+]
 const rows = [
   ...openers.map(row => ({ ...row, rule: 'double press on opener', run: openerPress })),
   { ...publish, rule: 'double press on advance', run: advancePress },
   { ...publish, rule: 'single backdrop press', run: backdropPress },
+  ...primaries.map(row => ({ ...row, data: writeFixtures, rule: 'double press on primary: 1 write', run: primaryPress })),
+  ...primaries.map(row => ({ ...row, data: writeFixtures, rule: 'second press as it closes: 1 write', closing: true, run: primaryPress })),
+  // A failed write ends the double press: a quick retry sends it again.
+  ...primaries.filter(row => ['save view', 'add machine'].includes(row.dialog))
+    .map(row => ({ ...row, data: writeFixtures, fail: true, rule: 'retry 300 ms after a failed write: 2 writes', run: retryPress })),
+  // A slow server: a second Enter while the write is out sends nothing.
+  { ...primaries.find(row => row.dialog === 'save view'), data: writeFixtures, hold: 1000, rule: 'Enter twice, slow server: 1 write', run: enterTwice },
+  // WebKit does not focus a button on a mouse press: an opener that skips openDialog gets focus back nowhere near it.
+  { dialog: 'delete ux.txt permanently?', path: `/artifacts?view=trash&id=${trashed.id}`, opener: button('delete permanently'), data: writeFixtures,
+    desktop: true, rule: 'Escape returns focus to the opener', run: escapeToOpener },
 ]
 
 const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url)), preview: { host: '127.0.0.1', port: 0 } })
@@ -59,9 +151,20 @@ try {
           if ((row.phone && !touch) || (row.desktop && touch)) continue
           const context = await browser.newContext({ viewport: { width, height: touch ? 844 : 900 }, hasTouch: touch, isMobile: touch && engine === chromium, serviceWorkers: 'block' })
           context.setDefaultTimeout(5000)
-          await context.route('**/api/**', route => route.request().method() === 'GET'
-            ? route.fulfill({ json: fixtures[new URL(route.request().url()).pathname] ?? { services: [] } }) : route.abort())
+          const writes = []
+          await context.route('**/api/**', async route => {
+            const request = route.request()
+            const url = new URL(request.url())
+            if (request.method() === 'GET') return route.fulfill({ json: read(row, url, writes.length > 0) ?? { services: [] } })
+            // The reader marks a page opened; that is not the dialog's write.
+            if (request.postData() === '{"opened":true}') return route.fulfill({ json: published })
+            writes.push(`${request.method()} ${url.pathname}`)
+            if (row.fail && writes.length === 1) return route.fulfill({ status: 503, json: { detail: 'unavailable' } })
+            if (row.hold) await new Promise(resolve => setTimeout(resolve, row.hold))
+            return `${request.method()} ${url.pathname}` === row.write ? route.fulfill({ json: row.reply }) : route.abort()
+          })
           const page = await context.newPage()
+          page.writes = writes
           const actual = await row.run(page, row, touch).catch(error => `error: ${error.message.split('\n')[0]}`)
           results.push({ case: `${engine.name()} ${width}${touch ? ' touch' : ''}`, dialog: row.dialog, rule: row.rule, actual, ok: actual === 'ok' })
           await context.close()
@@ -75,7 +178,12 @@ try {
   console.table(results)
   await server.close()
 }
-assert.deepEqual(results.filter(({ ok }) => !ok), [], 'a double press keeps the dialog open; a single backdrop press closes it')
+assert.deepEqual(results.filter(({ ok }) => !ok), [], 'a double press keeps the dialog open and writes once; a single backdrop press closes it')
+
+// `data`: the row's GET fixtures (default `fixtures`); `after`: what it lists once its write is done.
+function read({ data = fixtures, after }, url, written) {
+  return (written && after?.[url.pathname]) || (data[`${url.pathname}?folder=${url.searchParams.get('folder')}`] ?? data[url.pathname])
+}
 
 function dialogOf(page, row) {
   return row.dialog === 'filter dialog' ? page.locator('.dialog[data-open]') : page.getByRole('dialog', { name: row.dialog, exact: true })
@@ -132,8 +240,80 @@ async function advancePress(page, row, touch) {
   await press(page, touch, box.x + box.width / 2, box.y + box.height / 2, 2)
   // Base UI closes after its exit transition: wait past it before reading the state.
   await page.waitForTimeout(400)
+  if (page.writes.length) return `writes: ${page.writes.join(', ')}`
   if (!await dialog.isVisible()) return 'dialog closed'
   return await dialog.getByRole('heading', { name: row.advanced, exact: true }).isVisible() ? 'ok' : 'dialog did not advance'
+}
+
+async function primaryPress(page, row, touch) {
+  const dialog = await primaryOpen(page, row)
+  const box = await boxOf(page, dialog.getByRole('button', { name: row.primary, exact: true }))
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
+  if (row.closing) {
+    // The server answers at once: the second press of the double press lands on the closing dialog.
+    const start = Date.now()
+    await press(page, touch, x, y, 1)
+    await page.waitForFunction(() => document.querySelector('.dialog[data-ending-style]'), null, { polling: 'raf', timeout: 2000 })
+    if (touch) await page.touchscreen.tap(x, y)
+    else await page.mouse.click(x, y, { clickCount: 2 })
+    if (Date.now() - start >= doublePress) return 'not a double press: the dialog closed too late'
+  } else await press(page, touch, x, y, 2)
+  await page.waitForTimeout(800)
+  return writesAre(page, row, 1)
+}
+
+async function primaryOpen(page, row) {
+  await page.goto(base + row.path)
+  await row.open(page)
+  const dialog = page.getByRole('dialog', { name: row.dialog, exact: true })
+  await dialog.waitFor()
+  await dialog.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)))
+  await row.ready?.(dialog)
+  // Past the window of any earlier press, so only the presses under test count.
+  await page.waitForTimeout(doublePress + 100)
+  return dialog
+}
+
+function writesAre(page, row, count) {
+  return page.writes.length === count && page.writes.every(write => write === row.write) ? 'ok' : `writes: ${page.writes.join(', ') || 'none'}`
+}
+
+async function retryPress(page, row, touch) {
+  const dialog = await primaryOpen(page, row)
+  const box = await boxOf(page, dialog.getByRole('button', { name: row.primary, exact: true }))
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
+  const start = Date.now()
+  await press(page, touch, x, y, 1)
+  await dialog.getByRole('alert').filter({ hasText: /\S/ }).waitFor({ timeout: 2000 })
+  await page.waitForTimeout(Math.max(0, 300 - (Date.now() - start)))
+  // Within the OS double-click time, so a mouse press counts as the second click.
+  if (touch) await page.touchscreen.tap(x, y)
+  else await page.mouse.click(x, y, { clickCount: 2 })
+  if (Date.now() - start >= doublePress) return 'not a quick retry: the error showed too late'
+  await page.waitForTimeout(800)
+  return writesAre(page, row, 2)
+}
+
+async function enterTwice(page, row) {
+  const dialog = await primaryOpen(page, row)
+  await dialog.getByRole('textbox', { name: 'name' }).focus()
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(80)
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(row.hold + 800)
+  return writesAre(page, row, 1)
+}
+
+async function escapeToOpener(page, row) {
+  await page.goto(base + row.path)
+  const opener = row.opener(page)
+  await opener.click()
+  const dialog = page.getByRole('dialog', { name: row.dialog, exact: true })
+  await dialog.waitFor()
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'hidden' })
+  return await opener.evaluate(node => node === document.activeElement) ? 'ok'
+    : `focus on ${await page.evaluate(() => (document.activeElement?.textContent?.trim() || document.activeElement?.tagName)?.slice(0, 40))}`
 }
 
 async function backdropPress(page, row, touch) {
