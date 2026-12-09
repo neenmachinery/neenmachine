@@ -90,7 +90,9 @@ def parser():
                 if resource in {"arc", "doc"}:
                     p.add_argument("project", metavar="PROJECT")
                     if resource == "arc":
-                        p.add_argument("--status", choices=ARC_STATUSES, action="append")
+                        p.add_argument(
+                            "--status", choices=ARC_STATUSES, action="append"
+                        )
                 elif resource == "project":
                     p.add_argument(
                         "--all", action="store_true", help="include archived"
@@ -136,7 +138,12 @@ def parser():
                     p.add_argument("--priority", choices=PRIORITIES)
                     flags = {
                         "create": ("label", "link"),
-                        "edit": ("add-label", "remove-label", "add-link", "remove-link"),
+                        "edit": (
+                            "add-label",
+                            "remove-label",
+                            "add-link",
+                            "remove-link",
+                        ),
                         "bulk-edit": ("add-label", "remove-label"),
                     }[action]
                     for flag in flags:
@@ -510,7 +517,10 @@ def execute(args, config):
         return {"purged": identifier}
 
     if action == "bulk-edit":
-        for key, field in (("add_label", "add_labels"), ("remove_label", "remove_labels")):
+        for key, field in (
+            ("add_label", "add_labels"),
+            ("remove_label", "remove_labels"),
+        ):
             if key in values:
                 options[field] = [label.strip() for label in values[key]]
         if not options:
@@ -607,7 +617,9 @@ def human(args, result):
     if args.action == "comment":
         return comment_line(result["comment"])
     if args.action == "bulk-edit":
-        return "\n".join(f"{item['key']}  {item['outcome']}" for item in result["items"])
+        return "\n".join(
+            f"{item['key']}  {item['outcome']}" for item in result["items"]
+        )
     if args.action == "comments":
         return "\n".join(map(comment_line, result["items"])) or "no comments"
     if args.action == "list":
@@ -638,7 +650,9 @@ def human(args, result):
         else:
             fields = LIST_COLUMNS[args.resource]
             rows = [tuple(field.upper() for field in fields)]
-            rows.extend(tuple(str(item[key]) for key in fields) for item in result["items"])
+            rows.extend(
+                tuple(str(item[key]) for key in fields) for item in result["items"]
+            )
         widths = [max(map(len, column)) for column in zip(*rows)]
         table = "\n".join(
             "  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip()

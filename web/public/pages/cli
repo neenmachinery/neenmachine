@@ -119,7 +119,10 @@ def parser():
         sub.add_parser(name).add_argument("id", metavar="ID")
     p = sub.add_parser("publish")
     p.add_argument("path", metavar="PATH")
-    p.add_argument("--title", help="default: page.json title, else the index.html <title>, else the file name")
+    p.add_argument(
+        "--title",
+        help="default: page.json title, else the index.html <title>, else the file name",
+    )
     p = sub.add_parser("update")
     p.add_argument("id", metavar="ID")
     p.add_argument("path", metavar="PATH")
@@ -678,7 +681,10 @@ def check_bundle(files, problems=()):
     problems = list(problems)
     if "index.html" not in files:
         problems.append(("error", "", "no root index.html; add one at the bundle root"))
-    elif files["index.html"].size < MAX_MANIFEST_BYTES and not files["index.html"].read().strip():
+    elif (
+        files["index.html"].size < MAX_MANIFEST_BYTES
+        and not files["index.html"].read().strip()
+    ):
         problems.append(("error", "index.html", EMPTY_INDEX))
     if len(files) > MAX_FILES:
         problems.append(

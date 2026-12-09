@@ -3,7 +3,7 @@
 
 import sys
 
-if sys.version_info < (3, 11):
+if sys.version_info < (3, 11):  # noqa: UP036 - runtime guard for older interpreters
     sys.exit("nm-sync: needs Python 3.11 or newer. fix: run it with a newer python3.")
 
 import argparse
@@ -44,33 +44,74 @@ FREE_AFTER_DAYS = 14
 # A clean, pushed worktree is removed only after this many idle days.
 WORKTREE_AFTER_DAYS = 7
 # Heavy or rebuildable data, matched case-insensitively against every path segment.
-EXCLUDED = (
-    "node_modules .venv venv __pycache__ .git .hg .pytest_cache .mypy_cache"
-    " .ruff_cache .cache *cache* .worktrees dist build target .next browsers vm"
-    " *.app *.framework .trash *.img *.iso *.dmg *.qcow2 *.vmdk *.ipsw *.tart*"
-    " .ds_store *.sock *.lock"
-).split()
+EXCLUDED = [
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".git",
+    ".hg",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".cache",
+    "*cache*",
+    ".worktrees",
+    "dist",
+    "build",
+    "target",
+    ".next",
+    "browsers",
+    "vm",
+    "*.app",
+    "*.framework",
+    ".trash",
+    "*.img",
+    "*.iso",
+    "*.dmg",
+    "*.qcow2",
+    "*.vmdk",
+    "*.ipsw",
+    "*.tart*",
+    ".ds_store",
+    "*.sock",
+    "*.lock",
+]
 SECRET_NAMES = [
-    *(
-        ".env .env.* *.pem *.key *.p12 *.pfx *.keychain* *.kdbx id_rsa* id_ecdsa*"
-        " id_ed25519* .netrc .npmrc .pypirc .ghtoken *token* *secret* *credential*"
-        " *password* auth.json cookies*"
-    ).split(),
+    *[
+        ".env",
+        ".env.*",
+        "*.pem",
+        "*.key",
+        "*.p12",
+        "*.pfx",
+        "*.keychain*",
+        "*.kdbx",
+        "id_rsa*",
+        "id_ecdsa*",
+        "id_ed25519*",
+        ".netrc",
+        ".npmrc",
+        ".pypirc",
+        ".ghtoken",
+        "*token*",
+        "*secret*",
+        "*credential*",
+        "*password*",
+        "auth.json",
+        "cookies*",
+    ],
     "login data",
 ]
 SECRET_CONTENT = re.compile(
-    "|".join(
-        (
-            r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
-            r"gh[pousr]_[A-Za-z0-9]{36}",
-            r"github_pat_[A-Za-z0-9_]{20,}",
-            r"sk-ant-[A-Za-z0-9_-]{20,}",
-            r"sk-[A-Za-z0-9]{32,}",
-            r"AKIA[0-9A-Z]{16}",
-            r"xox[abprs]-[A-Za-z0-9-]{10,}",
-            r"AIza[0-9A-Za-z_-]{35}",
-        )
-    )
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----"
+    r"|gh[pousr]_[A-Za-z0-9]{36}"
+    r"|github_pat_[A-Za-z0-9_]{20,}"
+    r"|sk-ant-[A-Za-z0-9_-]{20,}"
+    r"|sk-[A-Za-z0-9]{32,}"
+    r"|AKIA[0-9A-Z]{16}"
+    r"|xox[abprs]-[A-Za-z0-9-]{10,}"
+    r"|AIza[0-9A-Za-z_-]{35}"
 )
 SLASHES = "/\\／∕⁄⧸＼﹨∖⧵"  # every character the server's sanitize_name splits on
 SCHEMA = """
@@ -1012,7 +1053,9 @@ def install(args):
 def launchctl(*args):
     """Return the launchctl exit code."""
     try:
-        return subprocess.run(["launchctl", *args], capture_output=True).returncode
+        return subprocess.run(
+            ["launchctl", *args], check=False, capture_output=True
+        ).returncode
     except OSError:
         raise Failure(
             2, "no_launchctl", "cannot run launchctl.", "install on macOS."
@@ -1237,8 +1280,10 @@ def status():
 
 def human_totals(verb, totals):
     return [
-        f"{verb} {sum(u['files'] for u in totals.values())} files"
-        f" ({sum(u['bytes'] for u in totals.values())} bytes)",
+        (
+            f"{verb} {sum(u['files'] for u in totals.values())} files"
+            f" ({sum(u['bytes'] for u in totals.values())} bytes)"
+        ),
         *(f"  {u['files']:>7} {u['bytes']:>13}  {name}" for name, u in totals.items()),
     ]
 
@@ -1249,16 +1294,20 @@ def human_report(report):
         *human_totals("would upload" if dry else "uploaded", report["upload"]),
         *human_totals("would free" if dry else "freed", report["free"]),
         *(f"  kept {k['reason']}: {k['path']}" for k in report["kept"]),
-        f"unchanged {report['unchanged']}, reconciled {report['reconciled']},"
-        f" replaced {report['replaced']}, skipped {len(report['skipped'])},"
-        f" failed {len(report['failed'])}",
+        (
+            f"unchanged {report['unchanged']}, reconciled {report['reconciled']},"
+            f" replaced {report['replaced']}, skipped {len(report['skipped'])},"
+            f" failed {len(report['failed'])}"
+        ),
         *(f"  skipped {s['reason']}: {s['path']}" for s in report["skipped"]),
         *(f"  failed {f['error']}: {f['path']}" for f in report["failed"]),
     ]
     removed, kept = report["worktrees"]["removed"], report["worktrees"]["kept"]
     lines += [
-        f"{'would remove' if dry else 'removed'} {len(removed)} worktrees"
-        f" ({sum(w['bytes'] or 0 for w in removed)} bytes), kept {len(kept)}",
+        (
+            f"{'would remove' if dry else 'removed'} {len(removed)} worktrees"
+            f" ({sum(w['bytes'] or 0 for w in removed)} bytes), kept {len(kept)}"
+        ),
         *(f"  {w['bytes']!s:>13}  {w['path']}" for w in removed),
         *(f"  kept {w['rule']}: {w['path']}" for w in kept),
     ]
