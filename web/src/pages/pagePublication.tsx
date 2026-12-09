@@ -72,7 +72,9 @@ export function Publication({ command, onClose, onSaved }: {
   // The draft owns what the source field shows: every draft change the field did not make (a kind switch, discard,
   // apply saved draft) goes through `replaceDraft`, which remounts the field from the new draft, ready.
   const [generation, setGeneration] = useState(0)
-  function replaceDraft(apply: () => void) {
+  const focusSource = useRef(false)
+  function replaceDraft(apply: () => void, focus = false) {
+    focusSource.current = focus
     setFile(undefined)
     setSourceNamed(true)
     write.reset()
@@ -85,10 +87,13 @@ export function Publication({ command, onClose, onSaved }: {
   const leaving = useRef(false)
   const lastStep = useRef(step)
   // The title step starts in its one field (Enter publishes with the default); back to the source starts at its heading.
+  // Discard and apply saved draft remove their own button: the replaced draft starts at its source field.
   useEffect(() => {
-    if (step !== lastStep.current) (step === 2 ? titleField : stage).current?.focus()
+    if (focusSource.current) (stage.current?.parentElement?.querySelector<HTMLElement>('.publication-picker :is(input, button), .publication-drop') ?? stage.current)?.focus()
+    else if (step !== lastStep.current) (step === 2 ? titleField : stage).current?.focus()
+    focusSource.current = false
     lastStep.current = step
-  }, [step])
+  }, [step, generation])
 
   const label = replace ? 'replace page' : 'publish page'
   const sourceReady = draft.kind === 'upload' ? !!file : !!draft.source && sourceNamed
@@ -150,7 +155,7 @@ export function Publication({ command, onClose, onSaved }: {
         {stale ? <div className="publication-review">
           <p>draft saved <Time iso={new Date(draft.savedAt).toISOString()} />. its server version differs from the current page.</p>
           <p>draft source: <strong>{draft.name}</strong>. current published page: <strong>{server?.title ?? replace?.title}</strong>.</p>
-          <button type="button" className="button" onClick={() => replaceDraft(() => edit({}))}>apply saved draft</button>
+          <button type="button" className="button" onClick={() => replaceDraft(() => edit({}), true)}>apply saved draft</button>
         </div> : <fieldset disabled={write.isPending} className="publication-stage">
           <h3 ref={stage} tabIndex={-1}>{step === 1 ? 'choose the source' : 'name the page'}</h3>
           {step === 1 && <RadioGroup label="source kind" value={draft.kind} options={sourceKinds} onValueChange={value => {
@@ -178,9 +183,9 @@ export function Publication({ command, onClose, onSaved }: {
         <div className="actions">
           {cancel}
           {step === 2 && !stale && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => edit({ step: 1 })}>back</button>}
-          {dirty && !stale && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => replaceDraft(() => clear(true))}>discard draft</button>}
+          {dirty && !stale && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => replaceDraft(() => clear(true), true)}>discard draft</button>}
           {/* A refused source stays refused: choose another before trying again. */}
-          {!stale && <button ref={actsIfEnabledAtPress} type="submit" className="button primary" disabled={blocked || !sourceReady || (step === 1 && sourceError)}>
+          {!stale && <button ref={actsOnOnePress} type="submit" className="button primary" disabled={blocked || !sourceReady || (step === 1 && sourceError)}>
             {write.isPending ? replace ? 'replacing…' : 'publishing…' : step === 1 && !replace ? 'continue' : label}
           </button>}
         </div>
@@ -196,14 +201,31 @@ export function Publication({ command, onClose, onSaved }: {
   </>
 }
 
-// A pointer press acts only if the button was enabled when the press began. A press on a disabled button closes the
-// source list and blurs the field, which names the pick again and enables the button before the click lands on it.
-// The window capture listener runs before the list's own outside-press handler; a keyboard click (detail 0) has no press.
-function actsIfEnabledAtPress(button: HTMLButtonElement | null) {
+// One press rule for the submit button: a pointer press acts only if it began on this button while enabled, and is not
+// the second press of a double press. A press on the disabled button does nothing at all: it keeps focus in the source
+// field and its list open, so nothing names the pick again and enables the button mid-press. The button is continue,
+// then publish page in the same place, so the second tap of a quick double tap on continue would publish at once.
+// The window capture listener runs before the list's outside-press handler; a keyboard click (detail 0) has no press.
+const doublePress = 300
+function actsOnOnePress(button: HTMLButtonElement | null) {
   if (!button) return
-  let enabled = false
-  const down = (event: PointerEvent) => { if (event.target instanceof Node && button.contains(event.target)) enabled = !button.disabled }
-  const click = (event: MouseEvent) => { if (event.detail && !enabled) event.preventDefault() }
+  let pressed = false
+  let acted = -Infinity
+  const down = (event: PointerEvent) => {
+    // A double press is two presses in a row on this button.
+    if (!(event.target instanceof Node && button.contains(event.target))) return void (acted = -Infinity)
+    if (button.disabled) {
+      event.preventDefault()
+      event.stopPropagation()
+    }
+    pressed = !button.disabled && event.timeStamp - acted >= doublePress
+  }
+  const click = (event: MouseEvent) => {
+    if (!event.detail) return
+    if (pressed) acted = event.timeStamp
+    else event.preventDefault()
+    pressed = false
+  }
   window.addEventListener('pointerdown', down, true)
   button.addEventListener('click', click)
   return () => {
