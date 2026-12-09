@@ -1210,6 +1210,9 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   color: var(--muted); font-size: 11px; font-weight: 500; line-height: 18px; text-decoration: none; white-space: nowrap;
 }
 .cell.tasks-tag { flex: none; margin-right: 8px; }
+/* A detail tag (arc title, label) wraps inside the panel instead of running past its edge. */
+.tasks-controls .tasks-tag { max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere; white-space: normal; }
+@media (hover: hover) and (pointer: fine) { a.tasks-tag:hover { background: var(--bg-hover); border-color: var(--line-strong); color: var(--fg); } }
 .tasks-tickets .row {
   grid-template-columns: minmax(0, 3fr) repeat(2, minmax(0, 1fr)) 4rem minmax(0, 1fr) 10.5rem;
   box-sizing: border-box;
@@ -1217,7 +1220,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   min-height: 36px;
 }
 .tasks-tickets .row > :is(a, .list-select-row) { min-height: 35px; padding-right: 0; }
-.tasks-tickets .tasks-key { width: 6.5rem; font-variant-numeric: tabular-nums; }
+.tasks-tickets .row .tasks-key { width: 6.5rem; font-variant-numeric: tabular-nums; }
 .tasks-ticket-scope, .tasks-ticket-state { display: contents; }
 .tasks-ticket-dot, .tasks-ticket-status { display: none; }
 .tasks-tickets .cell { text-align: start; }
@@ -1236,7 +1239,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 @container (max-width: 700px) {
   .tasks-tickets .row { grid: auto auto / minmax(0, 1fr) auto; gap: 2px 8px; padding: 0 var(--gutter) 6px; min-height: var(--target); }
   .tasks-tickets .row > :is(a, .list-select-row) { grid-column: 1 / -1; min-height: 0; padding: 0; }
-  .tasks-tickets .tasks-key { width: auto; }
+  .tasks-tickets .row .tasks-key { width: auto; }
   .tasks-ticket-scope, .tasks-ticket-state { display: flex; align-items: center; gap: 4px; min-width: 0; }
   .tasks-ticket-dot, .tasks-ticket-status { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; }
   .tasks-ticket-state { gap: 8px; }
@@ -1248,7 +1251,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   @container (max-width: 700px) {
     .tasks-tickets .list-detail.open .row { grid: auto / minmax(0, 1fr) 5rem 13rem; gap: 0 8px; padding: 0; min-height: 36px; }
     .tasks-tickets .list-detail.open .row > :is(a, .list-select-row) { grid-column: auto; min-height: 35px; padding: 0 0 0 var(--gutter); }
-    .tasks-tickets .list-detail.open .tasks-key { width: 6.5rem; }
+    .tasks-tickets .list-detail.open .row .tasks-key { width: 6.5rem; }
     .tasks-tickets .list-detail.open :is(.tasks-ticket-scope, .tasks-ticket-dot, .tasks-ticket-status) { display: none; }
     .tasks-tickets .list-detail.open .tasks-ticket-state { display: contents; }
     .tasks-tickets .list-detail.open .cell.time { display: block; }
@@ -1261,7 +1264,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   @container (max-width: 300px) {
     .tasks-tickets .list-detail.open .row { grid-template-columns: minmax(0, 1fr); }
     .tasks-tickets .list-detail.open .tasks-priority { display: none; }
-    .tasks-tickets .list-detail.open .tasks-key { width: auto; }
+    .tasks-tickets .list-detail.open .row .tasks-key { width: auto; }
   }
 }
 @media (max-width: 700px), (any-pointer: coarse) {
@@ -1322,10 +1325,10 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   /* The header line grows to the link's 44px target so no neighbour covers it. */
   .tasks-panel .event-kind a { display: inline-flex; min-width: var(--target); min-height: var(--target); align-items: center; }
   .tasks-panel .event-kind a:focus-visible { outline-offset: -2px; }
-  /* Tag targets match the 44px pickers on their row; the visible chip stays 20px tall. */
-  .tasks-controls .tasks-tag { position: relative; display: inline-flex; box-sizing: border-box; min-height: var(--target); align-items: center; border-color: transparent; }
+  /* Tag targets match the 44px pickers on their row; the visible chip is 20px tall per text line. */
+  .tasks-controls .tasks-tag { position: relative; padding-block: calc((var(--target) - 20px) / 2); border-color: transparent; }
   .tasks-controls .tasks-tag::before {
-    position: absolute; inset: 12px 0; border: 1px solid var(--line-control); border-radius: 3px; content: ''; pointer-events: none;
+    position: absolute; inset: calc((var(--target) - 20px) / 2 - 1px) 0; border: 1px solid var(--line-control); border-radius: 3px; content: ''; pointer-events: none;
   }
 }
 .tasks-preview { min-height: 8rem; padding: 0 12px; border: 1px solid var(--line-control); border-radius: 4px; }
