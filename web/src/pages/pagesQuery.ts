@@ -1,8 +1,8 @@
-import { onlineManager, queryOptions, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { keepPreviousData, onlineManager, queryOptions, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { isWriteRefusal, UnknownWrite } from '../api'
 import { ArtifactRefusal } from './artifactCommands'
 import { useArtifactsOnline } from './artifactsQuery'
-import { listPages, publishPage, revokePage, setPageState, type PageSource, type PageStateChange, type PublishedPage } from './pagesApi'
+import { listPages, publishPage, searchPages, revokePage, setPageState, type PageSource, type PageStateChange, type PublishedPage } from './pagesApi'
 
 const pages = queryOptions({
   queryKey: ['pages'],
@@ -12,6 +12,13 @@ const pages = queryOptions({
   retry: false,
   refetchOnWindowFocus: 'always',
   refetchOnReconnect: 'always',
+})
+
+// The text search for the URL q, from 2 characters. Its own key root: the list's cancel and refresh must not reach it.
+// The last answer stays shown while the next q loads; a newer q's answer always wins.
+export const usePageSearch = (q: string) => useQuery({
+  queryKey: ['pages-search', q.trim()], queryFn: ({ signal }) => searchPages(q.trim(), signal), enabled: q.trim().length >= 2,
+  staleTime: 15_000, retry: false, placeholderData: keepPreviousData,
 })
 
 export const pagesOffline = 'offline. reconnect to publish, replace, or revoke a page.'

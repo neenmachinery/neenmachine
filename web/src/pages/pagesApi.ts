@@ -61,6 +61,22 @@ export async function listPages(signal: AbortSignal) {
   return pageList(await readJson<unknown[]>(await fetch(`${api}/pages`, { signal, cache: 'no-store' }), Array.isArray))
 }
 
+// A text search hit: where it matched (`at`, the caption group's start in seconds; null for any other text) and a plain
+// text snippet, cut into parts, with `hit` on the matched words. Never HTML.
+export type PageMatch = { at: number | null; snippet: { text: string; hit: boolean }[] }
+export type PageHit = PublishedPage & { match: PageMatch }
+
+const isMatch = (value: unknown): value is PageMatch => plainObject(value) && exactKeys(value, ['at', 'snippet']) &&
+  (value.at === null || (typeof value.at === 'number' && Number.isFinite(value.at) && value.at >= 0)) &&
+  Array.isArray(value.snippet) && value.snippet.every(part => plainObject(part) && exactKeys(part, ['text', 'hit']) &&
+    typeof part.text === 'string' && typeof part.hit === 'boolean')
+
+// The best text matches for q, best first.
+export async function searchPages(q: string, signal: AbortSignal) {
+  const body = await readJson<unknown[]>(await fetch(`${api}/pages?${new URLSearchParams({ q })}`, { signal, cache: 'no-store' }), Array.isArray)
+  return body.filter((page: any): page is PageHit => isMatch(page?.match) && isPage(page))
+}
+
 export const pageLink = (id: string) => `/pages/${encodeURIComponent(id)}`
 
 export type PageSource = FormData | { kind: SourceKind; id: string; title?: string }

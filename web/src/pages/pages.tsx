@@ -8,8 +8,8 @@ import { Button, focusLanding, Glyph, holdsFocus, ignoreHotkey, PageHeader, Sear
 import { continueShelf, type FilterChoice, pageFilters, seriesShelf } from './pageFilters'
 import { Publication } from './pagePublication'
 import { keptPublication } from './publicationDraft'
-import { pageLink, type PublishedPage } from './pagesApi'
-import { pagesOffline, readerState, usePages, type LibraryState } from './pagesQuery'
+import { pageLink, type PageMatch, type PublishedPage } from './pagesApi'
+import { pagesOffline, readerState, usePages, usePageSearch, type LibraryState } from './pagesQuery'
 // The reader's styles come with the library, so a tap before the idle prefetch finishes does not wait on them.
 import './pageReader.css'
 
@@ -24,14 +24,24 @@ type View = 'cards' | 'list'
 const viewKey = 'nm:pages:view'
 const navKeys = ['j', 'k', 'ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight']
 
-// "4:05" or "1:02:09" for a video, "8 min read" for a text page.
+// "4:05", or "1:02:09" from an hour.
+function clock(seconds: number) {
+  const [h, m, s] = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, Math.floor(seconds % 60)]
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return h ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`
+}
+
+// The video's length, or "8 min read" for a text page.
 function length({ duration_sec: seconds, reading_time_min: minutes }: PublishedPage) {
-  if (seconds !== null) {
-    const [h, m, s] = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
-    const pad = (n: number) => String(n).padStart(2, '0')
-    return h ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`
-  }
+  if (seconds !== null) return clock(seconds)
   return minutes === null ? null : `${minutes} min read`
+}
+
+// Why a page matched in its text: the server's plain text parts as text nodes, the matched words marked, and the
+// caption's time for a caption hit (the page opens at its start; it does not seek).
+function Snippet({ match }: { match: PageMatch }) {
+  return <span className="page-snippet">{match.at !== null && <span className="page-snippet-at">caption {clock(match.at)}</span>}
+    {match.snippet.map((part, at) => part.hit ? <mark key={at}>{part.text}</mark> : part.text)}</span>
 }
 
 function Cover({ page }: { page: PublishedPage }) {
@@ -85,6 +95,16 @@ export function Component() {
   const library = query.data ?? []
   const filterParams = { query: search, kind: params.get('kind') ?? '', tag: params.get('tag') ?? '', status: params.get('status') ?? '' }
   const { items, kind, tag, status, kinds, tagMenu, statusMenu } = pageFilters(library, filterParams)
+  // The server's text search runs on the URL q (the box, 250 ms later). Its hits show under the local results, never
+  // among them: only pages the local search did not find that pass the other filters, as the library has them.
+  const text = usePageSearch(params.get('q') ?? '')
+  const local = new Set(items.map(page => page.id))
+  const filtered = new Map(pageFilters(library, { ...filterParams, query: '' }).items.map(page => [page.id, page]))
+  const textOn = text.isEnabled && !!library.length
+  const hits = textOn ? (text.data ?? []).flatMap(hit => !local.has(hit.id) && filtered.has(hit.id) ? [{ page: filtered.get(hit.id)!, match: hit.match }] : []) : []
+  // Until the answer for this q is in, `no pages match` would be a guess.
+  const textWaits = textOn && online && !text.isError && (text.isPending || text.isPlaceholderData)
+  const found = items.length + hits.length
 
   const narrowed = !!(search.trim() || kind || tag || status)
   // Continue shows on the whole library only: a search or filter result is the list itself.
@@ -145,7 +165,7 @@ export function Component() {
         : ignoreHotkey(event) || !!target.closest?.('.pages-toolbar')) return
       const rows = [...list.current?.querySelectorAll<HTMLElement>('a[data-id]') ?? []]
       if (!rows.length) return
-      const grid = !!list.current?.querySelector(':scope > .page-cards')
+      const grid = !!list.current?.querySelector(':scope > .page-cards, :scope > .pages-text > .page-cards')
       const columns = grid ? rows.filter(row => row.offsetTop === rows[0].offsetTop).length : 1
       const step = ({ j: 1, k: -1, ArrowDown: columns, ArrowUp: -columns, ...(grid && { ArrowRight: 1, ArrowLeft: -1 }) } as Record<string, number>)[event.key]
       if (!step) return
@@ -172,6 +192,24 @@ export function Component() {
     return shown ? undefined : 'filters cleared to show it.'
   }
   const open = (page: PublishedPage) => ({ to: pageLink(page.id), 'data-id': page.id, onClick: (event: MouseEvent<HTMLAnchorElement>) => read(event, page.id) })
+  // The library's pages as cards or rows; a text hit shows its snippet in place of the subtitle.
+  const results = (shown: { page: PublishedPage; match?: PageMatch }[]) => view === 'cards'
+    ? <ul className="page-cards">{shown.map(({ page, match }) => <li key={page.id}>
+      <Link {...open(page)} className="page-card">
+        <Cover key={page.cover_url} page={page} />
+        <span className="page-card-title" title={page.title}>{page.title}</span>
+        {match ? <Snippet match={match} /> : page.subtitle && <span className="page-card-subtitle">{page.subtitle}</span>}
+        <Meta page={page} part={parts.get(page.id)} />
+        {!!page.tags.length && <span className="page-tags">{page.tags.slice(0, 3).map(value => <span key={value} className="page-tag" title={value}>{value}</span>)}
+          {page.tags.length > 3 && <span className="page-tag-more">+{page.tags.length - 3}</span>}</span>}
+      </Link>
+    </li>)}</ul>
+    : <ul className="rows page-rows">{shown.map(({ page, match }) => <li key={page.id} className="row">
+      <Link {...open(page)}><Glyph name={page.kind ?? 'page'} />{match
+        ? <span className="row-text"><span className="row-title" title={page.title}>{page.title}</span><Snippet match={match} /></span>
+        : <><span className="row-title" title={page.title}>{page.title}</span>{page.subtitle && <span className="page-row-subtitle">{page.subtitle}</span>}</>}</Link>
+      <Meta page={page} part={parts.get(page.id)} />
+    </li>)}</ul>
   return <main className="pages">
     <title>pages · neenmachine</title>
     <PageHeader title="pages" focusable>{(!query.data || query.data.length > 0) && publishButton}</PageHeader>
@@ -180,7 +218,7 @@ export function Component() {
         {(!!library.length || query.isPending) && <div className="pages-toolbar-row">
           <SearchField label="search pages" placeholder="search pages…" value={search} onChange={setSearch} />
           {/* While a search or filter narrows the library, a quiet count beside the search; in the row, so the list does not move. */}
-          <p className="pages-count" role="status">{narrowed && !!items.length && `${items.length} ${items.length === 1 ? 'page' : 'pages'}`}</p>
+          <p className="pages-count" role="status">{narrowed && !!found && `${found} ${found === 1 ? 'page' : 'pages'}`}</p>
           <Segmented label="show pages as" name="pages-view" value={view} onChange={showView}
             options={[{ value: 'cards', label: 'cards' }, { value: 'list', label: 'list' }]} />
         </div>}
@@ -221,22 +259,16 @@ export function Component() {
         })}</ul>
       </section>}
       {shelved && !!items.length && <h2 className="pages-all-title">all pages</h2>}
-      {!!items.length && (view === 'cards'
-        ? <ul className="page-cards">{items.map(page => <li key={page.id}>
-          <Link {...open(page)} className="page-card">
-            <Cover key={page.cover_url} page={page} />
-            <span className="page-card-title" title={page.title}>{page.title}</span>
-            {page.subtitle && <span className="page-card-subtitle">{page.subtitle}</span>}
-            <Meta page={page} part={parts.get(page.id)} />
-            {!!page.tags.length && <span className="page-tags">{page.tags.slice(0, 3).map(value => <span key={value} className="page-tag" title={value}>{value}</span>)}
-              {page.tags.length > 3 && <span className="page-tag-more">+{page.tags.length - 3}</span>}</span>}
-          </Link>
-        </li>)}</ul>
-        : <ul className="rows page-rows">{items.map(page => <li key={page.id} className="row">
-          <Link {...open(page)}><Glyph name={page.kind ?? 'page'} /><span className="row-title" title={page.title}>{page.title}</span>
-            {page.subtitle && <span className="page-row-subtitle">{page.subtitle}</span>}</Link>
-          <Meta page={page} part={parts.get(page.id)} />
-        </li>)}</ul>)}
+      {!!items.length && results(items.map(page => ({ page })))}
+      {textOn && <section className="pages-text" aria-labelledby={hits.length ? 'pages-text-title' : undefined} aria-busy={textWaits || undefined}>
+        {!!hits.length && <><h2 id="pages-text-title" className="pages-all-title">in page text</h2>{results(hits)}</>}
+        {!online && !text.data && <p className="pages-text-note" role="status">text search needs a connection.</p>}
+        {text.isError && <div className="pages-text-note" role="alert"><p>could not search page text.</p>
+          <Button disabled={!online} busy={text.isFetching} onClick={() => void text.refetch()}>retry text search</Button></div>}
+        {/* Shown only when the answer is slow, so a quick one does not flash it. */}
+        {textWaits && !hits.length && <p className="pages-text-note pages-text-wait" role="status">searching page text…</p>}
+        {text.isSuccess && !text.isPlaceholderData && !hits.length && !!items.length && <p className="pages-text-note">no other matches in page text.</p>}
+      </section>}
       {query.isPending && online && <>
         <span className="sr-only" role="status">loading pages…</span>
         <ul className={`page-skeleton ${view === 'cards' ? 'page-cards' : 'rows page-rows'}`} aria-hidden="true">
@@ -246,7 +278,7 @@ export function Component() {
         </ul>
       </>}
       {!query.data?.length && query.data && <div className="empty-state"><p>no published pages yet. publish from an artifact, a folder, or an HTML or ZIP file.</p>{publishButton}</div>}
-      {!!query.data?.length && !items.length && <div className="empty-state"><p>no pages match{search.trim() && ` “${search.trim()}”`}{(kind || tag) && (search.trim() ? ' with these filters' : ' these filters')}.</p>
+      {!!query.data?.length && !found && !textWaits && <div className="empty-state"><p>no pages match{search.trim() && ` “${search.trim()}”`}{(kind || tag) && (search.trim() ? ' with these filters' : ' these filters')}.</p>
         <Button onClick={showAll}>show all</Button></div>}
     </div>
     {publishing && <Publication command={{ action: 'publish' }} onClose={() => setPublishing(false)} onSaved={published} />}
