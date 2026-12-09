@@ -36,9 +36,11 @@ def _pages_site(port, upstream, origins, kit):
         "\t\t\theader Access-Control-Allow-Origin null",
         '\t\t\theader /v1/katex-* Cache-Control "public, max-age=31536000, immutable"',
         "\t\t\tencode zstd gzip",
-        "\t\t\tfile_server {",
-        "\t\t\t\thide .*",
-        "\t\t\t}",
+        # Not file_server `hide .*`: it matches every path component, so it would hide
+        # the whole kit in a checkout under `.worktrees/`.
+        "\t\t\t@dotfile path_regexp /\\.",
+        "\t\t\terror @dotfile 404",
+        "\t\t\tfile_server",
         "\t\t}",
         "\t\t@pages path /p/* /a/* /s/*",
         f"\t\treverse_proxy @pages {LOOPBACK}:{upstream} {{",

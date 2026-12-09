@@ -182,14 +182,18 @@ def test_gateway_proxies_requests_with_tailnet_host(tmp_path, monkeypatch):
         finally:
             connection.close()
 
-    shutil.copytree(REPO / "web/kit", tmp_path / "web/kit")
-    (tmp_path / "web/kit/v1/.secret").write_text("not kit")
+    # A dotted checkout path, like the deploy checkout under `.worktrees/`.
+    root = tmp_path / ".worktrees"
+    shutil.copytree(REPO / "web/kit", root / "web/kit")
+    (root / "web/kit/v1/.secret").write_text("not kit")
+    (root / "web/kit/v1/.hidden").mkdir()
+    (root / "web/kit/v1/.hidden/x.css").write_text("not kit")
     with HTTPServer((LOOPBACK, 0), Upstream) as upstream:
         server = threading.Thread(target=upstream.serve_forever)
         server.start()
         try:
             with scratch_gateway(
-                [manifest("artifacts", "/artifacts", upstream.server_port)], tmp_path
+                [manifest("artifacts", "/artifacts", upstream.server_port)], root
             ) as gateway:
                 gateway_port, pages_port = gateway.port, gateway.pages_port
                 status, received = request("/artifacts/api/status")
@@ -283,6 +287,8 @@ def test_gateway_proxies_requests_with_tailnet_host(tmp_path, monkeypatch):
                     "/_kit/../web/kit/v1/nm-page.css",
                     "/_kit/%2e%2e/web/kit/v1/nm-page.css",
                     "/_kit/v1/.secret",
+                    "/_kit/v1/%2esecret",
+                    "/_kit/v1/.hidden/x.css",
                 ):
                     status, headers = request(path, denied, port=pages_port)
                     assert status == 404, path
