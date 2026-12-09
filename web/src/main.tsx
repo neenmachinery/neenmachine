@@ -1,5 +1,5 @@
 import { focusManager, QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createBrowserRouter, isRouteErrorResponse, Link, matchPath, Outlet, useLocation, useNavigation, useRouteError } from 'react-router'
 import { RouterProvider } from 'react-router/dom'
@@ -83,23 +83,31 @@ function Layout() {
   // The beat starts once per pending stretch: a newer navigation keeps the shown skeleton until the router is idle.
   // Once shown, the skeleton stays at least `pendingMin`; past commit it stands for the page it hides.
   const navigating = target !== undefined
-  const [shownAt, setShownAt] = useState<number>()
+  const [late, setLate] = useState(false)
+  // Timed from the skeleton's first frame, not the timer: a busy main thread (a cold page chunk) can paint it well after.
+  const shownAt = useRef(0)
+  useLayoutEffect(() => {
+    if (!late) return
+    shownAt.current = performance.now()
+    const frame = requestAnimationFrame(() => { shownAt.current = performance.now() })
+    return () => cancelAnimationFrame(frame)
+  }, [late])
   useEffect(() => {
     if (navigating) {
-      if (shownAt !== undefined) return
-      const timer = setTimeout(() => setShownAt(performance.now()), pendingDelay)
+      if (late) return
+      const timer = setTimeout(() => setLate(true), pendingDelay)
       return () => clearTimeout(timer)
     }
-    if (shownAt === undefined) return
-    const timer = setTimeout(() => setShownAt(undefined), shownAt + pendingMin - performance.now())
+    if (!late) return
+    const timer = setTimeout(() => setLate(false), shownAt.current + pendingMin - performance.now())
     return () => clearTimeout(timer)
-  }, [navigating, shownAt])
+  }, [navigating, late])
   const shown = target ?? routes.find(({ path }) => matchPath(path, pathname))
   // Share Home's snapshot without keeping its request alive on other routes.
   const { data } = useQuery({ ...dashboardQuery, subscribed: home, select: (snapshot) => snapshot.revision })
   return <AppShell pages={nav} revision={home ? data : undefined}>
     <Outlet />
-    {shownAt !== undefined && shown && <SkeletonPage pending name={shown.name} shape={shown.shape} search={target ? next!.search : search} />}
+    {late && shown && <SkeletonPage pending name={shown.name} shape={shown.shape} search={target ? next!.search : search} />}
   </AppShell>
 }
 
