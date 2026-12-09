@@ -78,6 +78,8 @@ test('this q again after its search failed shows waiting, not the old failure, u
     expect((await show('ab', 'ab')).state).toBe('failed')
     fail = false
     expect((await show('', '')).state).toBe('off')
+    // Typed again, the URL not yet there: the saved failure does not show.
+    expect(await show('ab', '')).toEqual({ state: 'waiting', hits: [] })
     expect(await show('ab', 'ab')).toEqual({ state: 'waiting', hits: [] })
     release()
     expect(await show('ab', 'ab')).toEqual({ state: 'answer', hits: ['ab'] })

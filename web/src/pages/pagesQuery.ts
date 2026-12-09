@@ -1,6 +1,6 @@
 import { onlineManager, queryOptions, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { isWriteRefusal, UnknownWrite } from '../api'
 import { useState } from 'react'
+import { isWriteRefusal, UnknownWrite } from '../api'
 import { store, stored } from '../storage'
 import { ArtifactRefusal } from './artifactCommands'
 import { useArtifactsOnline } from './artifactsQuery'
@@ -30,13 +30,14 @@ export function useTextSearch(box: string, url: string): TextSearch {
   const q = box.trim()
   const online = useArtifactsOnline()
   const [retried, setRetried] = useState<string>()
+  const enabled = q.length >= 2 && q.length <= maxTextQuery && q === url.trim()
   const query = useQuery({
-    queryKey: ['pages-search', q], queryFn: ({ signal }) => searchPages(q, signal),
-    enabled: q.length >= 2 && q.length <= maxTextQuery && q === url.trim(), staleTime: 15_000, gcTime: 10 * 60_000, retry: false,
+    queryKey: ['pages-search', q], queryFn: ({ signal }) => searchPages(q, signal), enabled, staleTime: 15_000, gcTime: 10 * 60_000, retry: false,
   })
-  // A new fetch after a failure clears the error. A retry from the alert keeps it (the retry busy) until an answer is
-  // in; any other fetch (this q again after a failure) is `waiting`.
-  const failed = query.isError || (query.isFetching && retried === q)
+  // A failure shows only for this q's own request: a saved one is `waiting` until the URL has this q and its request
+  // runs. A new fetch after a failure clears the error; a retry from the alert keeps it (the retry busy) until an
+  // answer is in, any other fetch is `waiting`.
+  const failed = enabled && (query.isError || (query.isFetching && retried === q))
   const state = q.length < 2 ? 'off' : q.length > maxTextQuery ? 'long' : query.data ? 'answer' : failed ? 'failed' : online ? 'waiting' : 'offline'
   const retry = () => { setRetried(q); return query.refetch().finally(() => setRetried(undefined)) }
   return { state, hits: state === 'answer' ? query.data! : [], retry, retrying: query.isFetching }
