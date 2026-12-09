@@ -48,7 +48,7 @@ stop = threading.Event()
 signal.signal(signal.SIGTERM, lambda *_: stop.set())
 with scratch_gateway(manifests, root / "caddy") as gateway:
     print(json.dumps({"gateway": gateway.port, "pages": gateway.pages_port}), flush=True)
-    stop.wait()
+    while not stop.wait(0.5): pass  # a bare wait() can miss SIGTERM; the check then hangs at teardown
 server.should_exit = True
 `, root, repo], { cwd: repo, stdio: ['ignore', 'pipe', 'inherit'], detached: true })
 // The whole group (uv, python, caddy) stops with this script, even on a crash.
