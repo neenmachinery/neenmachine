@@ -218,11 +218,11 @@ function actsOnOnePress(button: HTMLButtonElement | null) {
       event.preventDefault()
       event.stopPropagation()
     }
-    pressed = !button.disabled && performance.now() - acted >= doublePress
+    pressed = !button.disabled && event.timeStamp - acted >= doublePress
   }
   const click = (event: MouseEvent) => {
     if (!event.detail) return
-    if (pressed) acted = performance.now()
+    if (pressed) acted = event.timeStamp
     else event.preventDefault()
     pressed = false
   }

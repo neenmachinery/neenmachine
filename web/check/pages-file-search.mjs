@@ -311,17 +311,29 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     await pressDuringEdit(dialog.locator('button[type=submit]'), 'tap', tap)
     for (const gap of [0, 150, 600]) await pressDuringEdit(dialog.locator('button[type=submit]'), `double tap ${gap} ms apart`, tap, twice(tap, gap))
     // m-5: on a phone publish page takes continue's place; the second tap of a quick double tap does not publish.
-    for (const gap of [0, 150, 250]) {
+    // Playwright adds ~50 ms per tap, so these gaps stay well inside the 300 ms window.
+    for (const gap of [0, 100, 200]) {
       await dialog.getByRole('button', { name: 'back', exact: true }).tap()
       await twice(tap, gap)(dialog.locator('button[type=submit]'))
       await page.waitForTimeout(400)
       assert.deepEqual(publishes, ['a2'], `double tap ${gap} ms apart on continue does not publish`)
       assert.equal(await dialog.locator('.publication-file strong').textContent(), 'notes.html', `double tap ${gap} ms apart on continue reaches the title step`)
     }
+    // Two taps well outside the window are two presses: continue, then publish page.
+    await dialog.getByRole('button', { name: 'back', exact: true }).tap()
+    await twice(tap, 600)(dialog.locator('button[type=submit]'))
+    await page.waitForURL('**/pages/p3')
+    assert.deepEqual(publishes, ['a2', 'a2'], 'two taps 600 ms apart continue and then publish')
+    await page.goto(base + '/artifacts/a1')
+    await openPublish()
+    await input.tap()
+    await page.getByRole('option', { name: /^notes\.html/ }).tap()
+    await dialog.locator('.choice-popup').waitFor({ state: 'detached' }).catch(() => {})
+    await dialog.getByRole('button', { name: 'continue', exact: true }).tap()
     await dialog.locator('button[type=submit]').focus()
     await page.keyboard.press('Enter')
-    await page.waitForURL('**/pages/p3')
-    assert.deepEqual(publishes, ['a2', 'a2'], 'Enter on publish page publishes once')
+    await page.waitForURL('**/pages/p4')
+    assert.deepEqual(publishes, ['a2', 'a2', 'a2'], 'Enter on publish page publishes once')
 
     // review minor 1: apply saved draft after a server change during an edit leaves replace page enabled.
     published = [{ ...record('p1'), title: 'lesson' }]
