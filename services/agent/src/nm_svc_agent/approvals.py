@@ -33,7 +33,7 @@ def views(db, *, conversation=None):
         )
         if conversation is not None
         else db.execute(
-            "SELECT view FROM approvals WHERE state='pending' AND intent IS NULL ORDER BY rowid"
+            "SELECT view FROM approvals WHERE state='pending' ORDER BY rowid"
         )
     )
     return [json.loads(row[0]) for row in rows]
@@ -211,6 +211,13 @@ class Approvals:
         with closing(connect("agent")) as db:
             row = db.execute(query, args).fetchone()
             return row[0] if row else None
+
+    async def pending_intent(self, id):
+        return await asyncio.to_thread(
+            self._lookup,
+            "SELECT intent FROM approvals WHERE id=? AND state='pending'",
+            (id,),
+        )
 
     async def for_call(self, conversation, call):
         return await asyncio.to_thread(

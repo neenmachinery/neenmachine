@@ -40,7 +40,7 @@ EVENT_BLOCK = 1 << 20
 _SUMMARY = """SELECT c.*, coalesce((SELECT substr(text, 1, 200) FROM messages m
     WHERE m.conversation_id=c.id AND m.role IN ('user','assistant') AND m.text<>''
     ORDER BY m.rowid DESC LIMIT 1), '') AS preview, (SELECT count(*) FROM approvals a WHERE a.conversation_id=c.id
-    AND a.state='pending' AND a.intent IS NULL) AS pending_approvals FROM conversations c"""
+    AND a.state='pending') AS pending_approvals FROM conversations c"""
 
 
 def snippet_parts(text, start, end):

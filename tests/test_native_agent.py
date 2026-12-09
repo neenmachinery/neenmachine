@@ -45,6 +45,7 @@ class Peer:
         self.sequence = 0
         self.sends = []
         self.decisions = []
+        self.pending_approvals = []
         self.history = []
         self.writer = None
         self.delivery = None
@@ -96,7 +97,10 @@ class Peer:
                         self.writer, self.sequence = writer, 0
                         result = {
                             "replay": {"stream_id": "stream", "history_seq": 0},
-                            "status": {"state": "running" if self.running else "idle"},
+                            "status": {
+                                "state": "running" if self.running else "idle",
+                                "pending_approvals": self.pending_approvals,
+                            },
                             "messages": self.history,
                         }
                     case "account_list":
@@ -104,6 +108,11 @@ class Peer:
                     case "approve" | "deny":
                         assert params["scope"] == "once"
                         self.decisions.append((method, params["request_id"]))
+                        self.pending_approvals = [
+                            a
+                            for a in self.pending_approvals
+                            if a["request_id"] != params["request_id"]
+                        ]
                         self.history.append(
                             {
                                 "event": "approval_end",
@@ -637,6 +646,8 @@ async def run():
         value = await original(operation,*args)
         if operation == engine.approvals.proposal and phase == 'proposed':
             os._exit(72)
+        if operation == engine.approvals.intent and phase in ('intent', 'intent_expired'):
+            os._exit(72)
         return value
     engine.approvals.write = write
     asyncio.create_task(engine.run())
@@ -654,7 +665,10 @@ asyncio.run(run())
 """
 
 
-@pytest.mark.parametrize("phase", ["proposed", "forwarded", "dispatched", "recorded"])
+@pytest.mark.parametrize(
+    "phase",
+    ["proposed", "intent", "intent_expired", "forwarded", "dispatched", "recorded"],
+)
 def test_api_process_death_never_repeats_mutation(tmp_path, monkeypatch, phase):
     journal = tmp_path / "product-action"
     args = {"id": "NM-1", "body": "one exact comment"}
@@ -680,6 +694,7 @@ def test_api_process_death_never_repeats_mutation(tmp_path, monkeypatch, phase):
                 "tool_call": call,
             }
             peer.history.append(proposal)
+            peer.pending_approvals.append(proposal)
             await peer.event("approval_request", request_id="request", tool_call=call)
             assert await asyncio.wait_for(process.wait(), 5) == 72
         finally:
@@ -687,14 +702,71 @@ def test_api_process_death_never_repeats_mutation(tmp_path, monkeypatch, phase):
                 process.kill()
                 await asyncio.wait_for(process.wait(), 5)
         store = await Conversations.open()
-        id = (await store.rows())[0]["id"]
+        row = (await store.rows())[0]
+        id = row["id"]
+        if phase in ("intent", "intent_expired"):
+            assert peer.decisions == []
+            assert [a["state"] for a in await store.pending()] == ["pending"]
+            assert (await store.summaries())[0]["pending_approvals"] == 1
+        if phase == "intent_expired":
+            peer.pending_approvals.clear()
+            peer.history.append(
+                {
+                    "event": "approval_end",
+                    "request_id": "request",
+                    "data": {"decision": "abort"},
+                }
+            )
+        if phase == "intent":
+            peer.enforce = False
+            peer.running = (
+                False  # A resumed idle session can have a durable pending approval.
+            )
         tools = Tools({m.name: m for m in discover(REPO_ROOT)})
         engine = Engine(store, tools, path, "pin")
         runner = asyncio.create_task(engine.run())
         try:
+            if phase == "intent":
+                await wait_for(
+                    lambda: (
+                        engine.status["reason"]
+                        == "engine approval enforcement is not active"
+                    )
+                )
+                (pending,) = await store.pending()
+                with pytest.raises(Problem) as rejected:
+                    await engine.decide(pending["id"], "deny", "hash")
+                assert (
+                    rejected.value.status,
+                    rejected.value.code,
+                    rejected.value.detail,
+                ) == (
+                    409,
+                    "decision_pending_delivery",
+                    "already approved; waiting to reach the engine",
+                )
+                assert peer.decisions == []
+                peer.enforce = True
             await wait_for(lambda: engine.status["engine"] == "ready")
             approval = (await store.detail(id))["approvals"][0]
             headers = [f"Bearer {tools.binding[1]}"]
+            if phase == "intent_expired":
+                assert approval["state"] == "expired"
+                assert await store.pending() == []
+                assert (await tools.mutate("tasks_comment", args, headers))[
+                    "error"
+                ] == "approval_required"
+                assert peer.decisions == []
+                assert not journal.exists()
+                assert [
+                    (row["type"], row["decision"], row["result"])
+                    for row in await store.audit(id)
+                ] == [
+                    ("proposal", None, None),
+                    ("decision", "expired", None),
+                    ("result", None, "not_run"),
+                ]
+                return
             if phase == "proposed":
                 assert peer.decisions == []
                 assert approval["state"] == "pending"
@@ -705,7 +777,7 @@ def test_api_process_death_never_repeats_mutation(tmp_path, monkeypatch, phase):
                     await engine.decide(approval["id"], "approve", "hash")
                 assert rejected.value.code == "not_pending"
             result = await tools.mutate("tasks_comment", args, headers)
-            if phase in ("proposed", "forwarded"):
+            if phase in ("proposed", "intent", "forwarded"):
                 assert result == {"ok": True, "receipt": {}}
             elif phase == "dispatched":
                 assert (

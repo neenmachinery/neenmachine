@@ -187,6 +187,9 @@ DISCONNECTED = (
 )
 
 
+DECISION_STATE = {"approve": "approved", "deny": "denied"}
+
+
 class Problem(Exception):
     def __init__(self, status, code, detail):
         self.status, self.code, self.detail = status, code, detail
@@ -305,9 +308,15 @@ class Engine:
         if "delivered" in (outcome.get("status"), outcome.get("outcome")):
             await self.store.confirm(self.delivery)
             reason = await self.replay(joined)
-        for pending in joined["status"].get("pending_approvals", []):
+        status = joined["status"]
+        pending_approvals = status.get("pending_approvals", [])
+        for pending in pending_approvals:
             await self._proposal(pending, replay=True)
-        if joined["status"]["state"] == "idle":
+            request = pending.get("request_id")
+            if isinstance(request, str) and not pending.get("resolution_pending"):
+                await self._retry_decision(request)
+        # An idle resumed session can still execute a pending tool on approval.
+        if status["state"] == "idle" and not pending_approvals:
             if self.restarted_turn and reason in (None, "disconnect", "restart"):
                 reason = "restart"
             await self._finish_turn(reason)
@@ -464,42 +473,64 @@ class Engine:
                 self.approvals.resolve, self.approval_id(frame["request_id"]), state
             )
 
+    async def _retry_decision(self, request):
+        id = self.approval_id(request)
+        # History was replayed first, so a known terminal decision is never resent.
+        if decision := await self.approvals.pending_intent(id):
+            await self._forward_decision(id, request, decision)
+
+    async def _forward_decision(self, id, request, decision):
+        result = await self.client.call(decision, request_id=request, scope="once")
+        if (
+            result.get("accepted") is not True
+            or result.get("request_id") != request
+            or result.get("decision") != decision
+        ):
+            raise Unavailable("invalid decision reply")
+        return await self.approvals.write(
+            self.approvals.resolve, id, DECISION_STATE[decision]
+        )
+
     async def decide(self, id, decision, actor):
         async with self.lock:
-            self._require_ready()
-            request = await self.approvals.write(
-                self.approvals.intent, id, self.session, self.delivery, decision, actor
-            )
-            if not request:
+            if intent := await self.approvals.pending_intent(id):
                 raise Problem(
-                    409, "not_pending", "Approval is not available for a decision."
+                    409,
+                    "decision_pending_delivery",
+                    f"already {DECISION_STATE[intent]}; waiting to reach the engine",
                 )
+            self._require_ready()
+            claim = asyncio.create_task(
+                self.approvals.write(
+                    self.approvals.intent,
+                    id,
+                    self.session,
+                    self.delivery,
+                    decision,
+                    actor,
+                )
+            )
             try:
-                result = await self.client.call(
-                    decision, request_id=request, scope="once"
-                )
-            except Rejected as exc:
-                if exc.code == -32006:
+                request = await asyncio.shield(claim)
+                if not request:
+                    raise Problem(
+                        409, "not_pending", "Approval is not available for a decision."
+                    )
+                return await self._forward_decision(id, request, decision)
+            except asyncio.CancelledError:
+                # The intent can still commit on the DB thread. Reconnect after it settles.
+                try:
+                    await asyncio.gather(claim, return_exceptions=True)
+                finally:
+                    self.client.writer.close()
+                raise
+            except (Rejected, Unavailable, DatabaseBusy) as exc:
+                self.client.writer.close()
+                if isinstance(exc, Rejected) and exc.code == -32006:
                     raise Problem(
                         409, "not_pending", "Approval is no longer pending."
                     ) from None
-                self.client.writer.close()
                 raise unavailable() from None
-            except Unavailable:
-                self.client.writer.close()
-                raise unavailable() from None
-            if (
-                result.get("accepted") is not True
-                or result.get("request_id") != request
-                or result.get("decision") != decision
-            ):
-                self.client.writer.close()
-                raise unavailable()
-            return await self.approvals.write(
-                self.approvals.resolve,
-                id,
-                {"approve": "approved", "deny": "denied"}[decision],
-            )
 
     async def mutate(self, name, args, headers):
         mutation = MUTATIONS[name]
