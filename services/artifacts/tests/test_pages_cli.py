@@ -365,7 +365,7 @@ def test_check_warns_on_links_to_the_page_through_its_file_name(lesson):
         index.read_text().replace(
             "</main>",
             '<a href="#a">a</a><a href="./#b">b</a><a href="index.html#c">c</a>'
-            '<map name="m"><area href="./index.html#d"></map></main>',
+            '<map name="m"><area href="./index.html#d"></map><a href="?x=1#e">e</a></main>',
         )
     )
     assert errors(lesson) == []
@@ -374,6 +374,7 @@ def test_check_warns_on_links_to_the_page_through_its_file_name(lesson):
     ] == [
         "'index.html#c' reloads the page frame, which stops resume in the reader; link to '#c' instead",
         "'./index.html#d' reloads the page frame, which stops resume in the reader; link to '#d' instead",
+        "'?x=1#e' reloads the page frame, which stops resume in the reader; link to '#e' instead",
     ]
 
 

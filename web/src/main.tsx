@@ -1,7 +1,7 @@
 import { focusManager, QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { createBrowserRouter, isRouteErrorResponse, Link, matchPath, Outlet, useLocation, useNavigation, useRouteError } from 'react-router'
+import { createBrowserRouter, type DataStrategyFunction, isRouteErrorResponse, Link, matchPath, Outlet, useLocation, useNavigation, useRouteError } from 'react-router'
 import { RouterProvider } from 'react-router/dom'
 import { AppShell, Caps } from './AppShell'
 import { dashboardQuery } from './pages/dashboardQuery'
@@ -54,6 +54,39 @@ focusManager.setEventListener((notify) => {
   }
 })
 
+// A slow hop shows its skeleton after a beat, then keeps it at least a minimum so it does not read as a flicker.
+const pendingDelay = 150
+const pendingMin = 200
+
+// The shown pending skeleton's first-frame time; `Layout` sets it while the skeleton shows and settles it at 0 when it goes.
+let skeletonShown: Promise<number> | undefined
+
+// The minimum lives on the data path: a hop whose skeleton showed resolves only once that skeleton had its minimum,
+// so the page commits (and restores its scroll and focus) as visible as on a fast hop. A newer hop aborts the wait.
+// A hidden tab never holds: it paints no frames, so nothing would end the wait until the tab shows.
+// Any custom strategy turns off the router's synchronous commit for hops without a loader; no page relies on it,
+// since URL-kept search boxes use `useUrlSearch` (a local box, a debounced URL write).
+// shortcut: route middleware is not run; no route has middleware. call it here if one is added.
+const dataStrategy: DataStrategyFunction = async ({ matches, request: { signal } }) => {
+  const loading = matches.filter((match) => match.shouldLoad)
+  const results = await Promise.all(loading.map((match) => match.resolve()))
+  const shown = skeletonShown
+  if (shown && document.visibilityState === 'visible') await new Promise<void>((resolve) => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const done = () => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', done)
+      document.removeEventListener('visibilitychange', done)
+      resolve()
+    }
+    signal.addEventListener('abort', done)
+    // The only change from visible is to hidden.
+    document.addEventListener('visibilitychange', done)
+    void shown.then((at) => { if (!signal.aborted) timer = setTimeout(done, at + pendingMin - performance.now()) })
+  })
+  return Object.fromEntries(loading.map(({ route }, index) => [route.id, results[index]]))
+}
+
 const router = createBrowserRouter([
   {
     Component: Layout,
@@ -68,9 +101,7 @@ const router = createBrowserRouter([
       { path: '*', Component: NotFound },
     ],
   },
-])
-
-const pendingDelay = 150
+], { dataStrategy })
 
 function Layout() {
   const { pathname } = useLocation()
@@ -86,6 +117,14 @@ function Layout() {
     const timer = setTimeout(() => setLate(true), pendingDelay)
     return () => { clearTimeout(timer); setLate(false) }
   }, [navigating])
+  // Timed from the first frame, not the commit: a busy main thread (a cold page chunk) can paint it well after.
+  useLayoutEffect(() => {
+    if (!late) return
+    let painted = (_at: number) => {}
+    skeletonShown = new Promise((resolve) => { painted = resolve })
+    const frame = requestAnimationFrame(() => painted(performance.now()))
+    return () => { cancelAnimationFrame(frame); painted(0); skeletonShown = undefined }
+  }, [late])
   // Share Home's snapshot without keeping its request alive on other routes.
   const { data } = useQuery({ ...dashboardQuery, subscribed: home, select: (snapshot) => snapshot.revision })
   return <AppShell pages={nav} revision={home ? data : undefined}>

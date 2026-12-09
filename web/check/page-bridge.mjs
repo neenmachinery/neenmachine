@@ -134,7 +134,14 @@ addEventListener('load', () => {
 </script>`
 const fixtures = {
   kit: `<!doctype html><title>kit</title>${kit}<main class="page">${toc}${links}<video id="v" src="clip.mp4" muted playsinline controls preload="metadata"></video>${sections}` +
-    '<details id="dt"><summary>answer</summary><p id="inside">inside</p></details></main>',
+    '<details id="dt"><summary>answer</summary><p id="inside">inside</p></details>' +
+    // Targets native fragment navigation treats apart: a text field, a closed details itself and its summary, and
+    // targets that cannot take focus.
+    '<p><a id="l-field" href="#field">field</a> <a id="l-dt2" href="#dt2">details</a> <a id="l-sum" href="#sum2">summary</a> ' +
+    '<a id="l-dis" href="#dis">disabled</a> <a id="l-hid" href="#hid">hidden</a></p>' +
+    '<input id="field" aria-label="field"><details id="dt2"><summary id="sum2">question</summary><p>answer</p></details>' +
+    '<details id="dt3"><summary>outer</summary><details id="dt4"><summary id="sum4">inner</summary><p>deep</p></details></details>' +
+    '<button id="dis" disabled>dis</button><p id="hid" hidden>hid</p></main>',
   other: `<!doctype html><title>other</title>${kit}${shared('other', '')}<main class="page">${toc}${sections}</main>`,
   hostile: `<!doctype html><title>hostile</title>${hostile}<main><p>hostile</p></main>`,
   // A page whose own script uses the names the kit once declared at the top level.
@@ -177,6 +184,8 @@ try {
   ids.navReload = await publish('navReload', fixtures.other.replace(shared('other', ''), shared('reload', '')))
   const parts = []
   for (const position of [1, 2, 3]) parts.push(await publish(`part${position}`, fixtures.plain, { series: { slug: 'steps', title: 'Steps', position } }))
+  // A second series, so a one-track shelf (a phone) has one to hide.
+  for (const position of [1, 2]) await publish(`more${position}`, fixtures.plain, { series: { slug: 'more', title: 'More', position } })
 
   for (const [engine, type] of Object.entries({ chromium, webkit })) {
     const browser = await type.launch()
@@ -202,11 +211,13 @@ try {
       page.setDefaultTimeout(8000)
       const writes = []
       const targets = []
+      const opens = []
       page.on('request', request => {
         if (request.method() !== 'PATCH') return
         const body = JSON.parse(request.postData() ?? 'null')
         writes.push(body)
         if (body && 'progress' in body) targets.push(new URL(request.url()).pathname.split('/').pop())
+        if (body?.opened) opens.push(new URL(request.url()).pathname.split('/').pop())
       })
       const progressWrites = () => writes.filter(body => body && 'progress' in body)
       const errors = []
@@ -315,6 +326,39 @@ try {
         const inside = [...await frame.evaluate(() => [document.getElementById('dt').open, document.activeElement?.id]), await frame.evaluate(inView)]
         await leave()
         assert.deepEqual(inside, [true, 'inside', true], 'the details opened and its target is in view with focus')
+      })
+
+      // As native fragment navigation: a text field shows its ring even after a pointer click; a link to a closed
+      // details or to its summary leaves it closed (only details whose content holds the target open); a target that
+      // cannot take focus keeps no tabindex the kit added.
+      const clicks = async (...links) => {
+        await open(ids.kit)
+        const frame = await frameOf()
+        for (const link of links) {
+          await frame.locator(`#${link}`).click()
+          await page.waitForTimeout(200)
+        }
+        return frame
+      }
+      await step(`${engine}: a pointer click on a link to a text field focuses it with its ring`, async () => {
+        const frame = await clicks('l-field')
+        const seen = await frame.evaluate(() => [document.activeElement?.id, document.activeElement?.matches(':focus-visible')])
+        await leave()
+        assert.deepEqual(seen, ['field', true], 'the field has focus and its ring')
+      })
+      await step(`${engine}: a link to a closed details or its summary leaves it closed; a nested summary opens only the outer details`, async () => {
+        const frame = await clicks('l-dt2', 'l-sum')
+        await frame.evaluate(() => { document.body.insertAdjacentHTML('beforeend', '<a id="l-sum4" href="#sum4">sum4</a>') })
+        await frame.locator('#l-sum4').click()
+        const opened = await frame.evaluate(() => ['dt2', 'dt3', 'dt4'].map(id => document.getElementById(id).open))
+        await leave()
+        assert.deepEqual(opened, [false, true, false], 'dt2 stays closed; dt3 holds the target in its content and opens; dt4 holds it in its summary')
+      })
+      await step(`${engine}: a link to a disabled or hidden target leaves no tabindex behind`, async () => {
+        const frame = await clicks('l-dis', 'l-hid')
+        const tabindex = await frame.evaluate(() => ['dis', 'hid'].map(id => document.getElementById(id).getAttribute('tabindex')))
+        await leave()
+        assert.deepEqual(tabindex, [null, null], 'no tabindex on the disabled button or the hidden element')
       })
 
       await step(`${engine}: a link to a button focuses it and keeps it in the Tab order`, async () => {
@@ -458,8 +502,8 @@ try {
         assert.equal(progressWrites().length, before)
         assert.equal(await progress(ids.plain), null)
       })
-      // A series step keeps focus on the step control used (on the other one at the series' end), so Enter steps again
-      // and never lands on back to pages.
+      // A series step keeps focus on the step control used, so Enter steps again and never lands on back to pages. At
+      // the series' end focus stays on the inert `last part` in next's place: one more Enter does not step back.
       await step(`${engine}: Enter on a series step keeps focus on a step control, so Enter steps again`, async () => {
         const focusAfter = async (id, expected) => {
           await page.waitForURL(`${APP}/pages/${id}`)
@@ -473,10 +517,43 @@ try {
         await page.keyboard.press('Enter')
         await focusAfter(parts[1], 'next part: part3')
         await page.keyboard.press('Enter')
-        await focusAfter(parts[2], 'previous part: part2')
+        await focusAfter(parts[2], 'last part')
         await page.keyboard.press('Enter')
-        await focusAfter(parts[1], 'previous part: part1')
+        await page.waitForTimeout(500)
+        await focusAfter(parts[2], 'last part')
         await leave()
+      })
+      // The reader skips an open within a minute of the last (a reload), but a series step back is a new open, so
+      // Continue shows the part being read.
+      await step(`${engine}: a series step back to a part opened a moment ago records an open`, async () => {
+        await open(parts[0])
+        await page.getByRole('link', { name: 'next part: part2' }).click()
+        await page.waitForURL(`${APP}/pages/${parts[1]}`)
+        const before = opens.filter(id => id === parts[0]).length
+        await page.getByRole('link', { name: 'previous part: part1' }).click()
+        await page.waitForURL(`${APP}/pages/${parts[0]}`)
+        const deadline = Date.now() + 3000
+        while (opens.filter(id => id === parts[0]).length === before && Date.now() < deadline) await page.waitForTimeout(100)
+        assert.equal(opens.filter(id => id === parts[0]).length, before + 1, 'the step back to part 1 wrote opened')
+        await leave()
+      })
+      // On a phone the shelf shows one series; expanded, it stays expanded after opening a series from it and going back.
+      await step(`${engine}: the expanded series shelf stays expanded after opening a series and going back`, async () => {
+        await page.setViewportSize({ width: 390, height: 844 })
+        const shown = () => page.locator('.pages-series li').evaluateAll(items => items.filter(item => item.checkVisibility()).length)
+        await page.goto(`${APP}/pages`)
+        await page.locator('.pages-series li').first().waitFor()
+        const collapsed = await shown()
+        await page.locator('.pages-series-more').click()
+        await page.locator('.pages-series li').nth(1).locator('a').click()
+        await page.locator('.html-preview-frame iframe').waitFor()
+        await leave()
+        await page.locator('.pages-series li').first().waitFor()
+        const after = [await shown(), await page.locator('.pages-series-more').getAttribute('aria-expanded')]
+        await page.locator('.pages-series-more').click()
+        await page.setViewportSize({ width: 1440, height: 900 })
+        assert.equal(collapsed, 1, 'one series shows on a phone')
+        assert.deepEqual(after, [2, 'true'], 'back from the reader, the shelf is still expanded')
       })
       await step(`${engine}: a frame's fragment survives a 302 without one, as /p/ -> /s/ needs`, async () => {
         await page.goto(`${redirects}/host`)
