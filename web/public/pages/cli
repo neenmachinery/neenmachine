@@ -73,6 +73,45 @@ LIMITS = (
 SKIP_DIRS = {".git", "node_modules", "__pycache__", "__MACOSX"}
 SKIP_FILES = {".DS_Store"}
 PREVIEW_PREFIX = "/s/preview/"
+# Mirror of web/kit/v1/ (test_pages_cli.py asserts it): the shared page kit the pages
+# origin serves at /_kit/v1/, the one root-absolute path a page may link.
+KIT_PREFIX = "/_kit/v1/"
+KATEX = "katex-0.19.1/"
+KIT_FILES = frozenset(
+    {
+        "nm-page.css",
+        "nm-page.js",
+        f"{KATEX}LICENSE",
+        f"{KATEX}katex.min.css",
+        f"{KATEX}katex.min.js",
+        f"{KATEX}contrib/auto-render.min.js",
+    }
+    | {
+        f"{KATEX}fonts/KaTeX_{name}.woff2"
+        for name in [
+            "AMS-Regular",
+            "Caligraphic-Bold",
+            "Caligraphic-Regular",
+            "Fraktur-Bold",
+            "Fraktur-Regular",
+            "Main-Bold",
+            "Main-BoldItalic",
+            "Main-Italic",
+            "Main-Regular",
+            "Math-BoldItalic",
+            "Math-Italic",
+            "SansSerif-Bold",
+            "SansSerif-Italic",
+            "SansSerif-Regular",
+            "Script-Regular",
+            "Size1-Regular",
+            "Size2-Regular",
+            "Size3-Regular",
+            "Size4-Regular",
+            "Typewriter-Regular",
+        ]
+    }
+)
 CONFIG = Path.home() / ".config/nm-pages/config.json"
 COMMANDS = """commands:
   configure SERVER_URL
@@ -572,7 +611,8 @@ def external_problem(tag, attrs, url, parts):
         if "stylesheet" in attrs.get("rel", "").lower() and _FONT_CSS.search(url):
             return (
                 "warning",
-                f"fonts this stylesheet loads from {host} {_FONT_BLOCKED}; bundle the font files",
+                f"fonts this stylesheet loads from {host} {_FONT_BLOCKED}; for KaTeX link "
+                + f"{KIT_PREFIX}{KATEX}katex.min.css and its scripts from the kit, else bundle the font files",
             )
         return None
     if tag == "css" and _FONT.search(parts.path):
@@ -601,10 +641,17 @@ def ref_problem(files, source, tag, attrs, url):
         return None
     if parts.scheme or url.startswith("//"):
         return None if tag == "a" else external_problem(tag, attrs, url, parts)
+    if url.startswith("/_kit/"):
+        if parts.path.removeprefix(KIT_PREFIX) in KIT_FILES:
+            return None
+        return (
+            "error",
+            f"{url!r} is not a kit file; link one of {', '.join(KIT_PREFIX + f for f in sorted(KIT_FILES) if f.endswith(('.css', '.js')))}",
+        )
     if url.startswith("/"):
         return (
             "error",
-            f"{url!r} is root-absolute and breaks under the page link; use a relative path such as {url.lstrip('/')!r}",
+            f"{url!r} is root-absolute and breaks under the page link; use a relative path such as {url.lstrip('/')!r} (only {KIT_PREFIX} kit files may be root-absolute)",
         )
     if not parts.path:  # query only: the same document
         return None
@@ -901,8 +948,39 @@ def isolation_headers(pages, app):
     }
 
 
+def kit_origin():
+    """The configured server's pages origin, which serves the kit to preview."""
+    base = urlsplit(server(None))
+    if base.scheme != "https":
+        raise Failure(2, "no_kit", "a loopback dev server has no pages origin.", "")
+    return f"https://{base.hostname}:10000"
+
+
 def preview_handler(root, policy):
+    warned = []
+
     class Handler(BaseHTTPRequestHandler):
+        def kit(self, path):
+            try:
+                url = kit_origin() + path
+                with build_opener(NoRedirect()).open(url, timeout=30) as response:
+                    status, body = response.status, response.read()
+                    mime = response.headers.get("Content-Type", "text/plain")
+            except HTTPError as exc:
+                with exc:
+                    status, body, mime = exc.code, exc.read(), "text/plain"
+            except (Failure, OSError, http.client.HTTPException):
+                if not warned:
+                    warned.append(path)
+                    print(
+                        f"preview: kit files ({KIT_PREFIX}) need the configured server; run 'nm-pages configure https://<machine>.<tailnet>.ts.net' and connect to the tailnet",
+                        file=sys.stderr,
+                    )
+                return self.reply(502, {"Content-Type": "text/plain"}, b"Bad gateway")
+            # Kit fonts are CORS loads from the opaque sandbox origin.
+            headers = {"Content-Type": mime, "Access-Control-Allow-Origin": "null"}
+            return self.reply(status, headers | {"Vary": "Origin"}, body)
+
         def reply(self, status, headers, body=b""):
             self.send_response(status)
             for key, value in {
@@ -920,6 +998,8 @@ def preview_handler(root, policy):
             path = urlsplit(self.path).path
             if path in {"", "/", PREVIEW_PREFIX.rstrip("/")}:
                 return self.reply(302, {"Location": PREVIEW_PREFIX})
+            if path.startswith(KIT_PREFIX):
+                return self.kit(path)
             files = bundle(root)[0] if path.startswith(PREVIEW_PREFIX) else {}
             name = unquote(path.removeprefix(PREVIEW_PREFIX)) or "index.html"
             entry = files.get(name)  # re-read per request so edits show at once
@@ -983,82 +1063,39 @@ def preview(path, port):
     return {"stopped": local}
 
 
-# ---- init templates (plain HTML/CSS, light and dark, no build step) ----
+# ---- init templates (house style from the kit, light and dark, no build step) ----
 
-STYLE = """:root {
-  color-scheme: light dark;
-  --bg: #fbfbfa; --fg: #1c1c1e; --muted: #66666c; --line: #e2e2df;
-  --card: #ffffff; --accent: #2557d6; --control: #8a8a90;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #141416; --fg: #ececee; --muted: #9b9ba3; --line: #2d2d31;
-    --card: #1c1c1f; --accent: #86a8ff; --control: #6e6e75;
-  }
-}
-* { box-sizing: border-box; }
-body {
-  margin: 0; background: var(--bg); color: var(--fg);
-  font: 17px/1.65 system-ui, -apple-system, "Segoe UI", sans-serif;
-  -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
-}
-/* A 34rem text column sets about 70 characters per line; .wide breaks out to 52rem. */
-main { max-width: 36.5rem; margin: 0 auto; padding: 3rem 1.25rem 5rem; overflow-wrap: anywhere; }
-.wide { --w: min(100vw - 2.5rem, 52rem); width: var(--w); margin-inline: calc((var(--w) - 100%) / -2); }
-h1 { font-size: clamp(1.8rem, 5vw, 2.5rem); line-height: 1.15; letter-spacing: -0.015em; margin: 0 0 0.5rem; text-wrap: balance; }
-h2 { font-size: 1.25rem; line-height: 1.3; margin: 2.75rem 0 0.5rem; }
-p { margin: 0 0 1rem; text-wrap: pretty; }
-.subtitle { color: var(--muted); font-size: 1.125rem; margin-bottom: 2.25rem; }
-a { color: var(--accent); text-underline-offset: 0.15em; }
-code { font: 0.9em ui-monospace, SFMono-Regular, Menlo, monospace; }
-pre { overflow-x: auto; overflow-wrap: normal; }
-figure { margin: 2rem 0; }
-figcaption { color: var(--muted); font-size: 0.9rem; margin-top: 0.5rem; }
-.card { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 1rem 1.25rem; }
-.flush { padding: 0; overflow-x: auto; }
-.card > :last-child { margin-bottom: 0; }
-button, input { font: inherit; color: inherit; }
-button {
-  min-height: 44px; padding: 0.4rem 0.85rem; font-size: 0.95rem; cursor: pointer;
-  background: var(--card); border: 1px solid var(--control); border-radius: 6px;
-}
-button:hover { border-color: var(--fg); }
-button:active { background: var(--line); }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-th, td { text-align: left; white-space: nowrap; padding: 0.55rem 0.75rem; border-bottom: 1px solid var(--line); }
-th:not(:first-child), td:not(:first-child) { text-align: right; }
-tr:last-child td { border-bottom: 0; }
-th { color: var(--muted); font-size: 0.85rem; font-weight: 600; }
-.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(6rem, 1fr)); gap: 0.75rem; margin: 1.5rem 0; }
-.stats .card { padding: 0.75rem 0.9rem; }
-.stats strong { display: block; font-size: clamp(1.25rem, 5vw, 1.6rem); font-variant-numeric: tabular-nums; }
-.stats span { color: var(--muted); font-size: 0.9rem; }
-video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: 6px; }
-.chapters { display: flex; flex-wrap: wrap; gap: 0.5rem; list-style: none; padding: 0; margin: 1rem 0 0; }
-.chapters span { color: var(--muted); font-variant-numeric: tabular-nums; }
-.chapters [aria-current="true"] { border-color: var(--accent); color: var(--accent); }
-input[type="range"] { width: 100%; min-height: 44px; accent-color: var(--accent); }
-input[type="range"]:focus-visible { outline-offset: 0; border-radius: 6px; }
-output { font-weight: 600; font-variant-numeric: tabular-nums; }
-svg { display: block; width: 100%; height: auto; }
-/* SVG text scales with the figure; the cap keeps labels between about 14 and 18 px. */
-figure svg { max-width: 28rem; margin: 0 auto; }
-"""
-
-HEAD = """<!doctype html>
+HEAD = f"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title}</title>
-<link rel="stylesheet" href="style.css">
+<title>{{title}}</title>
+<link rel="stylesheet" href="{KIT_PREFIX}nm-page.css">{{math}}
+<script defer src="{KIT_PREFIX}nm-page.js"></script>
 </head>
 <body>
-<main>
-<h1>{title}</h1>
-<p class="subtitle">{subtitle}</p>
+<main class="page">
+<header>
+<h1>{{title}}</h1>
+<p class="meta">{{meta}}</p>
+</header>
 """
+KATEX_HEAD = f"""
+<link rel="stylesheet" href="{KIT_PREFIX}{KATEX}katex.min.css">
+<script defer src="{KIT_PREFIX}{KATEX}katex.min.js"></script>
+<script defer src="{KIT_PREFIX}{KATEX}contrib/auto-render.min.js" onload="renderMathInElement(document.body)"></script>"""
+
+
+def page(title, subtitle, meta, body, math=""):
+    """index.html in the house markup: the kit, a centered header, the subtitle as the lede."""
+    lede = f'<p class="lede">{subtitle}</p>'
+    body = body.replace("{lede}", lede)
+    return (
+        HEAD.format(title=title, meta=meta, math=math)
+        + body
+        + "</main>\n</body>\n</html>\n"
+    )
 
 
 def page_json(**fields):
@@ -1113,29 +1150,42 @@ STUB_PNG = base64.b64decode(
 
 TEMPLATES = {
     "explainer": {
-        "index.html": HEAD.format(
-            title="Explainer title",
-            subtitle="One sentence on the idea this page explains.",
-        )
-        + """<p>Start with the question the reader has. Keep paragraphs short and concrete.</p>
+        "index.html": page(
+            "Explainer title",
+            "One sentence on the idea this page explains.",
+            "Explainer · 3 min read",
+            r"""<nav class="toc" aria-label="Contents">
+<ol>
+<li><a href="#idea">The idea</a></li>
+<li><a href="#why">Why it works</a></li>
+<li><a href="#check">Check yourself</a></li>
+</ol>
+</nav>
+{lede}
+<h2 id="idea">The idea</h2>
+<p>Start with the question the reader has. Keep paragraphs short and concrete.</p>
 <figure>
-<svg viewBox="0 30 400 100" role="img" aria-label="Two boxes joined by an arrow">
-<rect x="20" y="40" width="130" height="80" rx="6" fill="none" stroke="currentColor"/>
-<rect x="250" y="40" width="130" height="80" rx="6" fill="none" stroke="currentColor"/>
-<path d="M160 80h80m-10-6 10 6-10 6" fill="none" stroke="currentColor"/>
-<text x="85" y="86" text-anchor="middle" fill="currentColor" font-size="16">cause</text>
-<text x="315" y="86" text-anchor="middle" fill="currentColor" font-size="16">effect</text>
+<div class="panel grid">
+<svg viewBox="0 0 400 120" role="img" aria-label="Two boxes joined by an arrow">
+<rect x="20" y="20" width="130" height="80" rx="6" fill="none" stroke="currentColor" stroke-width="2"/>
+<rect x="250" y="20" width="130" height="80" rx="6" fill="none" stroke="currentColor" stroke-width="2"/>
+<path d="M160 60h80m-10-6 10 6-10 6" fill="none" stroke="currentColor" stroke-width="2"/>
+<text class="serif" x="85" y="66" text-anchor="middle" font-size="18">cause</text>
+<text class="serif" x="315" y="66" text-anchor="middle" font-size="18">effect</text>
 </svg>
-<figcaption>Replace with a diagram of the idea.</figcaption>
+</div>
+<figcaption><b>Figure 1 - cause and effect.</b> Replace with a diagram of the idea.</figcaption>
 </figure>
-<h2>Why it works</h2>
-<p>Explain the mechanism in plain words, then give one worked example.</p>
-<h2>Key takeaway</h2>
-<p class="card">State the one thing to remember.</p>
-</main>
-</body>
-</html>
+<h2 id="why">Why it works</h2>
+<p>Explain the mechanism in plain words. Write inline math as \(a^2 + b^2 = c^2\) and display math on its own line:</p>
+$$\int_0^1 x^2\,dx = \frac{1}{3}$$
+<p>Then give one worked example.</p>
+<p class="callout">State the one thing to remember.</p>
+<h2 id="check">Check yourself</h2>
+<details><summary>A question the reader can answer after this page.</summary><p>The answer, and one line on why.</p></details>
 """,
+            math=KATEX_HEAD,
+        ),
         "page.json": page_json(
             title="Explainer title",
             subtitle="One sentence on the idea this page explains.",
@@ -1144,46 +1194,36 @@ TEMPLATES = {
         ),
     },
     "manim-lesson": {
-        "index.html": HEAD.format(
-            title="Lesson title", subtitle="One sentence on what this lesson shows."
-        )
-        + """<video id="lesson" class="wide" playsinline controls preload="metadata" crossorigin="anonymous" poster="poster.png">
+        "index.html": page(
+            "Lesson title",
+            "One sentence on what this lesson shows.",
+            "Lesson · 2 min read · 1 s video",
+            """<nav class="toc" aria-label="Contents">
+<ol>
+<li><a href="#notice">What to notice</a></li>
+<li><a href="#check">Check yourself</a></li>
+</ol>
+</nav>
+{lede}
+<figure>
+<video playsinline controls preload="metadata" crossorigin="anonymous" poster="poster.png">
 <source src="lesson.mp4" type="video/mp4">
 <track kind="captions" src="captions.vtt" srclang="en" label="English" default>
 </video>
 <!-- Set each data-time and shown time to the chapter start in your render (the stub clip is 1 s). -->
-<ol class="chapters" aria-label="Chapters">
+<ol class="pills" aria-label="Chapters">
 <li><button type="button" data-time="0"><span>0:00</span> Introduction</button></li>
 <li><button type="button" data-time="0.3"><span>0:00.3</span> Main idea</button></li>
 <li><button type="button" data-time="0.6"><span>0:00.6</span> Pause and ponder</button></li>
 </ol>
-<h2>What to notice</h2>
+<figcaption><b>Figure 1 - the whole idea in one clip.</b> Say what to watch for.</figcaption>
+</figure>
+<h2 id="notice">What to notice</h2>
 <p>Summarize what the animation shows and the one step worth replaying.</p>
-</main>
-<script>
-const video = document.getElementById('lesson')
-const chapters = [...document.querySelectorAll('[data-time]')]
-for (const button of chapters) {
-  button.addEventListener('click', () => {
-    // Land just past the start: on a cue boundary Chromium keeps showing the previous caption.
-    video.currentTime = Number(button.dataset.time) + 0.01
-    video.play()
-  })
-}
-const markChapter = () => {
-  const current = chapters.findLast((button) => Number(button.dataset.time) <= video.currentTime)
-  for (const button of chapters) {
-    if (button === current) button.setAttribute('aria-current', 'true')
-    else button.removeAttribute('aria-current')
-  }
-}
-video.addEventListener('timeupdate', markChapter)
-video.addEventListener('seeked', markChapter)
-markChapter()
-</script>
-</body>
-</html>
+<h2 id="check">Check yourself</h2>
+<details><summary>A question the clip answers.</summary><p>The answer, and the chapter that shows it.</p></details>
 """,
+        ),
         "captions.vtt": "WEBVTT\n\n00:00.000 --> 00:01.000\nReplace with the narration for this part.\n",
         "lesson.mp4": STUB_MP4,
         "poster.png": STUB_PNG,
@@ -1197,22 +1237,26 @@ markChapter()
         ),
     },
     "interactive": {
-        "index.html": HEAD.format(
-            title="Interactive title",
-            subtitle="Move the slider to see how the output changes.",
-        )
-        + """<div class="card">
+        "index.html": page(
+            "Interactive title",
+            "Move the slider to see how the output changes.",
+            "Interactive · 2 min",
+            """{lede}
+<figure>
+<div class="panel">
 <label for="input">Input: <span id="value">5</span></label>
 <input id="input" type="range" min="0" max="10" step="1" value="5">
 <svg viewBox="0 0 400 24" role="img" aria-label="Bar showing the squared input">
-<rect x="0" y="11.5" width="400" height="1" style="fill: var(--line)"/>
-<rect id="bar" x="0" y="4" height="16" rx="3" style="fill: var(--accent)"/>
+<rect x="0" y="11.5" width="400" height="1" fill="currentColor" opacity="0.3"/>
+<rect id="bar" x="0" y="4" height="16" rx="3" fill="currentColor"/>
 </svg>
 <p>Output: <output id="result" for="input" aria-live="polite"></output></p>
+<div class="pills"><button type="button" id="reset">Reset</button></div>
 </div>
+<figcaption><b>Figure 1 - the square of the input.</b> Say what the widget shows and what to try.</figcaption>
+</figure>
 <h2>What is happening</h2>
-<p>Explain the rule the widget applies and what to try.</p>
-</main>
+<p>Explain the rule the widget applies.</p>
 <script>
 const input = document.getElementById('input')
 const render = () => {
@@ -1222,11 +1266,11 @@ const render = () => {
   document.getElementById('bar').setAttribute('width', x * x * 4)
 }
 input.addEventListener('input', render)
+document.getElementById('reset').addEventListener('click', () => { input.value = 5; render() })
 render()
 </script>
-</body>
-</html>
 """,
+        ),
         "page.json": page_json(
             title="Interactive title",
             subtitle="Move the slider to see how the output changes.",
@@ -1234,30 +1278,42 @@ render()
         ),
     },
     "report": {
-        "index.html": HEAD.format(
-            title="Report title",
-            subtitle="What was measured, when, and the main result.",
-        )
-        + """<div class="stats">
-<div class="card"><strong>0</strong><span>First metric</span></div>
-<div class="card"><strong>0</strong><span>Second metric</span></div>
-<div class="card"><strong>0</strong><span>Third metric</span></div>
+        "index.html": page(
+            "Report title",
+            "What was measured, when, and the main result.",
+            "Report · 2 min read",
+            """<nav class="toc" aria-label="Contents">
+<ol>
+<li><a href="#summary">Summary</a></li>
+<li><a href="#results">Results</a></li>
+<li><a href="#next">Next steps</a></li>
+</ol>
+</nav>
+{lede}
+<div class="stats">
+<div><strong>0</strong><span>First metric</span></div>
+<div><strong>0</strong><span>Second metric</span></div>
+<div><strong>0</strong><span>Third metric</span></div>
 </div>
-<h2>Summary</h2>
+<h2 id="summary">Summary</h2>
 <p>Lead with the finding, then the evidence.</p>
-<h2>Results</h2>
-<div class="card flush wide">
+<h2 id="results">Results</h2>
+<figure>
+<div class="scroll">
 <table>
 <thead><tr><th>Case</th><th>Before</th><th>After</th></tr></thead>
 <tbody><tr><td>Example</td><td>0</td><td>0</td></tr></tbody>
 </table>
 </div>
-<h2>Next steps</h2>
-<p>List what to decide or do next.</p>
-</main>
-</body>
-</html>
+<figcaption><b>Table 1 - before and after.</b> Say how each case was measured.</figcaption>
+</figure>
+<h2 id="next">Next steps</h2>
+<ul>
+<li>What to decide or do next.</li>
+</ul>
+<p class="sources">Data: where the numbers come from and when they were measured.</p>
 """,
+        ),
         "page.json": page_json(
             title="Report title",
             subtitle="What was measured, when, and the main result.",
@@ -1266,8 +1322,6 @@ render()
         ),
     },
 }
-for _template in TEMPLATES.values():
-    _template["style.css"] = STYLE
 # check refuses a page that still shows these.
 PLACEHOLDERS = {
     json.loads(t["page.json"])[key]
