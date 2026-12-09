@@ -340,6 +340,24 @@ def test_check_accepts_links_that_load_and_warns_on_popups(lesson):
     assert [w for w in problems(lesson, "warning") if "target=" in w]
 
 
+def test_check_warns_on_links_to_the_page_through_its_file_name(lesson):
+    index = lesson / "index.html"
+    index.write_text(
+        index.read_text().replace(
+            "</main>",
+            '<a href="#a">a</a><a href="./#b">b</a><a href="index.html#c">c</a>'
+            '<map name="m"><area href="./index.html#d"></map></main>',
+        )
+    )
+    assert errors(lesson) == []
+    assert [
+        w for w in problems(lesson, "warning") if "reloads the page frame" in w
+    ] == [
+        "'index.html#c' reloads the page frame, which stops resume in the reader; link to '#c' instead",
+        "'./index.html#d' reloads the page frame, which stops resume in the reader; link to '#d' instead",
+    ]
+
+
 def test_check_mirrors_server_path_rules_for_directories_and_zips(lesson, tmp_path):
     (lesson / "a%20b.txt").write_text("x")
     (lesson / "cafe\u0301.txt").write_text("x")

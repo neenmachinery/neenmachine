@@ -699,6 +699,16 @@ def ref_problem(files, source, tag, attrs, url):
             "error",
             f"{url!r} is missing from the bundle{expected}; add the file or fix the path",
         )
+    # The reader opens the page at its directory URL, so naming index.html is another URL: a frame load.
+    if (
+        tag in {"a", "area"}
+        and source == target == "index.html"
+        and parts.path.rsplit("/", 1)[-1] == "index.html"
+    ):
+        return (
+            "warning",
+            f"{url!r} reloads the page frame, which stops resume in the reader; link to {'#' + (parts.fragment or 'top')!r} instead",
+        )
     return None
 
 
