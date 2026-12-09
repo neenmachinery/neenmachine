@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { chromium, webkit } from 'playwright'
 
+// Mirrors doublePress in src/Dialog.tsx, which node cannot import.
+const doublePress = 500
+
 const base = process.argv[2]
 assert.ok(base, 'usage: bun run test:interactions http://127.0.0.1:<port>')
 
@@ -311,6 +314,8 @@ async function checkDismiss(page, dialog, opener, initial, matrix, outside = fal
   if (outside) {
     await open(opener)
     await focused(initial)
+    // The Dialog ignores a backdrop press within its double-press window after open: a single press comes later.
+    await page.waitForTimeout(doublePress + 100)
     if (matrix.coarse) await page.touchscreen.tap(4, 4)
     else await page.mouse.click(4, 4)
     await dialog.waitFor({ state: 'detached', timeout: 5000 })

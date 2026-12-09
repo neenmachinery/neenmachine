@@ -15,7 +15,8 @@ const mediaControls = 'audio[controls], video[controls]'
 const nativeStops = `${mediaControls}, details > summary:first-of-type, [contenteditable]:not([contenteditable="false"])`
 
 // A double press is two presses within the platform's default double-click time (500 ms on macOS and Windows).
-const doublePress = 500
+// check/interaction-sweep.mjs and check/dialog-double-press.mjs mirror this value.
+export const doublePress = 500
 
 function tabOrder(node: HTMLElement) {
   return node.tabIndex > 0 ? node.tabIndex : Infinity

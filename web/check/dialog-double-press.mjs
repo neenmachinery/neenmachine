@@ -11,6 +11,9 @@ import { fileURLToPath } from 'node:url'
 import { chromium, webkit } from 'playwright'
 import { preview } from 'vite'
 
+// Mirrors doublePress in src/Dialog.tsx, which node cannot import.
+const doublePress = 500
+
 const now = '2026-12-07T12:00:00Z'
 const project = { id: '1'.repeat(32), key: 'ZETA', name: 'dialog', description: '', archived: false, version: 1,
   ticket_count: 0, open_ticket_count: 0, doc_count: 0, arc_count: 0, created_at: now, updated_at: now,
@@ -39,7 +42,7 @@ const openers = [
 ]
 const rows = [
   ...openers.map(row => ({ ...row, rule: 'double press on opener', run: openerPress })),
-  { ...publish, rule: 'double press on advance', run: doublePress },
+  { ...publish, rule: 'double press on advance', run: advancePress },
   { ...publish, rule: 'single backdrop press', run: backdropPress },
 ]
 
@@ -84,7 +87,19 @@ async function opened(page, row) {
   const dialog = dialogOf(page, row)
   await dialog.waitFor()
   await row.ready(dialog)
+  // Measure buttons only after the enter transition, or a press lands where the button was.
+  await dialog.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)))
   return dialog
+}
+
+// The page can re-render its header after load and detach the element between waitFor and boundingBox.
+async function boxOf(page, locator) {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const box = await locator.boundingBox()
+    if (box) return box
+    await page.waitForTimeout(100)
+  }
+  throw new Error('no bounding box')
 }
 
 async function press(page, touch, x, y, count) {
@@ -97,8 +112,8 @@ async function press(page, touch, x, y, count) {
 async function openerPress(page, row, touch) {
   await page.goto(base + row.path)
   const opener = row.opener(page)
-  await opener.waitFor()
-  const box = await opener.boundingBox()
+  await page.waitForLoadState('networkidle')
+  const box = await boxOf(page, opener)
   const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
   await press(page, touch, x, y, 2)
   const dialog = dialogOf(page, row)
@@ -109,9 +124,11 @@ async function openerPress(page, row, touch) {
   return x >= open.x && x <= open.x + open.width && y >= open.y && y <= open.y + open.height ? 'opener under the dialog' : 'ok'
 }
 
-async function doublePress(page, row, touch) {
+async function advancePress(page, row, touch) {
   const dialog = await opened(page, row)
-  const box = await dialog.getByRole('button', { name: row.advance, exact: true }).boundingBox()
+  // Past the open's window, only the press inside (on advance) can make the second press part of a double press.
+  await page.waitForTimeout(doublePress + 100)
+  const box = await boxOf(page, dialog.getByRole('button', { name: row.advance, exact: true }))
   await press(page, touch, box.x + box.width / 2, box.y + box.height / 2, 2)
   // Base UI closes after its exit transition: wait past it before reading the state.
   await page.waitForTimeout(400)
@@ -124,7 +141,7 @@ async function backdropPress(page, row, touch) {
   // A press inside first, then one on the backdrop after the double-press window: a separate press still closes.
   const title = await dialog.locator('.dialog-title').boundingBox()
   await press(page, touch, title.x + 2, title.y + 2, 1)
-  await page.waitForTimeout(700)
+  await page.waitForTimeout(doublePress + 200)
   await press(page, touch, 8, 8, 1)
   await dialog.waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {})
   return await dialog.isVisible() ? 'dialog stayed open' : 'ok'
