@@ -22,7 +22,7 @@ def key(*parts):
     return hashlib.sha256(":".join(map(str, parts)).encode()).hexdigest()[:32]
 
 
-def message(id, role, text, *, delivery_id=None, state=None, tool=None):
+def message(id, role, text, *, delivery_id=None, state=None, tool=None, context=None):
     return {
         "id": id,
         "role": role,
@@ -31,9 +31,20 @@ def message(id, role, text, *, delivery_id=None, state=None, tool=None):
         "delivery_id": delivery_id,
         "state": state,
         "tool": tool,
+        "context": context,
     }
 
 
+def context_label(snapshot):
+    if snapshot:
+        return {k: snapshot["data"][k] for k in ("kind", "id")} | {
+            "label": snapshot["label"]
+        }
+    return None
+
+
+_MESSAGES = """SELECT m.*, mc.snapshot FROM messages m
+    LEFT JOIN message_context mc ON mc.message_id=m.id"""
 EVENT_BLOCK = 1 << 20
 
 
@@ -70,6 +81,9 @@ class _Database:
                     delivery_id TEXT UNIQUE, state TEXT, tool TEXT
                 );
                 CREATE INDEX IF NOT EXISTS messages_conversation ON messages(conversation_id);
+                CREATE TABLE IF NOT EXISTS message_context (
+                    message_id TEXT PRIMARY KEY REFERENCES messages(id), snapshot TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS event_ids (ceiling INTEGER NOT NULL);
             """)
 
@@ -212,7 +226,7 @@ class _Database:
             if row is None:
                 return None
             rows = db.execute(
-                "SELECT * FROM messages WHERE conversation_id = ? ORDER BY rowid", (id,)
+                f"{_MESSAGES} WHERE m.conversation_id = ? ORDER BY m.rowid", (id,)
             )
             return self.summary(row) | {
                 "last_event_id": row["last_event_id"],
@@ -229,6 +243,8 @@ class _Database:
             if value["tool"]
             else None
         )
+        snapshot = value.pop("snapshot")
+        value["context"] = context_label(json.loads(snapshot)) if snapshot else None
         return value
 
     @staticmethod
@@ -243,12 +259,19 @@ class _Database:
 
     def delivery(self, id):
         with closing(connect("agent")) as db:
-            row = db.execute(
-                "SELECT * FROM messages WHERE delivery_id = ?", (id,)
-            ).fetchone()
+            row = db.execute(f"{_MESSAGES} WHERE m.delivery_id = ?", (id,)).fetchone()
             return (row["conversation_id"], self._message(row)) if row else None
 
-    def start(self, id, session, value, instance):
+    def snapshot(self, message_id):
+        with closing(connect("agent")) as db:
+            return json.loads(
+                db.execute(
+                    "SELECT snapshot FROM message_context WHERE message_id=?",
+                    (message_id,),
+                ).fetchone()[0]
+            )
+
+    def start(self, id, session, value, instance, snapshot):
         with closing(connect("agent")) as db, transaction(db, write=True):
             db.execute(
                 """INSERT INTO conversations (id,title,created_at,updated_at,zeta_session)
@@ -256,12 +279,17 @@ class _Database:
                 (id, value["created_at"], value["created_at"], session),
             )
             self._put(db, id, value)
+            if snapshot:
+                db.execute(
+                    "INSERT INTO message_context(message_id,snapshot) VALUES (?,?)",
+                    (value["id"], json.dumps(snapshot)),
+                )
             db.execute(
                 "UPDATE conversations SET active_delivery=?, engine_instance=? WHERE id=?",
                 (value["delivery_id"], instance, id),
             )
         return [
-            (id, "message", value),
+            *([(id, "message", value)] if snapshot is None else []),
             (id, "turn", {"state": "running", "error": None}),
         ]
 
@@ -301,7 +329,7 @@ class _Database:
         db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now(), id))
 
     def _upsert(self, db, id, value):
-        old = db.execute("SELECT * FROM messages WHERE id=?", (value["id"],)).fetchone()
+        old = db.execute(f"{_MESSAGES} WHERE m.id=?", (value["id"],)).fetchone()
         if old:
             value = value | {"created_at": old["created_at"]}
             if self._message(old) == value:
@@ -326,14 +354,23 @@ class _Database:
                 return self.put(id, value | {"state": "sent"})
         return []
 
-    def idle(self, id, error, notice):
+    def idle(self, id, error, notice, rejected):
         frames = []
         with closing(connect("agent")) as db, transaction(db, write=True):
             db.execute(
                 "UPDATE conversations SET active_delivery=NULL WHERE id=?", (id,)
             )
+            if rejected:
+                row = db.execute(
+                    "SELECT id,rowid FROM messages WHERE delivery_id=?", (rejected,)
+                ).fetchone()
+                db.execute(
+                    "DELETE FROM message_context WHERE message_id=?", (row["id"],)
+                )
+                db.execute("DELETE FROM message_text WHERE rowid=?", (row["rowid"],))
+                db.execute("DELETE FROM messages WHERE id=?", (row["id"],))
             rows = db.execute(
-                "SELECT * FROM messages WHERE conversation_id=? AND role='tool'", (id,)
+                f"{_MESSAGES} WHERE m.conversation_id=? AND m.role='tool'", (id,)
             ).fetchall()
             for row in rows:
                 value = self._message(row)
@@ -394,8 +431,11 @@ class Conversations:
     async def delivery(self, id):
         return await asyncio.to_thread(self._db.delivery, id)
 
-    async def start(self, id, session, value, instance):
-        await self._project(self._db.start, id, session, value, instance)
+    async def snapshot(self, message_id):
+        return await asyncio.to_thread(self._db.snapshot, message_id)
+
+    async def start(self, id, session, value, instance, snapshot=None):
+        await self._project(self._db.start, id, session, value, instance, snapshot)
 
     async def running(self, id, delivery, instance):
         await self._project(self._db.running, id, delivery, instance)
@@ -409,8 +449,8 @@ class Conversations:
     async def confirm(self, delivery):
         await self._project(self._db.confirm, delivery)
 
-    async def idle(self, id, error=None, notice=None):
-        await self._project(self._db.idle, id, error, notice)
+    async def idle(self, id, error=None, notice=None, *, rejected=None):
+        await self._project(self._db.idle, id, error, notice, rejected)
 
     async def _project(self, write, *args):
         await self._emit(await asyncio.to_thread(write, *args))
