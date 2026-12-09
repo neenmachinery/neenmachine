@@ -63,14 +63,11 @@ export function useMachineHealth() {
   const change = useMutation({
     mutationKey: writeKey,
     mutationFn: save,
-    onMutate: async () => {
-      await client.cancelQueries(filter)
-      if (client.getQueryData(query.queryKey)?.ambiguity) updateSnapshot((data) => ({ ...data, ambiguity: undefined }))
-    },
+    onMutate: () => client.cancelQueries(filter),
     onSuccess: async (_, update) => {
       // A focus refresh can start while the PATCH is in flight. Discard it before applying the write outcome.
       await client.cancelQueries(filter)
-      updateSnapshot((data) => ({ ...data, machines: project(data.machines, update) }))
+      updateSnapshot((data) => ({ machines: project(data.machines, update), ambiguity: undefined }))
     },
     onError: async (error) => {
       if (!(error instanceof UnknownWrite)) return

@@ -47,6 +47,7 @@ async function fixtures(page) {
     nextWrite = undefined
     await gate
     if (api.failWrite) return route.fulfill({ status: 409 })
+    if (api.loseWriteResponse === 'before-commit') return route.abort()
     machine.state = body.retired ? 'retired' : 'healthy'
     machine.warnings = []
     if (api.loseWriteResponse) return route.abort()
@@ -174,6 +175,7 @@ const cases = [
   { name: 'lost PATCH + automatic read success', loseWriteResponse: true, notice: [refreshed] },
   { name: 'lost PATCH + failed automatic read + manual refresh', loseWriteResponse: true, recover: 'manual', notice: [refreshed] },
   { name: 'lost PATCH + failed automatic read + route remount', loseWriteResponse: true, recover: 'remount', notice: [refreshed] },
+  { name: 'lost PATCH + failed automatic read + held retry PATCH', loseWriteResponse: 'before-commit', recover: 'retry', notice: [] },
   { name: 'duplicate manual refreshes', loseWriteResponse: true, duplicate: true, notice: [refreshed] },
   { name: 'stale + warning badge', suffix: 'stale', badge: 'warning' },
   { name: 'stale + critical badge', suffix: 'critical disk', badge: 'critical' },
@@ -217,7 +219,24 @@ async function behaviorCases(page, api, engine) {
           await restored.getByText('retired', { exact: true }).waitFor()
           api.failRead = false
           if (recover === 'manual') await refreshOnce()
-          else {
+          else if (recover === 'retry') {
+            api.loseWriteResponse = false
+            const finishRead = api.holdRead()
+            try {
+              const finishWrite = api.holdWrite()
+              try {
+                await Promise.all([
+                  page.waitForRequest((request) => request.method() === 'PATCH' && new URL(request.url()).pathname.startsWith('/api/machines/')),
+                  button(restored, 'restore').click(),
+                ])
+                await restored.getByText('checking', { exact: true }).waitFor()
+                assert.equal(await alerts.and(page.getByText(unknown, { exact: true })).count(), 1,
+                  'held retry PATCH must preserve exactly one unknown notice')
+              } finally { finishWrite() }
+              await button(page, 'refreshing…').waitFor()
+              assert.deepEqual(await alerts.allTextContents(), [], 'confirmed retry must clear the notice before the read completes')
+            } finally { finishRead() }
+          } else {
             await nav.getByRole('link', { name: 'home', exact: true }).click()
             await page.getByRole('heading', { name: 'machine health', exact: true }).waitFor({ state: 'detached' })
             const release = api.holdRead()
@@ -233,7 +252,7 @@ async function behaviorCases(page, api, engine) {
         await ready()
         assert.deepEqual(await alerts.allTextContents(), notice, 'settled read must show the expected write notice exactly once')
         if (whileRemounting) assert.ok(whileRemounting.includes(unknown), 'remount before read success must still say unknown')
-        assert.deepEqual(api.writes, [false])
+        assert.deepEqual(api.writes, recover === 'retry' ? [false, false] : [false])
         if (duplicate) {
           const original = await alerts.elementHandle()
           for (let i = 0; i < 2; i++) {
