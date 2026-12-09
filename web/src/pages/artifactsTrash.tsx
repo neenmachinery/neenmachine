@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router'
+import { Link, useNavigate } from 'react-router'
 import { UnknownWrite } from '../api'
 import { Dialog, openDialog } from '../Dialog'
 import { ListDetail } from '../ListDetail'
@@ -9,7 +9,7 @@ import { SkeletonBody } from '../Skeleton'
 import { size } from '../size'
 import { Time } from '../Time'
 import { Button, CutStart, Glyph, PageHeader, SearchField } from '../ui'
-import { useUrlSearch } from '../useUrlSearch'
+import { setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
 import { Crumbs, When } from './artifacts'
 import { ArtifactRefusal, failure } from './artifactCommands'
 import { type Crumb, type Restored, type TrashEntry, kindLabel, restoredUrl } from './artifactsApi'
@@ -36,8 +36,7 @@ export function Trash() {
   const navigate = useNavigate()
   const online = useArtifactsOnline()
   const [box, setBox] = useUrlSearch({ drop: ['id'] })
-  const [params, setParams] = useSearchParams()
-  const search = params.get('q') ?? ''
+  const search = useUrlParams().get('q') ?? ''
   const query = useQuery(trashQuery(search.slice(0, 4096)))
   // Restored rows stay listed until the view closes, with where they went.
   const [restored, setRestored] = useState<Map<string, Row>>(new Map())
@@ -107,7 +106,7 @@ export function Trash() {
       {purging && <PurgeDialog entry={purging} onClose={() => setPurging(undefined)} onPurged={(gone) => {
         if (gone) notice.error(`${purging.name} was already restored or deleted.`)
         else notice.success(`deleted ${purging.name} permanently.`)
-        setParams((current) => { const next = new URLSearchParams(current); next.delete('id'); return next }, { replace: true })
+        void setUrlParams({ id: null })
       }} />}
     </main>
   )

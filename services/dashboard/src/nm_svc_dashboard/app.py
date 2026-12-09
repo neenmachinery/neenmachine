@@ -2,6 +2,7 @@
 
 import asyncio
 import http.client
+import json
 import os
 import shutil
 import sqlite3
@@ -10,13 +11,16 @@ from contextlib import asynccontextmanager, closing
 from datetime import UTC, datetime
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from nm_core.backup import create_backup
 from nm_core.config import data_dir
 from nm_core.cron import parse_cron
 from nm_core.manifest import LOOPBACK, Manifest, ManifestError, discover, load_manifest
 from nm_core.scheduler import scheduled
 from nm_core.web import REPO_ROOT, REVISION, install_guard
+
+from . import machine_health
 
 PROBE_TIMEOUT = 1.0
 
@@ -28,6 +32,7 @@ def nightly_backup() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
+    await asyncio.to_thread(machine_health.initialize)
     async with scheduled(manifest):
         yield
 
@@ -158,3 +163,79 @@ async def api_services() -> dict:
         "storage": await asyncio.to_thread(storage),
         "revision": REVISION,
     }
+
+
+@app.middleware("http")
+async def machine_no_store(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/api/machines" or path.startswith("/api/machines/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def _unique_keys(pairs: list[tuple[str, object]]) -> dict:
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("Duplicate JSON key")
+    return value
+
+
+async def _machine_json(request: Request, invalid: str) -> object:
+    limit = 32 * 1024
+    size = request.headers.get("content-length", "").lstrip("0")
+    if size.isascii() and size.isdecimal() and (len(size) > 5 or int(size) > limit):
+        raise HTTPException(413, "report_too_large")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > limit:
+            raise HTTPException(413, "report_too_large")
+        body.extend(chunk)
+    try:
+        return json.loads(body.decode("utf-8"), object_pairs_hook=_unique_keys)
+    except ValueError, RecursionError:
+        raise HTTPException(400, invalid) from None
+
+
+@app.post("/api/machines/reports")
+async def post_machine_report(request: Request) -> JSONResponse:
+    report = await _machine_json(request, "invalid_report")
+    try:
+        added = await asyncio.to_thread(
+            machine_health.record, report, datetime.now(UTC)
+        )
+    except machine_health.InvalidReport:
+        raise HTTPException(400, "invalid_report") from None
+    except machine_health.MachineRetired:
+        raise HTTPException(409, "machine_retired") from None
+    except machine_health.UnsupportedVersion:
+        raise HTTPException(422, "unsupported_version") from None
+    return JSONResponse({"ok": True}, status_code=201 if added else 200)
+
+
+@app.get("/api/machines")
+def get_machines(include_retired: str = "0") -> dict:
+    if include_retired not in ("0", "1"):
+        raise HTTPException(400, "invalid_include_retired")
+    return {
+        "machines": machine_health.list_machines(
+            datetime.now(UTC), include_retired == "1"
+        )
+    }
+
+
+@app.patch("/api/machines/{machine_id}")
+async def patch_machine(machine_id: str, request: Request) -> dict:
+    body = await _machine_json(request, "invalid_patch")
+    if (
+        type(body) is not dict
+        or body.keys() != {"retired"}
+        or type(body["retired"]) is not bool
+    ):
+        raise HTTPException(400, "invalid_patch")
+    updated = await asyncio.to_thread(
+        machine_health.set_retired, machine_id, body["retired"], datetime.now(UTC)
+    )
+    if not updated:
+        raise HTTPException(404, "machine_not_found")
+    return {"ok": True}

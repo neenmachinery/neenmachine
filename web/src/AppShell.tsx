@@ -1,8 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
 import { Dialog, openDialog } from './Dialog'
 import { Fragment, type MouseEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { useLocation, useMatch, useNavigate, useNavigation, useNavigationType, useSearchParams } from 'react-router'
+import { useLocation, useMatch, useNavigate, useNavigation, useNavigationType } from 'react-router'
 import { type intentPrefetch, useIntent } from './intentPrefetch'
+import { useUrlParams } from './urlParams'
 import { ariaKeys, caps, mac, type Shortcut, shortcuts } from './shortcuts'
 import { Toaster } from 'sonner'
 import { store, stored } from './storage'
@@ -293,8 +294,7 @@ export function Caps({ shortcut }: { shortcut: Shortcut }) {
 function Shortcuts() {
   const artifacts = useMatch('/artifacts')
   const file = useMatch('/artifacts/:id')
-  const [params] = useSearchParams()
-  const columns = useFinderColumns(params.get('q') ?? '') && artifacts
+  const columns = useFinderColumns(useUrlParams().get('q') ?? '') && artifacts
   return (
     <Popover label="keyboard shortcuts" side="top" trigger={(props) => <Tooltip content="keyboard shortcuts" shortcut={<kbd>?</kbd>}>
       <IconButton {...props} data-shortcuts-trigger="" aria-label="keyboard shortcuts" aria-keyshortcuts={shortcuts.everywhere.help.keys[0]}><Glyph name="help" /></IconButton>

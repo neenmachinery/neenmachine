@@ -1,7 +1,7 @@
 import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import { PageHeader } from '../ui'
-import { useUrlSearch } from '../useUrlSearch'
+import { useUrlSearch } from '../urlParams'
 import { failure, type TrashEntry } from './tasksApi'
 import { type Filters, plural, TaskViewSwitcher } from './tasksFilters'
 import { type RestoreResult, useTaskTrash } from './tasksTrashQuery'
@@ -89,8 +89,8 @@ export function TasksTrash({ filters }: { filters: Filters }) {
   const jump = useRef<string>(null)
   const navigate = useNavigate()
   const location = useLocation()
-  // The state keeps how Trash was opened, so close Trash still goes back after a search.
-  const [search, setSearch] = useUrlSearch({ drop: [], state: location.state })
+  // A search replaces the entry and keeps its state: how Trash was opened, so close Trash still goes back after it.
+  const [search, setSearch] = useUrlSearch({ drop: [] })
   const term = search.trim().toLowerCase()
   const matches = list.data?.filter(row => [row.key, row.title, row.project.key, row.project.name].some(value => value?.toLowerCase().includes(term))) ?? []
   const projects = groupBy(matches, row => row.project.id)

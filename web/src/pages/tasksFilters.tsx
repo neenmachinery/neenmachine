@@ -3,6 +3,7 @@ import { type ReactNode, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { Dialog, focusInModal, openDialog } from '../Dialog'
 import { Button, CheckGroup, CheckMenu, type ChoiceOption, DismissLayer, Select, useClosable, useDesktop } from '../ui'
+import { type ParamChanges } from '../urlParams'
 import { type ArcStatus, failure, priorities, query, type Priority, type SavedView, type Status, statuses } from './tasksApi'
 import { staleView, useSavedViews, useViewWrite, type ViewWrite } from './tasksViews'
 
@@ -103,7 +104,7 @@ export function Choices({ label, all, value, onChange }: { label: string; all: C
       <span className="label">{names.length ? `${label}: ${names.join(', ')}` : `any ${label}`}</span></button>} />
 }
 
-type SetFilter = (changes: Record<string, string | string[] | null>) => void
+type SetFilter = (changes: ParamChanges) => void
 // The project, status, priority, arc and label filters: inline in the filter bar, and on a phone ticket list
 // behind one `filters` button and sheet, so the list starts near the top.
 export function TicketFilters({ filters, listName, projectOptions, arcOptions, setFilter }: {

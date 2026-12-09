@@ -3,7 +3,8 @@ import { ticketListQuery, ticketQuery, useServerVersion, useTicketChange } from 
 import { openDialog } from '../Dialog'
 import { holdFocusForWrite } from '../formWrite'
 import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
-import { Link, useSearchParams } from 'react-router'
+import { Link } from 'react-router'
+import { setUrlParams, useUrlParams } from '../urlParams'
 import { Markdown } from '../Markdown'
 import { Ago, Time } from '../Time'
 import { notice } from '../notice'
@@ -82,7 +83,7 @@ function Audit({ value }: { value: { created_at: string; updated_at: string; cre
 // ---- projects
 
 export function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { projectKey: string; item?: Project; onChanged: () => void; onDeleted: (entry: TrashEntry) => void }) {
-  const [params, setParams] = useSearchParams()
+  const params = useUrlParams()
   const nested = arcValue(params.get('arc'), 'projects')
   const [project, setProject, reload, seen] = useResource<Project>(projectPath(projectKey), isProject, item)
   const [mode, setMode] = useState<'view' | 'edit' | 'delete'>(() => hasTaskDraft('project', projectKey) ? 'edit' : 'view')
@@ -92,7 +93,7 @@ export function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { proje
   const focusAfterLoad = useRef('')
 
   if (!ready(project)) return <Loading value={project} what={`project ${projectKey}`} q={projectKey} seen={seen} />
-  const showProject = (replace = false) => setParams((current) => { const next = new URLSearchParams(current); next.delete('arc'); return next }, { replace, preventScrollReset: true })
+  const showProject = (replace = false) => void setUrlParams({ arc: null }, { push: !replace })
   const arcTrashed = (entry: TrashEntry) => {
     // The project view that opens reads its arcs and unassigned tickets afresh; the change feed updates other lists.
     focusAfterLoad.current = 'arcs'
@@ -204,7 +205,6 @@ function Progress({ arc }: { arc: Arc }) {
 }
 
 function ArcPanel({ project, arcId, onBack, onMismatch, onChanged, onTrashed }: { project: Project; arcId: string; onBack: () => void; onMismatch: () => void; onChanged: () => void; onTrashed: (entry: TrashEntry) => void }) {
-  const [, setParams] = useSearchParams()
   const [arc, setArc, reload, seen] = useResource<Arc>(arcId === NEW ? '' : arcPath(arcId), isArc)
   const ticketList = useInfiniteQuery({ ...ticketListQuery(useQueryClient(), `/tickets?${query({ project: project.key, arc: arcId, limit: String(pageSize) })}`), enabled: arcId !== NEW })
   const tickets = ticketList.data?.[0] ?? (ticketList.isError ? { error: failure(ticketList.error) } : undefined)
@@ -215,7 +215,7 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged, onTrashed }: 
   if (arcId === NEW) return <div className="tasks-panel"><button type="button" className="button ghost tasks-back" onClick={onBack}>back to project</button>
     <ArcForm project={project} onSaved={(saved) => {
       notice.success(`created arc ${saved.title}.`)
-      setParams((current) => { const next = new URLSearchParams(current); next.set('arc', saved.id); return next }, { replace: true, preventScrollReset: true })
+      void setUrlParams({ arc: saved.id })
       onChanged()
     }} /></div>
   if (!ready(arc)) return <div className="tasks-panel"><button type="button" className="button ghost tasks-back" onClick={onBack}>back to project</button>
@@ -439,7 +439,7 @@ export function DocPanel({ docId, item, onChanged, onDeleted }: { docId: string;
   const [doc, setDoc, reload, seen] = useResource<Doc>(docPath(docId), isDoc, item)
   const [mode, setMode] = useState<'view' | 'edit'>(() => hasTaskDraft('doc', docId) ? 'edit' : 'view')
   // Trash finds a doc by its title (else by the project in the route).
-  const [params] = useSearchParams()
+  const params = useUrlParams()
   const title = useRef(item?.title)
   if (ready(doc)) title.current = doc.title
   const trashQuery = title.current ?? params.get('project') ?? ''

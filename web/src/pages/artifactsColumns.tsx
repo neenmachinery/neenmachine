@@ -5,6 +5,7 @@ import { Link, useLocation, useNavigate, useNavigationType } from 'react-router'
 import { Glyph, composing, listStep } from '../ui'
 import { size } from '../size'
 import { shortcuts } from '../shortcuts'
+import { setUrlParams } from '../urlParams'
 import { type Artifact, type Crumb, type Folder, type Listing, folderUrl, selectIn } from './artifactsApi'
 
 export type Row = { id: string; folder: Folder; file?: undefined } | { id: string; file: Artifact; folder?: undefined }
@@ -75,10 +76,10 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
   }, [folder, selected, last, file])
 
   // Each move names the folder path it opens, so the page knows that folder while its listing loads.
+  // A row opened while a search is typed keeps the search: the list shows its results with the row open.
   function go(path: Crumb[], level: number, file?: string) {
     focus.current = level
-    const id = path.at(-1)?.id
-    void navigate(file ? selectIn(id, file) : folderUrl(id), { preventScrollReset: true, state: { finderPath: path } })
+    void setUrlParams({ folder: path.at(-1)?.id ?? null, id: file ?? null, everywhere: null }, { push: true, state: { finderPath: path } })
   }
   const pathTo = (level: number) => path.slice(0, level)
 
