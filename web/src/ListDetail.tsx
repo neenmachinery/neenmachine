@@ -408,7 +408,9 @@ export function ListMore({ more, label, loading = 'loading…', onLoad, children
     const shown = resume.current
     resume.current = null
     const active = document.activeElement
-    if (!failed && (active === button.current || active === document.body)) rows()[shown]?.focus()
+    const all = rows()
+    // No new row: focus stays on the button, or moves to the last row once the button has gone.
+    if (!failed && (active === button.current || active === document.body)) (all[shown] ?? (active === document.body ? all[all.length - 1] : undefined))?.focus()
   }, [busy])
   if (more === 'done') return null
   return (

@@ -1,12 +1,13 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ticketListQuery, ticketQuery, useServerVersion, useTicketChange } from './tasksQuery'
 import { openDialog } from '../Dialog'
+import { holdFocusForWrite } from '../formWrite'
 import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { Markdown } from '../Markdown'
 import { Ago, Time } from '../Time'
 import { notice } from '../notice'
-import { Glyph, Select } from '../ui'
+import { Button, Glyph, Select } from '../ui'
 import { ApiError, type Arc, arcPath, type Author, type Comment, type Doc, docPath, failure, get, isArc, isComment, isCommentAdded, isDoc, isPage, isProject, isTicket, type Page, type Priority, type Project, projectPath, query, request, type Status, statuses, type Ticket, ticketPath, type TrashEntry } from './tasksApi'
 import { focusIn, moveToTrash, offerUndo } from './tasksTrashQuery'
 import { pageSize, NEW, statusName, arcValue, StatusGlyph, ArcStatusGlyph, statusOptions, priorityOptions, plural } from './tasksFilters'
@@ -135,7 +136,7 @@ export function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { proje
         <Actions>
           <Link className="button primary" to={tickets}>open tickets</Link>
           <button type="button" className="button" onClick={() => setMode('edit')}>edit</button>
-          <button type="button" className="button" disabled={writes.busy} onClick={() => void patch({ archived: !project.archived })}>{project.archived ? 'unarchive' : 'archive'}</button>
+          <Button compact busy={writes.busy} onClick={() => void patch({ archived: !project.archived })}>{writes.busy ? project.archived ? 'unarchiving…' : 'archiving…' : project.archived ? 'unarchive' : 'archive'}</Button>
           <button type="button" className="button danger" aria-haspopup="dialog" onClick={(event) => openDialog(event, () => setMode('delete'))}>move to trash</button>
         </Actions>
         {writes.conflict && <Conflict what="project" editing={false} onReload={() => void reload().then(() => writes.reset())} />}
@@ -175,9 +176,9 @@ function ProjectOverview({ project, reload, focus }: { project: Project; reload:
   if (!content) return <p className="muted tasks-empty" role="status">loading arcs and unassigned tickets…</p>
   if ('error' in content) return <div className="alert tasks-empty tasks-overview-error" role="alert" aria-busy={retrying}>
     <p>{content.error}</p>
-    <button type="button" className="button" disabled={retrying} onClick={() => { focusAfterRetry.current = true; setRetrying(true); setAttempt((value) => value + 1) }}>
+    <Button busy={retrying} onClick={() => { focusAfterRetry.current = true; setRetrying(true); setAttempt((value) => value + 1) }}>
       {retrying ? 'retrying…' : 'retry'}
-    </button>
+    </Button>
   </div>
   return <>
     <div className="tasks-section-heading"><h3 ref={heading} tabIndex={-1}>arcs</h3><Link className="button" data-panel-opener="new-arc" to={nested(NEW)}>new arc</Link></div>
@@ -260,8 +261,8 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged, onTrashed }: 
           </section>)}</div> : <p className="muted tasks-empty">no tickets in this arc.</p>}
       {tickets && !('error' in tickets) && tickets.has_more && <Link className="tasks-view-all" to={ticketUrl()}>view all tickets</Link>}
       <Actions><button type="button" className="button" onClick={() => { writes.reset(); setMode('edit') }}>edit</button>
-        <button type="button" className="button danger" disabled={writes.busy}
-          onClick={() => void writes.run(async () => onTrashed(await moveToTrash(`${arcPath(arc.id)}?version=${arc.version}`)))}>move to trash</button></Actions>
+        <Button compact className="danger" busy={writes.busy}
+          onClick={() => void writes.run(async () => onTrashed(await moveToTrash(`${arcPath(arc.id)}?version=${arc.version}`)))}>{writes.busy ? 'moving to trash…' : 'move to trash'}</Button></Actions>
       {writes.conflict && <Conflict what="arc" editing={false} onReload={reloadCurrent} />}
       <p className="form-error" role="alert">{writes.error}</p>
     </>}
@@ -295,6 +296,7 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
     const sequence = (currentWrite.current[owner] ?? 0) + 1
     currentWrite.current[owner] = sequence
     writes.reset()
+    holdFocusForWrite(writes.form.current)
     void ticketChange.mutateAsync({ ticket, fields }).then(() => {
       if (sequence !== currentWrite.current[owner]) return
       if ('title' in fields) { clear?.(); setMode('view'); onChanged() }
@@ -359,8 +361,8 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
         <Audit value={ticket} />
         <Actions>
           <button type="button" className="button" onClick={() => { writes.reset(); setMode('edit') }}>edit</button>
-          <button type="button" className="button danger" disabled={writes.busy}
-            onClick={() => void writes.run(async () => onDeleted(await moveToTrash(`${ticketPath(ticket.key)}?version=${ticket.version}`)))}>move to trash</button>
+          <Button compact className="danger" busy={writes.busy}
+            onClick={() => void writes.run(async () => onDeleted(await moveToTrash(`${ticketPath(ticket.key)}?version=${ticket.version}`)))}>{writes.busy ? 'moving to trash…' : 'move to trash'}</Button>
         </Actions>
       </>}
       {!deleted && <Comments ticket={ticket} onAdded={() => { void reload() }} />}
@@ -477,8 +479,8 @@ export function DocPanel({ docId, item, onChanged, onDeleted }: { docId: string;
         <p className="form-error" role="alert">{writes.error}</p>
         <Actions>
           <button type="button" className="button" onClick={() => { writes.reset(); setMode('edit') }}>edit</button>
-          <button type="button" className="button danger" disabled={writes.busy}
-            onClick={() => void writes.run(async () => onDeleted(await moveToTrash(`${docPath(doc.id)}?${new URLSearchParams({ updated_at: doc.updated_at })}`)))}>move to trash</button>
+          <Button compact className="danger" busy={writes.busy}
+            onClick={() => void writes.run(async () => onDeleted(await moveToTrash(`${docPath(doc.id)}?${new URLSearchParams({ updated_at: doc.updated_at })}`)))}>{writes.busy ? 'moving to trash…' : 'move to trash'}</Button>
         </Actions>
       </>}
     </div>

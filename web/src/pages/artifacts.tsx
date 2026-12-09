@@ -12,7 +12,7 @@ import { usePrefetchTextWorker } from '../textWorker'
 import { size } from '../size'
 import { notice } from '../notice'
 import { shortcuts } from '../shortcuts'
-import { CutStart, Glyph, Icon, ignoreHotkey, Menu, PageHeader, PageState, Popover, SearchField, Segmented, useFinderColumns } from '../ui'
+import { Button, CutStart, Glyph, Icon, ignoreHotkey, Menu, PageHeader, PageState, Popover, SearchField, Segmented, useFinderColumns } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 import { ArtifactHead, Where } from '../ArtifactPreview'
 import { ArtifactView, FolderPicker, useMoveFile } from './artifact'
@@ -461,7 +461,7 @@ function NewFolder({ parent, onCreated, disabled }: { parent: string; onCreated:
       <label htmlFor="new-folder-name">folder name</label>
       <NameInput id="new-folder-name" invalid={!!error} describedBy="new-folder-error" />
       <p id="new-folder-error" className="form-error" role="alert">{error}</p>
-      <button type="submit" className="button primary" disabled={busy || disabled}>{busy ? 'creating…' : 'create folder'}</button>
+      <Button compact type="submit" className="primary" busy={busy} disabled={disabled}>{busy ? 'creating…' : 'create folder'}</Button>
     </form>
   )
 }
@@ -469,11 +469,11 @@ function NewFolder({ parent, onCreated, disabled }: { parent: string; onCreated:
 const nameLimit = 100
 
 // A folder name field. The browser stops typing at the limit, so a note says why.
-function NameInput({ id, defaultValue, invalid, describedBy, label }: { id?: string; defaultValue?: string; invalid?: boolean; describedBy?: string; label?: string }) {
+function NameInput({ id, defaultValue, invalid, describedBy, label, readOnly }: { id?: string; defaultValue?: string; invalid?: boolean; describedBy?: string; label?: string; readOnly?: boolean }) {
   const [length, setLength] = useState(defaultValue?.length ?? 0)
   return (
     <>
-      <input id={id} className="input" name="name" aria-label={label} defaultValue={defaultValue} required maxLength={nameLimit}
+      <input id={id} className="input" name="name" aria-label={label} defaultValue={defaultValue} required maxLength={nameLimit} readOnly={readOnly}
         autoComplete="off" spellCheck={false} aria-invalid={invalid || undefined} aria-describedby={describedBy}
         onFocus={(event) => defaultValue && event.target.select()} onInput={(event) => setLength(event.currentTarget.value.length)} />
       {length >= nameLimit && <p className="muted name-limit" role="status">{nameLimit} characters is the limit.</p>}
@@ -507,11 +507,11 @@ function RenameFolderDialog({ folder, onClose }: { folder: Crumb; onClose: () =>
         setBusy(false)
       }
     }}>
-      <fieldset disabled={busy}><NameInput label="folder name" defaultValue={renameDrafts.get(folder.id) ?? folder.name} invalid={!!error} /></fieldset>
+      <NameInput label="folder name" defaultValue={renameDrafts.get(folder.id) ?? folder.name} invalid={!!error} readOnly={busy} />
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="actions dialog-actions">
         {cancel}
-        <button type="submit" className="button primary" disabled={busy || !online}>{busy ? 'saving…' : 'save'}</button>
+        <Button type="submit" className="primary" busy={busy} disabled={!online}>{busy ? 'saving…' : 'save'}</Button>
       </div>
     </form>}
   </Dialog>
