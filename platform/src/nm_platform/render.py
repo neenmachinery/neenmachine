@@ -112,6 +112,8 @@ def caddyfile(
         "\tencode @encodable zstd gzip",
         "\troute {",
     ]
+    if any(service.name == "agent" for service in manifests):
+        lines.append("\t\trespond /agent/api/mcp 404")
     # Services serve only JSON; every other path is a page of the web app.
     # Exact matchers, so /hello/apix and /hello-extra stay with the web app.
     for index, service in enumerate(sorted(manifests, key=lambda m: -len(m.route))):
@@ -235,7 +237,13 @@ def service_plist(
     exported: dict[str, str],
 ) -> bytes:
     env = {key: value for key, value in exported.items() if key.startswith("NM_")}
-    if "PATH" in exported:
+    if service.name == "agent":
+        env = {
+            k: v
+            for k, v in env.items()
+            if k in {"NM_ALLOWED_LOGINS", "NM_AGENT_PROVIDER"}
+        }
+    if "PATH" in exported and service.name != "agent":
         env["PATH"] = exported["PATH"]
     env.update(NM_HOME=str(home), NM_LOG_DIR=str(logs), NM_DATA_DIR=str(data))
     return agent_plist(service.name, service_args(repo, service), repo, logs, env)
