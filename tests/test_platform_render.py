@@ -183,6 +183,7 @@ def test_gateway_proxies_requests_with_tailnet_host(tmp_path, monkeypatch):
             connection.close()
 
     shutil.copytree(REPO / "web/kit", tmp_path / "web/kit")
+    (tmp_path / "web/kit/v1/.secret").write_text("not kit")
     with HTTPServer((LOOPBACK, 0), Upstream) as upstream:
         server = threading.Thread(target=upstream.serve_forever)
         server.start()
@@ -281,6 +282,7 @@ def test_gateway_proxies_requests_with_tailnet_host(tmp_path, monkeypatch):
                     "/_kit/v1/%2E%2E%2F%2E%2E%2FAGENTS.md",
                     "/_kit/../web/kit/v1/nm-page.css",
                     "/_kit/%2e%2e/web/kit/v1/nm-page.css",
+                    "/_kit/v1/.secret",
                 ):
                     status, headers = request(path, denied, port=pages_port)
                     assert status == 404, path
