@@ -791,6 +791,8 @@ def test_conversation_crud_and_archived_send_contract():
 _CRASH_API = r"""
 import asyncio, os, sys
 from pathlib import Path
+from unittest.mock import MagicMock
+from urllib.parse import parse_qs, urlsplit
 from nm_core.manifest import discover
 from nm_core.web import REPO_ROOT
 from nm_svc_agent import zeta_client
