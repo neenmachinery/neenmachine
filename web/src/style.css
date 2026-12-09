@@ -1446,7 +1446,6 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 @media (pointer: coarse) { .pages-continue a { min-height: var(--target-coarse); } }
 /* Done: a check at the start of the meta line of cards and rows, with no separator after it, so the line stays one line. */
 .page-done { position: relative; display: inline-flex; align-items: center; margin-inline-end: -8px; }
-.page-done + *::before { content: none; }
 .page-done .glyph { width: 12px; height: 12px; color: var(--green); }
 /* The card grid: covers on the page background with the text under them, no box around each card. */
 /* The library's tracks, shared with the continue shelf above it. */
@@ -1484,7 +1483,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 /* Each separator sits in the gap before its item; an item that wraps to a new line takes its separator past the
    start edge, where it is clipped, so no line starts with "·". */
 .page-meta > * + * { position: relative; }
-.page-meta > * + *::before { content: '·'; position: absolute; inset-inline-start: -9px; color: var(--faint); }
+.page-meta > :not(.page-done) + *::before { content: '·'; position: absolute; inset-inline-start: -9px; color: var(--faint); }
 .page-card .page-meta { margin-top: 2px; }
 .page-tags { display: flex; flex-wrap: wrap; gap: 0 8px; margin-top: 6px; }
 /* Tags are quiet text inside the card's link, not chips: they do not filter, so they do not look pressable.
