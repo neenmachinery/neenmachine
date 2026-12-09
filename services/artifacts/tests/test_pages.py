@@ -322,3 +322,13 @@ def test_main_schema_upgrades_and_previous_release_runs_on_new_schema(tmp_path):
                GROUP BY p.id ORDER BY p.id"""
         ).fetchall()
         assert sorted(row["title"] for row in rows) == ["old page", "site"]
+        # The reading-state release names its state columns too, so it ignores progress_json.
+        db.commit()
+        publisher.set_state(old["id"], {"progress_json": '{"media":{},"section":"a"}'})
+        db.execute("UPDATE pages SET done_at = 'now' WHERE id = ?", (old["id"],))
+        row = db.execute(
+            "SELECT p.id, p.last_opened_at, p.done_at FROM pages p WHERE p.id = ?",
+            (old["id"],),
+        ).fetchone()
+        assert tuple(row) == (old["id"], None, "now")
+        assert publisher.get(old["id"])["progress_json"] == '{"media":{},"section":"a"}'
