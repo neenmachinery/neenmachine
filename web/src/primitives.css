@@ -124,6 +124,8 @@
 .choice-input-group:has(.choice-input-clear) .choice-input { padding-right: calc(2 * var(--target-pointer)); }
 .choice-virtual { height: min(22.5rem, var(--available-height)); }
 .choice-menu { padding: 4px; }
+/* A note is text to read, not a list to scroll: a menu with one grows to the room it has, so nothing is cut at its edge. */
+.choice-menu:has(> .choice-menu-note) { max-height: var(--available-height); }
 .choice-menu-note { margin: 4px 0 0; padding: 6px 8px 4px; border-top: 1px solid var(--line-soft); color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .choice-menu-item { width: 100%; justify-content: space-between; border: 0; background: transparent; color: inherit; font: inherit; text-decoration: none; }
 .choice-menu-item.danger { color: var(--red); }

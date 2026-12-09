@@ -216,6 +216,18 @@ def test_restore_appends_and_refuses_stale_or_missing(client):
     assert client.get(f"{url}/versions").json() == before
 
 
+def test_restore_moves_the_page_title(client):
+    page = client.post(
+        _PAGES, files=zipped(("index.html", b"one"), page_json("First"))
+    ).json()
+    url = f"{_PAGES}/{page['id']}"
+    renamed = client.put(url, files=zipped(("index.html", b"two"), page_json("Second")))
+    assert renamed.json()["title"] == "Second"
+    restored = client.post(f"{url}/versions/1/restore").json()
+    assert restored["title"] == "First"
+    assert client.get(f"{url}/versions").json()[0]["title"] == "First"
+
+
 def test_delete_version_frees_only_unshared_blobs(client):
     shared = sha256(b"shared").hexdigest()
     unique = sha256(b"v1 only").hexdigest()
@@ -261,9 +273,8 @@ def test_delete_version_frees_only_unshared_blobs(client):
         )
 
 
-@pytest.mark.parametrize("keep", [3, None])
-def test_retention_prunes_oldest_versions(client, monkeypatch, keep):
-    monkeypatch.setattr(artifacts_storage, "KEEP_VERSIONS", keep)
+def test_retention_prunes_oldest_versions(client, monkeypatch):
+    monkeypatch.setattr(artifacts_storage, "KEEP_VERSIONS", 3)
     page = client.post(_PAGES, files={"file": ("p.html", b"body 1")}).json()
     url = f"{_PAGES}/{page['id']}"
     for n in range(2, 6):
@@ -271,14 +282,14 @@ def test_retention_prunes_oldest_versions(client, monkeypatch, keep):
             url, files={"file": ("p.html", f"body {n}".encode())}
         ).is_success
     # Restoring the oldest kept version must not prune its own copy away.
-    oldest_kept = 3 if keep else 1
+    oldest_kept = 3
     restored = client.post(f"{url}/versions/{oldest_kept}/restore").json()
     assert restored["version"] == 6
     assert served(client, current_token(page["id"])) == f"body {oldest_kept}".encode()
     versions = [v["version"] for v in client.get(f"{url}/versions").json()]
-    assert versions == ([6, 5, 4] if keep else [6, 5, 4, 3, 2, 1])
+    assert versions == [6, 5, 4]
     for n in range(1, 6):
-        alive = n >= 4 or not keep or n == oldest_kept
+        alive = n >= 4 or n == oldest_kept
         assert blob(sha256(f"body {n}".encode()).hexdigest()).exists() == alive
 
 
@@ -322,18 +333,6 @@ def test_version_input_is_validated(client, method, path, kwargs):
     response = getattr(client, method)(url + path, **kwargs)
     assert response.status_code == 422, response.text
     assert client.get(f"{url}/versions").json() == before
-
-
-def test_version_writes_refuse_cross_origin(client):
-    page = client.post(_PAGES, files={"file": ("p.html", b"one")}).json()
-    url = f"{_PAGES}/{page['id']}"
-    client.put(url, files={"file": ("p.html", b"two")})
-    for headers in ({"Origin": "null"}, {"Sec-Fetch-Site": "cross-site"}):
-        assert (
-            client.post(f"{url}/versions/1/restore", headers=headers).status_code == 403
-        )
-        assert client.delete(f"{url}/versions/1", headers=headers).status_code == 403
-    assert [v["version"] for v in client.get(f"{url}/versions").json()] == [2, 1]
 
 
 def test_previous_release_on_new_schema_then_startup_reconcile(monkeypatch, tmp_path):

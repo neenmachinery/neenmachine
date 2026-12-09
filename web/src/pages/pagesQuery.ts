@@ -1,5 +1,6 @@
 import { onlineManager, queryOptions, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { isWriteRefusal, UnknownWrite } from '../api'
+import { store, stored } from '../storage'
 import { ArtifactRefusal } from './artifactCommands'
 import { useArtifactsOnline } from './artifactsQuery'
 import { deleteVersion, listPages, listVersions, publishPage, restoreVersion, revokePage, setPageState, type PageSource, type PageStateChange, type PublishedPage } from './pagesApi'
@@ -28,9 +29,22 @@ export function usePages(enabled = true) {
 export type ReaderState = { library: string; entry?: string }
 export type LibraryState = { focus: string }
 
+// A series step replaces the reader's entry, and no entry but the current one can take new state: this tab keeps the
+// part being read for the library entry, so back to it (the reader's or the browser's) focuses that part's row.
+const steppedKey = 'nm:pages:stepped'
+const currentEntry = () => 'navigation' in window ? navigation.currentEntry?.key : undefined
+export const recordStep = (reader: ReaderState | null, to: string) => { if (reader?.entry) store(steppedKey, `${reader.entry} ${to}`, true) }
+// The row to focus on this library entry: the part a series step reached, else the page that was opened from here.
+export const libraryFocus = (state: LibraryState | null) => {
+  const [entry, id] = stored(steppedKey, true)?.split(' ') ?? []
+  return entry && entry === currentEntry() ? id : state?.focus
+}
+
 // Call on the library entry, just before opening the reader from it.
-export const readerState = (library: string): ReaderState =>
-  ({ library, entry: 'navigation' in window ? navigation.currentEntry?.key : undefined })
+export const readerState = (library: string): ReaderState => {
+  store(steppedKey, null, true)
+  return { library, entry: currentEntry() }
+}
 
 // One page's version history, read each time it is shown: never kept, so it cannot show a stale list.
 const versionsKey = (id: string) => ['page-versions', id]

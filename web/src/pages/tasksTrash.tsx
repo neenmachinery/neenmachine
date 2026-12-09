@@ -1,8 +1,9 @@
 import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import { PageHeader } from '../ui'
+import { useUrlSearch } from '../useUrlSearch'
 import { failure, type TrashEntry } from './tasksApi'
-import { type Filters, plural, taskTrashPath, TaskViewSwitcher } from './tasksFilters'
+import { type Filters, plural, TaskViewSwitcher } from './tasksFilters'
 import { type RestoreResult, useTaskTrash } from './tasksTrashQuery'
 
 const deletedTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
@@ -88,11 +89,8 @@ export function TasksTrash({ filters }: { filters: Filters }) {
   const jump = useRef<string>(null)
   const navigate = useNavigate()
   const location = useLocation()
-  const search = new URLSearchParams(location.search).get('q') ?? ''
-  const setSearch = (q: string) => {
-    const to = q ? `${taskTrashPath}&${new URLSearchParams({ q })}` : taskTrashPath
-    void navigate(to, { replace: true, state: location.state, preventScrollReset: true, flushSync: true })
-  }
+  // The state keeps how Trash was opened, so close Trash still goes back after a search.
+  const [search, setSearch] = useUrlSearch({ drop: [], state: location.state })
   const term = search.trim().toLowerCase()
   const matches = list.data?.filter(row => [row.key, row.title, row.project.key, row.project.name].some(value => value?.toLowerCase().includes(term))) ?? []
   const projects = groupBy(matches, row => row.project.id)

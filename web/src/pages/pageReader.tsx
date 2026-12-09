@@ -11,7 +11,7 @@ import { PageHistory, restoreFailure, useRestore } from './pageHistory'
 import { seriesParts, seriesTitle } from './pageFilters'
 import { Publication, RevokePublication } from './pagePublication'
 import { pageLink, type PublishedPage, versionViewUrl } from './pagesApi'
-import { pagesOffline, usePages, usePageState, useVersions, type LibraryState, type ReaderState } from './pagesQuery'
+import { pagesOffline, recordStep, usePages, usePageState, useVersions, type LibraryState, type ReaderState } from './pagesQuery'
 import './pageReader.css'
 
 // Where back goes: the library entry the reader was opened from (with its search), else the library, focusing this page's row.
@@ -64,25 +64,26 @@ export function Component() {
   const { restore, pending: restoring, error: restoreError, reset: resetRestore } = useRestore()
   // The page this reader recorded as opened: a reload, a replaced page, or a refetch is the same open.
   const recorded = useRef('')
-  // The step control a series step used, and the series' step controls.
-  const stepped = useRef<Step>(null)
+  // The step control a series step used and the part it opened, and the series' step controls.
+  const stepped = useRef<{ step: Step; to: string }>(null)
   const steps = useRef<HTMLElement>(null)
 
-  // A series step keeps focus on the step control used, or on the other one when the new part has none (an end of
-  // the series), so Enter steps again. It runs after the shell's landing (a layout effect) for the new route, so it wins.
+  // A series step keeps focus on the step control used, so Enter steps again. At an end of the series that control
+  // is the inert `first part` or `last part` in its place: one more Enter does nothing, instead of stepping back.
+  // It runs after the shell's landing (a layout effect) for the new route, so it wins.
   useEffect(() => {
-    const used = stepped.current
-    stepped.current = null
-    const controls = [...steps.current?.querySelectorAll<HTMLElement>('a[data-step]') ?? []]
-    const target = controls.find(control => control.dataset.step === used) ?? controls[0]
-    if (used && target) focusLanding(target)
+    const target = stepped.current?.to === id && steps.current?.querySelector<HTMLElement>(`[data-step="${stepped.current.step}"]`)
+    if (target) focusLanding(target)
   }, [id])
 
   useEffect(() => {
     if (!page || !online || recorded.current === id || asked !== undefined) return
     recorded.current = id
-    // Reloading the reader again and again within a minute is still one open; a failed record stays silent.
-    if (page.last_opened_at && Date.now() - Date.parse(page.last_opened_at) < 60_000) return
+    // Reloading the reader again and again within a minute is still one open; a failed record stays silent. A series
+    // step is a new open, even back to a part opened a moment ago, so Continue shows the part being read.
+    const step = stepped.current?.to === id
+    stepped.current = null
+    if (!step && page.last_opened_at && Date.now() - Date.parse(page.last_opened_at) < 60_000) return
     pageState.mutate({ page, change: { opened: true } })
   }, [id, page, online, pageState, asked])
 
@@ -123,10 +124,13 @@ export function Component() {
     <title>{`${page.title} · neenmachine`}</title>
     <ReaderBar title={page.title} onBack={goBack} backRef={backButton} cue={<FrameLoading slow={slow} />}
       label={series && <span className="page-reader-label" title={series.title}>part {series.at + 1} of {series.parts.length} · {series.title}</span>}>
-      {series && <SeriesNav {...series} reader={reader} navRef={steps} onStep={step => { stepped.current = step }} />}
+      {series && <SeriesNav {...series} reader={reader} navRef={steps} onStep={(step, to) => { stepped.current = { step, to }; recordStep(reader, to) }} />}
       <a className="button page-reader-open" href={page.url} target="_blank" rel="noopener noreferrer" aria-label="open live page"><span>open<span className="page-reader-wide"> live page</span></span></a>
       <Menu label="page actions" trigger={<button ref={more} type="button" className="icon-button" aria-label="page actions" title="page actions"><Glyph name="more" /></button>}
-        note={<span className="page-reader-note"><strong>{page.title}</strong><span className="page-reader-link" title={page.url}>{page.url}</span>
+        note={<span className="page-reader-note"><strong>{page.title}</strong>
+          {/* The bar cuts the series' name on a phone, and touch has no tooltip: the menu shows it whole. */}
+          {series && <span>part {series.at + 1} of {series.parts.length} · {series.title}</span>}
+          <span className="page-reader-link" title={page.url}>{page.url}</span>
           <span>version {page.version} · updated <Time iso={page.updated_at} />&nbsp;· {page.file_count}&nbsp;{page.file_count === 1 ? 'file' : 'files'} · {size(page.size)}</span>
           {!online && <span>{pagesOffline}</span>}</span>}>
         <button type="button" onClick={() => void copyText(page.url, 'cannot copy here. open this menu again and select the link under the actions.')}>copy link</button>
@@ -166,17 +170,21 @@ export function Component() {
   </main>
 }
 
-type Step = 'previous' | 'next' | null
+type Step = 'previous' | 'next'
 
 // The previous and next parts. A part replaces the reader's entry, so back still leaves for the library the reader
-// was opened from. A missing part keeps its place, dimmed and hidden from screen readers.
+// was opened from. A missing part keeps its place, dimmed: an inert control named `first part` or `last part`, out of
+// the Tab order, where a step's focus stays at an end of the series.
 function SeriesNav({ parts, at, title, reader, navRef, onStep }: {
-  parts: PublishedPage[]; at: number; title: string; reader: ReaderState | null; navRef: Ref<HTMLElement>; onStep: (step: Step) => void
+  parts: PublishedPage[]; at: number; title: string; reader: ReaderState | null; navRef: Ref<HTMLElement>; onStep: (step: Step, to: string) => void
 }) {
-  const step = (part: PublishedPage | undefined, name: NonNullable<Step>) => part
-    ? <Link className="icon-button" to={pageLink(part.id)} replace state={reader} data-step={name} onClick={() => onStep(name)}
+  const step = (part: PublishedPage | undefined, name: Step) => part
+    ? <Link className="icon-button" to={pageLink(part.id)} replace state={reader} data-step={name}
+      // A modified click opens a new tab and leaves this reader where it is.
+      onClick={event => { if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) onStep(name, part.id) }}
       aria-label={`${name} part: ${part.title}`} title={`${name} part: ${part.title}`}><Glyph name="chevron" /></Link>
-    : <span className="icon-button" aria-hidden="true"><Glyph name="chevron" /></span>
+    : <span className="icon-button" role="link" aria-disabled="true" tabIndex={-1} data-step={name} aria-label={name === 'next' ? 'last part' : 'first part'}
+      title={name === 'next' ? 'last part' : 'first part'}><Glyph name="chevron" /></span>
   return <nav ref={navRef} className="page-reader-series" aria-label={`series: ${title}`}>
     {step(parts[at - 1], 'previous')}{step(parts[at + 1], 'next')}
   </nav>

@@ -94,8 +94,8 @@ PAGE_VERSION_COLUMNS = {
     "page_title": "TEXT",  # The page's title while this version was current.
     "restored_from": "INTEGER",
 }
-# Versions kept per page, current included; None keeps every version.
-KEEP_VERSIONS: int | None = 20
+# Versions kept per page, current included; a new version deletes older ones.
+KEEP_VERSIONS = 20
 # Reading state belongs to the page, so it survives replace; delete removes the row and its state.
 # progress_json: the reader's video times and section (nm-bridge), the server's own compact JSON.
 PAGE_STATE_COLUMNS = ("last_opened_at", "done_at", "progress_json")
@@ -793,8 +793,6 @@ class Storage:
 
     def prune_versions(self, page_id: str, affected: set[str]):
         """Remove the page's versions past the newest KEEP_VERSIONS; never its current one."""
-        if KEEP_VERSIONS is None:
-            return
         for (id,) in self.db.execute(
             """SELECT s.id FROM page_snapshots s WHERE s.page_id = :page
                  AND s.id != (SELECT current_snapshot_id FROM pages WHERE id = :page)

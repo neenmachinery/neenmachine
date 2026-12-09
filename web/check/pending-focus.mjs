@@ -33,6 +33,7 @@ const tickets = Array.from({ length: 3 }, (_, index) => ({
 }))
 const published = { id: 'e'.repeat(32), title: 'focus page', url: 'https://pages.invalid/focus/', updated_at: now, size: 1, file_count: 1, version: 1,
   subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null, last_opened_at: null, done_at: null, progress: null, series: null }
+const events = (length) => Array.from({ length }, (_, i) => ({ id: i + 1, source: 'neenmachine', kind: 'artifact_uploaded', title: `uploaded focus-${i + 1}.txt`, url: null, occurred_at: now }))
 const fixtures = {
   '/artifacts/api/pages': [published],
   [`/artifacts/api/files/${file.id}`]: { ...file, raw_url: `/artifacts/api/files/${file.id}/raw` },
@@ -44,7 +45,7 @@ const fixtures = {
     sources: ['github', 'linear', 'neenmachine'].map((name) => ({ name, status: 'ok', last_polled_at: null })),
     kinds: { github: [], linear: [], neenmachine: ['artifact_uploaded'] },
   },
-  '/activity/api/events': { events: Array.from({ length: 5 }, (_, i) => ({ id: i + 1, source: 'neenmachine', kind: 'artifact_uploaded', title: `uploaded focus-${i + 1}.txt`, url: null, occurred_at: now })), next: null },
+  '/activity/api/events': { events: events(5), next: null },
   '/tasks/api/projects': { items: [project], total: 1, limit: 50, offset: 0 },
   '/tasks/api/tickets': { items: tickets, next_cursor: null, has_more: false },
   '/tasks/api/changes': { items: [], next_cursor: 0, has_more: false, reset_required: false },
@@ -75,18 +76,21 @@ try {
           const context = await browser.newContext({ viewport: { width, height: touch ? 844 : 900 }, hasTouch: touch, serviceWorkers: 'block' })
           context.setDefaultTimeout(5000)
           let slow = false
+          let delay = loader
+          let long = false
           await context.route('**/api/**', async (route) => {
             const { pathname } = new URL(route.request().url())
             // The open board's presence is its only write.
             if (route.request().method() !== 'GET' && !pathname.startsWith(`/board/api/boards/${board}/presence`)) return route.abort()
             if (pathname === '/api/services') return route.fulfill({ json: services })
-            if (slow) await new Promise((resolve) => setTimeout(resolve, loader))
+            if (slow) await new Promise((resolve) => setTimeout(resolve, delay))
+            if (long && pathname === '/activity/api/events') return route.fulfill({ json: { events: events(80), next: null } })
             return route.fulfill({ json: fixtures[pathname] ?? empty })
           })
           await context.route(published.url, (route) => route.fulfill({ contentType: 'text/html', body: '<p>focus page</p>' }))
           // A cold page chunk is what makes a route without a loader (the board editor) show the skeleton.
           await context.route('**/assets/*.js', async (route) => {
-            if (slow) await new Promise((resolve) => setTimeout(resolve, loader))
+            if (slow) await new Promise((resolve) => setTimeout(resolve, delay))
             return route.continue()
           })
           // The board's live stream: one snapshot, then open until the page leaves.
@@ -273,6 +277,25 @@ try {
               await skeleton.waitFor()
               return focus()
             }],
+            // Back over a slow load (the pending skeleton shows, then holds its minimum): the list restores its scroll and
+            // focuses the selected row, as on a fast Back. The page must not mount hidden under the skeleton.
+            ...[200, 300].map((ms) => ['/activity?id=60 <- /tasks', `Back restores the list scroll and selected row, ${ms} ms load`,
+              /^scroll kept, page a ".*focus-60\.txt.*"$/, async () => {
+                long = true
+                await load('/activity', page.getByText('focus-60.txt'))
+                await page.locator('.content a[data-id="60"]').click()
+                await page.waitForURL('**/activity?id=60')
+                const saved = await page.evaluate(() => document.querySelector('.list-column').scrollTop)
+                await page.locator('#site-nav a[href="/tasks"]').evaluate((link) => link.click())
+                await page.getByText('focus ticket 1').waitFor()
+                slow = true
+                delay = ms
+                await page.goBack()
+                await page.waitForURL('**/activity?id=60')
+                const row = (await settle(/^page a ".*focus-60/)).replace(/ ring$/, '')
+                const top = await page.evaluate(() => document.querySelector('.list-column').scrollTop)
+                return `${saved > 0 && top === saved ? 'scroll kept' : `scroll ${saved} -> ${top}`}, ${row}`
+              }]),
             ['/activity <- /tasks', 'Back, no row to restore', /^page h1 "tasks" -> page h1 "activity" -> page h1 "tasks"$/, async () => {
               await load('/activity')
               await page.locator('#site-nav a[href="/tasks"]').evaluate((link) => link.click())
@@ -460,6 +483,49 @@ try {
               const after = await state()
               return `${pressed} -> ${after}${after === pressed ? ' same' : ''}`
             }, { desktop: true }], // The phone layout shows no plain text on /activity.
+            // The pending hold's data strategy commits a hop without a loader a tick late: a search box must not take
+            // its text straight from the URL, or keys land at the end and fast keys are lost.
+            ['/tasks?view=trash', 'search: edit in the middle, then type fast', /^abXYcd caret 4 \| quick brown fox q=quick brown fox$/, async () => {
+              await load('/tasks?view=trash')
+              const box = page.getByRole('searchbox', { name: 'search Trash' })
+              await box.click()
+              await page.keyboard.type('abcd', { delay: 30 })
+              await page.keyboard.press('ArrowLeft')
+              await page.keyboard.press('ArrowLeft')
+              await page.keyboard.type('XY', { delay: 30 })
+              await page.waitForTimeout(100)
+              const middle = await box.evaluate((el) => `${el.value} caret ${el.selectionStart}`)
+              await box.fill('')
+              await page.keyboard.type('quick brown fox')
+              await page.waitForTimeout(400)
+              return `${middle} | ${await box.inputValue()} q=${new URL(page.url()).searchParams.get('q')}`
+            }],
+            // Back pressed before the search's debounced URL write: the write lands while Back is still loading and must
+            // not replace the entry Back moved to.
+            ['/tasks?view=active -> trash', 'search: type, Back within 150 ms on a slow load', /^\+100: \/tasks\?view=active, left Trash, Back again \/pages \| \+220: \/tasks\?view=active, left Trash, Back again \/pages$/, async () => {
+              const runs = []
+              for (const latency of [100, 220]) {
+                await load('/pages')
+                await load('/tasks?view=active', page.getByText('focus ticket 1'))
+                slow = true
+                delay = latency
+                await page.locator('[data-task-view-trigger]').click()
+                await page.getByRole('menuitem', { name: 'trash', exact: true }).click()
+                const box = page.getByRole('searchbox', { name: 'search Trash' })
+                await box.click()
+                await page.keyboard.type('theta')
+                await page.waitForTimeout(150)
+                await page.evaluate(() => history.back())
+                await page.waitForTimeout(latency + 800)
+                const back = new URL(page.url())
+                const left = await box.count() ? 'still in Trash' : 'left Trash'
+                await page.evaluate(() => history.back())
+                await page.waitForURL((url) => url.href !== back.href).catch(() => {})
+                runs.push(`+${latency}: ${back.pathname}${back.search}, ${left}, Back again ${new URL(page.url()).pathname}`)
+                slow = false
+              }
+              return runs.join(' | ')
+            }],
           ]
           if (index === rows.length) {
             await context.close()
