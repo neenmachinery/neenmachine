@@ -25,7 +25,7 @@ from starlette.datastructures import MutableHeaders
 
 from .delivery import deliver
 from .file_response import SingleRangeFileResponse
-from .page_manifest import COVER_TYPES
+from .page_manifest import COVER_TYPES, SERIES_KEYS
 from .pages import (
     MAX_ARCHIVE_BYTES,
     MAX_ASSET_BYTES,
@@ -463,7 +463,9 @@ class PageStateChange(BaseModel, extra="forbid", strict=True):
 def page_facts(request, row):
     facts = dict(row)
     cover_path, cover_sha = facts.pop("cover_path"), facts.pop("cover_sha256")
+    series = {key: facts.pop(f"series_{key}") for key in SERIES_KEYS}
     return facts | {
+        "series": series if series["slug"] else None,
         "url": f"{request.app.state.pages_origin}/p/{row['id']}/",
         "tags": json.loads(facts.pop("tags_json") or "[]"),
         "progress": json.loads(facts.pop("progress_json") or "null"),

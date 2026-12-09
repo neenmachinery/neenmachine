@@ -507,7 +507,9 @@ _NO_METADATA = {
     "author": None,
     "source_ticket": None,
     "cover_url": None,
+    "series": None,
 }
+_SERIES = {"slug": "linear-algebra", "title": "Linear algebra", "position": 2}
 _PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 24 + b"\0\0\0\0IEND\xaeB`\x82"
 _JPEG = b"\xff\xd8\xff\xe0" + b"\0" * 24 + b"\xff\xd9"
 
@@ -536,6 +538,7 @@ def test_page_json_metadata_cover_and_replace(artifacts):
                         reading_time_min=4,
                         author="zeta/math-tutor",
                         source_ticket="NM-105",
+                        series=_SERIES,
                     ),
                 ),
             )
@@ -557,6 +560,7 @@ def test_page_json_metadata_cover_and_replace(artifacts):
         "author": "zeta/math-tutor",
         "source_ticket": "NM-105",
         "cover_url": page["cover_url"],
+        "series": _SERIES,
     }
     assert client.get(_PAGES).json() == [page]
     assert client.get(f"{_PAGES}/{id}").json() == page
@@ -577,15 +581,24 @@ def test_page_json_metadata_cover_and_replace(artifacts):
             "file": page_zip(
                 ("index.html", b"v2"),
                 ("art/cover.JPG", _JPEG),
-                ("page.json", manifest(title="Second", cover="art/cover.JPG")),
+                (
+                    "page.json",
+                    manifest(
+                        title="Second",
+                        cover="art/cover.JPG",
+                        series={"slug": "calculus", "title": "Calc", "position": 1},
+                    ),
+                ),
             )
         },
     )
     assert replaced.status_code == 200, replaced.text
     second = replaced.json()
     assert second["title"] == "Second" and second["cover_url"] != page["cover_url"]
-    assert {k: second[k] for k in _NO_METADATA if k != "cover_url"} == {
-        k: v for k, v in _NO_METADATA.items() if k != "cover_url"
+    assert second["series"] == {"slug": "calculus", "title": "Calc", "position": 1}
+    assert client.get(f"{_PAGES}/{id}").json()["series"] == second["series"]
+    assert {k: second[k] for k in _NO_METADATA if k not in ("cover_url", "series")} == {
+        k: v for k, v in _NO_METADATA.items() if k not in ("cover_url", "series")
     }
     cover = client.get(second["cover_url"])
     assert cover.content == _JPEG and cover.headers["content-type"] == "image/jpeg"
@@ -698,6 +711,21 @@ def test_source_publication_title_fallback(artifacts):
             "invalid JSON",
         ),
         ((("page.json", manifest(author="x" * 70_000)),), "exceeds 65536 bytes"),
+        *(
+            ((("page.json", manifest(series=_SERIES | change)),), detail)
+            for change, detail in [
+                ({"slug": "Linear Algebra"}, "series slug must match"),
+                ({"slug": "-x"}, "series slug must match"),
+                ({"title": " "}, "series title must not be empty"),
+                ({"title": "x" * 201}, "series title must be at most 200"),
+                ({"position": "1"}, "series position must be an integer"),
+                ({"position": True}, "series position must be an integer"),
+                ({"position": 0}, "series position must be an integer from 1 to 999"),
+                ({"position": 1000}, "series position must be an integer"),
+                ({"extra": 1}, "series must be an object with exactly"),
+            ]
+        ),
+        ((("page.json", manifest(series="algebra")),), "series must be an object"),
     ],
 )
 def test_page_json_rejects_invalid_manifests(artifacts, entries, detail):

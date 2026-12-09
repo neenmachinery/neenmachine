@@ -1,5 +1,6 @@
 // nm-bridge isolation check: the built app and the real artifacts service behind a scratch Caddy gateway, so every page
-// response carries the real pages isolation headers (CSP sandbox, frame-ancestors). Chromium and WebKit.
+// response carries the real pages isolation headers (CSP sandbox, frame-ancestors). Chromium and WebKit. It also steps
+// through a series in the reader, where each part is a new frame.
 // Needs caddy, uv, zip, ffmpeg, and a build: bun run build && node check/page-bridge.mjs
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -145,10 +146,11 @@ document.documentElement.dataset.own = [BRIDGE_ID, restoreMedia, reportMedia, ty
   plain: `<!doctype html><title>plain</title><main class="page">${toc}<video id="v" src="clip.mp4" muted></video>${sections}</main>`,
 }
 
-async function publish(name, html) {
+async function publish(name, html, manifest) {
   const dir = join(root, 'bundles', name)
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'index.html'), html)
+  if (manifest) writeFileSync(join(dir, 'page.json'), JSON.stringify({ schema: 1, ...manifest }))
   copyFileSync(join(root, 'clip.mp4'), join(dir, 'clip.mp4'))
   writeFileSync(join(dir, 'map.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20"/></svg>')
   execFileSync('zip', ['-qr', `../${name}.zip`, '.'], { cwd: dir })
@@ -173,6 +175,8 @@ try {
   // A navigating page: the same script, pointed at `other` (another token) or at a reload of itself.
   ids.navOther = await publish('navOther', fixtures.other.replace(shared('other', ''), shared('other', ids.other)))
   ids.navReload = await publish('navReload', fixtures.other.replace(shared('other', ''), shared('reload', '')))
+  const parts = []
+  for (const position of [1, 2, 3]) parts.push(await publish(`part${position}`, fixtures.plain, { series: { slug: 'steps', title: 'Steps', position } }))
 
   for (const [engine, type] of Object.entries({ chromium, webkit })) {
     const browser = await type.launch()
@@ -453,6 +457,26 @@ try {
         await page.waitForTimeout(1500)
         assert.equal(progressWrites().length, before)
         assert.equal(await progress(ids.plain), null)
+      })
+      // A series step keeps focus on the step control used (on the other one at the series' end), so Enter steps again
+      // and never lands on back to pages.
+      await step(`${engine}: Enter on a series step keeps focus on a step control, so Enter steps again`, async () => {
+        const focusAfter = async (id, expected) => {
+          await page.waitForURL(`${APP}/pages/${id}`)
+          const deadline = Date.now() + 3000
+          let label
+          while ((label = await page.evaluate(() => document.activeElement?.getAttribute('aria-label'))) !== expected && Date.now() < deadline) await page.waitForTimeout(100)
+          assert.equal(label, expected, `focus after the step to ${id}`)
+        }
+        await open(parts[0])
+        await page.getByRole('link', { name: 'next part: part2' }).focus()
+        await page.keyboard.press('Enter')
+        await focusAfter(parts[1], 'next part: part3')
+        await page.keyboard.press('Enter')
+        await focusAfter(parts[2], 'previous part: part2')
+        await page.keyboard.press('Enter')
+        await focusAfter(parts[1], 'previous part: part1')
+        await leave()
       })
       await step(`${engine}: a frame's fragment survives a 302 without one, as /p/ -> /s/ needs`, async () => {
         await page.goto(`${redirects}/host`)

@@ -5,7 +5,7 @@ import { store, stored } from '../storage'
 import { Ago } from '../Time'
 import { useUrlSearch } from '../useUrlSearch'
 import { Button, focusLanding, Glyph, holdsFocus, ignoreHotkey, PageHeader, SearchField, Segmented, Select } from '../ui'
-import { continueShelf, type FilterChoice, pageFilters } from './pageFilters'
+import { continueShelf, type FilterChoice, pageFilters, seriesShelf } from './pageFilters'
 import { Publication } from './pagePublication'
 import { keptPublication } from './publicationDraft'
 import { pageLink, type PublishedPage } from './pagesApi'
@@ -42,10 +42,13 @@ function Cover({ page }: { page: PublishedPage }) {
     : <span className="page-cover-fallback"><Glyph name={page.kind ?? 'page'} /></span>}</span>
 }
 
-function Meta({ page }: { page: PublishedPage }) {
+// `part`: the page's place among its series' live parts, when the series has at least two.
+type Part = { n: number; m: number }
+
+function Meta({ page, part }: { page: PublishedPage; part?: Part }) {
   const time = length(page)
   return <span className="page-meta">{page.done_at && <span className="page-done" title="done"><Glyph name="done" /><span className="sr-only">done</span></span>}
-    {page.kind && <span>{page.kind}</span>}{time && <span>{time}</span>}<Ago iso={page.updated_at} /></span>
+    {part && <span className="page-part">part {part.n} of {part.m}</span>}{page.kind && <span>{page.kind}</span>}{time && <span>{time}</span>}<Ago iso={page.updated_at} /></span>
 }
 
 // A library filter: the trigger shows the active value; options show counts, and those with no match are disabled.
@@ -75,6 +78,8 @@ export function Component() {
   const here = location.pathname + (qs ? `?${qs}` : '')
   const [view, setView] = useState<View>(() => stored(viewKey) === 'list' ? 'list' : 'cards')
   const [publishing, setPublishing] = useState(false)
+  // The series shelf shows one row until `show all n series`.
+  const [allSeries, setAllSeries] = useState(false)
   const list = useRef<HTMLDivElement>(null)
   const { query, online } = usePages()
   const library = query.data ?? []
@@ -84,6 +89,9 @@ export function Component() {
   const narrowed = !!(search.trim() || kind || tag || status)
   // Continue shows on the whole library only: a search or filter result is the list itself.
   const shelf = narrowed ? [] : continueShelf(library)
+  const series = seriesShelf(library)
+  const shelved = !!shelf.length || (!narrowed && !!series.length)
+  const parts = new Map<string, Part>(series.flatMap(({ parts }) => parts.map((page, at) => [page.id, { n: at + 1, m: parts.length }] as const)))
   const filter = (changes: Record<string, string>) => setParams(current => {
     const next = new URLSearchParams(current)
     for (const [name, value] of Object.entries(changes)) {
@@ -137,7 +145,7 @@ export function Component() {
         : ignoreHotkey(event) || !!target.closest?.('.pages-toolbar')) return
       const rows = [...list.current?.querySelectorAll<HTMLElement>('a[data-id]') ?? []]
       if (!rows.length) return
-      const grid = !!list.current?.querySelector('.page-cards')
+      const grid = !!list.current?.querySelector(':scope > .page-cards')
       const columns = grid ? rows.filter(row => row.offsetTop === rows[0].offsetTop).length : 1
       const step = ({ j: 1, k: -1, ArrowDown: columns, ArrowUp: -columns, ...(grid && { ArrowRight: 1, ArrowLeft: -1 }) } as Record<string, number>)[event.key]
       if (!step) return
@@ -188,19 +196,38 @@ export function Component() {
       {/* Not in the j/k order and no data-id: back from the reader focuses the page's row in the list below. */}
       {!!shelf.length && <section className="pages-continue" aria-labelledby="pages-continue-title">
         <h2 id="pages-continue-title">continue</h2>
-        <ul>{shelf.map(page => <li key={page.id}>
-          <Link to={pageLink(page.id)} onClick={event => read(event, page.id)}><Glyph name={page.kind ?? 'page'} />
-            <span className="pages-continue-text"><span className="pages-continue-name" title={page.title}>{page.title}</span>
+        <ul className="page-tiles">{shelf.map(page => <li key={page.id}>
+          <Link className="page-tile" to={pageLink(page.id)} onClick={event => read(event, page.id)}><Glyph name={page.kind ?? 'page'} />
+            <span className="page-tile-text"><span className="page-tile-name" title={page.title}>{page.title}</span>
               <span className="page-meta">{page.kind && <span>{page.kind}</span>}<span>opened <Ago iso={page.last_opened_at!} /></span></span></span></Link>
         </li>)}</ul>
       </section>}
+      {/* One item per series, on the library's tracks, one row until `show all` (CSS counts the tracks): it opens the
+          first part not done. A card with a stack edge, or a tile in list view. Not in the j/k order, as above. */}
+      {!narrowed && !!series.length && <section className="pages-series" data-all={allSeries || undefined} aria-labelledby="pages-series-title">
+        <div className="pages-shelf-head"><h2 id="pages-series-title">series</h2>
+          <Button className="ghost pages-series-more" aria-expanded={allSeries} onClick={() => setAllSeries(!allSeries)}>
+            {allSeries ? 'show fewer' : `show all ${series.length} series`}</Button></div>
+        <ul className={view === 'cards' ? 'page-cards' : 'page-tiles'}>{series.map(entry => {
+          const link = { to: pageLink(entry.next.id), onClick: (event: MouseEvent<HTMLAnchorElement>) => read(event, entry.next.id),
+            'aria-label': `${entry.title}, series, ${entry.parts.length} parts, ${entry.done} done, opens part ${entry.parts.indexOf(entry.next) + 1}` }
+          const meta = <span className="page-meta">{entry.done === entry.parts.length && <span className="page-done" title="all done"><Glyph name="done" /></span>}
+            <span>{entry.parts.length} parts</span><span>{entry.done} done</span></span>
+          return <li key={entry.slug}>{view === 'cards'
+            ? <Link {...link} className="page-card"><span className="page-stack"><Cover key={entry.parts[0].cover_url} page={entry.parts[0]} /></span>
+              <span className="page-card-title" title={entry.title}>{entry.title}</span>{meta}</Link>
+            : <Link {...link} className="page-tile"><Glyph name="series" />
+              <span className="page-tile-text"><span className="page-tile-name" title={entry.title}>{entry.title}</span>{meta}</span></Link>}</li>
+        })}</ul>
+      </section>}
+      {shelved && !!items.length && <h2 className="pages-all-title">all pages</h2>}
       {!!items.length && (view === 'cards'
         ? <ul className="page-cards">{items.map(page => <li key={page.id}>
           <Link {...open(page)} className="page-card">
             <Cover key={page.cover_url} page={page} />
             <span className="page-card-title" title={page.title}>{page.title}</span>
             {page.subtitle && <span className="page-card-subtitle">{page.subtitle}</span>}
-            <Meta page={page} />
+            <Meta page={page} part={parts.get(page.id)} />
             {!!page.tags.length && <span className="page-tags">{page.tags.slice(0, 3).map(value => <span key={value} className="page-tag" title={value}>{value}</span>)}
               {page.tags.length > 3 && <span className="page-tag-more">+{page.tags.length - 3}</span>}</span>}
           </Link>
@@ -208,7 +235,7 @@ export function Component() {
         : <ul className="rows page-rows">{items.map(page => <li key={page.id} className="row">
           <Link {...open(page)}><Glyph name={page.kind ?? 'page'} /><span className="row-title" title={page.title}>{page.title}</span>
             {page.subtitle && <span className="page-row-subtitle">{page.subtitle}</span>}</Link>
-          <Meta page={page} />
+          <Meta page={page} part={parts.get(page.id)} />
         </li>)}</ul>)}
       {query.isPending && online && <>
         <span className="sr-only" role="status">loading pages…</span>

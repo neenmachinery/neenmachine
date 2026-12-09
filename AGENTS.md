@@ -82,6 +82,7 @@ tests and checks that start Caddy use `nm_platform.scratch.scratch_gateway`: it 
 - check from deploy: `bin/nm status`. from a tailnet client: `curl https://<machine>.<tailnet>.ts.net/`, replacing the placeholders.
 - rollback: from deploy, `git checkout --detach <previous-sha> && bin/nm up`. if rolling back removes a service, run `bin/nm down <name>` before changing revisions.
 - the artifacts rollback floor is the merge commit of the artifact trash release (PR #151); until it ships, the floor is `af58a0e`. never roll back below the floor: older code does not match the artifacts schema. forward-fix instead.
+- a rollback below the pages series release (NM-158) keeps existing pages, but the older code rejects a `page.json` with a `series` key: publishing or replacing such a bundle returns 422 until a forward-fix. this is not a floor.
 - the board rollback floor is `ce793a4` (board trash release). never roll back below it: older code does not accept the board trash schema. forward-fix instead.
 - stop: `bin/nm unexpose` resets the entire host's Serve configuration, removing the gateway, hosted Achilles, and pages mappings together. `bin/nm expose` restores all three from the same settings. use `bin/nm down` separately to stop neenmachine processes. neither exposure command starts or stops hosted Achilles.
 - after an approved exposure change, run `bin/nm doctor` from deploy. verify the gateway, hosted Achilles, and an approved published pages URL from a tailnet client; verify the pages upstream receives no Tailscale identity headers. testing reset and restoration interrupts all three endpoints and needs separate approval.
@@ -178,6 +179,8 @@ house files revalidate (`no-cache` with an `ETag`), so a style fix reaches every
 ```
 
 publish refuses a blank `index.html` and a cut-off PNG or JPEG cover. the page title is the typed title, else `page.json` `title`, else the HTML `<title>`, else the file name.
+
+a flat series groups pages: `page.json` `"series": {"slug": "linear-algebra", "title": "Linear algebra", "position": 1}`. all three keys are required and no other: `slug` matches `^[a-z0-9][a-z0-9-]{0,63}$`, `title` is 1 to 200 characters, `position` is an integer from 1 to 999. pages with the same slug are one series, ordered by position. the library shows a series card once at least 2 parts are published, and the reader links the previous and next published part. a replace moves the page to the new bundle's series, or out of its series when the key is gone.
 
 for a worker, resolve its module and assets against the document URL before passing them to a blob **classic** worker. do not set `{ type: 'module' }` on the worker:
 
