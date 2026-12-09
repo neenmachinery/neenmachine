@@ -106,12 +106,12 @@ tr:last-child td { border-bottom: 0; }
 
 /* controls for interactive figures */
 input[type="range"] { width: 100%; min-height: 40px; margin: 0; accent-color: var(--ink); }
-label { font: 13.5px/1.4 var(--sans); color: var(--muted); }
+figure label, .panel label { font: 13.5px/1.4 var(--sans); color: var(--muted); }
 output { font: 600 14.5px/1.4 var(--sans); font-variant-numeric: tabular-nums; }
 
 /* sideways scrollers keep a visible thin scrollbar, so a cut-off line reads as "scroll", not "truncated" */
 .katex-display::-webkit-scrollbar, pre::-webkit-scrollbar, .scroll::-webkit-scrollbar { height: 6px; }
-.katex-display::-webkit-scrollbar-thumb, pre::-webkit-scrollbar-thumb, .scroll::-webkit-scrollbar-thumb { background: var(--line); border-radius: 3px; }
+.katex-display::-webkit-scrollbar-thumb, pre::-webkit-scrollbar-thumb, .scroll::-webkit-scrollbar-thumb { background: var(--muted); border-radius: 3px; }
 .katex-display::-webkit-scrollbar-track, pre::-webkit-scrollbar-track, .scroll::-webkit-scrollbar-track { background: transparent; }
 
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
