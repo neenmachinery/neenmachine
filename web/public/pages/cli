@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
 from unicodedata import category, is_normalized
 from urllib.error import HTTPError
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import quote, unquote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
@@ -128,6 +128,7 @@ CONFIG = Path.home() / ".config/nm-pages/config.json"
 COMMANDS = """commands:
   configure SERVER_URL
   list | show ID | delete ID
+  search QUERY...                pages whose title, tags, text, or captions match
   publish PATH [--title TITLE]   PATH is a directory, .html, or .zip
   update ID PATH                 replace the page; its id and link stay
   check PATH                     preflight: exit 0, or 1 with one line per problem
@@ -167,6 +168,10 @@ def parser():
     sub = root.add_subparsers(dest="command", required=True)
     sub.add_parser("configure").add_argument("origin", metavar="SERVER_URL")
     sub.add_parser("list")
+    p = sub.add_parser("search")
+    p.add_argument("query", nargs="+", metavar="QUERY")
+    # Also after the query; SUPPRESS keeps a --json given before the command.
+    p.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     for name in ("show", "delete"):
         sub.add_parser(name).add_argument("id", metavar="ID")
     p = sub.add_parser("publish")
@@ -1507,6 +1512,9 @@ def execute(args):
     base = server(args.server)
     if command == "list":
         return {"items": request(base, "GET", "")}
+    if command == "search":
+        query = urlencode({"q": " ".join(args.query)})
+        return {"items": request(base, "GET", f"?{query}")}
     if command == "show":
         return request(base, "GET", f"/{quote(args.id, safe='')}")
     if command == "delete":
@@ -1549,10 +1557,34 @@ def human(args, result):
             "  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip()
             for row in rows
         )
+    if command == "search":
+        lines = []
+        for page in result["items"]:
+            match = page["match"]
+            text = "".join(
+                f"[{part['text']}]" if part["hit"] else part["text"]
+                for part in match["snippet"]
+            )
+            at = "" if match["at"] is None else f"@ {clock(match['at'])}  "
+            lines += [
+                f"{page['id']}  {page['title']}  {page['url']}",
+                f"    {at}{text}",
+            ]
+        return "\n".join(lines) or "no pages match."
     if command == "show":
         return page_lines(result)
     verb = "published" if command == "publish" else "updated"
     return f"{verb} {page_lines(result).removeprefix('id: ')}"
+
+
+def clock(seconds):
+    """72 -> 01:12; 3723 -> 1:02:03."""
+    hours, rest = divmod(seconds, 3600)
+    return (
+        f"{hours}:{rest // 60:02d}:{rest % 60:02d}"
+        if hours
+        else f"{rest // 60:02d}:{rest % 60:02d}"
+    )
 
 
 def local_minute(stamp):
