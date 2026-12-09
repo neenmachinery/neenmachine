@@ -1,0 +1,142 @@
+"""The agent HTTP service. The inbox owns one resident zeta session."""
+
+import asyncio
+import os
+from contextlib import asynccontextmanager
+from uuid import UUID
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, StreamingResponse
+from nm_core.config import data_dir
+from nm_core.manifest import discover
+from nm_core.web import REPO_ROOT, install_guard
+from pydantic import BaseModel, ConfigDict, Field
+
+from .conversations import Conversations
+from .tools import MCP_PATH, Tools
+from .zeta_client import Engine, Problem, not_found, socket_path
+
+API = "/agent/api"
+
+
+class Submission(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    conversation_id: str | None = Field(max_length=100)
+    text: str = Field(min_length=1, max_length=8000)
+    delivery_id: UUID
+
+
+@asynccontextmanager
+async def lifespan(app):
+    store = await Conversations.open()
+    tools = Tools({m.name: m for m in discover(REPO_ROOT)})
+    pin = REPO_ROOT / "zeta.rev"
+    revision = pin.read_text().strip() if pin.exists() else None
+    engine = Engine(
+        store,
+        tools,
+        socket_path(data_dir()),
+        revision,
+        os.environ.get("NM_AGENT_PROVIDER", "codex"),
+    )
+    app.state.engine = engine
+    task = asyncio.create_task(engine.run())
+    try:
+        yield
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+app = FastAPI(lifespan=lifespan, openapi_url=None, redirect_slashes=False)
+install_guard(
+    app,
+    "agent",
+    env_keys=frozenset(
+        {"NM_ALLOWED_LOGINS", "NM_DATA_DIR", "NM_LOG_DIR", "NM_AGENT_PROVIDER"}
+    ),
+)
+
+
+@app.middleware("http")
+async def no_store(request, call_next):
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.exception_handler(Problem)
+async def problem(_request, exc):
+    return JSONResponse(
+        {"error": exc.code, "detail": exc.detail}, status_code=exc.status
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid(_request, _exc):
+    return JSONResponse(
+        {"error": "invalid", "detail": "Invalid agent request."}, status_code=422
+    )
+
+
+@app.get("/agent/healthz")
+async def healthz():
+    return {"ok": True}
+
+
+@app.get(API + "/status")
+async def status():
+    return app.state.engine.status
+
+
+@app.get(API + "/conversations")
+async def conversations():
+    store = app.state.engine.store
+    return {"conversations": await store.summaries()}
+
+
+async def require_conversation(id):
+    store = app.state.engine.store
+    if not await store.row(id):
+        raise not_found()
+    return store
+
+
+@app.get(API + "/conversations/{id}")
+async def conversation(id: str):
+    detail = await app.state.engine.store.detail(id)
+    if detail is None:
+        raise not_found()
+    return detail
+
+
+@app.post(API + "/messages", status_code=202)
+async def submit(body: Submission):
+    id, value = await app.state.engine.submit(
+        body.conversation_id, body.text, str(body.delivery_id)
+    )
+    return {"conversation_id": id, "message": value}
+
+
+@app.post(API + "/conversations/{id}/abort", status_code=202)
+async def abort(id: str):
+    await require_conversation(id)
+    await app.state.engine.abort(id)
+    return {}
+
+
+@app.get(API + "/conversations/{id}/events")
+async def events(id: str, request: Request):
+    store = await require_conversation(id)
+    cursor = request.headers.get("last-event-id", "0")
+    if not cursor.isascii() or not cursor.isdecimal() or len(cursor) > 19:
+        raise Problem(422, "invalid", "Invalid event cursor.")
+    return StreamingResponse(
+        store.events(id, int(cursor)), media_type="text/event-stream"
+    )
+
+
+@app.api_route(MCP_PATH, methods=["POST", "GET", "DELETE"])
+async def mcp(request: Request):
+    return await app.state.engine.tools.endpoint(request)

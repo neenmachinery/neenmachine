@@ -368,6 +368,16 @@ def doctor(
     except OSError, subprocess.SubprocessError, ValueError:
         report("launchd", False, "", "could not inspect GUI domain")
         return 1
+    from nm_core.config import is_deploy_checkout
+
+    if "agent" in manifests and is_deploy_checkout(repo):
+        try:
+            _, state = inspect_job("agent-zeta")
+            report(
+                "agent-zeta job", state == "running", "running", state or "not loaded"
+            )
+        except OSError, ValueError, subprocess.SubprocessError:
+            report("agent-zeta job", False, "", "could not inspect the auxiliary job")
     for name in (*manifests, "caddy"):
         try:
             path, state = inspect_job(name)
