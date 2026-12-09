@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { chromium, webkit } from 'playwright'
 import { preview } from 'vite'
 
-// Mirrors doublePress in src/Dialog.tsx, which node cannot import.
+// Mirrors doublePress in src/onePress.ts, which node cannot import.
 const doublePress = 500
 
 const now = '2026-12-07T12:00:00Z'

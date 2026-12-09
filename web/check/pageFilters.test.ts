@@ -4,7 +4,7 @@ import type { PageKind, PublishedPage } from '../src/pages/pagesApi'
 
 // `opened` is the day of December the page was last opened; a done page was opened on the 1st.
 const page = (id: string, kind: PageKind | null, tags: string[], title = `page ${id}`, status: PageStatus = 'unread', opened = 1): PublishedPage => ({
-  id, title, url: `https://pages.test:10000/p/${id}/`, updated_at: '2026-12-01T00:00:00Z', size: 1, file_count: 1,
+  id, title, url: `https://pages.test:10000/p/${id}/`, updated_at: '2026-12-01T00:00:00Z', size: 1, file_count: 1, version: 1,
   subtitle: null, kind, tags, duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null,
   last_opened_at: status === 'unread' ? null : `2026-12-${String(opened).padStart(2, '0')}T00:00:00Z`,
   done_at: status === 'done' ? '2026-12-02T00:00:00Z' : null, progress: null, series: null,
