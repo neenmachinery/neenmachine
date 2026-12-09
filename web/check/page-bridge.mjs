@@ -72,8 +72,9 @@ const kit = '<link rel="stylesheet" href="/_kit/v1/nm-page.css"><script defer sr
 const sections = ['s1', 's2', 's3'].map(id => `<section id="${id}"><h2>${id}</h2><button id="b-${id}">${id}</button><p style="height:1400px">${id}</p></section>`).join('')
 const toc = '<nav class="toc"><a href="#s1">s1</a> <a href="#s2">s2</a> <a href="#s3">s3</a></nav>'
 // In-page links the kit must handle without a fragment navigation: to the top, a malformed escape, a same-document
-// relative URL, an image-map area, SVG and xlink.
+// relative URL, an image-map area, SVG and xlink, a native control, and an element inside a closed details.
 const links = '<p><a id="l-hash" href="#">hash</a> <a id="l-top" href="#top">top</a> <a id="l-bad" href="#100%">bad</a> ' +
+  '<a id="l-control" href="#b-s2">control</a> <a id="l-inside" href="#inside">inside</a> ' +
   '<a id="l-rel" href="./#s3">rel</a> <img id="l-map" src="map.svg" width="40" height="20" usemap="#m" alt="map">' +
   '<map name="m"><area id="l-area" shape="rect" coords="0,0,40,20" href="#s2" alt="area"></map> ' +
   '<svg width="160" height="20"><a id="l-svg" href="#s2"><text x="0" y="15">svg</text></a><a id="l-xlink" xlink:href="#s3"><text x="60" y="15">xlink</text></a></svg></p>'
@@ -131,7 +132,8 @@ addEventListener('load', () => {
 })
 </script>`
 const fixtures = {
-  kit: `<!doctype html><title>kit</title>${kit}<main class="page">${toc}${links}<video id="v" src="clip.mp4" muted playsinline controls preload="metadata"></video>${sections}</main>`,
+  kit: `<!doctype html><title>kit</title>${kit}<main class="page">${toc}${links}<video id="v" src="clip.mp4" muted playsinline controls preload="metadata"></video>${sections}` +
+    '<details id="dt"><summary>answer</summary><p id="inside">inside</p></details></main>',
   other: `<!doctype html><title>other</title>${kit}${shared('other', '')}<main class="page">${toc}${sections}</main>`,
   hostile: `<!doctype html><title>hostile</title>${hostile}<main><p>hostile</p></main>`,
   // A page whose own script uses the names the kit once declared at the top level.
@@ -293,6 +295,32 @@ try {
           assert.deepEqual(next, [`b-${id}`, true], `${link}: Tab goes to the first control after the target and the page stays there`)
         }
         await leave()
+      })
+
+      // As native fragment navigation: closed details around the target open, and a native control keeps its Tab order.
+      await step(`${engine}: a link into a closed details opens it and focuses the target in view`, async () => {
+        await open(ids.kit)
+        const frame = await frameOf()
+        await frame.locator('#l-inside').click()
+        // The kit's CSS scrolls smoothly: wait for the target to settle in view (on failure the assertion below reports).
+        const inView = () => {
+          const rect = document.getElementById('inside').getBoundingClientRect()
+          return rect.height > 0 && rect.top >= 0 && rect.bottom <= innerHeight
+        }
+        await frame.waitForFunction(inView, null, { timeout: 3000 }).catch(() => {})
+        const inside = [...await frame.evaluate(() => [document.getElementById('dt').open, document.activeElement?.id]), await frame.evaluate(inView)]
+        await leave()
+        assert.deepEqual(inside, [true, 'inside', true], 'the details opened and its target is in view with focus')
+      })
+
+      await step(`${engine}: a link to a button focuses it and keeps it in the Tab order`, async () => {
+        await open(ids.kit)
+        const frame = await frameOf()
+        await frame.locator('#l-control').click()
+        await frame.waitForFunction(() => Math.abs(document.getElementById('b-s2').getBoundingClientRect().top) < 60)
+        const control = await frame.evaluate(() => [document.activeElement?.id, document.getElementById('b-s2').tabIndex])
+        await leave()
+        assert.deepEqual(control, ['b-s2', 0], 'the button has focus and stays in the Tab order')
       })
 
       // The kit adds no global names: a page's own script may use any of them, and both still run.
