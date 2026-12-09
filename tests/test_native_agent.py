@@ -394,3 +394,23 @@ def test_delta_cursor_survives_restart_without_per_delta_sqlite(monkeypatch):
             await stream.aclose()
 
     asyncio.run(run())
+
+
+def test_conversation_search_treats_fts_operators_as_text():
+    async def run():
+        store = await Conversations.open()
+        row = await store.create("notes")
+        id = row["id"]
+        await store.put(id, message("a", "user", "alpha OR <beta>"))
+        await store.put(id, message("b", "tool", "hidden-in-search"))
+        assert not await store.summaries(q="alpha OR missing")
+        assert not await store.summaries(q="hidden-in-search")
+        match = (await store.summaries(q='alpha OR "beta"'))[0]["match"]
+        assert match["message_id"] == "a"
+        assert "".join(p["text"] for p in match["snippet"]) == "alpha OR <beta>"
+        assert any(p["hit"] and p["text"] == "beta" for p in match["snippet"])
+        await store.patch(id, None, True)
+        assert not await store.summaries(q="alpha")
+        assert (await store.summaries(archived=True, q="alpha"))[0]["id"] == id
+
+    asyncio.run(run())

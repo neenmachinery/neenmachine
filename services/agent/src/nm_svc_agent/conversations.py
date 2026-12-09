@@ -1,11 +1,13 @@
-"""Durable inbox and safe transcript projection; transient SSE frames stay in memory."""
+"""Durable conversations and safe transcript projection; transient SSE frames stay in memory."""
 
 import asyncio
 import hashlib
 import json
+import re
 from collections import deque
 from contextlib import closing
 from datetime import UTC, datetime
+from uuid import uuid4
 
 from nm_core.db import connect, transaction
 
@@ -33,6 +35,21 @@ def message(id, role, text, *, delivery_id=None, state=None, tool=None):
 EVENT_BLOCK = 1 << 20
 
 
+_SUMMARY = """SELECT c.*, coalesce((SELECT substr(text, 1, 200) FROM messages m
+    WHERE m.conversation_id=c.id AND m.role IN ('user','assistant') AND m.text<>''
+    ORDER BY m.rowid DESC LIMIT 1), '') AS preview FROM conversations c"""
+
+
+def snippet_parts(text, start, end):
+    parts, hit = [], False
+    for part in re.split(f"({start}|{end})", text):
+        if part in (start, end):
+            hit = part == start
+        elif part:
+            parts.append({"text": part, "hit": hit})
+    return parts
+
+
 class _Database:
     @staticmethod
     def initialize():
@@ -52,6 +69,24 @@ class _Database:
                 CREATE INDEX IF NOT EXISTS messages_conversation ON messages(conversation_id);
                 CREATE TABLE IF NOT EXISTS event_ids (ceiling INTEGER NOT NULL);
             """)
+
+            with transaction(db, write=True):
+                if not any(
+                    row[1] == "archived_at"
+                    for row in db.execute("PRAGMA table_info(conversations)")
+                ):
+                    db.execute("ALTER TABLE conversations ADD COLUMN archived_at TEXT")
+                db.execute(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS message_text USING fts5(text)"
+                )
+                # Slice 1 can still write without the index; catch up on roll-forward.
+                db.execute("""DELETE FROM message_text WHERE NOT EXISTS (
+                    SELECT 1 FROM messages m WHERE m.rowid=message_text.rowid AND m.text=message_text.text
+                )""")
+                db.execute("""INSERT INTO message_text(rowid,text)
+                    SELECT m.rowid,m.text FROM messages m LEFT JOIN message_text f ON f.rowid=m.rowid
+                    WHERE m.role IN ('user','assistant') AND f.rowid IS NULL
+                """)
 
     @staticmethod
     def reserve_events():
@@ -77,6 +112,79 @@ class _Database:
                 )
             ]
 
+    def summaries(self, archived, q):
+        archived_clause = (
+            "c.archived_at IS NOT NULL" if archived else "c.archived_at IS NULL"
+        )
+        with closing(connect("agent")) as db, transaction(db):
+            if q is None:
+                return [
+                    self.summary(row)
+                    for row in db.execute(
+                        f"{_SUMMARY} WHERE {archived_clause} ORDER BY c.updated_at DESC, c.id"
+                    )
+                ]
+            terms = [term for term in q.split() if any(ch.isalnum() for ch in term)]
+            if not terms:
+                return []
+            query = " ".join('"' + term.replace('"', '""') + '"*' for term in terms)
+            marker = uuid4().hex
+            start, end = f"{marker}START", f"{marker}END"
+            matches = db.execute(
+                f"""
+                WITH hits AS MATERIALIZED (
+                    SELECT m.conversation_id, m.id,
+                        snippet(message_text, 0, ?, ?, '…', 24) AS excerpt,
+                        rank AS score
+                    FROM message_text JOIN messages m ON m.rowid=message_text.rowid
+                    WHERE message_text MATCH ?
+                ), best AS (
+                    SELECT *, row_number() OVER (PARTITION BY conversation_id ORDER BY score,id) AS choice
+                    FROM hits
+                )
+                SELECT listed.*, best.id AS message_id, best.excerpt
+                FROM best JOIN ({_SUMMARY}) listed ON listed.id=best.conversation_id
+                WHERE choice=1 AND {archived_clause.replace("c.", "listed.")} ORDER BY score,listed.id LIMIT 50
+            """,
+                (start, end, query),
+            )
+            return [
+                self.summary(row)
+                | {
+                    "match": {
+                        "message_id": row["message_id"],
+                        "snippet": snippet_parts(row["excerpt"][:8000], start, end),
+                    }
+                }
+                for row in matches
+            ]
+
+    def create(self, title):
+        id, at = uuid4().hex, now()
+        with closing(connect("agent")) as db, transaction(db, write=True):
+            db.execute(
+                "INSERT INTO conversations(id,title,created_at,updated_at) VALUES (?,?,?,?)",
+                (id, title, at, at),
+            )
+            return self.summary(
+                db.execute(f"{_SUMMARY} WHERE c.id=?", (id,)).fetchone()
+            )
+
+    def patch(self, id, title, archived):
+        with closing(connect("agent")) as db, transaction(db, write=True):
+            if title is not None:
+                db.execute(
+                    "UPDATE conversations SET title=?,updated_at=? WHERE id=?",
+                    (title, now(), id),
+                )
+            else:
+                db.execute(
+                    "UPDATE conversations SET archived_at=CASE WHEN ? THEN coalesce(archived_at,?) END WHERE id=?",
+                    (archived, now(), id),
+                )
+            row = db.execute(f"{_SUMMARY} WHERE c.id=?", (id,)).fetchone()
+            return self.summary(row) if row else None
+
     def row(self, id):
         with closing(connect("agent")) as db:
             result = db.execute(
@@ -87,14 +195,15 @@ class _Database:
     @staticmethod
     def summary(row):
         return {k: row[k] for k in ("id", "title", "created_at", "updated_at")} | {
-            "running": row["active_delivery"] is not None
+            "running": row["active_delivery"] is not None,
+            "archived_at": row["archived_at"],
+            "preview": row["preview"],
+            "pending_approvals": 0,
         }
 
     def detail(self, id):
         with closing(connect("agent")) as db, transaction(db):
-            row = db.execute(
-                "SELECT * FROM conversations WHERE id = ?", (id,)
-            ).fetchone()
+            row = db.execute(f"{_SUMMARY} WHERE c.id=?", (id,)).fetchone()
             if row is None:
                 return None
             rows = db.execute(
@@ -102,6 +211,7 @@ class _Database:
             )
             return self.summary(row) | {
                 "last_event_id": row["last_event_id"],
+                "approvals": [],
                 "messages": [self._message(m) for m in rows],
             }
 
@@ -161,6 +271,14 @@ class _Database:
                 json.dumps(value["tool"]) if value["tool"] else None,
             ),
         )
+        if value["role"] in ("user", "assistant"):
+            rowid = db.execute(
+                "SELECT rowid FROM messages WHERE id=?", (value["id"],)
+            ).fetchone()[0]
+            db.execute(
+                "INSERT OR REPLACE INTO message_text(rowid,text) VALUES (?,?)",
+                (rowid, value["text"]),
+            )
         db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now(), id))
 
     def _upsert(self, db, id, value):
@@ -223,8 +341,14 @@ class Conversations:
     async def rows(self):
         return await asyncio.to_thread(self._db.rows)
 
-    async def summaries(self):
-        return [_Database.summary(row) for row in await self.rows()]
+    async def summaries(self, archived=False, q=None):
+        return await asyncio.to_thread(self._db.summaries, archived, q)
+
+    async def create(self, title):
+        return await asyncio.to_thread(self._db.create, title)
+
+    async def patch(self, id, title, archived):
+        return await asyncio.to_thread(self._db.patch, id, title, archived)
 
     async def row(self, id):
         return await asyncio.to_thread(self._db.row, id)

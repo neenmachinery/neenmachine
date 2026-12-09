@@ -3,15 +3,16 @@
 import asyncio
 import os
 from contextlib import asynccontextmanager
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from nm_core.config import data_dir
 from nm_core.manifest import discover
 from nm_core.web import REPO_ROOT, install_guard
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from .conversations import Conversations
 from .tools import MCP_PATH, Tools
@@ -25,6 +26,28 @@ class Submission(BaseModel):
     conversation_id: str | None = Field(max_length=100)
     text: str = Field(min_length=1, max_length=8000)
     delivery_id: UUID
+
+
+Title = Annotated[str, Field(min_length=1, max_length=200)]
+
+
+class CreateConversation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: Title = "New conversation"
+
+
+class PatchConversation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: Title | None = None
+    archived: StrictBool | None = None
+
+    @model_validator(mode="after")
+    def exactly_one(self):
+        if len(self.model_fields_set) != 1 or (
+            self.title is None and self.archived is None
+        ):
+            raise ValueError("Expected one conversation change.")
+        return self
 
 
 @asynccontextmanager
@@ -91,9 +114,25 @@ async def status():
 
 
 @app.get(API + "/conversations")
-async def conversations():
+async def conversations(
+    archived: bool = False,
+    q: Annotated[str | None, Query(min_length=1, max_length=200)] = None,
+):
     store = app.state.engine.store
-    return {"conversations": await store.summaries()}
+    return {"conversations": await store.summaries(archived, q)}
+
+
+@app.post(API + "/conversations", status_code=201)
+async def create_conversation(body: CreateConversation):
+    return await app.state.engine.store.create(body.title)
+
+
+@app.patch(API + "/conversations/{id}")
+async def patch_conversation(id: str, body: PatchConversation):
+    row = await app.state.engine.store.patch(id, body.title, body.archived)
+    if row is None:
+        raise not_found()
+    return row
 
 
 async def require_conversation(id):
