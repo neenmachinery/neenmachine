@@ -1429,8 +1429,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .pages-continue { padding: 4px var(--gutter) 16px; container-type: inline-size; }
 .pages-continue h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
 .pages-continue ul { display: grid; row-gap: 8px; margin: 0; padding: 0; list-style: none; }
-/* Three items on two tracks would leave one alone on a row: below three tracks (3 x 16.5rem + 2 x 20px = 52rem) they stack. */
-@container (width < 52rem) { .pages-continue ul:has(> :nth-child(3)) { grid-template-columns: minmax(0, 1fr); } }
+/* Three items on two tracks would leave one alone on a row: below three tracks (3 x 16.5rem + 2 x 20px) they stack. */
+@container (width < calc(49.5rem + 40px)) { .pages-continue ul:has(> :nth-child(3)) { grid-template-columns: minmax(0, 1fr); } }
 /* Each item fills its grid row, so items side by side share one height. */
 .pages-continue li { display: grid; }
 .pages-continue a {
