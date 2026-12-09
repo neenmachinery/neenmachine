@@ -40,6 +40,24 @@ def install_guard(
     app.add_exception_handler(DatabaseBusy, _database_busy)
 
 
+def request_author(request: Request) -> tuple[str | None, str | None]:
+    """The X-Neenmachine-Author claim and the Serve login, raw; each caller picks its fallback.
+
+    Raises ValueError for a claim that is not one name of 1-100 printable characters.
+    """
+    logins = request.headers.getlist("tailscale-user-login")
+    login = (logins[0] or None) if len(logins) == 1 else None
+    claims = request.headers.getlist("x-neenmachine-author")
+    if not claims:
+        return None, login
+    claim = claims[0].strip()
+    if len(claims) != 1 or not 1 <= len(claim) <= 100 or not claims[0].isprintable():
+        raise ValueError(
+            "X-Neenmachine-Author must be a single name of 1–100 printable characters."
+        )
+    return claim, login
+
+
 async def _database_busy(request: Request, exc: DatabaseBusy) -> JSONResponse:
     return JSONResponse(
         {"code": "database_busy", "detail": str(exc)},

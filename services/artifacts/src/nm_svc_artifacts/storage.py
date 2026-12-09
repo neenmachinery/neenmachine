@@ -84,6 +84,18 @@ PAGE_METADATA_COLUMNS = {
     "series_title": "TEXT",
     "series_position": "INTEGER",
 }
+# A page's versions are its snapshots with page_id set; the current one has the highest number.
+# No REFERENCES on page_id: the previous release deletes pages and current snapshots without knowing it.
+PAGE_VERSION_COLUMNS = {
+    "page_id": "TEXT",
+    "version": "INTEGER",
+    "note": "TEXT",
+    "published_by": "TEXT",
+    "page_title": "TEXT",  # The page's title while this version was current.
+    "restored_from": "INTEGER",
+}
+# Versions kept per page, current included; a new version deletes older ones.
+KEEP_VERSIONS = 20
 # Reading state belongs to the page, so it survives replace; delete removes the row and its state.
 # progress_json: the reader's video times and section (nm-bridge), the server's own compact JSON.
 PAGE_STATE_COLUMNS = ("last_opened_at", "done_at", "progress_json")
@@ -288,7 +300,7 @@ class Storage:
             columns = {
                 row["name"] for row in db.execute("PRAGMA table_info(page_snapshots)")
             }
-            for column, type_ in PAGE_METADATA_COLUMNS.items():
+            for column, type_ in (PAGE_METADATA_COLUMNS | PAGE_VERSION_COLUMNS).items():
                 if column not in columns:
                     db.execute(
                         f"ALTER TABLE page_snapshots ADD COLUMN {column} {type_}"
@@ -297,6 +309,13 @@ class Storage:
             for column in PAGE_STATE_COLUMNS:
                 if column not in columns:
                     db.execute(f"ALTER TABLE pages ADD COLUMN {column} TEXT")
+            # The highest version number the page ever had, so a number is never reused.
+            if "last_version" not in columns:
+                db.execute("ALTER TABLE pages ADD COLUMN last_version INTEGER")
+            db.execute(
+                """CREATE UNIQUE INDEX IF NOT EXISTS page_snapshots_page_version
+                   ON page_snapshots (page_id, version) WHERE page_id IS NOT NULL"""
+            )
             db.execute(
                 "CREATE INDEX IF NOT EXISTS files_trash ON files (deleted_at, trash_batch_id)"
             )
@@ -318,6 +337,15 @@ class Storage:
             sha = row["sha256"]
             if not self.blob_path(sha).is_file():
                 _LOG.error("Missing blob %s for artifact %s", sha, row["id"])
+        for row in self.db.execute(
+            "SELECT sha256, min(snapshot_id) AS snapshot_id FROM page_assets GROUP BY sha256"
+        ):
+            if not self.blob_path(row["sha256"]).is_file():
+                _LOG.error(
+                    "Missing blob %s for page snapshot %s",
+                    row["sha256"],
+                    row["snapshot_id"],
+                )
 
         referenced = {
             row[0]
@@ -762,6 +790,16 @@ class Storage:
         return bool(
             self.db.execute("DELETE FROM page_snapshots WHERE id = ?", (id,)).rowcount
         )
+
+    def prune_versions(self, page_id: str, affected: set[str]):
+        """Remove the page's versions past the newest KEEP_VERSIONS; never its current one."""
+        for (id,) in self.db.execute(
+            """SELECT s.id FROM page_snapshots s WHERE s.page_id = :page
+                 AND s.id != (SELECT current_snapshot_id FROM pages WHERE id = :page)
+               ORDER BY s.version DESC LIMIT -1 OFFSET :keep""",
+            {"page": page_id, "keep": KEEP_VERSIONS - 1},
+        ).fetchall():
+            self.remove_snapshot(id, affected)
 
     @contextmanager
     def pin(self, id: str):
