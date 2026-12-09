@@ -7,8 +7,9 @@ import { size } from '../size'
 import { Button, Glyph, ignoreHotkey, Menu, PageState } from '../ui'
 import { copyText } from './artifactCommands'
 import { useBridge } from './pageBridge'
+import { seriesParts } from './pageFilters'
 import { Publication, RevokePublication } from './pagePublication'
-import { type PublishedPage } from './pagesApi'
+import { pageLink, type PublishedPage } from './pagesApi'
 import { pagesOffline, usePages, usePageState, type LibraryState, type ReaderState } from './pagesQuery'
 import './pageReader.css'
 
@@ -83,6 +84,7 @@ export function Component() {
   return <main className="page-reader">
     <title>{`${page.title} · neenmachine`}</title>
     <ReaderBar title={page.title} onBack={goBack} backRef={backButton} cue={<FrameLoading slow={slow} />}>
+      <SeriesNav page={page} library={query.data ?? []} reader={reader} />
       <a className="button page-reader-open" href={page.url} target="_blank" rel="noopener noreferrer" aria-label="open live page"><span>open<span className="page-reader-wide"> live page</span></span></a>
       <Menu label="page actions" trigger={<button ref={more} type="button" className="icon-button" aria-label="page actions" title="page actions"><Glyph name="more" /></button>}
         note={<span className="page-reader-note"><strong>{page.title}</strong><span className="page-reader-link" title={page.url}>{page.url}</span>
@@ -102,13 +104,29 @@ export function Component() {
     </ReaderBar>
     {/* Shift+tab from the frame lands here and goes on to the back control; tab from the bar shows it as a way out. */}
     <button type="button" tabIndex={0} className="button page-reader-skip" onClick={goBack} onFocus={event => { if (!event.relatedTarget) backButton.current?.focus() }}>close page</button>
-    <PageFrame key={`${page.updated_at} ${reloads}`} page={page} onSlow={setSlow} />
+    <PageFrame key={`${page.id} ${page.updated_at} ${reloads}`} page={page} onSlow={setSlow} />
     {dialog?.action === 'replace' && <Publication command={{ action: 'replace', page: dialog.page }} onClose={close} onSaved={() => {}} />}
     {dialog?.action === 'revoke' && <RevokePublication page={dialog.page} onClose={close} onRevoked={() => {
       notice.success('page revoked. its published link no longer works.')
       goBack()
     }} />}
   </main>
+}
+
+// `part n of m` among the series' live parts, with the previous and next parts. A part replaces the reader's entry, so
+// back still leaves for the library the reader was opened from. Nothing for a page outside a series of two or more.
+function SeriesNav({ page, library, reader }: { page: PublishedPage; library: PublishedPage[]; reader: ReaderState | null }) {
+  const parts = page.series ? seriesParts(library, page.series.slug) : []
+  const at = parts.findIndex(part => part.id === page.id)
+  if (parts.length < 2 || at < 0) return null
+  const step = (part: PublishedPage | undefined, label: string) => part
+    ? <Link className="icon-button" to={pageLink(part.id)} replace state={reader} aria-label={`${label}: ${part.title}`} title={`${label}: ${part.title}`}><Glyph name="chevron" /></Link>
+    : <span className="icon-button" aria-hidden="true"><Glyph name="chevron" /></span>
+  return <nav className="page-reader-series" aria-label={`series: ${page.series!.title}`}>
+    {step(parts[at - 1], 'previous part')}
+    <span className="page-reader-part"><span className="page-reader-wide">part </span>{at + 1} of {parts.length}</span>
+    {step(parts[at + 1], 'next part')}
+  </nav>
 }
 
 // One open of the page: its frame, with the nm-bridge that resumes the page where it was left.

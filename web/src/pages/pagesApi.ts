@@ -13,7 +13,10 @@ export type PublishedPage = {
   last_opened_at: string | null; done_at: string | null
   // Where the reader was in a kit page (nm-bridge): video times by element id, and the current section.
   progress: PageProgress | null
+  // The page's place in a flat series: pages sharing a slug, ordered by position. Replace can move or drop it.
+  series: PageSeries | null
 }
+export type PageSeries = { slug: string; title: string; position: number }
 export type PageProgress = { media: Record<string, number>; section: string | null }
 export type SourceKind = 'artifact' | 'folder'
 
@@ -32,6 +35,7 @@ const isPage = (page: any): page is PublishedPage => typeof page?.id === 'string
   Array.isArray(page.tags) && page.tags.every((tag: unknown) => typeof tag === 'string') &&
   countOrNull(page.duration_sec) && countOrNull(page.reading_time_min) && textOrNull(page.author) && textOrNull(page.source_ticket) &&
   textOrNull(page.last_opened_at) && textOrNull(page.done_at) && (page.progress === null || isProgress(page.progress)) &&
+  (page.series === null || isSeries(page.series)) &&
   (page.cover_url === null || (typeof page.cover_url === 'string' && page.cover_url.startsWith(`${api}/pages/`)))
 
 // The nm-bridge rules, the same as the server's: an id is a plain word, a time is 0 s to 24 h, at most 8 videos.
@@ -46,6 +50,9 @@ export const exactKeys = (value: object, keys: string[]) =>
 export const isProgress = (value: unknown): value is PageProgress => plainObject(value) && exactKeys(value, ['media', 'section']) &&
   plainObject(value.media) && Object.keys(value.media).length <= maxBridgeMedia &&
   Object.entries(value.media).every(([id, t]) => bridgeId(id) && bridgeTime(t)) && (value.section === null || bridgeId(value.section))
+
+const isSeries = (value: unknown): value is PageSeries => plainObject(value) && exactKeys(value, ['slug', 'title', 'position']) &&
+  typeof value.slug === 'string' && typeof value.title === 'string' && Number.isInteger(value.position)
 
 // One malformed row (a newer server field, a bad cover path) drops that row, not the whole library.
 export const pageList = (body: unknown[]) => body.filter(isPage)

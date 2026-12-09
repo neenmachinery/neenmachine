@@ -17,6 +17,11 @@
 .page-reader-note > strong { color: var(--fg); font-weight: 500; }
 .page-reader-note time { white-space: nowrap; }
 .page-reader-link { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: all; -webkit-user-select: all; }
+/* Series: previous, `part n of m`, next. The first chevron points back; a missing part keeps its place, dimmed like a disabled control. */
+.page-reader-series { display: flex; flex: none; align-items: center; }
+.page-reader-series > :first-child .glyph { scale: -1 1; }
+.page-reader-series > span.icon-button { opacity: .35; }
+.page-reader-part { padding: 0 2px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .page-reader .html-preview-frame { flex: 1; min-height: 0; height: auto; border: 0; border-radius: 0; }
 .page-reader .html-preview-frame > iframe { display: block; width: 100%; height: 100%; border: 0; }
 

@@ -1426,8 +1426,11 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 :is(.pages-filter-select, .activity .filter-bar) .choice-value { flex: 1; text-align: start; }
 /* Continue: up to three pages being read, above the library. The items sit on the card grid's tracks (below), so their
    edges line up with the cards; the title reads over two lines with its kind and open time under it, as on the cards. */
-.pages-continue { padding: 4px var(--gutter) 16px; container-type: inline-size; }
-.pages-continue h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
+/* Series: one card per series with two or more live parts, a library card on the same tracks. */
+.pages-continue, .pages-series { padding: 4px var(--gutter) 16px; }
+.pages-continue { container-type: inline-size; }
+:is(.pages-continue, .pages-series) h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
+.pages-series .page-cards { padding: 0; }
 .pages-continue ul { display: grid; row-gap: 8px; margin: 0; padding: 0; list-style: none; }
 /* Three items on two tracks would leave one alone on a row: below three tracks (3 x 16.5rem + 2 x 20px) they stack. */
 @container (width < calc(49.5rem + 40px)) { .pages-continue ul:has(> :nth-child(3)) { grid-template-columns: minmax(0, 1fr); } }

@@ -28,7 +28,19 @@ MAX_INTEGERS = {"duration_sec": 24 * 60 * 60, "reading_time_min": 600}
 # Bytes raster_type reads from a cover: enough for an AVIF ftyp box with 12
 # compatible brands. The nm-pages CLI (NM-110) mirrors this value.
 SNIFF_BYTES = 64
-MANIFEST_KEYS = ("schema", *MAX_TEXT_CHARS, "kind", "cover", "tags", *MAX_INTEGERS)
+# A flat series: pages that share a slug, ordered by position.
+SERIES_KEYS = ("slug", "title", "position")
+SERIES_SLUG_PATTERN = r"^[a-z0-9][a-z0-9-]{0,63}$"
+MAX_SERIES_POSITION = 999
+MANIFEST_KEYS = (
+    "schema",
+    *MAX_TEXT_CHARS,
+    "kind",
+    "cover",
+    "tags",
+    *MAX_INTEGERS,
+    "series",
+)
 
 
 class ManifestError(ValueError):
@@ -106,6 +118,21 @@ def parse_manifest(raw: bytes) -> dict:
             if type(value) is not int or not 0 <= value <= limit:
                 raise ManifestError(f"{key} must be an integer from 0 to {limit}")
             fields[key] = value
+    if "series" in data:
+        series = data["series"]
+        if not isinstance(series, dict) or set(series) != set(SERIES_KEYS):
+            raise ManifestError(
+                f"series must be an object with exactly {', '.join(SERIES_KEYS)}"
+            )
+        slug, position = series["slug"], series["position"]
+        if not isinstance(slug, str) or not re.fullmatch(SERIES_SLUG_PATTERN, slug):
+            raise ManifestError(f"series slug must match {SERIES_SLUG_PATTERN}")
+        if type(position) is not int or not 1 <= position <= MAX_SERIES_POSITION:
+            raise ManifestError(
+                f"series position must be an integer from 1 to {MAX_SERIES_POSITION}"
+            )
+        title = _text("series title", series["title"], MAX_TEXT_CHARS["title"])
+        fields["series"] = {"slug": slug, "title": title, "position": position}
     return fields
 
 

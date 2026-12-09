@@ -14,6 +14,21 @@ export const pageStatus = (page: PublishedPage): PageStatus => page.done_at ? 'd
 export const continueShelf = (library: PublishedPage[]) => library.filter(page => pageStatus(page) === 'reading')
   .sort((a, b) => b.last_opened_at!.localeCompare(a.last_opened_at!)).slice(0, 3)
 
+// A series: the live pages that share a page.json series slug, by position. A revoked page has left the library, so
+// part numbers count only live parts and previous and next skip it.
+export const seriesParts = (library: PublishedPage[], slug: string) => library.filter(page => page.series?.slug === slug)
+  .sort((a, b) => a.series!.position - b.series!.position || a.id.localeCompare(b.id))
+
+// The Series shelf: one entry per series with at least two live parts, the most recently updated series first. It
+// opens the first part not done, or the first part once all are done.
+export type SeriesEntry = { slug: string; title: string; parts: PublishedPage[]; done: number; next: PublishedPage }
+export const seriesShelf = (library: PublishedPage[]): SeriesEntry[] =>
+  [...new Set(library.flatMap(page => page.series ? [page.series.slug] : []))].map(slug => seriesParts(library, slug))
+    .filter(parts => parts.length >= 2).map(parts => ({
+      slug: parts[0].series!.slug, title: parts[0].series!.title, parts,
+      done: parts.filter(page => page.done_at).length, next: parts.find(page => !page.done_at) ?? parts[0],
+    }))
+
 export type PageFilters = {
   kind: PageKind | ''
   tag: string

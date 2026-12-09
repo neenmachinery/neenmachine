@@ -80,6 +80,9 @@ PAGE_METADATA_COLUMNS = {
     "reading_time_min": "INTEGER",
     "author": "TEXT",
     "source_ticket": "TEXT",
+    "series_slug": "TEXT",
+    "series_title": "TEXT",
+    "series_position": "INTEGER",
 }
 # Reading state belongs to the page, so it survives replace; delete removes the row and its state.
 # progress_json: the reader's video times and section (nm-bridge), the server's own compact JSON.
