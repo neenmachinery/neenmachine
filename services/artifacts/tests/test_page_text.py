@@ -1,4 +1,5 @@
 import sqlite3
+import time
 from contextlib import closing
 
 import pytest
@@ -12,6 +13,7 @@ from nm_svc_artifacts.page_text import (
     match_query,
     snippet_parts,
 )
+from nm_svc_artifacts.storage import _SCHEMA
 
 
 def test_html_text_keeps_visible_text_only():
@@ -114,14 +116,19 @@ def test_captions_are_capped_in_total():
     assert sum(len(text) - text.count(" ") for _, text in groups) == MAX_CAPTION_CHARS
 
 
+def test_captions_with_many_unclosed_cue_tags_are_fast():
+    # The tag pattern rescanned to the end of the cue from every "<": about 20 min at 2 MiB.
+    started = time.monotonic()
+    groups = captions([b"00:01.000 --> 00:02.000\n" + b"<" * 250_000 + b" word"])
+    elapsed = time.monotonic() - started
+    assert elapsed < 2, f"captions took {elapsed:.1f} s"
+    assert groups == [(1, "<" * 250_000 + " word")]
+
+
 @pytest.fixture
 def fts():
     with closing(sqlite3.connect(":memory:")) as db:
-        db.execute(
-            """CREATE VIRTUAL TABLE page_text USING fts5(
-               snapshot_id UNINDEXED, at UNINDEXED, title, meta, body,
-               tokenize = 'unicode61 remove_diacritics 2')"""
-        )
+        db.execute(next(sql for sql in _SCHEMA if "page_text USING fts5" in sql))
         db.execute(
             "INSERT INTO page_text (snapshot_id, title, meta, body) VALUES (?, ?, ?, ?)",
             ("s", "Shears", "linear-algebra", "an area-preserving map xx ab running"),

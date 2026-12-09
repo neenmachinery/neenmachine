@@ -2,6 +2,7 @@
 
 import logging
 import re
+from collections.abc import Iterator
 from html import unescape
 from html.parser import HTMLParser
 from unicodedata import category
@@ -24,7 +25,8 @@ _SKIP = frozenset({"title", "script", "style", "template", "noscript"})
 _SPACE = re.compile(r"\s+")
 _DROP = frozenset({"Cc", "Cf", "Cs"})
 _TIMING = re.compile(r"(?:(\d{1,9}):)?([0-5]\d):([0-5]\d)\.\d{3}[ \t]+-->")
-_CUE_TAG = re.compile(r"<[^>]*>")
+# No "<" inside a tag: with many "<" and no ">", [^>]* rescanned to the end from every "<".
+_CUE_TAG = re.compile(r"<[^<>]*>")
 _BLANK_LINE = re.compile(r"\n[ \t]*\n")
 _MARKS = re.compile(f"([{MARK}{END}])")
 # A piece the unicode61 tokenizer turns into no token (only punctuation) would empty the AND.
@@ -75,45 +77,56 @@ def html_text(raw: bytes) -> str:
     return clean("".join(parser.parts))[:MAX_BODY_CHARS]
 
 
+def _cues(raw: bytes) -> Iterator[tuple[int, str]]:
+    """(start second, text) of each timed cue in one .vtt file, without tags."""
+    text = (
+        raw.decode("utf-8-sig", errors="replace")
+        .replace("\r\n", "\n")
+        .replace("\r", "\n")
+    )
+    for block in _BLANK_LINE.split(text):
+        lines = block.strip("\n").split("\n")
+        if lines[0].split(maxsplit=1)[:1] in (["NOTE"], ["STYLE"], ["REGION"]):
+            continue
+        # The WEBVTT header, or a block without a valid timing line, has no match.
+        for n, line in enumerate(lines[:2]):
+            if timing := _TIMING.match(line):
+                hours, minutes, seconds = timing.groups()
+                start = int(hours or 0) * 3600 + int(minutes) * 60 + int(seconds)
+                yield start, clean(unescape(_CUE_TAG.sub("", " ".join(lines[n + 1 :]))))
+                break
+
+
+def _capped_cues(files: list[bytes]) -> Iterator[tuple[int, int, str]]:
+    """(file index, start second, text) of each non-empty cue, MAX_CAPTION_CHARS in total."""
+    total = 0
+    for index, raw in enumerate(files):
+        for start, cue in _cues(raw):
+            if cue := cue[: MAX_CAPTION_CHARS - total]:
+                total += len(cue)
+                yield index, start, cue
+            if total >= MAX_CAPTION_CHARS:
+                return
+
+
 def captions(files: list[bytes]) -> list[tuple[int, str]]:
     """(start second, text) groups of cues from .vtt files, MAX_CAPTION_CHARS in total; never raises."""
-    groups = []
-    total = 0
+    groups, cues, file, at = [], [], 0, 0
     try:
-        for raw in files:
-            text = raw.decode("utf-8-sig", errors="replace")
-            text = text.replace("\r\n", "\n").replace("\r", "\n")
-            at, cues = 0, []
-            for block in _BLANK_LINE.split(text):
-                lines = block.strip("\n").split("\n")
-                if lines[0].split(maxsplit=1)[:1] in (["NOTE"], ["STYLE"], ["REGION"]):
-                    continue
-                timed = next(
-                    (n for n, line in enumerate(lines[:2]) if _TIMING.match(line)),
-                    None,
-                )
-                if timed is None:
-                    continue  # the WEBVTT header, or a block without a valid timing line
-                cue = clean(unescape(_CUE_TAG.sub("", " ".join(lines[timed + 1 :]))))
-                cue = cue[: MAX_CAPTION_CHARS - total]
-                if not cue:
-                    continue
-                hours, minutes, seconds = _TIMING.match(lines[timed]).groups()
-                start = int(hours or 0) * 3600 + int(minutes) * 60 + int(seconds)
-                if cues and start - at > GROUP_SECONDS:
-                    groups.append((min(at, MAX_SECONDS), " ".join(cues)))
-                    cues = []
-                if not cues:
-                    at = start
-                cues.append(cue)
-                total += len(cue)
-                if total >= MAX_CAPTION_CHARS or sum(map(len, cues)) >= GROUP_CHARS:
-                    groups.append((min(at, MAX_SECONDS), " ".join(cues)))
-                    cues = []
-                if total >= MAX_CAPTION_CHARS:
-                    return groups
-            if cues:
+        for index, start, cue in _capped_cues(files):
+            # A group never spans files, and closes once long enough or before a late cue.
+            if cues and (
+                index != file
+                or start - at > GROUP_SECONDS
+                or sum(map(len, cues)) >= GROUP_CHARS
+            ):
                 groups.append((min(at, MAX_SECONDS), " ".join(cues)))
+                cues = []
+            if not cues:
+                file, at = index, start
+            cues.append(cue)
+        if cues:
+            groups.append((min(at, MAX_SECONDS), " ".join(cues)))
     except Exception:  # noqa: BLE001 - a malformed file keeps the groups found so far
         _LOG.warning("caption extraction stopped early", exc_info=True)
     return groups
