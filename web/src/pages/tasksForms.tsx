@@ -1,4 +1,5 @@
 import { Dialog } from '../Dialog'
+import { holdFocusForWrite } from '../formWrite'
 import { type FormEvent, type KeyboardEvent as KeyEvent, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router'
 import { draftKey, hasSessionDraft, readSessionDraft, useDraftScope, useDraftUnload, useSessionDraft } from '../sessionDraft'
@@ -33,8 +34,7 @@ export function useWrites(what: string, onGone: () => void, trashQuery: string) 
     refusedField.current = undefined
   }, [busy])
   async function run(action: () => Promise<void>) {
-    // A save disables the form's fields; its busy submit button holds focus instead (⌘↵ from a field).
-    if (form.current?.contains(document.activeElement)) form.current.querySelector<HTMLElement>('[type="submit"]')?.focus()
+    holdFocusForWrite(form.current)
     setBusy(true)
     setError('')
     try {

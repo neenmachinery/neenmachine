@@ -2,6 +2,7 @@ import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { UnknownWrite } from '../api'
 import { Dialog } from '../Dialog'
+import { holdFocusForWrite } from '../formWrite'
 import { Time } from '../Time'
 import { notice } from '../notice'
 import { Button, RadioGroup } from '../ui'
@@ -28,6 +29,13 @@ function PublishLimits() {
   </details>
 }
 
+// A write result that disables the focused submit moves focus to the element this ref marks, not to the page body.
+function useFocusWhen<T extends HTMLElement>(when: boolean) {
+  const ref = useRef<T>(null)
+  useEffect(() => { if (when) ref.current?.focus() }, [when])
+  return ref
+}
+
 // Server messages may lack a final period ("invalid ZIP archive"); the draft note follows as its own sentence.
 const sentence = (text: string) => /[.!?]$/.test(text) ? text : `${text}.`
 
@@ -36,6 +44,8 @@ export function RevokePublication({ page, onClose, onRevoked }: {
 }) {
   const { online } = usePages(false)
   const write = usePageWrite()
+  // An unknown result disables revoke; focus moves to what happened (then cancel), not to the page body.
+  const errorRef = useFocusWhen<HTMLParagraphElement>(write.error instanceof UnknownWrite)
   return <Dialog open title={`revoke ${page.title}?`} intent="danger" busy={write.isPending} className="publication" onOpenChange={onClose}
     description="the published link will stop working. revocation is irreversible.">
     {(cancel, complete) => <form onSubmit={event => {
@@ -43,7 +53,7 @@ export function RevokePublication({ page, onClose, onRevoked }: {
       write.mutate({ revoke: page }, { onSuccess: () => complete(onRevoked) })
     }}>
       {!online && <p role="status">{pagesOffline}</p>}
-      {write.error && <p className="form-error" role="alert">{write.error.message}</p>}
+      {write.error && <p ref={errorRef} tabIndex={-1} className="form-error" role="alert">{write.error.message}</p>}
       <div className="actions">{cancel}<Button type="submit" className="danger" busy={write.isPending}
         disabled={!online || write.error instanceof UnknownWrite}>{write.isPending ? 'revoking…' : 'revoke page'}</Button></div>
     </form>}
@@ -107,24 +117,21 @@ export function Publication({ command, onClose, onSaved }: {
   const derivedTitle = draft.name.replace(/\.(html?|zip)$/i, '') || draft.name
   const html = step === 2 && draft.kind !== 'folder' && /\.html?$/i.test(draft.name)
   const ownTitle = useHtmlTitle(html ? file ?? (draft.kind === 'artifact' ? draft.source : undefined) : undefined)
-  const sourceErrorRef = useRef<HTMLParagraphElement>(null)
-  // A refused source disables submit; focus moves to the refusal, not to the page body.
-  useEffect(() => { if (sourceError) sourceErrorRef.current?.focus() }, [sourceError])
-  // An unknown result disables submit; focus moves to the check the user must do next.
-  const checkRef = useRef<HTMLButtonElement>(null)
-  const lost = write.error instanceof UnknownWrite
-  useEffect(() => { if (lost) checkRef.current?.focus() }, [lost])
+  // A refused source disables submit; focus moves to the refusal. An unknown result: to the check the user must do next.
+  const sourceErrorRef = useFocusWhen<HTMLParagraphElement>(sourceError)
+  const checkRef = useFocusWhen<HTMLButtonElement>(write.error instanceof UnknownWrite)
   const missing = !!replace && !!query.data && !server
   const uncertainServer = conflict && !!replace && query.isError
   const blocked = !online || write.isPending || stale || missing || unknown || uncertainServer
 
-  function submit(event: FormEvent, saved: (page: PublishedPage) => void) {
+  function submit(event: FormEvent<HTMLFormElement>, saved: (page: PublishedPage) => void) {
     event.preventDefault()
     if (blocked || !sourceReady) return
     if (step === 1 && !replace) return edit({ step: 2 })
     // An explicit title is sent only when one was typed; otherwise the server derives it.
     const title = draft.title.trim() || undefined
     const source = draft.kind === 'upload' ? uploadSource(file!, replace ? undefined : title) : { kind: draft.kind, id: draft.source, title }
+    holdFocusForWrite(event.currentTarget)
     edit({ awaitingResult: true })
     flush()
     write.mutate({ source, replace: server ?? replace }, {

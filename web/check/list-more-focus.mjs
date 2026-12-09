@@ -75,8 +75,8 @@ const fixtures = {
 const failures = []
 
 // Write buttons that are busy while their request runs. Each row opens `path`, runs `open` (a menu or dialog), fills
-// `fill` ([label, text]), focuses `button` and presses Enter while the request `write` (method and path, plus `match`
-// for its query) is held, then answers it with `reply` (HTTP `status`, default 200). `fail` answers the first matching request with a 503, so the
+// `fill` ([label, text]), focuses `button` (or the field labelled `from`, whose Enter submits its form) and presses
+// Enter while the request `write` (method and path, plus `match` for its query) is held, then answers it with `reply` (HTTP `status`, default 200). `fail` answers the first matching request with a 503, so the
 // button is a retry. `leaves`: success navigates away, so only the busy state is checked here.
 const now = at(0)
 const future = '2099-01-01T00:00:00Z'
@@ -120,11 +120,19 @@ const menu = (trigger, item) => async (page) => {
   await press(trigger)(page)
   await page.getByRole('menuitem', { name: item, exact: true }).click()
 }
+const publish = { name: 'pages publish', path: '/pages', open: async (page) => {
+  await press('publish page')(page)
+  await page.locator('input[type=file]').setInputFiles({ name: 'ux.html', mimeType: 'text/html', buffer: Buffer.from('<title>ux</title>') })
+  await press('continue')(page)
+}, button: 'publish page', write: 'POST /artifacts/api/pages', status: 503, reply: { detail: 'unavailable' } }
+const revoke = { name: 'pages revoke', path: '/pages/ux-page', open: menu('page actions', 'revoke…'), button: 'revoke page', write: 'DELETE /artifacts/api/pages/ux-page', reply: null }
 const writes = [
   { name: 'tasks archive', path: `/tasks?view=projects&id=${key}`, button: 'archive', write: `PATCH /tasks/api/projects/${key}`, reply: { ...uxProject, archived: true, version: 2 } },
   { name: 'tasks overview retry', path: `/tasks?view=projects&id=${key}`, button: 'retry', write: `GET /tasks/api/projects/${key}/arcs`, fail: true,
     reply: writeFixtures[`/tasks/api/projects/${key}/arcs`] },
   { name: 'tasks project save', path: `/tasks?view=projects&id=${key}`, open: press('edit'), button: 'save', write: `PATCH /tasks/api/projects/${key}`, reply: { ...uxProject, version: 2 } },
+  { name: 'tasks project save from field', path: `/tasks?view=projects&id=${key}`, open: press('edit'), from: 'name', button: 'save',
+    write: `PATCH /tasks/api/projects/${key}`, reply: { ...uxProject, version: 2 } },
   { name: 'tasks ticket trash', path: '/tasks?view=tickets&id=UX-1', button: 'move to trash', write: 'DELETE /tasks/api/tickets/UX-1',
     reply: { id: hex(7), root_id: ticket.id, root_type: 'ticket', key: 'UX-1', title: ticket.title, project: ticket.project, deleted_at: now, counts: { arcs: 0, tickets: 0, docs: 0 } } },
   { name: 'tasks project trash', path: `/tasks?view=projects&id=${key}`, open: press('move to trash'), button: `move ${key} to trash`,
@@ -142,12 +150,12 @@ const writes = [
     reply: { root_type: 'file', id: file.id, name: file.name, renamed_from: null, parent_id: null, path: [] } },
   { name: 'artifacts trash purge', path: `/artifacts?view=trash&id=${trashed.id}`, open: press('delete permanently'), button: 'delete permanently',
     write: `DELETE /artifacts/api/trash/${trashed.id}`, reply: {} },
-  { name: 'pages publish', path: '/pages', open: async (page) => {
-    await press('publish page')(page)
-    await page.locator('input[type=file]').setInputFiles({ name: 'ux.html', mimeType: 'text/html', buffer: Buffer.from('<title>ux</title>') })
-    await press('continue')(page)
-  }, button: 'publish page', write: 'POST /artifacts/api/pages', status: 503, reply: { detail: 'unavailable' } },
-  { name: 'pages revoke', path: '/pages/ux-page', open: menu('page actions', 'revoke…'), button: 'revoke page', write: 'DELETE /artifacts/api/pages/ux-page', reply: null },
+  publish,
+  // Enter in the title field (step 2 starts there) is the usual way to publish.
+  { ...publish, name: 'pages publish from title 503', from: /^title/ },
+  { ...publish, name: 'pages publish from title 409', from: /^title/, status: 409, reply: { detail: 'page changed' } },
+  revoke,
+  { ...revoke, name: 'pages revoke unknown result', status: 503, reply: { detail: 'unavailable' } },
   { name: 'board create', path: '/board', fill: ['create a board', 'ux board'], button: 'create board', write: 'POST /board/api/boards',
     reply: { id: hex(8), title: 'ux board', revision: 0, updated_at: now }, leaves: true },
   { name: 'board trash purge', path: '/board/trash', open: press('delete ux board permanently'), button: 'delete permanently',
@@ -194,8 +202,7 @@ async function pressWrite(browser, engine, viewport, row) {
     await page.goto(base + row.path)
     await row.open?.(page)
     if (row.fill) await page.getByLabel(row.fill[0], { exact: true }).fill(row.fill[1])
-    const button = page.getByRole('button', { name: row.button, exact: true })
-    await button.focus()
+    await (row.from ? page.getByLabel(row.from, { exact: typeof row.from === 'string' }) : page.getByRole('button', { name: row.button, exact: true })).focus()
     await page.keyboard.press('Enter')
     for (let wait = 0; !sent && wait < 100; wait++) await page.waitForTimeout(50)
     const busy = await focus()
