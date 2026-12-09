@@ -4,8 +4,10 @@
 // Any typed text searches, same-name files page with show more, and a failed search shows its failure.
 // The field never holds a choice its text does not name: an edit drops the choice, Enter with nothing to pick does
 // nothing, and closing the list (caret, outside) names the chosen file again; with the list closed on a choice, Enter
-// continues. Discard and resume show the draft's file. A click or tap that began on a disabled continue does nothing;
-// apply saved draft on a replace dialog leaves replace page enabled. Usage: node check/pages-file-search.mjs http://127.0.0.1:<vite port>
+// continues. Discard and resume show the draft's file, and discard leaves focus in the source field. A single or double
+// click or tap on a disabled continue does nothing; a quick double tap on continue does not also publish (the publish
+// button takes its place); Enter and Space on continue and publish page act. Apply saved draft on a replace dialog
+// leaves replace page enabled. Usage: node check/pages-file-search.mjs http://127.0.0.1:<vite port>
 import assert from 'node:assert/strict'
 import { chromium, webkit } from 'playwright'
 
@@ -33,8 +35,15 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       return page
     }
     let published = []
+    const record = id => ({ id, title: id, url: `http://127.0.0.1:9/${id}/`, updated_at: '2026-12-01T00:00:00Z', size: 10, file_count: 1,
+      subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null })
+    const publishes = []
     const respond = async route => {
       const url = new URL(route.request().url())
+      if (route.request().method() === 'POST' && url.pathname === '/artifacts/api/pages/from-artifact') {
+        publishes.push(route.request().postDataJSON().artifact_id)
+        return route.fulfill({ json: record(`p${publishes.length + 1}`) })
+      }
       if (url.pathname === '/artifacts/api/files' && url.searchParams.get('publishable')) {
         const q = url.searchParams.get('q')
         if (!q) return route.fulfill({ json: listing(newest) })
@@ -186,6 +195,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     assert.equal(await input.inputValue(), 'notes.html')
     await discard.click()
     assert.equal(await input.inputValue(), 'emoji-launch.html', 'discard shows the draft source again')
+    assert.ok(await input.evaluate(field => field === document.activeElement), 'discard leaves focus in the source field')
     assert.equal(await discard.count(), 0)
     await dialog.getByRole('button', { name: 'continue', exact: true }).click()
     assert.equal(await from.textContent(), 'emoji-launch.html', 'continue goes on with the source the field shows')
@@ -195,6 +205,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     await input.pressSequentially('x')
     await discard.click()
     assert.equal(await input.inputValue(), 'emoji-launch.html', 'discard during an edit shows the draft source')
+    assert.ok(await input.evaluate(field => field === document.activeElement), 'discard during an edit leaves focus in the source field')
     await input.focus()
     await dialog.locator('h3').click()
     assert.equal(await input.inputValue(), 'emoji-launch.html', 'a blur after discard does not bring the discarded pick back')
@@ -212,7 +223,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
 
     // M-1: a press on continue acts only if continue was enabled when the press began. During an edit continue is
     // disabled; the press blurs the field, the blur names the pick again and enables continue, and the click lands on it.
-    const pressDuringEdit = async (target, label, press) => {
+    const pressDuringEdit = async (target, label, press, pressTarget = press) => {
       await dialog.getByRole('button', { name: 'back', exact: true }).click()
       assert.equal(await input.inputValue(), 'notes.html')
       await press(input)
@@ -220,14 +231,37 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       await input.pressSequentially('emoji-launch.html')
       await dialog.getByText('1 file match.').waitFor()
       assert.equal(await target.isEnabled(), false, `${label}: continue is disabled during the edit`)
-      await press(target, { force: true })
+      await pressTarget(target, { force: true })
       await page.waitForTimeout(400)
-      assert.equal(await dialog.locator('input[name=title]').count(), 0, `${label}: a press that began on a disabled continue does not continue`)
-      assert.ok(['emoji-launch.html', 'notes.html'].includes(await input.inputValue()), `${label}: the field keeps the typed text or the pick`)
+      assert.equal(await dialog.locator('input[name=title]').count(), 0, `${label}: a press on a disabled continue does not continue`)
+      assert.equal(await input.inputValue(), 'emoji-launch.html', `${label}: a press on a disabled continue keeps the edit`)
+      assert.ok(await input.evaluate(field => field === document.activeElement), `${label}: a press on a disabled continue keeps focus in the field`)
+      assert.equal(await target.isEnabled(), false, `${label}: continue stays disabled`)
+      await input.press('Escape') // the list names the pick again
       await target.click()
       assert.equal(await dialog.locator('.publication-file strong').textContent(), 'notes.html', `${label}: a later press continues with the pick the field names`)
     }
-    await pressDuringEdit(dialog.locator('button[type=submit]'), 'click', (target, options) => target.click(options))
+    const twice = (press, gap) => async (target, options) => {
+      await press(target, options)
+      await page.waitForTimeout(gap)
+      await press(target, options)
+    }
+    const click = (target, options) => target.click(options)
+    await pressDuringEdit(dialog.locator('button[type=submit]'), 'click', click)
+    await pressDuringEdit(dialog.locator('button[type=submit]'), 'double click', click, (target, options) => target.dblclick(options))
+    for (const gap of [250, 600]) await pressDuringEdit(dialog.locator('button[type=submit]'), `two clicks ${gap} ms apart`, click, twice(click, gap))
+    // The keyboard acts on continue and publish page at once (no press to wait for).
+    const submit = dialog.locator('button[type=submit]')
+    for (const key of ['Space', 'Enter']) {
+      await dialog.getByRole('button', { name: 'back', exact: true }).click()
+      await submit.focus()
+      await page.keyboard.press(key)
+      await dialog.locator('input[name=title]').waitFor()
+    }
+    await submit.focus()
+    await page.keyboard.press('Space')
+    await page.waitForURL('**/pages/p2')
+    assert.deepEqual(publishes, ['a2'], 'Space on publish page publishes once')
     await page.close()
     page = await open({ viewport: { width: 390, height: 800 }, hasTouch: true })
     dialog = page.getByRole('dialog', { name: 'publish page', exact: true })
@@ -238,11 +272,24 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     await page.getByRole('option', { name: /^notes\.html/ }).tap()
     await dialog.locator('.choice-popup').waitFor({ state: 'detached' }).catch(() => {})
     await dialog.getByRole('button', { name: 'continue', exact: true }).tap()
-    await pressDuringEdit(dialog.locator('button[type=submit]'), 'tap', (target, options) => target.tap(options))
+    const tap = (target, options) => target.tap(options)
+    await pressDuringEdit(dialog.locator('button[type=submit]'), 'tap', tap)
+    for (const gap of [0, 150, 600]) await pressDuringEdit(dialog.locator('button[type=submit]'), `double tap ${gap} ms apart`, tap, twice(tap, gap))
+    // m-5: on a phone publish page takes continue's place; the second tap of a quick double tap does not publish.
+    for (const gap of [0, 150, 250]) {
+      await dialog.getByRole('button', { name: 'back', exact: true }).tap()
+      await twice(tap, gap)(dialog.locator('button[type=submit]'))
+      await page.waitForTimeout(400)
+      assert.deepEqual(publishes, ['a2'], `double tap ${gap} ms apart on continue does not publish`)
+      assert.equal(await dialog.locator('.publication-file strong').textContent(), 'notes.html', `double tap ${gap} ms apart on continue reaches the title step`)
+    }
+    await dialog.locator('button[type=submit]').focus()
+    await page.keyboard.press('Enter')
+    await page.waitForURL('**/pages/p3')
+    assert.deepEqual(publishes, ['a2', 'a2'], 'Enter on publish page publishes once')
 
     // review minor 1: apply saved draft after a server change during an edit leaves replace page enabled.
-    published = [{ id: 'p1', title: 'lesson', url: 'http://127.0.0.1:9/p1/', updated_at: '2026-12-01T00:00:00Z', size: 10, file_count: 1,
-      subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null }]
+    published = [{ ...record('p1'), title: 'lesson' }]
     await page.close()
     page = await open()
     const replacing = page.getByRole('dialog', { name: 'replace page', exact: true })
@@ -261,9 +308,10 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
     await replacing.getByRole('button', { name: 'apply saved draft' }).click()
     assert.equal(await field.inputValue(), 'notes.html')
+    assert.ok(await field.evaluate(input => input === document.activeElement), 'apply saved draft leaves focus in the source field')
     assert.equal(await replaceButton.isEnabled(), true, 'apply saved draft names the draft source: replace page is enabled')
     assert.deepEqual(errors, [])
-    console.log(`${engine}: no stale pick, blur and Escape name the selection, exact name searches, show more keeps its place, an edit drops the choice, failure as a retry row, Enter continues, a reload keeps the pick, discard and resume show the draft's file, a press that began on a disabled continue does nothing (click and tap), apply saved draft names its source`)
+    console.log(`${engine}: no stale pick, blur and Escape name the selection, exact name searches, show more keeps its place, an edit drops the choice, failure as a retry row, Enter continues, a reload keeps the pick, discard and resume show the draft's file, a single or double press on a disabled continue does nothing, a double tap on continue does not publish, Enter and Space act, apply saved draft names its source`)
     await page.close()
   } finally { await browser.close() }
 }
