@@ -1373,9 +1373,10 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 
 /* Artifacts column view */
 .artifacts .finder { display: flex; flex: 1; flex-direction: column; min-height: 0; border-top: 1px solid var(--line-soft); }
-.finder-main { display: flex; flex: 1; min-height: 0; }
-.finder-strip { max-width: max(var(--browser-w), 63%); display: flex; min-width: 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: thin; }
-.finder-col { display: flex; flex-direction: column; flex: none; width: var(--browser-w); min-width: 0; border-right: 1px solid var(--line-soft); }
+/* --finder-least is the narrowest the side pane and the open folder's column get. */
+.finder-main { --finder-least: 320px; display: flex; flex: 1; min-height: 0; }
+.finder-strip { max-width: calc(100% - var(--finder-least)); display: flex; min-width: 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: thin; }
+.finder-col { display: flex; flex-direction: column; flex: none; width: var(--finder-open-w, var(--browser-w)); min-width: 0; border-right: 1px solid var(--line-soft); }
 .finder-col:has(+ .finder-col) { width: 216px; background: var(--bg-sidebar); }
 .finder-rows { flex: 1; min-height: 0; padding: 4px; overflow-y: auto; }
 .finder-rows:focus-visible { outline-offset: -2px; }

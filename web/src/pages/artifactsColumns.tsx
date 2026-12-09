@@ -15,6 +15,8 @@ const finder = shortcuts['finder columns']
 const dragType = 'application/x-nm-artifact'
 // Each column's scroll per history entry and folder, so Back or Forward returns to it.
 const scrolls = new Map<string, number>()
+// True while the Finder puts focus back on its last column by script: that column keeps its scroll (restored on Back).
+let landing = false
 
 export function Columns({ listing, path, folder, selected, items, preview, more, overview, online, onFolderCommand, onFileTrash, onMove }: {
   listing: Listing; path: Crumb[]; folder: string; selected: string | null; items: Artifact[]; preview: ReactNode; more: ReactNode; overview: ReactNode; online: boolean;
@@ -33,21 +35,25 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
   const focus = useRef<number | null>(null)
   const last = crumbs.length - 1
 
-  // The strip ends at the last column and hides only whole columns: it narrows by the part of a column it would cut.
+  // The strip ends at the last column and fills up to the side pane's least width. Past that it hides whole columns
+  // until the open folder's column can take the rest by narrowing to its least width; it never cuts a column.
   function fit() {
     const node = strip.current!
     node.style.width = ''
+    node.style.removeProperty('--finder-open-w')
     node.scrollLeft = node.scrollWidth
     const cut = node.scrollWidth - node.clientWidth
+    if (cut <= 0) return
+    const open = node.lastElementChild!.clientWidth
+    const spare = open - parseFloat(getComputedStyle(node).getPropertyValue('--finder-least'))
     let hidden = 0
     for (const column of [...node.children].slice(0, -1) as HTMLElement[]) {
-      if (hidden >= cut) break
+      if (hidden + spare >= cut) break
       hidden += column.offsetWidth
     }
-    if (cut > 0 && hidden >= cut) {
-      node.style.width = `${node.clientWidth - (hidden - cut)}px`
-      node.scrollLeft = hidden
-    }
+    if (hidden < cut) node.style.setProperty('--finder-open-w', `${open - (cut - hidden)}px`)
+    else node.style.width = `${node.clientWidth - (hidden - cut)}px`
+    node.scrollLeft = hidden
   }
   useEffect(() => {
     const observer = new ResizeObserver(fit)
@@ -62,7 +68,9 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
       focus.current = null
     } else if (document.activeElement === document.body && navigator.userActivation?.hasBeenActive) {
       // A file shown or a folder left (trashed from its menu): the last column holds the user's place.
+      landing = true
       columns.current[last]?.focus()
+      landing = false
     }
   }, [folder, selected, last, file])
 
@@ -208,7 +216,7 @@ function Column({ folder, name, current, revision, selected, last, more, columnR
         : !rows.length && <p className="finder-note">empty folder</p>}
       <div ref={(node) => { box.current = node; columnRef(node) }} className="finder-rows" data-current={last || undefined} role="listbox" aria-label={name} aria-activedescendant={activeId} tabIndex={0}
         // A key that moves focus here (Tab, an arrow) shows the selected row; a press keeps the rows under the pointer.
-        onFocus={(event) => { if (activeId && event.currentTarget.matches(':focus-visible')) document.getElementById(activeId)?.scrollIntoView({ block: 'nearest', inline: 'nearest' }) }}
+        onFocus={(event) => { if (activeId && !landing && event.currentTarget.matches(':focus-visible')) document.getElementById(activeId)?.scrollIntoView({ block: 'nearest', inline: 'nearest' }) }}
         onKeyDown={(event) => onKeyDown(event, rows, selected)}>
         {rows.map((row, index) => {
           const name = row.folder ? row.folder.name : row.file.name

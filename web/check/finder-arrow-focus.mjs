@@ -167,6 +167,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     await opened('folder 39')
     const deep = await at(column)
     expect(deep.visible && deep.selected === 'folder 39', `${engine}: deep link shows folder 39 selected in column 1 (${JSON.stringify(deep)})`)
+    // The user scrolls column 1 away from its selection; a press must not scroll it back first.
+    await column.evaluate((node) => { node.scrollTop = 0; document.activeElement?.blur() })
     const box = await column.boundingBox()
     const target = await column.evaluate((node, y) => [...node.querySelectorAll('[role=option]')].find((option) => {
       const row = option.getBoundingClientRect()
@@ -185,6 +187,18 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       return [...strip.children].map((node) => node.getBoundingClientRect()).filter((col) => col.left < view.left - 1 && col.right > view.left + 1 || col.right > view.right + 1 && col.left < view.right - 1).length
     })
     expect(cut === 0, `${engine}: ${cut} Finder column cut at the strip edge`)
+    // A narrow window: the strip grows into the side pane, which keeps its least width, before it hides a column.
+    await page.setViewportSize({ width: 1120, height: 900 })
+    await page.waitForTimeout(200)
+    const narrow = await page.locator('.finder-main').evaluate((main) => {
+      const strip = main.querySelector('.finder-strip'), view = strip.getBoundingClientRect()
+      const columns = [...strip.children].map((node) => node.getBoundingClientRect())
+      return { whole: columns.filter((col) => col.left >= view.left - 1 && col.right <= view.right + 1).length,
+        cut: columns.filter((col) => col.left < view.left - 1 && col.right > view.left + 1 || col.right > view.right + 1 && col.left < view.right - 1).length,
+        pane: Math.round(main.lastElementChild.getBoundingClientRect().width) }
+    })
+    expect(narrow.whole >= 2 && narrow.cut === 0 && narrow.pane >= 320, `${engine}: at 1120 px the Finder shows 2+ whole columns and a 320+ px pane (${JSON.stringify(narrow)})`)
+    await page.setViewportSize({ width: 1440, height: 900 })
 
     // Space on a folder has no preview and does not scroll the column; ← from the open folder's column with nothing
     // selected keeps that folder selected in the parent column.
@@ -215,6 +229,16 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     await column.getByRole('option', { name: /top0\.txt/, selected: true }).waitFor()
     const restored = (await at(column)).scroll
     expect(restored === left, `${engine}: Back to the Finder keeps the column scroll (${left} → ${restored})`)
+    // Space previews the file after the user scrolled away from it; Back keeps that scroll, not the selected row.
+    await column.focus()
+    await column.evaluate((node) => { node.scrollTop = 0 })
+    await page.keyboard.press(' ')
+    await page.waitForURL((url) => url.pathname === '/artifacts/top0')
+    await page.goBack()
+    await column.getByRole('option', { name: /top0\.txt/, selected: true }).waitFor()
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'artifacts')
+    const spaced = (await at(column)).scroll
+    expect(spaced === 0, `${engine}: Back from a Space preview keeps the column scroll (0 → ${spaced})`)
 
     // The move picker's folders take ↓ and ↑ like a menu.
     await page.getByRole('region', { name: 'preview' }).getByRole('button', { name: 'file actions' }).click()
