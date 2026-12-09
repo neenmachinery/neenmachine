@@ -2,30 +2,31 @@
 // 1. `button[data-time]` seeks the nearest preceding <video> and marks the current chapter.
 // 2. `nav.toc a[href^="#"]` marks the section in view (the first one before any section), the last one at the page end, and a clicked one until the page moves away from it. It does nothing on a page without these.
 // 3. nm-bridge, only when the neenmachine reader opened the page with `#nm1.<nonce>[.<restore>]`: it removes that
-//    fragment, restores the stored video times (`video[id]`, no autoplay) and section, then reports each `video[id]` time
-//    and the TOC section to the reader. Ids are `[A-Za-z0-9_-]{1,64}`. Without the fragment it sends nothing.
-;(() => {
+//    fragment, restores the stored video times (`video[id]`, 2 s earlier, no autoplay) and section, then reports each
+//    `video[id]` time and the TOC section (null above the first one) to the reader. Ids are `[A-Za-z0-9_-]{1,64}`.
+//    Without the fragment it sends nothing.
+
+// The bridge: returns the restored section (or null) and the section reporter the TOC calls.
+const nmBridge = () => {
   const ID = /^[A-Za-z0-9_-]{1,64}$/
   const [, nonce, restore] = /^#nm1\.([A-Za-z0-9_-]{22})(?:\.([A-Za-z0-9_-]+))?$/.exec(location.hash) ?? []
-  let send = () => {}
+  if (!nonce || parent === window) return { restored: null, reportSection() {} }
+  try { history.replaceState(history.state, '', location.pathname + location.search) } catch {}
+  const send = (message) => parent.postMessage({ nm: 1, n: nonce, ...message }, '*')
   let saved = null
-  if (nonce && parent !== window) {
-    try { history.replaceState(history.state, '', location.pathname + location.search) } catch {}
-    send = (message) => parent.postMessage({ nm: 1, n: nonce, ...message }, '*')
-    try { saved = JSON.parse(atob(restore.replaceAll('-', '+').replaceAll('_', '/'))) } catch {}
-  }
+  try { saved = JSON.parse(atob(restore.replaceAll('-', '+').replaceAll('_', '/'))) } catch {}
+
   const time = (t) => typeof t === 'number' && t >= 0 && t <= 86400
+  // A restore seek is not the reader's own: it is not reported (the stored time stays, so resumes never drift back).
+  // Matched by its time: an engine can merge it with a seek the reader makes at once into one `seeked`.
+  const restoring = new Map()
   for (const [id, t] of Object.entries(saved?.media ?? {})) {
     const video = ID.test(id) && time(t) && document.getElementById(id)
     if (!(video instanceof HTMLVideoElement)) continue
-    if (video.readyState) video.currentTime = t
-    else video.addEventListener('loadedmetadata', () => { video.currentTime = t }, { once: true })
-  }
-  // After load: the browser settles its own scroll (the opening fragment) as loading completes.
-  const scrollTo = () => document.getElementById(saved.section)?.scrollIntoView({ behavior: 'instant' })
-  if (typeof saved?.section === 'string' && ID.test(saved.section)) {
-    if (document.readyState === 'complete') scrollTo()
-    else addEventListener('load', scrollTo, { once: true })
+    // A fixed 2 s back, so the resume always replays the same short lead-in.
+    const seek = () => { restoring.set(video, Math.max(t - 2, 0)); video.currentTime = restoring.get(video) }
+    if (video.readyState) seek()
+    else video.addEventListener('loadedmetadata', seek, { once: true })
   }
   for (const video of document.querySelectorAll('video[id]')) {
     if (!ID.test(video.id)) continue
@@ -35,19 +36,47 @@
       last = performance.now()
       send({ type: 'media', id: video.id, t: Math.min(Math.max(video.currentTime, 0), 86400) })
     }
-    video.addEventListener('timeupdate', () => { if (performance.now() - last >= 5000) report() })
+    video.addEventListener('timeupdate', () => { if (!video.paused && performance.now() - last >= 1000) report() })
     // A scrubber drag seeks many times: report where it settles.
-    video.addEventListener('seeked', () => { clearTimeout(seek); seek = setTimeout(report, 500) })
+    video.addEventListener('seeked', () => {
+      clearTimeout(seek)
+      const restored = restoring.get(video)
+      restoring.delete(video)
+      if (restored === undefined || Math.abs(video.currentTime - restored) > 0.05) seek = setTimeout(report, 500)
+    })
     video.addEventListener('pause', report)
     video.addEventListener('ended', report)
   }
-  let reported = saved?.section ?? null
-  const reportSection = (id) => {
-    if (id === reported || !ID.test(id)) return
-    reported = id
-    send({ type: 'section', id })
-  }
 
+  // The section lands as soon as the DOM is parsed (this deferred script). A slow image or poster can still move it
+  // until `load`: then it lands once more, unless the reader has started to read (scrolled, touched, or pressed a key).
+  const section = typeof saved?.section === 'string' && ID.test(saved.section) ? document.getElementById(saved.section) : null
+  if (section) {
+    section.scrollIntoView({ behavior: 'instant' })
+    if (document.readyState !== 'complete') {
+      const inputs = ['wheel', 'touchstart', 'keydown', 'mousedown']
+      const read = () => {
+        removeEventListener('load', again)
+        for (const type of inputs) removeEventListener(type, read, true)
+      }
+      const again = () => { read(); section.scrollIntoView({ behavior: 'instant' }) }
+      addEventListener('load', again)
+      for (const type of inputs) addEventListener(type, read, { capture: true, passive: true })
+    }
+  }
+  let reported = section ? section.id : null
+  return {
+    restored: section,
+    reportSection(id) {
+      if (id === reported || (id !== null && !ID.test(id))) return
+      reported = id
+      send({ type: 'section', id })
+    },
+  }
+}
+
+;(() => {
+  const bridge = nmBridge()
   const videos = [...document.querySelectorAll('video')]
   const chapters = new Map()
   for (const button of document.querySelectorAll('button[data-time]')) {
@@ -81,13 +110,18 @@
   let queued = false
   let settle = 0
   // A clicked link stays marked while the page rests on its section: near the page end that section may never reach the line.
-  let clicked = null
+  // The restored section holds the same lock, so a resume near the end keeps it.
+  let clicked = links.find(([, section]) => section === bridge.restored) ?? null
   let current = links[0]
+  // Above the first section (the title and lede): the TOC marks the first one, the bridge reports no section.
+  let above = false
   const atEnd = () => scrollY > 0 && scrollY + innerHeight >= document.documentElement.scrollHeight - 2
   const update = () => {
     queued = false
     const line = innerHeight * 0.3
-    current = clicked ?? (atEnd() ? links.at(-1) : (links.findLast(([, section]) => section.getBoundingClientRect().top <= line) ?? links[0]))
+    const reached = links.findLast(([, section]) => section.getBoundingClientRect().top <= line)
+    above = !clicked && !atEnd() && !reached
+    current = clicked ?? (atEnd() ? links.at(-1) : (reached ?? links[0]))
     mark(links.map(([link]) => link), current?.[0])
   }
   // Once a scroll settles away from the clicked section (Back, a scrollbar drag, a script), drop the lock.
@@ -95,13 +129,21 @@
     const top = clicked?.[1].getBoundingClientRect().top
     if (clicked && !((top > -2 && top <= innerHeight * 0.3) || (atEnd() && top < innerHeight))) clicked = null
     update()
-    reportSection(current[1].id)
+    bridge.reportSection(above ? null : current[1].id)
   }
-  for (const entry of links) entry[0].addEventListener('click', () => { clicked = entry; update(); reportSection(entry[1].id) })
-  for (const type of ['wheel', 'touchstart', 'keydown']) addEventListener(type, () => { clicked = null }, { passive: true })
-  addEventListener('scroll', () => {
+  const later = () => {
     clearTimeout(settle)
     settle = setTimeout(release, 150)
+  }
+  for (const entry of links) entry[0].addEventListener('click', () => { clicked = entry; update(); bridge.reportSection(entry[1].id) })
+  for (const type of ['wheel', 'touchstart', 'keydown']) addEventListener(type, () => { clicked = null }, { passive: true })
+  // History back or forward between sections: follow where the page really is, not the clicked link.
+  for (const type of ['hashchange', 'popstate']) addEventListener(type, () => {
+    if (clicked && location.hash !== `#${clicked[1].id}`) clicked = null
+    later()
+  })
+  addEventListener('scroll', () => {
+    later()
     if (queued) return
     queued = true
     requestAnimationFrame(update)

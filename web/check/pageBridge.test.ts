@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { parseBridgeMessage, restoreFragment } from '../src/pages/pageBridge'
+import { parseBridgeMessage, remember, restoreFragment } from '../src/pages/pageBridge'
 import { isProgress, type PageProgress } from '../src/pages/pagesApi'
 
 const n = 'AAAAAAAAAAAAAAAAAAAAAA'
@@ -12,6 +12,7 @@ test('the parser accepts exactly the two message shapes', () => {
   expect(parseBridgeMessage({ ...media, t: 86_400 }, n)).toEqual({ type: 'media', id: 'intro_1-a', t: 86_400 })
   expect(parseBridgeMessage({ ...section, id: 'a'.repeat(64) }, n)).toEqual({ type: 'section', id: 'a'.repeat(64) })
   expect(parseBridgeMessage(section, n)).toEqual({ type: 'section', id: 'part-2' })
+  expect(parseBridgeMessage({ ...section, id: null }, n)).toEqual({ type: 'section', id: null })
 })
 
 test('the parser drops everything else', () => {
@@ -23,7 +24,7 @@ test('the parser drops everything else', () => {
     { ...media, n: 'BBBBBBBBBBBBBBBBBBBBBB' }, { ...media, n: '' }, noNonce, { ...media, nm: 2 }, { ...media, nm: '1' },
     { ...media, type: 'restore' }, { ...media, type: 'Media' }, { ...section, t: 1 }, noTime, { ...media, extra: 1 }, { ...section, extra: undefined },
     { ...media, id: '<img src=x onerror=alert(1)>' }, { ...media, id: 'a.b' }, { ...media, id: '#a' }, { ...media, id: '' },
-    { ...media, id: 'a'.repeat(65) }, { ...media, id: 'a\n' }, { ...media, id: 5 }, { ...section, id: 'x'.repeat(10_000) },
+    { ...media, id: 'a'.repeat(65) }, { ...media, id: 'a\n' }, { ...media, id: 5 }, { ...media, id: null }, { ...section, id: undefined }, { ...section, id: false }, { ...section, id: 'x'.repeat(10_000) },
     { ...media, t: -1 }, { ...media, t: 86_400.01 }, { ...media, t: 1e9 }, { ...media, t: NaN }, { ...media, t: Infinity },
     { ...media, t: '5' }, { ...media, t: true }, { ...media, t: null }, { ...media, t: 5n },
   ]
@@ -49,4 +50,15 @@ test('stored progress has the server shape', () => {
     { media: { '<b>': 1 }, section: null }, { media: { v: -1 }, section: null }, { media: { v: '1' }, section: null },
     { media: {}, section: 'a.b' }, { media: {}, section: 5 },
   ]) expect(isProgress(value)).toBe(false)
+})
+
+test('media keeps the 8 most recently reported ids, one decimal each', () => {
+  const media = new Map(Object.entries({ a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8 }))
+  expect(remember(media, 'a', 1.04)).toBe(false)
+  expect(remember(media, 'b', 2.06)).toBe(true)
+  expect(remember(media, 'new', 9)).toBe(true)
+  expect([...media]).toEqual([['c', 3], ['d', 4], ['e', 5], ['f', 6], ['g', 7], ['h', 8], ['b', 2.1], ['new', 9]])
+  expect(remember(media, 'c', 3.3)).toBe(true)
+  expect(remember(media, 'z', 0)).toBe(true)
+  expect([...media.keys()]).toEqual(['e', 'f', 'g', 'h', 'b', 'new', 'c', 'z'])
 })

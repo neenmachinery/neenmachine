@@ -1,6 +1,6 @@
 // nm-bridge isolation check: the built app and the real artifacts service behind a scratch Caddy gateway, so every page
 // response carries the real pages isolation headers (CSP sandbox, frame-ancestors). Chromium and WebKit.
-// Needs caddy, uv, zip, and a build: bun run build && node check/page-bridge.mjs
+// Needs caddy, uv, zip, ffmpeg, and a build: bun run build && node check/page-bridge.mjs
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { execFileSync } from 'node:child_process'
@@ -15,6 +15,12 @@ const web = fileURLToPath(new URL('..', import.meta.url))
 const repo = join(web, '..')
 assert.ok(existsSync(join(web, 'dist/index.html')), 'run bun run build first')
 const root = mkdtempSync(join(tmpdir(), 'nm-page-bridge-'))
+// Everything this run made goes with it, even when it dies early (the stack's group first, so nothing writes into root).
+let stopStack = () => {}
+process.on('exit', () => { stopStack(); rmSync(root, { recursive: true, force: true }) })
+for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => process.exit(130))
+// A 6 s clip, so a resume 2 s back is visible.
+execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=duration=6:size=64x64:rate=10', '-pix_fmt', 'yuv420p', join(root, 'clip.mp4')])
 mkdirSync(join(root, 'caddy'))
 symlinkSync(join(repo, 'web'), join(root, 'caddy/web'))
 const APP = 'https://pages.test', PAGES = 'https://pages.test:10000'
@@ -46,8 +52,7 @@ with scratch_gateway(manifests, root / "caddy") as gateway:
 server.should_exit = True
 `, root, repo], { cwd: repo, stdio: ['ignore', 'pipe', 'inherit'], detached: true })
 // The whole group (uv, python, caddy) stops with this script, even on a crash.
-const stopStack = () => { try { process.kill(-stack.pid, 'SIGTERM') } catch {} }
-process.on('exit', stopStack)
+stopStack = () => { try { process.kill(-stack.pid, 'SIGTERM') } catch {} }
 const ports = await new Promise((resolve, reject) => {
   stack.stdout.once('data', data => resolve(JSON.parse(String(data))))
   stack.once('exit', code => reject(new Error(`stack exited ${code}`)))
@@ -79,8 +84,11 @@ if (hash.startsWith('#nm1.')) {
     }, 300)
   }, 300))
 } else if (hash.startsWith('#copied.')) {
-  // A later document in the same frame: messages before its load with a guessed nonce, after its load with the copied one.
+  // A later document in the same frame. Before its load: the forwarded nonce (alone, and naming this page) and a guessed
+  // one. After its load: the forwarded nonce again.
   document.documentElement.dataset.second = hash
+  parent.postMessage({ nm: 1, n: hash.slice(8), type: 'section', id: 'forwarded' }, '*')
+  parent.postMessage({ nm: 1, n: hash.slice(8), type: 'section', id: 'forwarded', page: location.pathname.split('/')[2] }, '*')
   parent.postMessage({ nm: 1, n: 'GUESSEDGUESSEDGUESSED0', type: 'section', id: 'guessed' }, '*')
   parent.postMessage({ nm: 1, n: 'GUESSEDGUESSEDGUESSED0', type: 'media', id: 'v', t: 1 }, '*')
   addEventListener('load', () => setTimeout(() => {
@@ -127,7 +135,7 @@ async function publish(name, html) {
   const dir = join(root, 'bundles', name)
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'index.html'), html)
-  copyFileSync(join(web, 'check/dialog-video.mp4'), join(dir, 'clip.mp4'))
+  copyFileSync(join(root, 'clip.mp4'), join(dir, 'clip.mp4'))
   execFileSync('zip', ['-qr', `../${name}.zip`, '.'], { cwd: dir })
   const form = new FormData()
   form.append('file', new Blob([readFileSync(join(root, 'bundles', `${name}.zip`))]), `${name}.zip`)
@@ -174,7 +182,13 @@ try {
       const page = await context.newPage()
       page.setDefaultTimeout(8000)
       const writes = []
-      page.on('request', request => { if (request.method() === 'PATCH') writes.push(JSON.parse(request.postData() ?? 'null')) })
+      const targets = []
+      page.on('request', request => {
+        if (request.method() !== 'PATCH') return
+        const body = JSON.parse(request.postData() ?? 'null')
+        writes.push(body)
+        if (body && 'progress' in body) targets.push(new URL(request.url()).pathname.split('/').pop())
+      })
       const progressWrites = () => writes.filter(body => body && 'progress' in body)
       const errors = []
       // WebKit reports a routed fetch that page.goto cuts off as an access-control failure; that is this harness, not the app.
@@ -197,23 +211,23 @@ try {
       }
       const bar = () => page.locator('.page-reader-bar').boundingBox()
 
-      await step(`${engine}: restore seeks the video and scrolls to the section; leave stores the new place`, async () => {
-        await fetch(`${api}/${ids.kit}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ progress: { media: { v: 1.2 }, section: 's3' } }) })
+      await step(`${engine}: restore seeks the video 2 s back and scrolls to the section; leave stores the new place`, async () => {
+        await fetch(`${api}/${ids.kit}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ progress: { media: { v: 4.2 }, section: 's3' } }) })
         await open(ids.kit)
         const frame = await frameOf()
-        await frame.waitForFunction(() => document.getElementById('v').readyState >= 1 && Math.abs(document.getElementById('v').currentTime - 1.2) < 0.05)
+        await frame.waitForFunction(() => document.getElementById('v').readyState >= 1 && Math.abs(document.getElementById('v').currentTime - 2.2) < 0.05)
         const seen = await frame.evaluate(() => ({ hash: location.hash, path: location.pathname, top: document.getElementById('s3').getBoundingClientRect().top, focus: document.activeElement?.tagName, paused: document.getElementById('v').paused }))
         assert.equal(seen.hash, '', 'the kit removes the #nm1. fragment')
         assert.equal(seen.path, `/p/${ids.kit}/`)
         assert.ok(Math.abs(seen.top) < 60, `section s3 at the top (${seen.top})`)
         assert.equal(seen.paused, true, 'no autoplay')
         assert.equal(seen.focus, 'BODY', 'restore focuses nothing')
-        await frame.evaluate(() => { document.getElementById('v').currentTime = 1.7 })
+        await frame.evaluate(() => { document.getElementById('v').currentTime = 3.7 })
         await frame.evaluate(() => document.getElementById('s2').scrollIntoView())
         await page.waitForTimeout(900)
         const before = await leave()
-        await expectWrite(before, { media: { v: 1.7 }, section: 's2' })
-        assert.deepEqual(await progress(ids.kit), { media: { v: 1.7 }, section: 's2' })
+        await expectWrite(before, { media: { v: 3.7 }, section: 's2' })
+        assert.deepEqual(await progress(ids.kit), { media: { v: 3.7 }, section: 's2' })
         await open(ids.kit)
         const again = await frameOf()
         await again.waitForFunction(() => Math.abs(document.getElementById('v').currentTime - 1.7) < 0.05)
@@ -228,8 +242,10 @@ try {
       }
 
       for (const [name, label] of [['navOther', 'navigates its frame to another token'], ['navReload', 'reloads its own token']]) {
-        await step(`${engine}: a page that ${label}: nothing from the new document is stored, no restore reaches it`, async () => {
+        const before = { writes: 0 }
+        await step(`${engine}: a page that ${label}: no restore reaches the new document`, async () => {
           await fetch(`${api}/${ids[name]}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ progress: { media: {}, section: 's1' } }) })
+          before.writes = progressWrites().length
           await open(ids[name])
           const deadline = Date.now() + 6000
           let second
@@ -240,9 +256,23 @@ try {
           assert.ok(second, 'the second document loaded')
           assert.ok(!second.startsWith('#nm1.') && second.split('.').length === 2, `no restore in the second document (${second})`)
           await page.waitForTimeout(1200)
-          const before = await leave()
-          await expectWrite(before, { media: {}, section: 'first' })
-          assert.deepEqual(await progress(ids[name]), { media: {}, section: 'first' })
+          await leave()
+          const deadline2 = Date.now() + 5000
+          while (progressWrites().length <= before.writes && Date.now() < deadline2) await page.waitForTimeout(100)
+        })
+        // C2: the reader's second-load kill. The second document's messages after its load carry the forwarded nonce.
+        await step(`${engine}: ${name}: after the reader has seen the second frame load, every later message is dropped`, async () => {
+          const sent = progressWrites().slice(before.writes)
+          assert.ok(sent.length >= 1, 'the leave wrote progress')
+          assert.ok(!JSON.stringify(sent).includes('copied') && !JSON.stringify(sent).includes('guessed') && !JSON.stringify(sent).includes('1.5'), JSON.stringify(sent))
+          const stored = await progress(ids[name])
+          // Before that load, a forwarded nonce can still reach the reader in some engines (the accepted residual).
+          assert.ok(['first', 'forwarded'].includes(stored.section) && JSON.stringify(stored.media) === '{}', JSON.stringify(stored))
+        })
+        // C1: every write goes to the page the reader opened, whatever a message carries.
+        if (name === 'navOther') await step(`${engine}: navOther: writes go only to the opened page; the other page's progress stays null`, async () => {
+          assert.deepEqual([...new Set(targets.slice(before.writes))], [ids.navOther])
+          assert.equal(await progress(ids.other), null)
         })
       }
 
@@ -287,7 +317,6 @@ try {
   redirectServer.close()
   stopStack()
   await new Promise(resolve => stack.once('exit', resolve))
-  rmSync(root, { recursive: true, force: true })
 }
 console.log(failures ? `${failures} failed` : 'all passed')
 process.exit(failures ? 1 : 0)

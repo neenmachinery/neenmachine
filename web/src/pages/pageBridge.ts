@@ -1,17 +1,18 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { bridgeId, bridgeTime, exactKeys, maxBridgeMedia, plainObject, type PageProgress, type PublishedPage } from './pagesApi'
-import { usePageState } from './pagesQuery'
+import { useQueryClient } from '@tanstack/react-query'
+import { keepProgress, usePageState } from './pagesQuery'
 
 // nm-bridge: a kit page (web/kit/v1/nm-page.js) reports its video times and current section, so the reader can resume it.
 // Exactly two page→app messages, and one app→page restore that travels in the frame URL's fragment, never by postMessage:
-//   page→app  { nm: 1, n: NONCE, type: 'media', id, t }  { nm: 1, n: NONCE, type: 'section', id }
+//   page→app  { nm: 1, n: NONCE, type: 'media', id, t }  { nm: 1, n: NONCE, type: 'section', id }  (id null: above the first section)
 //   app→page  `#nm1.<NONCE>[.<base64url JSON progress>]`, read only by the first document the frame loads.
-export type BridgeMessage = { type: 'media'; id: string; t: number } | { type: 'section'; id: string }
+export type BridgeMessage = { type: 'media'; id: string; t: number } | { type: 'section'; id: string | null }
 
 export function parseBridgeMessage(data: unknown, nonce: string): BridgeMessage | null {
-  if (!plainObject(data) || data.nm !== 1 || data.n !== nonce || !bridgeId(data.id)) return null
-  if (data.type === 'media' && exactKeys(data, ['nm', 'n', 'type', 'id', 't']) && bridgeTime(data.t)) return { type: 'media', id: data.id, t: data.t }
-  if (data.type === 'section' && exactKeys(data, ['nm', 'n', 'type', 'id'])) return { type: 'section', id: data.id }
+  if (!plainObject(data) || data.nm !== 1 || data.n !== nonce) return null
+  if (data.type === 'media' && exactKeys(data, ['nm', 'n', 'type', 'id', 't']) && bridgeId(data.id) && bridgeTime(data.t)) return { type: 'media', id: data.id, t: data.t }
+  if (data.type === 'section' && exactKeys(data, ['nm', 'n', 'type', 'id']) && (data.id === null || bridgeId(data.id))) return { type: 'section', id: data.id }
   return null
 }
 
@@ -21,14 +22,29 @@ const base64url = (text: string) => btoa(text).replaceAll('+', '-').replaceAll('
 export const restoreFragment = (nonce: string, progress: PageProgress | null) =>
   `#nm1.${nonce}${progress ? `.${base64url(JSON.stringify(progress))}` : ''}`
 
+// Store a video's time (one decimal), as the newest id: at the cap the id reported longest ago goes, so stale ids
+// (a video renamed by a replace) never block new ones. False when nothing changed.
+export function remember(media: Map<string, number>, id: string, t: number) {
+  const time = Math.round(t * 10) / 10
+  if (media.get(id) === time) return false
+  media.delete(id)
+  media.set(id, time)
+  if (media.size > maxBridgeMedia) media.delete(media.keys().next().value!)
+  return true
+}
+
 // The page whose progress write waits or runs in the page-state scope: at most one per page, so done and opened never
 // queue behind progress, and a newer value waits in its open (latest wins) until that write settles.
 const writing = new Set<string>()
 
 // One open of a page in the reader (one frame mount). The bridge lives while the frame shows the document the reader
 // opened: its first `load`. A second load (the page navigated, or reloaded itself) or a flood stops it for this open.
+// Every write goes to the page this open was made for; a message never names a page.
+// Each accepted value goes into the pages cache at once, so the next open (reload page) restores the newest place;
+// the server gets it at most every 10 s and on leave.
 export function useBridge(page: PublishedPage) {
   const { mutateAsync } = usePageState()
+  const client = useQueryClient()
   const [open] = useState(() => {
     const nonce = base64url(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))))
     return { nonce, page, src: page.url + restoreFragment(nonce, page.progress) }
@@ -42,12 +58,13 @@ export function useBridge(page: PublishedPage) {
     const media = new Map(Object.entries(page.progress?.media ?? {}))
     let section = page.progress?.section ?? null
     let alive = true, loads = 0, second = 0, count = 0, dirty = false, urgent = false
+    const progress = () => ({ media: Object.fromEntries(media), section })
 
     const send = () => {
       if (!dirty || writing.has(page.id)) return
       dirty = urgent = false
       writing.add(page.id)
-      mutateAsync({ page, change: { progress: { media: Object.fromEntries(media), section } } })
+      mutateAsync({ page, change: { progress: progress() } })
         .catch(() => { dirty = true })
         .finally(() => { writing.delete(page.id); if (urgent) send() })
     }
@@ -64,13 +81,11 @@ export function useBridge(page: PublishedPage) {
       if (message.type === 'section') {
         if (section === message.id) return
         section = message.id
-      } else {
-        const t = Math.round(message.t * 10) / 10
-        if (media.get(message.id) === t || (!media.has(message.id) && media.size >= maxBridgeMedia)) return
-        media.set(message.id, t)
-      }
+      } else if (!remember(media, message.id, message.t)) return
       dirty = true
+      keepProgress(client, page.id, progress())
     }
+    // The fail-closed step: once the reader has seen a second frame load, every later message is dropped.
     loaded.current = () => { if (++loads > 1) stop() }
     window.addEventListener('message', onMessage)
     window.addEventListener('pagehide', flush)
@@ -83,7 +98,7 @@ export function useBridge(page: PublishedPage) {
       document.removeEventListener('visibilitychange', onHidden)
       flush()
     }
-  }, [open, mutateAsync])
+  }, [open, mutateAsync, client])
 
   return { src: open.src, frameRef, onLoad: () => loaded.current() }
 }

@@ -77,8 +77,9 @@ export async function revokePage(page: PublishedPage) {
 export type PageStateChange = { opened: true } | { done: boolean } | { progress: PageProgress }
 
 export async function setPageState(page: PublishedPage, change: PageStateChange): Promise<PublishedPage> {
-  // keepalive: the last progress write is sent as the reader or the tab closes.
-  const result = await mutate('PATCH', `/pages/${encodeURIComponent(page.id)}`, change, { keepalive: true })
+  // keepalive: the last progress write is sent as the reader or the tab closes. The timeout: a hung write must not hold
+  // back the writes queued behind it in the page-state scope.
+  const result = await mutate('PATCH', `/pages/${encodeURIComponent(page.id)}`, change, { keepalive: true, signal: AbortSignal.timeout(15_000) })
   if (!isPage(result) || result.id !== page.id) throw new Error('unexpected response')
   return result
 }
