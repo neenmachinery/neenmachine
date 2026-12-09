@@ -12,6 +12,7 @@ import posixpath
 import re
 import sys
 import tempfile
+from datetime import datetime
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
@@ -242,7 +243,9 @@ def api_error(response):
     return Failure(
         exit_code,
         "http_error",
-        detail if isinstance(detail, str) else f"pages returned HTTP {status}.",
+        detail
+        if isinstance(detail, str) and detail.strip()
+        else f"pages returned HTTP {status}.",
         fix,
         status=status,
     )
@@ -1359,7 +1362,7 @@ def human(args, result):
     if command == "list":
         rows = [("ID", "UPDATED", "FILES", "TITLE")]
         rows += [
-            (p["id"], p["updated_at"], str(p["file_count"]), p["title"])
+            (p["id"], local_minute(p["updated_at"]), str(p["file_count"]), p["title"])
             for p in result["items"]
         ]
         widths = [max(map(len, column)) for column in zip(*rows)]
@@ -1367,7 +1370,36 @@ def human(args, result):
             "  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip()
             for row in rows
         )
-    return "\n".join(f"{key}: {value}" for key, value in sorted(result.items()))
+    if command == "show":
+        return page_lines(result)
+    verb = "published" if command == "publish" else "updated"
+    return f"{verb} {page_lines(result).removeprefix('id: ')}"
+
+
+def local_minute(stamp):
+    """Show a server UTC ISO timestamp as local `YYYY-MM-DD HH:MM`."""
+    when = datetime.fromisoformat(stamp)
+    return when.astimezone().strftime("%Y-%m-%d %H:%M")
+
+
+def page_lines(page):
+    """id and url first, then the other fields that have a value."""
+    keys = ["id", "url", *sorted(page.keys() - {"id", "url"})]
+    return "\n".join(
+        f"{key}: {', '.join(value) if isinstance(value, list) else value}"
+        for key in keys
+        if (value := page.get(key)) not in (None, "", [])
+    )
+
+
+def error_message(detail, fix):
+    """Join a CLI, argparse, or server message with its fix in the CLI's style."""
+    if detail[:2].istitle():  # "Page not found" -> "page not found"; keeps "ZIP ..."
+        detail = detail[0].lower() + detail[1:]
+    if "\n" in detail:  # multi-line: fix aligns with the problems
+        return f"{detail}\n  fix: {fix}"
+    end = "" if detail.endswith((".", "!", "?")) else "."
+    return f"{detail}{end} fix: {fix}"
 
 
 def main():
@@ -1383,11 +1415,8 @@ def main():
         if json_mode:
             print(json.dumps(exc.error))
         else:
-            detail = exc.error["detail"]
-            sep = (
-                "\n  " if "\n" in detail else " "
-            )  # multi-line: fix aligns with the problems
-            print(f"nm-pages: {detail}{sep}fix: {exc.fix}", file=sys.stderr)
+            message = error_message(exc.error["detail"], exc.fix)
+            print(f"nm-pages: {message}", file=sys.stderr)
         return exc.exit_code
     return 0
 

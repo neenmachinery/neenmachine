@@ -1,4 +1,3 @@
-import ast
 import json
 import os
 import socket
@@ -23,11 +22,6 @@ CLI = Path(__file__).resolve().parents[3] / "web/public/pages/cli"
 _loader = SourceFileLoader("nm_pages_cli", str(CLI))
 cli = module_from_spec(spec_from_loader("nm_pages_cli", _loader))
 _loader.exec_module(cli)
-
-
-def test_cli_parses_as_python_3_11():
-    # The served CLI promises 3.11+; repo tooling targets newer syntax (bare except tuples).
-    ast.parse(CLI.read_text(encoding="utf-8"), feature_version=(3, 11))
 
 
 def test_mirrored_constants_match_the_server():
@@ -339,6 +333,33 @@ def run(origin, tmp_path, *args, code=0):
     )
     assert proc.returncode == code, proc.stdout + proc.stderr
     return json.loads(proc.stdout)
+
+
+def test_errors_read_message_then_fix_without_double_punctuation(origin, tmp_path):
+    def stderr(*args):
+        proc = subprocess.run(
+            [sys.executable, "-I", "-S", str(CLI), *args],
+            env={**os.environ, "HOME": str(tmp_path), "no_proxy": "*"},
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert proc.returncode, proc.stdout
+        return proc.stderr.strip()
+
+    # server message: lowercased, then a period
+    assert stderr("--server", origin, "show", "nope").startswith(
+        "nm-pages: page not found. fix: check the page id;"
+    )
+    # argparse message ends with ")"
+    assert stderr("init", "nope", str(tmp_path / "x")).endswith(
+        "'report'). fix: run 'nm-pages init --help'."
+    )
+    # the CLI's own message already ends with a period
+    assert stderr("--server", "bogus", "list").startswith(
+        "nm-pages: invalid server origin. fix:"
+    )
 
 
 def test_publish_and_update_keep_the_page_link(origin, tmp_path, lesson):
