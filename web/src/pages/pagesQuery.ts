@@ -22,25 +22,41 @@ export const maxTextQuery = 200
 
 // The text search for the q the local filter shows now (the trimmed search box), from 2 characters. A request runs
 // once the URL has that q (the box, 250 ms later); a saved answer for this q shows at once. Another q's answer never
-// shows, so a click can never open it. Its own key root: the list's cancel and refresh must not reach it.
+// shows, so a click can never open it. Its own key root: the list's cancel and refresh must not reach it. A page write
+// resets every saved answer (see pageWrites): its hits and snippets may no longer be in the page.
 // `waiting`: no answer for this q yet. `offline`: none, and no connection to get one. `long`: q is longer than the
 // server takes, so no request is sent.
-export type TextSearch = { state: 'off' | 'long' | 'waiting' | 'offline' | 'failed' | 'answer'; hits: PageHit[]; retry: () => Promise<unknown>; retrying: boolean }
+// `length`: q's length in characters.
+export type TextSearch = { state: SearchState; length: number; hits: PageHit[]; retry: () => Promise<unknown>; retrying: boolean }
+type SearchState = 'off' | 'long' | 'waiting' | 'offline' | 'failed' | 'answer'
+const searchRoot = ['pages-search']
+// Characters as the server counts them (code points, Python `len`), not UTF-16 units: an emoji is one.
+const textLength = (q: string) => [...q].length
+
+function searchState(length: number, answered: boolean, failed: boolean, online: boolean): SearchState {
+  if (length < 2) return 'off'
+  if (length > maxTextQuery) return 'long'
+  if (answered) return 'answer'
+  if (failed) return 'failed'
+  return online ? 'waiting' : 'offline'
+}
+
 export function useTextSearch(box: string, url: string): TextSearch {
   const q = box.trim()
+  const length = textLength(q)
   const online = useArtifactsOnline()
   const [retried, setRetried] = useState<string>()
-  const enabled = q.length >= 2 && q.length <= maxTextQuery && q === url.trim()
+  const enabled = length >= 2 && length <= maxTextQuery && q === url.trim()
   const query = useQuery({
-    queryKey: ['pages-search', q], queryFn: ({ signal }) => searchPages(q, signal), enabled, staleTime: 15_000, gcTime: 10 * 60_000, retry: false,
+    queryKey: [...searchRoot, q], queryFn: ({ signal }) => searchPages(q, signal), enabled, staleTime: 15_000, gcTime: 10 * 60_000, retry: false,
   })
   // A failure shows only for this q's own request: a saved one is `waiting` until the URL has this q and its request
   // runs. A new fetch after a failure clears the error; a retry from the alert keeps it (the retry busy) until an
   // answer is in, any other fetch is `waiting`.
   const failed = enabled && (query.isError || (query.isFetching && retried === q))
-  const state = q.length < 2 ? 'off' : q.length > maxTextQuery ? 'long' : query.data ? 'answer' : failed ? 'failed' : online ? 'waiting' : 'offline'
+  const state = searchState(length, !!query.data, failed, online)
   const retry = () => { setRetried(q); return query.refetch().finally(() => setRetried(undefined)) }
-  return { state, hits: state === 'answer' ? query.data! : [], retry, retrying: query.isFetching }
+  return { state, length, hits: state === 'answer' ? query.data! : [], retry, retrying: query.isFetching }
 }
 
 export const pagesOffline = 'offline. reconnect to publish, replace, or revoke a page.'
@@ -157,6 +173,11 @@ export function pageWrites(client: QueryClient) {
         // Awaited, so the finally keeps the history lock through failed's refresh.
         return await failed(client, write, error)
       } finally {
+        // Every write but a version delete can change the current text: no saved search answer may show its old hits.
+        // Reset, not invalidated, since an invalidated answer still shows while it is read again: a shown search waits
+        // for its new answer, and a saved one is read again when it shows. Also after a failure: the write may have
+        // reached the server.
+        if (!('deleteVersion' in write)) void client.resetQueries({ queryKey: searchRoot })
         if (history) {
           changingHistory.delete(history)
           void client.invalidateQueries({ queryKey: versionsKey(history) })

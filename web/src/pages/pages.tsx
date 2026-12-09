@@ -42,7 +42,19 @@ function length({ duration_sec: seconds, reading_time_min: minutes }: PublishedP
 // caption's time for a caption hit (the page opens at its start; it does not seek).
 function Snippet({ match }: { match: PageMatch }) {
   return <span className="page-snippet">{match.at !== null && <><span className="page-snippet-at">caption {clock(match.at)}</span>{' '}</>}
-    {match.snippet.map((part, at) => part.hit ? <mark key={at}>{part.text}</mark> : part.text)}</span>
+    {nearHit(match.snippet).map((part, at) => part.hit ? <mark key={at}>{part.text}</mark> : part.text)}</span>
+}
+
+// The snippet shows in two lines at most: the text before its first marked word is cut to about `lead` characters
+// (from a word start, after a `…`), so that word always shows. Text only.
+const lead = 40
+export function nearHit(parts: PageMatch['snippet']): PageMatch['snippet'] {
+  const first = parts.findIndex(part => part.hit)
+  const before = [...parts.slice(0, Math.max(first, 0)).map(part => part.text).join('')]
+  if (first < 0 || before.length <= lead) return parts
+  const kept = before.slice(-lead).join('')
+  const word = kept.search(/\s\S/)
+  return [{ text: `…${word >= 0 && word < lead / 2 ? kept.slice(word + 1) : kept}`, hit: false }, ...parts.slice(first)]
 }
 
 function Cover({ page }: { page: PublishedPage }) {
@@ -153,7 +165,7 @@ function TextHits({ text, hits, others, results }: { text: TextSearch; hits: Sho
   return <section ref={section} tabIndex={-1} className="pages-text" aria-labelledby={hits.length ? 'pages-text-title' : undefined}
     aria-label={hits.length ? undefined : 'in page text'} aria-busy={text.state === 'waiting' || undefined}>
     {!!hits.length && <><h2 id="pages-text-title" className="pages-all-title">in page text</h2>{results(hits)}</>}
-    {text.state === 'long' && <p className="pages-text-note" role="status">search text is too long for page text; shorten it to {maxTextQuery} characters.</p>}
+    {text.state === 'long' && <p className="pages-text-note" role="status">search text is too long for page text ({text.length} of {maxTextQuery} characters); shorten it.</p>}
     {text.state === 'offline' && <p className="pages-text-note" role="status">text search needs a connection.</p>}
     {text.state === 'failed' && <div className="pages-text-note" role="alert"><p>could not search page text.</p>
       <Button busy={text.retrying} onClick={() => { retried.current = true; void text.retry() }}>retry text search</Button></div>}
