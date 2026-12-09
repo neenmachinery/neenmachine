@@ -298,7 +298,7 @@ try {
       })
 
       // As native fragment navigation: closed details around the target open, and a native control keeps its Tab order.
-      await step(`${engine}: a link into a closed details opens it; a link to a control focuses it and keeps its Tab order`, async () => {
+      await step(`${engine}: a link into a closed details opens it and focuses the target in view`, async () => {
         await open(ids.kit)
         const frame = await frameOf()
         await frame.locator('#l-inside').click()
@@ -309,12 +309,17 @@ try {
         }
         await frame.waitForFunction(inView, null, { timeout: 3000 }).catch(() => {})
         const inside = [...await frame.evaluate(() => [document.getElementById('dt').open, document.activeElement?.id]), await frame.evaluate(inView)]
-        await frame.evaluate(() => scrollTo(0, 0))
+        await leave()
+        assert.deepEqual(inside, [true, 'inside', true], 'the details opened and its target is in view with focus')
+      })
+
+      await step(`${engine}: a link to a button focuses it and keeps it in the Tab order`, async () => {
+        await open(ids.kit)
+        const frame = await frameOf()
         await frame.locator('#l-control').click()
         await frame.waitForFunction(() => Math.abs(document.getElementById('b-s2').getBoundingClientRect().top) < 60)
         const control = await frame.evaluate(() => [document.activeElement?.id, document.getElementById('b-s2').tabIndex])
         await leave()
-        assert.deepEqual(inside, [true, 'inside', true], 'the details opened and its target is in view with focus')
         assert.deepEqual(control, ['b-s2', 0], 'the button has focus and stays in the Tab order')
       })
 
