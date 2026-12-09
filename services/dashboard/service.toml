@@ -6,3 +6,8 @@ port = 8100
 name = "nightly-backup"
 cron = "30 3 * * *"
 target = "nm_svc_dashboard.app:nightly_backup"
+
+[[schedule]]
+name = "prune-machine-reports"
+cron = "15 3 * * *"
+target = "nm_svc_dashboard.machine_health:prune"
