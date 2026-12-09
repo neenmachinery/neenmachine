@@ -86,7 +86,7 @@ const primaries = [
   { dialog: 'add machine', path: '/relay?view=machines', open: click('add machine'), ready: dialog => dialog.getByLabel('machine name').fill('desk'),
     primary: 'create token', write: 'POST /relay/api/admin/enrollment-tokens', reply: { ...enrollment, id: hex(9), token: 'x'.repeat(43) },
     after: { '/relay/api/admin/enrollment-tokens': { items: [{ ...enrollment, id: hex(9) }, enrollment], next_cursor: null } } },
-  // `after`: what the server lists once the write is done. Relay checks it before the dialog closes.
+  // Relay checks the lists after its write before the dialog closes.
   { dialog: 'revoke laptop?', path: `/relay?view=machines&id=m-${machine.id}`, open: click('revoke machine…'), primary: 'confirm revoke',
     write: `DELETE /relay/api/admin/machines/${machine.id}`, reply: { ok: true },
     after: { '/relay/api/admin/machines': { items: [{ ...machine, revoked_at: now }], next_cursor: null } } },
@@ -125,8 +125,11 @@ const rows = [
   ...openers.map(row => ({ ...row, rule: 'double press on opener', run: openerPress })),
   { ...publish, rule: 'double press on advance', run: advancePress },
   { ...publish, rule: 'single backdrop press', run: backdropPress },
-  ...primaries.map(row => ({ ...row, rule: 'double press on primary: 1 write', run: primaryPress })),
-  ...primaries.map(row => ({ ...row, rule: 'second press as it closes: 1 write', closing: true, run: primaryPress })),
+  ...primaries.map(row => ({ ...row, data: writeFixtures, rule: 'double press on primary: 1 write', run: primaryPress })),
+  ...primaries.map(row => ({ ...row, data: writeFixtures, rule: 'second press as it closes: 1 write', closing: true, run: primaryPress })),
+  // WebKit does not focus a button on a mouse press: an opener that skips openDialog gets focus back nowhere near it.
+  { dialog: 'delete ux.txt permanently?', path: `/artifacts?view=trash&id=${trashed.id}`, opener: button('delete permanently'), data: writeFixtures,
+    desktop: true, rule: 'Escape returns focus to the opener', run: escapeToOpener },
 ]
 
 const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url)), preview: { host: '127.0.0.1', port: 0 } })
@@ -169,9 +172,9 @@ try {
 }
 assert.deepEqual(results.filter(({ ok }) => !ok), [], 'a double press keeps the dialog open and writes once; a single backdrop press closes it')
 
-function read(row, url, written) {
-  if (!row.write) return fixtures[url.pathname]
-  return (written && row.after?.[url.pathname]) || (writeFixtures[`${url.pathname}?folder=${url.searchParams.get('folder')}`] ?? writeFixtures[url.pathname])
+// `data`: the row's GET fixtures (default `fixtures`); `after`: what it lists once its write is done.
+function read({ data = fixtures, after }, url, written) {
+  return (written && after?.[url.pathname]) || (data[`${url.pathname}?folder=${url.searchParams.get('folder')}`] ?? data[url.pathname])
 }
 
 function dialogOf(page, row) {
@@ -255,6 +258,18 @@ async function primaryPress(page, row, touch) {
   } else await press(page, touch, x, y, 2)
   await page.waitForTimeout(800)
   return page.writes.length === 1 && page.writes[0] === row.write ? 'ok' : `writes: ${page.writes.join(', ') || 'none'}`
+}
+
+async function escapeToOpener(page, row) {
+  await page.goto(base + row.path)
+  const opener = row.opener(page)
+  await opener.click()
+  const dialog = page.getByRole('dialog', { name: row.dialog, exact: true })
+  await dialog.waitFor()
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'hidden' })
+  return await opener.evaluate(node => node === document.activeElement) ? 'ok'
+    : `focus on ${await page.evaluate(() => (document.activeElement?.textContent?.trim() || document.activeElement?.tagName)?.slice(0, 40))}`
 }
 
 async function backdropPress(page, row, touch) {
