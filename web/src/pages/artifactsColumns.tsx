@@ -76,10 +76,11 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
   }, [folder, selected, last, file])
 
   // Each move names the folder path it opens, so the page knows that folder while its listing loads.
-  // A row opened while a search is typed keeps the search: the list shows its results with the row open.
+  // A file opened while a search is typed keeps the search: the list shows its results with the file open.
+  // A folder opened is browsed, as its link would: a search typed elsewhere would only hide its contents.
   function go(path: Crumb[], level: number, file?: string) {
     focus.current = level
-    void setUrlParams({ folder: path.at(-1)?.id ?? null, id: file ?? null, everywhere: null }, { push: true, state: { finderPath: path } })
+    void setUrlParams({ folder: path.at(-1)?.id ?? null, id: file ?? null, everywhere: null, ...(!file && { q: null }) }, { push: true, state: { finderPath: path } })
   }
   const pathTo = (level: number) => path.slice(0, level)
 

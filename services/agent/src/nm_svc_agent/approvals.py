@@ -1,0 +1,302 @@
+"""Durable Zeta approval projection and one-way mutation dispatch journal."""
+
+import asyncio
+import json
+from contextlib import closing
+
+from nm_core.db import connect, transaction
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS approvals (
+    id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id),
+    session TEXT NOT NULL, request TEXT NOT NULL, delivery TEXT NOT NULL,
+    digest TEXT NOT NULL, tool TEXT NOT NULL, read_tool TEXT NOT NULL,
+    state TEXT NOT NULL, view TEXT NOT NULL, intent TEXT, actor TEXT,
+    UNIQUE(session, delivery, request)
+);
+CREATE INDEX IF NOT EXISTS approvals_conversation ON approvals(conversation_id, state);
+"""
+
+AUDIT_TABLE = """
+CREATE TABLE IF NOT EXISTS audit_events (
+    id TEXT PRIMARY KEY, at TEXT NOT NULL, type TEXT NOT NULL, tool TEXT NOT NULL,
+    summary TEXT NOT NULL, approval_id TEXT REFERENCES approvals(id),
+    decision TEXT, result TEXT, delivery_id TEXT NOT NULL,
+    conversation_id TEXT NOT NULL, session TEXT NOT NULL, revision TEXT, actor TEXT
+);
+"""
+
+
+def initialize_audit(db):
+    if any(
+        c[1] == "approval_id" and c[3]
+        for c in db.execute("PRAGMA table_info(audit_events)")
+    ):
+        db.execute("ALTER TABLE audit_events RENAME TO audit_events_old")
+        db.execute(AUDIT_TABLE)
+        db.execute(
+            "INSERT INTO audit_events SELECT * FROM audit_events_old ORDER BY rowid"
+        )
+        db.execute("DROP TABLE audit_events_old")
+    else:
+        db.execute(AUDIT_TABLE)
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS audit_conversation ON audit_events(conversation_id)"
+    )
+
+
+def views(db, *, conversation=None):
+    rows = (
+        db.execute(
+            "SELECT view FROM approvals WHERE conversation_id=? ORDER BY rowid",
+            (conversation,),
+        )
+        if conversation is not None
+        else db.execute(
+            "SELECT view FROM approvals WHERE state='pending' ORDER BY rowid"
+        )
+    )
+    return [json.loads(row[0]) for row in rows]
+
+
+def audit(db, id):
+    return [
+        dict(row)
+        for row in reversed(
+            db.execute(
+                """
+        SELECT id,at,type,tool,summary,approval_id,decision,result,delivery_id
+        FROM audit_events WHERE conversation_id=? ORDER BY rowid DESC LIMIT 200
+    """,
+                (id,),
+            ).fetchall()
+        )
+    ]
+
+
+class Approvals:
+    def __init__(self, store, revision):
+        self.store, self.revision = store, revision
+
+    async def write(self, operation, *args):
+        value, frames = await asyncio.to_thread(self._write, operation, args)
+        for event in frames:
+            await self.store.emit(event["conversation_id"], "approval", event)
+        return value
+
+    @staticmethod
+    def _write(operation, args):
+        with closing(connect("agent")) as db, transaction(db, write=True):
+            return operation(db, *args)
+
+    def record(
+        self,
+        db,
+        row,
+        kind,
+        *,
+        decision=None,
+        result=None,
+        summary=None,
+        unprompted=False,
+    ):
+        from .conversations import now
+
+        db.execute(
+            """INSERT OR IGNORE INTO audit_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                f"{row['id']}:{kind}",
+                now(),
+                kind,
+                row["tool"],
+                summary or json.loads(row["view"])["action"],
+                None if unprompted else row["id"],
+                decision,
+                result,
+                row["delivery"],
+                row["conversation_id"],
+                row["session"],
+                self.revision,
+                row["actor"],
+            ),
+        )
+
+    def record_tool(
+        self, db, id, conversation, session, delivery, tool, kind, result=None
+    ):
+        row = {
+            "id": id,
+            "tool": tool,
+            "delivery": delivery,
+            "conversation_id": conversation,
+            "session": session,
+            "actor": None,
+        }
+        summary = {
+            "tool": "Tool called",
+            "dispatched": "Action dispatched",
+            "result": "Action finished",
+        }[kind]
+        if result == "unknown":
+            summary = "Action outcome unknown"
+        self.record(db, row, kind, result=result, summary=summary, unprompted=True)
+        return None, []
+
+    def proposal(self, db, view, session, request, delivery, digest, read_tool):
+        inserted = db.execute(
+            """INSERT OR IGNORE INTO approvals
+            (id,conversation_id,session,request,delivery,digest,tool,read_tool,state,view)
+            VALUES (?,?,?,?,?,?,?,?,'pending',?) RETURNING *""",
+            (
+                view["id"],
+                view["conversation_id"],
+                session,
+                request,
+                delivery,
+                digest,
+                view["tool"],
+                read_tool,
+                json.dumps(view),
+            ),
+        ).fetchone()
+        if inserted:
+            self.record(db, inserted, "proposal")
+        return None, [view] if inserted else []
+
+    @staticmethod
+    def intent(db, id, session, delivery, decision, actor):
+        row = db.execute(
+            """UPDATE approvals SET intent=?, actor=?
+            WHERE id=? AND session=? AND delivery=? AND state='pending' AND intent IS NULL
+                AND (?='deny' OR NOT EXISTS (SELECT 1 FROM approvals a WHERE a.session=?
+                    AND a.delivery=? AND a.id<>? AND (a.intent='approve' OR a.state='approved')
+                    AND NOT EXISTS (SELECT 1 FROM audit_events e WHERE e.id=a.id || ':result')))
+            RETURNING request""",
+            (decision, actor, id, session, delivery, decision, session, delivery, id),
+        ).fetchone()
+        return (row["request"] if row else None), []
+
+    def resolve(self, db, id, state):
+        from .conversations import now
+
+        row = db.execute("SELECT * FROM approvals WHERE id=?", (id,)).fetchone()
+        if row is None:
+            return None, []
+        view = json.loads(row["view"])
+        if row["state"] != "pending" and not (
+            row["state"] == "approved" and state == "stale"
+        ):
+            return view, []
+        view.update(state=state, decided_at=view["decided_at"] or now())
+        db.execute(
+            "UPDATE approvals SET state=?,view=? WHERE id=?",
+            (state, json.dumps(view), id),
+        )
+        if state != "stale":
+            self.record(db, row, "decision", decision=state)
+            if state != "approved":
+                self.record(db, row, "result", result="not_run")
+        return view, [view]
+
+    def claim(self, db, conversation, tool, digest):
+        rows = db.execute(
+            """SELECT a.* FROM approvals a JOIN conversations c ON c.id=a.conversation_id
+            WHERE c.id=? AND a.delivery=c.active_delivery AND a.tool=? AND a.digest=?
+              AND a.state='approved' AND NOT EXISTS (SELECT 1 FROM audit_events e WHERE e.id=a.id || ':result')
+            LIMIT 2""",
+            (conversation, tool, digest),
+        ).fetchall()
+        if len(rows) != 1:
+            return None, []
+        row = rows[0]
+        if db.execute(
+            "SELECT 1 FROM audit_events WHERE id=?", (f"{row['id']}:dispatched",)
+        ).fetchone():
+            return None, []
+        self.record(db, row, "dispatched")
+        return row["id"], []
+
+    def result(self, db, id, result):
+        row = db.execute("SELECT * FROM approvals WHERE id=?", (id,)).fetchone()
+        if row is None or row["state"] not in ("approved", "stale"):
+            return None, []
+        summary = None
+        if result == "unknown":
+            summary = f"outcome unknown: read {row['read_tool']} before trying again"
+        elif result == "stale":
+            summary = f"conflict: repeat {row['read_tool']} before trying again"
+        self.record(db, row, "result", result=result, summary=summary)
+        return self.resolve(db, id, "stale") if result == "stale" else (None, [])
+
+    def tool_ended(self, db, id):
+        # A canceled MCP call may never return to this API even while Zeta finishes the turn.
+        dispatched = db.execute(
+            "SELECT 1 FROM audit_events WHERE id=?", (f"{id}:dispatched",)
+        ).fetchone()
+        return self.result(db, id, "unknown" if dispatched else "not_run")
+
+    def settle(self, db, conversation=None, delivery=None, restarted=False):
+        frames = []
+        rows = db.execute(
+            """SELECT a.id,a.state,d.id AS dispatched FROM approvals a
+            LEFT JOIN audit_events d ON d.id=a.id || ':dispatched'
+            WHERE NOT EXISTS (SELECT 1 FROM audit_events r WHERE r.id=a.id || ':result')
+            AND ((? IS NULL AND d.id IS NOT NULL) OR (a.conversation_id=? AND a.delivery=?))
+        """,
+            (conversation, conversation, delivery),
+        ).fetchall()
+        for row in rows:
+            if row["state"] == "pending":
+                _, updated = self.resolve(
+                    db, row["id"], "engine_restarted" if restarted else "expired"
+                )
+            else:
+                _, updated = self.result(
+                    db, row["id"], "unknown" if row["dispatched"] else "not_run"
+                )
+            frames.extend(updated)
+        from .conversations import now
+
+        db.execute(
+            """INSERT OR IGNORE INTO audit_events
+            SELECT substr(id, 1, length(id)-length(':dispatched')) || ':result',
+                ?, 'result', tool, 'Action outcome unknown', NULL, NULL, 'unknown',
+                delivery_id, conversation_id, session, revision, actor
+            FROM audit_events d WHERE d.type='dispatched' AND d.approval_id IS NULL
+                AND (? IS NULL OR (d.conversation_id=? AND d.delivery_id=?))
+                AND NOT EXISTS (SELECT 1 FROM audit_events r
+                    WHERE r.id=substr(d.id, 1, length(d.id)-length(':dispatched')) || ':result')""",
+            (now(), conversation, conversation, delivery),
+        )
+        return None, frames
+
+    @staticmethod
+    def _lookup(query, args):
+        with closing(connect("agent")) as db:
+            row = db.execute(query, args).fetchone()
+            return row[0] if row else None
+
+    async def pending_intent(self, id):
+        return await asyncio.to_thread(
+            self._lookup,
+            "SELECT intent FROM approvals WHERE id=? AND state='pending'",
+            (id,),
+        )
+
+    async def for_call(self, conversation, call):
+        return await asyncio.to_thread(
+            self._lookup,
+            """SELECT id FROM approvals
+            WHERE conversation_id=? AND json_extract(view,'$.call_id')=?""",
+            (conversation, call),
+        )
+
+    async def unknown(self, conversation, name, digest):
+        return await asyncio.to_thread(
+            self._lookup,
+            """SELECT 1 FROM approvals a
+            JOIN audit_events r ON r.id=a.id || ':result' AND r.result='unknown'
+            JOIN conversations c ON c.id=a.conversation_id AND c.active_delivery=a.delivery
+            WHERE c.id=? AND a.tool=? AND a.digest=? LIMIT 1""",
+            (conversation, name, digest),
+        )

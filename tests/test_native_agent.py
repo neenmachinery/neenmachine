@@ -3,6 +3,8 @@ import inspect
 import json
 import os
 import plistlib
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 from uuid import uuid4
@@ -10,15 +12,17 @@ from uuid import uuid4
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from nm_core.agent import approval_mode
 from nm_core.config import data_dir
 from nm_core.manifest import discover
 from nm_core.web import REPO_ROOT
-from nm_platform.agent_zeta import NAME, launch, settings
+from nm_platform.agent_zeta import NAME, launch, ready
 from nm_platform.render import agent_plist
+from nm_svc_agent import mutations, relay
 from nm_svc_agent.app import app
 from nm_svc_agent.conversations import Conversations, message
 from nm_svc_agent.tools import MCP_PATH, TOOLS, Tools
-from nm_svc_agent.zeta_client import FEATURES, Engine, Unavailable, probe
+from nm_svc_agent.zeta_client import FEATURES, Engine, Problem, Unavailable, probe
 
 
 async def wait_for(condition):
@@ -32,12 +36,17 @@ async def wait_for(condition):
 
 class Peer:
     def __init__(self):
-        self.enforce = True
+        self.enforce = approval_mode() == "ask"
+        self.mcp_servers = [
+            {"name": "nm", "scope": "user", "enabled": True, "trusted": True}
+        ]
         self.lose_ack = False
         self.instance = "first"
         self.running = False
         self.sequence = 0
         self.sends = []
+        self.decisions = []
+        self.pending_approvals = []
         self.history = []
         self.writer = None
         self.delivery = None
@@ -73,11 +82,13 @@ class Peer:
                         result = {
                             "enforce_approvals": self.enforce,
                             "default_approval_mode": "ask",
-                            "persistent_approval_grants_allowed": False,
+                            "persistent_approval_grants_allowed": not self.enforce,
                             "instance_id": self.instance,
                             "protocol_version": "1.2",
                             "capabilities": {"features": FEATURES},
                         }
+                    case "mcp_server_list":
+                        result = {"data": {"items": self.mcp_servers}}
                     case "new_session" | "resume":
                         assert params["mcp_bindings"][0]["headers"][
                             "Authorization"
@@ -87,11 +98,38 @@ class Peer:
                         self.writer, self.sequence = writer, 0
                         result = {
                             "replay": {"stream_id": "stream", "history_seq": 0},
-                            "status": {"state": "running" if self.running else "idle"},
+                            "status": {
+                                "state": "running" if self.running else "idle",
+                                "pending_approvals": self.pending_approvals,
+                            },
                             "messages": self.history,
                         }
                     case "account_list":
                         result = {"revision": "catalog", "data": {"accounts": []}}
+                    case "approve" | "deny":
+                        assert params["scope"] == "once"
+                        self.decisions.append((method, params["request_id"]))
+                        self.pending_approvals = [
+                            a
+                            for a in self.pending_approvals
+                            if a["request_id"] != params["request_id"]
+                        ]
+                        self.history.append(
+                            {
+                                "event": "approval_end",
+                                "request_id": params["request_id"],
+                                "data": {
+                                    "decision": "allow"
+                                    if method == "approve"
+                                    else "deny"
+                                },
+                            }
+                        )
+                        result = {
+                            "accepted": True,
+                            "request_id": params["request_id"],
+                            "decision": method,
+                        }
                     case "delivery_status":
                         result = {
                             "status": "delivered"
@@ -137,11 +175,18 @@ def run_peer(tmp_path, test):
     asyncio.run(run())
 
 
-def test_refuses_hello_without_enforcement(tmp_path):
+@pytest.mark.parametrize("mode", ["ask", "auto"])
+def test_refuses_hello_with_wrong_policy(tmp_path, monkeypatch, mode):
+    monkeypatch.setenv("NM_AGENT_APPROVALS", mode)
+
     async def test(peer, path):
-        peer.enforce = False
-        with pytest.raises(Unavailable, match="enforcement"):
-            await probe(path)
+        peer.enforce = mode != "ask"
+        with pytest.raises(Unavailable, match="approval policy"):
+            await probe(path, mode)
+        with pytest.raises(ValueError, match="approval policy"):
+            await asyncio.to_thread(ready, REPO_ROOT, path)
+        peer.enforce = mode == "ask"
+        await asyncio.to_thread(ready, REPO_ROOT, path)
 
     run_peer(tmp_path, test)
 
@@ -275,7 +320,12 @@ def test_artifact_text_does_not_accept_untyped_paths_or_offsets(args):
         TOOLS["artifacts_text"].validate(args)
 
 
-def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
+@pytest.mark.parametrize("mode", ["ask", "auto"])
+def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch, mode):
+    if mode == "auto":
+        monkeypatch.delenv("NM_AGENT_APPROVALS", raising=False)
+    else:
+        monkeypatch.setenv("NM_AGENT_APPROVALS", mode)
     monkeypatch.setenv("OPENAI_API_KEY", "must-not-inherit")
     root = Path("/scratch")
     exe = root / ".cache/zeta-releases/pin/.venv/bin/zeta"
@@ -299,16 +349,32 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
         "HOME": "/scratch/data/agent/home",
         "PATH": "/usr/bin:/bin",
     }
-    rules = tomllib.loads(settings(8107)["settings.toml"])
-    assert rules["enforce_approvals"] is True
-    assert (
-        rules["tools"]
-        == rules["approval"]["allow"]
-        == [f"nm__{name}" for name in TOOLS]
+    rendered = subprocess.run(
+        [sys.executable, "-I", "-m", "nm_svc_agent.provision", "settings", "8107"],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=5,
     )
-    assert {"bash", "read", "write", "agent", "websearch", "task"} <= set(
-        rules["approval"]["deny"]
+    files = json.loads(rendered.stdout)
+    assert json.loads(files["mcp.json"])["servers"]["nm"]["url"] == (
+        f"http://127.0.0.1:8107{MCP_PATH}"
     )
+    rules = tomllib.loads(files["settings.toml"])
+    reads = [f"nm__{name}" for name in TOOLS]
+    writes = [f"nm__{name}" for name in mutations.MUTATIONS]
+    assert rules["enforce_approvals"] is (mode == "ask")
+    assert rules["yolo"] is False
+    assert rules["approval"]["allow"] == (reads if mode == "ask" else reads + writes)
+    assert rules["approval"]["ask"] == (writes if mode == "ask" else [])
+    assert set(rules["tools"]) == set(reads + writes)
+    assert not set(rules["approval"]["allow"]) & set(rules["approval"]["ask"])
+    builtins = {"bash", "read", "write", "agent", "websearch", "task"}
+    assert builtins <= set(rules["approval"]["deny"])
+    assert builtins <= set(rules["disallowed_tools"])
+    if mode == "auto":
+        # The pin rejects unlisted tools before matching approval rules.
+        assert not (builtins | {"nm__unknown", "unknown"}) & set(rules["tools"])
     assert os.fspath(exe) in plist["ProgramArguments"]
 
 
@@ -394,3 +460,503 @@ def test_delta_cursor_survives_restart_without_per_delta_sqlite(monkeypatch):
             await stream.aclose()
 
     asyncio.run(run())
+
+
+def test_conversation_search_treats_fts_operators_as_text():
+    async def run():
+        store = await Conversations.open()
+        row = await store.create("notes")
+        id = row["id"]
+        await store.put(id, message("a", "user", "alpha OR <beta>"))
+        await store.put(id, message("b", "tool", "hidden-in-search"))
+        assert not await store.summaries(q="alpha OR missing")
+        assert not await store.summaries(q="hidden-in-search")
+        match = (await store.summaries(q='alpha OR "beta"'))[0]["match"]
+        assert match["message_id"] == "a"
+        assert "".join(p["text"] for p in match["snippet"]) == "alpha OR <beta>"
+        assert any(p["hit"] and p["text"] == "beta" for p in match["snippet"])
+        await store.patch(id, None, True)
+        assert not await store.summaries(q="alpha")
+        assert (await store.summaries(archived=True, q="alpha"))[0]["id"] == id
+
+    asyncio.run(run())
+
+
+def test_refuses_readiness_without_trusted_global_mcp(tmp_path):
+    async def test(peer, path):
+        peer.mcp_servers = [
+            {"name": "nm", "scope": "project", "enabled": True, "trusted": True}
+        ]
+        with pytest.raises(
+            Unavailable, match="trusted agent MCP server is not configured"
+        ):
+            await probe(path, approval_mode())
+
+    run_peer(tmp_path, test)
+
+
+@pytest.mark.parametrize("decision", ["approve", "deny"])
+def test_approval_decision_race_and_exact_args(tmp_path, monkeypatch, decision):
+    monkeypatch.setenv("NM_AGENT_APPROVALS", "ask")
+    calls = []
+
+    def upstream(manifest, method, path, payload, bearer, *, author):
+        calls.append((method, path, payload, author))
+        return 409, {"code": "stale_update"}
+
+    monkeypatch.setattr(mutations, "request", upstream)
+
+    async def test(peer, path):
+        store = await Conversations.open()
+        tools = Tools({m.name: m for m in discover(REPO_ROOT)})
+        engine = Engine(store, tools, path, "pin")
+        runner = asyncio.create_task(engine.run())
+        try:
+            await wait_for(lambda: engine.status["engine"] == "ready")
+            id, _ = await engine.submit(None, "please update", str(uuid4()))
+            args = {"id": "NM-1", "version": 2, "title": "New"}
+            call = {"id": "call", "name": "nm__tasks_edit", "arguments": args}
+            await peer.event("approval_request", request_id="request", tool_call=call)
+            await wait_for(store.pending)
+            approval = (await store.pending())[0]
+            assert approval["changes"] == [
+                {"field": "version", "before": None, "after": "2"},
+                {"field": "title", "before": None, "after": "New"},
+            ]
+            assert (await store.detail(id))["messages"][-1]["tool"][
+                "approval_id"
+            ] == approval["id"]
+            headers = [f"Bearer {tools.binding[1]}"]
+            assert (await engine.mutate("tasks_edit", args, headers))[
+                "error"
+            ] == "approval_required"
+            decisions = await asyncio.gather(
+                *[engine.decide(approval["id"], decision, "hash") for _ in range(2)],
+                return_exceptions=True,
+            )
+            assert (
+                decisions[0]["state"]
+                == {"approve": "approved", "deny": "denied"}[decision]
+            )
+            assert isinstance(decisions[1], Problem) and decisions[1].status == 409
+            assert peer.decisions == [(decision, "request")]
+            if decision == "approve":
+                assert (
+                    await engine.mutate("tasks_edit", args | {"version": 3}, headers)
+                )["error"] == "approval_required"
+                result = await engine.mutate("tasks_edit", args, headers)
+                assert (
+                    result["error"] == "conflict" and "tasks_ticket" in result["detail"]
+                )
+                assert (await engine.mutate("tasks_edit", args, headers))[
+                    "error"
+                ] == "approval_required"
+                assert calls == [
+                    ("PATCH", "/tickets/NM-1", {"title": "New", "version": 2}, True)
+                ]
+                assert (await store.detail(id))["approvals"][0]["state"] == "stale"
+            else:
+                assert (await engine.mutate("tasks_edit", args, headers))[
+                    "error"
+                ] == "approval_required"
+                assert not calls
+            audit = await store.audit(id)
+            assert [r["type"] for r in audit] == (
+                ["proposal", "decision", "dispatched", "result"]
+                if decision == "approve"
+                else ["proposal", "decision", "result"]
+            )
+        finally:
+            runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
+
+    run_peer(tmp_path, test)
+
+
+def test_relay_enrollment_keeps_bearer_private(monkeypatch):
+    secret = "b" * 43
+    assert "agent-relay-enroll" in relay.Relay(None).read("relay_inbox", {})["detail"]
+    monkeypatch.setattr(relay, "request", lambda *args: (201, {"bearer": secret}))
+    relay.enroll("a" * 43, None)
+    assert relay.relay_file().stat().st_mode & 0o777 == 0o600
+    assert relay.load_bearer() == secret
+    relay.relay_file().chmod(0o644)
+    assert relay.load_bearer() is None
+
+
+def test_conversation_crud_and_archived_send_contract():
+    with TestClient(app) as client:
+        prefix = "/agent/api/conversations"
+        assert client.get(prefix).json() == {"conversations": []}
+        created = client.post(prefix, json={"title": "first"})
+        assert created.status_code == 201
+        id = created.json()["id"]
+        assert (
+            client.patch(
+                f"{prefix}/{id}", json={"title": "second", "archived": True}
+            ).status_code
+            == 422
+        )
+        assert (
+            client.patch(f"{prefix}/{id}", json={"title": "second"}).json()["title"]
+            == "second"
+        )
+        assert client.patch(f"{prefix}/{id}", json={"archived": True}).json()[
+            "archived_at"
+        ]
+        assert client.get(prefix).json() == {"conversations": []}
+        assert client.get(f"{prefix}/{id}").json()["approvals"] == []
+        assert (
+            client.get(prefix, params={"archived": "true"}).json()["conversations"][0][
+                "id"
+            ]
+            == id
+        )
+        response = client.post(
+            "/agent/api/messages",
+            json={"conversation_id": id, "text": "hello", "delivery_id": str(uuid4())},
+        )
+        assert (response.status_code, response.json()["error"]) == (
+            409,
+            "conversation_archived",
+        )
+        assert (
+            client.patch(f"{prefix}/{id}", json={"archived": False}).json()[
+                "archived_at"
+            ]
+            is None
+        )
+
+
+_CRASH_API = r"""
+import asyncio, os, sys
+from pathlib import Path
+from nm_core.manifest import discover
+from nm_core.web import REPO_ROOT
+from nm_svc_agent import zeta_client
+from nm_svc_agent.conversations import Conversations
+from nm_svc_agent.tools import Tools
+
+socket, phase, journal, delivery = sys.argv[1:]
+
+def upstream(*args):
+    with open(journal, 'ab') as file:
+        file.write(b'one mutation\n')
+        file.flush()
+        os.fsync(file.fileno())
+    if phase == 'dispatched':
+        os._exit(72)
+    return 'done', {}
+
+async def run():
+    store = await Conversations.open()
+    tools = Tools({m.name:m for m in discover(REPO_ROOT)})
+    engine = zeta_client.Engine(store,tools,Path(socket),'pin')
+    zeta_client.execute = upstream
+    original = engine.approvals.write
+    async def write(operation,*args):
+        if operation == engine.approvals.resolve and phase == 'forwarded':
+            os._exit(72)
+        value = await original(operation,*args)
+        if operation == engine.approvals.proposal and phase == 'proposed':
+            os._exit(72)
+        if operation == engine.approvals.intent and phase in ('intent', 'intent_expired'):
+            os._exit(72)
+        return value
+    engine.approvals.write = write
+    asyncio.create_task(engine.run())
+    async with asyncio.timeout(4):
+        while engine.status['engine'] != 'ready':
+            await asyncio.sleep(.01)
+        await engine.submit(None,'comment',delivery)
+        while not (pending := await store.pending()):
+            await asyncio.sleep(.01)
+        await engine.decide(pending[0]['id'],'approve','hash')
+        result = await tools.mutate('tasks_comment',{'id':'NM-1','body':'one exact comment'},[f'Bearer {tools.binding[1]}'])
+        assert result['ok'] is True
+        os._exit(72)
+asyncio.run(run())
+"""
+
+
+@pytest.mark.parametrize(
+    "phase",
+    ["proposed", "intent", "intent_expired", "forwarded", "dispatched", "recorded"],
+)
+def test_api_process_death_never_repeats_mutation(tmp_path, monkeypatch, phase):
+    monkeypatch.setenv("NM_AGENT_APPROVALS", "ask")
+    journal = tmp_path / "product-action"
+    args = {"id": "NM-1", "body": "one exact comment"}
+    call = {"id": "call", "name": "nm__tasks_comment", "arguments": args}
+
+    def upstream(*_):
+        with journal.open("a") as file:
+            file.write("one mutation\n")
+        return "done", {}
+
+    monkeypatch.setattr("nm_svc_agent.zeta_client.execute", upstream)
+
+    async def test(peer, path):
+        delivery = str(uuid4())
+        process = await asyncio.create_subprocess_exec(
+            sys.executable, "-c", _CRASH_API, str(path), phase, str(journal), delivery
+        )
+        try:
+            await wait_for(lambda: peer.delivery == delivery)
+            proposal = {
+                "event": "approval_request",
+                "request_id": "request",
+                "tool_call": call,
+            }
+            peer.history.append(proposal)
+            peer.pending_approvals.append(proposal)
+            await peer.event("approval_request", request_id="request", tool_call=call)
+            assert await asyncio.wait_for(process.wait(), 5) == 72
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await asyncio.wait_for(process.wait(), 5)
+        store = await Conversations.open()
+        row = (await store.rows())[0]
+        id = row["id"]
+        if phase in ("intent", "intent_expired"):
+            assert peer.decisions == []
+            assert [a["state"] for a in await store.pending()] == ["pending"]
+            assert (await store.summaries())[0]["pending_approvals"] == 1
+        if phase == "intent_expired":
+            peer.pending_approvals.clear()
+            peer.history.append(
+                {
+                    "event": "approval_end",
+                    "request_id": "request",
+                    "data": {"decision": "abort"},
+                }
+            )
+        if phase == "intent":
+            peer.enforce = False
+            peer.running = (
+                False  # A resumed idle session can have a durable pending approval.
+            )
+        tools = Tools({m.name: m for m in discover(REPO_ROOT)})
+        engine = Engine(store, tools, path, "pin")
+        runner = asyncio.create_task(engine.run())
+        try:
+            if phase == "intent":
+                await wait_for(
+                    lambda: (
+                        engine.status["reason"]
+                        == "engine approval policy does not match the configured mode"
+                    )
+                )
+                (pending,) = await store.pending()
+                with pytest.raises(Problem) as rejected:
+                    await engine.decide(pending["id"], "deny", "hash")
+                assert (
+                    rejected.value.status,
+                    rejected.value.code,
+                    rejected.value.detail,
+                ) == (
+                    409,
+                    "decision_pending_delivery",
+                    "already approved; waiting to reach the engine",
+                )
+                assert peer.decisions == []
+                peer.enforce = True
+            await wait_for(lambda: engine.status["engine"] == "ready")
+            approval = (await store.detail(id))["approvals"][0]
+            headers = [f"Bearer {tools.binding[1]}"]
+            if phase == "intent_expired":
+                assert approval["state"] == "expired"
+                assert await store.pending() == []
+                assert (await tools.mutate("tasks_comment", args, headers))[
+                    "error"
+                ] == "approval_required"
+                assert peer.decisions == []
+                assert not journal.exists()
+                assert [
+                    (row["type"], row["decision"], row["result"])
+                    for row in await store.audit(id)
+                ] == [
+                    ("proposal", None, None),
+                    ("decision", "expired", None),
+                    ("result", None, "not_run"),
+                ]
+                return
+            if phase == "proposed":
+                assert peer.decisions == []
+                assert approval["state"] == "pending"
+                await engine.decide(approval["id"], "approve", "hash")
+            else:
+                assert approval["state"] == "approved"
+                with pytest.raises(Problem) as rejected:
+                    await engine.decide(approval["id"], "approve", "hash")
+                assert rejected.value.code == "not_pending"
+            result = await tools.mutate("tasks_comment", args, headers)
+            if phase in ("proposed", "intent", "forwarded"):
+                assert result == {"ok": True, "receipt": {}}
+            elif phase == "dispatched":
+                assert (
+                    result["error"] == "outcome_unknown"
+                    and "tasks_comments" in result["detail"]
+                )
+            else:
+                assert result["error"] == "approval_required"
+            assert peer.decisions == [("approve", "request")]
+            audit = await store.audit(id)
+            assert [row["type"] for row in audit] == [
+                "proposal",
+                "decision",
+                "dispatched",
+                "result",
+            ]
+            assert audit[-1]["result"] == (
+                "unknown" if phase == "dispatched" else "done"
+            )
+            assert journal.read_text().splitlines() == ["one mutation"]
+        finally:
+            runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
+
+    run_peer(tmp_path, test)
+
+
+def test_engine_restart_closes_replayed_pending_approval(tmp_path, monkeypatch):
+    monkeypatch.setenv("NM_AGENT_APPROVALS", "ask")
+
+    async def test(peer, path):
+        tools = Tools({m.name: m for m in discover(REPO_ROOT)})
+        store = await Conversations.open()
+        row = await store.create("thread")
+        delivery = str(uuid4())
+        value = message(
+            "original", "user", "please comment", delivery_id=delivery, state="sent"
+        )
+        await store.start(row["id"], "session", value, "old-engine")
+        peer.delivery = delivery
+        peer.instance = "new-engine"
+        peer.history = [
+            {"role": "user", "delivery_id": delivery},
+            {
+                "event": "approval_request",
+                "request_id": "request",
+                "tool_call": {
+                    "id": "once",
+                    "name": "nm__tasks_comment",
+                    "arguments": {"id": "NM-1", "body": "hello"},
+                },
+            },
+        ]
+        engine = Engine(store, tools, path, "pin")
+        runner = asyncio.create_task(engine.run())
+        try:
+            await wait_for(lambda: engine.status["engine"] == "ready")
+            detail = await store.detail(row["id"])
+            assert detail["approvals"][0]["state"] == "engine_restarted"
+            assert detail["running"] is False
+            assert await store.pending() == []
+            assert peer.decisions == []
+            assert [row["result"] for row in await store.audit(row["id"])] == [
+                None,
+                None,
+                "not_run",
+            ]
+        finally:
+            runner.cancel()
+            await asyncio.wait_for(asyncio.gather(runner, return_exceptions=True), 5)
+
+    run_peer(tmp_path, test)
+
+
+@pytest.mark.parametrize("outcome", ["done", "unknown"])
+def test_auto_mutation_is_journaled_without_approval(tmp_path, monkeypatch, outcome):
+    monkeypatch.delenv("NM_AGENT_APPROVALS", raising=False)
+    calls = []
+
+    def upstream(manifest, method, path, payload, bearer, *, author):
+        from contextlib import closing
+
+        from nm_core.db import connect
+
+        with closing(connect("agent")) as db:
+            assert (
+                db.execute(
+                    "SELECT type FROM audit_events WHERE tool='tasks_edit'"
+                ).fetchone()[0]
+                == "dispatched"
+            )
+        calls.append((method, path, payload, author))
+        return (200, {}) if outcome == "done" else (502, {})
+
+    monkeypatch.setattr(mutations, "request", upstream)
+
+    async def test(peer, path):
+        store = await Conversations.open()
+        tools = Tools({m.name: m for m in discover(REPO_ROOT)})
+        engine = Engine(store, tools, path, "pin")
+        runner = asyncio.create_task(engine.run())
+        try:
+            await wait_for(lambda: engine.status["engine"] == "ready")
+            assert engine.status["approval_mode"] == "auto"
+            id, _ = await engine.submit(None, "update", str(uuid4()))
+            args = {"id": "NM-1", "version": 2, "title": "New"}
+            headers = [f"Bearer {tools.binding[1]}"]
+            result = await tools.mutate("tasks_edit", args, headers)
+            assert result == (
+                {"ok": True, "receipt": {}}
+                if outcome == "done"
+                else {
+                    "error": "outcome_unknown",
+                    "detail": "outcome unknown: read tasks_ticket before trying again",
+                }
+            )
+            assert calls == [
+                ("PATCH", "/tickets/NM-1", {"title": "New", "version": 2}, True)
+            ]
+            assert peer.decisions == []
+            assert await store.pending() == []
+            await peer.event(
+                "tool_start",
+                tool_call={
+                    "name": "nm__tasks_ticket",
+                    "id": "read",
+                    "arguments": {"id": "private"},
+                },
+            )
+            await peer.event(
+                "approval_request",
+                request_id="unknown",
+                tool_call={"name": "not_a_tool", "id": "unknown"},
+            )
+            await wait_for(lambda: peer.decisions)
+            assert peer.decisions == [("deny", "unknown")]
+            audit = await store.audit(id)
+            assert [
+                (r["type"], r["tool"], r["result"], r["approval_id"]) for r in audit
+            ] == [
+                ("dispatched", "tasks_edit", None, None),
+                ("result", "tasks_edit", outcome, None),
+                ("tool", "tasks_ticket", None, None),
+            ]
+            assert "private" not in str(audit)
+        finally:
+            runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
+
+    run_peer(tmp_path, test)
+
+
+def test_invalid_approval_mode_is_unavailable_and_rejected_by_provisioning(monkeypatch):
+    monkeypatch.setenv("NM_AGENT_APPROVALS", "not-a-mode")
+    with TestClient(app) as client:
+        status = client.get("/agent/api/status").json()
+        assert status["engine"] == "unavailable"
+        assert status["reason"] == "NM_AGENT_APPROVALS must be auto or ask"
+    rendered = subprocess.run(
+        [sys.executable, "-I", "-m", "nm_svc_agent.provision", "settings", "8107"],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert rendered.returncode == 1
+    assert rendered.stderr.strip() == status["reason"]

@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { chromium, webkit } from 'playwright'
 import { boardBlockedChords } from '../src/shortcuts.ts'
 
-// Mirrors doublePress in src/Dialog.tsx, which node cannot import.
+// Mirrors doublePress in src/onePress.ts, which node cannot import.
 const doublePress = 500
 
 const root = fileURLToPath(new URL('../..', import.meta.url))

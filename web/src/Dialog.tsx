@@ -1,5 +1,6 @@
 import { Dialog as Base } from '@base-ui/react/dialog'
 import { type KeyboardEvent, type MouseEvent, type ReactNode, type SyntheticEvent, type RefObject, useEffect, useRef, useState } from 'react'
+import { doublePress } from './onePress'
 
 // WebKit does not focus buttons on pointer activation. Give Base UI the real opener.
 export function openDialog(event: MouseEvent<HTMLButtonElement>, open: () => void) {
@@ -13,10 +14,6 @@ export const focusInModal = () => !!document.activeElement?.closest(modalSelecto
 
 const mediaControls = 'audio[controls], video[controls]'
 const nativeStops = `${mediaControls}, details > summary:first-of-type, [contenteditable]:not([contenteditable="false"])`
-
-// A double press is two presses within the platform's default double-click time (500 ms on macOS and Windows).
-// check/interaction-sweep.mjs and check/dialog-double-press.mjs mirror this value.
-export const doublePress = 500
 
 function ignore(event: SyntheticEvent) {
   event.preventDefault()
@@ -72,7 +69,8 @@ type Props = {
   title: string
   description?: ReactNode
   intent?: 'default' | 'danger'
-  initialFocus?: 'first' | 'cancel' | RefObject<HTMLElement | null>
+  // 'title': the dialog's title, the same target on every open, whatever the content holds yet.
+  initialFocus?: 'first' | 'cancel' | 'title' | RefObject<HTMLElement | null>
   // Default: Base UI returns focus to the element focused before open. A function names the element, or false for none.
   finalFocus?: () => HTMLElement | false
   busy?: boolean
@@ -84,6 +82,7 @@ type Props = {
 export function Dialog({ open, onOpenChange, title, description, intent, initialFocus = 'first', finalFocus,
   busy = false, closeLabel = 'cancel', className = '', children }: Props) {
   const cancel = useRef<HTMLButtonElement>(null)
+  const heading = useRef<HTMLHeadingElement>(null)
   const [closing, setClosing] = useState(false)
   // The last press that may start a double press: the one that opened the dialog, or one inside it.
   const lastPress = useRef(-Infinity)
@@ -158,9 +157,9 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
         onKeyUp={(event) => {
           if (event.key === 'Tab' && !event.currentTarget.ownerDocument.activeElement?.matches(mediaControls)) setEdges(event.currentTarget, -1)
         }}
-        initialFocus={intent === 'danger' || initialFocus === 'cancel' ? cancel : initialFocus === 'first' ? true : initialFocus} finalFocus={finalFocus}>
+        initialFocus={intent === 'danger' || initialFocus === 'cancel' ? cancel : initialFocus === 'title' ? heading : initialFocus === 'first' ? true : initialFocus} finalFocus={finalFocus}>
         {edge(true)}
-        <Base.Title className="dialog-title">{title}</Base.Title>
+        <Base.Title ref={heading} className="dialog-title" tabIndex={initialFocus === 'title' ? -1 : undefined}>{title}</Base.Title>
         {description && <Base.Description render={<div />}>{description}</Base.Description>}
         {children(<Base.Close ref={cancel} className="button ghost dialog-close" disabled={busy}>{closeLabel}</Base.Close>, complete)}
         {edge(false)}

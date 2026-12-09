@@ -1,21 +1,24 @@
 """The agent HTTP service. The inbox owns one resident zeta session."""
 
 import asyncio
+import hashlib
 import os
 from contextlib import asynccontextmanager
+from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
+from nm_core.agent import APPROVALS_ENV, socket_path
 from nm_core.config import data_dir
 from nm_core.manifest import discover
 from nm_core.web import REPO_ROOT, install_guard
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from .conversations import Conversations
 from .tools import MCP_PATH, Tools
-from .zeta_client import Engine, Problem, not_found, socket_path
+from .zeta_client import Engine, Problem, not_found
 
 API = "/agent/api"
 
@@ -25,6 +28,28 @@ class Submission(BaseModel):
     conversation_id: str | None = Field(max_length=100)
     text: str = Field(min_length=1, max_length=8000)
     delivery_id: UUID
+
+
+Title = Annotated[str, Field(min_length=1, max_length=200)]
+
+
+class CreateConversation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: Title = "New conversation"
+
+
+class PatchConversation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: Title | None = None
+    archived: StrictBool | None = None
+
+    @model_validator(mode="after")
+    def exactly_one(self):
+        if len(self.model_fields_set) != 1 or (
+            self.title is None and self.archived is None
+        ):
+            raise ValueError("Expected one conversation change.")
+        return self
 
 
 @asynccontextmanager
@@ -42,11 +67,13 @@ async def lifespan(app):
     )
     app.state.engine = engine
     task = asyncio.create_task(engine.run())
+    relay = asyncio.create_task(tools.relay.maintain())
     try:
         yield
     finally:
         task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        relay.cancel()
+        await asyncio.gather(task, relay, return_exceptions=True)
 
 
 app = FastAPI(lifespan=lifespan, openapi_url=None, redirect_slashes=False)
@@ -54,7 +81,13 @@ install_guard(
     app,
     "agent",
     env_keys=frozenset(
-        {"NM_ALLOWED_LOGINS", "NM_DATA_DIR", "NM_LOG_DIR", "NM_AGENT_PROVIDER"}
+        {
+            "NM_ALLOWED_LOGINS",
+            "NM_DATA_DIR",
+            "NM_LOG_DIR",
+            "NM_AGENT_PROVIDER",
+            APPROVALS_ENV,
+        }
     ),
 )
 
@@ -91,9 +124,25 @@ async def status():
 
 
 @app.get(API + "/conversations")
-async def conversations():
+async def conversations(
+    archived: bool = False,
+    q: Annotated[str | None, Query(min_length=1, max_length=200)] = None,
+):
     store = app.state.engine.store
-    return {"conversations": await store.summaries()}
+    return {"conversations": await store.summaries(archived, q)}
+
+
+@app.post(API + "/conversations", status_code=201)
+async def create_conversation(body: CreateConversation):
+    return await app.state.engine.store.create(body.title)
+
+
+@app.patch(API + "/conversations/{id}")
+async def patch_conversation(id: str, body: PatchConversation):
+    row = await app.state.engine.store.patch(id, body.title, body.archived)
+    if row is None:
+        raise not_found()
+    return row
 
 
 async def require_conversation(id):
@@ -111,10 +160,33 @@ async def conversation(id: str):
     return detail
 
 
+def identity(request):
+    values = request.headers.getlist("tailscale-user-login")
+    login = values[0].strip().casefold() if len(values) == 1 else ""
+    return hashlib.sha256(login.encode()).hexdigest() if login else None
+
+
+@app.get(API + "/approvals")
+async def approvals(state: Literal["pending"] = "pending"):
+    engine = app.state.engine
+    return {"approvals": await engine.store.pending() if engine.mode == "ask" else []}
+
+
+@app.post(API + "/approvals/{id}/{decision}")
+async def decide(id: str, decision: Literal["approve", "deny"], request: Request):
+    return await app.state.engine.decide(id, decision, identity(request))
+
+
+@app.get(API + "/conversations/{id}/audit")
+async def audit(id: str):
+    store = await require_conversation(id)
+    return {"events": await store.audit(id)}
+
+
 @app.post(API + "/messages", status_code=202)
-async def submit(body: Submission):
+async def submit(body: Submission, request: Request):
     id, value = await app.state.engine.submit(
-        body.conversation_id, body.text, str(body.delivery_id)
+        body.conversation_id, body.text, str(body.delivery_id), identity(request)
     )
     return {"conversation_id": id, "message": value}
 

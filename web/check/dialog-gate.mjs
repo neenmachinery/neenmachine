@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { chromium, webkit } from 'playwright'
 
-// Mirrors doublePress in src/Dialog.tsx, which node cannot import.
+// Mirrors doublePress in src/onePress.ts, which node cannot import.
 const doublePress = 500
 
 const [origin, expected, mode, config] = process.argv.slice(2)
@@ -40,7 +40,7 @@ const fixtures = {
   '/artifacts/api/files/ux-image': image,
   '/artifacts/api/files/ux-video': video,
   '/artifacts/api/limits': { max_bytes: 2_000_000 },
-  '/artifacts/api/pages': [{ id: 'ux-page', title: 'ux route page', url: new URL('/ux-fixture-page.html', base).href, updated_at: now, size: 128, file_count: 1,
+  '/artifacts/api/pages': [{ id: 'ux-page', title: 'ux route page', url: new URL('/ux-fixture-page.html', base).href, updated_at: now, size: 128, file_count: 1, version: 1,
     subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null, last_opened_at: null, done_at: null, progress: null, series: null }],
   '/tasks/api/projects': { ...emptyPage, items: [project], total: 1 },
   '/tasks/api/projects/UX': project,

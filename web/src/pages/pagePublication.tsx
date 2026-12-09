@@ -5,6 +5,7 @@ import { Dialog } from '../Dialog'
 import { holdFocusForWrite } from '../formWrite'
 import { Time } from '../Time'
 import { notice } from '../notice'
+import { actsOnOnePress } from '../onePress'
 import { Button, focusLanding, RadioGroup } from '../ui'
 import { ArtifactRefusal } from './artifactCommands'
 import { api, type Crumb } from './artifactsApi'
@@ -47,7 +48,7 @@ export function RevokePublication({ page, onClose, onRevoked }: {
   // An unknown result disables revoke; focus moves to what happened (then cancel), not to the page body.
   const errorRef = useFocusWhen<HTMLParagraphElement>(write.error instanceof UnknownWrite)
   return <Dialog open title={`revoke ${page.title}?`} intent="danger" busy={write.isPending} className="publication" onOpenChange={onClose}
-    description="the published link will stop working. revocation is irreversible.">
+    description="the published link will stop working, and the page is deleted with every version in its history. revocation is irreversible.">
     {(cancel, complete) => <form onSubmit={event => {
       event.preventDefault()
       write.mutate({ revoke: page }, { onSuccess: () => complete(onRevoked) })
@@ -150,7 +151,7 @@ export function Publication({ command, onClose, onSaved }: {
   return <>
     <Dialog open={!closeForHistory} title={label} onOpenChange={() => { if (cleanHistory) blocker.reset(); flush(); onClose() }} busy={write.isPending} className="publication"
       closeLabel={dirty ? 'close and keep draft' : 'cancel'} description={replace && <>replace the files for <strong>{replace.title}</strong>. the published link stays the same.
-        a page.json title in the new files renames the page.</>}>
+        a page.json title in the new files renames the page. the current version stays in history, which keeps the newest 20 versions.</>}>
       {(cancel, complete) => <form onSubmit={event => submit(event, page => complete(() => {
         // The owner may add one sentence to the notice, for example why the library changed.
         const note = onSaved ? onSaved(page) : void navigate(pageLink(page.id))
@@ -197,7 +198,7 @@ export function Publication({ command, onClose, onSaved }: {
           {step === 2 && !stale && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => edit({ step: 1 })}>back</button>}
           {dirty && !stale && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => replaceDraft(() => clear(true), true)}>discard draft</button>}
           {/* A refused source stays refused: choose another before trying again. */}
-          {!stale && <Button ref={actsOnEnabledPress} type="submit" className="primary" busy={write.isPending}
+          {!stale && <Button ref={actsOnOnePress} type="submit" className="primary" busy={write.isPending}
             disabled={!online || stale || missing || unknown || uncertainServer || !sourceReady || (step === 1 && sourceError)}>
             {write.isPending ? replace ? 'replacing…' : 'publishing…' : step === 1 && !replace ? 'continue' : label}
           </Button>}
@@ -212,33 +213,6 @@ export function Publication({ command, onClose, onSaved }: {
       </>}</div>}
     </Dialog>}
   </>
-}
-
-// A pointer press on the submit button acts only if it began on this button while enabled. A press on the disabled
-// button does nothing at all: it keeps focus in the source field and its list open, so nothing names the pick again and
-// enables the button mid-press. The window capture listener runs before the list's outside-press handler; a keyboard
-// click (detail 0) has no press. The Dialog ignores the second press of a double press (continue, then publish).
-function actsOnEnabledPress(button: HTMLButtonElement | null) {
-  if (!button) return
-  let pressed = false
-  const down = (event: PointerEvent) => {
-    if (!(event.target instanceof Node && button.contains(event.target))) return
-    if (button.disabled) {
-      event.preventDefault()
-      event.stopPropagation()
-    }
-    pressed = !button.disabled
-  }
-  const click = (event: MouseEvent) => {
-    if (event.detail && !pressed) event.preventDefault()
-    pressed = false
-  }
-  window.addEventListener('pointerdown', down, true)
-  button.addEventListener('click', click)
-  return () => {
-    window.removeEventListener('pointerdown', down, true)
-    button.removeEventListener('click', click)
-  }
 }
 
 // The <title> of an HTML file (a chosen file, or an artifact by id) from its first 64 KiB, as the server reads it.
