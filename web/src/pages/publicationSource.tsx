@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { type ChoiceOption, Combobox, Glyph } from '../ui'
 import { type Crumb, type Listing, list, pageSize } from './artifactsApi'
 import { failure } from './artifactCommands'
-import { type FieldEvent, passesEscape, type Results, shown, start, step } from './artifactSearch'
+import { type FieldEvent, kept, key, type Results, shown, start, step } from './artifactSearch'
 import { listingQuery } from './artifactsQuery'
 import { type SourceKind } from './pagesApi'
 
@@ -46,8 +46,9 @@ export function PublicationFile({ file, previous, onFile, disabled }: {
   </>
 }
 
+// `onSource` gets the draft's source, and whether the field names it (`ready`; an artifact search being edited does not).
 export function PublicationSource({ kind, source, onSource }: {
-  kind: SourceKind; source?: Crumb; onSource: (source?: Crumb) => void
+  kind: SourceKind; source?: Crumb; onSource: (source?: Crumb, ready?: boolean) => void
 }) {
   return kind === 'artifact' ? <ArtifactSearch source={source} onSource={onSource} /> : <FolderBrowser source={source} onSource={onSource} />
 }
@@ -55,7 +56,7 @@ export function PublicationSource({ kind, source, onSource }: {
 
 // Every HTML and ZIP file in artifacts, newest first; typing searches them all by name on the server. The field's state
 // (text, chosen file, query and its results) lives in `artifactSearch`; this component renders it and sends it events.
-function ArtifactSearch({ source, onSource }: { source?: Crumb; onSource: (source?: Crumb) => void }) {
+function ArtifactSearch({ source, onSource }: { source?: Crumb; onSource: (source?: Crumb, ready?: boolean) => void }) {
   const client = useQueryClient()
   const cached = (q: string) => hitsOf(client.getQueryData<InfiniteData<Listing | null>>(publishableKey(q)))
   const [field, setField] = useState(() => start(source, cached))
@@ -64,7 +65,8 @@ function ArtifactSearch({ source, onSource }: { source?: Crumb; onSource: (sourc
     const before = current.current
     const after = current.current = step(before, event, cached)
     setField(after)
-    if (after.selected !== before.selected) onSource(after.selected && { id: after.selected.id, name: after.selected.name })
+    const [was, now] = [kept(before), kept(after)]
+    if (now.source !== was.source || now.ready !== was.ready) onSource(now.source && { id: now.source.id, name: now.source.name }, now.ready)
   }
   // A new query waits for typing to pause, unless its results are already loaded.
   const [requested, setRequested] = useState(field.query)
@@ -104,14 +106,16 @@ function ArtifactSearch({ source, onSource }: { source?: Crumb; onSource: (sourc
   return <div className="publication-picker" onBlur={event => {
     if (!event.currentTarget.contains(event.relatedTarget)) send({ type: 'blur' })
   }} onKeyDownCapture={event => {
-    // Enter belongs to the list only while it shows rows of the current query and one is highlighted; otherwise it does
-    // nothing (it never continues with a choice the field does not show). An IME's Enter commits its text.
+    // The model decides what Enter and Escape do (`key`); an IME's keys are its own.
     const input = event.target
-    if (event.key === 'Enter' && !event.nativeEvent.isComposing && input instanceof HTMLInputElement
-      && !(shown(current.current).enter && input.getAttribute('aria-activedescendant'))) {
+    if (event.nativeEvent.isComposing || !(input instanceof HTMLInputElement) || (event.key !== 'Enter' && event.key !== 'Escape')) return
+    const outcome = key(current.current, event.key, !!input.getAttribute('aria-activedescendant'))
+    if (outcome === 'none' || outcome === 'field') {
       event.preventDefault()
       event.stopPropagation()
     }
+    // Base UI's input never sees this Escape (with its list closed and no value it would also let it close the dialog).
+    if (outcome === 'field') send({ type: 'escape' })
   }} onInput={event => {
     // Base UI holds an IME's text until it commits; the field drops its choice as soon as the text changes.
     if ((event.nativeEvent as InputEvent).isComposing) send({ type: 'type', text: (event.target as HTMLInputElement).value })
@@ -121,10 +125,8 @@ function ArtifactSearch({ source, onSource }: { source?: Crumb; onSource: (sourc
       virtualizeAfter={Infinity} enterKeyHint="search" empty={view.status} query={field.text} onQueryChange={(text, details) => {
         // Only typing edits the text; Base UI's own writes (on pick, close, Escape) are events of the model.
         if (details.reason === 'input-change') send({ type: 'type', text })
-        else if (details.reason === 'escape-key') {
-          if (passesEscape(current.current)) details.allowPropagation()
-          else send({ type: 'escape' })
-        }
+        // Base UI clears a closed field on Escape and stops the key while the field has a value; it belongs to the dialog.
+        else if (details.reason === 'escape-key' && key(current.current, 'Escape') === 'pass') details.allowPropagation()
       }}
       onOpenChange={(open, { reason }) => send(open ? { type: 'open' } : reason === 'escape-key' ? { type: 'escape' } : { type: 'close', emptied: reason === 'input-clear' })}
       onValueChange={(id, details) => {

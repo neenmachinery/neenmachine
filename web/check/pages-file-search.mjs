@@ -3,7 +3,8 @@
 // field is select-like (a blur or Escape names the chosen file again; the chosen file stays checked among the options).
 // Any typed text searches, same-name files page with show more, and a failed search shows its failure.
 // The field never holds a choice its text does not name: an edit drops the choice, Enter with nothing to pick does
-// nothing, and closing the list (caret, outside) names the chosen file again.
+// nothing, and closing the list (caret, outside) names the chosen file again; with the list closed on a choice, Enter
+// continues. Usage: node check/pages-file-search.mjs http://127.0.0.1:<vite port>
 import assert from 'node:assert/strict'
 import { chromium, webkit } from 'playwright'
 
@@ -116,12 +117,23 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     assert.equal(await input.inputValue(), 'index.html')
     assert.equal(await dialog.locator('button[type=submit]').isEnabled(), true, 'the kept draft keeps its file')
     // N-2: an edit drops the choice at once; Enter with nothing to pick does nothing; a dismissed list names the file again.
-    await input.click()
+    // Focus without a click keeps the list closed, so the emptied field's Escape goes to the field, not to an open list.
+    await input.focus()
     await input.press('ControlOrMeta+a')
     await input.press('Backspace')
     assert.equal(await dialog.locator('button[type=submit]').isEnabled(), false, 'an emptied field holds no choice')
+    await page.locator('.choice-popup').waitFor({ state: 'detached' }) // the emptied field closes its list
     await input.press('Enter')
     assert.equal(await dialog.locator('input[name=title]').count(), 0, 'Enter does not continue with a choice the field does not show')
+    // m-2: the footer follows the kept draft, not the edit.
+    assert.deepEqual(await dialog.locator('.actions button').allTextContents(), ['close and keep draft', 'discard draft', 'continue'], 'the edit keeps the draft footer')
+    // review minor 1: Escape in the emptied field names the file again and stays in the dialog.
+    await input.press('Escape')
+    await page.waitForTimeout(500) // the dialog's close would have finished
+    assert.equal(await dialog.count(), 1, 'an Escape the field uses does not close the dialog')
+    assert.equal(await input.inputValue(), 'index.html')
+    await input.press('ControlOrMeta+a')
+    await input.press('Backspace')
     await input.pressSequentially('zzqq')
     await dialog.getByText('no HTML or ZIP files match “zzqq”.').waitFor()
     await input.press('Enter')
@@ -138,8 +150,17 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     assert.equal(await status.textContent(), 'searching…')
     await page.getByRole('option', { name: /^retry files/ }).waitFor()
     assert.equal(await input.inputValue(), 'down')
+    // m-3: a reload during an edit keeps the pick. R-1: with the list closed on the pick, Enter continues.
+    await input.press('Escape')
+    assert.equal(await input.inputValue(), 'index.html')
+    await input.pressSequentially('x')
+    await page.reload()
+    await page.getByRole('button', { name: 'resume draft', exact: true }).click()
+    assert.equal(await input.inputValue(), 'index.html', 'a reload during an edit keeps the pick')
+    await input.press('Enter')
+    await dialog.locator('input[name=title]').waitFor()
     assert.deepEqual(errors, [])
-    console.log(`${engine}: no stale pick, blur and Escape name the selection, exact name searches, show more keeps its place, an edit drops the choice, failure as a retry row`)
+    console.log(`${engine}: no stale pick, blur and Escape name the selection, exact name searches, show more keeps its place, an edit drops the choice, failure as a retry row, Enter continues, a reload keeps the pick`)
     await page.close()
   } finally { await browser.close() }
 }

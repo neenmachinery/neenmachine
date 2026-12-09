@@ -63,26 +63,37 @@ export function step(field: Field, event: FieldEvent, cached = none): Field {
       return hit ? settle({ ...field, selected: hit }, cached) : field
     }
     // Escape ends an edit (the chosen file is named again) or closes an open list; typed text without a choice stays.
-    case 'escape': return passesEscape(field) ? field : field.restore ? settle(field, cached) : { ...field, open: false }
+    case 'escape': return key(field, 'Escape') === 'pass' ? field : field.restore ? settle(field, cached) : { ...field, open: false }
     case 'clear': return show({ ...field, selected: undefined, restore: undefined, text: '' }, '', cached)
     case 'retry': return field.status === 'failed' ? { ...field, status: 'pending', error: undefined } : field
   }
 }
 
-// Escape with the list closed and no edit to undo belongs to the dialog (it closes), not to the field.
-export const passesEscape = (field: Field) => !field.open && !field.restore
+// What a key in the field does: 'list' (the open list acts on it), 'field' (the field acts on it, and it goes no further),
+// 'pass' (it goes on: Enter continues the form, Escape closes the dialog), or 'none' (nothing happens).
+// Enter is the list's while it shows rows of the current query and one is highlighted (a file, show more, or retry after
+// a failure). With the list closed, it continues only with the choice the text names; an edit (or an emptied field)
+// holds no choice, so Enter then does nothing. Escape closes an open list, ends an edit (the choice is named again), and
+// otherwise belongs to the dialog.
+export function key(field: Field, name: 'Enter' | 'Escape', highlighted = false): 'list' | 'field' | 'pass' | 'none' {
+  if (name === 'Escape') return field.open ? 'list' : field.restore ? 'field' : 'pass'
+  if (!field.open) return field.selected ? 'pass' : 'none'
+  return highlighted && (shown(field).hits.length > 0 || field.status === 'failed') ? 'list' : 'none'
+}
+
+// The draft the field keeps: its choice, or during an edit the choice the edit would restore. `ready` is false while
+// the text does not name it (an edit), so the form cannot continue with it.
+export const kept = ({ selected, restore }: Field) => ({ source: selected ?? restore, ready: !!selected })
 
 // What the field shows: the options (the current query's results only; the newest list keeps the chosen file),
-// whether more results can load (and why the last try failed), the status line (also the label of an empty list), and
-// whether Enter is the list's (it acts on the highlighted row: a file, show more, or retry after a failure); otherwise
-// Enter does nothing, so it never continues with a choice the field does not show.
-export function shown({ query, results, status, selected, error, open }: Field) {
+// whether more results can load (and why the last try failed), and the status line (also the label of an empty list).
+export function shown({ query, results, status, selected, error }: Field) {
   const ready = status === 'ready' && !!results
   let hits = ready ? results.hits : []
   if (ready && !query && selected && !hits.some(hit => hit.id === selected.id)) hits = [...hits, selected]
   const line = ready ? describe(query, results) : status === 'failed' ? error ?? 'could not load files.' : query ? 'searching…' : 'loading files…'
   const more = ready && results.hits.length < results.total
-  return { hits, ready, more, moreError: more ? error : undefined, status: line, enter: open && (hits.length > 0 || status === 'failed') }
+  return { hits, ready, more, moreError: more ? error : undefined, status: line }
 }
 
 function describe(query: string, { hits, total }: Results) {

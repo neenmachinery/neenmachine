@@ -67,6 +67,8 @@ export function Publication({ command, onClose, onSaved }: {
   const cleanHistory = blocker.state === 'blocked' && !dirty && !write.isPending
   useEffect(() => { if (cleanHistory) setCloseForHistory(true) }, [cleanHistory])
   const [file, setFile] = useState<File>()
+  // The draft keeps a chosen artifact while its field is edited; it is not ready to continue until the field names it.
+  const [sourceNamed, setSourceNamed] = useState(true)
   const step = draft.kind === 'upload' && !file ? 1 : draft.step
   const stage = useRef<HTMLHeadingElement>(null)
   const titleField = useRef<HTMLInputElement>(null)
@@ -79,7 +81,7 @@ export function Publication({ command, onClose, onSaved }: {
   }, [step])
 
   const label = replace ? 'replace page' : 'publish page'
-  const sourceReady = draft.kind === 'upload' ? !!file : !!draft.source
+  const sourceReady = draft.kind === 'upload' ? !!file : !!draft.source && sourceNamed
   const unknown = !write.isPending && !!draft.awaitingResult
   const conflict = write.error instanceof ArtifactRefusal && write.error.status === 409
   // A refused bundle (invalid ZIP, no index.html, too large, source gone) is about the source: shown at the picker.
@@ -145,6 +147,7 @@ export function Publication({ command, onClose, onSaved }: {
             if (value === draft.kind) return
             const kind = value as typeof draft.kind
             setFile(undefined)
+            setSourceNamed(true)
             write.reset()
             edit({ kind, source: kind === seed?.kind ? seed?.source.id ?? '' : '', name: kind === seed?.kind ? seed?.source.name ?? '' : '' })
           }} />}
@@ -153,7 +156,7 @@ export function Publication({ command, onClose, onSaved }: {
             write.reset()
             edit({ step: 1, name: next?.name ?? '' })
           }} /> : <PublicationSource key={draft.kind} kind={draft.kind} source={draft.source ? { id: draft.source, name: draft.name } : undefined}
-            onSource={chosen => { write.reset(); edit({ source: chosen?.id ?? '', name: chosen?.name ?? '' }) }} />)}
+            onSource={(chosen, ready = true) => { write.reset(); setSourceNamed(ready); edit({ source: chosen?.id ?? '', name: chosen?.name ?? '' }) }} />)}
           {step === 1 && sourceError && <p ref={sourceErrorRef} tabIndex={-1} className="form-error" role="alert">{sentence(write.error?.message ?? '')} choose a different {draft.kind === 'folder' ? 'folder' : 'file'}.</p>}
           {step === 2 && <>
             <p className="publication-file"><span className="muted">from</span><strong>{draft.name}</strong></p>
