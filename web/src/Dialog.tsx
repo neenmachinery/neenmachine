@@ -61,7 +61,8 @@ type Props = {
   title: string
   description?: ReactNode
   intent?: 'default' | 'danger'
-  initialFocus?: 'first' | 'cancel' | RefObject<HTMLElement | null>
+  // 'title': the dialog's title, the same target on every open, whatever the content holds yet.
+  initialFocus?: 'first' | 'cancel' | 'title' | RefObject<HTMLElement | null>
   // Default: Base UI returns focus to the element focused before open. A function names the element, or false for none.
   finalFocus?: () => HTMLElement | false
   busy?: boolean
@@ -73,6 +74,7 @@ type Props = {
 export function Dialog({ open, onOpenChange, title, description, intent, initialFocus = 'first', finalFocus,
   busy = false, closeLabel = 'cancel', className = '', children }: Props) {
   const cancel = useRef<HTMLButtonElement>(null)
+  const heading = useRef<HTMLHeadingElement>(null)
   const [closing, setClosing] = useState(false)
   const afterClose = useRef<(() => void) | undefined>(undefined)
   const complete = (action?: () => void) => {
@@ -112,9 +114,9 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
         onKeyUp={(event) => {
           if (event.key === 'Tab' && !event.currentTarget.ownerDocument.activeElement?.matches(mediaControls)) setEdges(event.currentTarget, -1)
         }}
-        initialFocus={intent === 'danger' || initialFocus === 'cancel' ? cancel : initialFocus === 'first' ? true : initialFocus} finalFocus={finalFocus}>
+        initialFocus={intent === 'danger' || initialFocus === 'cancel' ? cancel : initialFocus === 'title' ? heading : initialFocus === 'first' ? true : initialFocus} finalFocus={finalFocus}>
         {edge(true)}
-        <Base.Title className="dialog-title">{title}</Base.Title>
+        <Base.Title ref={heading} className="dialog-title" tabIndex={initialFocus === 'title' ? -1 : undefined}>{title}</Base.Title>
         {description && <Base.Description render={<div />}>{description}</Base.Description>}
         {children(<Base.Close ref={cancel} className="button ghost dialog-close" disabled={busy}>{closeLabel}</Base.Close>, complete)}
         {edge(false)}

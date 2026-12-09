@@ -57,15 +57,16 @@
 }
 .page-reader-preview > p { flex: 1; min-width: 12rem; margin: 0; overflow: hidden; color: var(--muted); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .page-reader-preview > p strong { color: var(--fg); font-weight: 600; }
-.page-reader-preview > p.form-error { flex-basis: 100%; white-space: normal; }
+.page-reader-preview > p.form-error { flex-basis: 100%; color: var(--red); white-space: normal; }
 
 /* History: one version per row, text first, its actions under it. */
-.page-history-list { margin: 0 0 12px; padding: 0; list-style: none; }
+.page-history-list { margin: 12px 0; padding: 0; list-style: none; }
 .page-history-list > li { padding: 10px 0; border-top: 1px solid var(--line-soft); }
 .page-history-list > li:last-child { border-bottom: 1px solid var(--line-soft); }
 .page-history-list p { margin: 0 0 2px; }
 .page-history-head { display: flex; align-items: center; gap: 8px; }
 .page-history-current { padding: 0 6px; border: 1px solid var(--line-strong); border-radius: var(--radius-control); color: var(--muted); font-size: 11px; line-height: 18px; }
+.page-history-title { overflow-wrap: anywhere; }
 .page-history-meta { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .page-history-list .actions { margin-top: 8px; }
 .page-history-close { justify-content: flex-end; }

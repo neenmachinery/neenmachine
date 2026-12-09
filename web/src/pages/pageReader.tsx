@@ -1,17 +1,18 @@
 import { type ReactNode, type Ref, useEffect, useRef, useState } from 'react'
-import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
+import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { FrameLoading, HtmlFrame } from '../ArtifactPreview'
 import { notice } from '../notice'
-import { Ago, Time } from '../Time'
+import { Time } from '../Time'
 import { size } from '../size'
 import { Button, focusLanding, Glyph, ignoreHotkey, Menu, PageState } from '../ui'
 import { copyText } from './artifactCommands'
 import { useBridge } from './pageBridge'
-import { PageHistory, restoreFailure, useRestore } from './pageHistory'
+import { PageHistory } from './pageHistory'
 import { seriesParts, seriesTitle } from './pageFilters'
 import { Publication, RevokePublication } from './pagePublication'
+import { PreviewStrip, usePreview } from './pagePreview'
 import { pageLink, type PublishedPage, versionViewUrl } from './pagesApi'
-import { pagesOffline, recordStep, usePages, usePageState, useVersions, type LibraryState, type ReaderState } from './pagesQuery'
+import { pagesOffline, recordStep, usePages, usePageState, type LibraryState, type ReaderState } from './pagesQuery'
 import './pageReader.css'
 
 // Where back goes: the library entry the reader was opened from (with its search), else the library, focusing this page's row.
@@ -51,17 +52,7 @@ export function Component() {
   const [reloads, setReloads] = useState(0)
   const page = query.data?.find(page => page.id === id) ?? held
   const pageState = usePageState()
-  // Preview: `?version=n` shows that earlier version, read-only, with no bridge and no recorded open.
-  const [search] = useSearchParams()
-  const asked = search.has('version') ? Number(search.get('version')) : undefined
-  const preview = asked !== undefined && Number.isSafeInteger(asked) && asked >= 1 && asked !== page?.version ? asked : undefined
-  const versions = useVersions(id, preview !== undefined)
-  const shown = preview === undefined ? undefined : versions.data?.find(row => row.version === preview)
-  // An unknown or current version shows the current page and drops the parameter.
-  const dropVersion = asked !== undefined && !!page && (preview === undefined || (versions.isSuccess && (!shown || shown.current)))
-  const toCurrent = () => void navigate({ search: '' }, { replace: true, state: reader })
-  useEffect(() => { if (dropVersion) toCurrent() })
-  const { restore, pending: restoring, error: restoreError, reset: resetRestore } = useRestore()
+  const { asked, preview, shown, failed, toCurrent } = usePreview(id, page, reader)
   // The page this reader recorded as opened: a reload, a replaced page, or a refetch is the same open.
   const recorded = useRef('')
   // The step control a series step used and the part it opened, and the series' step controls.
@@ -103,7 +94,6 @@ export function Component() {
   // The strip's controls go with the preview: focus lands on the page actions, which stay.
   function leavePreview() {
     if (more.current) focusLanding(more.current)
-    resetRestore()
     toCurrent()
   }
 
@@ -131,8 +121,8 @@ export function Component() {
           {/* The bar cuts the series' name on a phone, and touch has no tooltip: the menu shows it whole. */}
           {series && <span>part {series.at + 1} of {series.parts.length} · {series.title}</span>}
           <span className="page-reader-link" title={page.url}>{page.url}</span>
-          <span>version {page.version} · updated <Time iso={page.updated_at} />&nbsp;· {page.file_count}&nbsp;{page.file_count === 1 ? 'file' : 'files'} · {size(page.size)}</span>
-          {!online && <span>{pagesOffline}</span>}</span>}>
+          <span>version {page.version} · updated&nbsp;<Time iso={page.updated_at} />&nbsp;· {page.file_count}&nbsp;{page.file_count === 1 ? 'file' : 'files'} · {size(page.size)}</span>
+          {!online && <span>offline. reconnect to mark done, open history, replace, or revoke this page.</span>}</span>}>
         <button type="button" onClick={() => void copyText(page.url, 'cannot copy here. open this menu again and select the link under the actions.')}>copy link</button>
         <button type="button" onClick={() => setReloads(reloads => reloads + 1)}>reload page</button>
         <button type="button" disabled={!online} onClick={() => pageState.mutate({ page, change: { done: !page.done_at } }, {
@@ -148,14 +138,7 @@ export function Component() {
     </ReaderBar>
     {/* Shift+tab from the frame lands here and goes on to the back control; tab from the bar shows it as a way out. */}
     <button type="button" tabIndex={0} className="button page-reader-skip" onClick={goBack} onFocus={event => { if (!event.relatedTarget) backButton.current?.focus() }}>close page</button>
-    {preview !== undefined && <div className="page-reader-preview" role="region" aria-label="version preview">
-      <p role="status"><strong>viewing version {preview} of {page.version}</strong>
-        {shown && <> · <Ago iso={shown.created_at} />{shown.note && <> · <span title={shown.note}>{shown.note}</span></>}</>}
-        {versions.isError && <> · could not load this version.</>}</p>
-      {restoreError && <p className="form-error" role="alert">{restoreFailure(restoreError)}</p>}
-      <Button compact className="primary" busy={restoring} disabled={!online || !shown} onClick={() => restore(page, preview, leavePreview)}>restore this version</Button>
-      <Button compact className="ghost" onClick={leavePreview}>back to current</Button>
-    </div>}
+    {preview !== undefined && <PreviewStrip page={page} preview={preview} shown={shown} failed={failed} online={online} onLeave={leavePreview} />}
     {/* Keyed on the shown version: a preview is a new frame, never a new entry in the frame's history that back walks. */}
     {preview === undefined ? <PageFrame key={`${page.id} ${page.updated_at} ${reloads}`} page={page} onSlow={setSlow} />
       : shown ? <HtmlFrame key={`${page.id} version ${preview} ${reloads}`} title={`${page.title}, version ${preview}`} src={versionViewUrl(page.id, preview)} onSlow={setSlow} />

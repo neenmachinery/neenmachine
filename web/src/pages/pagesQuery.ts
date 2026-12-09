@@ -53,8 +53,9 @@ export const useVersions = (id: string, enabled: boolean) => useQuery({
 })
 
 // A restore is a write like a replace: the restored page goes to the top of the library with the server's new facts.
+// Deleting a version changes only the history.
 type Write = { source: PageSource; replace?: PublishedPage } | { revoke: PublishedPage } |
-  { restore: PublishedPage; version: number; ifCurrent: number }
+  { restore: PublishedPage; version: number; ifCurrent: number } | { deleteVersion: { id: string; version: number } }
 
 async function refresh(client: QueryClient) {
   if (!onlineManager.isOnline()) return
@@ -63,33 +64,55 @@ async function refresh(client: QueryClient) {
   await client.fetchQuery(pages).catch(() => {})
 }
 
+// The page whose history a write changes (restore, undo, delete): one such write per page at a time in this tab.
+const historyPage = (write: Write) => 'restore' in write ? write.restore.id : 'deleteVersion' in write ? write.deleteVersion.id : undefined
+const changingHistory = new Set<string>()
+// A history write for this page is on its way: do not send another (a double press, a second Enter). A hook checks
+// before it calls mutate: a second mutate on one hook would drop the first one's callbacks (its notice and undo).
+export const historyBusy = (id: string) => changingHistory.has(id)
+// The restores this tab made. The same restore sent again (from a view not yet refreshed) is refused as `the page
+// changed`, but nothing changed that this tab did not do.
+const restoredHere = new Set<string>()
+const restoreKey = (write: { restore: PublishedPage; version: number; ifCurrent: number }) => `${write.restore.id} ${write.ifCurrent} ${write.version}`
+
 export function pageWrites(client: QueryClient) {
   return {
     networkMode: 'always' as const,
     retry: false,
     mutationFn: async (write: Write) => {
+      const history = historyPage(write)
+      if (history && changingHistory.has(history)) throw new Error('another change to this page is still being saved.')
       if (!onlineManager.isOnline() || !navigator.onLine) throw new Error(pagesOffline)
+      if (history) changingHistory.add(history)
       let saved: PublishedPage | null
       try {
         if ('revoke' in write) {
           await revokePage(write.revoke)
           saved = null
+        } else if ('deleteVersion' in write) {
+          await deleteVersion(write.deleteVersion.id, write.deleteVersion.version)
+          return null
         } else if ('restore' in write) {
           saved = await restoreVersion(write.restore, write.version, write.ifCurrent)
+          restoredHere.add(restoreKey(write))
         } else {
           saved = await publishPage(write.source, write.replace)
           if (write.replace && (saved.id !== write.replace.id || saved.url !== write.replace.url)) throw new Error('stable link not confirmed.')
         }
       } catch (error) {
         if (error instanceof ArtifactRefusal && isWriteRefusal(error.status)) {
-          if (error.status === 409) await refresh(client)
+          if (error.status === 409 && !('deleteVersion' in write)) await refresh(client)
+          if ('restore' in write && error.message === 'the page changed' && restoredHere.has(restoreKey(write))) throw new AlreadyRestored()
           throw error
         }
         // A read can show current content, but cannot attribute a change to this request.
-        await refresh(client)
+        if (!('deleteVersion' in write)) await refresh(client)
         throw new UnknownWrite(error)
       } finally {
-        if ('restore' in write) void client.invalidateQueries({ queryKey: versionsKey(write.restore.id) })
+        if (history) {
+          changingHistory.delete(history)
+          void client.invalidateQueries({ queryKey: versionsKey(history) })
+        }
       }
       await client.cancelQueries(pages)
       const id = 'revoke' in write ? write.revoke.id : saved!.id
@@ -102,28 +125,12 @@ export function pageWrites(client: QueryClient) {
   }
 }
 
-export const usePageWrite = () => useMutation(pageWrites(useQueryClient()))
-
-// Delete one earlier version for good. One already gone (another tab) counts as deleted.
-export function useVersionDelete() {
-  const client = useQueryClient()
-  return useMutation({
-    networkMode: 'always',
-    retry: false,
-    mutationFn: async ({ id, version }: { id: string; version: number }) => {
-      if (!onlineManager.isOnline() || !navigator.onLine) throw new Error(pagesOffline)
-      try {
-        await deleteVersion(id, version)
-      } catch (error) {
-        if (error instanceof ArtifactRefusal && error.status === 404) return
-        if (error instanceof ArtifactRefusal && isWriteRefusal(error.status)) throw error
-        throw new UnknownWrite(error)
-      } finally {
-        void client.invalidateQueries({ queryKey: versionsKey(id) })
-      }
-    },
-  })
+// This tab already made this restore: the same one arrived again after it. Nothing to say; the first one said it.
+export class AlreadyRestored extends Error {
+  constructor() { super('already restored.') }
 }
+
+export const usePageWrite = () => useMutation(pageWrites(useQueryClient()))
 
 const setPage = (client: QueryClient, id: string, update: (page: PublishedPage) => PublishedPage) =>
   client.setQueryData(pages.queryKey, current => current?.map(page => page.id === id ? update(page) : page))
