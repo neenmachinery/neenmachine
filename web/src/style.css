@@ -1424,34 +1424,59 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 /* Filter chips (pages library, activity) show only the value; the active fill marks a set filter, and the name stays for screen readers. */
 :is(.pages-filter-select, .activity .filter-bar) .choice-trigger-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 :is(.pages-filter-select, .activity .filter-bar) .choice-value { flex: 1; text-align: start; }
-/* Continue: up to three pages being read, above the library. The items sit on the card grid's tracks (below), so their
-   edges line up with the cards; the title reads over two lines with its kind and open time under it, as on the cards. */
-/* Series: one card per series with two or more live parts, a library card on the same tracks. */
-.pages-continue, .pages-series { padding: 4px var(--gutter) 16px; }
-.pages-continue { container-type: inline-size; }
-:is(.pages-continue, .pages-series) h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
+/* Continue: up to three pages being read, above the library, as tiles. Tiles sit on the card grid's tracks (below), so
+   their edges line up with the cards; the title reads over two lines with its meta under it, as on the cards. */
+/* Series: one item per series with two or more live parts, on the same tracks: a card with a stack edge, or a tile in
+   list view. One row of tracks until `show all`; then `all pages` heads the library. */
+.pages-continue, .pages-series { container-type: inline-size; padding: 4px var(--gutter) 16px; }
+:is(.pages-continue, .pages-series) h2, .pages-all-title { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
+.pages-all-title { margin: 0; padding: 4px var(--gutter) 0; }
+.pages-all-title:has(+ .page-rows) { padding-bottom: 8px; }
+/* The heading keeps its line height: `show all` overlaps the space around it, its text on the gutter's edge. */
+.pages-shelf-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.pages-shelf-head h2 { margin: 0; }
+.pages-shelf-head .button { margin: -12px -11px -12px 0; }
 .pages-series .page-cards { padding: 0; }
-.pages-continue ul { display: grid; row-gap: 8px; margin: 0; padding: 0; list-style: none; }
+.page-tiles { display: grid; row-gap: 8px; margin: 0; padding: 0; list-style: none; }
 /* Three items on two tracks would leave one alone on a row: below three tracks (3 x 16.5rem + 2 x 20px) they stack. */
 @container (width < calc(49.5rem + 40px)) { .pages-continue ul:has(> :nth-child(3)) { grid-template-columns: minmax(0, 1fr); } }
 /* Each item fills its grid row, so items side by side share one height. */
-.pages-continue li { display: grid; }
-.pages-continue a {
+.page-tiles li { display: grid; }
+.page-tile {
   display: flex; align-items: center; gap: 10px; min-height: var(--target-pointer); padding: 8px 12px;
   border: 1px solid var(--line-soft); border-radius: var(--radius-panel); color: inherit; text-decoration: none;
 }
-.pages-continue a .glyph { flex: none; color: var(--muted); }
-.pages-continue-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.pages-continue-name { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-weight: 500; line-height: 1.35; overflow-wrap: anywhere; }
-.pages-continue a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-@media (hover: hover) { .pages-continue a:hover { border-color: var(--line-strong); background: var(--bg-hover); } }
-@media (pointer: coarse) { .pages-continue a { min-height: var(--target-coarse); } }
+.page-tile .glyph { flex: none; color: var(--muted); }
+.page-tile .page-done .glyph { color: var(--green); }
+.page-tile-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.page-tile-name { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-weight: 500; line-height: 1.35; overflow-wrap: anywhere; }
+.page-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (hover: hover) { .page-tile:hover { border-color: var(--line-strong); background: var(--bg-hover); } }
+@media (pointer: coarse) { .page-tile { min-height: var(--target-coarse); } }
+/* A series card: two sheet edges above its cover, so it reads as a stack of parts. */
+.page-stack { position: relative; isolation: isolate; display: block; margin-top: 8px; }
+.page-stack::before, .page-stack::after {
+  content: ''; position: absolute; z-index: -1; top: -8px; inset-inline: 14px; height: 16px;
+  border: 1px solid var(--line-strong); border-radius: var(--radius-panel); background: var(--bg-group);
+}
+.page-stack::after { top: -4px; inset-inline: 7px; }
+/* One row of tracks: a track is 16.5rem with 20px between, so n tracks fit from n x 16.5rem + (n - 1) x 20px.
+   shortcut: rules stop at 8 tracks (about 2300px of shelf); a wider shelf shows every series. */
+.pages-series .pages-series-more { display: none; }
+@container (width < calc(2 * 16.5rem + 20px)) { .pages-series:has(li:nth-child(2)) .pages-series-more { display: inline-flex; } .pages-series:not([data-all]) li:nth-child(n + 2) { display: none; } }
+@container (width < calc(3 * 16.5rem + 40px)) { .pages-series:has(li:nth-child(3)) .pages-series-more { display: inline-flex; } .pages-series:not([data-all]) li:nth-child(n + 3) { display: none; } }
+@container (width < calc(4 * 16.5rem + 60px)) { .pages-series:has(li:nth-child(4)) .pages-series-more { display: inline-flex; } .pages-series:not([data-all]) li:nth-child(n + 4) { display: none; } }
+@container (width < calc(5 * 16.5rem + 80px)) { .pages-series:has(li:nth-child(5)) .pages-series-more { display: inline-flex; } .pages-series:not([data-all]) li:nth-child(n + 5) { display: none; } }
+@container (width < calc(6 * 16.5rem + 100px)) { .pages-series:has(li:nth-child(6)) .pages-series-more { display: inline-flex; } .pages-series:not([data-all]) li:nth-child(n + 6) { display: none; } }
+@container (width < calc(7 * 16.5rem + 120px)) { .pages-series:has(li:nth-child(7)) .pages-series-more { display: inline-flex; } .pages-series:not([data-all]) li:nth-child(n + 7) { display: none; } }
+@container (width < calc(8 * 16.5rem + 140px)) { .pages-series:has(li:nth-child(8)) .pages-series-more { display: inline-flex; } .pages-series:not([data-all]) li:nth-child(n + 8) { display: none; } }
+@container (width < calc(9 * 16.5rem + 160px)) { .pages-series:has(li:nth-child(9)) .pages-series-more { display: inline-flex; } .pages-series:not([data-all]) li:nth-child(n + 9) { display: none; } }
 /* Done: a check at the start of the meta line of cards and rows, with no separator after it, so the line stays one line. */
 .page-done { position: relative; display: inline-flex; align-items: center; margin-inline-end: -8px; }
 .page-done .glyph { width: 12px; height: 12px; color: var(--green); }
 /* The card grid: covers on the page background with the text under them, no box around each card. */
-/* The library's tracks, shared with the continue shelf above it. */
-.page-cards, .pages-continue ul { grid-template-columns: repeat(auto-fill, minmax(16.5rem, 1fr)); column-gap: 20px; }
+/* The library's tracks, shared with the shelves above it. */
+.page-cards, .page-tiles { grid-template-columns: repeat(auto-fill, minmax(16.5rem, 1fr)); column-gap: 20px; }
 .page-cards { display: grid; row-gap: 28px; margin: 0; padding: 8px var(--gutter) 40px; list-style: none; }
 .page-card { display: flex; flex-direction: column; gap: 2px; color: inherit; text-decoration: none; border-radius: var(--radius-float); }
 .page-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
@@ -1503,16 +1528,17 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .page-row-subtitle { flex: 1 1 0; min-width: 0; overflow: hidden; color: var(--muted); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .page-rows .row > .page-meta { flex-wrap: nowrap; padding-left: 12px; }
 @media (max-width: 700px) {
-  /* A phone row keeps the title and the time; the glyph names the kind. */
-  .page-row-subtitle, .page-rows .page-meta > :not(:last-child, .page-done) { display: none; }
+  /* A phone row keeps the title, its part of a series, and the time; the glyph names the kind. */
+  .page-row-subtitle, .page-rows .page-meta > :not(:last-child, .page-done, .page-part) { display: none; }
   /* The title is the row: it wraps instead of being cut. */
   .page-rows .row-title { white-space: normal; overflow-wrap: anywhere; }
-  .page-rows .page-meta > :last-child::before { content: none; }
+  .page-rows .page-meta:not(:has(.page-part)) > :last-child::before { content: none; }
   /* On a phone a card is a row: a small cover on the left, its text on the right. */
   .page-cards { gap: 20px; }
   .page-card { display: grid; grid-template-columns: 8.5rem minmax(0, 1fr); grid-auto-rows: min-content; column-gap: 12px; }
-  .page-card > :not(.page-cover) { grid-column: 2; }
-  .page-cover { grid-row: 1 / span 4; margin: 0; }
+  .page-card > :not(.page-cover, .page-stack) { grid-column: 2; }
+  :is(.page-cover, .page-stack) { grid-row: 1 / span 4; }
+  .page-cover { margin: 0; }
   /* The search takes the phone row's free width, so a visible count would resize it while typing; the cards are the
      result there, and the count is only announced. */
   .pages-count { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

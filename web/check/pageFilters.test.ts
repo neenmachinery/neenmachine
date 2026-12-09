@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { continueShelf, type PageFilters, pageFilters, type PageStatus } from '../src/pages/pageFilters'
+import { continueShelf, type PageFilters, pageFilters, type PageStatus, seriesShelf } from '../src/pages/pageFilters'
 import type { PageKind, PublishedPage } from '../src/pages/pagesApi'
 
 // `opened` is the day of December the page was last opened; a done page was opened on the 1st.
@@ -110,4 +110,21 @@ test('pageFilters: every selection and query keeps the same options, with counts
 test('continueShelf: up to three pages being read, last opened first; none without one', () => {
   expect(continueShelf(shelf).map(item => item.id)).toEqual(['4', '5', '6'])
   expect(continueShelf([page('a', null, []), page('b', null, [], 'b', 'done')])).toEqual([])
+})
+
+test('series: one title per series, its name finds every part, and Continue keeps one part per series', () => {
+  const part = (id: string, position: number, title: string, status: PageStatus = 'unread', opened = 1, slug = 'la'): PublishedPage =>
+    ({ ...page(id, 'lesson', [], `part ${id}`, status, opened), series: { slug, title, position } })
+  // Parts disagree on the title: the lowest-position live part's wins everywhere.
+  const library = [part('c', 3, 'Linear algebra, renamed', 'reading', 9), part('a', 1, 'Linear algebra', 'done'), part('b', 2, 'LA', 'reading', 8),
+    page('x', 'report', [], 'week 49', 'reading', 7), part('solo', 1, 'Graphs', 'unread', 1, 'graphs')]
+  const [entry] = seriesShelf(library)
+  expect(seriesShelf(library).length).toBe(1)
+  expect([entry.title, entry.parts.map(page => page.id), entry.done, entry.next.id]).toEqual(['Linear algebra', ['a', 'b', 'c'], 1, 'b'])
+  const found = (query: string) => pageFilters(library, { query, kind: '', tag: '', status: '' }).items.map(page => page.id).sort()
+  expect(found('linear algebra')).toEqual(['a', 'b', 'c'])
+  // Only the series' one title matches, not another part's own copy of it.
+  expect(found('renamed')).toEqual([])
+  expect(found('graphs')).toEqual(['solo'])
+  expect(continueShelf(library).map(page => page.id)).toEqual(['c', 'x'])
 })

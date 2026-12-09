@@ -4,10 +4,10 @@ import { FrameLoading, HtmlFrame } from '../ArtifactPreview'
 import { notice } from '../notice'
 import { Time } from '../Time'
 import { size } from '../size'
-import { Button, Glyph, ignoreHotkey, Menu, PageState } from '../ui'
+import { Button, focusLanding, Glyph, ignoreHotkey, Menu, PageState } from '../ui'
 import { copyText } from './artifactCommands'
 import { useBridge } from './pageBridge'
-import { seriesParts } from './pageFilters'
+import { seriesParts, seriesTitle } from './pageFilters'
 import { Publication, RevokePublication } from './pagePublication'
 import { pageLink, type PublishedPage } from './pagesApi'
 import { pagesOffline, usePages, usePageState, type LibraryState, type ReaderState } from './pagesQuery'
@@ -52,6 +52,19 @@ export function Component() {
   const pageState = usePageState()
   // The page this reader recorded as opened: a reload, a replaced page, or a refetch is the same open.
   const recorded = useRef('')
+  // The step control a series step used, and the series' step controls.
+  const stepped = useRef<Step>(null)
+  const steps = useRef<HTMLElement>(null)
+
+  // A series step keeps focus on the step control used, or on the other one when the new part has none (an end of
+  // the series), so Enter steps again. It runs after the shell's landing (a layout effect) for the new route, so it wins.
+  useEffect(() => {
+    const used = stepped.current
+    stepped.current = null
+    const controls = [...steps.current?.querySelectorAll<HTMLElement>('a[data-step]') ?? []]
+    const target = controls.find(control => control.dataset.step === used) ?? controls[0]
+    if (used && target) focusLanding(target)
+  }, [id])
 
   useEffect(() => {
     if (!page || !online || recorded.current === id) return
@@ -81,10 +94,15 @@ export function Component() {
   }
   // A menu item gives focus to the menu button first, so a dialog it opens returns focus there.
   const open = (action: 'replace' | 'revoke') => () => { more.current?.focus(); setHeld(page); setDialog({ action, page }) }
+  // A page's place among its series' live parts, when the series has two or more.
+  const parts = page.series ? seriesParts(query.data ?? [], page.series.slug) : []
+  const at = parts.findIndex(part => part.id === page.id)
+  const series = parts.length >= 2 && at >= 0 ? { parts, at, title: seriesTitle(parts) } : undefined
   return <main className="page-reader">
     <title>{`${page.title} · neenmachine`}</title>
-    <ReaderBar title={page.title} onBack={goBack} backRef={backButton} cue={<FrameLoading slow={slow} />}>
-      <SeriesNav page={page} library={query.data ?? []} reader={reader} />
+    <ReaderBar title={page.title} onBack={goBack} backRef={backButton} cue={<FrameLoading slow={slow} />}
+      label={series && <span className="page-reader-label" title={series.title}>part {series.at + 1} of {series.parts.length} · {series.title}</span>}>
+      {series && <SeriesNav {...series} reader={reader} navRef={steps} onStep={step => { stepped.current = step }} />}
       <a className="button page-reader-open" href={page.url} target="_blank" rel="noopener noreferrer" aria-label="open live page"><span>open<span className="page-reader-wide"> live page</span></span></a>
       <Menu label="page actions" trigger={<button ref={more} type="button" className="icon-button" aria-label="page actions" title="page actions"><Glyph name="more" /></button>}
         note={<span className="page-reader-note"><strong>{page.title}</strong><span className="page-reader-link" title={page.url}>{page.url}</span>
@@ -113,19 +131,19 @@ export function Component() {
   </main>
 }
 
-// `part n of m` among the series' live parts, with the previous and next parts. A part replaces the reader's entry, so
-// back still leaves for the library the reader was opened from. Nothing for a page outside a series of two or more.
-function SeriesNav({ page, library, reader }: { page: PublishedPage; library: PublishedPage[]; reader: ReaderState | null }) {
-  const parts = page.series ? seriesParts(library, page.series.slug) : []
-  const at = parts.findIndex(part => part.id === page.id)
-  if (parts.length < 2 || at < 0) return null
-  const step = (part: PublishedPage | undefined, label: string) => part
-    ? <Link className="icon-button" to={pageLink(part.id)} replace state={reader} aria-label={`${label}: ${part.title}`} title={`${label}: ${part.title}`}><Glyph name="chevron" /></Link>
+type Step = 'previous' | 'next' | null
+
+// The previous and next parts. A part replaces the reader's entry, so back still leaves for the library the reader
+// was opened from. A missing part keeps its place, dimmed and hidden from screen readers.
+function SeriesNav({ parts, at, title, reader, navRef, onStep }: {
+  parts: PublishedPage[]; at: number; title: string; reader: ReaderState | null; navRef: Ref<HTMLElement>; onStep: (step: Step) => void
+}) {
+  const step = (part: PublishedPage | undefined, name: NonNullable<Step>) => part
+    ? <Link className="icon-button" to={pageLink(part.id)} replace state={reader} data-step={name} onClick={() => onStep(name)}
+      aria-label={`${name} part: ${part.title}`} title={`${name} part: ${part.title}`}><Glyph name="chevron" /></Link>
     : <span className="icon-button" aria-hidden="true"><Glyph name="chevron" /></span>
-  return <nav className="page-reader-series" aria-label={`series: ${page.series!.title}`}>
-    {step(parts[at - 1], 'previous part')}
-    <span className="page-reader-part"><span className="page-reader-wide">part </span>{at + 1} of {parts.length}</span>
-    {step(parts[at + 1], 'next part')}
+  return <nav ref={navRef} className="page-reader-series" aria-label={`series: ${title}`}>
+    {step(parts[at - 1], 'previous')}{step(parts[at + 1], 'next')}
   </nav>
 }
 
@@ -138,12 +156,14 @@ function PageFrame({ page, onSlow }: { page: PublishedPage; onSlow: (slow: boole
 // The way back is a button with tabIndex 0: Safari's default Tab skips links and buttons without one. It is the page's
 // landing, so the first key acts on it and Tab goes on to the page's actions (the heading after it would skip it).
 // `cue` is a slow frame's FrameLoading, on the bar's bottom edge.
-function ReaderBar({ title, onBack, backRef, loading, cue, children }: {
-  title: string; onBack: () => void; backRef?: Ref<HTMLButtonElement>; loading?: boolean; cue?: ReactNode; children?: ReactNode
+// `label`: a small line under the title (a series part's place and its series).
+function ReaderBar({ title, label, onBack, backRef, loading, cue, children }: {
+  title: string; label?: ReactNode; onBack: () => void; backRef?: Ref<HTMLButtonElement>; loading?: boolean; cue?: ReactNode; children?: ReactNode
 }) {
   return <header className="page-reader-bar">
     <button ref={backRef} type="button" tabIndex={0} data-landing className="button ghost page-reader-back" aria-label="back to pages" title="back to pages (esc)" onClick={onBack}><span aria-hidden="true">←</span>pages</button>
-    {loading ? <p className="page-reader-title muted" role="status">{title}</p> : <h1 className="page-reader-title" title={title}>{title}</h1>}
+    <div className="page-reader-heading">
+      {loading ? <p className="page-reader-title muted" role="status">{title}</p> : <h1 className="page-reader-title" title={title}>{title}</h1>}{label}</div>
     {children}
     {cue}
   </header>

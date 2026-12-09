@@ -60,6 +60,22 @@ def _text(key, value, limit):
     return value
 
 
+def _series(series):
+    if not isinstance(series, dict) or set(series) != set(SERIES_KEYS):
+        raise ManifestError(
+            f"series must be an object with exactly {', '.join(SERIES_KEYS)}"
+        )
+    slug, position = series["slug"], series["position"]
+    if not isinstance(slug, str) or not re.fullmatch(SERIES_SLUG_PATTERN, slug):
+        raise ManifestError(f"series slug must match {SERIES_SLUG_PATTERN}")
+    if type(position) is not int or not 1 <= position <= MAX_SERIES_POSITION:
+        raise ManifestError(
+            f"series position must be an integer from 1 to {MAX_SERIES_POSITION}"
+        )
+    title = _text("series title", series["title"], MAX_TEXT_CHARS["title"])
+    return {"slug": slug, "title": title, "position": position}
+
+
 def parse_manifest(raw: bytes) -> dict:
     """Return validated fields keyed like MANIFEST_KEYS (without schema); raise ManifestError."""
     if len(raw) > MAX_MANIFEST_BYTES:
@@ -119,20 +135,7 @@ def parse_manifest(raw: bytes) -> dict:
                 raise ManifestError(f"{key} must be an integer from 0 to {limit}")
             fields[key] = value
     if "series" in data:
-        series = data["series"]
-        if not isinstance(series, dict) or set(series) != set(SERIES_KEYS):
-            raise ManifestError(
-                f"series must be an object with exactly {', '.join(SERIES_KEYS)}"
-            )
-        slug, position = series["slug"], series["position"]
-        if not isinstance(slug, str) or not re.fullmatch(SERIES_SLUG_PATTERN, slug):
-            raise ManifestError(f"series slug must match {SERIES_SLUG_PATTERN}")
-        if type(position) is not int or not 1 <= position <= MAX_SERIES_POSITION:
-            raise ManifestError(
-                f"series position must be an integer from 1 to {MAX_SERIES_POSITION}"
-            )
-        title = _text("series title", series["title"], MAX_TEXT_CHARS["title"])
-        fields["series"] = {"slug": slug, "title": title, "position": position}
+        fields["series"] = _series(data["series"])
     return fields
 
 

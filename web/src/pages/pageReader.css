@@ -4,7 +4,9 @@
   position: relative; display: flex; flex: none; align-items: center; gap: 4px; box-sizing: border-box; height: 40px; padding: 0 8px;
   border-bottom: 1px solid var(--line-soft); background: var(--bg);
 }
-.page-reader-title { flex: 1; min-width: 0; margin: 0 4px; overflow: hidden; font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.page-reader-heading { display: flex; flex: 1; flex-direction: column; min-width: 0; margin: 0 4px; }
+.page-reader-title { margin: 0; overflow: hidden; font-size: 14px; font-weight: 600; line-height: 1.25; text-overflow: ellipsis; white-space: nowrap; }
+.page-reader-label { overflow: hidden; color: var(--muted); font-size: 11px; line-height: 1.3; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
 /* A slow frame's line lies on the bar's bottom border, over the bar, never over the page. */
 .page-reader-bar > .frame-loading { right: 0; bottom: -1px; left: 0; }
 .page-reader-bar .button { flex: none; white-space: nowrap; }
@@ -17,11 +19,10 @@
 .page-reader-note > strong { color: var(--fg); font-weight: 500; }
 .page-reader-note time { white-space: nowrap; }
 .page-reader-link { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: all; -webkit-user-select: all; }
-/* Series: previous, `part n of m`, next. The first chevron points back; a missing part keeps its place, dimmed like a disabled control. */
+/* Series: previous and next. The first chevron points back; a missing part keeps its place, dimmed like a disabled control. */
 .page-reader-series { display: flex; flex: none; align-items: center; }
 .page-reader-series > :first-child .glyph { scale: -1 1; }
 .page-reader-series > span.icon-button { opacity: .35; }
-.page-reader-part { padding: 0 2px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .page-reader .html-preview-frame { flex: 1; min-height: 0; height: auto; border: 0; border-radius: 0; }
 .page-reader .html-preview-frame > iframe { display: block; width: 100%; height: 100%; border: 0; }
 
