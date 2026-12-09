@@ -1,4 +1,5 @@
 import { type MouseEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { Link, replace, type LoaderFunctionArgs, useLocation, useNavigate, useSearchParams } from 'react-router'
 import { openDialog } from '../Dialog'
 import { store, stored } from '../storage'
@@ -9,7 +10,7 @@ import { continueShelf, type FilterChoice, pageFilters, type SeriesEntry, series
 import { Publication } from './pagePublication'
 import { keptPublication } from './publicationDraft'
 import { pageLink, type PublishedPage } from './pagesApi'
-import { pagesOffline, readerState, usePages, type LibraryState } from './pagesQuery'
+import { libraryFocus, pagesOffline, readerState, usePages, type LibraryState } from './pagesQuery'
 // The reader's styles come with the library, so a tap before the idle prefetch finishes does not wait on them.
 import './pageReader.css'
 
@@ -73,12 +74,19 @@ function SeriesShelf({ series, view, read }: { series: SeriesEntry[]; view: View
   const [all, setAll] = useState(() => stored(allSeriesKey, true) === '1')
   const [tracks, setTracks] = useState(series.length)
   const list = useRef<HTMLUListElement>(null)
+  const more = useRef<HTMLButtonElement>(null)
   // The grid's own track count (auto-fill), measured before paint and on every resize.
   useLayoutEffect(() => {
     const grid = list.current!
-    const measure = () => setTracks(getComputedStyle(grid).gridTemplateColumns.split(' ').length)
-    measure()
-    const observer = new ResizeObserver(measure)
+    const count = () => getComputedStyle(grid).gridTemplateColumns.split(' ').length
+    setTracks(count())
+    const observer = new ResizeObserver(() => {
+      const focused = !!more.current && document.activeElement === more.current
+      // A ResizeObserver callback runs before paint: commit the new count now, so the old one is never painted.
+      flushSync(() => setTracks(count()))
+      // The button goes once every series fits: focus goes on to the first series.
+      if (focused && !more.current) focusLanding(grid.querySelector('a')!)
+    })
     observer.observe(grid)
     return () => observer.disconnect()
   }, [view])
@@ -86,12 +94,10 @@ function SeriesShelf({ series, view, read }: { series: SeriesEntry[]; view: View
   const toggle = () => {
     setAll(!all)
     store(allSeriesKey, all ? null : '1', true)
-    // A resize can make every series fit while expanded: `show fewer` then goes away, and focus goes to the first series.
-    if (all && !hidden) focusLanding(list.current!.querySelector('a')!)
   }
   return <section className="pages-series" aria-labelledby="pages-series-title">
     <div className="pages-shelf-head"><h2 id="pages-series-title">series</h2>
-      {(all || !!hidden) && <Button className="ghost pages-series-more" aria-expanded={all} aria-controls="pages-series-list" onClick={toggle}>
+      {!!hidden && <Button ref={more} className="ghost pages-series-more" aria-expanded={all} aria-controls="pages-series-list" onClick={toggle}>
         {all ? 'show fewer' : `show ${hidden} more series`}</Button>}</div>
     <ul ref={list} id="pages-series-list" className={view === 'cards' ? 'page-cards' : 'page-tiles'}>{(all ? series : series.slice(0, tracks)).map(entry => {
       const link = { to: pageLink(entry.next.id), onClick: (event: MouseEvent<HTMLAnchorElement>) => read(event, entry.next.id),
@@ -110,7 +116,7 @@ function SeriesShelf({ series, view, read }: { series: SeriesEntry[]; view: View
 export function Component() {
   const navigate = useNavigate()
   const location = useLocation()
-  const focus = (location.state as LibraryState | null)?.focus
+  const focus = libraryFocus(location.state as LibraryState | null)
   const [search, setSearch] = useUrlSearch({ drop: [] })
   const [params, setParams] = useSearchParams()
   // q from the search box, not the URL: the URL takes the latest search 250 ms after the last key. kind and tag stay.
