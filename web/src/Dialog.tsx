@@ -139,14 +139,14 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
           // A double press is two presses in a row on the submit button.
           if (!onSubmitButton(event.target)) lastSubmit.current = -Infinity
         }}
-        // A closing dialog takes no press, and a busy one no submit. A pointer press on a submit button does nothing as
-        // the second press of a double press: a mutation's busy state renders a task after its press, and a step's
-        // submit (continue) becomes the next step's. A keyboard click (detail 0) is not a double press.
+        // A closing dialog takes no press. A pointer press on a submit button does nothing as the second press of a
+        // double press: a mutation's busy state renders a task after its press, and a step's submit (continue) becomes
+        // the next step's. A keyboard click (detail 0) is not a double press.
         onClickCapture={(event) => {
           if (ending.current || event.detail && onSubmitButton(event.target) && event.timeStamp - lastSubmit.current < doublePress) ignore(event)
         }}
         onSubmitCapture={(event) => {
-          if (ending.current || busy) ignore(event)
+          if (ending.current) ignore(event)
           else lastSubmit.current = event.timeStamp
         }}
         onFocus={(event) => {
