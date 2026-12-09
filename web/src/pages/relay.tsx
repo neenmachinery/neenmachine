@@ -190,9 +190,14 @@ function AccessDialog({ relay, action, close }: { relay: Relay; action: 'enroll'
     return () => controller.abort()
   }, [])
   const enrollment = action === 'enroll'
-  // A revoke removes its opener from the panel; focus then goes to the panel, which now shows the result.
+  // A revoke removes its opener from the panel; focus then goes to the panel, which now shows the result. It is focused
+  // here, as the shell does: Base UI would move focus from the panel to its first control.
   const [opener] = useState(() => document.activeElement)
-  const finalFocus = () => opener instanceof HTMLElement && opener.isConnected ? opener : document.querySelector<HTMLElement>('.relay .detail-panel') ?? false
+  const finalFocus = () => {
+    if (opener instanceof HTMLElement && opener.isConnected) return opener
+    queueMicrotask(() => document.querySelector<HTMLElement>('.relay .detail-panel')?.focus())
+    return false as const
+  }
   return <Dialog open onOpenChange={close} busy={relay.busy} className="relay-dialog" finalFocus={finalFocus}
     title={enrollment ? 'add machine' : `revoke ${action.label}?`} intent={enrollment ? 'default' : 'danger'}
     description={enrollment ? 'create a one-time token. run the enrollment command on the new machine.' : action.name === 'machines'
