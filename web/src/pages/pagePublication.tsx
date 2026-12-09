@@ -40,7 +40,7 @@ export function RevokePublication({ page, onClose, onRevoked }: {
     description="the published link will stop working. revocation is irreversible.">
     {(cancel, complete) => <form onSubmit={event => {
       event.preventDefault()
-      if (!write.isPending) write.mutate({ revoke: page }, { onSuccess: () => complete(onRevoked) })
+      write.mutate({ revoke: page }, { onSuccess: () => complete(onRevoked) })
     }}>
       {!online && <p role="status">{pagesOffline}</p>}
       {write.error && <p className="form-error" role="alert">{write.error.message}</p>}
@@ -110,6 +110,10 @@ export function Publication({ command, onClose, onSaved }: {
   const sourceErrorRef = useRef<HTMLParagraphElement>(null)
   // A refused source disables submit; focus moves to the refusal, not to the page body.
   useEffect(() => { if (sourceError) sourceErrorRef.current?.focus() }, [sourceError])
+  // An unknown result disables submit; focus moves to the check the user must do next.
+  const checkRef = useRef<HTMLButtonElement>(null)
+  const lost = write.error instanceof UnknownWrite
+  useEffect(() => { if (lost) checkRef.current?.focus() }, [lost])
   const missing = !!replace && !!query.data && !server
   const uncertainServer = conflict && !!replace && query.isError
   const blocked = !online || write.isPending || stale || missing || unknown || uncertainServer
@@ -150,7 +154,7 @@ export function Publication({ command, onClose, onSaved }: {
           <p>{sentence(unknown ? 'status unknown. check published pages before retrying.' : conflict ? `server conflict: ${write.error?.message}` : write.error?.message ?? '')} your draft is kept.</p>
           {uncertainServer ? <button type="button" className="button" onClick={() => void query.refetch()}>retry page refresh</button> : (conflict || unknown) && <p>{server ? <>current published page: {server.title}, updated <Time iso={server.updated_at} />.</>
             : 'the publication list shows server content, not this draft.'}</p>}
-          {unknown && <button type="button" className="button" onClick={() => { write.reset(); edit({ awaitingResult: false }) }}>i checked published pages</button>}
+          {unknown && <button ref={checkRef} type="button" className="button" onClick={() => { write.reset(); edit({ awaitingResult: false }) }}>i checked published pages</button>}
         </div>}
         {stale ? <div className="publication-review">
           <p>draft saved <Time iso={new Date(draft.savedAt).toISOString()} />. its server version differs from the current page.</p>
@@ -185,9 +189,10 @@ export function Publication({ command, onClose, onSaved }: {
           {step === 2 && !stale && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => edit({ step: 1 })}>back</button>}
           {dirty && !stale && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => replaceDraft(() => clear(true), true)}>discard draft</button>}
           {/* A refused source stays refused: choose another before trying again. */}
-          {!stale && <button ref={actsOnOnePress} type="submit" className="button primary" disabled={blocked || !sourceReady || (step === 1 && sourceError)}>
+          {!stale && <Button ref={actsOnOnePress} type="submit" className="primary" busy={write.isPending}
+            disabled={!online || stale || missing || unknown || uncertainServer || !sourceReady || (step === 1 && sourceError)}>
             {write.isPending ? replace ? 'replacing…' : 'publishing…' : step === 1 && !replace ? 'continue' : label}
-          </button>}
+          </Button>}
         </div>
       </form>}
     </Dialog>

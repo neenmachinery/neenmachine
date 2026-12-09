@@ -235,7 +235,7 @@ function ViewDialog({ action, close }: { action: ViewAction; close: () => void }
       : action.kind === 'save' ? 'save the current ticket filters.' : undefined}>
     {(cancel, complete) => <form onSubmit={event => {
       event.preventDefault()
-      if (canSubmit && !write.isPending) write.mutate(payload, { onSuccess: () => complete() })
+      if (canSubmit) write.mutate(payload, { onSuccess: () => complete() })
     }}>
       {!deleting && <label className="tasks-view-name">name
         <input className="input" value={name} required readOnly={write.isPending} autoComplete="off"

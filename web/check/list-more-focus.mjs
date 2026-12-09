@@ -23,6 +23,7 @@ const join = (n) => ({ id: hex(n + 1), machine_id: hex(99), address: `laptop/ux/
 const range = (start) => Array.from({ length: per }, (_, i) => start + i)
 
 // `page(url)` answers a list request with its page index (0-2) and body. `row(n)` is the focused row's identity.
+// `empty`: a page that adds no row but keeps the cursor; focus stays on the button.
 const lists = {
   tasks: {
     path: '/tasks?view=projects', button: /^show more/, list: '/tasks/api/projects',
@@ -38,6 +39,7 @@ const lists = {
       const index = Number(url.searchParams.get('before') ?? 0)
       return [index, { events: range(index * per).map(event), next: index < 2 ? String(index + 1) : null }]
     },
+    empty: { events: [], next: '1' },
     row: (n) => String(n + 1),
   },
   boards: {
@@ -74,7 +76,7 @@ const failures = []
 
 // Write buttons that are busy while their request runs. Each row opens `path`, runs `open` (a menu or dialog), fills
 // `fill` ([label, text]), focuses `button` and presses Enter while the request `write` (method and path, plus `match`
-// for its query) is held, then answers it with `reply`. `fail` answers the first matching request with a 503, so the
+// for its query) is held, then answers it with `reply` (HTTP `status`, default 200). `fail` answers the first matching request with a 503, so the
 // button is a retry. `leaves`: success navigates away, so only the busy state is checked here.
 const now = at(0)
 const future = '2099-01-01T00:00:00Z'
@@ -140,6 +142,11 @@ const writes = [
     reply: { root_type: 'file', id: file.id, name: file.name, renamed_from: null, parent_id: null, path: [] } },
   { name: 'artifacts trash purge', path: `/artifacts?view=trash&id=${trashed.id}`, open: press('delete permanently'), button: 'delete permanently',
     write: `DELETE /artifacts/api/trash/${trashed.id}`, reply: {} },
+  { name: 'pages publish', path: '/pages', open: async (page) => {
+    await press('publish page')(page)
+    await page.locator('input[type=file]').setInputFiles({ name: 'ux.html', mimeType: 'text/html', buffer: Buffer.from('<title>ux</title>') })
+    await press('continue')(page)
+  }, button: 'publish page', write: 'POST /artifacts/api/pages', status: 503, reply: { detail: 'unavailable' } },
   { name: 'pages revoke', path: '/pages/ux-page', open: menu('page actions', 'revoke…'), button: 'revoke page', write: 'DELETE /artifacts/api/pages/ux-page', reply: null },
   { name: 'board create', path: '/board', fill: ['create a board', 'ux board'], button: 'create board', write: 'POST /board/api/boards',
     reply: { id: hex(8), title: 'ux board', revision: 0, updated_at: now }, leaves: true },
@@ -173,7 +180,7 @@ async function pressWrite(browser, engine, viewport, row) {
       }
       sent++
       await held
-      return route.fulfill({ json: row.reply })
+      return route.fulfill({ status: row.status ?? 200, json: row.reply })
     }
     if (request.method() !== 'GET') return route.abort()
     return route.fulfill({ json: writeFixtures[`${url.pathname}?folder=${url.searchParams.get('folder')}`] ?? writeFixtures[url.pathname] ?? {} })
@@ -217,6 +224,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       const later = [] // list requests after the first page
       const served = new Set() // a page served again is a background refresh, not a load
       let fail = false
+      let empty = false
       let hold = null
       await page.route('**/api/**', async route => {
         const request = route.request()
@@ -226,6 +234,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         const [index, json] = spec.page(url)
         if (index === 0 || served.has(index)) return route.fulfill({ json })
         later.push(index)
+        if (empty) return route.fulfill({ json: spec.empty })
         if (fail) return route.fulfill({ status: 503, json: { detail: 'unavailable' } })
         if (hold) await hold
         served.add(index)
@@ -243,6 +252,16 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         await page.goto(base + spec.path)
         const more = page.getByRole('button', { name: spec.button })
         await more.focus()
+
+        if (spec.empty) {
+          empty = true
+          await page.keyboard.press('Enter')
+          for (let wait = 0; !later.length && wait < 100; wait++) await page.waitForTimeout(50)
+          await page.waitForTimeout(300)
+          check('empty page: focus', await focus(), spec.button)
+          empty = false
+          later.length = 0
+        }
 
         fail = true
         await page.keyboard.press('Enter')

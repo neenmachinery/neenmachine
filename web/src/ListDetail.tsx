@@ -393,7 +393,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
 export const ListRows = createContext<() => ArrayLike<HTMLElement>>(() => [])
 
 // The button after a list's rows that loads its next page: one button that shows the load, then a retry with the
-// error, so focus stays on it throughout. When the page arrives, focus moves from it to the first new row, else the last.
+// error, so focus stays on it throughout. When the page arrives, focus moves from it to the first new row.
 // `more` is 'idle', 'loading', 'done' (nothing left: no button) or the last load's error. Keep ListMore mounted when
 // the last page arrives ('done'), so it still moves focus from the removed button to the first new row.
 // `children` follow the button (a count).
@@ -409,7 +409,8 @@ export function ListMore({ more, label, loading = 'loading…', onLoad, children
     resume.current = null
     const active = document.activeElement
     const all = rows()
-    if (!failed && (active === button.current || active === document.body)) (all[shown] ?? all[all.length - 1])?.focus()
+    // No new row: focus stays on the button, or moves to the last row once the button has gone.
+    if (!failed && (active === button.current || active === document.body)) (all[shown] ?? (active === document.body ? all[all.length - 1] : undefined))?.focus()
   }, [busy])
   if (more === 'done') return null
   return (
