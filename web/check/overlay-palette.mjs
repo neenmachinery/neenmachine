@@ -25,7 +25,10 @@ const fixtures = {
   '/activity/api/events': { next: null, events: [{ id: 1, source: 'neenmachine', kind: 'service_up', title: 'overlay event', url: null, scope: null, actor: null, occurred_at: now }] },
   '/artifacts/api/files': { folders: [], path: [], items: [], total: 0 },
   '/artifacts/api/limits': { max_bytes: 2_000_000 },
-  '/artifacts/api/pages': [],
+  '/artifacts/api/pages': [{ id: 'overlay', title: 'overlay page', url: 'https://pages.invalid/p/overlay/', updated_at: now, version: 1, size: 1,
+    file_count: 1, subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null,
+    cover_url: null, last_opened_at: now, done_at: null, progress: null, series: null }],
+  '/artifacts/api/page-notes': { notes: [], next_after: 0, has_more: false, reset_required: false },
   '/tasks/api/projects': { ...empty, items: [project], total: 1 },
   '/tasks/api/tickets': { items: [ticket], next_cursor: null, has_more: false },
   '/tasks/api/changes': { items: [], next_cursor: 0, has_more: false, reset_required: false },
@@ -50,6 +53,7 @@ const overlays = [
   { kind: 'Popover (? shortcuts)', rule: 'palette', path: '/activity', opener: button('keyboard shortcuts'), overlay: (page) => page.getByRole('dialog', { name: 'keyboard shortcuts' }), desktop: true },
   { kind: 'Dialog (publish page)', rule: 'modal', path: '/pages', opener: button('publish page'), overlay: (page) => page.getByRole('dialog', { name: 'publish page' }) },
   { kind: 'sheet (phone filters)', rule: 'modal', path: '/tasks', opener: (page) => page.getByRole('button', { name: /^filters/ }), overlay: (page) => page.locator('.dialog[data-open]'), phone: true },
+  { kind: 'sheet (page notes)', rule: 'modal', path: '/pages/overlay', opener: (page) => page.getByRole('button', { name: /^notes/ }), overlay: (page) => page.getByRole('dialog', { name: 'notes' }), phone: true },
   { kind: 'sheet (phone menu)', rule: 'modal', path: '/activity', opener: button('open menu'), overlay: (page) => page.getByRole('dialog', { name: 'main' }), phone: true },
 ]
 

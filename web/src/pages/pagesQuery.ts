@@ -1,10 +1,10 @@
-import { onlineManager, queryOptions, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { onlineManager, queryOptions, useMutation, useMutationState, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { useState, useSyncExternalStore } from 'react'
 import { isWriteRefusal, UnknownWrite } from '../api'
 import { store, stored } from '../storage'
 import { ArtifactRefusal } from './artifactCommands'
 import { useArtifactsOnline } from './artifactsQuery'
-import { deleteVersion, listPages, listVersions, publishPage, restoreVersion, revokePage, searchPages, setPageState, type PageHit, type PageSource, type PageStateChange, type PublishedPage } from './pagesApi'
+import { addNote, deleteNote, deleteVersion, listNotes, listPages, listVersions, publishPage, resolveNote, restoreVersion, revokePage, searchPages, setPageState, type NoteAnchor, type PageHit, type PageNote, type PageSource, type PageStateChange, type PublishedPage } from './pagesApi'
 
 const pages = queryOptions({
   queryKey: ['pages'],
@@ -152,6 +152,8 @@ async function showInLibrary(client: QueryClient, write: Write, saved: Published
   client.setQueryData(pages.queryKey, current => current && [
     ...(saved ? [saved] : []), ...current.filter(page => page.id !== id),
   ])
+  // A revoked page's notes went with it.
+  if ('revoke' in write) client.removeQueries({ queryKey: notesKey(id) })
   void client.invalidateQueries({ queryKey: pages.queryKey })
 }
 
@@ -236,4 +238,129 @@ export function usePageState() {
       void refresh(client)
     },
   })
+}
+
+// Reader notes: one page's notes, newest first. A note being added shows at once (`pending`, with a negative id) until
+// the server has it.
+export type ShownNote = PageNote & { pending?: true }
+const notesKey = (page: string) => ['page-notes', page]
+export const usePageNotes = (page: string) => useQuery({
+  queryKey: notesKey(page), queryFn: ({ signal }): Promise<ShownNote[]> => listNotes(page, signal), staleTime: 15_000, gcTime: 10 * 60_000,
+  retry: false, refetchOnWindowFocus: 'always', refetchOnReconnect: 'always',
+})
+
+export const notesOffline = 'offline. reconnect to add, resolve, or delete notes.'
+
+// The unsent note per page, for this tab: it stays when the notes close, the reader is left, or a save fails (the
+// failed text comes back, with the reason in `error`).
+export type NoteDraft = { text: string; error: string }
+const noDraft: NoteDraft = { text: '', error: '' }
+const drafts = new Map<string, NoteDraft>()
+const draftListeners = new Set<() => void>()
+export const noteDraft = (page: string) => drafts.get(page) ?? noDraft
+export function setNoteDraft(page: string, draft: NoteDraft) {
+  if (draft.text || draft.error) drafts.set(page, draft)
+  else drafts.delete(page)
+  for (const listener of draftListeners) listener()
+}
+const onDrafts = (listener: () => void) => { draftListeners.add(listener); return () => { draftListeners.delete(listener) } }
+export const useNoteDraft = (page: string) => useSyncExternalStore(onDrafts, () => noteDraft(page))
+
+// `version`: the page's current version, shown on the note until the server's copy replaces it.
+export type NoteWrite = { add: { body: string; anchor: NoteAnchor; version: number } } | { resolve: PageNote; resolved: boolean } | { remove: PageNote }
+type Undo = { temp: number } | { before: PageNote } | undefined
+
+const sentence = (text: string) => /[.!?]$/.test(text) ? text : `${text}.`
+let lastTemp = 0
+const newestFirst = (a: PageNote, b: PageNote) => b.id - a.id
+
+// What went wrong, in the panel's words. A refusal means the server did not take it; anything else may have reached it.
+export function noteFailure(write: NoteWrite, error: unknown) {
+  if (!(error instanceof ArtifactRefusal)) return error instanceof Error && error.message === notesOffline ? notesOffline
+    : 'the connection failed. the list is read again: check it before you try again.'
+  if (error.status === 404) return 'add' in write ? 'this page is no longer published.' : 'this note was deleted meanwhile.'
+  return sentence(error.message)
+}
+
+// The notes of one page. An add and a resolve or reopen show at once and are put back as they were when the server
+// refuses or cannot be reached; a delete waits for the server, so a failed one keeps its row with the reason. A failed
+// add puts its text back into the draft, also when the notes are closed by then.
+export function noteWrites(client: QueryClient, page: string) {
+  const key = notesKey(page)
+  const update = (change: (notes: ShownNote[]) => ShownNote[]) => client.setQueryData<ShownNote[]>(key, notes => notes && change(notes))
+  const put = (note: PageNote) => update(notes => [...notes.filter(row => row.id !== note.id), note].sort(newestFirst))
+  const drop = (id: number) => update(notes => notes.filter(note => note.id !== id))
+  return {
+    mutationKey: key,
+    networkMode: 'always' as const,
+    retry: false,
+    mutationFn: async (write: NoteWrite): Promise<PageNote | null> => {
+      if (!onlineManager.isOnline() || !navigator.onLine) throw new Error(notesOffline)
+      if ('add' in write) return addNote(page, write.add.body, write.add.anchor)
+      if ('resolve' in write) return resolveNote(write.resolve, write.resolved)
+      try {
+        await deleteNote(write.remove)
+      } catch (error) {
+        // Deleted meanwhile: gone all the same.
+        if (!(error instanceof ArtifactRefusal && error.status === 404)) throw error
+      }
+      return null
+    },
+    onMutate: async (write: NoteWrite): Promise<Undo> => {
+      if ('remove' in write) return
+      await client.cancelQueries({ queryKey: key })
+      if ('add' in write) {
+        const { body, anchor, version } = write.add
+        const temp = --lastTemp
+        setNoteDraft(page, noDraft)
+        update(notes => [{
+          id: temp, page_id: page, version, section: anchor.section, media: anchor.media?.id ?? null, at: anchor.media?.t ?? null, body,
+          author: null, created_at: new Date().toISOString(), status: 'open', resolved_at: null, resolved_by: null, resolved_version: null, pending: true,
+        }, ...notes])
+        return { temp }
+      }
+      const { resolve: before, resolved } = write
+      update(notes => notes.map(note => note.id !== before.id ? note : resolved
+        ? { ...note, status: 'resolved', resolved_at: note.resolved_at ?? new Date().toISOString() }
+        : { ...note, status: 'open', resolved_at: null, resolved_by: null, resolved_version: null }))
+      return { before }
+    },
+    onSuccess: (saved: PageNote | null, write: NoteWrite, undo: Undo) => {
+      if ('remove' in write) return drop(write.remove.id)
+      if (undo && 'temp' in undo) drop(undo.temp)
+      if (saved) put(saved)
+    },
+    onError: (error: Error, write: NoteWrite, undo: Undo) => {
+      if ('add' in write) {
+        if (undo && 'temp' in undo) drop(undo.temp)
+        // Text typed meanwhile stays, after the note that failed.
+        const typed = noteDraft(page).text
+        setNoteDraft(page, { text: typed ? `${write.add.body}\n\n${typed}` : write.add.body, error: `not saved: ${noteFailure(write, error)}` })
+      } else if (undo && 'before' in undo) {
+        // A note deleted meanwhile leaves the list; any other failure puts it back as it was.
+        if (error instanceof ArtifactRefusal && error.status === 404) drop(undo.before.id)
+        else put(undo.before)
+      }
+    },
+    onSettled: () => {
+      // The last write of this page's notes reads the list again; an earlier one would overwrite the later ones' rows.
+      if (client.isMutating({ mutationKey: key }) <= 1) void client.invalidateQueries({ queryKey: key })
+    },
+  }
+}
+
+// One write hook for a page's notes, and each note's newest resolve, reopen, or delete: whether it is on its way, and
+// why it failed. Kept in the mutation cache, so a row that leaves the list (resolved under `open`) and comes back
+// after a failure still shows the reason.
+export function useNoteWrites(page: string) {
+  const write = useMutation(noteWrites(useQueryClient(), page))
+  const states = useMutationState({ filters: { mutationKey: notesKey(page) }, select: mutation => mutation.state })
+  const state = (id: number) => {
+    const latest = states.filter(state => {
+      const write = state.variables as NoteWrite | undefined
+      return !!write && !('add' in write) && ('resolve' in write ? write.resolve : write.remove).id === id
+    }).at(-1)
+    return { pending: latest?.status === 'pending', failure: latest?.status === 'error' ? noteFailure(latest.variables as NoteWrite, latest.error) : undefined }
+  }
+  return { mutate: write.mutate, state }
 }

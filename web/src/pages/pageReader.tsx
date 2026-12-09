@@ -1,19 +1,21 @@
-import { type ReactNode, type Ref, useEffect, useRef, useState } from 'react'
+import { type ReactNode, type Ref, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { FrameLoading, HtmlFrame } from '../ArtifactPreview'
 import { notice } from '../notice'
 import { Time } from '../Time'
 import { size } from '../size'
-import { Button, focusLanding, Glyph, ignoreHotkey, Menu, PageState } from '../ui'
+import { ariaKeys, shortcuts } from '../shortcuts'
+import { Button, focusLanding, Glyph, ignoreHotkey, Menu, PageState, useDesktop } from '../ui'
 import { setUrlParams } from '../urlParams'
 import { copyText } from './artifactCommands'
 import { useBridge } from './pageBridge'
 import { PageHistory } from './pageHistory'
+import { PageNotes } from './pageNotes'
 import { seriesParts, seriesTitle } from './pageFilters'
 import { Publication, RevokePublication } from './pagePublication'
 import { PreviewStrip, usePreview } from './pagePreview'
-import { pageLink, type PublishedPage, versionViewUrl } from './pagesApi'
-import { pagesOffline, recordStep, usePages, usePageState, type LibraryState, type ReaderState } from './pagesQuery'
+import { type NoteAnchor, pageLink, type PublishedPage, versionViewUrl } from './pagesApi'
+import { pagesOffline, recordStep, usePageNotes, usePages, usePageState, type LibraryState, type ReaderState } from './pagesQuery'
 import './pageReader.css'
 
 // Where back goes: the library entry the reader was opened from (with its search), else the library, focusing this page's row.
@@ -59,6 +61,14 @@ export function Component() {
   // The step control a series step used and the part it opened, and the series' step controls.
   const stepped = useRef<{ step: Step; to: string }>(null)
   const steps = useRef<HTMLElement>(null)
+  // The notes beside the page (a sheet on a phone). Not in the URL: back never closes them.
+  const [notesOpen, setNotesOpen] = useState(false)
+  const notesButton = useRef<HTMLButtonElement>(null)
+  const desktop = useDesktop()
+  const notes = usePageNotes(id)
+  const openNotes = notes.data?.filter(note => note.status === 'open').length ?? 0
+  // Where the reader is in the current version's page (nm-bridge); a preview has no bridge: the whole page.
+  const here = useRef<() => NoteAnchor>(null)
 
   // A series step keeps focus on the step control used, so Enter steps again. At an end of the series that control
   // is the inert `first part` or `last part` in its place: one more Enter does nothing, instead of stepping back.
@@ -82,8 +92,20 @@ export function Component() {
   useEffect(() => {
     // Keys pressed inside the page's frame never reach the app; shift+tab from the frame reaches the back control.
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'n' && !ignoreHotkey(event) && page) {
+        event.preventDefault()
+        if (notesOpen) notesButton.current?.focus()
+        setNotesOpen(!notesOpen)
+        return
+      }
+      // Escape in the notes closes them there (stopped before it reaches the window).
       if (event.key !== 'Escape' || ignoreHotkey(event)) return
       event.preventDefault()
+      // Open notes close first, from anywhere in the app chrome.
+      if (notesOpen) {
+        notesButton.current?.focus()
+        return setNotesOpen(false)
+      }
       // Esc leaves a preview for the current version, not the reader.
       if (preview !== undefined) leavePreview()
       else goBack()
@@ -117,6 +139,10 @@ export function Component() {
       label={series && <span className="page-reader-label" title={series.title}>part {series.at + 1} of {series.parts.length} · {series.title}</span>}>
       {series && <SeriesNav {...series} reader={reader} navRef={steps} onStep={(step, to) => { stepped.current = { step, to }; recordStep(reader, to) }} />}
       <a className="button page-reader-open" href={page.url} target="_blank" rel="noopener noreferrer" aria-label="open live page"><span>open<span className="page-reader-wide"> live page</span></span></a>
+      <button ref={notesButton} type="button" className="button page-reader-notes" aria-expanded={notesOpen} aria-controls={notesOpen && desktop ? 'page-notes' : undefined}
+        aria-label={openNotes ? `notes, ${openNotes} open` : 'notes'} title="notes (n)" aria-keyshortcuts={ariaKeys(shortcuts.pages.notes)}
+        onClick={event => { event.currentTarget.focus({ preventScroll: true }); setNotesOpen(!notesOpen) }}>
+        notes{openNotes > 0 && <span className="page-reader-count">{openNotes}</span>}</button>
       <Menu label="page actions" trigger={<button ref={more} type="button" className="icon-button" aria-label="page actions" title="page actions"><Glyph name="more" /></button>}
         note={<span className="page-reader-note"><strong>{page.title}</strong>
           {/* The bar cuts the series' name on a phone, and touch has no tooltip: the menu shows it whole. */}
@@ -139,13 +165,19 @@ export function Component() {
         <button type="button" className="danger" disabled={!online} onClick={open('revoke')}>revoke…</button>
       </Menu>
     </ReaderBar>
-    {/* Shift+tab from the frame lands here and goes on to the back control; tab from the bar shows it as a way out. */}
-    <button type="button" tabIndex={0} className="button page-reader-skip" onClick={goBack} onFocus={event => { if (!event.relatedTarget) backButton.current?.focus() }}>close page</button>
     {preview !== undefined && <PreviewStrip page={page} preview={preview} shown={shown} failed={failed} online={online} onLeave={leavePreview} />}
-    {/* Keyed on the shown version: a preview is a new frame, never a new entry in the frame's history that back walks. */}
-    {preview === undefined ? <PageFrame key={`${page.id} ${page.updated_at} ${reloads}`} page={page} onSlow={setSlow} />
-      : shown ? <HtmlFrame key={`${page.id} version ${preview} ${reloads}`} title={`${page.title}, version ${preview}`} src={versionViewUrl(page.id, preview)} onSlow={setSlow} />
-      : <div className="html-preview-frame" />}
+    {/* The frame keeps its parent and place whether the notes show or not: moving an iframe reloads its page. The notes
+        come first in the DOM (Tab: bar, notes, frame) and show on the right. */}
+    <div className={notesOpen && desktop ? 'page-reader-body with-notes' : 'page-reader-body'}>
+      {notesOpen && <PageNotes key={page.id} page={page} desktop={desktop} here={() => here.current?.() ?? { section: null, media: null }}
+        opener={notesButton} onClose={() => setNotesOpen(false)} />}
+      {/* Shift+tab from the frame lands here and goes on to the back control; tab from the bar shows it as a way out. */}
+      <button type="button" tabIndex={0} className="button page-reader-skip" onClick={goBack} onFocus={event => { if (!event.relatedTarget) backButton.current?.focus() }}>close page</button>
+      {/* Keyed on the shown version: a preview is a new frame, never a new entry in the frame's history that back walks. */}
+      {preview === undefined ? <PageFrame key={`${page.id} ${page.updated_at} ${reloads}`} page={page} onSlow={setSlow} here={here} />
+        : shown ? <HtmlFrame key={`${page.id} version ${preview} ${reloads}`} title={`${page.title}, version ${preview}`} src={versionViewUrl(page.id, preview)} onSlow={setSlow} />
+        : <div className="html-preview-frame" />}
+    </div>
     {dialog?.action === 'history' && <PageHistory page={page} onClose={close} onPreview={version =>
       void setUrlParams({ version: String(version) })} onRestored={() => { if (asked !== undefined) toCurrent() }} />}
     {dialog?.action === 'replace' && <Publication command={{ action: 'replace', page: dialog.page }} onClose={close} onSaved={() => {}} />}
@@ -177,8 +209,9 @@ function SeriesNav({ parts, at, title, reader, navRef, onStep }: {
 }
 
 // One open of the page: its frame, with the nm-bridge that resumes the page where it was left.
-function PageFrame({ page, onSlow }: { page: PublishedPage; onSlow: (slow: boolean) => void }) {
-  const bridge = useBridge(page)
+function PageFrame({ page, onSlow, here }: { page: PublishedPage; onSlow: (slow: boolean) => void; here: Ref<() => NoteAnchor> }) {
+  const { here: read, ...bridge } = useBridge(page)
+  useImperativeHandle(here, () => read, [read])
   return <HtmlFrame title={page.title} onSlow={onSlow} {...bridge} />
 }
 

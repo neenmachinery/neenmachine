@@ -9,7 +9,7 @@ import { Button, focusLanding, Glyph, holdsFocus, ignoreHotkey, PageHeader, Sear
 import { continueShelf, type FilterChoice, pageFilters, type SeriesEntry, seriesShelf } from './pageFilters'
 import { Publication } from './pagePublication'
 import { keptPublication } from './publicationDraft'
-import { pageLink, type PageMatch, type PublishedPage } from './pagesApi'
+import { clock, pageLink, type PageMatch, type PublishedPage } from './pagesApi'
 import { libraryFocus, maxTextQuery, pagesOffline, readerState, usePages, useTextSearch, type LibraryState, type TextSearch } from './pagesQuery'
 // The reader's styles come with the library, so a tap before the idle prefetch finishes does not wait on them.
 import './pageReader.css'
@@ -24,13 +24,6 @@ export function loader({ request }: LoaderFunctionArgs) {
 type View = 'cards' | 'list'
 const viewKey = 'nm:pages:view'
 const navKeys = ['j', 'k', 'ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight']
-
-// "4:05", or "1:02:09" from an hour.
-function clock(seconds: number) {
-  const [h, m, s] = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, Math.floor(seconds % 60)]
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return h ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`
-}
 
 // The video's length, or "8 min read" for a text page.
 function length({ duration_sec: seconds, reading_time_min: minutes }: PublishedPage) {
