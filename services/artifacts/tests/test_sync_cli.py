@@ -855,7 +855,10 @@ def test_health_migrates_old_config_and_posts_after_commit(sync):
     def read_last_run():
         with closing(sqlite3.connect(sync.state)) as db:
             committed.append(
-                db.execute("SELECT * FROM runs ORDER BY rowid DESC LIMIT 1").fetchone()
+                db.execute(
+                    "SELECT started_at, finished_at, ok, report_json "
+                    "FROM runs ORDER BY rowid DESC LIMIT 1"
+                ).fetchone()
             )
 
     sync.before[HEALTH] = read_last_run
@@ -919,6 +922,7 @@ def test_health_report_failure_does_not_change_sync_or_frees(sync, status):
     "power,expected_error",
     [
         ("laptop", False),
+        ("laptop-good", False),
         ("desktop", True),
         ("missing", True),
         ("malformed", True),
@@ -931,14 +935,16 @@ def test_health_only_reports_allowlisted_measurements(
 ):
     cli = runpy.run_path(str(CLI))
     collect = cli["collect_health"]
+    laptop = power in {"laptop", "laptop-good"}
     power_health = {
         "sppower_battery_health_maximum_capacity": "91%"
         if power != "range"
         else "101%",
         "sppower_battery_cycle_count": 248,
-        "sppower_battery_health": "Normal"
-        if power != "bad-condition"
-        else "private-condition",
+        "sppower_battery_health": {
+            "laptop-good": "Good",
+            "bad-condition": "private-condition",
+        }.get(power, "Normal"),
         "sppower_battery_serial_number": "private-serial",
     }
 
@@ -956,7 +962,7 @@ def test_health_only_reports_allowlisted_measurements(
             )
             return json.dumps({"SPPowerDataType": [battery]}).encode()
         if name == "sw_vers":
-            return b"26.1\n" if power == "laptop" else b"private-version"
+            return b"26.1\n" if laptop else b"private-version"
         if name == "sysctl":
             return f"{{ sec = {int(time.time()) - 600}, usec = 1 }}".encode()
         if name == "du":
@@ -982,9 +988,7 @@ def test_health_only_reports_allowlisted_measurements(
     stamp = cli["now"]()
     payload = collect(config, set(), report, stamp, stamp)
     _validate(payload, datetime.now(UTC))
-    assert (payload["battery"] is None) == expected_error
-    assert ("battery_unavailable" in payload["collection_errors"]) == expected_error
-    if power == "laptop":
+    if laptop:
         assert payload["system"]["os_version"] == "26.1"
         assert payload["system"]["uptime_seconds"] in (600, 601)
         assert payload["battery"] == {
@@ -997,6 +1001,8 @@ def test_health_only_reports_allowlisted_measurements(
             payload["system"] is None
             and "system_unavailable" in payload["collection_errors"]
         )
+    assert (payload["battery"] is None) == expected_error
+    assert ("battery_unavailable" in payload["collection_errors"]) == expected_error
     assert (
         payload["scratch"] is None
         and "scratch_size_unavailable" in payload["collection_errors"]

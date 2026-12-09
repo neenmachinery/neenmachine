@@ -976,6 +976,7 @@ def battery_health():
     data = json.loads(health_command("system_profiler", "SPPowerDataType", "-json"))
     conditions = {
         "Normal": "normal",
+        "Good": "normal",
         "Service Recommended": "service_recommended",
         "Replace Soon": "replace_soon",
         "Replace Now": "replace_now",
