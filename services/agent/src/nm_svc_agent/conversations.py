@@ -314,6 +314,11 @@ class _Database:
         with closing(connect("agent")) as db, transaction(db, write=True):
             return self._upsert(db, id, value)
 
+    def propose(self, id, value, proposal, *args):
+        with closing(connect("agent")) as db, transaction(db, write=True):
+            approval_frames = proposal(db, *args)
+            return self._upsert(db, id, value) + approval_frames
+
     def confirm(self, delivery):
         if found := self.delivery(delivery):
             id, value = found
@@ -397,6 +402,9 @@ class Conversations:
 
     async def put(self, id, value):
         await self._project(self._db.put, id, value)
+
+    async def propose(self, id, value, proposal, *args):
+        await self._project(self._db.propose, id, value, proposal, *args)
 
     async def confirm(self, delivery):
         await self._project(self._db.confirm, delivery)
