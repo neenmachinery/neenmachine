@@ -215,9 +215,11 @@ async function check(browser, width, colorScheme) {
     // Hold loader/query data independently from imports; these routes must have the same geometry at both stages.
     const listRead = hold('/artifacts/api/pages')
     await go('pages')
-    await geometry('pages', 'list-detail')
+    // The pages library draws its own card or row skeleton while its list loads (pages.tsx), not the route's shape.
+    await heading('pages').waitFor()
+    await page.locator('.page-skeleton').waitFor()
     listRead()
-    await shape('list-detail').waitFor({ state: 'hidden' })
+    await page.locator('.page-skeleton').waitFor({ state: 'detached' })
     const limits = hold('/artifacts/api/limits')
     const files = hold('/artifacts/api/files')
     await go('artifacts', true)
