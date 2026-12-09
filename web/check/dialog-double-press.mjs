@@ -9,6 +9,7 @@
 // A double press on a dialog's primary action sends its write once: the dialog ignores a press while it is closing, and a
 // submit while busy or within a double press. The server answers at once. Two rows per primary action: a fast double
 // press (the second press can land before a mutation's busy state renders), and a second press on the closing dialog.
+// A settled write ends the double press: a quick retry after a failed write acts. A slow server takes no second Enter.
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { chromium, webkit } from 'playwright'
@@ -127,6 +128,11 @@ const rows = [
   { ...publish, rule: 'single backdrop press', run: backdropPress },
   ...primaries.map(row => ({ ...row, data: writeFixtures, rule: 'double press on primary: 1 write', run: primaryPress })),
   ...primaries.map(row => ({ ...row, data: writeFixtures, rule: 'second press as it closes: 1 write', closing: true, run: primaryPress })),
+  // A failed write ends the double press: a quick retry sends it again.
+  ...primaries.filter(row => ['save view', 'add machine'].includes(row.dialog))
+    .map(row => ({ ...row, data: writeFixtures, fail: true, rule: 'retry 300 ms after a failed write: 2 writes', run: retryPress })),
+  // A slow server: a second Enter while the write is out sends nothing.
+  { ...primaries.find(row => row.dialog === 'save view'), data: writeFixtures, hold: 1000, rule: 'Enter twice, slow server: 1 write', run: enterTwice },
   // WebKit does not focus a button on a mouse press: an opener that skips openDialog gets focus back nowhere near it.
   { dialog: 'delete ux.txt permanently?', path: `/artifacts?view=trash&id=${trashed.id}`, opener: button('delete permanently'), data: writeFixtures,
     desktop: true, rule: 'Escape returns focus to the opener', run: escapeToOpener },
@@ -146,13 +152,15 @@ try {
           const context = await browser.newContext({ viewport: { width, height: touch ? 844 : 900 }, hasTouch: touch, isMobile: touch && engine === chromium, serviceWorkers: 'block' })
           context.setDefaultTimeout(5000)
           const writes = []
-          await context.route('**/api/**', route => {
+          await context.route('**/api/**', async route => {
             const request = route.request()
             const url = new URL(request.url())
             if (request.method() === 'GET') return route.fulfill({ json: read(row, url, writes.length > 0) ?? { services: [] } })
             // The reader marks a page opened; that is not the dialog's write.
             if (request.postData() === '{"opened":true}') return route.fulfill({ json: published })
             writes.push(`${request.method()} ${url.pathname}`)
+            if (row.fail && writes.length === 1) return route.fulfill({ status: 503, json: { detail: 'unavailable' } })
+            if (row.hold) await new Promise(resolve => setTimeout(resolve, row.hold))
             return `${request.method()} ${url.pathname}` === row.write ? route.fulfill({ json: row.reply }) : route.abort()
           })
           const page = await context.newPage()
@@ -232,19 +240,13 @@ async function advancePress(page, row, touch) {
   await press(page, touch, box.x + box.width / 2, box.y + box.height / 2, 2)
   // Base UI closes after its exit transition: wait past it before reading the state.
   await page.waitForTimeout(400)
+  if (page.writes.length) return `writes: ${page.writes.join(', ')}`
   if (!await dialog.isVisible()) return 'dialog closed'
   return await dialog.getByRole('heading', { name: row.advanced, exact: true }).isVisible() ? 'ok' : 'dialog did not advance'
 }
 
 async function primaryPress(page, row, touch) {
-  await page.goto(base + row.path)
-  await row.open(page)
-  const dialog = page.getByRole('dialog', { name: row.dialog, exact: true })
-  await dialog.waitFor()
-  await dialog.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)))
-  await row.ready?.(dialog)
-  // Past the window of any earlier press, so only the double press itself is under test.
-  await page.waitForTimeout(doublePress + 100)
+  const dialog = await primaryOpen(page, row)
   const box = await boxOf(page, dialog.getByRole('button', { name: row.primary, exact: true }))
   const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
   if (row.closing) {
@@ -257,7 +259,49 @@ async function primaryPress(page, row, touch) {
     if (Date.now() - start >= doublePress) return 'not a double press: the dialog closed too late'
   } else await press(page, touch, x, y, 2)
   await page.waitForTimeout(800)
-  return page.writes.length === 1 && page.writes[0] === row.write ? 'ok' : `writes: ${page.writes.join(', ') || 'none'}`
+  return writesAre(page, row, 1)
+}
+
+async function primaryOpen(page, row) {
+  await page.goto(base + row.path)
+  await row.open(page)
+  const dialog = page.getByRole('dialog', { name: row.dialog, exact: true })
+  await dialog.waitFor()
+  await dialog.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)))
+  await row.ready?.(dialog)
+  // Past the window of any earlier press, so only the presses under test count.
+  await page.waitForTimeout(doublePress + 100)
+  return dialog
+}
+
+function writesAre(page, row, count) {
+  return page.writes.length === count && page.writes.every(write => write === row.write) ? 'ok' : `writes: ${page.writes.join(', ') || 'none'}`
+}
+
+async function retryPress(page, row, touch) {
+  const dialog = await primaryOpen(page, row)
+  const box = await boxOf(page, dialog.getByRole('button', { name: row.primary, exact: true }))
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
+  const start = Date.now()
+  await press(page, touch, x, y, 1)
+  await dialog.getByRole('alert').filter({ hasText: /\S/ }).waitFor({ timeout: 2000 })
+  await page.waitForTimeout(Math.max(0, 300 - (Date.now() - start)))
+  // Within the OS double-click time, so a mouse press counts as the second click.
+  if (touch) await page.touchscreen.tap(x, y)
+  else await page.mouse.click(x, y, { clickCount: 2 })
+  if (Date.now() - start >= doublePress) return 'not a quick retry: the error showed too late'
+  await page.waitForTimeout(800)
+  return writesAre(page, row, 2)
+}
+
+async function enterTwice(page, row) {
+  const dialog = await primaryOpen(page, row)
+  await dialog.getByRole('textbox', { name: 'name' }).focus()
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(80)
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(row.hold + 800)
+  return writesAre(page, row, 1)
 }
 
 async function escapeToOpener(page, row) {

@@ -96,6 +96,12 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
     lastPress.current = performance.now()
     lastSubmit.current = -Infinity
   }, [open])
+  // A settled write (done or failed) ends the double press: the next press is a retry and acts.
+  const wasBusy = useRef(busy)
+  useEffect(() => {
+    if (wasBusy.current && !busy) lastSubmit.current = -Infinity
+    wasBusy.current = busy
+  }, [busy])
   const afterClose = useRef<(() => void) | undefined>(undefined)
   const complete = (action?: () => void) => {
     afterClose.current = action
