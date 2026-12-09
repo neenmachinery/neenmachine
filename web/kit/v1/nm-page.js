@@ -1,6 +1,6 @@
 // nm-page.js: shared page behavior, served at /_kit/v1/nm-page.js. Load it with `defer`.
 // 1. `button[data-time]` seeks the nearest preceding <video> and marks the current chapter.
-// 2. `nav.toc a[href^="#"]` marks the section in view, the last one at the page end, and a clicked one until the page moves away from it. It does nothing on a page without these.
+// 2. `nav.toc a[href^="#"]` marks the section in view (the first one before any section), the last one at the page end, and a clicked one until the page moves away from it. It does nothing on a page without these.
 ;(() => {
   const videos = [...document.querySelectorAll('video')]
   const chapters = new Map()
@@ -40,7 +40,7 @@
   const update = () => {
     queued = false
     const line = innerHeight * 0.3
-    const current = clicked ?? (atEnd() ? links.at(-1) : links.findLast(([, section]) => section.getBoundingClientRect().top <= line))
+    const current = clicked ?? (atEnd() ? links.at(-1) : (links.findLast(([, section]) => section.getBoundingClientRect().top <= line) ?? links[0]))
     mark(links.map(([link]) => link), current?.[0])
   }
   // Once a scroll settles away from the clicked section (Back, a scrollbar drag, a script), drop the lock.
