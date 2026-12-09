@@ -4,7 +4,8 @@
 // Any typed text searches, same-name files page with show more, and a failed search shows its failure.
 // The field never holds a choice its text does not name: an edit drops the choice, Enter with nothing to pick does
 // nothing, and closing the list (caret, outside) names the chosen file again; with the list closed on a choice, Enter
-// continues. Discard and resume show the draft's file. Usage: node check/pages-file-search.mjs http://127.0.0.1:<vite port>
+// continues. Discard and resume show the draft's file. A click or tap that began on a disabled continue does nothing;
+// apply saved draft on a replace dialog leaves replace page enabled. Usage: node check/pages-file-search.mjs http://127.0.0.1:<vite port>
 import assert from 'node:assert/strict'
 import { chromium, webkit } from 'playwright'
 
@@ -23,11 +24,16 @@ const slow = () => new Promise(resolve => setTimeout(resolve, 1200))
 for (const [engine, type] of Object.entries({ chromium, webkit })) {
   const browser = await type.launch()
   try {
-    const page = await browser.newPage({ viewport: { width: 1440, height: 850 }, colorScheme: 'light', serviceWorkers: 'block' })
-    page.setDefaultTimeout(5000)
     const errors = []
-    page.on('pageerror', error => errors.push(error.message))
-    await page.route('**/api/**', async route => {
+    const open = async options => {
+      const page = await browser.newPage({ viewport: { width: 1440, height: 850 }, colorScheme: 'light', serviceWorkers: 'block', ...options })
+      page.setDefaultTimeout(5000)
+      page.on('pageerror', error => errors.push(error.message))
+      await page.route('**/api/**', route => respond(route))
+      return page
+    }
+    let published = []
+    const respond = async route => {
       const url = new URL(route.request().url())
       if (url.pathname === '/artifacts/api/files' && url.searchParams.get('publishable')) {
         const q = url.searchParams.get('q')
@@ -37,14 +43,16 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         if (q === 'down') return route.fulfill({ status: 500, json: { detail: 'down' } }).catch(() => {})
         const offset = Number(url.searchParams.get('offset')), limit = Number(url.searchParams.get('limit'))
         if (q === 'index.html') return route.fulfill({ json: listing(index.slice(offset, offset + limit), index.length) }).catch(() => {})
-        return route.fulfill({ json: listing(q === 'harness-5' ? [file('h5', 'harness-5.html')] : []) }).catch(() => {})
+        const named = newest.filter(item => item.name === q)
+        return route.fulfill({ json: listing(q === 'harness-5' ? [file('h5', 'harness-5.html')] : named) }).catch(() => {})
       }
       const one = newest.find(item => url.pathname === `/artifacts/api/files/${item.id}`)
       if (one) return route.fulfill({ json: one })
-      return route.fulfill({ json: url.pathname === '/artifacts/api/pages' ? [] : { services: [] } })
-    })
-    const dialog = page.getByRole('dialog', { name: 'publish page', exact: true })
-    const input = dialog.getByRole('combobox', { name: 'artifact file', exact: true })
+      return route.fulfill({ json: url.pathname === '/artifacts/api/pages' ? published : { services: [] } })
+    }
+    let page = await open()
+    let dialog = page.getByRole('dialog', { name: 'publish page', exact: true })
+    let input = dialog.getByRole('combobox', { name: 'artifact file', exact: true })
     // An open list hides the rest of the dialog from the accessibility tree, so the other controls are found by markup.
     const status = dialog.locator('.publication-picker [role=status]')
     await page.goto(base + '/pages')
@@ -201,8 +209,61 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     assert.equal(await input.inputValue(), 'notes.html', 'a resumed draft shows its file')
     await dialog.getByRole('button', { name: 'continue', exact: true }).click()
     assert.equal(await from.textContent(), 'notes.html')
+
+    // M-1: a press on continue acts only if continue was enabled when the press began. During an edit continue is
+    // disabled; the press blurs the field, the blur names the pick again and enables continue, and the click lands on it.
+    const pressDuringEdit = async (target, label, press) => {
+      await dialog.getByRole('button', { name: 'back', exact: true }).click()
+      assert.equal(await input.inputValue(), 'notes.html')
+      await press(input)
+      await input.press('ControlOrMeta+a')
+      await input.pressSequentially('emoji-launch.html')
+      await dialog.getByText('1 file match.').waitFor()
+      assert.equal(await target.isEnabled(), false, `${label}: continue is disabled during the edit`)
+      await press(target, { force: true })
+      await page.waitForTimeout(400)
+      assert.equal(await dialog.locator('input[name=title]').count(), 0, `${label}: a press that began on a disabled continue does not continue`)
+      assert.ok(['emoji-launch.html', 'notes.html'].includes(await input.inputValue()), `${label}: the field keeps the typed text or the pick`)
+      await target.click()
+      assert.equal(await dialog.locator('.publication-file strong').textContent(), 'notes.html', `${label}: a later press continues with the pick the field names`)
+    }
+    await pressDuringEdit(dialog.locator('button[type=submit]'), 'click', (target, options) => target.click(options))
+    await page.close()
+    page = await open({ viewport: { width: 390, height: 800 }, hasTouch: true })
+    dialog = page.getByRole('dialog', { name: 'publish page', exact: true })
+    input = dialog.getByRole('combobox', { name: 'artifact file', exact: true })
+    await page.goto(base + '/artifacts/a1')
+    await openPublish()
+    await input.tap()
+    await page.getByRole('option', { name: /^notes\.html/ }).tap()
+    await dialog.locator('.choice-popup').waitFor({ state: 'detached' }).catch(() => {})
+    await dialog.getByRole('button', { name: 'continue', exact: true }).tap()
+    await pressDuringEdit(dialog.locator('button[type=submit]'), 'tap', (target, options) => target.tap(options))
+
+    // review minor 1: apply saved draft after a server change during an edit leaves replace page enabled.
+    published = [{ id: 'p1', title: 'lesson', url: 'http://127.0.0.1:9/p1/', updated_at: '2026-12-01T00:00:00Z', size: 10, file_count: 1,
+      subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null }]
+    await page.close()
+    page = await open()
+    const replacing = page.getByRole('dialog', { name: 'replace page', exact: true })
+    const field = replacing.getByRole('combobox', { name: 'artifact file', exact: true })
+    await page.goto(base + '/pages/p1')
+    await page.getByRole('button', { name: 'page actions' }).click()
+    await page.getByRole('menuitem', { name: 'replace…' }).click()
+    await replacing.getByRole('radio', { name: 'artifact' }).click()
+    await field.click()
+    await page.getByRole('option', { name: /^notes\.html/ }).click()
+    await field.click()
+    await field.pressSequentially('x')
+    const replaceButton = replacing.locator('button[type=submit]')
+    assert.equal(await replaceButton.isEnabled(), false, 'replace page is disabled during the edit')
+    published = [{ ...published[0], updated_at: '2026-12-02T00:00:00Z' }]
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await replacing.getByRole('button', { name: 'apply saved draft' }).click()
+    assert.equal(await field.inputValue(), 'notes.html')
+    assert.equal(await replaceButton.isEnabled(), true, 'apply saved draft names the draft source: replace page is enabled')
     assert.deepEqual(errors, [])
-    console.log(`${engine}: no stale pick, blur and Escape name the selection, exact name searches, show more keeps its place, an edit drops the choice, failure as a retry row, Enter continues, a reload keeps the pick, discard and resume show the draft's file`)
+    console.log(`${engine}: no stale pick, blur and Escape name the selection, exact name searches, show more keeps its place, an edit drops the choice, failure as a retry row, Enter continues, a reload keeps the pick, discard and resume show the draft's file, a press that began on a disabled continue does nothing (click and tap), apply saved draft names its source`)
     await page.close()
   } finally { await browser.close() }
 }

@@ -69,8 +69,8 @@ export function Publication({ command, onClose, onSaved }: {
   const [file, setFile] = useState<File>()
   // The draft keeps a chosen artifact while its field is edited; it is not ready to continue until the field names it.
   const [sourceNamed, setSourceNamed] = useState(true)
-  // The draft owns what the source field shows: every draft change the field did not make (a kind switch, discard)
-  // goes through `replaceDraft`, which remounts the field from the new draft.
+  // The draft owns what the source field shows: every draft change the field did not make (a kind switch, discard,
+  // apply saved draft) goes through `replaceDraft`, which remounts the field from the new draft, ready.
   const [generation, setGeneration] = useState(0)
   function replaceDraft(apply: () => void) {
     setFile(undefined)
@@ -150,7 +150,7 @@ export function Publication({ command, onClose, onSaved }: {
         {stale ? <div className="publication-review">
           <p>draft saved <Time iso={new Date(draft.savedAt).toISOString()} />. its server version differs from the current page.</p>
           <p>draft source: <strong>{draft.name}</strong>. current published page: <strong>{server?.title ?? replace?.title}</strong>.</p>
-          <button type="button" className="button" onClick={() => edit({})}>apply saved draft</button>
+          <button type="button" className="button" onClick={() => replaceDraft(() => edit({}))}>apply saved draft</button>
         </div> : <fieldset disabled={write.isPending} className="publication-stage">
           <h3 ref={stage} tabIndex={-1}>{step === 1 ? 'choose the source' : 'name the page'}</h3>
           {step === 1 && <RadioGroup label="source kind" value={draft.kind} options={sourceKinds} onValueChange={value => {
@@ -167,7 +167,7 @@ export function Publication({ command, onClose, onSaved }: {
           {step === 1 && sourceError && <p ref={sourceErrorRef} tabIndex={-1} className="form-error" role="alert">{sentence(write.error?.message ?? '')} choose a different {draft.kind === 'folder' ? 'folder' : 'file'}.</p>}
           {step === 2 && <>
             <p className="publication-file"><span className="muted">from</span><strong>{draft.name}</strong></p>
-            <label><span>title <span className="muted">(optional)</span></span><input ref={titleField} className="input" name="title" autoComplete="off" value={draft.title}
+            <label><span>title <span className="muted">(optional)</span></span><input ref={titleField} className="input" name="title" autoComplete="off" enterKeyHint="go" value={draft.title}
               placeholder={html ? ownTitle ?? derivedTitle : 'the page’s own title'} aria-describedby="publication-title-hint" onChange={event => edit({ title: event.currentTarget.value })} /></label>
             {/* The hint names the default title in full; a long one is cut in the field. */}
             <p id="publication-title-hint" className="muted">{html ? <>leave empty to use <span className="publication-default-title">“{ownTitle ?? derivedTitle}”</span>.</>
@@ -180,7 +180,7 @@ export function Publication({ command, onClose, onSaved }: {
           {step === 2 && !stale && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => edit({ step: 1 })}>back</button>}
           {dirty && !stale && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => replaceDraft(() => clear(true))}>discard draft</button>}
           {/* A refused source stays refused: choose another before trying again. */}
-          {!stale && <button type="submit" className="button primary" disabled={blocked || !sourceReady || (step === 1 && sourceError)}>
+          {!stale && <button ref={actsIfEnabledAtPress} type="submit" className="button primary" disabled={blocked || !sourceReady || (step === 1 && sourceError)}>
             {write.isPending ? replace ? 'replacing…' : 'publishing…' : step === 1 && !replace ? 'continue' : label}
           </button>}
         </div>
@@ -194,6 +194,22 @@ export function Publication({ command, onClose, onSaved }: {
       </>}</div>}
     </Dialog>}
   </>
+}
+
+// A pointer press acts only if the button was enabled when the press began. A press on a disabled button closes the
+// source list and blurs the field, which names the pick again and enables the button before the click lands on it.
+// The window capture listener runs before the list's own outside-press handler; a keyboard click (detail 0) has no press.
+function actsIfEnabledAtPress(button: HTMLButtonElement | null) {
+  if (!button) return
+  let enabled = false
+  const down = (event: PointerEvent) => { if (event.target instanceof Node && button.contains(event.target)) enabled = !button.disabled }
+  const click = (event: MouseEvent) => { if (event.detail && !enabled) event.preventDefault() }
+  window.addEventListener('pointerdown', down, true)
+  button.addEventListener('click', click)
+  return () => {
+    window.removeEventListener('pointerdown', down, true)
+    button.removeEventListener('click', click)
+  }
 }
 
 // The <title> of an HTML file (a chosen file, or an artifact by id) from its first 64 KiB, as the server reads it.
