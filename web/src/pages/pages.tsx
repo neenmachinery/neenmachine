@@ -1,15 +1,16 @@
-import { type MouseEvent, useEffect, useRef, useState } from 'react'
+import { type MouseEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { Link, replace, type LoaderFunctionArgs, useLocation, useNavigate, useSearchParams } from 'react-router'
 import { openDialog } from '../Dialog'
 import { store, stored } from '../storage'
 import { Ago } from '../Time'
 import { useUrlSearch } from '../useUrlSearch'
 import { Button, focusLanding, Glyph, holdsFocus, ignoreHotkey, PageHeader, SearchField, Segmented, Select } from '../ui'
-import { continueShelf, type FilterChoice, pageFilters, seriesShelf } from './pageFilters'
+import { continueShelf, type FilterChoice, pageFilters, type SeriesEntry, seriesShelf } from './pageFilters'
 import { Publication } from './pagePublication'
 import { keptPublication } from './publicationDraft'
 import { pageLink, type PublishedPage } from './pagesApi'
-import { pagesOffline, readerState, usePages, type LibraryState } from './pagesQuery'
+import { libraryFocus, pagesOffline, readerState, usePages, type LibraryState } from './pagesQuery'
 // The reader's styles come with the library, so a tap before the idle prefetch finishes does not wait on them.
 import './pageReader.css'
 
@@ -64,10 +65,58 @@ function LibraryFilter({ label, value, all, choices, glyphs = false, onChange }:
   </span>
 }
 
+const allSeriesKey = 'nm:pages:all-series'
+
+// One item per series, on the library's tracks, one row until `show n more series`: it opens the first part not done.
+// A card with a stack edge, or a tile in list view. Not in the j/k order and no data-id: back from the reader focuses
+// the part's row in the library. Expanded stays expanded in this tab, so back from a part opened from it shows it again.
+function SeriesShelf({ series, view, read }: { series: SeriesEntry[]; view: View; read: (event: MouseEvent<HTMLAnchorElement>, id: string) => void }) {
+  const [all, setAll] = useState(() => stored(allSeriesKey, true) === '1')
+  const [tracks, setTracks] = useState(series.length)
+  const list = useRef<HTMLUListElement>(null)
+  const more = useRef<HTMLButtonElement>(null)
+  // The grid's own track count (auto-fill), measured before paint and on every resize.
+  useLayoutEffect(() => {
+    const grid = list.current!
+    const count = () => getComputedStyle(grid).gridTemplateColumns.split(' ').length
+    setTracks(count())
+    const observer = new ResizeObserver(() => {
+      const focused = !!more.current && document.activeElement === more.current
+      // A ResizeObserver callback runs before paint: commit the new count now, so the old one is never painted.
+      flushSync(() => setTracks(count()))
+      // The button goes once every series fits: focus goes on to the first series.
+      if (focused && !more.current) focusLanding(grid.querySelector('a')!)
+    })
+    observer.observe(grid)
+    return () => observer.disconnect()
+  }, [view])
+  const hidden = Math.max(0, series.length - tracks)
+  const toggle = () => {
+    setAll(!all)
+    store(allSeriesKey, all ? null : '1', true)
+  }
+  return <section className="pages-series" aria-labelledby="pages-series-title">
+    <div className="pages-shelf-head"><h2 id="pages-series-title">series</h2>
+      {!!hidden && <Button ref={more} className="ghost pages-series-more" aria-expanded={all} aria-controls="pages-series-list" onClick={toggle}>
+        {all ? 'show fewer' : `show ${hidden} more series`}</Button>}</div>
+    <ul ref={list} id="pages-series-list" className={view === 'cards' ? 'page-cards' : 'page-tiles'}>{(all ? series : series.slice(0, tracks)).map(entry => {
+      const link = { to: pageLink(entry.next.id), onClick: (event: MouseEvent<HTMLAnchorElement>) => read(event, entry.next.id),
+        'aria-label': `${entry.title}, series, ${entry.parts.length} parts, ${entry.done} done, opens part ${entry.parts.indexOf(entry.next) + 1}` }
+      const meta = <span className="page-meta">{entry.done === entry.parts.length && <span className="page-done" title="all done"><Glyph name="done" /></span>}
+        <span>{entry.parts.length} parts</span><span>{entry.done} done</span></span>
+      return <li key={entry.slug}>{view === 'cards'
+        ? <Link {...link} className="page-card"><span className="page-stack"><Cover key={entry.parts[0].cover_url} page={entry.parts[0]} /></span>
+          <span className="page-card-title" title={entry.title}>{entry.title}</span>{meta}</Link>
+        : <Link {...link} className="page-tile"><Glyph name="series" />
+          <span className="page-tile-text"><span className="page-tile-name" title={entry.title}>{entry.title}</span>{meta}</span></Link>}</li>
+    })}</ul>
+  </section>
+}
+
 export function Component() {
   const navigate = useNavigate()
   const location = useLocation()
-  const focus = (location.state as LibraryState | null)?.focus
+  const focus = libraryFocus(location.state as LibraryState | null)
   const [search, setSearch] = useUrlSearch({ drop: [] })
   const [params, setParams] = useSearchParams()
   // q from the search box, not the URL: the URL takes the latest search 250 ms after the last key. kind and tag stay.
@@ -78,8 +127,6 @@ export function Component() {
   const here = location.pathname + (qs ? `?${qs}` : '')
   const [view, setView] = useState<View>(() => stored(viewKey) === 'list' ? 'list' : 'cards')
   const [publishing, setPublishing] = useState(false)
-  // The series shelf shows one row until `show all n series`.
-  const [allSeries, setAllSeries] = useState(false)
   const list = useRef<HTMLDivElement>(null)
   const { query, online } = usePages()
   const library = query.data ?? []
@@ -199,27 +246,11 @@ export function Component() {
         <ul className="page-tiles">{shelf.map(page => <li key={page.id}>
           <Link className="page-tile" to={pageLink(page.id)} onClick={event => read(event, page.id)}><Glyph name={page.kind ?? 'page'} />
             <span className="page-tile-text"><span className="page-tile-name" title={page.title}>{page.title}</span>
-              <span className="page-meta">{page.kind && <span>{page.kind}</span>}<span>opened <Ago iso={page.last_opened_at!} /></span></span></span></Link>
+              <span className="page-meta">{parts.has(page.id) && <span className="page-part">part {parts.get(page.id)!.n} of {parts.get(page.id)!.m}</span>}
+                {page.kind && <span>{page.kind}</span>}<span>opened <Ago iso={page.last_opened_at!} /></span></span></span></Link>
         </li>)}</ul>
       </section>}
-      {/* One item per series, on the library's tracks, one row until `show all` (CSS counts the tracks): it opens the
-          first part not done. A card with a stack edge, or a tile in list view. Not in the j/k order, as above. */}
-      {!narrowed && !!series.length && <section className="pages-series" data-all={allSeries || undefined} aria-labelledby="pages-series-title">
-        <div className="pages-shelf-head"><h2 id="pages-series-title">series</h2>
-          <Button className="ghost pages-series-more" aria-expanded={allSeries} onClick={() => setAllSeries(!allSeries)}>
-            {allSeries ? 'show fewer' : `show all ${series.length} series`}</Button></div>
-        <ul className={view === 'cards' ? 'page-cards' : 'page-tiles'}>{series.map(entry => {
-          const link = { to: pageLink(entry.next.id), onClick: (event: MouseEvent<HTMLAnchorElement>) => read(event, entry.next.id),
-            'aria-label': `${entry.title}, series, ${entry.parts.length} parts, ${entry.done} done, opens part ${entry.parts.indexOf(entry.next) + 1}` }
-          const meta = <span className="page-meta">{entry.done === entry.parts.length && <span className="page-done" title="all done"><Glyph name="done" /></span>}
-            <span>{entry.parts.length} parts</span><span>{entry.done} done</span></span>
-          return <li key={entry.slug}>{view === 'cards'
-            ? <Link {...link} className="page-card"><span className="page-stack"><Cover key={entry.parts[0].cover_url} page={entry.parts[0]} /></span>
-              <span className="page-card-title" title={entry.title}>{entry.title}</span>{meta}</Link>
-            : <Link {...link} className="page-tile"><Glyph name="series" />
-              <span className="page-tile-text"><span className="page-tile-name" title={entry.title}>{entry.title}</span>{meta}</span></Link>}</li>
-        })}</ul>
-      </section>}
+      {!narrowed && !!series.length && <SeriesShelf series={series} view={view} read={read} />}
       {shelved && !!items.length && <h2 className="pages-all-title">all pages</h2>}
       {!!items.length && (view === 'cards'
         ? <ul className="page-cards">{items.map(page => <li key={page.id}>
