@@ -705,7 +705,11 @@ def ref_problem(files, source, tag, attrs, url):
             f"{url!r} is root-absolute and breaks under the page link; use a relative path such as {url.lstrip('/')!r} (only {KIT_PREFIX} kit files may be root-absolute)",
         )
     if not parts.path:  # query only: the same document at another URL
-        return reload_warning(url, parts) if tag in {"a", "area"} and source == "index.html" else None
+        return (
+            reload_warning(url, parts)
+            if tag in {"a", "area"} and source == "index.html"
+            else None
+        )
     target = posixpath.normpath(
         posixpath.join(posixpath.dirname(source), unquote(parts.path))
     )
