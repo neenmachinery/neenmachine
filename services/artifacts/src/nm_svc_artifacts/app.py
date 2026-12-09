@@ -72,6 +72,7 @@ def open_publisher(root: Path):
         publisher = PagePublisher(storage)
         publisher.backfill_artifact_previews()
         publisher.reconcile_versions()
+        publisher.sync_page_text()
         yield publisher
 
 
@@ -603,11 +604,17 @@ async def create_page_from_folder(
 
 
 @api.get(_PAGES)
-async def list_pages(request: Request):
+async def list_pages(request: Request, q: Annotated[str, Query(max_length=200)] = ""):
+    """Every page; with q, the best text matches, each with its match (no token either way)."""
     state = request.app.state
+    if not q.strip():
+        return [
+            page_facts(request, row)
+            for row in await state.run_storage(state.publisher.list)
+        ]
     return [
-        page_facts(request, row)
-        for row in await state.run_storage(state.publisher.list)
+        page_facts(request, row) | {"match": match}
+        for row, match in await state.run_storage(state.publisher.search, q)
     ]
 
 

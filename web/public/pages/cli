@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
 from unicodedata import category, is_normalized
 from urllib.error import HTTPError
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import quote, unquote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
@@ -128,6 +128,7 @@ CONFIG = Path.home() / ".config/nm-pages/config.json"
 COMMANDS = """commands:
   configure SERVER_URL           save the server origin
   list | show ID                 list pages, or show one page
+  search QUERY...                pages whose title, tags, text, or captions match
   delete ID                      revoke the page and every version (permanent)
   publish PATH [--title TITLE]   PATH is a directory, .html, or .zip
   update ID PATH [-m NOTE]       replace the page; its id and link stay
@@ -187,6 +188,12 @@ def parser():
         "origin", metavar="SERVER_URL"
     )
     command("list", "list pages, newest first.")
+    p = command(
+        "search", "pages whose title, tags, text, or captions match, best first."
+    )
+    p.add_argument("query", nargs="+", metavar="QUERY")
+    # Also after the query; SUPPRESS keeps a --json given before the command.
+    p.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     command("show", "show one page.").add_argument("id", metavar="ID")
     command("delete", "revoke the page and every version; permanent.").add_argument(
         "id", metavar="ID"
@@ -1626,6 +1633,9 @@ def execute(args):
     base = server(args.server)
     if command == "list":
         return {"items": request(base, "GET", "")}
+    if command == "search":
+        query = urlencode({"q": " ".join(args.query)})
+        return {"items": request(base, "GET", f"?{query}")}
     page = f"/{quote(args.id, safe='')}" if "id" in args else None
     if command == "show":
         return request(base, "GET", page)
@@ -1690,6 +1700,20 @@ def human(args, result):
             for p in result["items"]
         ]
         return table(rows)
+    if command == "search":
+        lines = []
+        for page in result["items"]:
+            match = page["match"]
+            text = "".join(
+                f"[{part['text']}]" if part["hit"] else part["text"]
+                for part in match["snippet"]
+            )
+            at = "" if match["at"] is None else f"@ {clock(match['at'])}  "
+            lines += [
+                f"{page['id']}  {page['title']}  {page['url']}",
+                f"    {at}{text}",
+            ]
+        return "\n".join(lines) or "no pages match."
     if command == "show":
         return page_lines(result)
     verb = {"publish": "published", "update": "updated", "restore": "restored"}
@@ -1701,6 +1725,16 @@ def table(rows):
     return "\n".join(
         "  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip()
         for row in rows
+    )
+
+
+def clock(seconds):
+    """72 -> 01:12; 3723 -> 1:02:03."""
+    hours, rest = divmod(seconds, 3600)
+    return (
+        f"{hours}:{rest // 60:02d}:{rest % 60:02d}"
+        if hours
+        else f"{rest // 60:02d}:{rest % 60:02d}"
     )
 
 
