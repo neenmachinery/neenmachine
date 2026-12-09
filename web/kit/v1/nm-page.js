@@ -6,119 +6,132 @@
 //    `video[id]` time and the TOC section (null above the first one) to the reader. Ids are `[A-Za-z0-9_-]{1,64}`.
 //    In the reader, in-page `#` links scroll without navigating. Without the fragment it does none of this.
 
-const BRIDGE_ID = /^[A-Za-z0-9_-]{1,64}$/
-
-// Seek each stored `video[id]` 2 s before its stored time (no autoplay). Returns the restore seeks by video: a restore
-// seek is not the reader's own, so it is not reported (the stored time stays, and resumes never drift back).
-const restoreMedia = (media) => {
-  const restoring = new Map()
-  for (const [id, t] of Object.entries(media ?? {})) {
-    const video = BRIDGE_ID.test(id) && typeof t === 'number' && t >= 0 && t <= 86400 && document.getElementById(id)
-    if (!(video instanceof HTMLVideoElement)) continue
-    // A fixed 2 s back, so the resume always replays the same short lead-in.
-    const seek = () => { restoring.set(video, Math.max(t - 2, 0)); video.currentTime = restoring.get(video) }
-    if (video.readyState) seek()
-    else video.addEventListener('loadedmetadata', seek, { once: true })
-  }
-  return restoring
-}
-
-// Report each `video[id]` time: at most one message per video per second, and then the latest time, so play and pause
-// at key-repeat speed stay far under the reader's flood limit.
-const reportMedia = (send, restoring) => {
-  for (const video of document.querySelectorAll('video[id]')) {
-    if (!BRIDGE_ID.test(video.id)) continue
-    let last = -Infinity
-    let later = 0
-    let seek = 0
-    const report = () => {
-      clearTimeout(later)
-      const wait = last + 1000 - performance.now()
-      if (wait > 0) { later = setTimeout(report, wait); return }
-      last = performance.now()
-      send({ type: 'media', id: video.id, t: Math.min(Math.max(video.currentTime, 0), 86400) })
-    }
-    video.addEventListener('timeupdate', () => { if (!video.paused) report() })
-    // A scrubber drag seeks many times: report where it settles. A restore seek is matched by its time: an engine can
-    // merge it with a seek the reader makes at once into one `seeked`.
-    video.addEventListener('seeked', () => {
-      clearTimeout(seek)
-      const restored = restoring.get(video)
-      restoring.delete(video)
-      if (restored === undefined || Math.abs(video.currentTime - restored) > 0.05) seek = setTimeout(report, 500)
-    })
-    video.addEventListener('pause', report)
-    video.addEventListener('ended', report)
-  }
-}
-
-// The section lands as soon as the DOM is parsed (this deferred script). A slow image or poster can still move it
-// until `load`: then it lands once more, unless the reader has started to read (scrolled, touched, or pressed a key).
-const restoreSection = (id) => {
-  const section = typeof id === 'string' && BRIDGE_ID.test(id) ? document.getElementById(id) : null
-  if (!section) return null
-  section.scrollIntoView({ behavior: 'instant' })
-  if (document.readyState === 'complete') return section
-  const inputs = ['wheel', 'touchstart', 'keydown', 'mousedown']
-  const read = () => {
-    removeEventListener('load', again)
-    for (const type of inputs) removeEventListener(type, read, true)
-  }
-  const again = () => { read(); section.scrollIntoView({ behavior: 'instant' }) }
-  addEventListener('load', again)
-  for (const type of inputs) addEventListener(type, read, { capture: true, passive: true })
-  return section
-}
-
-// What an in-page link points at, as the HTML spec finds it: the element (raw id, then decoded), 'top' for `#` and
-// `#top` without such an element, or null. A malformed escape stays the raw id.
-const linkTarget = (href) => {
-  const raw = href.slice(1)
-  let id = raw
-  try { id = decodeURIComponent(raw) } catch {}
-  return document.getElementById(raw) ?? document.getElementById(id) ?? (raw === '' || /^top$/i.test(id) ? 'top' : null)
-}
-
-// WebKit fires the frame's `load` on every in-page `#` navigation and history step, and the reader stops the bridge
-// at a second load. So in the reader every in-page link (HTML or SVG) scrolls without navigating: no URL or history change.
-const interceptLinks = () => addEventListener('click', (event) => {
-  const link = event.target instanceof Element && event.target.closest('a[*|href^="#"]')
-  if (!link || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-  event.preventDefault()
-  const href = [link.getAttribute('href'), link.getAttributeNS('http://www.w3.org/1999/xlink', 'href')].find((h) => h?.startsWith('#'))
-  const target = linkTarget(href)
-  if (target === 'top') return scrollTo(0, 0)
-  target?.scrollIntoView()
-  // Like a native anchor: a keyboard activation (detail 0) moves focus so the next Tab goes on from the target; a
-  // pointer click only scrolls (a focus there shows a ring in WebKit).
-  if (!target || event.detail !== 0) return
-  if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1')
-  target.focus({ preventScroll: true })
-})
-
-// The bridge: returns the restored section (or null) and the section reporter the TOC calls.
-const nmBridge = () => {
-  const [, nonce, restore] = /^#nm1\.([A-Za-z0-9_-]{22})(?:\.([A-Za-z0-9_-]+))?$/.exec(location.hash) ?? []
-  if (!nonce || parent === window) return { restored: null, reportSection() {} }
-  try { history.replaceState(history.state, '', location.pathname + location.search) } catch {}
-  const send = (message) => parent.postMessage({ nm: 1, n: nonce, ...message }, '*')
-  let saved = null
-  try { saved = JSON.parse(atob(restore.replaceAll('-', '+').replaceAll('_', '/'))) } catch {}
-  reportMedia(send, restoreMedia(saved?.media))
-  const section = restoreSection(saved?.section)
-  interceptLinks()
-  let reported = section ? section.id : null
-  return {
-    restored: section,
-    reportSection(id) {
-      if (id === reported || (id !== null && !BRIDGE_ID.test(id))) return
-      reported = id
-      send({ type: 'section', id })
-    },
-  }
-}
-
+// One function scope: the kit adds no global names, so a page may use any name for its own.
 ;(() => {
+  const BRIDGE_ID = /^[A-Za-z0-9_-]{1,64}$/
+
+  // Seek each stored `video[id]` 2 s before its stored time (no autoplay). Returns the restore seeks by video: a restore
+  // seek is not the reader's own, so it is not reported (the stored time stays, and resumes never drift back).
+  const restoreMedia = (media) => {
+    const restoring = new Map()
+    for (const [id, t] of Object.entries(media ?? {})) {
+      const video = BRIDGE_ID.test(id) && typeof t === 'number' && t >= 0 && t <= 86400 && document.getElementById(id)
+      if (!(video instanceof HTMLVideoElement)) continue
+      // A fixed 2 s back, so the resume always replays the same short lead-in.
+      const seek = () => { restoring.set(video, Math.max(t - 2, 0)); video.currentTime = restoring.get(video) }
+      if (video.readyState) seek()
+      else video.addEventListener('loadedmetadata', seek, { once: true })
+    }
+    return restoring
+  }
+
+  // Report each `video[id]` time: at most one message per video per second, and then the latest time, so play and pause
+  // at key-repeat speed stay far under the reader's flood limit.
+  const reportMedia = (send, restoring) => {
+    for (const video of document.querySelectorAll('video[id]')) {
+      if (!BRIDGE_ID.test(video.id)) continue
+      let last = -Infinity
+      let later = 0
+      let seek = 0
+      const report = () => {
+        clearTimeout(later)
+        const wait = last + 1000 - performance.now()
+        if (wait > 0) { later = setTimeout(report, wait); return }
+        last = performance.now()
+        send({ type: 'media', id: video.id, t: Math.min(Math.max(video.currentTime, 0), 86400) })
+      }
+      video.addEventListener('timeupdate', () => { if (!video.paused) report() })
+      // A scrubber drag seeks many times: report where it settles. A restore seek is matched by its time: an engine can
+      // merge it with a seek the reader makes at once into one `seeked`.
+      video.addEventListener('seeked', () => {
+        clearTimeout(seek)
+        const restored = restoring.get(video)
+        restoring.delete(video)
+        if (restored === undefined || Math.abs(video.currentTime - restored) > 0.05) seek = setTimeout(report, 500)
+      })
+      video.addEventListener('pause', report)
+      video.addEventListener('ended', report)
+    }
+  }
+
+  // The section lands as soon as the DOM is parsed (this deferred script). A slow image or poster can still move it
+  // until `load`: then it lands once more, unless the reader has started to read (scrolled, touched, or pressed a key).
+  const restoreSection = (id) => {
+    const section = typeof id === 'string' && BRIDGE_ID.test(id) ? document.getElementById(id) : null
+    if (!section) return null
+    section.scrollIntoView({ behavior: 'instant' })
+    if (document.readyState === 'complete') return section
+    const inputs = ['wheel', 'touchstart', 'keydown', 'mousedown']
+    const read = () => {
+      removeEventListener('load', again)
+      for (const type of inputs) removeEventListener(type, read, true)
+    }
+    const again = () => { read(); section.scrollIntoView({ behavior: 'instant' }) }
+    addEventListener('load', again)
+    for (const type of inputs) addEventListener(type, read, { capture: true, passive: true })
+    return section
+  }
+
+  // What an in-page link points at, as the HTML spec finds it: the element (raw id, then decoded), 'top' for `#` and
+  // `#top` without such an element, or null. A malformed escape stays the raw id.
+  const linkTarget = (href) => {
+    const raw = href.slice(1)
+    let id = raw
+    try { id = decodeURIComponent(raw) } catch {}
+    return document.getElementById(raw) ?? document.getElementById(id) ?? (raw === '' || /^top$/i.test(id) ? 'top' : null)
+  }
+
+  // The fragment (with its `#`) of a link into this document, resolved as the browser does, so `#x` and `./#x` both
+  // count; null for any other link. HTML `a` and `area`, SVG `a` with `href` or `xlink:href`.
+  const inPageFragment = (link) => {
+    const href = link.getAttribute('href') ?? link.getAttributeNS('http://www.w3.org/1999/xlink', 'href')
+    if (!href?.includes('#')) return null
+    let url
+    try { url = new URL(href, document.baseURI).href } catch { return null }
+    const at = url.indexOf('#')
+    return url.slice(0, at) === location.href.split('#')[0] ? url.slice(at) : null
+  }
+
+  // WebKit fires the frame's `load` on every in-page `#` navigation and history step, and the reader stops the bridge
+  // at a second load. So in the reader every in-page link scrolls without navigating: no URL or history change.
+  const interceptLinks = () => addEventListener('click', (event) => {
+    const link = event.target instanceof Element && event.target.closest('a[*|href], area[href]')
+    if (!link || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    const fragment = inPageFragment(link)
+    if (fragment === null) return
+    event.preventDefault()
+    const target = linkTarget(fragment)
+    if (target === 'top') return scrollTo(0, 0)
+    if (!target) return
+    target.scrollIntoView()
+    // Like a native anchor, the next Tab goes on from the target: focus moves there, with a ring only for a keyboard
+    // activation (detail 0). A pointer click asks for no ring: WebKit shows one for any script focus otherwise.
+    if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1')
+    target.focus({ preventScroll: true, focusVisible: event.detail === 0 })
+  })
+
+  // The bridge: returns the restored section (or null) and the section reporter the TOC calls.
+  const nmBridge = () => {
+    const [, nonce, restore] = /^#nm1\.([A-Za-z0-9_-]{22})(?:\.([A-Za-z0-9_-]+))?$/.exec(location.hash) ?? []
+    if (!nonce || parent === window) return { restored: null, reportSection() {} }
+    try { history.replaceState(history.state, '', location.pathname + location.search) } catch {}
+    const send = (message) => parent.postMessage({ nm: 1, n: nonce, ...message }, '*')
+    let saved = null
+    try { saved = JSON.parse(atob(restore.replaceAll('-', '+').replaceAll('_', '/'))) } catch {}
+    reportMedia(send, restoreMedia(saved?.media))
+    const section = restoreSection(saved?.section)
+    interceptLinks()
+    let reported = section ? section.id : null
+    return {
+      restored: section,
+      reportSection(id) {
+        if (id === reported || (id !== null && !BRIDGE_ID.test(id))) return
+        reported = id
+        send({ type: 'section', id })
+      },
+    }
+  }
+
   const bridge = nmBridge()
   const videos = [...document.querySelectorAll('video')]
   const chapters = new Map()

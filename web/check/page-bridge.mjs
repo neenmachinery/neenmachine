@@ -69,10 +69,13 @@ const redirects = `http://127.0.0.1:${redirectServer.address().port}`
 const api = `${gateway}/artifacts/api/pages`
 
 const kit = '<link rel="stylesheet" href="/_kit/v1/nm-page.css"><script defer src="/_kit/v1/nm-page.js"></script>'
-const sections = ['s1', 's2', 's3'].map(id => `<section id="${id}"><h2>${id}</h2><p style="height:1400px">${id}</p></section>`).join('')
+const sections = ['s1', 's2', 's3'].map(id => `<section id="${id}"><h2>${id}</h2><button id="b-${id}">${id}</button><p style="height:1400px">${id}</p></section>`).join('')
 const toc = '<nav class="toc"><a href="#s1">s1</a> <a href="#s2">s2</a> <a href="#s3">s3</a></nav>'
-// In-page links the kit must handle without a fragment navigation: to the top, a malformed escape, SVG and xlink.
+// In-page links the kit must handle without a fragment navigation: to the top, a malformed escape, a same-document
+// relative URL, an image-map area, SVG and xlink.
 const links = '<p><a id="l-hash" href="#">hash</a> <a id="l-top" href="#top">top</a> <a id="l-bad" href="#100%">bad</a> ' +
+  '<a id="l-rel" href="./#s3">rel</a> <img id="l-map" src="map.svg" width="40" height="20" usemap="#m" alt="map">' +
+  '<map name="m"><area id="l-area" shape="rect" coords="0,0,40,20" href="#s2" alt="area"></map> ' +
   '<svg width="160" height="20"><a id="l-svg" href="#s2"><text x="0" y="15">svg</text></a><a id="l-xlink" xlink:href="#s3"><text x="60" y="15">xlink</text></a></svg></p>'
 // Reports what the frame's documents saw, for the check to read.
 const shared = (mode, other) => `<script>
@@ -131,6 +134,12 @@ const fixtures = {
   kit: `<!doctype html><title>kit</title>${kit}<main class="page">${toc}${links}<video id="v" src="clip.mp4" muted playsinline controls preload="metadata"></video>${sections}</main>`,
   other: `<!doctype html><title>other</title>${kit}${shared('other', '')}<main class="page">${toc}${sections}</main>`,
   hostile: `<!doctype html><title>hostile</title>${hostile}<main><p>hostile</p></main>`,
+  // A page whose own script uses the names the kit once declared at the top level.
+  globals: `<!doctype html><title>globals</title><script>
+const BRIDGE_ID = 1; let restoreMedia = 1; var reportMedia = 1; function restoreSection() {} class linkTarget {}
+const interceptLinks = 1; let nmBridge = 1; var inPageFragment = 1
+document.documentElement.dataset.own = [BRIDGE_ID, restoreMedia, reportMedia, typeof restoreSection, typeof linkTarget, interceptLinks, nmBridge, inPageFragment].join()
+</script>${kit}<main class="page">${toc}${sections}</main>`,
   plain: `<!doctype html><title>plain</title><main class="page">${toc}<video id="v" src="clip.mp4" muted></video>${sections}</main>`,
 }
 
@@ -139,6 +148,7 @@ async function publish(name, html) {
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'index.html'), html)
   copyFileSync(join(root, 'clip.mp4'), join(dir, 'clip.mp4'))
+  writeFileSync(join(dir, 'map.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20"/></svg>')
   execFileSync('zip', ['-qr', `../${name}.zip`, '.'], { cwd: dir })
   const form = new FormData()
   form.append('file', new Blob([readFileSync(join(root, 'bundles', `${name}.zip`))]), `${name}.zip`)
@@ -156,7 +166,7 @@ const step = async (label, run) => {
 
 try {
   const ids = {}
-  for (const name of ['kit', 'hostile', 'plain']) ids[name] = await publish(name, fixtures[name])
+  for (const name of ['kit', 'globals', 'hostile', 'plain']) ids[name] = await publish(name, fixtures[name])
   ids.other = await publish('other', fixtures.other)
   // A navigating page: the same script, pointed at `other` (another token) or at a reload of itself.
   ids.navOther = await publish('navOther', fixtures.other.replace(shared('other', ''), shared('other', ids.other)))
@@ -257,14 +267,44 @@ try {
         const s1 = frame.locator('nav.toc a[href="#s1"]')
         if (engine === 'chromium') { await s1.focus(); await page.keyboard.press('Enter') } else await s1.evaluate(link => link.click())
         await frame.waitForFunction(() => Math.abs(document.getElementById('s1').getBoundingClientRect().top) < 60)
-        const keyed = await frame.evaluate(() => [location.hash, document.activeElement?.id])
+        const keyed = await frame.evaluate(() => [location.hash, document.activeElement?.id, document.activeElement?.matches(':focus-visible')])
         await page.waitForTimeout(500)
         await frame.evaluate(() => document.getElementById('s3').scrollIntoView({ behavior: 'instant' }))
         await page.waitForTimeout(900)
         const before = await leave()
         await expectWrite(before, { media: {}, section: 's3' })
         assert.deepEqual(seen, ['', false], 'no fragment navigation; a pointer click shows no focus ring on the target')
-        assert.deepEqual(keyed, ['', 's1'], 'no fragment navigation; a keyboard activation moves focus to the target')
+        assert.deepEqual(keyed, ['', 's1', true], 'no fragment navigation; a keyboard activation moves focus to the target, with a ring')
+      })
+
+      // As after a native fragment navigation: Tab goes on from the target, with no ring and no scroll back to the link.
+      await step(`${engine}: after a pointer click on an in-page link, Tab continues after the target with no ring`, async () => {
+        await open(ids.kit)
+        const frame = await frameOf()
+        for (const [link, id] of [['nav.toc a[href="#s2"]', 's2'], ['#l-rel', 's3']]) {
+          await frame.evaluate(() => scrollTo(0, 0))
+          await frame.locator(link).click()
+          await frame.waitForFunction(id => Math.abs(document.getElementById(id).getBoundingClientRect().top) < 60, id)
+          const ring = await frame.evaluate(() => document.querySelector(':focus-visible')?.outerHTML ?? null)
+          // WebKit moves focus to buttons only with Option+Tab (no full keyboard access in macOS defaults).
+          await page.keyboard.press(engine === 'webkit' ? 'Alt+Tab' : 'Tab')
+          const next = await frame.evaluate(id => [document.activeElement?.id, Math.abs(document.getElementById(id).getBoundingClientRect().top) < 60], id)
+          assert.equal(ring, null, `${link}: no focus ring after a pointer click`)
+          assert.deepEqual(next, [`b-${id}`, true], `${link}: Tab goes to the first control after the target and the page stays there`)
+        }
+        await leave()
+      })
+
+      // The kit adds no global names: a page's own script may use any of them, and both still run.
+      await step(`${engine}: a page that declares the kit's old top-level names runs its own script and the kit`, async () => {
+        const errorsBefore = errors.length
+        await open(ids.globals)
+        const frame = await frameOf()
+        await page.waitForTimeout(500)
+        const seen = await frame.evaluate(() => [document.documentElement.dataset.own, location.hash, document.querySelector('nav.toc [aria-current]')?.getAttribute('href') ?? null])
+        await leave()
+        assert.deepEqual(seen, ['1,1,1,function,function,1,1,1', '', '#s1'], 'the page script ran; the kit removed the #nm1. fragment and marked the TOC')
+        assert.deepEqual(errors.slice(errorsBefore), [])
       })
 
       await step(`${engine}: #, #top, svg, xlink and bad-escape links do not navigate the frame; a later section report is still stored`, async () => {
@@ -275,8 +315,8 @@ try {
         let last = await where()
         const moved = []
         const at = (id) => frame.waitForFunction(id => id ? Math.abs(document.getElementById(id).getBoundingClientRect().top) < 60 : scrollY === 0, id)
-        for (const [link, id] of [['l-bad', null], ['l-svg', 's2'], ['l-hash', null], ['l-svg', 's2'], ['l-top', null], ['l-xlink', 's3']]) {
-          await frame.locator(`#${link}`).click()
+        for (const [link, id] of [['l-bad', null], ['l-svg', 's2'], ['l-hash', null], ['l-rel', 's3'], ['l-top', null], ['l-area', 's2'], ['l-top', null], ['l-xlink', 's3']]) {
+          await frame.locator(`#${link === 'l-area' ? 'l-map' : link}`).click({ position: { x: 5, y: 5 } })
           await at(id)
           if (last !== (last = await where())) moved.push(`${link}: ${last}`)
         }
@@ -288,27 +328,42 @@ try {
         await expectWrite(before, { media: {}, section: 's2' })
       })
 
-      await step(`${engine}: a 30-toggle play/pause burst keeps the bridge alive and stores the last time`, async () => {
+      await step(`${engine}: a 30-toggle play/pause burst keeps the bridge alive and stores the last pause's time`, async () => {
         await fetch(`${api}/${ids.kit}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ progress: { media: {}, section: null } }) })
         await open(ids.kit)
         const frame = await frameOf()
         await frame.waitForFunction(() => document.getElementById('v').readyState >= 1)
-        const pauses = await frame.evaluate(async () => {
+        // All within the kit's 1 s window after the first pause, which is sent at once: only the trailing send can
+        // carry the last pause's time.
+        const burst = await frame.evaluate(async () => {
           const video = document.getElementById('v')
+          const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
           let count = 0
           video.addEventListener('pause', () => count++)
-          for (let i = 0; i < 30; i++) {
-            video.play().catch(() => {})
+          const start = performance.now()
+          await video.play()
+          await wait(50)
+          video.pause()
+          const first = video.currentTime
+          await video.play()
+          await wait(300)
+          for (let i = 0; i < 29; i++) {
+            if (i) video.play().catch(() => {})
             video.pause()
-            await new Promise(resolve => setTimeout(resolve, 15))
+            await wait(10)
           }
-          video.currentTime = 4.5
-          return count
+          return { count, first, paused: video.currentTime, elapsed: performance.now() - start }
         })
-        assert.equal(pauses, 30, 'the burst paused 30 times')
-        await page.waitForTimeout(2000)
+        assert.equal(burst.count, 30, 'the burst paused 30 times')
+        // The reader stores tenths of a second.
+        const tenths = t => Math.round(t * 10) / 10
+        assert.ok(burst.elapsed < 950 && tenths(burst.paused) !== tenths(burst.first), `the burst ran inside the window and moved on (${JSON.stringify(burst)})`)
+        await page.waitForTimeout(1500)
         const before = await leave()
-        await expectWrite(before, { media: { v: 4.5 }, section: null })
+        const deadline = Date.now() + 5000
+        while (progressWrites().length <= before && Date.now() < deadline) await page.waitForTimeout(100)
+        const [{ progress: stored }] = progressWrites().slice(before)
+        assert.deepEqual(stored, { media: { v: tenths(burst.paused) }, section: null }, `the last pause is stored (paused ${burst.paused})`)
       })
 
       for (const [name, label] of [['navOther', 'navigates its frame to another token'], ['navReload', 'reloads its own token']]) {
