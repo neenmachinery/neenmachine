@@ -252,7 +252,9 @@ def test_time_window_and_receive_time_staleness(store):
         (100, 10 * GIB - 1, "critical", ["critical disk"]),
     ],
 )
-def test_warning_thresholds(store, total, free, state, disk_warnings):
+def test_warning_thresholds_and_stale_priority(
+    store, total, free, state, disk_warnings
+):
     payload = report(disk={"path": "/", "total_bytes": total * GIB, "free_bytes": free})
     payload["sync"]["ok"] = False
     health.record(payload, NOW)
@@ -260,6 +262,7 @@ def test_warning_thresholds(store, total, free, state, disk_warnings):
     assert card["state"] == state
     assert card["warnings"] == [*disk_warnings, "sync failed", "battery unavailable"]
     [old] = health.list_machines(NOW + timedelta(hours=40))
+    assert old["state"] == state
     assert old["warnings"] == [*disk_warnings, "sync failed", "stale"]
 
 

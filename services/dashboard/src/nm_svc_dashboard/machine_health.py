@@ -240,6 +240,17 @@ def record(report: object, received_at: datetime) -> bool:
         return added.rowcount == 1
 
 
+def _disk_warning(disk: dict | None) -> str | None:
+    if disk is None:
+        return None
+    free, total = disk["free_bytes"], disk["total_bytes"]
+    if free < 10 * _GIB or free * 20 < total:
+        return "critical disk"
+    if free < 25 * _GIB or free * 10 < total:
+        return "low disk"
+    return None
+
+
 def _status(machine: dict, now: datetime) -> tuple[str, list[str]]:
     if machine["retired_at"] is not None:
         return "retired", []
@@ -247,31 +258,31 @@ def _status(machine: dict, now: datetime) -> tuple[str, list[str]]:
         hours=36
     )
     warnings = []
-    state = "healthy"
     if (detail := machine["latest"]) is not None:
-        if (disk := detail["disk"]) is not None:
-            free, total = disk["free_bytes"], disk["total_bytes"]
-            if free < 10 * _GIB or free * 20 < total:
-                state = "critical"
-                warnings.append("critical disk")
-            elif free < 25 * _GIB or free * 10 < total:
-                state = "warning"
-                warnings.append("low disk")
-        if detail["sync"] is not None and not detail["sync"]["ok"]:
-            state = "warning" if state == "healthy" else state
+        if (disk_warning := _disk_warning(detail["disk"])) is not None:
+            warnings.append(disk_warning)
+        if (sync := detail["sync"]) is not None and not sync["ok"]:
             warnings.append("sync failed")
     if stale:
         warnings.append("stale")
+    elif detail is not None:
+        warnings.extend(
+            label
+            for key, label in (
+                ("disk", "disk unavailable"),
+                ("sync", "sync result unavailable"),
+                ("battery", "battery unavailable"),
+            )
+            if detail[key] is None
+        )
+
+    if "critical disk" in warnings:
+        return "critical", warnings
+    if "low disk" in warnings or "sync failed" in warnings:
+        return "warning", warnings
+    if stale:
         return "stale", warnings
-    if detail is not None:
-        for key, label in (
-            ("disk", "disk unavailable"),
-            ("sync", "sync result unavailable"),
-            ("battery", "battery unavailable"),
-        ):
-            if detail[key] is None:
-                warnings.append(label)
-    return state, warnings
+    return "healthy", warnings
 
 
 def list_machines(now: datetime, include_retired: bool = False) -> list[dict]:
