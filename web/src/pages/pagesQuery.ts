@@ -2,7 +2,7 @@ import { onlineManager, queryOptions, useMutation, useQuery, useQueryClient, typ
 import { isWriteRefusal, UnknownWrite } from '../api'
 import { ArtifactRefusal } from './artifactCommands'
 import { useArtifactsOnline } from './artifactsQuery'
-import { listPages, publishPage, revokePage, setPageState, type PageProgress, type PageSource, type PageStateChange, type PublishedPage } from './pagesApi'
+import { listPages, publishPage, revokePage, setPageState, type PageSource, type PageStateChange, type PublishedPage } from './pagesApi'
 
 const pages = queryOptions({
   queryKey: ['pages'],
@@ -81,9 +81,6 @@ export const usePageWrite = () => useMutation(pageWrites(useQueryClient()))
 const setPage = (client: QueryClient, id: string, update: (page: PublishedPage) => PublishedPage) =>
   client.setQueryData(pages.queryKey, current => current?.map(page => page.id === id ? update(page) : page))
 
-// The reader's newest progress for a page, kept at once (before it is written), so a new open restores from it.
-export const keepProgress = (client: QueryClient, id: string, progress: PageProgress) => setPage(client, id, row => ({ ...row, progress }))
-
 // Every reading-state write (open, done, and any later field) shares one scope, so they reach the server one after
 // another in the order they were made, and their replies land in that order.
 const pageStateScope = 'page-state'
@@ -95,8 +92,8 @@ const laterState = (client: QueryClient, id: string) => client.getMutationCache(
 
 // Reading state, shown at once. It keeps the page's place in the library (updated_at does not change). A failed write
 // puts the page back as it was, then reads the list again in case the server took it.
-// Progress is the exception: the bridge already put it in the cache (keepProgress), and the cached value is never older
-// than a reply, so its writes touch the cache neither before nor after, and a failed one is sent again by the bridge.
+// Progress is the exception: the bridge holds its newest value until the server has it, so a progress write shows
+// nothing early, rolls nothing back, and does not cancel a library read; the bridge sends a failed one again.
 export function usePageState() {
   const client = useQueryClient()
   return useMutation({
@@ -112,7 +109,7 @@ export function usePageState() {
       setPage(client, page.id, row => ({ ...row, ...('opened' in change ? { last_opened_at: now } : { done_at: change.done ? now : null }) }))
       return before
     },
-    onSuccess: saved => { if (!laterState(client, saved.id)) setPage(client, saved.id, row => ({ ...saved, progress: row.progress })) },
+    onSuccess: saved => { if (!laterState(client, saved.id)) setPage(client, saved.id, () => saved) },
     onError: (_error, { page, change }, before) => {
       if ('progress' in change || laterState(client, page.id)) return
       if (before) setPage(client, page.id, () => before)

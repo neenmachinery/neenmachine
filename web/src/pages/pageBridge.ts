@@ -1,7 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { bridgeId, bridgeTime, exactKeys, maxBridgeMedia, plainObject, type PageProgress, type PublishedPage } from './pagesApi'
-import { useQueryClient } from '@tanstack/react-query'
-import { keepProgress, usePageState } from './pagesQuery'
+import { usePageState } from './pagesQuery'
 
 // nm-bridge: a kit page (web/kit/v1/nm-page.js) reports its video times and current section, so the reader can resume it.
 // Exactly two page→app messages, and one app→page restore that travels in the frame URL's fragment, never by postMessage:
@@ -36,27 +35,30 @@ export function remember(media: Map<string, number>, id: string, t: number) {
 // The page whose progress write waits or runs in the page-state scope: at most one per page, so done and opened never
 // queue behind progress, and a newer value waits in its open (latest wins) until that write settles.
 const writing = new Set<string>()
+const unsaved = new Map<string, PageProgress>()
 
 // One open of a page in the reader (one frame mount). The bridge lives while the frame shows the document the reader
 // opened: its first `load`. A second load (the page navigated, or reloaded itself) or a flood stops it for this open.
 // Every write goes to the page this open was made for; a message never names a page.
-// Each accepted value goes into the pages cache at once, so the next open (reload page) restores the newest place;
-// the server gets it at most every 10 s and on leave.
+// The server gets the progress at most every 10 s and on leave. Until it has the newest value, that value waits in
+// `unsaved`, and the next open of the page (reload page, or back and in again) restores from it: the pages list can be
+// read again meanwhile and hold only what the server had.
 export function useBridge(page: PublishedPage) {
   const { mutateAsync } = usePageState()
-  const client = useQueryClient()
   const [open] = useState(() => {
     const nonce = base64url(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))))
-    return { nonce, page, src: page.url + restoreFragment(nonce, page.progress) }
+    const progress = unsaved.get(page.id) ?? page.progress
+    return { nonce, page, progress, src: page.url + restoreFragment(nonce, progress) }
   })
   const frameRef = useRef<HTMLIFrameElement>(null)
   const loaded = useRef(() => {})
 
   // A layout effect: the listener is in place before the inserted frame can deliver any message.
   useLayoutEffect(() => {
+    // The baseline is what this open restored: nothing is written until the page reports a change.
     const { nonce, page } = open
-    const media = new Map(Object.entries(page.progress?.media ?? {}))
-    let section = page.progress?.section ?? null
+    const media = new Map(Object.entries(open.progress?.media ?? {}))
+    let section = open.progress?.section ?? null
     let alive = true, loads = 0, second = 0, count = 0, dirty = false, urgent = false
     const progress = () => ({ media: Object.fromEntries(media), section })
 
@@ -64,8 +66,10 @@ export function useBridge(page: PublishedPage) {
       if (!dirty || writing.has(page.id)) return
       dirty = urgent = false
       writing.add(page.id)
-      mutateAsync({ page, change: { progress: progress() } })
-        .catch(() => { dirty = true })
+      const value = progress()
+      unsaved.set(page.id, value)
+      mutateAsync({ page, change: { progress: value } })
+        .then(() => { if (unsaved.get(page.id) === value) unsaved.delete(page.id) }, () => { dirty = true })
         .finally(() => { writing.delete(page.id); if (urgent) send() })
     }
     const flush = () => { urgent = true; send() }
@@ -83,7 +87,7 @@ export function useBridge(page: PublishedPage) {
         section = message.id
       } else if (!remember(media, message.id, message.t)) return
       dirty = true
-      keepProgress(client, page.id, progress())
+      unsaved.set(page.id, progress())
     }
     // The fail-closed step: once the reader has seen a second frame load, every later message is dropped.
     loaded.current = () => { if (++loads > 1) stop() }
@@ -98,7 +102,7 @@ export function useBridge(page: PublishedPage) {
       document.removeEventListener('visibilitychange', onHidden)
       flush()
     }
-  }, [open, mutateAsync, client])
+  }, [open, mutateAsync])
 
   return { src: open.src, frameRef, onLoad: () => loaded.current() }
 }
