@@ -204,7 +204,10 @@ def test_every_template_passes_check_once_its_placeholders_are_replaced(tmp_path
     root = tmp_path / kind
     cli.init(kind, root)
     assert errors(root) and all("template text" in e for e in errors(root))
-    assert cli.run_check(fill(root))[1]["problems"] == []
+    stub = ["captions.vtt, lesson.mp4, poster.png are still the template stub"]
+    left = [m for m in problems(fill(root), "warning") if "template stub" in m]
+    assert [m.split(";")[0] for m in left] == (stub if kind == "manim-lesson" else [])
+    assert errors(root) == []
 
 
 @pytest.mark.parametrize(
@@ -243,7 +246,11 @@ def test_check_refuses_a_blank_index_html(tmp_path, blank):
 
 def test_kit_files_mirror_the_served_kit():
     kit = CLI.parents[2] / "kit/v1"
-    served = {str(f.relative_to(kit)) for f in kit.rglob("*") if f.is_file()}
+    served = {
+        str(f.relative_to(kit))
+        for f in kit.rglob("*")
+        if f.is_file() and not f.name.startswith(".")  # Caddy hides dotfiles
+    }
     assert cli.KIT_FILES == served
 
 
@@ -254,6 +261,67 @@ def test_check_accepts_every_kit_file(lesson):
     )
     index.write_text(index.read_text().replace("</main>", links + "</main>"))
     assert errors(lesson) == []
+
+
+@pytest.mark.parametrize(
+    ("link", "suggestion"),
+    [
+        ("/_kit/v2/nm-page.css", "/_kit/v1/nm-page.css"),
+        ("/_kit/v1/nm_page.js", "/_kit/v1/nm-page.js"),
+        ("_kit/v1/nm-page.css", "/_kit/v1/nm-page.css"),
+        ("/_KIT/v1/nm-page.css", "/_kit/v1/nm-page.css"),
+        ("../_kit/v1/nm-page.js", "/_kit/v1/nm-page.js"),
+        ("/_kit/v1/katex-0.16.0/katex.min.css", "/_kit/v1/katex-0.19.1/katex.min.css"),
+        ("\u00a0/_kit/v1/nm-page.css", "/_kit/v1/nm-page.css"),  # browsers keep U+00A0
+    ],
+)
+def test_check_names_the_nearest_kit_file(lesson, link, suggestion):
+    index = lesson / "index.html"
+    index.write_text(
+        index.read_text().replace(
+            "</main>", f'<link rel="stylesheet" href="{link}"></main>'
+        )
+    )
+    hint = "(kit paths start with /_kit/v1/ and are case-sensitive)"
+    assert errors(lesson) == [
+        f"{link!r} is not a kit file; did you mean {suggestion!r}? {hint}"
+    ]
+
+
+def test_check_strips_only_the_whitespace_browsers_strip(lesson):
+    index = lesson / "index.html"
+    links = '<link rel="stylesheet" href="\x01 /_kit/v1/nm-\tpage.css\n ">'
+    index.write_text(index.read_text().replace("</main>", links + "</main>"))
+    assert errors(lesson) == []
+
+
+def test_preview_proxies_only_kit_files(lesson, monkeypatch, capsys):
+    monkeypatch.setenv("NM_PAGES_SERVER", "http://127.0.0.1:9")
+    httpd = cli.ThreadingHTTPServer(
+        (LOOPBACK, 0), cli.preview_handler(lesson, cli.isolation_headers("x", "x"))
+    )
+    Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        statuses = {}
+        for path in (
+            "/_kit/v1/nm-page.css",
+            "/_kit/v1/missing.css",
+            "/_kit/v1/../../s/token/index.html",
+            "/_kit/v1/%2e%2e/x",
+            "/_kit/v2/nm-page.css",
+        ):
+            conn = cli.http.client.HTTPConnection(LOOPBACK, httpd.server_address[1])
+            conn.request("GET", path)
+            statuses[path] = conn.getresponse().status
+            conn.close()
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+    # Only the kit file reaches the (unusable) upstream; the rest never leave preview.
+    assert statuses == {"/_kit/v1/nm-page.css": 502} | dict.fromkeys(
+        list(statuses)[1:], 404
+    )
+    assert "http://127.0.0.1:9 is an HTTP dev server" in capsys.readouterr().err
 
 
 def test_check_accepts_links_that_load_and_warns_on_popups(lesson):
