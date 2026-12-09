@@ -190,23 +190,9 @@ async function check(browser, width, colorScheme) {
     await page.clock.runFor(1)
     await started
     await page.clock.resume()
-    // Observe the first visible paint, even if WebKit dispatches a chunk outside interception.
-    const paint = page.evaluate(() => new Promise((resolve) => {
-      document.addEventListener('click', () => {
-        const start = performance.now()
-        const frame = () => {
-          const skeleton = document.querySelector('[data-shape="chat"]')
-          if (skeleton?.getBoundingClientRect().width) resolve(performance.now() - start)
-          else if (performance.now() - start < 1000) requestAnimationFrame(frame)
-          else resolve(Infinity)
-        }
-        requestAnimationFrame(frame)
-      }, { once: true, capture: true })
-    }))
     await page.keyboard.press('Enter')
+    // route-pending.mjs owns when the pending skeleton shows (after main.tsx's pendingDelay beat).
     await geometry('relay', 'chat')
-    const relayPaint = await paint
-    assert.ok(relayPaint < 100, `pending route painted in ${relayPaint} ms`)
     relayModule()
     await visible(page.getByRole('button', { name: 'conversations', exact: true }))
     await geometry('relay', 'chat')
@@ -229,18 +215,19 @@ async function check(browser, width, colorScheme) {
     // Hold loader/query data independently from imports; these routes must have the same geometry at both stages.
     const listRead = hold('/artifacts/api/pages')
     await go('pages')
-    await geometry('pages', 'list-detail')
+    // The pages library draws its own card or row skeleton while its list loads (pages.tsx), not the route's shape.
+    await heading('pages').waitFor()
+    await page.locator('.page-skeleton').waitFor()
     listRead()
-    await shape('list-detail').waitFor({ state: 'hidden' })
+    await page.locator('.page-skeleton').waitFor({ state: 'detached' })
     const limits = hold('/artifacts/api/limits')
     const files = hold('/artifacts/api/files')
     await go('artifacts', true)
-    const artifactHeader = await geometry('artifacts', 'finder')
+    // The artifacts browser has no loader: it mounts at once and notes its folder read in the list (artifacts.tsx).
+    await visible(page.locator('main.artifacts-browser').getByRole('status').filter({ hasText: 'loading files…' }))
     limits()
-    await page.waitForFunction(() => !document.querySelector('.route-pending'))
-    assert.deepEqual(await geometry('artifacts', 'finder'), artifactHeader)
     files()
-    await visible(page.getByText(file.name, { exact: true }))
+    await visible(page.locator('main.artifacts-browser').getByText(file.name, { exact: true }).first())
     await page.waitForFunction(() => document.activeElement === document.querySelector('main.artifacts:not(.skeleton-page) h1'))
     if (phone) {
       const metadata = `/artifacts/api/files/${file.id}`
@@ -254,7 +241,7 @@ async function check(browser, width, colorScheme) {
       await visible(page.locator('.detail-panel').getByRole('heading', { name: file.name }))
       assert.equal(count(metadata), 1, 'selection uses the same pending metadata read')
       detailRead()
-      await page.getByRole('button', { name: 'close preview' }).click()
+      await page.getByRole('button', { name: 'back to files' }).click()
     }
     const projects = hold('/tasks/api/projects')
     await go('tasks')
@@ -265,7 +252,7 @@ async function check(browser, width, colorScheme) {
       // A row that leaves the tree with its pointer observer still active loses its timer.
       const metadata = `/artifacts/api/files/${file.id}`
       await go('artifacts')
-      await visible(page.getByText(file.name, { exact: true }))
+      await visible(page.locator('main.artifacts-browser').getByText(file.name, { exact: true }).first())
       await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 1000))
       const before = count(metadata)
       await page.evaluate((id) => {
@@ -281,7 +268,6 @@ async function check(browser, width, colorScheme) {
     }
     assert.deepEqual(violations, [], 'browser attempted an off-origin request or a write')
     assert.deepEqual(exceptions, [], 'uncaught browser error')
-    return relayPaint.toFixed(1)
   } finally {
     for (const entry of holds.values()) entry.release()
     await context.close()
@@ -294,7 +280,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
   try {
     for (const width of [390, 1440, 320]) for (const color of ['light', 'dark']) {
       const label = `${engine}/${width}/${color}`
-      try { console.log(`${label}: PASS; relay skeleton ${await check(browser, width, color)} ms; SW active`) }
+      try { await check(browser, width, color); console.log(`${label}: PASS; SW active`) }
       catch (error) { failures.push(label); console.error(`${label}: ${error.stack}`) }
     }
   } finally { await browser.close() }
