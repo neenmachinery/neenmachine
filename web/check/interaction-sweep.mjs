@@ -22,7 +22,7 @@ const artifact = {
 }
 const folder = { id: 'ux-folder', name: 'ux folder', parent_id: null, created_at: now }
 const image = { ...artifact, name: 'ux image.png', kind: 'image', mime: 'image/png' }
-const publishedPage = { id: 'ux-page-id', title: 'ux route page', url: new URL('/ux-fixture-page.html', base).href, updated_at: now, size: 128, file_count: 1,
+const publishedPage = { id: 'ux-page-id', title: 'ux route page', url: new URL('/ux-fixture-page.html', base).href, updated_at: now, size: 128, file_count: 1, version: 1,
   subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null, last_opened_at: null, done_at: null, progress: null, series: null }
 const fixtures = [
   {

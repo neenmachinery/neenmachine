@@ -47,7 +47,7 @@ export function RevokePublication({ page, onClose, onRevoked }: {
   // An unknown result disables revoke; focus moves to what happened (then cancel), not to the page body.
   const errorRef = useFocusWhen<HTMLParagraphElement>(write.error instanceof UnknownWrite)
   return <Dialog open title={`revoke ${page.title}?`} intent="danger" busy={write.isPending} className="publication" onOpenChange={onClose}
-    description="the published link will stop working. revocation is irreversible.">
+    description="the published link will stop working, and the page's earlier versions are deleted. revocation is irreversible.">
     {(cancel, complete) => <form onSubmit={event => {
       event.preventDefault()
       write.mutate({ revoke: page }, { onSuccess: () => complete(onRevoked) })
@@ -150,7 +150,7 @@ export function Publication({ command, onClose, onSaved }: {
   return <>
     <Dialog open={!closeForHistory} title={label} onOpenChange={() => { if (cleanHistory) blocker.reset(); flush(); onClose() }} busy={write.isPending} className="publication"
       closeLabel={dirty ? 'close and keep draft' : 'cancel'} description={replace && <>replace the files for <strong>{replace.title}</strong>. the published link stays the same.
-        a page.json title in the new files renames the page.</>}>
+        a page.json title in the new files renames the page. the current version stays in history.</>}>
       {(cancel, complete) => <form onSubmit={event => submit(event, page => complete(() => {
         // The owner may add one sentence to the notice, for example why the library changed.
         const note = onSaved ? onSaved(page) : void navigate(pageLink(page.id))

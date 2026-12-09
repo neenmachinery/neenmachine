@@ -1,16 +1,17 @@
 import { type ReactNode, type Ref, useEffect, useRef, useState } from 'react'
-import { Link, useLocation, useNavigate, useParams } from 'react-router'
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { FrameLoading, HtmlFrame } from '../ArtifactPreview'
 import { notice } from '../notice'
-import { Time } from '../Time'
+import { Ago, Time } from '../Time'
 import { size } from '../size'
 import { Button, focusLanding, Glyph, ignoreHotkey, Menu, PageState } from '../ui'
 import { copyText } from './artifactCommands'
 import { useBridge } from './pageBridge'
+import { PageHistory, restoreFailure, useRestore } from './pageHistory'
 import { seriesParts, seriesTitle } from './pageFilters'
 import { Publication, RevokePublication } from './pagePublication'
-import { pageLink, type PublishedPage } from './pagesApi'
-import { pagesOffline, usePages, usePageState, type LibraryState, type ReaderState } from './pagesQuery'
+import { pageLink, type PublishedPage, versionViewUrl } from './pagesApi'
+import { pagesOffline, usePages, usePageState, useVersions, type LibraryState, type ReaderState } from './pagesQuery'
 import './pageReader.css'
 
 // Where back goes: the library entry the reader was opened from (with its search), else the library, focusing this page's row.
@@ -42,7 +43,7 @@ export function Component() {
   const more = useRef<HTMLButtonElement>(null)
   const backButton = useRef<HTMLButtonElement>(null)
   const goBack = () => leave(navigate, reader, back)
-  const [dialog, setDialog] = useState<{ action: 'replace' | 'revoke'; page: PublishedPage }>()
+  const [dialog, setDialog] = useState<{ action: 'history' | 'replace' | 'revoke'; page: PublishedPage }>()
   // A revocation drops the page from the list before its dialog closes and the route changes; the reader keeps it until then.
   const [held, setHeld] = useState<PublishedPage>()
   const [slow, setSlow] = useState(false)
@@ -50,6 +51,17 @@ export function Component() {
   const [reloads, setReloads] = useState(0)
   const page = query.data?.find(page => page.id === id) ?? held
   const pageState = usePageState()
+  // Preview: `?version=n` shows that earlier version, read-only, with no bridge and no recorded open.
+  const [search] = useSearchParams()
+  const asked = search.has('version') ? Number(search.get('version')) : undefined
+  const preview = asked !== undefined && Number.isSafeInteger(asked) && asked >= 1 && asked !== page?.version ? asked : undefined
+  const versions = useVersions(id, preview !== undefined)
+  const shown = preview === undefined ? undefined : versions.data?.find(row => row.version === preview)
+  // An unknown or current version shows the current page and drops the parameter.
+  const dropVersion = asked !== undefined && !!page && (preview === undefined || (versions.isSuccess && (!shown || shown.current)))
+  const toCurrent = () => void navigate({ search: '' }, { replace: true, state: reader })
+  useEffect(() => { if (dropVersion) toCurrent() })
+  const { restore, pending: restoring, error: restoreError } = useRestore()
   // The page this reader recorded as opened: a reload, a replaced page, or a refetch is the same open.
   const recorded = useRef('')
   // The step control a series step used, and the series' step controls.
@@ -67,23 +79,31 @@ export function Component() {
   }, [id])
 
   useEffect(() => {
-    if (!page || !online || recorded.current === id) return
+    if (!page || !online || recorded.current === id || asked !== undefined) return
     recorded.current = id
     // Reloading the reader again and again within a minute is still one open; a failed record stays silent.
     if (page.last_opened_at && Date.now() - Date.parse(page.last_opened_at) < 60_000) return
     pageState.mutate({ page, change: { opened: true } })
-  }, [id, page, online, pageState])
+  }, [id, page, online, pageState, asked])
 
   useEffect(() => {
     // Keys pressed inside the page's frame never reach the app; shift+tab from the frame reaches the back control.
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || ignoreHotkey(event)) return
       event.preventDefault()
-      goBack()
+      // Esc leaves a preview for the current version, not the reader.
+      if (preview !== undefined) leavePreview()
+      else goBack()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   })
+
+  // The strip's controls go with the preview: focus lands on the page actions, which stay.
+  function leavePreview() {
+    if (more.current) focusLanding(more.current)
+    toCurrent()
+  }
 
   if (!page) return <Missing pending={query.isPending && online} online={online} error={query.isError} back={back} onBack={goBack}
     retry={<Button disabled={!online} busy={query.isFetching} onClick={() => void query.refetch()}>retry</Button>} />
@@ -93,7 +113,7 @@ export function Component() {
     if (query.data?.some(page => page.id === id)) setHeld(undefined)
   }
   // A menu item gives focus to the menu button first, so a dialog it opens returns focus there.
-  const open = (action: 'replace' | 'revoke') => () => { more.current?.focus(); setHeld(page); setDialog({ action, page }) }
+  const open = (action: 'history' | 'replace' | 'revoke') => () => { more.current?.focus(); setHeld(page); setDialog({ action, page }) }
   // A page's place among its series' live parts, when the series has two or more.
   const parts = page.series ? seriesParts(query.data ?? [], page.series.slug) : []
   const at = parts.findIndex(part => part.id === page.id)
@@ -106,7 +126,7 @@ export function Component() {
       <a className="button page-reader-open" href={page.url} target="_blank" rel="noopener noreferrer" aria-label="open live page"><span>open<span className="page-reader-wide"> live page</span></span></a>
       <Menu label="page actions" trigger={<button ref={more} type="button" className="icon-button" aria-label="page actions" title="page actions"><Glyph name="more" /></button>}
         note={<span className="page-reader-note"><strong>{page.title}</strong><span className="page-reader-link" title={page.url}>{page.url}</span>
-          <span>updated <Time iso={page.updated_at} />&nbsp;· {page.file_count}&nbsp;{page.file_count === 1 ? 'file' : 'files'} · {size(page.size)}</span>
+          <span>version {page.version} · updated <Time iso={page.updated_at} />&nbsp;· {page.file_count}&nbsp;{page.file_count === 1 ? 'file' : 'files'} · {size(page.size)}</span>
           {!online && <span>{pagesOffline}</span>}</span>}>
         <button type="button" onClick={() => void copyText(page.url, 'cannot copy here. open this menu again and select the link under the actions.')}>copy link</button>
         <button type="button" onClick={() => setReloads(reloads => reloads + 1)}>reload page</button>
@@ -116,13 +136,27 @@ export function Component() {
           onError: () => notice.error(page.done_at ? 'could not mark the page not done. try again.' : 'could not mark the page done. try again.', { id: `page-done-${page.id}` }),
         })}>
           {page.done_at ? 'mark not done' : 'mark done'}</button>
+        <button type="button" disabled={!online} onClick={open('history')}>history…</button>
         <button type="button" disabled={!online} onClick={open('replace')}>replace…</button>
         <button type="button" className="danger" disabled={!online} onClick={open('revoke')}>revoke…</button>
       </Menu>
     </ReaderBar>
     {/* Shift+tab from the frame lands here and goes on to the back control; tab from the bar shows it as a way out. */}
     <button type="button" tabIndex={0} className="button page-reader-skip" onClick={goBack} onFocus={event => { if (!event.relatedTarget) backButton.current?.focus() }}>close page</button>
-    <PageFrame key={`${page.id} ${page.updated_at} ${reloads}`} page={page} onSlow={setSlow} />
+    {preview !== undefined && <div className="page-reader-preview" role="region" aria-label="version preview">
+      <p role="status"><strong>viewing version {preview} of {page.version}</strong>
+        {shown && <> · <Ago iso={shown.created_at} />{shown.note && <> · <span title={shown.note}>{shown.note}</span></>}</>}
+        {versions.isError && <> · could not load this version.</>}</p>
+      {restoreError && <p className="form-error" role="alert">{restoreFailure(restoreError)}</p>}
+      <Button className="primary" busy={restoring} disabled={!online || !shown} onClick={() => restore(page, preview, leavePreview)}>restore this version</Button>
+      <Button className="ghost" onClick={leavePreview}>back to current</Button>
+    </div>}
+    {/* Keyed on the shown version: a preview is a new frame, never a new entry in the frame's history that back walks. */}
+    {preview === undefined ? <PageFrame key={`${page.id} ${page.updated_at} ${reloads}`} page={page} onSlow={setSlow} />
+      : shown ? <HtmlFrame key={`${page.id} version ${preview} ${reloads}`} title={`${page.title}, version ${preview}`} src={versionViewUrl(page.id, preview)} onSlow={setSlow} />
+      : <div className="html-preview-frame" />}
+    {dialog?.action === 'history' && <PageHistory page={page} onClose={close} onPreview={version =>
+      void navigate({ search: `?version=${version}` }, { replace: true, state: reader })} onRestored={() => { if (asked !== undefined) toCurrent() }} />}
     {dialog?.action === 'replace' && <Publication command={{ action: 'replace', page: dialog.page }} onClose={close} onSaved={() => {}} />}
     {dialog?.action === 'revoke' && <RevokePublication page={dialog.page} onClose={close} onRevoked={() => {
       notice.success('page revoked. its published link no longer works.')

@@ -2,7 +2,7 @@ import { onlineManager, queryOptions, useMutation, useQuery, useQueryClient, typ
 import { isWriteRefusal, UnknownWrite } from '../api'
 import { ArtifactRefusal } from './artifactCommands'
 import { useArtifactsOnline } from './artifactsQuery'
-import { listPages, publishPage, revokePage, setPageState, type PageSource, type PageStateChange, type PublishedPage } from './pagesApi'
+import { deleteVersion, listPages, listVersions, publishPage, restoreVersion, revokePage, setPageState, type PageSource, type PageStateChange, type PublishedPage } from './pagesApi'
 
 const pages = queryOptions({
   queryKey: ['pages'],
@@ -32,7 +32,15 @@ export type LibraryState = { focus: string }
 export const readerState = (library: string): ReaderState =>
   ({ library, entry: 'navigation' in window ? navigation.currentEntry?.key : undefined })
 
-type Write = { source: PageSource; replace?: PublishedPage } | { revoke: PublishedPage }
+// One page's version history, read each time it is shown: never kept, so it cannot show a stale list.
+const versionsKey = (id: string) => ['page-versions', id]
+export const useVersions = (id: string, enabled: boolean) => useQuery({
+  queryKey: versionsKey(id), queryFn: ({ signal }) => listVersions(id, signal), enabled, staleTime: 0, gcTime: 0, retry: false,
+})
+
+// A restore is a write like a replace: the restored page goes to the top of the library with the server's new facts.
+type Write = { source: PageSource; replace?: PublishedPage } | { revoke: PublishedPage } |
+  { restore: PublishedPage; version: number; ifCurrent: number }
 
 async function refresh(client: QueryClient) {
   if (!onlineManager.isOnline()) return
@@ -52,6 +60,8 @@ export function pageWrites(client: QueryClient) {
         if ('revoke' in write) {
           await revokePage(write.revoke)
           saved = null
+        } else if ('restore' in write) {
+          saved = await restoreVersion(write.restore, write.version, write.ifCurrent)
         } else {
           saved = await publishPage(write.source, write.replace)
           if (write.replace && (saved.id !== write.replace.id || saved.url !== write.replace.url)) throw new Error('stable link not confirmed.')
@@ -64,6 +74,8 @@ export function pageWrites(client: QueryClient) {
         // A read can show current content, but cannot attribute a change to this request.
         await refresh(client)
         throw new UnknownWrite(error)
+      } finally {
+        if ('restore' in write) void client.invalidateQueries({ queryKey: versionsKey(write.restore.id) })
       }
       await client.cancelQueries(pages)
       const id = 'revoke' in write ? write.revoke.id : saved!.id
@@ -77,6 +89,27 @@ export function pageWrites(client: QueryClient) {
 }
 
 export const usePageWrite = () => useMutation(pageWrites(useQueryClient()))
+
+// Delete one earlier version for good. One already gone (another tab) counts as deleted.
+export function useVersionDelete() {
+  const client = useQueryClient()
+  return useMutation({
+    networkMode: 'always',
+    retry: false,
+    mutationFn: async ({ id, version }: { id: string; version: number }) => {
+      if (!onlineManager.isOnline() || !navigator.onLine) throw new Error(pagesOffline)
+      try {
+        await deleteVersion(id, version)
+      } catch (error) {
+        if (error instanceof ArtifactRefusal && error.status === 404) return
+        if (error instanceof ArtifactRefusal && isWriteRefusal(error.status)) throw error
+        throw new UnknownWrite(error)
+      } finally {
+        void client.invalidateQueries({ queryKey: versionsKey(id) })
+      }
+    },
+  })
+}
 
 const setPage = (client: QueryClient, id: string, update: (page: PublishedPage) => PublishedPage) =>
   client.setQueryData(pages.queryKey, current => current?.map(page => page.id === id ? update(page) : page))
