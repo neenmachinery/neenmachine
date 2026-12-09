@@ -10,7 +10,7 @@ import { continueShelf, type FilterChoice, pageFilters, type SeriesEntry, series
 import { Publication } from './pagePublication'
 import { keptPublication } from './publicationDraft'
 import { pageLink, type PageMatch, type PublishedPage } from './pagesApi'
-import { libraryFocus, pagesOffline, readerState, usePages, useTextSearch, type LibraryState, type TextSearch } from './pagesQuery'
+import { libraryFocus, maxTextQuery, pagesOffline, readerState, usePages, useTextSearch, type LibraryState, type TextSearch } from './pagesQuery'
 // The reader's styles come with the library, so a tap before the idle prefetch finishes does not wait on them.
 import './pageReader.css'
 
@@ -41,7 +41,7 @@ function length({ duration_sec: seconds, reading_time_min: minutes }: PublishedP
 // Why a page matched in its text: the server's plain text parts as text nodes, the matched words marked, and the
 // caption's time for a caption hit (the page opens at its start; it does not seek).
 function Snippet({ match }: { match: PageMatch }) {
-  return <span className="page-snippet">{match.at !== null && <span className="page-snippet-at">caption {clock(match.at)}</span>}
+  return <span className="page-snippet">{match.at !== null && <><span className="page-snippet-at">caption {clock(match.at)}</span>{' '}</>}
     {match.snippet.map((part, at) => part.hit ? <mark key={at}>{part.text}</mark> : part.text)}</span>
 }
 
@@ -148,9 +148,12 @@ function TextHits({ text, hits, others, results }: { text: TextSearch; hits: Sho
     retried.current = false
     if (document.activeElement === document.body) focusLanding(section.current!.querySelector<HTMLElement>('a[data-id]') ?? section.current!)
   }, [text.state])
+  // Nothing to show: no region either.
+  if (text.state === 'answer' && !hits.length && !others) return null
   return <section ref={section} tabIndex={-1} className="pages-text" aria-labelledby={hits.length ? 'pages-text-title' : undefined}
     aria-label={hits.length ? undefined : 'in page text'} aria-busy={text.state === 'waiting' || undefined}>
     {!!hits.length && <><h2 id="pages-text-title" className="pages-all-title">in page text</h2>{results(hits)}</>}
+    {text.state === 'long' && <p className="pages-text-note" role="status">search text is too long for page text; shorten it to {maxTextQuery} characters.</p>}
     {text.state === 'offline' && <p className="pages-text-note" role="status">text search needs a connection.</p>}
     {text.state === 'failed' && <div className="pages-text-note" role="alert"><p>could not search page text.</p>
       <Button busy={text.retrying} onClick={() => { retried.current = true; void text.retry() }}>retry text search</Button></div>}

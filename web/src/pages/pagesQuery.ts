@@ -1,5 +1,6 @@
 import { onlineManager, queryOptions, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { isWriteRefusal, UnknownWrite } from '../api'
+import { useState } from 'react'
 import { store, stored } from '../storage'
 import { ArtifactRefusal } from './artifactCommands'
 import { useArtifactsOnline } from './artifactsQuery'
@@ -15,22 +16,30 @@ const pages = queryOptions({
   refetchOnReconnect: 'always',
 })
 
+// The longest text search the server takes: `max_length` of `q` on GET /artifacts/api/pages (list_pages in the
+// artifacts service app.py). Change both together.
+export const maxTextQuery = 200
+
 // The text search for the q the local filter shows now (the trimmed search box), from 2 characters. A request runs
 // once the URL has that q (the box, 250 ms later); a saved answer for this q shows at once. Another q's answer never
 // shows, so a click can never open it. Its own key root: the list's cancel and refresh must not reach it.
-// `waiting`: no answer for this q yet. `offline`: none, and no connection to get one.
-export type TextSearch = { state: 'off' | 'waiting' | 'offline' | 'failed' | 'answer'; hits: PageHit[]; retry: () => Promise<unknown>; retrying: boolean }
+// `waiting`: no answer for this q yet. `offline`: none, and no connection to get one. `long`: q is longer than the
+// server takes, so no request is sent.
+export type TextSearch = { state: 'off' | 'long' | 'waiting' | 'offline' | 'failed' | 'answer'; hits: PageHit[]; retry: () => Promise<unknown>; retrying: boolean }
 export function useTextSearch(box: string, url: string): TextSearch {
   const q = box.trim()
   const online = useArtifactsOnline()
+  const [retried, setRetried] = useState<string>()
   const query = useQuery({
-    queryKey: ['pages-search', q], queryFn: ({ signal }) => searchPages(q, signal), enabled: q.length >= 2 && q === url.trim(),
-    staleTime: 15_000, gcTime: 10 * 60_000, retry: false,
+    queryKey: ['pages-search', q], queryFn: ({ signal }) => searchPages(q, signal),
+    enabled: q.length >= 2 && q.length <= maxTextQuery && q === url.trim(), staleTime: 15_000, gcTime: 10 * 60_000, retry: false,
   })
-  // A new fetch after a failure clears the error: it stays `failed` (the retry busy) until an answer is in.
-  const failed = query.isError || (query.isFetching && query.errorUpdatedAt > query.dataUpdatedAt)
-  const state = q.length < 2 ? 'off' : query.data ? 'answer' : failed ? 'failed' : online ? 'waiting' : 'offline'
-  return { state, hits: state === 'answer' ? query.data! : [], retry: query.refetch, retrying: query.isFetching }
+  // A new fetch after a failure clears the error. A retry from the alert keeps it (the retry busy) until an answer is
+  // in; any other fetch (this q again after a failure) is `waiting`.
+  const failed = query.isError || (query.isFetching && retried === q)
+  const state = q.length < 2 ? 'off' : q.length > maxTextQuery ? 'long' : query.data ? 'answer' : failed ? 'failed' : online ? 'waiting' : 'offline'
+  const retry = () => { setRetried(q); return query.refetch().finally(() => setRetried(undefined)) }
+  return { state, hits: state === 'answer' ? query.data! : [], retry, retrying: query.isFetching }
 }
 
 export const pagesOffline = 'offline. reconnect to publish, replace, or revoke a page.'
