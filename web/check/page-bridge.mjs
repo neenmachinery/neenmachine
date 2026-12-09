@@ -1,0 +1,290 @@
+// nm-bridge isolation check: the built app and the real artifacts service behind a scratch Caddy gateway, so every page
+// response carries the real pages isolation headers (CSP sandbox, frame-ancestors). Chromium and WebKit.
+// Needs caddy, uv, zip, and a build: bun run build && node check/page-bridge.mjs
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { chromium, webkit } from 'playwright'
+
+const web = fileURLToPath(new URL('..', import.meta.url))
+const repo = join(web, '..')
+assert.ok(existsSync(join(web, 'dist/index.html')), 'run bun run build first')
+const root = mkdtempSync(join(tmpdir(), 'nm-page-bridge-'))
+mkdirSync(join(root, 'caddy'))
+symlinkSync(join(repo, 'web'), join(root, 'caddy/web'))
+const APP = 'https://pages.test', PAGES = 'https://pages.test:10000'
+
+// The artifacts service and a scratch gateway on free loopback ports, with all state under root.
+const stack = spawn('uv', ['run', '--locked', 'python', '-c', `
+import json, os, signal, socket, sys, threading, time
+from pathlib import Path
+root = Path(sys.argv[1])
+for key in ("NM_ARTIFACTS_DIR", "ACHILLES_HOSTED_APP_PORT", "NM_GATEWAY_PORT", "NM_PAGES_PORT"):
+    os.environ.pop(key, None)
+os.environ.update(NM_DATA_DIR=str(root / "data"), NM_LOG_DIR=str(root / "logs"), NM_PAGES_ORIGIN="${PAGES}")
+import uvicorn
+from nm_core.manifest import Manifest
+from nm_platform.scratch import scratch_gateway
+from nm_svc_artifacts.app import app
+sock = socket.socket(); sock.bind(("127.0.0.1", 0)); port = sock.getsockname()[1]
+spare = socket.socket(); spare.bind(("127.0.0.1", 0)); dash = spare.getsockname()[1]; spare.close()
+server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True).start()
+while not server.started: time.sleep(0.05)
+repo = Path(sys.argv[2])
+manifests = [Manifest("artifacts", "/artifacts", port, repo / "services/artifacts"), Manifest("dashboard", "/", dash, repo / "services/dashboard")]
+stop = threading.Event()
+signal.signal(signal.SIGTERM, lambda *_: stop.set())
+with scratch_gateway(manifests, root / "caddy") as gateway:
+    print(json.dumps({"gateway": gateway.port, "pages": gateway.pages_port}), flush=True)
+    stop.wait()
+server.should_exit = True
+`, root, repo], { cwd: repo, stdio: ['ignore', 'pipe', 'inherit'] })
+const ports = await new Promise((resolve, reject) => {
+  stack.stdout.once('data', data => resolve(JSON.parse(String(data))))
+  stack.once('exit', code => reject(new Error(`stack exited ${code}`)))
+})
+const gateway = `http://127.0.0.1:${ports.gateway}`
+// The pages redirect shape on plain loopback: /p/ answers 302 to /s/token/ with no fragment in Location.
+const redirectServer = createServer((request, response) => {
+  if (request.url === '/host') response.end('<iframe src="/p/id/#nm1.AAAAAAAAAAAAAAAAAAAAAA.e30"></iframe>')
+  else if (request.url === '/p/id/') response.writeHead(302, { location: '/s/token/' }).end()
+  else response.end('<p>snapshot</p>')
+}).listen(0, '127.0.0.1')
+await new Promise(resolve => redirectServer.once('listening', resolve))
+const redirects = `http://127.0.0.1:${redirectServer.address().port}`
+const api = `${gateway}/artifacts/api/pages`
+
+const kit = '<link rel="stylesheet" href="/_kit/v1/nm-page.css"><script defer src="/_kit/v1/nm-page.js"></script>'
+const sections = ['s1', 's2', 's3'].map(id => `<section id="${id}"><h2>${id}</h2><p style="height:1400px">${id}</p></section>`).join('')
+const toc = '<nav class="toc"><a href="#s1">s1</a> <a href="#s2">s2</a> <a href="#s3">s3</a></nav>'
+// Reports what the frame's documents saw, for the check to read.
+const shared = (mode, other) => `<script>
+const hash = location.hash
+if (hash.startsWith('#nm1.')) {
+  const nonce = hash.slice(5, 27)
+  addEventListener('load', () => setTimeout(() => {
+    parent.postMessage({ nm: 1, n: nonce, type: 'section', id: 'first' }, '*')
+    setTimeout(() => {
+      if (${JSON.stringify(mode)} === 'other') location.href = '/' + 'p/' + ${JSON.stringify(other)} + '/#copied.' + nonce
+      else { location.hash = 'copied.' + nonce; location.reload() }
+    }, 300)
+  }, 300))
+} else if (hash.startsWith('#copied.')) {
+  // A later document in the same frame: messages before its load with a guessed nonce, after its load with the copied one.
+  document.documentElement.dataset.second = hash
+  parent.postMessage({ nm: 1, n: 'GUESSEDGUESSEDGUESSED0', type: 'section', id: 'guessed' }, '*')
+  parent.postMessage({ nm: 1, n: 'GUESSEDGUESSEDGUESSED0', type: 'media', id: 'v', t: 1 }, '*')
+  addEventListener('load', () => setTimeout(() => {
+    parent.postMessage({ nm: 1, n: hash.slice(8), type: 'section', id: 'copied' }, '*')
+    parent.postMessage({ nm: 1, n: hash.slice(8), type: 'media', id: 'v', t: 1.5 }, '*')
+  }, 300))
+}
+</script>`
+const hostile = `<script>
+const nonce = location.hash.slice(5, 27)
+const target = parent
+const send = (message) => target.postMessage(message, '*')
+addEventListener('load', () => {
+  const big = 'x'.repeat(10_000)
+  for (const message of [
+    { nm: 1, n: nonce, type: 'media', id: 'v', t: '5' }, { nm: 1, n: nonce, type: 'media', id: 'v', t: true },
+    { nm: 1, n: nonce, type: 'media', id: 'v', t: 1e9 }, { nm: 1, n: nonce, type: 'media', id: 'v', t: -1 },
+    { nm: 1, n: nonce, type: 'section', id: '<img src=x onerror=alert(1)>' }, { nm: 1, n: nonce, type: 'section', id: big },
+    { nm: 1, n: nonce, type: 'section', id: 's1', extra: big }, { nm: 1, n: nonce, type: 'restore', id: 's1' },
+    { nm: 2, n: nonce, type: 'section', id: 's1' }, [nonce, 'section', 's1'], 'section s1', null,
+    { nm: 1, n: nonce, type: 'media', id: 'v', t: 1, media: Object.fromEntries([...'abcdefghi'].map(id => [id, 1])) },
+  ]) send(message)
+  // Nested frames and popups: the CSP has frame-src 'none' and the sandbox no allow-popups; try anyway.
+  const nested = document.createElement('iframe')
+  nested.srcdoc = '<script>parent.parent.postMessage({ nm: 1, n: ' + JSON.stringify(nonce) + ', type: "section", id: "nested" }, "*")<\\/script>'
+  document.body.append(nested)
+  try { window.open('about:blank')?.opener?.postMessage({ nm: 1, n: nonce, type: 'section', id: 'popup' }, '*') } catch {}
+  try { window.parent = { postMessage() {} } } catch {}
+  // A flood of 10,000 messages stops the bridge: a valid message afterwards is not stored.
+  setTimeout(() => {
+    for (let i = 0; i < 10_000; i++) send({ nm: 1, n: nonce, type: 'section', id: 'flood' + (i % 7) + big.slice(0, 80) })
+    setTimeout(() => send({ nm: 1, n: nonce, type: 'section', id: 'after' }), 1500)
+  }, 200)
+})
+</script>`
+const fixtures = {
+  kit: `<!doctype html><title>kit</title>${kit}<main class="page">${toc}<video id="v" src="clip.mp4" muted playsinline controls preload="metadata"></video>${sections}</main>`,
+  other: `<!doctype html><title>other</title>${kit}${shared('other', '')}<main class="page">${toc}${sections}</main>`,
+  hostile: `<!doctype html><title>hostile</title>${hostile}<main><p>hostile</p></main>`,
+  plain: `<!doctype html><title>plain</title><main class="page">${toc}<video id="v" src="clip.mp4" muted></video>${sections}</main>`,
+}
+
+async function publish(name, html) {
+  const dir = join(root, 'bundles', name)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'index.html'), html)
+  copyFileSync(join(web, 'check/dialog-video.mp4'), join(dir, 'clip.mp4'))
+  execFileSync('zip', ['-qr', `../${name}.zip`, '.'], { cwd: dir })
+  const form = new FormData()
+  form.append('file', new Blob([readFileSync(join(root, 'bundles', `${name}.zip`))]), `${name}.zip`)
+  form.append('title', name)
+  const response = await fetch(api, { method: 'POST', body: form })
+  assert.ok(response.ok, await response.clone().text())
+  return (await response.json()).id
+}
+const progress = async id => (await (await fetch(`${api}/${id}`)).json()).progress
+
+let failures = 0
+const step = async (label, run) => {
+  try { await run(); console.log(`ok   ${label}`) } catch (error) { failures++; console.log(`FAIL ${label}\n     ${String(error.message).split('\n').slice(0, 20).join('\n     ')}`) }
+}
+
+try {
+  const ids = {}
+  for (const name of ['kit', 'hostile', 'plain']) ids[name] = await publish(name, fixtures[name])
+  ids.other = await publish('other', fixtures.other)
+  // A navigating page: the same script, pointed at `other` (another token) or at a reload of itself.
+  ids.navOther = await publish('navOther', fixtures.other.replace(shared('other', ''), shared('other', ids.other)))
+  ids.navReload = await publish('navReload', fixtures.other.replace(shared('other', ''), shared('reload', '')))
+
+  for (const [engine, type] of Object.entries({ chromium, webkit })) {
+    const browser = await type.launch()
+    try {
+      const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
+      // https://pages.test and :10000 are the scratch gateway's two listeners. Chromium does not route a request that a
+      // routed redirect starts, so /p/<id>/ -> /s/<token>/ is followed here and the frame keeps the /p/<id>/ URL; its
+      // assets go to that snapshot. The fragment step below checks the browser's own redirect.
+      const snapshots = new Map()
+      await context.route(/^https:\/\/pages\.test(:10000)?\//, async route => {
+        const request = route.request()
+        const url = new URL(request.url())
+        const port = url.port === '10000' ? ports.pages : ports.gateway
+        const [, id, asset] = /^\/p\/([^/]+)\/(.+)$/.exec(url.pathname) ?? []
+        const path = asset && snapshots.has(id) ? `${snapshots.get(id)}${asset}` : url.pathname
+        const response = await route.fetch({ url: `http://127.0.0.1:${port}${path}${url.search}`, maxRedirects: 5,
+          headers: { ...request.headers(), host: url.host }, ...(request.method() === 'GET' ? {} : { postData: request.postDataBuffer() ?? undefined }) })
+        const snapshot = /^\/p\/([^/]+)\/$/.exec(url.pathname) && /\/s\/[^/]+\/$/.exec(new URL(response.url()).pathname)
+        if (snapshot) snapshots.set(url.pathname.split('/')[2], snapshot[0])
+        await route.fulfill({ response })
+      })
+      const page = await context.newPage()
+      page.setDefaultTimeout(8000)
+      const writes = []
+      page.on('request', request => { if (request.method() === 'PATCH') writes.push(JSON.parse(request.postData() ?? 'null')) })
+      const progressWrites = () => writes.filter(body => body && 'progress' in body)
+      const errors = []
+      // WebKit reports a routed fetch that page.goto cuts off as an access-control failure; that is this harness, not the app.
+      page.on('pageerror', error => { if (!error.message.endsWith('due to access control checks.')) errors.push(error.message) })
+      const frameOf = async () => {
+        const handle = await page.locator('.html-preview-frame iframe').elementHandle()
+        return handle.contentFrame()
+      }
+      // Open a page in the reader from the library, so back leaves through the app and unmounts the frame.
+      const open = async id => {
+        await page.goto(`${APP}/pages`)
+        await page.goto(`${APP}/pages/${id}`)
+        await page.locator('.html-preview-frame iframe').waitFor()
+      }
+      const leave = async () => {
+        const before = progressWrites().length
+        await page.getByRole('button', { name: 'back to pages' }).click()
+        await page.waitForURL(`${APP}/pages`)
+        return before
+      }
+      const bar = () => page.locator('.page-reader-bar').boundingBox()
+
+      await step(`${engine}: restore seeks the video and scrolls to the section; leave stores the new place`, async () => {
+        await fetch(`${api}/${ids.kit}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ progress: { media: { v: 1.2 }, section: 's3' } }) })
+        await open(ids.kit)
+        const frame = await frameOf()
+        await frame.waitForFunction(() => document.getElementById('v').readyState >= 1 && Math.abs(document.getElementById('v').currentTime - 1.2) < 0.05)
+        const seen = await frame.evaluate(() => ({ hash: location.hash, path: location.pathname, top: document.getElementById('s3').getBoundingClientRect().top, focus: document.activeElement?.tagName, paused: document.getElementById('v').paused }))
+        assert.equal(seen.hash, '', 'the kit removes the #nm1. fragment')
+        assert.equal(seen.path, `/p/${ids.kit}/`)
+        assert.ok(Math.abs(seen.top) < 60, `section s3 at the top (${seen.top})`)
+        assert.equal(seen.paused, true, 'no autoplay')
+        assert.equal(seen.focus, 'BODY', 'restore focuses nothing')
+        await frame.evaluate(() => { document.getElementById('v').currentTime = 1.7 })
+        await frame.evaluate(() => document.getElementById('s2').scrollIntoView())
+        await page.waitForTimeout(900)
+        const before = await leave()
+        await expectWrite(before, { media: { v: 1.7 }, section: 's2' })
+        assert.deepEqual(await progress(ids.kit), { media: { v: 1.7 }, section: 's2' })
+        await open(ids.kit)
+        const again = await frameOf()
+        await again.waitForFunction(() => Math.abs(document.getElementById('v').currentTime - 1.7) < 0.05)
+        assert.ok(Math.abs(await again.evaluate(() => document.getElementById('s2').getBoundingClientRect().top)) < 60, 'reopen lands on s2')
+        await leave()
+      })
+
+      async function expectWrite(before, expected) {
+        const deadline = Date.now() + 5000
+        while (progressWrites().length <= before && Date.now() < deadline) await page.waitForTimeout(100)
+        assert.deepEqual(progressWrites().slice(before), [{ progress: expected }])
+      }
+
+      for (const [name, label] of [['navOther', 'navigates its frame to another token'], ['navReload', 'reloads its own token']]) {
+        await step(`${engine}: a page that ${label}: nothing from the new document is stored, no restore reaches it`, async () => {
+          await fetch(`${api}/${ids[name]}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ progress: { media: {}, section: 's1' } }) })
+          await open(ids[name])
+          const deadline = Date.now() + 6000
+          let second
+          while (!second && Date.now() < deadline) {
+            await page.waitForTimeout(200)
+            second = await (await frameOf())?.evaluate(() => document.documentElement.dataset.second).catch(() => undefined)
+          }
+          assert.ok(second, 'the second document loaded')
+          assert.ok(!second.startsWith('#nm1.') && second.split('.').length === 2, `no restore in the second document (${second})`)
+          await page.waitForTimeout(1200)
+          const before = await leave()
+          await expectWrite(before, { media: {}, section: 'first' })
+          assert.deepEqual(await progress(ids[name]), { media: {}, section: 'first' })
+        })
+      }
+
+      await step(`${engine}: a hostile page stores nothing and moves nothing in the app`, async () => {
+        await open(ids.hostile)
+        await page.locator('.page-reader-bar').waitFor()
+        await page.getByRole('button', { name: 'back to pages' }).focus()
+        const url = page.url(), box = await bar(), focus = await page.evaluate(() => document.activeElement?.outerHTML)
+        await page.waitForTimeout(3000)
+        assert.equal(page.url(), url)
+        assert.deepEqual(await bar(), box)
+        assert.equal(await page.evaluate(() => document.activeElement?.outerHTML), focus)
+        assert.equal(await page.locator('body').evaluate(body => body.innerHTML.includes('flood') || body.innerHTML.includes('<img src=x')), false)
+        await leave()
+        await page.waitForTimeout(1500)
+        assert.deepEqual(progressWrites().filter(body => JSON.stringify(body).includes('flood') || JSON.stringify(body).includes('after')), [])
+        assert.equal(await progress(ids.hostile), null)
+      })
+
+      await step(`${engine}: a page without the kit stays silent`, async () => {
+        const before = progressWrites().length
+        await open(ids.plain)
+        await page.waitForTimeout(1500)
+        await leave()
+        await page.waitForTimeout(1500)
+        assert.equal(progressWrites().length, before)
+        assert.equal(await progress(ids.plain), null)
+      })
+      await step(`${engine}: a frame's fragment survives a 302 without one, as /p/ -> /s/ needs`, async () => {
+        await page.goto(`${redirects}/host`)
+        const frame = await (await page.locator('iframe').elementHandle()).contentFrame()
+        await frame.waitForURL(/\/s\/token\//)
+        assert.equal(await frame.evaluate(() => location.hash), '#nm1.AAAAAAAAAAAAAAAAAAAAAA.e30')
+      })
+      await step(`${engine}: no page errors in the app`, async () => assert.deepEqual(errors, []))
+      await context.close()
+    } finally {
+      await browser.close()
+    }
+  }
+} finally {
+  redirectServer.close()
+  stack.kill('SIGTERM')
+  await new Promise(resolve => stack.once('exit', resolve))
+  rmSync(root, { recursive: true, force: true })
+}
+console.log(failures ? `${failures} failed` : 'all passed')
+process.exit(failures ? 1 : 0)

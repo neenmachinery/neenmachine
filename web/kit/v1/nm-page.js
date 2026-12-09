@@ -21,7 +21,12 @@
     if (video.readyState) video.currentTime = t
     else video.addEventListener('loadedmetadata', () => { video.currentTime = t }, { once: true })
   }
-  if (typeof saved?.section === 'string' && ID.test(saved.section)) document.getElementById(saved.section)?.scrollIntoView()
+  // After load: the browser settles its own scroll (the opening fragment) as loading completes.
+  const scrollTo = () => document.getElementById(saved.section)?.scrollIntoView({ behavior: 'instant' })
+  if (typeof saved?.section === 'string' && ID.test(saved.section)) {
+    if (document.readyState === 'complete') scrollTo()
+    else addEventListener('load', scrollTo, { once: true })
+  }
   for (const video of document.querySelectorAll('video[id]')) {
     if (!ID.test(video.id)) continue
     let last = 0
