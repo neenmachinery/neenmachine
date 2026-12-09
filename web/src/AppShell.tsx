@@ -9,9 +9,10 @@ import { store, stored } from './storage'
 import { closePopups, Combobox, composing, type ChoiceOption, expandedTrigger, focusLanding, Glyph, handledKey, holdsFocus, Icon, IconButton, type IconName, ignoreHotkey, LinkButton, ListRow, Popover, Tooltip, underModal, useDesktop, useFinderColumns } from './ui'
 
 // Where focus lands on a page: the first focusable element in the part the page marks `data-landing` once it is
-// ready (the board's canvas editor), else its heading, made focusable; null while the page has neither. Never a
-// loading skeleton's.
+// ready (the board's canvas editor), else its heading, made focusable; null while the page has neither, or while the
+// route pending skeleton hides it. Never a loading skeleton's.
 function pageLanding(region: HTMLElement) {
+  if (region.querySelector(':scope > .route-pending')) return null
   const page = 'main:not(.skeleton-page:has([role=status]))'
   const landing = region.querySelector<HTMLElement>(`${page} [data-landing][tabindex], ${page} [data-landing] [tabindex]`)
   if (landing) return landing

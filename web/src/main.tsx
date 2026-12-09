@@ -70,27 +70,36 @@ const router = createBrowserRouter([
   },
 ])
 
+// A slow hop shows its skeleton after a beat, then keeps it for a minimum so it does not read as a flicker.
 const pendingDelay = 150
+const pendingMin = 300
 
 function Layout() {
-  const { pathname } = useLocation()
+  const { pathname, search } = useLocation()
   const next = useNavigation().location
   const home = pathname === '/'
   const target = next && next.pathname !== pathname ? routes.find(({ path }) => matchPath(path, next.pathname)) : undefined
   // A fast or cached hop keeps the current page until the next one is ready; a slow one shows its skeleton after a beat.
   // The beat starts once per pending stretch: a newer navigation keeps the shown skeleton until the router is idle.
+  // Once shown, the skeleton stays at least `pendingMin`; past commit it stands for the page it hides.
   const navigating = target !== undefined
-  const [late, setLate] = useState(false)
+  const [shownAt, setShownAt] = useState<number>()
   useEffect(() => {
-    if (!navigating) return
-    const timer = setTimeout(() => setLate(true), pendingDelay)
-    return () => { clearTimeout(timer); setLate(false) }
-  }, [navigating])
+    if (navigating) {
+      if (shownAt !== undefined) return
+      const timer = setTimeout(() => setShownAt(performance.now()), pendingDelay)
+      return () => clearTimeout(timer)
+    }
+    if (shownAt === undefined) return
+    const timer = setTimeout(() => setShownAt(undefined), shownAt + pendingMin - performance.now())
+    return () => clearTimeout(timer)
+  }, [navigating, shownAt])
+  const shown = target ?? routes.find(({ path }) => matchPath(path, pathname))
   // Share Home's snapshot without keeping its request alive on other routes.
   const { data } = useQuery({ ...dashboardQuery, subscribed: home, select: (snapshot) => snapshot.revision })
   return <AppShell pages={nav} revision={home ? data : undefined}>
     <Outlet />
-    {late && next && target && <SkeletonPage pending name={target.name} shape={target.shape} search={next.search} />}
+    {shownAt !== undefined && shown && <SkeletonPage pending name={shown.name} shape={shown.shape} search={target ? next!.search : search} />}
   </AppShell>
 }
 

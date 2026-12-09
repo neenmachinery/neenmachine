@@ -75,18 +75,19 @@ try {
           const context = await browser.newContext({ viewport: { width, height: touch ? 844 : 900 }, hasTouch: touch, serviceWorkers: 'block' })
           context.setDefaultTimeout(5000)
           let slow = false
+          let delay = loader
           await context.route('**/api/**', async (route) => {
             const { pathname } = new URL(route.request().url())
             // The open board's presence is its only write.
             if (route.request().method() !== 'GET' && !pathname.startsWith(`/board/api/boards/${board}/presence`)) return route.abort()
             if (pathname === '/api/services') return route.fulfill({ json: services })
-            if (slow) await new Promise((resolve) => setTimeout(resolve, loader))
+            if (slow) await new Promise((resolve) => setTimeout(resolve, delay))
             return route.fulfill({ json: fixtures[pathname] ?? empty })
           })
           await context.route(published.url, (route) => route.fulfill({ contentType: 'text/html', body: '<p>focus page</p>' }))
           // A cold page chunk is what makes a route without a loader (the board editor) show the skeleton.
           await context.route('**/assets/*.js', async (route) => {
-            if (slow) await new Promise((resolve) => setTimeout(resolve, loader))
+            if (slow) await new Promise((resolve) => setTimeout(resolve, delay))
             return route.continue()
           })
           // The board's live stream: one snapshot, then open until the page leaves.
@@ -272,6 +273,20 @@ try {
               await page.locator('#site-nav a[href="/activity"]').evaluate((link) => link.click())
               await skeleton.waitFor()
               return focus()
+            }],
+            // The load ends while the skeleton keeps its minimum show time: the heading under it lands once it goes.
+            ['/ -> /activity', 'route commit inside the skeleton minimum, focus in the shell', touch ? /^shell button "go to a page or search" -> page h1 "activity"$/ : /^shell a "activity" -> page h1 "activity"$/, async () => {
+              await load('/')
+              slow = true
+              delay = 120
+              if (touch) await page.getByRole('button', { name: 'go to a page or search' }).focus()
+              else await page.locator('#site-nav').getByRole('link', { name: 'activity', exact: true }).focus()
+              await page.locator('#site-nav a[href="/activity"]').evaluate((link) => link.click())
+              await skeleton.waitFor()
+              await page.waitForURL('**/activity')
+              const during = await skeleton.count() ? await focus() : 'skeleton gone at commit'
+              await skeleton.waitFor({ state: 'detached' })
+              return `${during} -> ${await settle(/^page h1 "activity"$/)}`
             }],
             ['/activity <- /tasks', 'Back, no row to restore', /^page h1 "tasks" -> page h1 "activity" -> page h1 "tasks"$/, async () => {
               await load('/activity')
