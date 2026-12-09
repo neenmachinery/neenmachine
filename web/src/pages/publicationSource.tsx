@@ -89,7 +89,8 @@ function ArtifactSearch({ source, onSource }: { source?: Crumb; onSource: (sourc
   }, [query.errorUpdatedAt, query.isPaused, query.isFetching])
   const view = shown(field)
   const failed = field.status === 'failed'
-  const options: ChoiceOption[] = view.hits.map(({ id, name, path }) => ({ value: id, label: name, hint: path }))
+  // The hint shows the nearest folders; its title has the whole path.
+  const options: ChoiceOption[] = view.hits.map(({ id, name, path }) => ({ value: id, label: name, hint: path && <span title={path}>{ltr(path)}</span> }))
   if (view.more) options.push({ value: more, action: true, label: query.isFetchingNextPage ? 'loading more…' : view.moreError ? 'retry show more' : 'show more', hint: view.moreError })
   if (failed) options.push({ value: retry, action: true, label: 'retry files', hint: field.error })
   // Show more adds rows where it was: the first new row comes into view (a file row is taller than the action row).
@@ -158,7 +159,7 @@ const ltr = (text: string) => `\u2066${text}\u2069`
 const hitsOf = (data?: InfiniteData<Listing | null>): Results | undefined => data && {
   total: data.pages.at(-1)?.total ?? 0,
   hits: data.pages.flatMap(page => page?.items ?? []).map(({ id, name, folder_path = [] }) => ({
-    id, name, path: ltr(['artifacts', ...folder_path.map(folder => folder.name)].join(' › ')) })),
+    id, name, path: ['artifacts', ...folder_path.map(folder => folder.name)].join(' › ') })),
 }
 
 function FolderBrowser({ source, onSource }: { source?: Crumb; onSource: (source: Crumb) => void }) {

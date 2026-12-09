@@ -20,6 +20,10 @@ const file = (id, name) => ({
 const newest = [file('a1', 'emoji-launch.html'), file('a2', 'notes.html')]
 // 120 files named index.html in their own folders, as agents save bundles.
 const index = Array.from({ length: 120 }, (_, at) => ({ ...file(`i${at}`, 'index.html'), folder_path: [{ id: `f${at}`, name: `web-${at}` }] }))
+// Look-alikes as on the live host: index.html in deep folders that differ only in their last folder.
+const deep = ['scratch', 'mac-mini', 'neenmachine', 'ux-system', 'slice-11', 'matrix-runs', 'chromium-1440-light']
+const lookalike = ['matrix-failure-z0t889', 'matrix-failure-k2p441', 'matrix-failure-q9w113', null].map((last, at) =>
+  ({ ...file(`l${at}`, 'index.html'), folder_path: (last ? [...deep, last] : ['web-0']).map(name => ({ id: name, name })) }))
 const listing = (items, total = items.length) => ({ items, total, folders: [], path: [] })
 const slow = () => new Promise(resolve => setTimeout(resolve, 1200))
 
@@ -51,6 +55,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         await slow()
         if (q === 'down') return route.fulfill({ status: 500, json: { detail: 'down' } }).catch(() => {})
         const offset = Number(url.searchParams.get('offset')), limit = Number(url.searchParams.get('limit'))
+        if (q === 'index') return route.fulfill({ json: listing(lookalike) }).catch(() => {})
         if (q === 'index.html') return route.fulfill({ json: listing(index.slice(offset, offset + limit), index.length) }).catch(() => {})
         const named = newest.filter(item => item.name === q)
         return route.fulfill({ json: listing(q === 'harness-5' ? [file('h5', 'harness-5.html')] : named) }).catch(() => {})
@@ -64,11 +69,38 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     let input = dialog.getByRole('combobox', { name: 'artifact file', exact: true })
     // An open list hides the rest of the dialog from the accessibility tree, so the other controls are found by markup.
     const status = dialog.locator('.publication-picker [role=status]')
+    // M1: same-name files are told apart: each hint shows the end of its folder path (cut at its start), and its title
+    // has the whole path. The visible text is the hint's characters inside its row and the list.
+    const lookalikesDiffer = async width => {
+      await input.fill('index')
+      await dialog.getByText('4 files match.').waitFor()
+      const hints = await page.locator('.publication-files [role=option] .choice-hint').evaluateAll(hints => hints.map(hint => {
+        const boxes = [hint, hint.closest('[role=option]'), hint.closest('.choice-list')].map(box => box.getBoundingClientRect())
+        const left = Math.max(...boxes.map(box => box.left)), right = Math.min(...boxes.map(box => box.right))
+        const walker = document.createTreeWalker(hint, NodeFilter.SHOW_TEXT)
+        let text = ''
+        for (let node; (node = walker.nextNode());) for (let at = 0; at < node.length; at++) {
+          const range = document.createRange()
+          range.setStart(node, at)
+          range.setEnd(node, at + 1)
+          const box = range.getBoundingClientRect()
+          if (box.width && box.left + box.width / 2 > left && box.left + box.width / 2 < right) text += node.data[at]
+        }
+        return text
+      }))
+      assert.equal(new Set(hints).size, 4, `${width}: same-name files show different visible folder hints: ${JSON.stringify(hints)}`)
+      assert.ok(hints.slice(0, 3).every(hint => hint.includes('matrix-failure-')), `${width}: a deep hint shows its last folder`)
+      assert.equal(await page.locator('.publication-files [role=option] .choice-hint [title]').first().getAttribute('title'),
+        `artifacts › ${deep.join(' › ')} › matrix-failure-z0t889`, `${width}: the hint's title is the whole path`)
+      await input.press('Escape')
+    }
     await page.goto(base + '/pages')
     await page.getByText(/no published pages yet/).waitFor()
     await page.getByRole('button', { name: 'publish page', exact: true }).click()
     await dialog.getByRole('radio', { name: 'artifact' }).click()
     await dialog.getByText('2 files.').waitFor()
+    await input.click()
+    await lookalikesDiffer(1440)
 
     // N1: Enter while the typed query's results are still on the way picks nothing.
     await input.click()
@@ -268,6 +300,9 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     input = dialog.getByRole('combobox', { name: 'artifact file', exact: true })
     await page.goto(base + '/artifacts/a1')
     await openPublish()
+    await input.tap()
+    await lookalikesDiffer(390)
+    assert.equal(await input.inputValue(), 'emoji-launch.html')
     await input.tap()
     await page.getByRole('option', { name: /^notes\.html/ }).tap()
     await dialog.locator('.choice-popup').waitFor({ state: 'detached' }).catch(() => {})

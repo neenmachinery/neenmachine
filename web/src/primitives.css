@@ -106,7 +106,8 @@
 .choice-copy { flex-wrap: wrap; row-gap: 0; }
 /* `fit`: at least the trigger's width, wider only for a long label, up to 20rem; a longer label wraps, never cut. */
 .choice-popup[data-fit] { max-width: min(20rem, calc(100vw - 16px)); }
-.choice-hint { overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+/* At most its row's width: a nowrap hint is otherwise as wide as its text, so it never overflows itself and is never cut. */
+.choice-hint { max-width: 100%; overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .choice-empty { padding: 12px; color: var(--muted); }
 /* Combobox.Empty stays mounted as a live region; with no message it must take no space. */
 .choice-empty:empty { padding: 0; }
