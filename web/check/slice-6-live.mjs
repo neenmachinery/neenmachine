@@ -190,23 +190,9 @@ async function check(browser, width, colorScheme) {
     await page.clock.runFor(1)
     await started
     await page.clock.resume()
-    // Observe the first visible paint, even if WebKit dispatches a chunk outside interception.
-    const paint = page.evaluate(() => new Promise((resolve) => {
-      document.addEventListener('click', () => {
-        const start = performance.now()
-        const frame = () => {
-          const skeleton = document.querySelector('[data-shape="chat"]')
-          if (skeleton?.getBoundingClientRect().width) resolve(performance.now() - start)
-          else if (performance.now() - start < 1000) requestAnimationFrame(frame)
-          else resolve(Infinity)
-        }
-        requestAnimationFrame(frame)
-      }, { once: true, capture: true })
-    }))
     await page.keyboard.press('Enter')
+    // route-pending.mjs owns when the pending skeleton shows (after main.tsx's pendingDelay beat).
     await geometry('relay', 'chat')
-    const relayPaint = await paint
-    assert.ok(relayPaint < 100, `pending route painted in ${relayPaint} ms`)
     relayModule()
     await visible(page.getByRole('button', { name: 'conversations', exact: true }))
     await geometry('relay', 'chat')
@@ -281,7 +267,6 @@ async function check(browser, width, colorScheme) {
     }
     assert.deepEqual(violations, [], 'browser attempted an off-origin request or a write')
     assert.deepEqual(exceptions, [], 'uncaught browser error')
-    return relayPaint.toFixed(1)
   } finally {
     for (const entry of holds.values()) entry.release()
     await context.close()
@@ -294,7 +279,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
   try {
     for (const width of [390, 1440, 320]) for (const color of ['light', 'dark']) {
       const label = `${engine}/${width}/${color}`
-      try { console.log(`${label}: PASS; relay skeleton ${await check(browser, width, color)} ms; SW active`) }
+      try { await check(browser, width, color); console.log(`${label}: PASS; SW active`) }
       catch (error) { failures.push(label); console.error(`${label}: ${error.stack}`) }
     }
   } finally { await browser.close() }
