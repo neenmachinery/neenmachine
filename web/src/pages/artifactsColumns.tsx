@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { listingQuery } from './artifactsQuery'
-import { type KeyboardEvent, type ReactNode, useId, useLayoutEffect, useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router'
+import { type KeyboardEvent, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { Link, useLocation, useNavigate, useNavigationType } from 'react-router'
 import { Glyph, composing, listStep } from '../ui'
 import { size } from '../size'
 import { shortcuts } from '../shortcuts'
@@ -13,6 +13,10 @@ export const fileRow = (file: Artifact): Row => ({ id: file.id, file })
 export type FolderCommand = { folder: Crumb; mode: 'rename' | 'trash' }
 const finder = shortcuts['finder columns']
 const dragType = 'application/x-nm-artifact'
+// Each column's scroll per history entry and folder, so Back or Forward returns to it.
+const scrolls = new Map<string, number>()
+// True while the Finder puts focus back on its last column by script: that column keeps its scroll (restored on Back).
+let landing = false
 
 export function Columns({ listing, path, folder, selected, items, preview, more, overview, online, onFolderCommand, onFileTrash, onMove }: {
   listing: Listing; path: Crumb[]; folder: string; selected: string | null; items: Artifact[]; preview: ReactNode; more: ReactNode; overview: ReactNode; online: boolean;
@@ -31,14 +35,42 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
   const focus = useRef<number | null>(null)
   const last = crumbs.length - 1
 
+  // The strip ends at the last column and fills up to the side pane's least width. Past that it hides whole columns
+  // until the open folder's column can take the rest by narrowing to its least width; it never cuts a column.
+  function fit() {
+    const node = strip.current!
+    node.style.width = ''
+    node.style.removeProperty('--finder-open-w')
+    node.scrollLeft = node.scrollWidth
+    const cut = node.scrollWidth - node.clientWidth
+    if (cut <= 0) return
+    const open = node.lastElementChild!.clientWidth
+    const spare = open - parseFloat(getComputedStyle(node).getPropertyValue('--finder-least'))
+    let hidden = 0
+    for (const column of [...node.children].slice(0, -1) as HTMLElement[]) {
+      if (hidden + spare >= cut) break
+      hidden += column.offsetWidth
+    }
+    if (hidden < cut) node.style.setProperty('--finder-open-w', `${open - (cut - hidden)}px`)
+    else node.style.width = `${node.clientWidth - (hidden - cut)}px`
+    node.scrollLeft = hidden
+  }
+  useEffect(() => {
+    const observer = new ResizeObserver(fit)
+    observer.observe(strip.current!.parentElement!)
+    return () => observer.disconnect()
+  }, [])
+
   useLayoutEffect(() => {
-    if (strip.current) strip.current.scrollLeft = strip.current.scrollWidth
+    fit()
     if (focus.current !== null) {
       columns.current[Math.min(focus.current, last)]?.focus()
       focus.current = null
     } else if (document.activeElement === document.body && navigator.userActivation?.hasBeenActive) {
       // A file shown or a folder left (trashed from its menu): the last column holds the user's place.
+      landing = true
       columns.current[last]?.focus()
+      landing = false
     }
   }, [folder, selected, last, file])
 
@@ -63,7 +95,8 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
     if (finder.left.keys.includes(event.key) && !event.metaKey) {
       event.preventDefault()
       if (level < last || selected) go(pathTo(level), level > 0 ? level - 1 : 0)
-      else if (level > 0) go(pathTo(level - 1), Math.max(0, level - 2))
+      // Nothing selected in the open folder's column: its folder stays selected in the parent column.
+      else if (level > 0) columns.current[level - 1]?.focus()
     } else if (typeof next === 'number') {
       event.preventDefault()
       if (rows[next] && next !== at) open(level, rows[next])
@@ -71,9 +104,10 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
       event.preventDefault()
       if (level < last) columns.current[level + 1]?.focus()
       else go([...pathTo(level), row.folder], level + 1)
-    } else if (finder.preview.keys.includes(event.key) && !event.metaKey && row?.file) {
+    } else if (finder.preview.keys.includes(event.key) && !event.metaKey && row) {
+      // A folder has no preview; Space must not scroll the column either.
       event.preventDefault()
-      void navigate(`/artifacts/${encodeURIComponent(row.id)}`)
+      if (row.file) void navigate(`/artifacts/${encodeURIComponent(row.id)}`)
     } else if (online && finder.rename.keys.includes(event.key) && !event.metaKey && row?.folder) {
       event.preventDefault()
       onFolderCommand({ folder: row.folder, mode: 'rename' })
@@ -140,7 +174,7 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
 
 function Column({ folder, name, current, revision, selected, last, more, columnRef, onKeyDown, rowProps, over }: {
   folder: string; name: string; current?: Artifact[]; revision: Listing; selected: string | null; last: boolean; more: ReactNode;
-  columnRef: React.Ref<HTMLDivElement>; onKeyDown: (event: KeyboardEvent, rows: Row[], selected: string | null) => void;
+  columnRef: (node: HTMLDivElement | null) => void; onKeyDown: (event: KeyboardEvent, rows: Row[], selected: string | null) => void;
   rowProps: (row: Row) => React.HTMLAttributes<HTMLDivElement>; over: string | null
 }) {
   const id = useId()
@@ -151,17 +185,38 @@ function Column({ folder, name, current, revision, selected, last, more, columnR
   const rows = [...(listing?.folders ?? []).map(folderRow), ...(current ?? listing?.items ?? []).map(fileRow)]
   const active = rows.findIndex((row) => row.id === selected)
   const activeId = active >= 0 ? `${id}-${active}` : undefined
+  const box = useRef<HTMLDivElement>(null)
+  const { key } = useLocation()
+  const pop = useNavigationType() === 'POP'
+  // Back or Forward returns the column to its scroll for that entry. Otherwise a new selection (a deep link, a move
+  // from another column, its rows arriving) scrolls into view in this column only; the column keeps the user's own
+  // scroll while its selection stays.
+  const placed = useRef<{ key?: string; active?: string }>({})
   useLayoutEffect(() => {
+    const node = box.current
+    if (!node || !rows.length) return
+    const before = placed.current
+    placed.current = { key, active: activeId }
+    const saved = pop && before.key !== key ? scrolls.get(`${key} ${folder}`) : undefined
     const option = activeId && document.getElementById(activeId)
-    if (option && selected && option.parentElement === document.activeElement) option.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  }, [activeId, selected])
+    if (saved !== undefined) node.scrollTop = saved
+    else if (option && activeId !== before.active) {
+      const view = node.getBoundingClientRect(), row = option.getBoundingClientRect()
+      node.scrollTop += Math.min(0, row.top - view.top) || Math.max(0, row.bottom - view.bottom)
+    }
+  }, [key, activeId, rows.length > 0])
+  useLayoutEffect(() => {
+    const node = box.current!
+    return () => void scrolls.set(`${key} ${folder}`, node.scrollTop)
+  }, [key, folder])
   return (
     <div className="finder-col">
       {(!local && error) ? <p className="finder-note" role="alert">cannot load this folder.</p>
         : listing == null ? <p className="finder-note" role="status">{listing === null ? 'folder not found.' : 'loading…'}</p>
         : !rows.length && <p className="finder-note">empty folder</p>}
-      <div ref={columnRef} className="finder-rows" data-current={last || undefined} role="listbox" aria-label={name} aria-activedescendant={activeId} tabIndex={0}
-        onFocus={() => { if (activeId) document.getElementById(activeId)?.scrollIntoView({ block: 'nearest', inline: 'nearest' }) }}
+      <div ref={(node) => { box.current = node; columnRef(node) }} className="finder-rows" data-current={last || undefined} role="listbox" aria-label={name} aria-activedescendant={activeId} tabIndex={0}
+        // A key that moves focus here (Tab, an arrow) shows the selected row; a press keeps the rows under the pointer.
+        onFocus={(event) => { if (activeId && !landing && event.currentTarget.matches(':focus-visible')) document.getElementById(activeId)?.scrollIntoView({ block: 'nearest', inline: 'nearest' }) }}
         onKeyDown={(event) => onKeyDown(event, rows, selected)}>
         {rows.map((row, index) => {
           const name = row.folder ? row.folder.name : row.file.name

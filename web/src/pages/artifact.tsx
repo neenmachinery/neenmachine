@@ -6,7 +6,7 @@ import { Link, useNavigate, useParams } from 'react-router'
 import { ArtifactMeta, Preview } from '../ArtifactPreview'
 import { Dialog } from '../Dialog'
 import { notice } from '../notice'
-import { Glyph, ignoreHotkey, Menu, PageHeader, PageState } from '../ui'
+import { Glyph, ignoreHotkey, listStep, Menu, PageHeader, PageState } from '../ui'
 import { Crumbs, Curl } from './artifacts'
 import { failure, shellQuote } from './artifactCommands'
 import { Publication, canPublish } from './pagePublication'
@@ -155,7 +155,14 @@ export function FolderPicker({ start, run, unavailable }: {
       {!listing ? <p className="muted picker-note" role="status">loading…</p>
         : 'error' in listing ? <p className="form-error" role="alert">{listing.error}</p>
         : listing.folders.length === 0 ? <p className="muted picker-note">no folders inside.</p>
-        : <ul className="picker-list">{listing.folders.map((folder) => <li key={folder.id}>
+        : <ul className="picker-list" onKeyDown={(event) => {
+          // ↓ ↑ Home End move between the folders, as in a menu.
+          const buttons = [...event.currentTarget.querySelectorAll('button')]
+          const next = !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && listStep(event.key, buttons.indexOf(event.target as HTMLButtonElement), buttons.length)
+          if (typeof next !== 'number') return
+          event.preventDefault()
+          buttons[next].focus()
+        }}>{listing.folders.map((folder) => <li key={folder.id}>
           <button type="button" className="menu-row" disabled={busy} onClick={() => setAt(folder.id)}><Glyph name="folder" /><span className="menu-label">{folder.name}</span><Glyph name="chevron" /></button>
         </li>)}</ul>}
       <p className="form-error" role="alert">{error}</p>
