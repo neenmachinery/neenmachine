@@ -11,6 +11,9 @@
 import assert from 'node:assert/strict'
 import { chromium, webkit } from 'playwright'
 
+// Mirrors doublePress in src/onePress.ts, which node cannot import.
+const doublePress = 500
+
 const [base] = process.argv.slice(2)
 assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/)
 const file = (id, name) => ({
@@ -39,7 +42,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       return page
     }
     let published = []
-    const record = id => ({ id, title: id, url: `http://127.0.0.1:9/${id}/`, updated_at: '2026-12-01T00:00:00Z', size: 10, file_count: 1,
+    const record = id => ({ id, title: id, url: `http://127.0.0.1:9/${id}/`, updated_at: '2026-12-01T00:00:00Z', size: 10, file_count: 1, version: 1,
       subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null, last_opened_at: null, done_at: null, progress: null, series: null })
     const publishes = []
     const respond = async route => {
@@ -282,15 +285,18 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     await pressDuringEdit(dialog.locator('button[type=submit]'), 'click', click)
     await pressDuringEdit(dialog.locator('button[type=submit]'), 'double click', click, (target, options) => target.dblclick(options))
     for (const gap of [250, 600]) await pressDuringEdit(dialog.locator('button[type=submit]'), `two clicks ${gap} ms apart`, click, twice(click, gap))
-    // The keyboard acts on continue and publish page at once (no press to wait for).
+    // The keyboard acts on continue and publish page (no press to wait for), once past the double-press window of the
+    // write button that acted last.
     const submit = dialog.locator('button[type=submit]')
     for (const key of ['Space', 'Enter']) {
       await dialog.getByRole('button', { name: 'back', exact: true }).click()
       await submit.focus()
+      await page.waitForTimeout(doublePress + 100)
       await page.keyboard.press(key)
       await dialog.locator('input[name=title]').waitFor()
     }
     await submit.focus()
+    await page.waitForTimeout(doublePress + 100)
     await page.keyboard.press('Space')
     await page.waitForURL('**/pages/p2')
     assert.deepEqual(publishes, ['a2'], 'Space on publish page publishes once')
@@ -311,7 +317,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     await pressDuringEdit(dialog.locator('button[type=submit]'), 'tap', tap)
     for (const gap of [0, 150, 600]) await pressDuringEdit(dialog.locator('button[type=submit]'), `double tap ${gap} ms apart`, tap, twice(tap, gap))
     // m-5: on a phone publish page takes continue's place; the second tap of a quick double tap does not publish.
-    // Playwright adds ~50 ms per tap, so these gaps stay well inside the 500 ms double-press window (src/Dialog.tsx).
+    // Playwright adds ~50 ms per tap, so these gaps stay well inside the 500 ms double-press window (src/onePress.ts).
     for (const gap of [0, 100, 200]) {
       await dialog.getByRole('button', { name: 'back', exact: true }).tap()
       await twice(tap, gap)(dialog.locator('button[type=submit]'))
@@ -336,6 +342,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     await dialog.locator('.choice-popup').waitFor({ state: 'detached' }).catch(() => {})
     await dialog.getByRole('button', { name: 'continue', exact: true }).tap()
     await dialog.locator('button[type=submit]').focus()
+    await page.waitForTimeout(doublePress + 100)
     await page.keyboard.press('Enter')
     await page.waitForURL('**/pages/p4')
     assert.deepEqual(publishes, ['a2', 'a2', 'a2'], 'Enter on publish page publishes once')

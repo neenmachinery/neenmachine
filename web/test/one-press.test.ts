@@ -1,0 +1,105 @@
+import { afterEach, expect, test } from 'bun:test'
+import { actsOnOnePress } from '../src/onePress'
+
+// A press is a pointerdown on `on` at `at` ms, then (unless `on` is disabled or elsewhere) a pointerup and a click on
+// it. A key is a click with detail 0 and no pointerdown. An Enter is a keydown, then (unless prevented) the click it
+// makes: on the button, or from a field on the form's submit button (a). The rows count how many clicks act (reach
+// the button's own handlers). The fake DOM runs the window's capture listeners, as a browser does.
+type Listener = (event: object) => void
+type Target = { disabled: boolean; type: string; form: object | null; localName: string; contains: (node: unknown) => boolean }
+const windowListeners = new Map<string, Set<Listener>>()
+Object.defineProperty(globalThis, 'window', { configurable: true, value: {
+  addEventListener: (type: string, listener: Listener) => windowListeners.set(type, (windowListeners.get(type) ?? new Set()).add(listener)),
+  removeEventListener: (type: string, listener: Listener) => windowListeners.get(type)?.delete(listener),
+} })
+
+const form = {}
+function target(localName = 'button'): Target {
+  const node: Target = { disabled: false, type: 'submit', form, localName, contains: other => other === node }
+  return node
+}
+const cleanups: (() => void)[] = []
+afterEach(() => cleanups.splice(0).forEach(cleanup => cleanup()))
+
+type On = 'a' | 'b'
+type Step = {
+  down?: On | 'elsewhere'; up?: boolean; click?: On | 'elsewhere'; enter?: On | 'field'; repeat?: boolean; contextmenu?: boolean
+  at: number; detail?: number; disable?: boolean; enable?: boolean
+}
+const press = (on: On, at: number): Step => ({ down: on, up: true, click: on, at })
+const key = (on: On, at: number): Step => ({ click: on, at, detail: 0 })
+const enter = (on: On | 'field', at: number, repeat = false): Step => ({ enter: on, repeat, at })
+// A held Enter: the first keydown, then repeats from 500 ms every 30 ms to 1 s.
+const held = (on: On | 'field') => [enter(on, 1000), ...Array.from({ length: 17 }, (_, n) => enter(on, 1500 + n * 30, true))]
+
+// Event time only grows: each row starts long after the one before.
+let clock = 0
+function acts(steps: Step[]) {
+  clock += 100_000
+  const a = target()
+  const b = target()
+  for (const button of [a, b]) cleanups.push(actsOnOnePress(button as unknown as HTMLButtonElement)!)
+  const targets = { a, b, elsewhere: target(), field: target('input') }
+  const dispatch = (type: string, event: object) => { for (const listener of windowListeners.get(type) ?? []) listener(event) }
+  let count = 0
+  for (const step of steps) {
+    if (step.disable) a.disabled = true
+    if (step.enable) a.disabled = false
+    const timeStamp = clock + step.at
+    const noop = () => {}
+    if (step.down) dispatch('pointerdown', { target: targets[step.down], timeStamp, preventDefault: noop, stopPropagation: noop })
+    if (step.contextmenu) dispatch('contextmenu', { target: targets[step.down ?? 'elsewhere'], timeStamp })
+    if (step.up) dispatch('pointerup', { target: targets[step.down ?? 'elsewhere'], timeStamp })
+    let clicked = step.click && targets[step.click]
+    if (step.enter) {
+      let prevented = false
+      dispatch('keydown', { target: targets[step.enter], key: 'Enter', repeat: !!step.repeat, timeStamp, preventDefault: () => { prevented = true } })
+      if (prevented) continue
+      clicked = step.enter === 'field' ? a : targets[step.enter]
+    }
+    // A browser fires no click on a disabled button.
+    if (!clicked || clicked.disabled) continue
+    let stopped = false
+    dispatch('click', { target: clicked, detail: step.enter ? 0 : step.detail ?? 1, timeStamp, preventDefault: noop, stopImmediatePropagation: () => { stopped = true } })
+    if (!stopped && clicked !== targets.elsewhere) count += 1
+  }
+  return count
+}
+
+test.each<[string, Step[], number]>([
+  ['two presses 60 ms apart', [press('a', 1000), press('a', 1060)], 1],
+  ['two presses 299 ms apart', [press('a', 1000), press('a', 1299)], 1],
+  // A slow double click: macOS accepts up to 500 ms.
+  ['two presses 350 ms apart', [press('a', 1000), press('a', 1350)], 1],
+  ['two presses 450 ms apart', [press('a', 1000), press('a', 1450)], 1],
+  ['two presses 550 ms apart', [press('a', 1000), press('a', 1550)], 2],
+  // The first press changed what is under the pointer: a list refetched and another row's restore moved there.
+  ['a double press whose second press lands on another write button', [press('a', 1000), press('b', 1100)], 1],
+  ['a press that starts elsewhere', [{ down: 'elsewhere', click: 'a', at: 1000 }], 0],
+  ['a press elsewhere between two presses', [press('a', 1000), { down: 'elsewhere', at: 1100 }, press('a', 1200)], 2],
+  ['a press on the disabled button, then on the enabled one', [{ ...press('a', 1000), disable: true }, { ...press('a', 1100), enable: true }], 1],
+  // The button is enabled between the pointerdown and the click: the press began on a disabled button.
+  ['a press that begins on the disabled button and ends on the enabled one', [{ down: 'a', at: 1000, disable: true }, { up: true, click: 'a', at: 1100, enable: true }], 0],
+  // Enter pressed twice while the dialog closes, its focus still on a write button.
+  ['two keys 30 ms apart', [key('a', 1000), key('a', 1030)], 1],
+  ['two keys 150 ms apart', [key('a', 1000), key('a', 1150)], 1],
+  ['two keys 600 ms apart', [key('a', 1000), key('a', 1600)], 2],
+  ['a press, then a key on another write button 200 ms later', [press('a', 1000), key('b', 1200)], 1],
+  ['a press, a press elsewhere, then a key 200 ms later', [press('a', 1000), { down: 'elsewhere', at: 1100 }, key('a', 1200)], 1],
+  ['a key, then a press 200 ms later', [key('a', 1000), press('a', 1200)], 1],
+  // A held key repeats past the window: only its first keydown acts.
+  ['a held Enter on a write button', held('a'), 1],
+  // continue moved focus to the name field: the repeats would submit the form (publish page) once the window ends.
+  ['a held Enter on continue, then on the field of its form', [enter('a', 1000), ...held('field').slice(1)], 1],
+  ['a repeated Enter in a field of a form with a guarded submit', [enter('field', 1000, true)], 0],
+  ['two Enters in a field 600 ms apart', [enter('field', 1000), enter('field', 1600)], 2],
+  // Some assistive tech clicks with a detail but no pointerdown: it acts like a key, never swallowed for good.
+  ['a click with no pointerdown', [{ click: 'a', at: 1000 }], 1],
+  ['two clicks with no pointerdown 100 ms apart', [{ click: 'a', at: 1000 }, { click: 'a', at: 1100 }], 1],
+  ['a click with no pointerdown after a click elsewhere', [{ down: 'elsewhere', click: 'elsewhere', at: 1000 }, { click: 'a', at: 2000 }], 1],
+  // A pointerdown with no click: a right click (context menu), or a drag released off the window.
+  ['a click with no pointerdown after a context menu', [{ down: 'elsewhere', contextmenu: true, at: 1000 }, { click: 'a', at: 2000 }], 1],
+  ['a click with no pointerdown after a drag off the window', [{ down: 'elsewhere', up: true, at: 1000 }, { click: 'a', at: 2000 }], 1],
+])('%s', (_, steps, expected) => {
+  expect(acts(steps)).toBe(expected)
+})
