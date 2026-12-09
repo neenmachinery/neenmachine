@@ -12,8 +12,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from nm_core.manifest import LOOPBACK
-from nm_svc_agent.tools import MCP_PATH, TOOLS
-from nm_svc_agent.zeta_client import Rejected, Unavailable, probe, socket_path
 
 from .render import agent_plist
 
@@ -57,6 +55,8 @@ def private(path):
 
 
 def settings(port):
+    from nm_svc_agent.tools import MCP_PATH, TOOLS
+
     allow = json.dumps([f"nm__{name}" for name in TOOLS])
     deny = json.dumps(DENY)
     return {
@@ -75,6 +75,8 @@ def settings(port):
 
 
 def launch(executable, data, provider, model):
+    from nm_svc_agent.zeta_client import socket_path
+
     socket = socket_path(data)
     if len(os.fsencode(socket)) >= 104:
         raise ValueError("NM_DATA_DIR is too long for the agent Unix socket")
@@ -179,6 +181,8 @@ def install(repo, uv, installed):
 
 
 async def _hello(path, process):
+    from nm_svc_agent.zeta_client import probe
+
     async with asyncio.timeout(20):
         while process is None or process.poll() is None:
             if path.is_socket():
@@ -189,6 +193,8 @@ async def _hello(path, process):
 
 
 def ready(path, process=None):
+    from nm_svc_agent.zeta_client import Rejected, Unavailable
+
     try:
         asyncio.run(_hello(path, process))
     except Unavailable, Rejected, TimeoutError:
@@ -212,7 +218,7 @@ def scratch_check(executable, root, port, provider, model, replace):
             stderr=subprocess.DEVNULL,
         ) as process:
             try:
-                ready(socket_path(scratch), process)
+                ready(Path(args[3]), process)
             finally:
                 process.terminate()
                 try:
@@ -248,7 +254,7 @@ def activate(repo, uv, jobs, inspected, data, logs, port, replace):
         prepare_state(args, env, port, replace)
         content = agent_plist(NAME, args, repo, logs, env)
         jobs.up(NAME, path, state, content)
-        ready(socket_path(data))
+        ready(Path(args[3]))
     except OSError, ValueError, subprocess.SubprocessError:
         for p, contents in saved.items():
             if contents is None:
