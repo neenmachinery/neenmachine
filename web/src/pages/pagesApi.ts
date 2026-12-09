@@ -9,6 +9,8 @@ export type PublishedPage = {
   id: string; title: string; url: string; updated_at: string; size: number; file_count: number
   subtitle: string | null; kind: PageKind | null; tags: string[]; duration_sec: number | null; reading_time_min: number | null
   author: string | null; source_ticket: string | null; cover_url: string | null
+  // Reading state: when the reader last opened the page, and when it was marked done. Replace keeps both.
+  last_opened_at: string | null; done_at: string | null
 }
 export type SourceKind = 'artifact' | 'folder'
 
@@ -26,6 +28,7 @@ const isPage = (page: any): page is PublishedPage => typeof page?.id === 'string
   textOrNull(page.subtitle) && (page.kind === null || pageKinds.includes(page.kind)) &&
   Array.isArray(page.tags) && page.tags.every((tag: unknown) => typeof tag === 'string') &&
   countOrNull(page.duration_sec) && countOrNull(page.reading_time_min) && textOrNull(page.author) && textOrNull(page.source_ticket) &&
+  textOrNull(page.last_opened_at) && textOrNull(page.done_at) &&
   (page.cover_url === null || (typeof page.cover_url === 'string' && page.cover_url.startsWith(`${api}/pages/`)))
 
 // One malformed row (a newer server field, a bad cover path) drops that row, not the whole library.
@@ -52,4 +55,13 @@ export async function publishPage(source: PageSource, page?: PublishedPage): Pro
 
 export async function revokePage(page: PublishedPage) {
   if (await mutate('DELETE', `/pages/${encodeURIComponent(page.id)}`) !== null) throw new Error('revocation not confirmed.')
+}
+
+// One state change per request. It never changes updated_at, so the library order and the reader's frame stay.
+export type PageStateChange = { opened: true } | { done: boolean }
+
+export async function setPageState(page: PublishedPage, change: PageStateChange): Promise<PublishedPage> {
+  const result = await mutate('PATCH', `/pages/${encodeURIComponent(page.id)}`, change)
+  if (!isPage(result) || result.id !== page.id) throw new Error('unexpected response')
+  return result
 }

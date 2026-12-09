@@ -2,7 +2,7 @@ import { onlineManager, queryOptions, useMutation, useQuery, useQueryClient, typ
 import { isWriteRefusal, UnknownWrite } from '../api'
 import { ArtifactRefusal } from './artifactCommands'
 import { useArtifactsOnline } from './artifactsQuery'
-import { listPages, publishPage, revokePage, type PageSource, type PublishedPage } from './pagesApi'
+import { listPages, publishPage, revokePage, setPageState, type PageSource, type PageStateChange, type PublishedPage } from './pagesApi'
 
 const pages = queryOptions({
   queryKey: ['pages'],
@@ -77,3 +77,29 @@ export function pageWrites(client: QueryClient) {
 }
 
 export const usePageWrite = () => useMutation(pageWrites(useQueryClient()))
+
+const setPage = (client: QueryClient, id: string, update: (page: PublishedPage) => PublishedPage) =>
+  client.setQueryData(pages.queryKey, current => current?.map(page => page.id === id ? update(page) : page))
+
+// Reading state, shown at once. It keeps the page's place in the library (updated_at does not change). A failed write
+// puts the page back as it was, then reads the list again in case the server took it.
+export function usePageState() {
+  const client = useQueryClient()
+  return useMutation({
+    networkMode: 'always',
+    retry: false,
+    mutationFn: ({ page, change }: { page: PublishedPage; change: PageStateChange }) => setPageState(page, change),
+    onMutate: async ({ page, change }) => {
+      await client.cancelQueries(pages)
+      const before = client.getQueryData(pages.queryKey)?.find(row => row.id === page.id)
+      const now = new Date().toISOString()
+      setPage(client, page.id, row => ({ ...row, ...('opened' in change ? { last_opened_at: now } : { done_at: change.done ? now : null }) }))
+      return before
+    },
+    onSuccess: saved => setPage(client, saved.id, () => saved),
+    onError: (_error, { page }, before) => {
+      if (before) setPage(client, page.id, () => before)
+      void refresh(client)
+    },
+  })
+}

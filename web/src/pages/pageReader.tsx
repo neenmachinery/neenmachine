@@ -8,7 +8,7 @@ import { Button, Glyph, ignoreHotkey, Menu, PageState } from '../ui'
 import { copyText } from './artifactCommands'
 import { Publication, RevokePublication } from './pagePublication'
 import { type PublishedPage } from './pagesApi'
-import { pagesOffline, usePages, type LibraryState, type ReaderState } from './pagesQuery'
+import { pagesOffline, usePages, usePageState, type LibraryState, type ReaderState } from './pagesQuery'
 import './pageReader.css'
 
 // Where back goes: the library entry the reader was opened from (with its search), else the library, focusing this page's row.
@@ -47,6 +47,17 @@ export function Component() {
   // `reload page` mounts a new frame: the page loads again from the start.
   const [reloads, setReloads] = useState(0)
   const page = query.data?.find(page => page.id === id) ?? held
+  const pageState = usePageState()
+  // The page this reader recorded as opened: a reload, a replaced page, or a refetch is the same open.
+  const recorded = useRef('')
+
+  useEffect(() => {
+    if (!page || !online || recorded.current === id) return
+    recorded.current = id
+    // Reloading the reader again and again within a minute is still one open; a failed record stays silent.
+    if (page.last_opened_at && Date.now() - Date.parse(page.last_opened_at) < 60_000) return
+    pageState.mutate({ page, change: { opened: true } })
+  }, [id, page, online, pageState])
 
   useEffect(() => {
     // Keys pressed inside the page's frame never reach the app; shift+tab from the frame reaches the back control.
@@ -78,6 +89,9 @@ export function Component() {
           {!online && <span>{pagesOffline}</span>}</span>}>
         <button type="button" onClick={() => void copyText(page.url, 'cannot copy here. open this menu again and select the link under the actions.')}>copy link</button>
         <button type="button" onClick={() => setReloads(reloads => reloads + 1)}>reload page</button>
+        <button type="button" disabled={!online} onClick={() => pageState.mutate({ page, change: { done: !page.done_at } },
+          { onError: () => notice.error(page.done_at ? 'could not mark the page not done. try again.' : 'could not mark the page done. try again.') })}>
+          {page.done_at ? 'mark not done' : 'mark done'}</button>
         <button type="button" disabled={!online} onClick={open('replace')}>replace…</button>
         <button type="button" className="danger" disabled={!online} onClick={open('revoke')}>revoke…</button>
       </Menu>

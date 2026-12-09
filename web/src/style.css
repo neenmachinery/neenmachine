@@ -1419,11 +1419,28 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 /* The filter row: the kind and tags menus, one fixed row at every width (kept empty while loading). The trigger shows
    the active value; its name stays for screen readers. */
 /* 13rem fits a kind option with a three-digit count, so the list keeps its trigger's width. */
-.pages-filter-row { display: grid; grid-template-columns: repeat(2, minmax(0, 13rem)); gap: 8px; min-height: var(--target-pointer); }
+.pages-filter-row { display: grid; grid-template-columns: repeat(3, minmax(0, 13rem)); gap: 8px; min-height: var(--target-pointer); }
 .pages-filter-select .choice-trigger { width: 100%; }
 /* Filter chips (pages library, activity) show only the value; the active fill marks a set filter, and the name stays for screen readers. */
 :is(.pages-filter-select, .activity .filter-bar) .choice-trigger-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 :is(.pages-filter-select, .activity .filter-bar) .choice-value { flex: 1; text-align: start; }
+/* Continue: up to three pages being read, above the library. Same column widths as the card grid. */
+.pages-continue { padding: 4px var(--gutter) 16px; }
+.pages-continue h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
+.pages-continue ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(16.5rem, 1fr)); gap: 8px 20px; margin: 0; padding: 0; list-style: none; }
+.pages-continue a {
+  display: flex; align-items: center; gap: 10px; min-height: var(--target-pointer); padding: 6px 12px;
+  border: 1px solid var(--line-soft); border-radius: var(--radius-panel); color: inherit; text-decoration: none;
+}
+.pages-continue a .glyph { color: var(--muted); }
+.pages-continue .row-title { flex: 1; min-width: 0; font-weight: 500; }
+.pages-continue .page-meta { flex: none; }
+.pages-continue a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (hover: hover) { .pages-continue a:hover { border-color: var(--line-strong); background: var(--bg-hover); } }
+@media (pointer: coarse) { .pages-continue a { min-height: var(--target-coarse); } }
+/* Done: a check in the meta line of cards and rows. */
+.page-done { display: inline-flex; align-items: center; gap: 3px; }
+.page-done .glyph { width: 12px; height: 12px; color: var(--green); }
 /* The card grid: covers on the page background with the text under them, no box around each card. */
 .page-cards {
   display: grid; grid-template-columns: repeat(auto-fill, minmax(16.5rem, 1fr)); gap: 28px 20px;
@@ -1480,7 +1497,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .page-rows .row > .page-meta { flex-wrap: nowrap; padding-left: 12px; }
 @media (max-width: 700px) {
   /* A phone row keeps the title and the time; the glyph names the kind. */
-  .page-row-subtitle, .page-rows .page-meta > :not(:last-child) { display: none; }
+  .page-row-subtitle, .page-rows .page-meta > :not(:last-child, .page-done) { display: none; }
   /* The title is the row: it wraps instead of being cut. */
   .page-rows .row-title { white-space: normal; overflow-wrap: anywhere; }
   .page-rows .page-meta > :last-child::before { content: none; }

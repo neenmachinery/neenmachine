@@ -40,7 +40,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     }
     let published = []
     const record = id => ({ id, title: id, url: `http://127.0.0.1:9/${id}/`, updated_at: '2026-12-01T00:00:00Z', size: 10, file_count: 1,
-      subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null })
+      subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null, last_opened_at: null, done_at: null })
     const publishes = []
     const respond = async route => {
       const url = new URL(route.request().url())

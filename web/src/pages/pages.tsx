@@ -5,7 +5,7 @@ import { store, stored } from '../storage'
 import { Ago } from '../Time'
 import { useUrlSearch } from '../useUrlSearch'
 import { Button, focusLanding, Glyph, holdsFocus, ignoreHotkey, PageHeader, SearchField, Segmented, Select } from '../ui'
-import { type FilterChoice, pageFilters } from './pageFilters'
+import { continueShelf, type FilterChoice, pageFilters } from './pageFilters'
 import { Publication } from './pagePublication'
 import { keptPublication } from './publicationDraft'
 import { pageLink, type PublishedPage } from './pagesApi'
@@ -44,7 +44,8 @@ function Cover({ page }: { page: PublishedPage }) {
 
 function Meta({ page }: { page: PublishedPage }) {
   const time = length(page)
-  return <span className="page-meta">{page.kind && <span>{page.kind}</span>}{time && <span>{time}</span>}<Ago iso={page.updated_at} /></span>
+  return <span className="page-meta">{page.done_at && <span className="page-done"><Glyph name="done" />done</span>}
+    {page.kind && <span>{page.kind}</span>}{time && <span>{time}</span>}<Ago iso={page.updated_at} /></span>
 }
 
 // A library filter: the trigger shows the active value; options show counts, and those with no match are disabled.
@@ -77,9 +78,12 @@ export function Component() {
   const list = useRef<HTMLDivElement>(null)
   const { query, online } = usePages()
   const library = query.data ?? []
-  const { items, kind, tag, kinds, tagMenu } = pageFilters(library, { query: search, kind: params.get('kind') ?? '', tag: params.get('tag') ?? '' })
+  const filterParams = { query: search, kind: params.get('kind') ?? '', tag: params.get('tag') ?? '', status: params.get('status') ?? '' }
+  const { items, kind, tag, status, kinds, tagMenu, statusMenu } = pageFilters(library, filterParams)
 
-  const narrowed = !!(search.trim() || kind || tag)
+  const narrowed = !!(search.trim() || kind || tag || status)
+  // Continue shows on the whole library only: a search or filter result is the list itself.
+  const shelf = narrowed ? [] : continueShelf(library)
   const filter = (changes: Record<string, string>) => setParams(current => {
     const next = new URLSearchParams(current)
     for (const [name, value] of Object.entries(changes)) {
@@ -93,7 +97,7 @@ export function Component() {
     store(viewKey, next)
   }
   const showAll = () => {
-    filter({ q: '', kind: '', tag: '' })
+    filter({ q: '', kind: '', tag: '', status: '' })
     // The button goes away with the empty state; the search box is where the next query starts.
     list.current?.querySelector<HTMLInputElement>('input[type="search"]')?.focus()
   }
@@ -155,7 +159,7 @@ export function Component() {
   }
   // A new page the search or filters would hide clears them, so back from its reader shows its row.
   const published = (page: PublishedPage) => {
-    const shown = pageFilters([page, ...library], { query: search, kind: params.get('kind') ?? '', tag: params.get('tag') ?? '' }).items.some(item => item.id === page.id)
+    const shown = pageFilters([page, ...library], filterParams).items.some(item => item.id === page.id)
     openReader(page.id, shown ? here : location.pathname)
     return shown ? undefined : 'filters cleared to show it.'
   }
@@ -173,13 +177,23 @@ export function Component() {
             options={[{ value: 'cards', label: 'cards' }, { value: 'list', label: 'list' }]} />
         </div>}
         {/* One fixed row, kept while loading so the shelf does not jump down. */}
-        {(query.isPending || kinds.length > 0 || tagMenu.length > 0) && <div className="pages-filter-row">
+        {(query.isPending || kinds.length > 0 || tagMenu.length > 0 || statusMenu.length > 0) && <div className="pages-filter-row">
           {kinds.length > 0 && <LibraryFilter label="kind" value={kind} all="all kinds" choices={kinds} glyphs onChange={value => filter({ kind: value })} />}
           {tagMenu.length > 0 && <LibraryFilter label="tags" value={tag} all="all tags" choices={tagMenu} onChange={value => filter({ tag: value })} />}
+          {statusMenu.length > 0 && <LibraryFilter label="status" value={status} all="all statuses" choices={statusMenu} onChange={value => filter({ status: value })} />}
         </div>}
         {!online && <p className="muted" role="status">{pagesOffline}{query.data && ' showing saved results.'}</p>}
         {query.isError && <div className="pages-feedback" role="alert"><p>{query.data ? 'could not refresh pages. showing saved results.' : 'could not load pages.'}</p>{retry}</div>}
       </div>
+      {/* Not in the j/k order and no data-id: back from the reader focuses the page's row in the list below. */}
+      {!!shelf.length && <section className="pages-continue" aria-labelledby="pages-continue-title">
+        <h2 id="pages-continue-title">continue</h2>
+        <ul>{shelf.map(page => <li key={page.id}>
+          <Link to={pageLink(page.id)} onClick={event => read(event, page.id)}><Glyph name={page.kind ?? 'page'} />
+            <span className="row-title" title={page.title}>{page.title}</span>
+            <span className="page-meta">opened <Ago iso={page.last_opened_at!} /></span></Link>
+        </li>)}</ul>
+      </section>}
       {!!items.length && (view === 'cards'
         ? <ul className="page-cards">{items.map(page => <li key={page.id}>
           <Link {...open(page)} className="page-card">
