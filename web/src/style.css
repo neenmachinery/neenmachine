@@ -101,8 +101,6 @@
 body { margin: 0; overscroll-behavior: none; }
 ::selection { background: color-mix(in srgb, var(--accent) 24%, transparent); }
 :focus-visible:not([data-ui]) { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 4px; }
-/* The shell focuses a page's heading after navigation (for screen readers); WebKit would ring it as keyboard focus. */
-h1[tabindex="-1"]:focus-visible { outline: none; }
 a { color: inherit; text-underline-offset: .2em; }
 p, li { text-wrap: pretty; }
 code, kbd { font: .9em ui-monospace, 'SF Mono', Menlo, monospace; }

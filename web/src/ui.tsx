@@ -122,6 +122,16 @@ export const underModal = () => document.querySelector(modalSelector) !== null
 
 // An open list or menu marks its trigger expanded; a tooltip's trigger is marked open, not expanded.
 export const expandedTrigger = '[aria-haspopup][aria-expanded="true"]'
+// Focus that the app moves to a page's landing shows its ring only when the user's last input was a key: not after a
+// press or on load, where both engines would ring an element focused by script (WebKit after a link press as well).
+// main.tsx starts watching the input.
+let keyed = false
+export function watchInputKind() {
+  document.addEventListener('keydown', () => { keyed = true }, true)
+  document.addEventListener('pointerdown', () => { keyed = false }, true)
+}
+export const focusLanding = (landing: HTMLElement) => landing.focus({ preventScroll: true, focusVisible: keyed })
+
 // A dialog, list or menu holds focus while it is open; nothing that lands focus takes it from one.
 export const holdsFocus = () => underModal() || popupsOpen() || document.querySelector(expandedTrigger) !== null
 

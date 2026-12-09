@@ -233,7 +233,11 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       await form.waitFor({ state: 'hidden' })
       const row = list.getByRole('link', { name: new RegExp(`zzz-${mode}`) })
       await row.and(page.locator(':focus')).waitFor({ timeout: 2000 })
-      await page.waitForTimeout(300)
+      // The row scrolls into view after it takes focus: wait for it, then report where it is.
+      await page.waitForFunction((node) => {
+        const box = node.getBoundingClientRect(), view = node.closest('.list-column').getBoundingClientRect()
+        return box.top >= view.top && box.bottom <= view.bottom
+      }, await row.elementHandle(), { timeout: 2000 }).catch(() => {})
       const seen = await row.evaluate((node) => {
         const box = node.getBoundingClientRect(), view = node.closest('.list-column').getBoundingClientRect()
         return box.top >= view.top && box.bottom <= view.bottom ? 'in view' : `row ${Math.round(box.top)}-${Math.round(box.bottom)}, list ${Math.round(view.top)}-${Math.round(view.bottom)}`

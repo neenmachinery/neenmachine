@@ -269,6 +269,8 @@ uv run ruff format --check .
 uv run pytest
 ```
 
+a new web overlay kind must add a row to the overlay table in `web/check/overlay-palette.mjs` and name its rule: `palette` for a popup (Menu, Select, CheckMenu, Combobox, Popover): ⌘K closes it and opens the palette, the typed text goes to the palette, and one Escape closes only the palette with focus on the popup's opener; or `modal` for a Dialog or sheet: ⌘K opens no palette, the modal stays open with focus and typed text inside it, and one Escape closes it with focus on its opener.
+
 list core, platform, and each service in the root project's dependencies and workspace sources so `uv sync --locked` installs them into the repo `.venv`.
 
 ci runs on GitHub Actions on ubuntu only. open prs against `main`; never push directly to `main`.

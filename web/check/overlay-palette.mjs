@@ -1,0 +1,199 @@
+// After `bun run build`, run `node check/overlay-palette.mjs`. Starts and stops its own Vite preview.
+// One table of ⌘K over each open overlay, in Chromium and WebKit, desktop and phone where the overlay exists. Then the
+// dismiss layer's tap: a press on it, and the click that follows (WebKit's touch adjustment can send that click to the
+// nearest option), closes the list and never picks an option; a press on it with no click does not eat the next click.
+import assert from 'node:assert/strict'
+import { fileURLToPath } from 'node:url'
+import { chromium, webkit } from 'playwright'
+import { preview } from 'vite'
+
+const now = '2026-12-07T12:00:00Z'
+const empty = { items: [], next_cursor: null, has_more: false, total: 0, limit: 50, offset: 0, events: [], next: null }
+const project = { id: '1'.repeat(32), key: 'ZETA', name: 'overlay', description: '', archived: false, version: 1,
+  ticket_count: 1, open_ticket_count: 1, doc_count: 0, arc_count: 0, created_at: now, updated_at: now,
+  created_by: { name: 'overlay', login: null }, updated_by: { name: 'overlay', login: null } }
+const ticket = { id: '2'.repeat(32), key: 'ZETA-1', number: 1, title: 'overlay ticket', status: 'todo', priority: 'none', labels: [],
+  comment_count: 0, version: 1, created_at: now, updated_at: now, project: { id: project.id, key: project.key, name: project.name }, arc: null }
+const fixtures = {
+  '/api/services': { checked_at: now, revision: 'fixture', error: null, storage: null, services: [] },
+  '/activity/api/sources': {
+    sources: [{ name: 'github', status: 'failed', last_polled_at: now, last_success_at: null, error: 'fixture failure' },
+      ...['linear', 'neenmachine'].map((name) => ({ name, status: 'ok', last_polled_at: now, last_success_at: now, error: null }))],
+    // Over 100 kinds, so the kind Select is a Combobox with its own popup.
+    kinds: { github: Array.from({ length: 120 }, (_, index) => `kind_${index}`), linear: ['issue_created'], neenmachine: ['service_up'] },
+  },
+  '/activity/api/events': { next: null, events: [{ id: 1, source: 'neenmachine', kind: 'service_up', title: 'overlay event', url: null, scope: null, actor: null, occurred_at: now }] },
+  '/artifacts/api/files': { folders: [], path: [], items: [], total: 0 },
+  '/artifacts/api/limits': { max_bytes: 2_000_000 },
+  '/artifacts/api/pages': [],
+  '/tasks/api/projects': { ...empty, items: [project], total: 1 },
+  '/tasks/api/tickets': { items: [ticket], next_cursor: null, has_more: false },
+  '/tasks/api/changes': { items: [], next_cursor: 0, has_more: false, reset_required: false },
+  '/tasks/api/views': { ...empty, limit: 100 },
+}
+
+// The overlay table: one row per overlay kind. A new overlay kind adds one row here and names its rule:
+// - `palette` (a popup: Menu, Select, CheckMenu, Popover, Combobox): ⌘K closes the popup and opens the palette; the typed text is in
+//   the palette's input; one Escape closes only the palette, the popup stays closed, and focus is on the popup's opener.
+// - `modal` (a Dialog or sheet): ⌘K opens no palette; the modal stays open with focus inside it; the typed text goes to
+//   the modal's focused field or nowhere, never to the page; one Escape closes the modal, and focus is on its opener.
+// `opener` finds the control that opens the overlay, `overlay` the open overlay; `phone` and `desktop` limit the widths.
+const button = (name) => (page) => page.getByRole('button', { name, exact: true })
+const overlays = [
+  { kind: 'Menu', rule: 'palette', path: '/tasks', opener: (page) => page.locator('[data-task-view-trigger]'), overlay: (page) => page.getByRole('menu', { name: 'ticket views' }) },
+  { kind: 'Select', rule: 'palette', path: '/activity', opener: (page) => page.getByRole('combobox', { name: 'source all sources', exact: true }), overlay: (page) => page.locator('.choice-popup [role=listbox]'), desktop: true },
+  { kind: 'Combobox (Select over 100 options)', rule: 'palette', path: '/activity', opener: (page) => page.getByRole('combobox', { name: 'kind', exact: true }), overlay: (page) => page.locator('.choice-popup [role=listbox]'), desktop: true },
+  { kind: 'CheckMenu', rule: 'palette', path: '/tasks', opener: button('any status'), overlay: (page) => page.getByRole('menu', { name: 'filter by status' }), desktop: true },
+  { kind: 'Popover (failed source)', rule: 'palette', path: '/activity', opener: (page) => page.getByTitle('github poll failed'), overlay: (page) => page.getByRole('dialog', { name: 'github poll failed' }) },
+  { kind: 'Popover (new folder)', rule: 'palette', path: '/artifacts', opener: button('new folder'), overlay: (page) => page.getByRole('dialog', { name: 'new folder' }) },
+  { kind: 'Popover (upload with curl)', rule: 'palette', path: '/artifacts', opener: button('upload with curl'), overlay: (page) => page.getByRole('dialog', { name: 'upload with curl' }) },
+  { kind: 'Popover (? shortcuts)', rule: 'palette', path: '/activity', opener: button('keyboard shortcuts'), overlay: (page) => page.getByRole('dialog', { name: 'keyboard shortcuts' }), desktop: true },
+  { kind: 'Dialog (publish page)', rule: 'modal', path: '/pages', opener: button('publish page'), overlay: (page) => page.getByRole('dialog', { name: 'publish page' }) },
+  { kind: 'sheet (phone filters)', rule: 'modal', path: '/tasks', opener: (page) => page.getByRole('button', { name: /^filters/ }), overlay: (page) => page.locator('.dialog[data-open]'), phone: true },
+  { kind: 'sheet (phone menu)', rule: 'modal', path: '/activity', opener: button('open menu'), overlay: (page) => page.getByRole('dialog', { name: 'main' }), phone: true },
+]
+
+const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url)), preview: { host: '127.0.0.1', port: 0 } })
+const base = `http://127.0.0.1:${server.httpServer.address().port}`
+const results = []
+try {
+  for (const engine of [chromium, webkit]) {
+    const browser = await engine.launch()
+    try {
+      for (const width of [1440, 390]) {
+        const touch = width < 700
+        for (const row of overlays) {
+          if ((row.desktop && touch) || (row.phone && !touch)) continue
+          const context = await browser.newContext({ viewport: { width, height: touch ? 844 : 900 }, hasTouch: touch, serviceWorkers: 'block' })
+          context.setDefaultTimeout(5000)
+          await context.route('**/api/**', (route) => {
+            if (route.request().method() !== 'GET') return route.abort()
+            return route.fulfill({ json: fixtures[new URL(route.request().url()).pathname] ?? empty })
+          })
+          const page = await context.newPage()
+          const actual = await check(page, row).catch((error) => `error: ${error.message.split('\n')[0]}`)
+          results.push({ case: `${engine.name()} ${width}`, overlay: row.kind, rule: row.rule, actual, ok: actual === 'ok' })
+          await context.close()
+        }
+      }
+      // A real tap 2-6 px below the list: WebKit's touch adjustment moves its mouse events and click into the list.
+      // Chromium moves the whole tap, pointerdown included, onto the option: the layer never sees it, so no row there.
+      if (engine === webkit) for (const width of [1440, 390]) for (const below of [2, 4, 6]) {
+        const context = await browser.newContext({ viewport: { width, height: 900 }, hasTouch: true, isMobile: width < 700, serviceWorkers: 'block' })
+        await context.route('**/api/**', (route) => route.fulfill({ json: fixtures[new URL(route.request().url()).pathname] ?? empty }))
+        const page = await context.newPage()
+        const actual = await dismissTouch(page, below).catch((error) => `error: ${error.message.split('\n')[0]}`)
+        results.push({ case: `${engine.name()} ${width} touch`, overlay: 'Select dismiss layer', rule: `tap +${below}px`, actual, ok: actual === 'ok' })
+        await context.close()
+      }
+      for (const [rule, run] of [['cancelled press, then a click', cancelledPress], ['right-click, then Enter on a button', rightClickThenKey]]) {
+        const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
+        context.setDefaultTimeout(5000)
+        await context.route('**/api/**', (route) => route.fulfill({ json: fixtures[new URL(route.request().url()).pathname] ?? empty }))
+        const actual = await run(await context.newPage()).catch((error) => `error: ${error.message.split('\n')[0]}`)
+        results.push({ case: `${engine.name()} 1440`, overlay: 'Select dismiss layer', rule, actual, ok: actual === 'ok' })
+        await context.close()
+      }
+    } finally {
+      await browser.close()
+    }
+  }
+} finally {
+  console.table(results)
+  await server.close()
+}
+assert.deepEqual(results.filter(({ ok }) => !ok), [], '⌘K over an open overlay follows its rule')
+
+async function check(page, { rule, path, opener, overlay }) {
+  await page.goto(base + path)
+  const trigger = opener(page)
+  await trigger.click()
+  await overlay(page).waitFor()
+  const palette = page.locator('.dialog.palette')
+  const paletteInput = page.getByRole('combobox', { name: 'page or search text' })
+  await page.keyboard.press(await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta+k' : 'Control+k'))
+  const problems = []
+  if (rule === 'palette') {
+    await paletteInput.waitFor()
+    await page.keyboard.type('zq')
+    const typed = await paletteInput.inputValue()
+    if (typed !== 'zq') problems.push(`palette input "${typed}" (focus: ${await active(page)})`)
+    if (await overlay(page).isVisible()) problems.push('overlay still open under the palette')
+  } else {
+    await page.waitForTimeout(300)
+    if (await palette.count()) problems.push('palette opened')
+    await page.keyboard.type('zq')
+    if (!(await page.evaluate(() => !!document.activeElement?.closest('.dialog[data-open]')))) problems.push(`focus left the modal (${await active(page)})`)
+    const leaked = await page.evaluate(() => [...document.querySelectorAll('input, textarea')]
+      .filter((field) => field.value.includes('zq') && !field.closest('.dialog[data-open]')).length)
+    if (leaked) problems.push('typed text reached the page')
+  }
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(400)
+  if (await palette.count()) problems.push('palette still open after one Escape')
+  if (await overlay(page).count() && await overlay(page).isVisible()) problems.push('overlay open after one Escape')
+  if (!(await trigger.evaluate((node) => node === document.activeElement))) problems.push(`focus on ${await active(page)}, not the opener`)
+  return problems.join('; ') || 'ok'
+}
+
+// A tap a few px below the open list: nothing of it may reach the list, and no option is picked.
+async function dismissTouch(page, below) {
+  await page.goto(base + '/activity')
+  await page.getByRole('combobox', { name: 'source all sources', exact: true }).tap()
+  const popup = page.locator('.choice-popup')
+  await popup.locator('[role=listbox]').waitFor()
+  const box = await popup.boundingBox()
+  // Registered on the document, so it sees what passes the dismiss layer's window listener.
+  await page.evaluate(() => {
+    window.reached = []
+    for (const type of ['pointerdown', 'mousedown', 'mouseup', 'click']) document.addEventListener(type, (event) => {
+      if (event.target.closest?.('.choice-popup')) window.reached.push(`${type} on ${event.target.className}`)
+    }, true)
+  })
+  await page.touchscreen.tap(box.x + 20, box.y + box.height + below)
+  await page.waitForTimeout(400)
+  const problems = await page.evaluate(() => window.reached)
+  if (new URL(page.url()).searchParams.has('source')) problems.push(`picked ${new URL(page.url()).search}`)
+  // A Select keeps its closed list mounted, marked data-closed.
+  if (await page.locator('.choice-popup[data-open]').count()) problems.push('list still open')
+  return problems.join('; ') || 'ok'
+}
+
+// A press on the layer that ends with no click (a cancelled touch, a swipe), then the list closes by key: the user's
+// next click, within the tap's 1 s, still works.
+async function cancelledPress(page) {
+  await page.goto(base + '/activity')
+  await page.getByRole('combobox', { name: 'source all sources', exact: true }).click()
+  await page.locator('.choice-popup [role=listbox]').waitFor()
+  await page.locator('.choice-backdrop').evaluate((layer) => {
+    layer.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch', isPrimary: true }))
+    layer.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, pointerType: 'touch', isPrimary: true }))
+  })
+  await page.keyboard.press('Escape')
+  await page.locator('.choice-popup[data-open]').waitFor({ state: 'detached' })
+  await page.locator('#site-nav').getByRole('link', { name: 'pages', exact: true }).click()
+  return page.waitForURL('**/pages', { timeout: 500 }).then(() => 'ok', () => `click dropped, still at ${new URL(page.url()).pathname}`)
+}
+
+// A right-click on the layer (a press with no click), then a key activates a focused button within the tap's 1 s: the
+// key's click is the user's, not the tap's, so it works.
+async function rightClickThenKey(page) {
+  await page.goto(base + '/activity')
+  await page.getByRole('combobox', { name: 'source all sources', exact: true }).click()
+  const box = await page.locator('.choice-popup').boundingBox()
+  await page.mouse.click(box.x + 20, box.y + box.height + 40, { button: 'right' })
+  // WebKit keeps the list open after a right-click.
+  if (await page.locator('.choice-popup[data-open]').count()) await page.keyboard.press('Escape')
+  await page.locator('.choice-popup[data-open]').waitFor({ state: 'detached' })
+  await button('keyboard shortcuts')(page).focus()
+  await page.keyboard.press('Enter')
+  return page.getByRole('dialog', { name: 'keyboard shortcuts' }).waitFor({ timeout: 500 })
+    .then(() => 'ok', async () => `Enter dropped (focus on ${await active(page)})`)
+}
+
+function active(page) {
+  return page.evaluate(() => {
+    const el = document.activeElement
+    return el ? `${el.tagName.toLowerCase()} "${(el.getAttribute('aria-label') ?? el.textContent ?? '').trim().slice(0, 30)}"` : 'none'
+  })
+}

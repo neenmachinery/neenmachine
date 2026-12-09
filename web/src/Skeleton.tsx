@@ -1,5 +1,5 @@
 import { type ReactNode, useLayoutEffect, useRef } from 'react'
-import { PageHeader, useFinderColumns } from './ui'
+import { focusLanding, PageHeader, useFinderColumns } from './ui'
 import './skeleton.css'
 
 export type Shape = 'home' | 'list-detail' | 'finder' | 'chat' | 'tasks' | 'trash'
@@ -57,7 +57,7 @@ export function SkeletonPage({ name, shape, search, actions, pending, status = `
     const skeleton = main.current!
     const held = document.activeElement
     if (!pending || !held || skeleton.contains(held) || (held !== document.body && !skeleton.parentElement!.contains(held))) return
-    skeleton.querySelector('h1')!.focus({ preventScroll: true })
+    focusLanding(skeleton.querySelector('h1')!)
   }, [pending])
   return <main ref={main} className={`skeleton-page${pending ? ' route-pending' : ''}${shape === 'tasks' ? ' tasks' : shape === 'finder' ? ' artifacts' : ''}`}>
     <title>{`${name} · neenmachine`}</title>

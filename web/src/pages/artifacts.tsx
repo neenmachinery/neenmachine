@@ -329,14 +329,14 @@ function Browser() {
             <CopyButton text={`curl -F file=@path ${shellQuote(uploadUrl)}`} />
           </div>}
         </Popover>
-        <Popover key={data.folder} label="new folder" focus="new-folder-name" trigger={<button type="button" className="button ghost" title="new folder"><Glyph name="folder-plus" /><span className="label">new folder</span></button>}>
+        <Popover key={data.folder} label="new folder" initialFocusId="new-folder-name" trigger={<button type="button" className="button ghost" title="new folder"><Glyph name="folder-plus" /><span className="label">new folder</span></button>}>
           {(close) => <NewFolder disabled={!online || !shown} parent={data.folder} onCreated={(folder) => {
             // Focus goes to the new row (the list, or the folder's Finder column, until the row renders), not back to
             // this button; a search shows no folder rows, so it stays on the button.
             if (q) return close()
             focusRow.current = `folder-${folder.id}`
             close(() => document.querySelector<HTMLElement>(`.list-column a[data-id="folder-${folder.id}"]`)
-              ?? [...document.querySelectorAll<HTMLElement>('.list-column, .finder-rows')].at(-1) ?? null)
+              ?? document.querySelector<HTMLElement>('.list-column, .finder-rows[data-current]'))
             // A Finder column shows its focused row as the selected one; `state` keeps the path of a folder still loading.
             if (showColumns) setParams((next) => { const copy = new URLSearchParams(next); copy.set('id', `folder-${folder.id}`); return copy }, { replace: true, preventScrollReset: true, state })
           }} />}

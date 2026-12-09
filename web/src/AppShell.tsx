@@ -6,7 +6,7 @@ import { type intentPrefetch, useIntent } from './intentPrefetch'
 import { ariaKeys, caps, mac, type Shortcut, shortcuts } from './shortcuts'
 import { Toaster } from 'sonner'
 import { store, stored } from './storage'
-import { closePopups, Combobox, composing, type ChoiceOption, expandedTrigger, Glyph, handledKey, holdsFocus, Icon, IconButton, type IconName, ignoreHotkey, LinkButton, ListRow, Popover, Tooltip, underModal, useDesktop, useFinderColumns } from './ui'
+import { closePopups, Combobox, composing, type ChoiceOption, expandedTrigger, focusLanding, Glyph, handledKey, holdsFocus, Icon, IconButton, type IconName, ignoreHotkey, LinkButton, ListRow, Popover, Tooltip, underModal, useDesktop, useFinderColumns } from './ui'
 
 // Where focus lands on a page: the first focusable element in the part the page marks `data-landing` once it is
 // ready (the board's canvas editor), else its heading, made focusable; null while the page has neither. Never a
@@ -19,6 +19,9 @@ function pageLanding(region: HTMLElement) {
   if (heading && !heading.hasAttribute('tabindex')) heading.tabIndex = -1
   return heading
 }
+
+// A page still loading: a skeleton, a page marked busy, or a landing whose control has not mounted (the board's canvas).
+const pageLoading = '.skeleton-page:has([role=status]), main[aria-busy="true"], [data-landing]:not([tabindex]):not(:has([tabindex]))'
 
 // A drag handle on one edge of a resizable column (the sidebar, the preview panel). The width is the
 // root CSS variable `--<name>-width`, saved in localStorage; CSS clamps it and places the column.
@@ -148,13 +151,15 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
   const paletteReturn = () => {
     const opener = paletteOpener.current
     const target = opener instanceof HTMLElement && opener.isConnected && opener !== document.body ? opener : pageLanding(content.current!)
-    queueMicrotask(() => target?.focus({ preventScroll: true }))
+    queueMicrotask(() => { if (target) focusLanding(target) })
   }
   const brandIntent = useIntent(pages[0].observe)
   const links = [...pages, { path: agentUrl(location), name: 'agent', icon: 'agent' } as const]
   // The first load and each route change land focus on the page. Back/Forward to a page that restored its own focus
-  // (a list's selected row) keeps it. Until the user's first key or press, a later landing (the heading a query-backed
-  // page mounts, then the board's canvas) takes focus while it is still where the shell put it, or on the body.
+  // (a list's selected row) keeps it. A later landing (the heading a query-backed page mounts, then the board's canvas)
+  // takes focus while it is still where the shell put it, or on the body, until focus goes anywhere else (the user's
+  // Tab or press on a control, a dialog or a popup), or the user's first key or press once the page is ready. A key or
+  // press during the load that leaves focus on the body does not stop it.
   useLayoutEffect(() => {
     const changed = previousPath.current !== pathname
     previousPath.current = pathname
@@ -169,19 +174,23 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
       if (holdsFocus() || (now !== placed && now !== document.body)) return
       const landing = pageLanding(region)
       if (!landing || landing === now) return
-      landing.focus({ preventScroll: true })
       placed = landing
+      focusLanding(landing)
     }
     land()
     const observer = new MutationObserver(land)
     observer.observe(region, { childList: true, subtree: true })
+    const moved = (event: FocusEvent) => { if (event.target !== placed) stop() }
+    const acted = () => { if (!region.querySelector(pageLoading)) stop() }
     const stop = () => {
       observer.disconnect()
-      document.removeEventListener('pointerdown', stop, true)
-      document.removeEventListener('keydown', stop, true)
+      document.removeEventListener('focusin', moved, true)
+      document.removeEventListener('pointerdown', acted, true)
+      document.removeEventListener('keydown', acted, true)
     }
-    document.addEventListener('pointerdown', stop, true)
-    document.addEventListener('keydown', stop, true)
+    document.addEventListener('focusin', moved, true)
+    document.addEventListener('pointerdown', acted, true)
+    document.addEventListener('keydown', acted, true)
     return stop
   }, [key, navigation, pathname])
   // A route change or a resize across phone width closes the phone menu, so narrowing again does not reopen it.
