@@ -1,5 +1,5 @@
 import { useEffect, useReducer, useRef, useState } from 'react'
-import { abortTurn, AgentRefusal, type AgentEvent, type Approval, type Conversation, type Engine, type Message, readConversation, type Snapshot, type Tool, watchEvents } from './agentApi'
+import { abortTurn, AgentRefusal, connectionFailure, type AgentEvent, type Approval, type Conversation, type EngineStatus, type Message, readConversation, type Snapshot, type Tool, watchEvents } from './agentApi'
 
 type ThreadState = {
   conversation?: Conversation
@@ -72,7 +72,7 @@ function reduce(state: ThreadState, action: Action): ThreadState {
 }
 
 type ThreadSignals = {
-  engine: (engine: Engine) => void
+  engine: (status: EngineStatus) => void
   approval: (approval: Approval) => void
   reconnect: () => void
   changed: () => void
@@ -93,17 +93,24 @@ export function useAgentThread(id: string | null, signals: ThreadSignals) {
     const ctrl = new AbortController()
     let cursor: number | undefined
     let retry: ReturnType<typeof setTimeout>
+    let delay = 2_000
 
     async function connect(conversationId: string) {
+      let step: 'snapshot' | 'stream' = 'snapshot'
+      let openedAt = 0
       try {
         const snapshot = await readConversation(conversationId, ctrl.signal)
         if (ctrl.signal.aborted) return
         dispatch({ snapshot })
-        setLoadError('')
-        await watchEvents(conversationId, cursor ?? snapshot.last_event_id, ctrl.signal, () => setConnected(true), (eventId, event) => {
+        step = 'stream'
+        await watchEvents(conversationId, cursor ?? snapshot.last_event_id, ctrl.signal, () => {
+          openedAt = Date.now()
+          setLoadError('')
+          setConnected(true)
+        }, (eventId, event) => {
           cursor = eventId
           if (eventId > snapshot.last_event_id) {
-            if (event.type === 'status') latest.current.engine(event.engine)
+            if (event.type === 'status') latest.current.engine(event)
             if (event.type === 'approval' && event.approval.conversation_id === conversationId) latest.current.approval(event.approval)
             if (event.type === 'turn' || event.type === 'message' || event.type === 'approval') latest.current.changed()
           }
@@ -111,19 +118,16 @@ export function useAgentThread(id: string | null, signals: ThreadSignals) {
         })
       } catch (cause) {
         if (ctrl.signal.aborted) return
-        if (cause instanceof AgentRefusal && cause.code === 'not_found') {
-          setLoadError('conversation not found.')
-          setConnected(false)
-          return
-        }
-        setLoadError('cannot connect to this conversation. retrying…')
+        setLoadError(connectionFailure(step, cause))
+        setConnected(false)
+        if (cause instanceof AgentRefusal && cause.code === 'not_found') return
+        if (openedAt && Date.now() - openedAt >= 35_000) delay = 2_000
+        retry = setTimeout(() => {
+          latest.current.reconnect()
+          void connect(conversationId)
+        }, delay)
+        delay = Math.min(delay * 2, 30_000)
       }
-      if (ctrl.signal.aborted) return
-      setConnected(false)
-      retry = setTimeout(() => {
-        latest.current.reconnect()
-        void connect(conversationId)
-      }, 2_000)
     }
     void connect(id)
     return () => { ctrl.abort(); clearTimeout(retry) }

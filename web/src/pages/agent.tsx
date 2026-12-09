@@ -3,7 +3,7 @@ import { ListDetail } from '../ListDetail'
 import { Button, Input, PageHeader, StateMessage } from '../ui'
 import { selectRow, setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
 import { ApprovalCard } from './AgentApproval'
-import { AgentRefusal, type ConversationRow, createConversation, type Engine, listConversations, readEngine } from './agentApi'
+import { AgentRefusal, connectionFailure, type ConversationRow, createConversation, type Engine, type EngineStatus, listConversations, readEngine } from './agentApi'
 import { AgentThread, AgentTime } from './AgentThread'
 import { useAgentApprovals } from './useAgentApprovals'
 import { useAgentDrafts } from './useAgentDelivery'
@@ -18,6 +18,8 @@ export function Component() {
   const [list, setList] = useState<{ archived: boolean; q: string; rows: ConversationRow[] }>()
   const [listError, setListError] = useState('')
   const [engine, setEngine] = useState<Engine>()
+  const [statusError, setStatusError] = useState('')
+  const [auto, setAuto] = useState(false)
   const [checking, setChecking] = useState(false)
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState('')
@@ -28,13 +30,24 @@ export function Component() {
   const approvals = useAgentApprovals(changed)
   const drafts = useAgentDrafts()
 
+  function updateStatus({ engine, reason }: EngineStatus) {
+    setEngine(engine)
+    setStatusError(engine === 'ready' ? '' : connectionFailure('status', new Error(reason || `engine ${engine}`)))
+  }
+
   function check() {
     statusRead.current?.abort()
     const ctrl = new AbortController()
     statusRead.current = ctrl
     setChecking(true)
-    void readEngine(ctrl.signal).then((next) => { if (!ctrl.signal.aborted) setEngine(next) }, () => {
-      if (!ctrl.signal.aborted) setEngine('unavailable')
+    void readEngine(ctrl.signal).then((next) => {
+      if (ctrl.signal.aborted) return
+      setAuto(next.auto)
+      updateStatus(next)
+    }, (cause) => {
+      if (ctrl.signal.aborted) return
+      setEngine('unavailable')
+      setStatusError(connectionFailure('status', cause))
     }).finally(() => { if (!ctrl.signal.aborted) setChecking(false) })
   }
 
@@ -52,10 +65,11 @@ export function Component() {
 
   useEffect(() => {
     const ctrl = new AbortController()
-    setListError('')
     void listConversations(archived, q, ctrl.signal).then((rows) => {
-      if (!ctrl.signal.aborted) setList({ archived, q, rows })
-    }, () => { if (!ctrl.signal.aborted) setListError('cannot load conversations.') })
+      if (ctrl.signal.aborted) return
+      setList({ archived, q, rows })
+      setListError('')
+    }, (cause) => { if (!ctrl.signal.aborted) setListError(connectionFailure('list', cause)) })
     return () => ctrl.abort()
   }, [archived, q, version])
 
@@ -82,12 +96,14 @@ export function Component() {
   const rows = listed ? list.rows.map((row) => ({ ...row, unavailable, needsApproval: row.pending_approvals > 0
     || approvals.pending.some((approval) => approval.conversation_id === row.id) })) : []
   const thread = (threadId: string | null) => <AgentThread key={threadId} id={threadId} engine={engine} checking={checking}
-    approvals={approvals} drafts={drafts} check={check} setEngine={setEngine} changed={changed} onFirstSend={(resolved) => {
+    approvals={approvals} drafts={drafts} check={check} updateStatus={updateStatus} statusError={statusError} listError={listError} changed={changed} onFirstSend={(resolved) => {
       if (selection.current.id === null && !selection.current.archived) void setUrlParams({ id: resolved }, { push: true })
     }} />
 
   return <main className={`agent${id ? ' agent-selected' : ''}${archived ? ' agent-archived' : ''}`}>
     <PageHeader title="agent"><span className="agent-status" role="status">{unavailable ? 'agent unavailable' : engine ? '' : 'checking connection'}</span>
+      {auto && <span className="agent-status">auto-approve</span>}
+      {archived && !id && statusError && <span className="agent-error" role="status">{statusError}</span>}
       {unavailable && <Button busy={checking} onClick={check}>retry connection</Button>}
     </PageHeader>
     {!!(approvals.pending.length || approvals.readError || approvals.error) && <aside className="agent-tray" aria-labelledby="agent-tray-title">
