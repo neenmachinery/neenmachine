@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { Button, Input, StateMessage } from '../ui'
+import { Button, composing, Input, StateMessage } from '../ui'
 import { setUrlParams, useUrlParams } from '../urlParams'
 import { ApprovalCard, type Approvals } from './AgentApproval'
 import { AgentRefusal, type AuditEvent, type Conversation, type Engine, readAudit, readConversation, type Tool, updateConversation } from './agentApi'
@@ -189,10 +189,17 @@ export function AgentThread({ id, engine, checking, approvals, drafts, check, se
       </div>}
       <label className="sr-only" htmlFor={field}>message</label>
       <div className="agent-compose"><textarea id={field} className="input" ref={composer} rows={2} maxLength={8000}
-        placeholder="write a message" disabled={!ready} readOnly={!!draft.failed || draft.sending} value={draft.text} onChange={(event) => draft.edit(event.target.value)} />
+        placeholder="write a message" disabled={!ready} readOnly={!!draft.failed || draft.sending} value={draft.text} onChange={(event) => draft.edit(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || composing(event)
+            || window.matchMedia('(pointer: coarse)').matches) return
+          event.preventDefault()
+          if (!blocked && !draft.sending) event.currentTarget.form?.requestSubmit()
+        }} />
         {running ? <Button busy={thread.aborting} onClick={() => void thread.abort()}>abort</Button> :
           <Button type="submit" className="primary" disabled={blocked} busy={draft.sending}>send</Button>}
       </div>
+      <p className="agent-status agent-compose-hint">enter to send, shift+enter for a new line</p>
     </form>}
   </section>
 }
