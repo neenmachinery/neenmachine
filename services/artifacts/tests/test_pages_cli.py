@@ -16,7 +16,7 @@ import pytest
 import uvicorn
 from nm_core.manifest import LOOPBACK
 from nm_core.pages import isolation_headers
-from nm_svc_artifacts.app import app
+from nm_svc_artifacts.app import app, validate_note
 
 CLI = Path(__file__).resolve().parents[3] / "web/public/pages/cli"
 _loader = SourceFileLoader("nm_pages_cli", str(CLI))
@@ -518,3 +518,71 @@ def test_publish_defaults_the_title_to_the_html_title_then_the_raw_file_name(
     assert run(origin, tmp_path, "publish", str(page))["title"] == "Café notes"
     page.write_text("<!doctype html><p>hello</p>")
     assert run(origin, tmp_path, "publish", str(page))["title"] == "café notes"
+
+
+@pytest.mark.parametrize(
+    "note", ["fixed", "  padded  ", "", "   ", "x" * 500, "x" * 501, "a\nb", "a\u200bb"]
+)
+def test_note_rule_mirrors_the_server(note):
+    try:
+        validate_note(note)
+        server_ok = True
+    except ValueError:
+        server_ok = False
+    try:
+        cli.valid_note(note)
+        cli_ok = True
+    except cli.Failure:
+        cli_ok = False
+    assert cli_ok == server_ok
+
+
+def test_history_records_note_and_author_and_explains_conflicts(
+    origin, tmp_path, lesson
+):
+    def stderr(*args, code):
+        proc = subprocess.run(
+            [sys.executable, "-I", "-S", str(CLI), "--server", origin, *args],
+            env={**os.environ, "HOME": str(tmp_path), "no_proxy": "*"},
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert proc.returncode == code, proc.stdout + proc.stderr
+        return proc.stderr.strip()
+
+    page = run(origin, tmp_path, "publish", str(lesson))["id"]
+    (lesson / "notes.txt").write_text("extra")
+    run(
+        origin,
+        tmp_path,
+        "--as",
+        "math-tutor",
+        "update",
+        page,
+        str(lesson),
+        "-m",
+        "added notes",
+    )
+    [new, old] = run(origin, tmp_path, "history", page)
+    assert (new["version"], new["current"], new["note"], new["published_by"]) == (
+        2,
+        True,
+        "added notes",
+        "math-tutor",
+    )
+    assert (old["version"], old["current"]) == (1, False)
+
+    assert "fix: pick an earlier version" in stderr("restore", page, "2", code=4)
+    assert "fix: to remove the whole page" in stderr(
+        "delete-version", page, "2", code=4
+    )
+    assert "fix: run 'nm-pages history ID'" in stderr("restore", page, "9", code=3)
+    assert stderr("update", page, str(lesson), "-m", "a\nb", code=2).startswith(
+        "nm-pages: invalid note."
+    )
+
+    restored = run(origin, tmp_path, "restore", page, "1", "-m", "back")
+    assert (restored["id"], restored["version"], restored["file_count"]) == (page, 3, 5)
+    assert run(origin, tmp_path, "history", page)[0]["restored_from"] == 1

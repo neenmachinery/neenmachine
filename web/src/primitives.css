@@ -78,8 +78,10 @@
 .choice-popup > .choice-list {
   --choice-rows: calc(7.5 * var(--target-pointer) + 8px);
   box-sizing: border-box; max-height: min(var(--choice-rows), calc(var(--available-height) - 2px));
+}
+.choice-popup > .choice-list, .choice-menu {
   background: linear-gradient(var(--bg-pop), var(--bg-pop)) bottom / 100% 16px no-repeat local,
-    linear-gradient(transparent, color-mix(in srgb, var(--fg) 14%, transparent)) bottom / 100% 16px no-repeat scroll;
+    linear-gradient(transparent, color-mix(in srgb, var(--fg) 14%, transparent)) bottom / 100% 16px no-repeat scroll, var(--bg-pop);
 }
 .choice-option {
   box-sizing: border-box; display: flex; min-width: var(--target-pointer); min-height: var(--target-pointer); align-items: center;
@@ -123,9 +125,9 @@
 .choice-input-clear path { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
 .choice-input-group:has(.choice-input-clear) .choice-input { padding-right: calc(2 * var(--target-pointer)); }
 .choice-virtual { height: min(22.5rem, var(--available-height)); }
-.choice-menu { padding: 4px; }
-/* A note is text to read, not a list to scroll: a menu with one grows to the room it has, so nothing is cut at its edge. */
-.choice-menu:has(> .choice-menu-note) { max-height: var(--available-height); }
+/* A menu is a short set of commands, not a list to scroll: it grows to the room it has, so no row is cut at its edge.
+   Only a menu taller than that room scrolls, with the list's shade at its bottom edge while rows hide below. */
+.choice-menu { max-height: var(--available-height); padding: 4px; overscroll-behavior: contain; }
 .choice-menu-note { margin: 4px 0 0; padding: 6px 8px 4px; border-top: 1px solid var(--line-soft); color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .choice-menu-item { width: 100%; justify-content: space-between; border: 0; background: transparent; color: inherit; font: inherit; text-decoration: none; }
 .choice-menu-item.danger { color: var(--red); }
