@@ -29,7 +29,7 @@
   }
 
   const links = [...document.querySelectorAll('nav.toc a[href^="#"]')]
-    .map((link) => [link, document.getElementById(decodeURIComponent(link.hash.slice(1)))])
+    .map((link) => [link, document.getElementById(link.getAttribute('href').slice(1))])
     .filter(([, section]) => section)
   if (!links.length) return
   let queued = false
