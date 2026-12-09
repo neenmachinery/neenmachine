@@ -90,19 +90,19 @@ export function useAgentThread(id: string | null, signals: ThreadSignals) {
 
   useEffect(() => {
     if (!id) return
-    const ctrl = new AbortController()
+    let ctrl = new AbortController()
     let cursor: number | undefined
     let retry: ReturnType<typeof setTimeout>
     let delay = 2_000
 
-    async function connect(conversationId: string) {
+    async function connect(conversationId: string, signal: AbortSignal) {
       let step: 'snapshot' | 'stream' = 'snapshot'
       try {
-        const snapshot = await readConversation(conversationId, ctrl.signal)
-        if (ctrl.signal.aborted) return
+        const snapshot = await readConversation(conversationId, signal)
+        if (signal.aborted) return
         dispatch({ snapshot })
         step = 'stream'
-        await watchEvents(conversationId, cursor ?? snapshot.last_event_id, ctrl.signal, () => {
+        await watchEvents(conversationId, cursor ?? snapshot.last_event_id, signal, () => {
           delay = 2_000
           setLoadError('')
           setConnected(true)
@@ -116,19 +116,34 @@ export function useAgentThread(id: string | null, signals: ThreadSignals) {
           if (event.type !== 'approval' || event.approval.conversation_id === conversationId) dispatch({ eventId, event })
         })
       } catch (cause) {
-        if (ctrl.signal.aborted) return
+        if (signal.aborted) return
         setLoadError(connectionFailure(step, cause))
         setConnected(false)
         if (cause instanceof AgentRefusal && cause.code === 'not_found') return
         retry = setTimeout(() => {
           latest.current.reconnect()
-          void connect(conversationId)
+          void connect(conversationId, signal)
         }, delay)
         delay = Math.min(delay * 2, 30_000)
       }
     }
-    void connect(id)
-    return () => { ctrl.abort(); clearTimeout(retry) }
+    const stop = () => { ctrl.abort(); clearTimeout(retry) }
+    const resume = (event: PageTransitionEvent) => {
+      if (!event.persisted || !ctrl.signal.aborted) return
+      ctrl = new AbortController()
+      delay = 2_000
+      setConnected(false)
+      latest.current.reconnect()
+      void connect(id, ctrl.signal)
+    }
+    window.addEventListener('pagehide', stop)
+    window.addEventListener('pageshow', resume)
+    void connect(id, ctrl.signal)
+    return () => {
+      window.removeEventListener('pagehide', stop)
+      window.removeEventListener('pageshow', resume)
+      stop()
+    }
   }, [id])
 
   async function abort() {

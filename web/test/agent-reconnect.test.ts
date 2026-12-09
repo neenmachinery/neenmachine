@@ -80,3 +80,43 @@ test('a failed list request shows its step and message by the composer and is lo
     console.error = error
   }
 })
+
+test('a stream error after pagehide is not reported', async () => {
+  const { act, createElement } = await import('react')
+  const { createRoot } = await import('react-dom/client')
+  const { useAgentThread } = await import('../src/pages/useAgentThread')
+  const win = Object.assign(new EventTarget(), { HTMLIFrameElement: class {} })
+  const doc = Object.assign(new EventTarget(), { nodeType: 9, defaultView: win })
+  const container = Object.assign(new EventTarget(), { nodeType: 1, tagName: 'DIV', ownerDocument: doc })
+  const saved = { window: globalThis.window, IS_REACT_ACT_ENVIRONMENT: Reflect.get(globalThis, 'IS_REACT_ACT_ENVIRONMENT') }
+  const fetch = globalThis.fetch
+  const error = console.error
+  const logs: unknown[][] = []
+  let stream!: ReadableStreamDefaultController
+  const body = new ReadableStream({ start(controller) { stream = controller } })
+  globalThis.fetch = (async (url: string) => url.endsWith('/events')
+    ? new Response(body, { headers: { 'Content-Type': 'text/event-stream' } })
+    : Response.json({ ...row, last_event_id: 7, messages: [], approvals: [] })) as typeof fetch
+  Object.assign(globalThis, { window: win, IS_REACT_ACT_ENVIRONMENT: true })
+  const root = createRoot(container as unknown as Element)
+  let thread!: ReturnType<typeof useAgentThread>
+  function Page() {
+    thread = useAgentThread(row.id, { engine() {}, approval() {}, reconnect() {}, changed() {} })
+    return null
+  }
+  try {
+    await act(async () => root.render(createElement(Page)))
+    expect(thread.connected).toBe(true)
+    console.error = (...args) => { logs.push(args) }
+    await act(async () => {
+      win.dispatchEvent(new Event('pagehide'))
+      stream.error(new TypeError('Load failed'))
+    })
+    expect(logs).toEqual([])
+    expect(thread.loadError).toBe('')
+  } finally {
+    await act(async () => root.unmount())
+    Object.assign(globalThis, saved, { fetch })
+    console.error = error
+  }
+})
