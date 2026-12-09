@@ -14,6 +14,9 @@ export const focusInModal = () => !!document.activeElement?.closest(modalSelecto
 const mediaControls = 'audio[controls], video[controls]'
 const nativeStops = `${mediaControls}, details > summary:first-of-type, [contenteditable]:not([contenteditable="false"])`
 
+// A double press is two presses within the platform's default double-click time (500 ms on macOS and Windows).
+const doublePress = 500
+
 function tabOrder(node: HTMLElement) {
   return node.tabIndex > 0 ? node.tabIndex : Infinity
 }
@@ -74,6 +77,7 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
   busy = false, closeLabel = 'cancel', className = '', children }: Props) {
   const cancel = useRef<HTMLButtonElement>(null)
   const [closing, setClosing] = useState(false)
+  const insidePress = useRef(-Infinity)
   const afterClose = useRef<(() => void) | undefined>(undefined)
   const complete = (action?: () => void) => {
     afterClose.current = action
@@ -90,7 +94,8 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
     }} />
 
   return <Base.Root open={open && !closing} onOpenChange={(next, details) => {
-    if (busy) details.cancel()
+    // The second press of a double press inside can land on the backdrop when the first one shrank the dialog.
+    if (busy || details.reason === 'outside-press' && details.event.timeStamp - insidePress.current < doublePress) details.cancel()
     else if (!next) complete()
   }} onOpenChangeComplete={(next) => {
     if (next) return
@@ -104,6 +109,7 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
     <Base.Portal>
       <Base.Backdrop className="dialog-backdrop" />
       <Base.Popup className={`dialog ${className}`} aria-modal="true" aria-busy={busy || undefined} onKeyDown={containTab}
+        onPointerDown={(event) => { insidePress.current = event.timeStamp }}
         onFocus={(event) => {
           // Native media controls can consume keyboard events before they reach the popup.
           const popup = event.currentTarget
