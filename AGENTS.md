@@ -83,6 +83,8 @@ tests and checks that start Caddy use `nm_platform.scratch.scratch_gateway`: it 
 - rollback: from deploy, `git checkout --detach <previous-sha> && bin/nm up`. if rolling back removes a service, run `bin/nm down <name>` before changing revisions.
 - the artifacts rollback floor is the merge commit of the artifact trash release (PR #151); until it ships, the floor is `af58a0e`. never roll back below the floor: older code does not match the artifacts schema. forward-fix instead.
 - a rollback below the pages series release (NM-158) keeps existing pages, but the older code rejects a `page.json` with a `series` key: publishing or replacing such a bundle returns 422 until a forward-fix. this is not a floor.
+- a rollback below the pages versions release (NM-162) keeps every page and version row; the older code ignores them. a page it replaces loses its then-current version from history, and the versions of a page it revokes are deleted at the next forward startup. this is not a floor.
+- a rollback below the pages search release (NM-165) keeps the `page_text` table; the older code never reads or writes it, so search is gone until roll-forward, pages it publishes are not indexed, and rows of the snapshots it replaces or revokes stay behind. the next forward startup deletes those rows and indexes every page without rows, before the first request. this is not a floor.
 - the board rollback floor is `ce793a4` (board trash release). never roll back below it: older code does not accept the board trash schema. forward-fix instead.
 - stop: `bin/nm unexpose` resets the entire host's Serve configuration, removing the gateway, hosted Achilles, and pages mappings together. `bin/nm expose` restores all three from the same settings. use `bin/nm down` separately to stop neenmachine processes. neither exposure command starts or stops hosted Achilles.
 - after an approved exposure change, run `bin/nm doctor` from deploy. verify the gateway, hosted Achilles, and an approved published pages URL from a tailnet client; verify the pages upstream receives no Tailscale identity headers. testing reset and restoration interrupts all three endpoints and needs separate approval.
@@ -96,6 +98,8 @@ from deploy, restore only the affected database:
 1. choose `<name>.db` from a complete set and run `sqlite3 -readonly "$snapshot" 'PRAGMA integrity_check;'`; proceed only if it returns exactly `ok`.
 2. run `bin/nm down <name>` and confirm the service is stopped. move its old database and any `-wal`, `-shm`, or `-journal` files aside together so no old SQLite journal can be replayed against the restored database.
 3. copy the verified snapshot to `$NM_DATA_DIR/<name>/<name>.db` (default data root `~/.neenmachine/data`). run `bin/nm up <name>`, then verify health with `bin/nm status`.
+
+a restored `artifacts.db` can list page versions whose blobs were deleted after the backup; restoring such a version returns 409 and `bin/nm logs artifacts` names the missing blobs.
 
 ## artifacts
 
@@ -130,11 +134,17 @@ nm-pages init manim-lesson ./lesson   # or explainer, interactive, report
 nm-pages check ./lesson               # exit 0, or 1 with one line per problem
 nm-pages preview ./lesson             # http://127.0.0.1:10099/s/preview/
 nm-pages publish ./lesson [--title T] # prints the page id and stable url
-nm-pages update <page-id> ./lesson    # same id and url, new content
-nm-pages list | show <page-id> | delete <page-id>
+nm-pages update <page-id> ./lesson -m 'slowed the clip'  # same id and url; the note goes in the history
+nm-pages history <page-id>            # versions newest first: number, current (*), time, author, size, note
+nm-pages restore <page-id> <n> [-m N] # version n becomes current again as a new version
+nm-pages delete-version <page-id> <n> # delete one earlier version; the current one stays
+nm-pages list | show <page-id> | delete <page-id>  # delete revokes the page and every version
+nm-pages search <query> [--json]      # text and caption matches, best first
 ```
 
-the curl API below is the base contract. send these commands to the main app, not the pages origin. replace the host and id placeholders. multipart create stores the upload only in the page-owned snapshot; it does not create an artifact. replacement keeps the page `url` and replaces the whole tree. the publication API returns the stable link, not a snapshot token. the link opens on the separate pages origin after its Serve mapping is configured.
+writes send `--as NAME` (or `NM_PAGES_AUTHOR`) as `X-Neenmachine-Author`, the version's author; without it the server records the Serve login. `restore` sends the current version it just read as `if_current`, so a restore that races another write fails with 409 instead of making a new version.
+
+the curl API below is the base contract. send these commands to the main app, not the pages origin. replace the host and id placeholders. multipart create stores the upload only in the page-owned snapshot; it does not create an artifact. replacement keeps the page `url` and replaces the whole tree; the replaced tree stays in the page's history as an earlier version. the publication API returns the stable link, not a snapshot token. the link opens on the separate pages origin after its Serve mapping is configured.
 
 ```sh
 api='https://<machine>.<tailnet>.ts.net/artifacts/api'
@@ -145,16 +155,25 @@ curl -fsS -F file=@bundle.zip "$pages"
 curl -fsS --json '{"artifact_id":"<artifact-id>","title":"Report"}' "$pages/from-artifact"
 curl -fsS --json '{"folder_id":"<folder-id>","title":"Report"}' "$pages/from-folder"
 curl -fsS "$pages"
+curl -fsS -G --data-urlencode 'q=eigenvalue' "$pages"
 curl -fsS "$page"
-curl -fsS -X PUT -F file=@bundle.zip "$page"
-curl -fsS -X PUT --json '{"artifact_id":"<artifact-id>"}' "$page/from-artifact"
-curl -fsS -X PUT --json '{"folder_id":"<folder-id>"}' "$page/from-folder"
+curl -fsS -X PUT -F file=@bundle.zip -F note='slowed the clip' "$page"
+curl -fsS -X PUT --json '{"artifact_id":"<artifact-id>","note":"..."}' "$page/from-artifact"
+curl -fsS -X PUT --json '{"folder_id":"<folder-id>","note":"..."}' "$page/from-folder"
+curl -fsS "$page/versions"
+curl -fsS -o /dev/null -w '%{redirect_url}\n' "$page/versions/<n>/view"
+curl -fsS --json '{"note":"...","if_current":<n>}' "$page/versions/<n>/restore"
+curl -fsS -X DELETE "$page/versions/<n>"
 curl -fsS -X PATCH --json '{"done":true}' "$page"
 curl -fsS -X DELETE "$page"
 curl -fsS "$api/limits"
 ```
 
 `PATCH` sets reading state with exactly one key: `{"opened": true}` records an open (`last_opened_at`), `{"done": true|false}` sets or clears `done_at`, `{"progress": {"media": {"<id>": <seconds>}, "section": "<id>"|null}}` stores the reader's nm-bridge progress (rules under the kit below; anything else is 422). it never changes `updated_at`. replace keeps all three; delete removes them with the page.
+
+search: `GET pages?q=<text>` (at most 200 characters, else 422) returns at most 50 pages, best first, each with the usual facts plus `match`: `{"at": <seconds>|null, "snippet": [{"text": "...", "hit": true|false}, ...]}`. without `q`, or with a blank one, the list is unchanged. it searches the current version's title (ranked highest), subtitle, tags and series title, the text of `index.html` (not `<title>`, `<script>`, `<style>`, `<template>`, `<noscript>`; the first 2 MiB, at most 256 Ki characters), and the cues of its `.vtt` files (2 MiB together, at most 256 Ki characters); `at` is the start of the matched caption group, null for any other match. every word must match, and the last part of each word is a prefix (`eigenval` finds `eigenvalue`); FTS5 operators are plain text. there is no stemming (`eigenvalues` does not find `eigenvalue`), and CJK text is not split into words (`東京` finds `東京タワー`, `タワー` does not). the snippet is plain text; render it as text, never as HTML. the index is the `page_text` FTS5 table in `artifacts.db`, written in the same transaction as every current-version change; artifact previews are not indexed. startup removes rows of any snapshot that is not a page's current one and indexes every page without rows; a page whose text cannot be read is logged (`bin/nm logs artifacts`) and retried at the next start. to rebuild it, run `bin/nm down artifacts`, `sqlite3 "$NM_DATA_DIR/artifacts/artifacts.db" 'DROP TABLE page_text;'` (default data root `~/.neenmachine/data`), then `bin/nm up artifacts`: startup creates the table again and indexes every page.
+
+versions: each create, replace, and restore makes the page's next version (1, 2, 3, ..., never reused); page facts carry the current `version`. a version holds its tree, page.json metadata, title, the optional `note` (1 to 500 characters, no control characters), and `published_by` (the `X-Neenmachine-Author` header, else the Serve login). `GET versions` lists them newest first, without tokens. `view` redirects (302, `no-store`) to that version on the pages origin; only the current version opens through `/p/<id>/`, and a reader's old token stops working when its version stops being current. `restore` copies an earlier version as a new current version: title, metadata, and series move with it, reading state stays; `if_current` makes it 409 when the page changed since; it is 409 for the current version or a version with missing blobs. `DELETE versions/<n>` deletes one earlier version and frees blobs nothing else uses (409 for the current version; revoke the page instead). each page keeps its newest 20 versions (`KEEP_VERSIONS`), current included; the next replace or restore deletes older ones, and the current version is never pruned. the only other deletions are `DELETE versions/<n>` and revoke, which deletes the page and every version.
 
 artifacts startup requires `NM_PAGES_ORIGIN=https://<machine>.<tailnet>.ts.net:10000` with no trailing slash. publish a built ZIP or folder with `index.html` at its root; a standalone `.html` or `.htm` becomes `index.html`. use relative asset paths. authored `<base>`, root-absolute paths (except the kit below), server router fallback, and direct relative classic or module workers are unsupported. do not use external APIs, forms, frames, popups (`target="_blank"` links do nothing), or persistent storage. limits: one file (and the uploaded ZIP) at most 100 MiB, one bundle at most 250 MiB, at most 2,000 files. only script and stylesheet loads from jsdelivr, unpkg, cdnjs, and esm.sh are allowed outside the pages origin.
 

@@ -609,6 +609,7 @@ def test_page_json_metadata_cover_and_replace(artifacts):
         "updated_at": plain.json()["updated_at"],
         "size": 5,
         "file_count": 1,
+        "version": 3,
     }
     assert client.get(f"{_PAGES}/{id}/cover").status_code == 404
     assert client.get(f"{_PAGES}/missing/cover").status_code == 404
@@ -780,6 +781,7 @@ def test_multipart_publication_replaces_and_revokes(artifacts):
         "last_opened_at": None,
         "done_at": None,
         "progress": None,
+        "version": 1,
         **_NO_METADATA,
     }
     assert token not in response.text
@@ -800,6 +802,7 @@ def test_multipart_publication_replaces_and_revokes(artifacts):
         "updated_at": response.json()["updated_at"],
         "size": 8,
         "file_count": 2,
+        "version": 3,
     }
     assert snapshot_bytes(root, next_token) == {}
     assert snapshot_bytes(root, new_token) == {
@@ -945,12 +948,14 @@ def test_concurrent_replacements_serialize_through_api(artifacts):
     url = f"{_PAGES}/{id}"
     old = page_token(root, id)
     with closing(sqlite3.connect(root.parent / "artifacts.db")) as db:
+        (old_id,) = db.execute(
+            "SELECT current_snapshot_id FROM pages WHERE id = ?", (id,)
+        ).fetchone()
         db.executescript("""
-            CREATE TABLE replacements (old_token TEXT, new_token TEXT);
-            CREATE TRIGGER audit AFTER UPDATE ON pages BEGIN
-                INSERT INTO replacements (old_token, new_token) VALUES (
-                    (SELECT token FROM page_snapshots WHERE id = OLD.current_snapshot_id),
-                    (SELECT token FROM page_snapshots WHERE id = NEW.current_snapshot_id));
+            CREATE TABLE replacements (old_id TEXT, new_id TEXT);
+            CREATE TRIGGER audit AFTER UPDATE OF current_snapshot_id ON pages BEGIN
+                INSERT INTO replacements (old_id, new_id)
+                VALUES (OLD.current_snapshot_id, NEW.current_snapshot_id);
             END;
         """)
     barrier = Barrier(2, timeout=5)
@@ -976,12 +981,17 @@ def test_concurrent_replacements_serialize_through_api(artifacts):
     assert results == [1, 2]
     with closing(sqlite3.connect(root.parent / "artifacts.db")) as db:
         (before, middle), (after, final) = db.execute(
-            "SELECT old_token, new_token FROM replacements ORDER BY rowid"
+            "SELECT old_id, new_id FROM replacements ORDER BY rowid"
         ).fetchall()
-    assert before == old and middle == after and len({old, middle, final}) == 3
-    assert page_token(root, id) == final
-    assert snapshot_bytes(root, old) == snapshot_bytes(root, middle) == {}
-    assert snapshot_bytes(root, final) in (
+    assert before == old_id and middle == after and len({old_id, middle, final}) == 3
+    # Both earlier versions stay in history, but the token a reader had no longer opens.
+    assert [v["current"] for v in client.get(f"{url}/versions").json()] == [
+        True,
+        False,
+        False,
+    ]
+    assert snapshot_bytes(root, old) == {}
+    assert snapshot_bytes(root, page_token(root, id)) in (
         {"index.html": b"first"},
         {"index.html": b"second", "app.js": b"js"},
     )

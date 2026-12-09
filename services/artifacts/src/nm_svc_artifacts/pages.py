@@ -1,6 +1,7 @@
 """Build immutable capability snapshots on the artifacts storage worker."""
 
 import json
+import logging
 import re
 import secrets
 import stat
@@ -30,9 +31,32 @@ from .page_manifest import (
     parse_manifest,
     raster_type,
 )
+from .page_text import (
+    END,
+    MARK,
+    MAX_READ_BYTES,
+    captions,
+    clean,
+    html_text,
+    match_query,
+    snippet_parts,
+)
 from .presentation import is_html, mime_type
 from .storage import PAGE_METADATA_COLUMNS, PAGE_STATE_COLUMNS, Storage, _created_at
 
+# Startup numbers every unnumbered current snapshot first, so this matches only the versions a
+# revoke by the previous release left behind. page_id IS NOT NULL keeps every snapshot that was
+# never a version (previews, unnumbered); the last two clauses keep current and preview snapshots.
+ORPHAN_VERSIONS = """
+    SELECT s.id FROM page_snapshots s
+    WHERE s.page_id IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.id = s.page_id)
+      AND s.id NOT IN (SELECT current_snapshot_id FROM pages WHERE current_snapshot_id IS NOT NULL)
+      AND NOT EXISTS (SELECT 1 FROM artifact_previews a WHERE a.snapshot_id = s.id)
+"""
+
+_LOG = logging.getLogger(__name__)
+SEARCH_LIMIT = 50
 MAX_ARCHIVE_BYTES = MAX_ASSET_BYTES = 100 * 1024**2
 MAX_SNAPSHOT_BYTES = 250 * 1024**2
 MAX_FILES = 2000
@@ -63,6 +87,14 @@ class PageNotFound(Exception):
 
 
 class PublicationCancelled(Exception):
+    pass
+
+
+class VersionNotFound(Exception):
+    pass
+
+
+class VersionConflict(Exception):
     pass
 
 
@@ -178,7 +210,7 @@ def _read_asset(file: BinaryIO, size: int, html: bool, target: BinaryIO | None =
 
 _PAGE_FACTS = f"""
     SELECT p.id, p.title, p.created_at, p.updated_at, p.last_opened_at, p.done_at,
-           p.progress_json,
+           p.progress_json, s.version,
            SUM(a.size) AS size, COUNT(*) AS file_count,
            {", ".join(f"s.{column}" for column in PAGE_METADATA_COLUMNS)},
            (SELECT c.sha256 FROM page_assets c
@@ -237,7 +269,152 @@ class PagePublisher:
             (id, preview.id),
         )
 
-    def create(self, source, title, cancelled=None):
+    def reconcile_versions(self):
+        """Number current snapshots the previous release wrote, then sweep its revoke orphans."""
+        db = self.storage.db
+        with self.storage.write_blobs() as affected:
+            db.execute("""
+                UPDATE pages SET last_version = max(coalesce(last_version, 0), coalesce(
+                    (SELECT max(version) FROM page_snapshots WHERE page_id = pages.id), 0))
+            """)
+            for page in db.execute("""
+                SELECT p.id, p.title, p.current_snapshot_id FROM pages p
+                JOIN page_snapshots s ON s.id = p.current_snapshot_id WHERE s.page_id IS NULL
+            """).fetchall():
+                self._number(page["id"], page["current_snapshot_id"], page["title"])
+            for (id,) in db.execute(ORPHAN_VERSIONS).fetchall():
+                self.storage.remove_snapshot(id, affected)
+
+    def sync_page_text(self):
+        """Make the search text exactly the current snapshots' text, after a rollback or reset."""
+        db = self.storage.db
+        with transaction(db, write=True):
+            db.execute("""DELETE FROM page_text WHERE snapshot_id NOT IN
+                          (SELECT current_snapshot_id FROM pages)""")
+            missing = db.execute("""
+                SELECT id, current_snapshot_id FROM pages WHERE current_snapshot_id IN (
+                    SELECT current_snapshot_id FROM pages
+                    EXCEPT SELECT snapshot_id FROM page_text WHERE at IS NULL)
+            """).fetchall()
+            for page in missing:
+                db.execute("SAVEPOINT page_text")
+                try:
+                    self._index(page["current_snapshot_id"])
+                    db.execute("RELEASE page_text")
+                except Exception:  # noqa: BLE001 - derived text never stops startup; retried next start
+                    db.execute("ROLLBACK TO page_text")
+                    db.execute("RELEASE page_text")
+                    _LOG.exception("Cannot index the text of page %s", page["id"])
+
+    def _index(self, snapshot_id):
+        """Add the search rows of a page's new current snapshot, which has none yet."""
+        db = self.storage.db
+        page = db.execute(
+            """SELECT p.title, s.subtitle, s.tags_json, s.series_title
+               FROM pages p JOIN page_snapshots s ON s.id = p.current_snapshot_id
+               WHERE p.current_snapshot_id = ?""",
+            (snapshot_id,),
+        ).fetchone()
+        body, vtts, budget = "", [], MAX_READ_BYTES
+        # Read and extract everything before the first write, so a page is never half indexed.
+        for asset in db.execute(
+            """SELECT path, sha256 FROM page_assets WHERE snapshot_id = ?
+               AND (path = 'index.html' OR lower(path) LIKE '%.vtt') ORDER BY path""",
+            (snapshot_id,),
+        ).fetchall():
+            with self.storage.blob_path(asset["sha256"]).open("rb") as file:
+                if asset["path"] == "index.html":
+                    body = html_text(file.read(MAX_READ_BYTES))
+                elif budget:
+                    vtts.append(file.read(budget))
+                    budget -= len(vtts[-1])
+        tags = json.loads(page["tags_json"] or "[]")
+        meta = " ".join([page["subtitle"] or "", *tags, page["series_title"] or ""])
+        db.execute(
+            "INSERT INTO page_text (snapshot_id, at, title, meta, body) VALUES (?, NULL, ?, ?, ?)",
+            (snapshot_id, clean(page["title"]), clean(meta), body),
+        )
+        db.executemany(
+            "INSERT INTO page_text (snapshot_id, at, title, meta, body) VALUES (?, ?, '', '', ?)",
+            ((snapshot_id, at, text) for at, text in captions(vtts)),
+        )
+
+    def search(self, q):
+        """Up to SEARCH_LIMIT (page, match) pairs, best first; one match per page."""
+        query = match_query(q)
+        if query is None:
+            return []
+        db = self.storage.db
+        best = {}
+        # The join drops rows of snapshots that are no longer current (a rollback leftover).
+        for row in db.execute(
+            """SELECT page_text.rowid, p.id FROM page_text
+               JOIN pages p ON p.current_snapshot_id = page_text.snapshot_id
+               WHERE page_text MATCH ?
+               ORDER BY bm25(page_text, 0, 0, 10, 4, 1), p.updated_at DESC, p.id""",
+            (query,),
+        ):
+            best.setdefault(row["id"], row["rowid"])
+            if len(best) == SEARCH_LIMIT:
+                break
+        if not best:
+            return []
+        marks = ", ".join("?" * len(best))
+        snippets = {
+            row["rowid"]: {"at": row["at"], "snippet": snippet_parts(row["snippet"])}
+            for row in db.execute(
+                f"""SELECT rowid, at, snippet(page_text, -1, ?, ?, '…', 16) AS snippet
+                    FROM page_text WHERE page_text MATCH ? AND rowid IN ({marks})""",
+                (MARK, END, query, *best.values()),
+            )
+        }
+        pages = {
+            row["id"]: row
+            for row in db.execute(
+                _PAGE_FACTS + f" WHERE p.id IN ({marks}) GROUP BY p.id", (*best,)
+            )
+        }
+        return [(pages[id], snippets[rowid]) for id, rowid in best.items()]
+
+    def _number(
+        self, page_id, snapshot_id, title, note=None, by=None, restored_from=None
+    ):
+        """Make the snapshot the page's next version; returns its number."""
+        db = self.storage.db
+        version = (
+            db.execute(
+                "SELECT coalesce(last_version, 0) FROM pages WHERE id = ?", (page_id,)
+            ).fetchone()[0]
+            + 1
+        )
+        db.execute(
+            """UPDATE page_snapshots SET page_id = ?, version = ?, note = ?, published_by = ?,
+               page_title = ?, restored_from = ? WHERE id = ?""",
+            (page_id, version, note, by, title, restored_from, snapshot_id),
+        )
+        db.execute("UPDATE pages SET last_version = ? WHERE id = ?", (version, page_id))
+        return version
+
+    def _make_current(self, id, snapshot_id, title, note, by, restored_from, affected):
+        """The one flow of replace and restore: number, retire the old token, switch, prune."""
+        db = self.storage.db
+        old = self._current_snapshot(id)
+        self._number(id, snapshot_id, title, note, by, restored_from)
+        # Readers got the old token through /p/<id>/; only a view redirect reveals the new one.
+        db.execute(
+            "UPDATE page_snapshots SET token = ? WHERE id = ?",
+            (secrets.token_urlsafe(32), old),
+        )
+        db.execute(
+            "UPDATE pages SET current_snapshot_id = ?, updated_at = ?, title = ? WHERE id = ?",
+            (snapshot_id, _created_at(), title, id),
+        )
+        # Only a current snapshot has search text; the old one stays as a version.
+        db.execute("DELETE FROM page_text WHERE snapshot_id = ?", (old,))
+        self._index(snapshot_id)
+        self.storage.prune_versions(id, affected)
+
+    def create(self, source, title, by, cancelled=None):
         db = self.storage.db
         id = uuid4().hex
         with self.storage.write_blobs() as affected:
@@ -255,6 +432,8 @@ class PagePublisher:
                 "INSERT INTO pages (id, title, current_snapshot_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
                 (id, title, snapshot.id, now, now),
             )
+            self._number(id, snapshot.id, title, by=by)
+            self._index(snapshot.id)
             page = self.get(id)
             if cancelled is not None and cancelled.is_set():
                 raise PublicationCancelled
@@ -268,22 +447,86 @@ class PagePublisher:
             return self.storage.get_folder(source.id)["name"]
         return source.name
 
-    def replace(self, id, source, cancelled=None):
-        db = self.storage.db
+    def replace(self, id, source, note, by, cancelled=None):
         with self.storage.write_blobs() as affected:
-            old = self._current_snapshot(id)
+            title = self.get(id)["title"]
             snapshot = self._create_snapshot(source, affected)
             # A replacement bundle's page.json title renames the page; otherwise it keeps its title.
-            db.execute(
-                """UPDATE pages SET current_snapshot_id = ?, updated_at = ?,
-                   title = coalesce(?, title) WHERE id = ?""",
-                (snapshot.id, _created_at(), snapshot.title, id),
+            self._make_current(
+                id, snapshot.id, snapshot.title or title, note, by, None, affected
             )
-            self.storage.remove_snapshot(old, affected)
             page = self.get(id)
             if cancelled is not None and cancelled.is_set():
                 raise PublicationCancelled
         return page
+
+    def restore(self, id, version, note, by, if_current):
+        """Append a copy of an earlier version as the new current one (same blobs, new token)."""
+        db = self.storage.db
+        with self.storage.write_blobs() as affected:
+            current = self.get(id)["version"]
+            target = self._version(id, version)
+            if version == current:
+                raise VersionConflict("already the current version")
+            if if_current is not None and if_current != current:
+                raise VersionConflict("the page changed")
+            for (sha,) in db.execute(
+                "SELECT DISTINCT sha256 FROM page_assets WHERE snapshot_id = ?",
+                (target["id"],),
+            ):
+                if not self.storage.blob_path(sha).is_file():
+                    raise VersionConflict("this version's files are missing")
+            copy_id = uuid4().hex
+            columns = ", ".join(PAGE_METADATA_COLUMNS)
+            db.execute(
+                f"""INSERT INTO page_snapshots (id, token, created_at, {columns})
+                    SELECT ?, ?, ?, {columns} FROM page_snapshots WHERE id = ?""",
+                (copy_id, secrets.token_urlsafe(32), _created_at(), target["id"]),
+            )
+            db.execute(
+                """INSERT INTO page_assets (snapshot_id, path, mime, size, sha256)
+                   SELECT ?, path, mime, size, sha256 FROM page_assets WHERE snapshot_id = ?""",
+                (copy_id, target["id"]),
+            )
+            self._make_current(
+                id, copy_id, target["page_title"], note, by, version, affected
+            )
+            return self.get(id)
+
+    def delete_version(self, id, version):
+        with self.storage.write_blobs() as affected:
+            target = self._version(id, version)
+            if target["id"] == self._current_snapshot(id):
+                raise VersionConflict(
+                    "this is the current version; revoke the page instead"
+                )
+            self.storage.remove_snapshot(target["id"], affected)
+
+    def versions(self, id):
+        self._current_snapshot(id)
+        return self.storage.db.execute(
+            """SELECT s.version, s.id = p.current_snapshot_id AS current, s.note,
+                      s.published_by, s.created_at, SUM(a.size) AS size,
+                      COUNT(*) AS file_count, s.page_title AS title, s.restored_from
+               FROM pages p JOIN page_snapshots s ON s.page_id = p.id
+               JOIN page_assets a ON a.snapshot_id = s.id
+               WHERE p.id = ? GROUP BY s.id ORDER BY s.version DESC""",
+            (id,),
+        ).fetchall()
+
+    def version_token(self, id, version):
+        self._current_snapshot(id)
+        return self._version(id, version)["token"]
+
+    def _version(self, id, version):
+        row = self.storage.db.execute(
+            """SELECT id, token, page_title FROM page_snapshots
+               WHERE page_id = ? AND version = ?""",
+            (id, version),
+        ).fetchone()
+        if row is None:
+            raise VersionNotFound
+        return row
 
     def set_state(self, id, state):
         """Write reading-state columns. updated_at stays: it orders the library and keys the reader's frame."""
@@ -320,10 +563,15 @@ class PagePublisher:
         return row[0]
 
     def delete(self, id):
+        db = self.storage.db
         with self.storage.write_blobs() as affected:
-            old = self._current_snapshot(id)
-            self.storage.db.execute("DELETE FROM pages WHERE id = ?", (id,))
-            self.storage.remove_snapshot(old, affected)
+            self._current_snapshot(id)
+            # The page row goes first: pages.current_snapshot_id references a snapshot.
+            db.execute("DELETE FROM pages WHERE id = ?", (id,))
+            for (snapshot,) in db.execute(
+                "SELECT id FROM page_snapshots WHERE page_id = ?", (id,)
+            ).fetchall():
+                self.storage.remove_snapshot(snapshot, affected)
 
     def _create_snapshot(self, source, affected):
         entries = {}
