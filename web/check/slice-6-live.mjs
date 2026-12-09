@@ -223,10 +223,9 @@ async function check(browser, width, colorScheme) {
     const limits = hold('/artifacts/api/limits')
     const files = hold('/artifacts/api/files')
     await go('artifacts', true)
-    const artifactHeader = await geometry('artifacts', 'finder')
+    // The artifacts browser has no loader: it mounts at once and notes its folder read in the list (artifacts.tsx).
+    await visible(page.locator('main.artifacts-browser').getByRole('status').filter({ hasText: 'loading files…' }))
     limits()
-    await page.waitForFunction(() => !document.querySelector('.route-pending'))
-    assert.deepEqual(await geometry('artifacts', 'finder'), artifactHeader)
     files()
     await visible(page.getByText(file.name, { exact: true }))
     await page.waitForFunction(() => document.activeElement === document.querySelector('main.artifacts:not(.skeleton-page) h1'))
