@@ -1,48 +1,24 @@
 """Provision and verify the independently pinned native-agent engine."""
 
-import asyncio
 import json
 import os
 import plistlib
 import re
+import selectors
 import shutil
 import stat
 import subprocess
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from nm_core.manifest import LOOPBACK
+from nm_core.agent import ACCOUNT_PROVIDERS, socket_path
 
 from .render import agent_plist
 
 NAME = "agent-zeta"
 REMOTE = "https://github.com/hwang2409/zeta"
 SHA = re.compile(r"[0-9a-f]{40}")
-# The exact allowlist also excludes built-ins added by a future pin.
-DENY = [
-    "agent",
-    "agent_send",
-    "ask_parent",
-    "bash",
-    "code",
-    "edit",
-    "fetch",
-    "finish",
-    "inbox",
-    "list_attention",
-    "project",
-    "read",
-    "recall_history",
-    "relay",
-    "request_attention",
-    "resolve_attention",
-    "session_push",
-    "skill",
-    "task",
-    "todo",
-    "websearch",
-    "write",
-]
 
 
 def private(path):
@@ -54,24 +30,85 @@ def private(path):
     return path
 
 
-def settings(port):
-    from nm_svc_agent.tools import MCP_PATH, TOOLS
+def _service(repo, step, value, *, timeout):
+    stdout = bytearray()
+    stderr = b""
+    limit = 256 * 1024
 
-    allow = json.dumps([f"nm__{name}" for name in TOOLS])
-    deny = json.dumps(DENY)
-    return {
-        "settings.toml": f"enforce_approvals = true\ntools = {allow}\ndisallowed_tools = {deny}\n\n[approval]\nallow = {allow}\ndeny = {deny}\n",
-        "mcp.json": json.dumps(
-            {
-                "servers": {
-                    "nm": {
-                        "transport": "streamable-http",
-                        "url": f"http://{LOOPBACK}:{port}{MCP_PATH}",
-                    }
-                }
-            }
-        ),
-    }
+    def failure(reason):
+        text = stderr.decode("utf-8", errors="replace")
+        tail = "".join(c if c.isprintable() else " " for c in text).strip()
+        return ValueError(
+            f"agent provisioning helper ({step}) {reason}"
+            + (f": {tail}" if tail else "")
+        )
+
+    # Start a fresh interpreter after workspace sync installed editable services.
+    deadline = time.monotonic() + timeout
+    try:
+        with (
+            selectors.DefaultSelector() as pipes,
+            subprocess.Popen(
+                [
+                    str(repo / ".venv/bin/python"),
+                    "-I",
+                    "-m",
+                    "nm_svc_agent.provision",
+                    step,
+                    value,
+                ],
+                cwd=repo,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            ) as process,
+        ):
+            try:
+                # Drain both pipes without buffering more than the limits.
+                pipes.register(process.stderr, selectors.EVENT_READ)
+                pipes.register(process.stdout, selectors.EVENT_READ)
+                while pipes.get_map():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not (readable := pipes.select(remaining)):
+                        raise failure("timed out")
+                    for key, _ in readable:
+                        is_stdout = key.fileobj is process.stdout
+                        size = (
+                            min(16384, limit - len(stdout) + 1) if is_stdout else 16384
+                        )
+                        chunk = os.read(key.fd, size)
+                        if not chunk:
+                            pipes.unregister(key.fileobj)
+                        elif not is_stdout:
+                            stderr = (stderr + chunk)[-2048:]
+                        elif len(stdout) + len(chunk) > limit:
+                            raise failure("stdout exceeded 256 KiB")
+                        else:
+                            stdout.extend(chunk)
+                status = process.wait(timeout=max(0, deadline - time.monotonic()))
+            finally:
+                if process.returncode is None:
+                    process.kill()
+    except subprocess.TimeoutExpired:
+        raise failure("timed out") from None
+    except OSError as exc:
+        raise failure(f"could not run: {exc.strerror}") from None
+    if status:
+        raise failure(f"exited with status {status}")
+    try:
+        result = json.loads(stdout)
+    except ValueError, RecursionError:
+        raise failure("returned invalid JSON") from None
+    if step == "probe":
+        valid = isinstance(result, bool)
+    else:
+        valid = (
+            isinstance(result, dict)
+            and result.keys() == {"settings.toml", "mcp.json"}
+            and all(isinstance(value, str) for value in result.values())
+        )
+    if not valid:
+        raise failure("returned an invalid result")
+    return result
 
 
 def _environment(data):
@@ -85,8 +122,6 @@ def _environment(data):
 
 
 def login(repo, data, provider, account):
-    from nm_svc_agent.zeta_client import ACCOUNT_PROVIDERS
-
     pin = (repo / "zeta.rev").read_text().strip()
     root = repo / ".cache/zeta-releases"
     release = root / pin
@@ -114,8 +149,6 @@ def login(repo, data, provider, account):
 
 
 def launch(executable, data, provider, model):
-    from nm_svc_agent.zeta_client import socket_path
-
     socket = socket_path(data)
     if len(os.fsencode(socket)) >= 104:
         raise ValueError("NM_DATA_DIR is too long for the agent Unix socket")
@@ -137,7 +170,7 @@ def launch(executable, data, provider, model):
     return args, env
 
 
-def prepare_state(args, env, port, replace):
+def prepare_state(args, env, settings, replace):
     for path in [
         args[3],
         args[5],
@@ -147,7 +180,7 @@ def prepare_state(args, env, port, replace):
     ]:
         path = Path(path)
         private(path.parent if path == Path(args[3]) else path)
-    for name, value in settings(port).items():
+    for name, value in settings.items():
         replace(Path(env["ZETA_HOME"]) / name, value.encode())
 
 
@@ -217,35 +250,26 @@ def install(repo, uv, installed):
     return release, current, executable
 
 
-async def _hello(path, process):
-    from nm_svc_agent.zeta_client import probe
-
-    async with asyncio.timeout(20):
-        while process is None or process.poll() is None:
-            if path.is_socket():
-                await probe(path)
+def ready(repo, path, process=None):
+    deadline = time.monotonic() + 20
+    while (remaining := deadline - time.monotonic()) > 0:
+        if process is not None and process.poll() is not None:
+            raise ValueError("zeta exited before opening its private socket")
+        if path.is_socket():
+            if _service(repo, "probe", str(path), timeout=remaining):
                 return
-            await asyncio.sleep(0.1)
-    raise ValueError("zeta exited before opening its private socket")
+            break
+        time.sleep(min(0.1, remaining))
+    raise ValueError("zeta failed private hello or approval enforcement checks")
 
 
-def ready(path, process=None):
-    from nm_svc_agent.zeta_client import Rejected, Unavailable
-
-    try:
-        asyncio.run(_hello(path, process))
-    except Unavailable, Rejected, TimeoutError:
-        raise ValueError(
-            "zeta failed private hello or approval enforcement checks"
-        ) from None
-
-
-def scratch_check(executable, root, port, provider, model, replace):
+def scratch_check(repo, executable, settings, provider, model, replace):
+    root = repo / ".nm"
     with TemporaryDirectory(dir=root, prefix="a") as directory:
         scratch = Path(directory)
         private(scratch / "agent")
         args, env = launch(executable, scratch, provider, model)
-        prepare_state(args, env, port, replace)
+        prepare_state(args, env, settings, replace)
         with subprocess.Popen(
             args,
             cwd=root,
@@ -255,7 +279,7 @@ def scratch_check(executable, root, port, provider, model, replace):
             stderr=subprocess.DEVNULL,
         ) as process:
             try:
-                ready(Path(args[3]), process)
+                ready(repo, Path(args[3]), process)
             finally:
                 process.terminate()
                 try:
@@ -275,9 +299,10 @@ def activate(repo, uv, jobs, inspected, data, logs, port, replace):
     )
     provider = os.environ.get("NM_AGENT_PROVIDER", "codex")
     model = os.environ.get("NM_AGENT_MODEL", "")
-    if provider not in {"codex", "claude"}:
+    if provider not in ACCOUNT_PROVIDERS:
         raise ValueError("NM_AGENT_PROVIDER must be codex or claude")
-    scratch_check(executable, repo / ".nm", port, provider, model, replace)
+    settings = _service(repo, "settings", str(port), timeout=20)
+    scratch_check(repo, executable, settings, provider, model, replace)
     _activate_job(
         executable,
         repo,
@@ -287,7 +312,7 @@ def activate(repo, uv, jobs, inspected, data, logs, port, replace):
         previous,
         data,
         logs,
-        port,
+        settings,
         provider,
         model,
         replace,
@@ -304,7 +329,7 @@ def _activate_job(
     previous,
     data,
     logs,
-    port,
+    settings,
     provider,
     model,
     replace,
@@ -314,15 +339,15 @@ def _activate_job(
     if not agent.exists():
         private(agent)
     home = private(Path(env["ZETA_HOME"]))
-    files = [home / name for name in settings(port)]
+    files = [home / name for name in settings]
     if any(p.is_symlink() for p in files):
         raise ValueError("zeta config files must not be symlinks")
     saved = {p: p.read_bytes() if p.exists() else None for p in files}
     try:
-        prepare_state(args, env, port, replace)
+        prepare_state(args, env, settings, replace)
         content = agent_plist(NAME, args, repo, logs, env)
         jobs.up(NAME, path, state, content)
-        ready(Path(args[3]))
+        ready(repo, Path(args[3]))
     except OSError, ValueError, subprocess.SubprocessError:
         for p, contents in saved.items():
             if contents is None:
