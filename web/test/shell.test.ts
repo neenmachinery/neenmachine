@@ -17,10 +17,10 @@ test('the agent link keeps the protocol and host and moves to Serve port 8443', 
   expect(agentUrl(new URL('http://127.0.0.1:8080/'))).toBe('http://127.0.0.1:8443/')
 })
 
-const pages = [{ path: '/', name: 'home', icon: 'home' }, { path: '/activity', name: 'activity', icon: 'activity' }, { path: '/artifacts', name: 'artifacts', icon: 'artifacts' }, { path: '/relay', name: 'relay', icon: 'relay' }]
+const pages = [{ path: '/', name: 'home', icon: 'home' }, { path: '/activity', name: 'activity', icon: 'activity' }, { path: '/artifacts', name: 'artifacts', icon: 'artifacts' }, { path: '/health', name: 'machine health', icon: 'health' }, { path: '/relay', name: 'relay', icon: 'relay' }]
 
 test('the palette lists only pages for empty text and filters them by name or path', () => {
-  expect(paletteOptions(pages, '  ').map((option) => option.value)).toEqual(['/', '/activity', '/artifacts', '/relay'])
+  expect(paletteOptions(pages, '  ').map((option) => option.value)).toEqual(['/', '/activity', '/artifacts', '/health', '/relay'])
   expect(paletteOptions(pages, 'ART').filter((option) => !option.value.includes('?')).map((option) => option.value)).toEqual(['/artifacts'])
   expect(paletteOptions(pages, '/re').filter((option) => !option.value.includes('?')).map((option) => option.value)).toEqual(['/relay'])
 })
