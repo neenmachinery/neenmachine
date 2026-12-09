@@ -12,6 +12,7 @@ from uuid import uuid4
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from nm_core.agent import approval_mode
 from nm_core.config import data_dir
 from nm_core.manifest import discover
 from nm_core.web import REPO_ROOT
@@ -35,7 +36,7 @@ async def wait_for(condition):
 
 class Peer:
     def __init__(self):
-        self.enforce = True
+        self.enforce = approval_mode() == "ask"
         self.mcp_servers = [
             {"name": "nm", "scope": "user", "enabled": True, "trusted": True}
         ]
@@ -81,7 +82,7 @@ class Peer:
                         result = {
                             "enforce_approvals": self.enforce,
                             "default_approval_mode": "ask",
-                            "persistent_approval_grants_allowed": False,
+                            "persistent_approval_grants_allowed": not self.enforce,
                             "instance_id": self.instance,
                             "protocol_version": "1.2",
                             "capabilities": {"features": FEATURES},
@@ -174,14 +175,17 @@ def run_peer(tmp_path, test):
     asyncio.run(run())
 
 
-def test_refuses_hello_without_enforcement(tmp_path):
+@pytest.mark.parametrize("mode", ["ask", "auto"])
+def test_refuses_hello_with_wrong_policy(tmp_path, monkeypatch, mode):
+    monkeypatch.setenv("NM_AGENT_APPROVALS", mode)
+
     async def test(peer, path):
-        peer.enforce = False
-        with pytest.raises(Unavailable, match="enforcement"):
-            await probe(path)
-        with pytest.raises(ValueError, match="approval enforcement"):
+        peer.enforce = mode != "ask"
+        with pytest.raises(Unavailable, match="approval policy"):
+            await probe(path, mode)
+        with pytest.raises(ValueError, match="approval policy"):
             await asyncio.to_thread(ready, REPO_ROOT, path)
-        peer.enforce = True
+        peer.enforce = mode == "ask"
         await asyncio.to_thread(ready, REPO_ROOT, path)
 
     run_peer(tmp_path, test)
@@ -316,7 +320,12 @@ def test_artifact_text_does_not_accept_untyped_paths_or_offsets(args):
         TOOLS["artifacts_text"].validate(args)
 
 
-def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
+@pytest.mark.parametrize("mode", ["ask", "auto"])
+def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch, mode):
+    if mode == "auto":
+        monkeypatch.delenv("NM_AGENT_APPROVALS", raising=False)
+    else:
+        monkeypatch.setenv("NM_AGENT_APPROVALS", mode)
     monkeypatch.setenv("OPENAI_API_KEY", "must-not-inherit")
     root = Path("/scratch")
     exe = root / ".cache/zeta-releases/pin/.venv/bin/zeta"
@@ -352,16 +361,20 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
         f"http://127.0.0.1:8107{MCP_PATH}"
     )
     rules = tomllib.loads(files["settings.toml"])
-    assert rules["enforce_approvals"] is True
-    assert rules["approval"]["allow"] == [f"nm__{name}" for name in TOOLS]
-    assert rules["approval"]["ask"] == [f"nm__{name}" for name in mutations.MUTATIONS]
-    assert set(rules["tools"]) == set(
-        rules["approval"]["allow"] + rules["approval"]["ask"]
-    )
+    reads = [f"nm__{name}" for name in TOOLS]
+    writes = [f"nm__{name}" for name in mutations.MUTATIONS]
+    assert rules["enforce_approvals"] is (mode == "ask")
+    assert rules["yolo"] is False
+    assert rules["approval"]["allow"] == (reads if mode == "ask" else reads + writes)
+    assert rules["approval"]["ask"] == (writes if mode == "ask" else [])
+    assert set(rules["tools"]) == set(reads + writes)
     assert not set(rules["approval"]["allow"]) & set(rules["approval"]["ask"])
-    assert {"bash", "read", "write", "agent", "websearch", "task"} <= set(
-        rules["approval"]["deny"]
-    )
+    builtins = {"bash", "read", "write", "agent", "websearch", "task"}
+    assert builtins <= set(rules["approval"]["deny"])
+    assert builtins <= set(rules["disallowed_tools"])
+    if mode == "auto":
+        # The pin rejects unlisted tools before matching approval rules.
+        assert not (builtins | {"nm__unknown", "unknown"}) & set(rules["tools"])
     assert os.fspath(exe) in plist["ProgramArguments"]
 
 
@@ -477,13 +490,14 @@ def test_refuses_readiness_without_trusted_global_mcp(tmp_path):
         with pytest.raises(
             Unavailable, match="trusted agent MCP server is not configured"
         ):
-            await probe(path)
+            await probe(path, approval_mode())
 
     run_peer(tmp_path, test)
 
 
 @pytest.mark.parametrize("decision", ["approve", "deny"])
 def test_approval_decision_race_and_exact_args(tmp_path, monkeypatch, decision):
+    monkeypatch.setenv("NM_AGENT_APPROVALS", "ask")
     calls = []
 
     def upstream(manifest, method, path, payload, bearer, *, author):
@@ -670,6 +684,7 @@ asyncio.run(run())
     ["proposed", "intent", "intent_expired", "forwarded", "dispatched", "recorded"],
 )
 def test_api_process_death_never_repeats_mutation(tmp_path, monkeypatch, phase):
+    monkeypatch.setenv("NM_AGENT_APPROVALS", "ask")
     journal = tmp_path / "product-action"
     args = {"id": "NM-1", "body": "one exact comment"}
     call = {"id": "call", "name": "nm__tasks_comment", "arguments": args}
@@ -730,7 +745,7 @@ def test_api_process_death_never_repeats_mutation(tmp_path, monkeypatch, phase):
                 await wait_for(
                     lambda: (
                         engine.status["reason"]
-                        == "engine approval enforcement is not active"
+                        == "engine approval policy does not match the configured mode"
                     )
                 )
                 (pending,) = await store.pending()
@@ -805,7 +820,9 @@ def test_api_process_death_never_repeats_mutation(tmp_path, monkeypatch, phase):
     run_peer(tmp_path, test)
 
 
-def test_engine_restart_closes_replayed_pending_approval(tmp_path):
+def test_engine_restart_closes_replayed_pending_approval(tmp_path, monkeypatch):
+    monkeypatch.setenv("NM_AGENT_APPROVALS", "ask")
+
     async def test(peer, path):
         tools = Tools({m.name: m for m in discover(REPO_ROOT)})
         store = await Conversations.open()
@@ -848,3 +865,98 @@ def test_engine_restart_closes_replayed_pending_approval(tmp_path):
             await asyncio.wait_for(asyncio.gather(runner, return_exceptions=True), 5)
 
     run_peer(tmp_path, test)
+
+
+@pytest.mark.parametrize("outcome", ["done", "unknown"])
+def test_auto_mutation_is_journaled_without_approval(tmp_path, monkeypatch, outcome):
+    monkeypatch.delenv("NM_AGENT_APPROVALS", raising=False)
+    calls = []
+
+    def upstream(manifest, method, path, payload, bearer, *, author):
+        from contextlib import closing
+
+        from nm_core.db import connect
+
+        with closing(connect("agent")) as db:
+            assert (
+                db.execute(
+                    "SELECT type FROM audit_events WHERE tool='tasks_edit'"
+                ).fetchone()[0]
+                == "dispatched"
+            )
+        calls.append((method, path, payload, author))
+        return (200, {}) if outcome == "done" else (502, {})
+
+    monkeypatch.setattr(mutations, "request", upstream)
+
+    async def test(peer, path):
+        store = await Conversations.open()
+        tools = Tools({m.name: m for m in discover(REPO_ROOT)})
+        engine = Engine(store, tools, path, "pin")
+        runner = asyncio.create_task(engine.run())
+        try:
+            await wait_for(lambda: engine.status["engine"] == "ready")
+            assert engine.status["approval_mode"] == "auto"
+            id, _ = await engine.submit(None, "update", str(uuid4()))
+            args = {"id": "NM-1", "version": 2, "title": "New"}
+            headers = [f"Bearer {tools.binding[1]}"]
+            result = await tools.mutate("tasks_edit", args, headers)
+            assert result == (
+                {"ok": True, "receipt": {}}
+                if outcome == "done"
+                else {
+                    "error": "outcome_unknown",
+                    "detail": "outcome unknown: read tasks_ticket before trying again",
+                }
+            )
+            assert calls == [
+                ("PATCH", "/tickets/NM-1", {"title": "New", "version": 2}, True)
+            ]
+            assert peer.decisions == []
+            assert await store.pending() == []
+            await peer.event(
+                "tool_start",
+                tool_call={
+                    "name": "nm__tasks_ticket",
+                    "id": "read",
+                    "arguments": {"id": "private"},
+                },
+            )
+            await peer.event(
+                "approval_request",
+                request_id="unknown",
+                tool_call={"name": "not_a_tool", "id": "unknown"},
+            )
+            await wait_for(lambda: peer.decisions)
+            assert peer.decisions == [("deny", "unknown")]
+            audit = await store.audit(id)
+            assert [
+                (r["type"], r["tool"], r["result"], r["approval_id"]) for r in audit
+            ] == [
+                ("dispatched", "tasks_edit", None, None),
+                ("result", "tasks_edit", outcome, None),
+                ("tool", "tasks_ticket", None, None),
+            ]
+            assert "private" not in str(audit)
+        finally:
+            runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
+
+    run_peer(tmp_path, test)
+
+
+def test_invalid_approval_mode_is_unavailable_and_rejected_by_provisioning(monkeypatch):
+    monkeypatch.setenv("NM_AGENT_APPROVALS", "not-a-mode")
+    with TestClient(app) as client:
+        status = client.get("/agent/api/status").json()
+        assert status["engine"] == "unavailable"
+        assert status["reason"] == "NM_AGENT_APPROVALS must be auto or ask"
+    rendered = subprocess.run(
+        [sys.executable, "-I", "-m", "nm_svc_agent.provision", "settings", "8107"],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert rendered.returncode == 1
+    assert rendered.stderr.strip() == status["reason"]

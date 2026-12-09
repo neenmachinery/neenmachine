@@ -8,7 +8,7 @@ import time
 from collections import deque
 from uuid import uuid4
 
-from nm_core.agent import ACCOUNT_PROVIDERS
+from nm_core.agent import ACCOUNT_PROVIDERS, approval_mode
 from nm_core.db import DatabaseBusy
 
 from .approvals import Approvals
@@ -64,14 +64,17 @@ class Client:
         except OSError, TimeoutError:
             raise Unavailable("engine socket unavailable") from None
 
-    async def hello(self):
+    async def hello(self, mode):
         info = await self.call("hello", protocol_version="1.2", features=FEATURES)
+        enforce = mode == "ask"
         if (
-            info.get("enforce_approvals") is not True
+            info.get("enforce_approvals") is not enforce
             or info.get("default_approval_mode") != "ask"
-            or info.get("persistent_approval_grants_allowed") is not False
+            or info.get("persistent_approval_grants_allowed") is not (not enforce)
         ):
-            raise Unavailable("engine approval enforcement is not active")
+            raise Unavailable(
+                "engine approval policy does not match the configured mode"
+            )
         if (
             info.get("protocol_version") != "1.2"
             or not set(FEATURES)
@@ -168,10 +171,10 @@ class Client:
             pass
 
 
-async def probe(path):
+async def probe(path, mode):
     client = await Client.connect(path)
     try:
-        await client.hello()
+        await client.hello(mode)
     finally:
         await client.close()
 
@@ -212,14 +215,27 @@ class Engine:
         self.tools.mutate = self.mutate
         self.rate = deque()
         self.client = None
-        self.status = self._status("unavailable", "engine not connected")
+        self.config_error = None
+        try:
+            self.mode = approval_mode()
+        except ValueError as exc:
+            self.mode, self.config_error = None, str(exc)
+        self.tools.approval_mode = self.mode
+        self.status = self._status(
+            "unavailable", self.config_error or "engine not connected"
+        )
         self.instance = None
         self.restarted_turn = False
         self.conversation = self.session = self.stream = self.delivery = None
         self.seq = self.assistant = 0
 
     def _status(self, state, reason):
-        return {"engine": state, "reason": reason, "zeta_revision": self.revision}
+        return {
+            "engine": state,
+            "reason": reason,
+            "zeta_revision": self.revision,
+            "approval_mode": self.mode,
+        }
 
     async def set_status(self, state, reason=None):
         status = self._status(state, reason)
@@ -235,6 +251,8 @@ class Engine:
 
     async def run(self):
         await self.approvals.write(self.approvals.settle)
+        if self.config_error:
+            return
         pause = 0.25
         while True:
             try:
@@ -257,7 +275,7 @@ class Engine:
     async def _connect_and_replay(self):
         async with self.lock:
             self.client = await Client.connect(self.path)
-            self.instance = await self.client.hello()
+            self.instance = await self.client.hello(self.mode)
             self.conversation = self.session = self.stream = self.delivery = None
             rows = await self.store.rows()
             if rows:
@@ -311,12 +329,16 @@ class Engine:
         status = joined["status"]
         pending_approvals = status.get("pending_approvals", [])
         for pending in pending_approvals:
-            await self._proposal(pending, replay=True)
             request = pending.get("request_id")
-            if isinstance(request, str) and not pending.get("resolution_pending"):
-                await self._retry_decision(request)
+            if self.mode == "auto":
+                if isinstance(request, str) and not pending.get("resolution_pending"):
+                    await self._deny(request)
+            else:
+                await self._proposal(pending, replay=True)
+                if isinstance(request, str) and not pending.get("resolution_pending"):
+                    await self._retry_decision(request)
         # An idle resumed session can still execute a pending tool on approval.
-        if status["state"] == "idle" and not pending_approvals:
+        if status["state"] == "idle" and (self.mode == "auto" or not pending_approvals):
             if self.restarted_turn and reason in (None, "disconnect", "restart"):
                 reason = "restart"
             await self._finish_turn(reason)
@@ -417,9 +439,19 @@ class Engine:
     def approval_id(self, request_id):
         return key(self.session, self.delivery, "approval", request_id)
 
+    async def _deny(self, request):
+        try:
+            await self.client.call("deny", request_id=request, scope="once")
+        except Rejected:
+            pass
+
     async def _proposal(self, frame, *, replay=False):
         call, request_id = frame.get("tool_call", {}), frame.get("request_id")
         if not isinstance(request_id, str):
+            return
+        if self.mode != "ask":
+            if not replay:
+                await self._deny(request_id)
             return
         name, call_id = call.get("name"), call.get("id")
         try:
@@ -433,10 +465,7 @@ class Engine:
             args = mutation.validate(call.get("arguments"))
         except AttributeError, ValueError, KeyError:
             if not replay:
-                try:
-                    await self.client.call("deny", request_id=request_id, scope="once")
-                except Rejected:
-                    pass
+                await self._deny(request_id)
             return
         id = self.approval_id(request_id)
         view = {
@@ -493,6 +522,11 @@ class Engine:
 
     async def decide(self, id, decision, actor):
         async with self.lock:
+            if self.mode != "ask":
+                self._require_ready()
+                raise Problem(
+                    409, "not_pending", "Approval is not available for a decision."
+                )
             if intent := await self.approvals.pending_intent(id):
                 raise Problem(
                     409,
@@ -541,9 +575,19 @@ class Engine:
                 or not self.delivery
             ):
                 return {"error": "approval_required"}
-            id = await self.approvals.write(
-                self.approvals.claim, self.conversation, name, digest(args)
-            )
+            if self.mode == "auto":
+                if self.status["engine"] != "ready":
+                    return {"error": "engine_unavailable"}
+                id = uuid4().hex
+                audit = (id, self.conversation, self.session, self.delivery, name)
+                await self.approvals.write(
+                    self.approvals.record_tool, *audit, "dispatched"
+                )
+            else:
+                audit = None
+                id = await self.approvals.write(
+                    self.approvals.claim, self.conversation, name, digest(args)
+                )
         if not id:
             if await self.approvals.unknown(self.conversation, name, digest(args)):
                 return {
@@ -551,15 +595,23 @@ class Engine:
                     "detail": f"outcome unknown: read {mutation.read} before trying again",
                 }
             return {"error": "approval_required"}
-        result, value = await asyncio.to_thread(
-            execute,
-            self.tools.manifests[mutation.service],
-            self.tools.relay,
-            name,
-            args,
-            id,
-        )
-        await self.approvals.write(self.approvals.result, id, result)
+        result = "unknown"
+        try:
+            result, value = await asyncio.to_thread(
+                execute,
+                self.tools.manifests[mutation.service],
+                self.tools.relay,
+                name,
+                args,
+                id,
+            )
+        finally:
+            if audit:
+                await self.approvals.write(
+                    self.approvals.record_tool, *audit, "result", result
+                )
+            else:
+                await self.approvals.write(self.approvals.result, id, result)
         if result == "done":
             return {"ok": True, "receipt": project(value)}
         if result in ("stale", "unknown"):
@@ -590,20 +642,33 @@ class Engine:
     async def tool(self, call, state, approval_id=None):
         name = call.get("name")
         call_id = call.get("id")
-        if (
-            not isinstance(name, str)
-            or not isinstance(call_id, str)
-            or name.removeprefix("nm__") not in TOOLS | MUTATIONS
-        ):
+        if not isinstance(name, str) or not isinstance(call_id, str):
             return
         id = key(self.delivery, "tool", call_id)
-        name = name.removeprefix("nm__")
-        if name in MUTATIONS and approval_id is None:
+        name = name.removeprefix("nm__") if name.startswith("nm__") else None
+        known = name in TOOLS | MUTATIONS
+        if state == "running" and approval_id is None:
+            await self.approvals.write(
+                self.approvals.record_tool,
+                id,
+                self.conversation,
+                self.session,
+                self.delivery,
+                name if known else "unknown_tool",
+                "tool",
+            )
+        if not known:
+            return
+        if self.mode == "ask" and name in MUTATIONS and approval_id is None:
             approval_id = await self.approvals.for_call(self.conversation, id)
         if approval_id and state != "running":
             await self.approvals.write(self.approvals.tool_ended, approval_id)
         summary = {
-            "running": "Waiting for approval" if name in MUTATIONS else "Reading",
+            "running": (
+                "Waiting for approval" if self.mode == "ask" else "Running action"
+            )
+            if name in MUTATIONS
+            else "Reading",
             "done": "Action complete" if name in MUTATIONS else "Read complete",
             "error": "Action failed" if name in MUTATIONS else "Read failed",
         }[state]

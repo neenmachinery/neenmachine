@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from nm_core.agent import ACCOUNT_PROVIDERS, socket_path
+from nm_core.agent import ACCOUNT_PROVIDERS, approval_mode, socket_path
 
 from .render import agent_plist
 
@@ -260,7 +260,7 @@ def ready(repo, path, process=None):
                 return
             break
         time.sleep(min(0.1, remaining))
-    raise ValueError("zeta failed private hello or approval enforcement checks")
+    raise ValueError("zeta failed private hello or approval policy checks")
 
 
 def scratch_check(repo, executable, settings, provider, model, replace):
@@ -289,6 +289,7 @@ def scratch_check(repo, executable, settings, provider, model, replace):
 
 
 def activate(repo, uv, jobs, inspected, data, logs, port, replace):
+    approval_mode()
     path, state = inspected
     previous = path.read_bytes() if path.exists() else None
     installed = None

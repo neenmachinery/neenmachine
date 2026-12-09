@@ -10,7 +10,7 @@ from uuid import UUID
 from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
-from nm_core.agent import socket_path
+from nm_core.agent import APPROVALS_ENV, socket_path
 from nm_core.config import data_dir
 from nm_core.manifest import discover
 from nm_core.web import REPO_ROOT, install_guard
@@ -81,7 +81,13 @@ install_guard(
     app,
     "agent",
     env_keys=frozenset(
-        {"NM_ALLOWED_LOGINS", "NM_DATA_DIR", "NM_LOG_DIR", "NM_AGENT_PROVIDER"}
+        {
+            "NM_ALLOWED_LOGINS",
+            "NM_DATA_DIR",
+            "NM_LOG_DIR",
+            "NM_AGENT_PROVIDER",
+            APPROVALS_ENV,
+        }
     ),
 )
 
@@ -162,7 +168,8 @@ def identity(request):
 
 @app.get(API + "/approvals")
 async def approvals(state: Literal["pending"] = "pending"):
-    return {"approvals": await app.state.engine.store.pending()}
+    engine = app.state.engine
+    return {"approvals": await engine.store.pending() if engine.mode == "ask" else []}
 
 
 @app.post(API + "/approvals/{id}/{decision}")

@@ -15,14 +15,34 @@ CREATE TABLE IF NOT EXISTS approvals (
     UNIQUE(session, delivery, request)
 );
 CREATE INDEX IF NOT EXISTS approvals_conversation ON approvals(conversation_id, state);
+"""
+
+AUDIT_TABLE = """
 CREATE TABLE IF NOT EXISTS audit_events (
     id TEXT PRIMARY KEY, at TEXT NOT NULL, type TEXT NOT NULL, tool TEXT NOT NULL,
-    summary TEXT NOT NULL, approval_id TEXT NOT NULL REFERENCES approvals(id),
+    summary TEXT NOT NULL, approval_id TEXT REFERENCES approvals(id),
     decision TEXT, result TEXT, delivery_id TEXT NOT NULL,
     conversation_id TEXT NOT NULL, session TEXT NOT NULL, revision TEXT, actor TEXT
 );
-CREATE INDEX IF NOT EXISTS audit_conversation ON audit_events(conversation_id);
 """
+
+
+def initialize_audit(db):
+    if any(
+        c[1] == "approval_id" and c[3]
+        for c in db.execute("PRAGMA table_info(audit_events)")
+    ):
+        db.execute("ALTER TABLE audit_events RENAME TO audit_events_old")
+        db.execute(AUDIT_TABLE)
+        db.execute(
+            "INSERT INTO audit_events SELECT * FROM audit_events_old ORDER BY rowid"
+        )
+        db.execute("DROP TABLE audit_events_old")
+    else:
+        db.execute(AUDIT_TABLE)
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS audit_conversation ON audit_events(conversation_id)"
+    )
 
 
 def views(db, *, conversation=None):
@@ -69,7 +89,17 @@ class Approvals:
         with closing(connect("agent")) as db, transaction(db, write=True):
             return operation(db, *args)
 
-    def record(self, db, row, kind, *, decision=None, result=None, summary=None):
+    def record(
+        self,
+        db,
+        row,
+        kind,
+        *,
+        decision=None,
+        result=None,
+        summary=None,
+        unprompted=False,
+    ):
         from .conversations import now
 
         db.execute(
@@ -80,7 +110,7 @@ class Approvals:
                 kind,
                 row["tool"],
                 summary or json.loads(row["view"])["action"],
-                row["id"],
+                None if unprompted else row["id"],
                 decision,
                 result,
                 row["delivery"],
@@ -90,6 +120,27 @@ class Approvals:
                 row["actor"],
             ),
         )
+
+    def record_tool(
+        self, db, id, conversation, session, delivery, tool, kind, result=None
+    ):
+        row = {
+            "id": id,
+            "tool": tool,
+            "delivery": delivery,
+            "conversation_id": conversation,
+            "session": session,
+            "actor": None,
+        }
+        summary = {
+            "tool": "Tool called",
+            "dispatched": "Action dispatched",
+            "result": "Action finished",
+        }[kind]
+        if result == "unknown":
+            summary = "Action outcome unknown"
+        self.record(db, row, kind, result=result, summary=summary, unprompted=True)
+        return None, []
 
     def proposal(self, db, view, session, request, delivery, digest, read_tool):
         inserted = db.execute(
@@ -204,6 +255,19 @@ class Approvals:
                     db, row["id"], "unknown" if row["dispatched"] else "not_run"
                 )
             frames.extend(updated)
+        from .conversations import now
+
+        db.execute(
+            """INSERT OR IGNORE INTO audit_events
+            SELECT substr(id, 1, length(id)-length(':dispatched')) || ':result',
+                ?, 'result', tool, 'Action outcome unknown', NULL, NULL, 'unknown',
+                delivery_id, conversation_id, session, revision, actor
+            FROM audit_events d WHERE d.type='dispatched' AND d.approval_id IS NULL
+                AND (? IS NULL OR (d.conversation_id=? AND d.delivery_id=?))
+                AND NOT EXISTS (SELECT 1 FROM audit_events r
+                    WHERE r.id=substr(d.id, 1, length(d.id)-length(':dispatched')) || ':result')""",
+            (now(), conversation, conversation, delivery),
+        )
         return None, frames
 
     @staticmethod
