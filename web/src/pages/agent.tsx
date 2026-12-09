@@ -207,7 +207,9 @@ export function Component() {
       }}>
         {unavailable && <div className="agent-delivery"><span role="status">agent unavailable</span>
           <Button busy={checking} onClick={() => { setError(''); void checkStatus(id === undefined) }}>retry</Button></div>}
-        {error && <p className="agent-error" role="alert">{error}</p>}
+        {/* a committed notice already shows this text in the history: announce it, do not show it twice */}
+        {error && <p className={messages.at(-1)?.role === 'notice' && messages.at(-1)?.text === error ? 'sr-only' : 'agent-error'}
+          role="alert">{error}</p>}
         {!unavailable && id === undefined && error && <Button busy={checking} onClick={() => { setError(''); void checkStatus(true) }}>retry</Button>}
         {failed && !failedOnServer && <div className="agent-delivery">
           <span role="status">{failed.unknown ? 'delivery unknown' : 'message not sent'}</span>
