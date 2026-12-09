@@ -5,6 +5,14 @@ import { agentFrames } from './agentSse'
 const api = '/agent/api'
 export const conversationPath = (id: string) => `/conversations/${encodeURIComponent(id)}`
 export type Engine = 'ready' | 'connecting' | 'unavailable'
+export type EngineStatus = { engine: Engine; reason?: string }
+
+export function connectionFailure(step: 'status' | 'list' | 'snapshot' | 'stream', cause: unknown) {
+  const message = cause instanceof SyntaxError ? 'invalid response JSON'
+    : cause instanceof Error ? cause.message : 'unknown error'
+  console.error(`[agent] ${step}: ${message}`)
+  return `${step}: ${message}`
+}
 export type Tool = { call_id: string; name: string; status: 'running' | 'done' | 'error'; summary: string; approval_id?: string | null }
 export type Message = {
   id: string; role: 'user' | 'assistant' | 'tool' | 'notice'; text: string
@@ -48,38 +56,67 @@ const isMessage = (body: any): body is Message => body && typeof body.id === 'st
   && ['user', 'assistant', 'tool', 'notice'].includes(body.role) && (body.tool === null || isTool(body.tool))
   && (body.delivery_id === null || typeof body.delivery_id === 'string') && [null, 'sent', 'delivery_unknown'].includes(body.state)
 const isId = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-const get = (path: string, signal: AbortSignal) => fetch(api + path, {
-  cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
-})
+// Own the timeout and forward cancellation for as long as the response body is in use.
+function deadline(ms: number, message: string, stop?: AbortSignal) {
+  const ctrl = new AbortController()
+  const abort = () => ctrl.abort()
+  if (stop?.aborted) abort()
+  else stop?.addEventListener('abort', abort)
+  let timer: ReturnType<typeof setTimeout>
+  let expired = false
+  const renew = () => {
+    clearTimeout(timer)
+    timer = setTimeout(() => { expired = true; abort() }, ms)
+  }
+  renew()
+  return {
+    signal: ctrl.signal, renew,
+    error: (cause: unknown) => expired && !(cause instanceof AgentRefusal) ? new Error(message) : cause,
+    dispose() { clearTimeout(timer); stop?.removeEventListener('abort', abort); abort() },
+  }
+}
 
-export async function readEngine(signal: AbortSignal) {
-  return (await readJson<{ engine: Engine }>(await get('/status', signal), (body) => isEngine(body?.engine))).engine
+async function request<T>(path: string, init: RequestInit, ms: number, read: (response: Response) => Promise<T>) {
+  const timeout = deadline(ms, 'request timed out', init.signal ?? undefined)
+  try { return await read(await fetch(api + path, { ...init, signal: timeout.signal })) }
+  catch (cause) { throw timeout.error(cause) }
+  finally { timeout.dispose() }
+}
+
+function get<T>(path: string, signal: AbortSignal, valid: (body: any) => boolean) {
+  return request(path, { cache: 'no-store', signal }, 10_000, (response) => readJson<T>(response, valid))
+}
+
+export async function readEngine(signal: AbortSignal): Promise<EngineStatus & { auto: boolean }> {
+  const body = await get<{ engine: Engine; reason?: unknown; approval_mode?: unknown }>('/status', signal, (body) => isEngine(body?.engine))
+  return { engine: body.engine, reason: text(body.reason) ? body.reason : undefined, auto: body.approval_mode === 'auto' }
 }
 
 export async function listConversations(archived: boolean, q: string, signal: AbortSignal) {
   const query = `?archived=${archived}${q ? `&q=${encodeURIComponent(q)}` : ''}`
-  const { conversations } = await readJson<{ conversations: ConversationRow[] }>(await get(`/conversations${query}`, signal),
+  const { conversations } = await get<{ conversations: ConversationRow[] }>(`/conversations${query}`, signal,
     (body) => Array.isArray(body?.conversations) && body.conversations.every(isRow))
   return conversations
 }
 
-export async function readConversation(id: string, signal: AbortSignal) {
-  const response = await get(conversationPath(id), signal)
-  if (response.status === 404) throw new AgentRefusal('not_found', 'conversation not found.')
-  return readJson<Snapshot>(response, (body) => body?.id === id
-    && isId(body.last_event_id) && Array.isArray(body.messages) && body.messages.every(isMessage)
-    && Array.isArray(body.approvals) && body.approvals.every((row: any) => isApproval(row) && row.conversation_id === id)
-    && isConversation(body))
+export function readConversation(id: string, signal: AbortSignal) {
+  return request(conversationPath(id), { cache: 'no-store', signal }, 10_000, (response) => {
+    if (response.status === 404) throw new AgentRefusal('not_found', 'conversation not found.')
+    return readJson<Snapshot>(response, (body) => body?.id === id
+      && isId(body.last_event_id) && Array.isArray(body.messages) && body.messages.every(isMessage)
+      && Array.isArray(body.approvals) && body.approvals.every((row: any) => isApproval(row) && row.conversation_id === id)
+      && isConversation(body))
+  })
 }
 
 export async function pendingApprovals(signal: AbortSignal) {
-  const { approvals } = await readJson<{ approvals: Approval[] }>(await get('/approvals?state=pending', signal),
+  const { approvals } = await get<{ approvals: Approval[] }>('/approvals?state=pending', signal,
     (body) => Array.isArray(body?.approvals) && body.approvals.every((row: any) => isApproval(row) && row.state === 'pending'))
   return approvals
 }
 
 export async function readAudit(id: string, signal: AbortSignal) {
-  const { events } = await readJson<{ events: AuditEvent[] }>(await get(`${conversationPath(id)}/audit`, signal),
+  const { events } = await get<{ events: AuditEvent[] }>(`${conversationPath(id)}/audit`, signal,
     (body) => Array.isArray(body?.events) && body.events.every((row: any) => text(row?.id)
       && text(row.at) && text(row.type) && [row.tool, row.summary, row.approval_id, row.decision, row.result, row.delivery_id].every(nullableText)))
   return events
@@ -89,49 +126,49 @@ export class AgentRefusal extends Error {
   constructor(readonly code: string, detail: string) { super(detail) }
 }
 
-async function write(path: string, status: number, body?: object, method = 'POST') {
-  const response = await fetch(api + path, {
-    method, signal: AbortSignal.timeout(20_000),
-    ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
-  })
-  if (response.status !== status) {
-    const error = await response.json().catch(() => null)
-    if (isWriteRefusal(response.status) || (response.status === 503 && error?.error === 'engine_unavailable')) {
-      throw new AgentRefusal(typeof error?.error === 'string' ? error.error : '',
-        typeof error?.detail === 'string' ? error.detail : 'the agent refused the request.')
+function write<T>(path: string, status: number, read: (response: Response) => Promise<T>, body?: object, method = 'POST') {
+  return request(path, {
+    method, ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  }, 20_000, async (response) => {
+    if (response.status !== status) {
+      const error = await response.json().catch(() => null)
+      if (isWriteRefusal(response.status) || (response.status === 503 && error?.error === 'engine_unavailable')) {
+        throw new AgentRefusal(typeof error?.error === 'string' ? error.error : '',
+          typeof error?.detail === 'string' ? error.detail : 'the agent refused the request.')
+      }
+      throw new Error('unconfirmed request')
     }
-    throw new Error('unconfirmed request')
-  }
-  return response
+    return read(response)
+  })
 }
 
-export async function sendDelivery(body: Delivery) {
-  return readJson<{ conversation_id: string; message: Message }>(await write('/messages', 202, body),
+export function sendDelivery(body: Delivery) {
+  return write('/messages', 202, (response) => readJson<{ conversation_id: string; message: Message }>(response,
     (result) => typeof result?.conversation_id === 'string' && isMessage(result.message)
-      && result.message.delivery_id === body.delivery_id)
+      && result.message.delivery_id === body.delivery_id), body)
 }
 
-export async function abortTurn(id: string) {
-  await write(`${conversationPath(id)}/abort`, 202)
+export function abortTurn(id: string) {
+  return write(`${conversationPath(id)}/abort`, 202, async () => {})
 }
 
-export async function createConversation() {
-  return readJson<Conversation>(await write('/conversations', 201, {}), isConversation)
+export function createConversation() {
+  return write('/conversations', 201, (response) => readJson<Conversation>(response, isConversation), {})
 }
 
-export async function updateConversation(id: string, change: { title: string } | { archived: boolean }) {
-  return readJson<Conversation>(await write(conversationPath(id), 200, change, 'PATCH'),
-    (body) => body?.id === id && isConversation(body))
+export function updateConversation(id: string, change: { title: string } | { archived: boolean }) {
+  return write(conversationPath(id), 200, (response) => readJson<Conversation>(response,
+    (body) => body?.id === id && isConversation(body)), change, 'PATCH')
 }
 
-export async function decideApproval(id: string, decision: Decision) {
-  return readJson<Approval>(await write(`/approvals/${encodeURIComponent(id)}/${decision}`, 200),
-    (body) => isApproval(body) && body.id === id && body.state !== 'pending')
+export function decideApproval(id: string, decision: Decision) {
+  return write(`/approvals/${encodeURIComponent(id)}/${decision}`, 200, (response) => readJson<Approval>(response,
+    (body) => isApproval(body) && body.id === id && body.state !== 'pending'))
 }
 
 export type AgentEvent = { type: 'delta'; key: string; text: string } | { type: 'message'; message: Message }
   | { type: 'tool'; tool: Tool } | { type: 'turn'; running: boolean; error: string | null }
-  | { type: 'status'; engine: Engine } | { type: 'approval'; approval: Approval }
+  | ({ type: 'status' } & EngineStatus) | { type: 'approval'; approval: Approval }
 
 function decode(type: string, body: any): AgentEvent | undefined {
   if (type === 'delta' && typeof body?.message_key === 'string' && typeof body.text === 'string') {
@@ -142,38 +179,38 @@ function decode(type: string, body: any): AgentEvent | undefined {
   if (type === 'turn' && (body?.state === 'running' || body?.state === 'idle')
     && (body.error === null || typeof body.error === 'string')) return { type, running: body.state === 'running', error: body.error }
   if (type === 'approval' && isApproval(body)) return { type, approval: body }
-  if (type === 'status' && isEngine(body?.engine)) return { type, engine: body.engine }
+  if (type === 'status' && isEngine(body?.engine)) return { type, engine: body.engine, reason: text(body.reason) ? body.reason : undefined }
 }
 
 // EventSource cannot set the initial Last-Event-ID header from the history snapshot.
 export async function watchEvents(id: string, after: number, stop: AbortSignal, open: () => void,
   receive: (id: number, event: AgentEvent) => void) {
-  const stalled = new AbortController()
-  let timer: ReturnType<typeof setTimeout>
-  const heartbeat = () => {
-    clearTimeout(timer)
-    timer = setTimeout(() => stalled.abort(), 35_000)
-  }
-  heartbeat()
+  const timeout = deadline(35_000, 'event stream timed out', stop)
   try {
     const response = await fetch(`${api}${conversationPath(id)}/events`, {
-      cache: 'no-store', signal: AbortSignal.any([stop, stalled.signal]),
+      cache: 'no-store', signal: timeout.signal,
       headers: { Accept: 'text/event-stream', 'Last-Event-ID': String(after) },
     })
-    if (!response.ok || !response.body || !response.headers.get('content-type')?.startsWith('text/event-stream')) {
-      throw new Error('event stream unavailable')
+    if (!response.ok) throw new Error(`request failed (${response.status})`)
+    if (!response.body || !response.headers.get('content-type')?.startsWith('text/event-stream')) {
+      throw new Error('expected an event stream')
     }
-    open()
-    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+    if (stop.aborted) return
+    const reader = response.body.getReader()
     try {
+      const decoder = new TextDecoder()
       const frames = agentFrames()
+      open()
       while (!stop.aborted) {
         const { value, done } = await reader.read()
-        if (done || stop.aborted) break
-        heartbeat()
-        for (const frame of frames(value)) {
+        if (stop.aborted) return
+        if (done) throw new Error('event stream closed')
+        timeout.renew()
+        for (const frame of frames(decoder.decode(value, { stream: true }))) {
           if (frame.id <= after) continue
-          const event = decode(frame.type, JSON.parse(frame.data))
+          let data: unknown
+          try { data = JSON.parse(frame.data) } catch { throw new Error('invalid event JSON') }
+          const event = decode(frame.type, data)
           if (event) receive(frame.id, event)
           after = frame.id
         }
@@ -181,8 +218,6 @@ export async function watchEvents(id: string, after: number, stop: AbortSignal, 
     } finally {
       reader.releaseLock()
     }
-  } finally {
-    stalled.abort()
-    clearTimeout(timer!)
-  }
+  } catch (cause) { throw timeout.error(cause) }
+  finally { timeout.dispose() }
 }

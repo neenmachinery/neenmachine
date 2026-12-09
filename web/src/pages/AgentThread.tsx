@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Button, composing, Input, StateMessage } from '../ui'
 import { setUrlParams, useUrlParams } from '../urlParams'
 import { ApprovalCard, type Approvals } from './AgentApproval'
-import { AgentRefusal, type AuditEvent, type Conversation, type Engine, readAudit, readConversation, type Tool, updateConversation } from './agentApi'
+import { AgentRefusal, type AuditEvent, type Conversation, type Engine, type EngineStatus, readAudit, readConversation, type Tool, updateConversation } from './agentApi'
 import { useAgentDelivery, type useAgentDrafts } from './useAgentDelivery'
 import { useAgentThread } from './useAgentThread'
 
@@ -93,11 +93,11 @@ function ToolText({ tool }: { tool: Tool }) {
 
 type ThreadProps = {
   id: string | null; engine?: Engine; checking: boolean; approvals: Approvals; drafts: ReturnType<typeof useAgentDrafts>
-  check: () => void; setEngine: (state: Engine) => void; changed: () => void; onFirstSend: (resolved: string) => void
+  check: () => void; updateStatus: (status: EngineStatus) => void; statusError: string; listError: string; changed: () => void; onFirstSend: (resolved: string) => void
 }
 
-export function AgentThread({ id, engine, checking, approvals, drafts, check, setEngine, changed, onFirstSend }: ThreadProps) {
-  const thread = useAgentThread(id, { engine: setEngine, approval: approvals.receive, changed, reconnect: () => { check(); approvals.refresh(); changed() } })
+export function AgentThread({ id, engine, checking, approvals, drafts, check, updateStatus, statusError, listError, changed, onFirstSend }: ThreadProps) {
+  const thread = useAgentThread(id, { engine: updateStatus, approval: approvals.receive, changed, reconnect: () => { check(); approvals.refresh(); changed() } })
   const { conversation, messages, tools, partial, running, dispatch } = thread
   const scroll = useRef<HTMLDivElement>(null)
   const follow = useRef(true)
@@ -114,7 +114,7 @@ export function AgentThread({ id, engine, checking, approvals, drafts, check, se
     follow.current = true
     if (id === resolved) dispatch({ delivery: message })
     if (id === null) onFirstSend(resolved)
-  }, () => setEngine('unavailable'))
+  }, () => updateStatus({ engine: 'unavailable' }))
   const cards = new Map(thread.approvals.map((approval) => [approval.id, approval]))
   for (const approval of approvals.pending) {
     const current = cards.get(approval.id)
@@ -154,7 +154,6 @@ export function AgentThread({ id, engine, checking, approvals, drafts, check, se
           const box = event.currentTarget
           follow.current = box.scrollHeight - box.clientHeight - box.scrollTop < 32
         }}>
-        {thread.loadError && <p className="agent-error agent-inset" role="status">{thread.loadError}</p>}
         {messages.length || partial || tools.length ? <ol className="chat-bubbles">
           {messages.map((message) => <li className={`chat-bubble${message.role === 'user' ? ' right' : ''}${message.tool && cardFor(message.tool) ? ' agent-tool-approval' : ''}`} key={message.id}>
             {message.tool ? showTool(message.tool) : <>
@@ -174,6 +173,11 @@ export function AgentThread({ id, engine, checking, approvals, drafts, check, se
         </ol> : !thread.loadError && <div className="agent-empty"><StateMessage message={conversation ? 'no messages yet.' : 'loading conversation…'} /></div>}
       </div>}
     </>}
+    {(statusError || listError || thread.loadError) && <div className="agent-error agent-inset" role="status">
+      {statusError && <p className="agent-error">{statusError}</p>}
+      {listError && <p className="agent-error">{listError}</p>}
+      {thread.loadError && <p className="agent-error">{thread.loadError}</p>}
+    </div>}
     {!archived && !audit && (!id || conversation) && <form className="agent-form" onSubmit={(event) => {
       event.preventDefault()
       if (blocked) return
