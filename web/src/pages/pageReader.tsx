@@ -61,7 +61,7 @@ export function Component() {
   const dropVersion = asked !== undefined && !!page && (preview === undefined || (versions.isSuccess && (!shown || shown.current)))
   const toCurrent = () => void navigate({ search: '' }, { replace: true, state: reader })
   useEffect(() => { if (dropVersion) toCurrent() })
-  const { restore, pending: restoring, error: restoreError } = useRestore()
+  const { restore, pending: restoring, error: restoreError, reset: resetRestore } = useRestore()
   // The page this reader recorded as opened: a reload, a replaced page, or a refetch is the same open.
   const recorded = useRef('')
   // The step control a series step used, and the series' step controls.
@@ -102,6 +102,7 @@ export function Component() {
   // The strip's controls go with the preview: focus lands on the page actions, which stay.
   function leavePreview() {
     if (more.current) focusLanding(more.current)
+    resetRestore()
     toCurrent()
   }
 
@@ -148,8 +149,8 @@ export function Component() {
         {shown && <> · <Ago iso={shown.created_at} />{shown.note && <> · <span title={shown.note}>{shown.note}</span></>}</>}
         {versions.isError && <> · could not load this version.</>}</p>
       {restoreError && <p className="form-error" role="alert">{restoreFailure(restoreError)}</p>}
-      <Button className="primary" busy={restoring} disabled={!online || !shown} onClick={() => restore(page, preview, leavePreview)}>restore this version</Button>
-      <Button className="ghost" onClick={leavePreview}>back to current</Button>
+      <Button compact className="primary" busy={restoring} disabled={!online || !shown} onClick={() => restore(page, preview, leavePreview)}>restore this version</Button>
+      <Button compact className="ghost" onClick={leavePreview}>back to current</Button>
     </div>}
     {/* Keyed on the shown version: a preview is a new frame, never a new entry in the frame's history that back walks. */}
     {preview === undefined ? <PageFrame key={`${page.id} ${page.updated_at} ${reloads}`} page={page} onSlow={setSlow} />

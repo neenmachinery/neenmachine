@@ -28,17 +28,18 @@ export function useRestore() {
         onRestored(saved)
       },
     })
-  return { restore, pending: write.isPending, version: write.variables && 'restore' in write.variables ? write.variables.version : undefined, error: write.error }
+  return { restore, pending: write.isPending, version: write.variables && 'restore' in write.variables ? write.variables.version : undefined, error: write.error, reset: write.reset }
 }
 
 function offerUndo(client: QueryClient, before: number, version: number, saved: PublishedPage) {
-  const id = `page-restore-${saved.id}`
+  // One notice per version made: sonner keeps a dismissed id, so a reused one would not show again.
+  const id = `page-restore-${saved.id}-${saved.version}`
   notice.undo(`restored version ${version} as version ${saved.version}.`, { id, duration: 6000, undo: () => {
-    // A plain call, not a hook: the undo can outlive the reader.
+    // A plain call, not a hook: the undo can outlive the reader. Its result is a new notice: the undo one is leaving.
     pageWrites(client).mutationFn({ restore: saved, version: before, ifCurrent: saved.version }).then(
-      back => notice.success(`restored version ${before} as version ${back!.version}.`, { id }),
+      back => notice.success(`restored version ${before} as version ${back!.version}.`, { id: `${id}-undo` }),
       (error: Error) => notice.error(error instanceof ArtifactRefusal && error.message === 'the page changed'
-        ? 'could not undo: the page changed since. open history from the page actions to see its versions.' : `could not undo. ${restoreFailure(error)}`, { id }))
+        ? 'could not undo: the page changed since. open history from the page actions to see its versions.' : `could not undo. ${restoreFailure(error)}`, { id: `${id}-undo` }))
   } })
 }
 
