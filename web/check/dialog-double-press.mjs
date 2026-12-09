@@ -1,20 +1,47 @@
 // After `bun run build`, run `node check/dialog-double-press.mjs`. Starts and stops its own Vite preview.
-// A double press (double click, or double tap on touch) on a dialog's advancing button never dismisses the dialog, even
-// when the first press makes it shorter and the second lands on the backdrop. A single backdrop press still closes it.
+// A double press (double click, or double tap on touch) never dismisses a dialog: not on its advancing button, when the
+// first press makes it shorter and the second lands on the backdrop, and not on its opener, when the first press opens it
+// and the second lands on the new backdrop. A single backdrop press after the double-press window still closes it.
 // Multi-step dialogs, whose advancing button keeps the dialog open: /pages publish (`continue`, step 1 to the shorter step 2).
+// Openers: every dialog opener sits outside the centered dialog (1440) or above the bottom sheet (390), so on the backdrop.
+// The rows cover each opener place: a page header (publish page, add machine), the shell (search, menu), a toolbar (filters).
+// Openers that need data first (row actions, trash, board, viewer) sit in the same places and share the one Dialog rule.
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { chromium, webkit } from 'playwright'
 import { preview } from 'vite'
 
-const fixtures = { '/artifacts/api/pages': [], '/artifacts/api/limits': { max_bytes: 2_000_000 } }
+const now = '2026-12-07T12:00:00Z'
+const project = { id: '1'.repeat(32), key: 'ZETA', name: 'dialog', description: '', archived: false, version: 1,
+  ticket_count: 0, open_ticket_count: 0, doc_count: 0, arc_count: 0, created_at: now, updated_at: now,
+  created_by: { name: 'dialog', login: null }, updated_by: { name: 'dialog', login: null } }
+const relayEmpty = Object.fromEntries(['messages', 'joins', 'machines', 'enrollment-tokens'].map(name => [`/relay/api/admin/${name}`, { items: [], next_cursor: null }]))
+const fixtures = {
+  '/artifacts/api/pages': [], '/artifacts/api/limits': { max_bytes: 2_000_000 }, ...relayEmpty,
+  '/tasks/api/projects': { items: [project], next_cursor: null, has_more: false, total: 1, limit: 50, offset: 0 },
+  '/tasks/api/tickets': { items: [], next_cursor: null, has_more: false },
+  '/tasks/api/changes': { items: [], next_cursor: 0, has_more: false, reset_required: false },
+  '/tasks/api/views': { items: [], next_cursor: null, has_more: false, total: 0, limit: 100, offset: 0 },
+}
+const button = name => page => page.getByRole('button', { name, exact: true })
 const publish = {
-  dialog: 'publish page', path: '/pages',
-  open: page => page.getByRole('button', { name: 'publish page', exact: true }).click(),
+  dialog: 'publish page', path: '/pages', opener: button('publish page'),
   ready: dialog => dialog.locator('input[type=file]').setInputFiles({ name: 'fixture.html', mimeType: 'text/html', buffer: Buffer.from('<p>fixture</p>') }),
   advance: 'continue', advanced: 'name the page',
 }
-const rows = [['double press on advance', doublePress], ['single backdrop press', backdropPress]]
+const openers = [
+  publish,
+  { dialog: 'add machine', path: '/relay', opener: button('add machine') },
+  // At 390 the palette sheet covers its opener, so a second tap lands inside it: no backdrop to reach.
+  { dialog: 'go to a page or search', path: '/', opener: button('go to a page or search'), desktop: true },
+  { dialog: 'main', path: '/', opener: button('open menu'), phone: true },
+  { dialog: 'filter dialog', path: '/tasks', opener: page => page.getByRole('button', { name: /^filters/ }), phone: true },
+]
+const rows = [
+  ...openers.map(row => ({ ...row, rule: 'double press on opener', run: openerPress })),
+  { ...publish, rule: 'double press on advance', run: doublePress },
+  { ...publish, rule: 'single backdrop press', run: backdropPress },
+]
 
 const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url)), preview: { host: '127.0.0.1', port: 0 } })
 const base = `http://127.0.0.1:${server.httpServer.address().port}`
@@ -25,14 +52,15 @@ try {
     try {
       for (const width of [1440, 390]) {
         const touch = width < 700
-        for (const [rule, run] of rows) {
+        for (const row of rows) {
+          if ((row.phone && !touch) || (row.desktop && touch)) continue
           const context = await browser.newContext({ viewport: { width, height: touch ? 844 : 900 }, hasTouch: touch, isMobile: touch && engine === chromium, serviceWorkers: 'block' })
           context.setDefaultTimeout(5000)
           await context.route('**/api/**', route => route.request().method() === 'GET'
             ? route.fulfill({ json: fixtures[new URL(route.request().url()).pathname] ?? { services: [] } }) : route.abort())
           const page = await context.newPage()
-          const actual = await run(page, publish, touch).catch(error => `error: ${error.message.split('\n')[0]}`)
-          results.push({ case: `${engine.name()} ${width}${touch ? ' touch' : ''}`, dialog: publish.dialog, rule, actual, ok: actual === 'ok' })
+          const actual = await row.run(page, row, touch).catch(error => `error: ${error.message.split('\n')[0]}`)
+          results.push({ case: `${engine.name()} ${width}${touch ? ' touch' : ''}`, dialog: row.dialog, rule: row.rule, actual, ok: actual === 'ok' })
           await context.close()
         }
       }
@@ -46,10 +74,14 @@ try {
 }
 assert.deepEqual(results.filter(({ ok }) => !ok), [], 'a double press keeps the dialog open; a single backdrop press closes it')
 
+function dialogOf(page, row) {
+  return row.dialog === 'filter dialog' ? page.locator('.dialog[data-open]') : page.getByRole('dialog', { name: row.dialog, exact: true })
+}
+
 async function opened(page, row) {
   await page.goto(base + row.path)
-  await row.open(page)
-  const dialog = page.getByRole('dialog', { name: row.dialog, exact: true })
+  await row.opener(page).click()
+  const dialog = dialogOf(page, row)
   await dialog.waitFor()
   await row.ready(dialog)
   return dialog
@@ -60,6 +92,21 @@ async function press(page, touch, x, y, count) {
     if (touch) await page.touchscreen.tap(x, y)
     else await page.mouse.click(x, y, { clickCount: index + 1 })
   }
+}
+
+async function openerPress(page, row, touch) {
+  await page.goto(base + row.path)
+  const opener = row.opener(page)
+  await opener.waitFor()
+  const box = await opener.boundingBox()
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
+  await press(page, touch, x, y, 2)
+  const dialog = dialogOf(page, row)
+  await page.waitForTimeout(400)
+  if (!await dialog.isVisible()) return 'dialog closed'
+  // Only an opener the open dialog leaves on the backdrop tests the rule.
+  const open = await dialog.boundingBox()
+  return x >= open.x && x <= open.x + open.width && y >= open.y && y <= open.y + open.height ? 'opener under the dialog' : 'ok'
 }
 
 async function doublePress(page, row, touch) {
