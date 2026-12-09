@@ -97,14 +97,13 @@ export function useAgentThread(id: string | null, signals: ThreadSignals) {
 
     async function connect(conversationId: string) {
       let step: 'snapshot' | 'stream' = 'snapshot'
-      let openedAt = 0
       try {
         const snapshot = await readConversation(conversationId, ctrl.signal)
         if (ctrl.signal.aborted) return
         dispatch({ snapshot })
         step = 'stream'
         await watchEvents(conversationId, cursor ?? snapshot.last_event_id, ctrl.signal, () => {
-          openedAt = Date.now()
+          delay = 2_000
           setLoadError('')
           setConnected(true)
         }, (eventId, event) => {
@@ -121,7 +120,6 @@ export function useAgentThread(id: string | null, signals: ThreadSignals) {
         setLoadError(connectionFailure(step, cause))
         setConnected(false)
         if (cause instanceof AgentRefusal && cause.code === 'not_found') return
-        if (openedAt && Date.now() - openedAt >= 35_000) delay = 2_000
         retry = setTimeout(() => {
           latest.current.reconnect()
           void connect(conversationId)
