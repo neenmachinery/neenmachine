@@ -6,7 +6,7 @@ import { Link, useNavigate, useParams } from 'react-router'
 import { ArtifactMeta, Preview } from '../ArtifactPreview'
 import { Dialog } from '../Dialog'
 import { notice } from '../notice'
-import { Glyph, ignoreHotkey, Menu, PageHeader, PageState } from '../ui'
+import { Button, Glyph, ignoreHotkey, Menu, PageHeader, PageState } from '../ui'
 import { Crumbs, Curl } from './artifacts'
 import { failure, shellQuote } from './artifactCommands'
 import { Publication, canPublish } from './pagePublication'
@@ -160,9 +160,9 @@ export function FolderPicker({ start, run, unavailable }: {
         </li>)}</ul>}
       <p className="form-error" role="alert">{error}</p>
       {here && loaded && !busy && !error ? <p className="muted picker-note">already in {name}</p> : (
-        <button type="button" className="button primary" disabled={busy || !loaded || !online} onClick={() => void move()}>
+        <Button className="primary" busy={busy} disabled={!loaded || !online} onClick={() => void move()}>
           {busy ? 'moving…' : `move to ${name}`}
-        </button>
+        </Button>
       )}
     </div>
   )

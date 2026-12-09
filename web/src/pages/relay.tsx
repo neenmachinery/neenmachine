@@ -1,7 +1,7 @@
 import { Component as ReactComponent, memo, type RefObject, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useSearchParams } from 'react-router'
 import { Dialog, openDialog } from '../Dialog'
-import { ListDetail } from '../ListDetail'
+import { ListDetail, ListMore, ListRows } from '../ListDetail'
 import { SkeletonBody } from '../Skeleton'
 import { Time } from '../Time'
 import { Button, PageHeader, StateMessage } from '../ui'
@@ -52,14 +52,11 @@ const MessageBubble = memo(function MessageBubble({ bubble }: { bubble: Bubble }
   </li>
 })
 
-// One button for the load and its retry, so focus stays on it when a retry succeeds.
-function HistoryAction({ relay, name, label }: { relay: Relay; name: Collection; label?: string }) {
+// A collection's older-page state for ListMore. `left`: a page is left to load; without one, only a failed load shows.
+const olderMore = (relay: Relay, name: Collection, left: boolean) => {
   const failed = relay.data?.olderError === name
-  if (!failed && !label) return null
-  return <div className={failed ? 'relay-feedback' : 'relay-more'}>
-    {failed && <span role="alert">could not load older {name === 'enrollment-tokens' ? 'tokens' : name}.</span>}
-    <Button className={failed ? undefined : 'ghost'} disabled={!relay.canWrite} busy={relay.fetching} onClick={() => relay.older(name)}>{failed ? 'retry' : label}</Button>
-  </div>
+  return !failed && !left ? 'done' : relay.loadingOlder === name ? 'loading'
+    : failed ? `could not load older ${name === 'enrollment-tokens' ? 'tokens' : name}.` : 'idle'
 }
 
 function DetailStatus({ relay }: { relay: Relay }) {
@@ -80,9 +77,12 @@ function Thread({ pair, relay }: { pair: Conversation; relay: Relay }) {
   }, [canLoad, relay.data?.messages, relay.older])
 
   return <>
-    <h2 className="chat-heading">{pair.label}</h2><DetailStatus relay={relay} />
+    <h2 className="chat-heading" tabIndex={-1}>{pair.label}</h2><DetailStatus relay={relay} />
     <ChatHistory box={scroll} latest={pair.latest.id}>
-      <div ref={top} className="chat-start"><HistoryAction relay={relay} name="messages" /></div>
+      <div ref={top} className="chat-start"><ListRows value={() => scroll.current ? [scroll.current] : []}>
+        {/* Older messages load as the start scrolls into view; only a failed load shows, as a retry. */}
+        <ListMore more={olderMore(relay, 'messages', false)} label="retry" onLoad={() => relay.older('messages')} />
+      </ListRows></div>
       <ol className="chat-bubbles">{pair.bubbles.map(bubble => <MessageBubble key={bubble.message.id} bubble={bubble} />)}</ol>
     </ChatHistory>
   </>
@@ -122,11 +122,14 @@ function Conversations({ relay }: { relay: Relay }) {
   const data = relay.data!
   return <div className="relay-chats">
     <ListDetail items={data.threads.pairs} href={listHref} backLabel="back to conversations" title={pairTitle} meta={pairMeta}
-      panel={(_, pair) => pair ? <Thread key={pair.id} pair={pair} relay={relay} /> : <div className="chat-missing">
-        <h2>conversation unavailable</h2><DetailStatus relay={relay} />
-        <p className="muted">{data.messages ? 'this conversation is not in the loaded messages.' : 'this conversation has no retained messages.'}</p>
-        {data.messages && <HistoryAction relay={relay} name="messages" label="search older messages" />}
-      </div>}>
+      panel={(_, pair) => <ListRows value={() => document.querySelectorAll<HTMLElement>('.relay-chats :is(.chat-heading, .chat-missing h2)')}>
+        {pair ? <Thread key={pair.id} pair={pair} relay={relay} /> : <div className="chat-missing">
+          <h2 tabIndex={-1}>conversation unavailable</h2><DetailStatus relay={relay} />
+          <p className="muted">{data.messages ? 'this conversation is not in the loaded messages.' : 'this conversation has no retained messages.'}</p>
+        </div>}
+        {/* After the search, focus lands on the panel's heading: the conversation it found, else still unavailable. */}
+        <ListMore more={pair ? 'done' : olderMore(relay, 'messages', !!data.messages)} label="search older messages" onLoad={() => relay.older('messages')} />
+      </ListRows>}>
       {!data.threads.pairs.length && <p className="empty-state">{noConversations}</p>}
     </ListDetail>
   </div>
@@ -139,7 +142,7 @@ function Joins({ relay }: { relay: Relay }) {
     meta={j => <span className="relay-row-state">{j.state}</span>}
     panel={(_, join) => <><DetailStatus relay={relay} /><JoinPanel join={join} /></>}>
     {!joins.items.length && <p className="empty-state">no joins yet. an agent appears here after it runs <code>zeta relay join</code>.</p>}
-    {joins.next_cursor && <HistoryAction relay={relay} name="joins" label="load older joins" />}
+    <ListMore more={olderMore(relay, 'joins', !!joins.next_cursor)} label="load older joins" onLoad={() => relay.older('joins')} />
   </ListDetail>
 }
 
@@ -173,8 +176,8 @@ function Machines({ relay, onRevoke }: { relay: Relay; onRevoke: (credential: Cr
       </article>
     }}>
     {!items.length && <p className="empty-state">no machines enrolled yet. use add machine to create a one-time enrollment token.</p>}
-    {machines.next_cursor && <HistoryAction relay={relay} name="machines" label="load older machines" />}
-    {tokens.next_cursor && <HistoryAction relay={relay} name="enrollment-tokens" label="load older tokens" />}
+    <ListMore more={olderMore(relay, 'machines', !!machines.next_cursor)} label="load older machines" onLoad={() => relay.older('machines')} />
+    <ListMore more={olderMore(relay, 'enrollment-tokens', !!tokens.next_cursor)} label="load older tokens" onLoad={() => relay.older('enrollment-tokens')} />
   </ListDetail>
 }
 
@@ -208,9 +211,9 @@ function AccessDialog({ relay, action, close }: { relay: Relay; action: 'enroll'
       {enrollment && <label>machine name<input className="input" name="slug" required maxLength={32} autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="e.g. laptop" /></label>}
       {error && <p role="alert" className="form-error">{error}</p>}
       {!relay.online && <p role="status">{relayUnavailable}</p>}
-      <div className="actions">{cancel}<button type="submit" className={`button ${enrollment ? 'primary' : 'danger'}`} disabled={!relay.canWrite}>
+      <div className="actions">{cancel}<Button type="submit" className={enrollment ? 'primary' : 'danger'} busy={relay.busy} disabled={!relay.online || relay.failed}>
         {relay.busy ? enrollment ? 'creating…' : 'revoking…' : enrollment ? 'create token' : 'confirm revoke'}
-      </button></div>
+      </Button></div>
     </form>}
   </Dialog>
 }

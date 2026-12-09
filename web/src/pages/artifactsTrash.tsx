@@ -8,7 +8,7 @@ import { notice } from '../notice'
 import { SkeletonBody } from '../Skeleton'
 import { size } from '../size'
 import { Time } from '../Time'
-import { CutStart, Glyph, PageHeader, SearchField } from '../ui'
+import { Button, CutStart, Glyph, PageHeader, SearchField } from '../ui'
 import { useUrlSearch } from '../useUrlSearch'
 import { Crumbs, When } from './artifacts'
 import { ArtifactRefusal, failure } from './artifactCommands'
@@ -125,7 +125,6 @@ function TrashPanel({ row: { entry, restored }, online, held, parent, onRestore,
 }) {
   const [busy, setBusy] = useState(false)
   const shown = useRef<HTMLAnchorElement>(null)
-  const restoreButton = useRef<HTMLButtonElement>(null)
   // The restore button leaves with the restore; focus goes to where the item went, not to the page.
   useEffect(() => {
     if (restored && (!document.activeElement || document.activeElement === document.body)) shown.current?.focus()
@@ -148,14 +147,10 @@ function TrashPanel({ row: { entry, restored }, online, held, parent, onRestore,
         {held.length === 1 ? `${held[0].name} was` : `${held.length} items were`} deleted from it earlier and {held.length === 1 ? 'is' : 'are'} still in trash.
         restore or delete {held.length === 1 ? 'it' : 'them'} first to delete this permanently.</p>}
       <div className="artifact-actions">
-        <button ref={restoreButton} type="button" className="button primary" disabled={!online || busy} onClick={() => {
+        <Button className="primary" busy={busy} disabled={!online} onClick={() => {
           setBusy(true)
-          onRestore().catch(() => {
-            setBusy(false)
-            // Disabled while busy, the button lost focus; give it back (an entry that left Trash focuses its note).
-            requestAnimationFrame(() => { if (document.activeElement === document.body) restoreButton.current?.focus() })
-          })
-        }}>{busy ? 'restoring…' : 'restore'}</button>
+          onRestore().catch(() => setBusy(false))
+        }}>{busy ? 'restoring…' : 'restore'}</Button>
         <button type="button" className="button danger" aria-haspopup="dialog" disabled={!online || busy || !!held.length} onClick={onPurge}>delete permanently</button>
       </div>
     </>}
@@ -167,17 +162,12 @@ function PurgeDialog({ entry, onClose, onPurged }: { entry: TrashEntry; onClose:
   const online = useArtifactsOnline()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const confirm = useRef<HTMLButtonElement>(null)
-  // A failed delete keeps the dialog open; focus returns to its button once it is enabled again.
-  useEffect(() => { if (error && !busy) confirm.current?.focus() }, [error, busy])
   return <Dialog open title={`delete ${entry.name} permanently?`} intent="danger" busy={busy} onOpenChange={onClose}
     description={`${entry.root_type === 'folder' ? `${contents(entry)}. ` : ''}this cannot be undone.${entry.root_type === 'folder' || entry.kind === 'html' ? ' published pages keep their own copy.' : ''}`}>
     {(cancel, complete) => <>
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="actions dialog-actions">{cancel}
-        <button ref={confirm} type="button" className="button danger" disabled={busy || !online} onClick={async (event) => {
-          // The button is disabled while deleting; focus stays in the dialog, not on the page.
-          event.currentTarget.closest<HTMLElement>('[role=dialog]')?.focus()
+        <Button className="danger" busy={busy} disabled={!online} onClick={async () => {
           setBusy(true)
           setError('')
           try {
@@ -189,7 +179,7 @@ function PurgeDialog({ entry, onClose, onPurged }: { entry: TrashEntry; onClose:
               complete(() => onPurged(true))
             } else setError(error instanceof UnknownWrite ? 'delete not confirmed. the artifacts service did not answer, and trash was refreshed.' : failure(error))
           } finally { setBusy(false) }
-        }}>{busy ? 'deleting…' : 'delete permanently'}</button>
+        }}>{busy ? 'deleting…' : 'delete permanently'}</Button>
       </div>
     </>}
   </Dialog>

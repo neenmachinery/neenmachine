@@ -4,6 +4,7 @@ import { Link, useLocation } from 'react-router'
 import { draftKey, hasSessionDraft, readSessionDraft, useDraftScope, useDraftUnload, useSessionDraft } from '../sessionDraft'
 import { Time } from '../Time'
 import { Markdown } from '../Markdown'
+import { Button } from '../ui'
 import { ApiError, type Arc, arcStatuses, type ArcStatus, type Doc, failure, formatLinks, get, invalidField, isArc, isDoc, isPage, isProject, isTicket, type Page, parseLabels, parseLinks, priorities, type Priority, type Project, projectPath, request, type Status, statuses, type Ticket, type TrashEntry } from './tasksApi'
 import { moveToTrash } from './tasksTrashQuery'
 import { pageSize, NEW, statusName, plural, taskTrashPath } from './tasksFilters'
@@ -32,6 +33,8 @@ export function useWrites(what: string, onGone: () => void, trashQuery: string) 
     refusedField.current = undefined
   }, [busy])
   async function run(action: () => Promise<void>) {
+    // A save disables the form's fields; its busy submit button holds focus instead (⌘↵ from a field).
+    if (form.current?.contains(document.activeElement)) form.current.querySelector<HTMLElement>('[type="submit"]')?.focus()
     setBusy(true)
     setError('')
     try {
@@ -169,7 +172,7 @@ export function ArcForm({ arc, project, busy, error, formRef, onSubmit, onCancel
       {preview && (description ? <div className="tasks-preview"><Markdown text={description} /></div> : <p className="muted tasks-empty">nothing to preview.</p>)}</div>
     </fieldset>
     <p className="form-error" role="alert">{error ?? writes.error}</p>
-    <div className="form-actions"><button type="submit" className="button primary" disabled={pending || !!draft.stale}>{pending ? 'saving…' : arc ? 'save' : 'create arc'}</button>
+    <div className="form-actions"><Button type="submit" className="primary" busy={pending} disabled={!!draft.stale}>{pending ? 'saving…' : arc ? 'save' : 'create arc'}</Button>
       {onCancel && !draft.stale && <button type="button" className="button ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</button>}</div>
   </form>
 }
@@ -205,7 +208,7 @@ export function DeleteProject({ project, onClose, onDeleted, onChanged }: { proj
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="tasks-actions tasks-commands">
         {cancel}
-        <button type="button" className="button danger" disabled={busy} onClick={() => void remove(complete)}>{busy ? 'moving…' : `move ${project.key} to trash`}</button>
+        <Button className="danger" busy={busy} onClick={() => void remove(complete)}>{busy ? 'moving…' : `move ${project.key} to trash`}</Button>
       </div>
     </>}
   </Dialog>
@@ -259,7 +262,7 @@ export function ProjectForm({ project, busy, error, formRef, onSubmit, onCancel,
       </fieldset>
       <p className="form-error" role="alert">{error ?? writes.error}</p>
       <div className="form-actions">
-        <button type="submit" className="button primary" disabled={pending || !!draft.stale}>{pending ? 'saving…' : project ? 'save' : 'create project'}</button>
+        <Button type="submit" className="primary" busy={pending} disabled={!!draft.stale}>{pending ? 'saving…' : project ? 'save' : 'create project'}</Button>
         {onCancel && !draft.stale && <button type="button" className="button ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</button>}
       </div>
     </form>
@@ -385,7 +388,7 @@ export function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, 
       </fieldset>
       <p className="form-error" role="alert">{error ?? writes.error}</p>
       <div className="form-actions">
-        <button type="submit" className="button primary" disabled={pending || gone || !!draft.stale || !chosenProject || !!projects && !projects.some(item => item.key === chosenProject)}>{pending ? 'saving…' : ticket ? 'save' : 'create ticket'}</button>
+        <Button type="submit" className="primary" busy={pending} disabled={gone || !!draft.stale || !chosenProject || !!projects && !projects.some(item => item.key === chosenProject)}>{pending ? 'saving…' : ticket ? 'save' : 'create ticket'}</Button>
         {onCancel && !draft.stale && <button type="button" className="button ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</button>}
       </div>
     </form>
@@ -440,7 +443,7 @@ export function DocForm({ doc, project, busy, error, formRef, onSubmit, onCancel
       </fieldset>
       <p className="form-error" role="alert">{error ?? writes.error}</p>
       <div className="form-actions">
-        <button type="submit" className="button primary" disabled={pending || !!draft.stale}>{pending ? 'saving…' : doc ? 'save' : 'create doc'}</button>
+        <Button type="submit" className="primary" busy={pending} disabled={!!draft.stale}>{pending ? 'saving…' : doc ? 'save' : 'create doc'}</Button>
         {onCancel && !draft.stale && <button type="button" className="button ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</button>}
       </div>
     </form>

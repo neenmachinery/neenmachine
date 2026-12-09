@@ -2,7 +2,7 @@ import { Menu as ViewMenu } from '@base-ui/react/menu'
 import { type ReactNode, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { Dialog, focusInModal, openDialog } from '../Dialog'
-import { CheckGroup, CheckMenu, type ChoiceOption, DismissLayer, Select, useClosable, useDesktop } from '../ui'
+import { Button, CheckGroup, CheckMenu, type ChoiceOption, DismissLayer, Select, useClosable, useDesktop } from '../ui'
 import { type ArcStatus, failure, priorities, query, type Priority, type SavedView, type Status, statuses } from './tasksApi'
 import { staleView, useSavedViews, useViewWrite, type ViewWrite } from './tasksViews'
 
@@ -228,14 +228,14 @@ function ViewDialog({ action, close }: { action: ViewAction; close: () => void }
   const current = staleView(write.error)
   const deleting = action.kind === 'delete'
   const payload: ViewWrite = deleting ? action : { ...action, name }
-  const canSubmit = !write.isPending && !current && (deleting || !!name.trim())
+  const canSubmit = !current && (deleting || !!name.trim())
   const title = { save: 'save view', rename: 'rename view', delete: 'delete saved view' }[action.kind]
   return <Dialog open onOpenChange={close} title={title} intent={deleting ? 'danger' : 'default'} busy={write.isPending}
     className="tasks-view-dialog" description={deleting ? <p>permanently delete “{action.view.name}”? this removes only the saved view. tickets are unchanged.</p>
       : action.kind === 'save' ? 'save the current ticket filters.' : undefined}>
     {(cancel, complete) => <form onSubmit={event => {
       event.preventDefault()
-      if (canSubmit) write.mutate(payload, { onSuccess: () => complete() })
+      if (canSubmit && !write.isPending) write.mutate(payload, { onSuccess: () => complete() })
     }}>
       {!deleting && <label className="tasks-view-name">name
         <input className="input" value={name} required readOnly={write.isPending} autoComplete="off"
@@ -246,8 +246,8 @@ function ViewDialog({ action, close }: { action: ViewAction; close: () => void }
         {current && <> current name: “{current.name}” (version {current.version}). reopen the action to use the current version.</>}
       </p>}
       <div className="dialog-actions">
-        {cancel}<button className={`button ${deleting ? 'danger' : 'primary'}`} type="submit"
-          disabled={!canSubmit}>{write.isPending ? 'working…' : title}</button>
+        {cancel}<Button className={deleting ? 'danger' : 'primary'} type="submit" busy={write.isPending}
+          disabled={!canSubmit}>{write.isPending ? 'working…' : title}</Button>
       </div>
     </form>}
   </Dialog>

@@ -2,6 +2,8 @@
 // node web/check/list-more-focus.mjs http://localhost:4173
 // Each load-more list has three pages. Per list: a failed load keeps focus on its retry; a double press while busy
 // sends one request; each load (middle page, then last page) moves focus to the first new row, never to the body.
+// Then each write button that is busy while its request runs: focus stays on it (aria-disabled, not disabled), and is
+// not on the body once the request settles.
 import assert from 'node:assert/strict'
 
 const { chromium, webkit } = (await import(process.env.PLAYWRIGHT ?? 'playwright')).default
@@ -16,6 +18,8 @@ const project = (n) => ({
 })
 const event = (n) => ({ id: n + 1, source: 'github', kind: 'pr_opened', title: `event ${n}`, url: null, scope: null, actor: null, occurred_at: at(n) })
 const board = (n) => ({ id: `board-${n}`, title: `board ${n}`, revision: 1, updated_at: at(n) })
+const hex = (n) => n.toString(16).padStart(32, '0')
+const join = (n) => ({ id: hex(n + 1), machine_id: hex(99), address: `laptop/ux/join-${n}`, session_id: `s${n}`, lease_expires_at: at(-60), state: 'active' })
 const range = (start) => Array.from({ length: per }, (_, i) => start + i)
 
 // `page(url)` answers a list request with its page index (0-2) and body. `row(n)` is the focused row's identity.
@@ -44,10 +48,22 @@ const lists = {
     },
     row: (n) => `/board/board-${n}`,
   },
+  relay: {
+    path: '/relay?view=joins', button: 'load older joins', list: '/relay/api/admin/joins',
+    page(url) {
+      // Cursors count down: page 0 links to cursor 2 (page 1), which links to cursor 1 (page 2).
+      const index = { null: 0, 2: 1, 1: 2 }[url.searchParams.get('cursor')]
+      return [index, { items: range(index * per).map(join), next_cursor: index < 2 ? String(2 - index) : null }]
+    },
+    row: (n) => hex(n + 1),
+  },
 }
 const fixtures = {
   '/api/services': { services: [] },
   '/tasks/api/changes': { items: [], next_cursor: 0, has_more: false, reset_required: false },
+  '/relay/api/admin/messages': { items: [], next_cursor: null },
+  '/relay/api/admin/machines': { items: [], next_cursor: null },
+  '/relay/api/admin/enrollment-tokens': { items: [], next_cursor: null },
   '/activity/api/sources': {
     sources: ['github', 'linear', 'neenmachine'].map(name => ({ name, status: 'ok', last_polled_at: null })),
     kinds: { github: ['pr_opened'], linear: [], neenmachine: [] },
@@ -55,12 +71,151 @@ const fixtures = {
 }
 
 const failures = []
+
+// Write buttons that are busy while their request runs. Each row opens `path`, runs `open` (a menu or dialog), fills
+// `fill` ([label, text]), focuses `button` and presses Enter while the request `write` (method and path, plus `match`
+// for its query) is held, then answers it with `reply`. `fail` answers the first matching request with a 503, so the
+// button is a retry. `leaves`: success navigates away, so only the busy state is checked here.
+const now = at(0)
+const future = '2099-01-01T00:00:00Z'
+const who = { name: 'ux test', login: null }
+const key = 'UX'
+const uxProject = { id: hex(1), key, name: 'ux project', description: '', archived: false, version: 1, ticket_count: 1, open_ticket_count: 1,
+  doc_count: 0, arc_count: 0, created_at: now, updated_at: now, created_by: who, updated_by: who }
+const ticket = { id: hex(2), key: 'UX-1', number: 1, title: 'ux ticket', status: 'todo', priority: 'none', labels: [], comment_count: 0, version: 1,
+  created_at: now, updated_at: now, project: { id: uxProject.id, key, name: uxProject.name }, arc: null, body: '', links: [], created_by: who, updated_by: who }
+const folder = { id: 'ux-folder', name: 'ux folder', parent_id: null, created_at: now }
+const file = { id: 'ux-file', name: 'ux.txt', kind: 'text', mime: 'text/plain', size: 3, sha256: '0'.repeat(64), created_at: now, folder_id: null,
+  raw_url: '/artifacts/api/files/ux-file/raw', download_url: '/artifacts/api/files/ux-file/raw?download=1' }
+const trashed = { id: hex(3), root_type: 'file', root_id: file.id, name: file.name, kind: 'text', deleted_at: now, path: [], folders: 0, files: 1, size: 3 }
+const published = { id: 'ux-page', title: 'ux page', url: 'https://pages.invalid/ux/', updated_at: now, size: 1, file_count: 1,
+  subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null }
+const machine = { id: hex(4), slug: 'laptop', created_at: now, revoked_at: null }
+const message = (n) => ({ id: hex(10 + n), from: 'laptop/ux/a', to: 'desk/ux/b', from_session_id: hex(5), to_session_id: hex(6), kind: 'info',
+  title: `message ${n}`, body: '', in_reply_to: null, created_at: at(n), expires_at: future, delivery_state: 'acknowledged', acknowledged_at: at(n) })
+const writeFixtures = {
+  ...fixtures,
+  '/tasks/api/projects': { items: [uxProject], total: 1, limit: 50, offset: 0 },
+  [`/tasks/api/projects/${key}`]: uxProject,
+  [`/tasks/api/projects/${key}/arcs`]: { items: [], total: 0, limit: 50, offset: 0 },
+  '/tasks/api/tickets': { items: [ticket], next_cursor: null, has_more: false },
+  '/tasks/api/tickets/UX-1': ticket,
+  '/tasks/api/tickets/UX-1/comments': { items: [], total: 0, limit: 500, offset: 0 },
+  '/artifacts/api/files': { folders: [folder], items: [], path: [], total: 0 },
+  '/artifacts/api/files?folder=ux-folder': { folders: [], items: [], path: [folder], total: 0 },
+  '/artifacts/api/files/ux-file': file,
+  '/artifacts/api/trash': { items: [trashed], total: 1 },
+  '/artifacts/api/limits': { max_bytes: 2_000_000 },
+  '/artifacts/api/pages': [published],
+  '/board/api/boards': { items: [], total: 0, limit: 50, offset: 0 },
+  '/board/api/trash': { items: [{ id: hex(8), title: 'ux board', deleted_at: now, purge_at: future }], total: 1, offset: 0 },
+  '/relay/api/admin/machines': { items: [machine], next_cursor: null },
+  '/relay/api/admin/joins': { items: [], next_cursor: null },
+  '/relay/api/admin/messages': { items: [message(0), message(1)], next_cursor: '5' },
+}
+const press = (name) => (page) => page.getByRole('button', { name, exact: true }).click()
+const menu = (trigger, item) => async (page) => {
+  await press(trigger)(page)
+  await page.getByRole('menuitem', { name: item, exact: true }).click()
+}
+const writes = [
+  { name: 'tasks archive', path: `/tasks?view=projects&id=${key}`, button: 'archive', write: `PATCH /tasks/api/projects/${key}`, reply: { ...uxProject, archived: true, version: 2 } },
+  { name: 'tasks overview retry', path: `/tasks?view=projects&id=${key}`, button: 'retry', write: `GET /tasks/api/projects/${key}/arcs`, fail: true,
+    reply: writeFixtures[`/tasks/api/projects/${key}/arcs`] },
+  { name: 'tasks project save', path: `/tasks?view=projects&id=${key}`, open: press('edit'), button: 'save', write: `PATCH /tasks/api/projects/${key}`, reply: { ...uxProject, version: 2 } },
+  { name: 'tasks ticket trash', path: '/tasks?view=tickets&id=UX-1', button: 'move to trash', write: 'DELETE /tasks/api/tickets/UX-1',
+    reply: { id: hex(7), root_id: ticket.id, root_type: 'ticket', key: 'UX-1', title: ticket.title, project: ticket.project, deleted_at: now, counts: { arcs: 0, tickets: 0, docs: 0 } } },
+  { name: 'tasks project trash', path: `/tasks?view=projects&id=${key}`, open: press('move to trash'), button: `move ${key} to trash`,
+    write: `DELETE /tasks/api/projects/${key}`, reply: { id: hex(7), root_id: uxProject.id, root_type: 'project', key, title: uxProject.name,
+      project: ticket.project, deleted_at: now, counts: { arcs: 0, tickets: 1, docs: 0 } } },
+  { name: 'artifacts new folder', path: '/artifacts', open: press('new folder'), fill: ['folder name', 'ux new'], button: 'create folder', write: 'POST /artifacts/api/folders',
+    reply: { id: 'ux-new', name: 'ux new', parent_id: null, created_at: now } },
+  { name: 'artifacts rename', path: '/artifacts?folder=ux-folder', open: menu('ux folder folder actions', 'rename'), fill: ['folder name', 'ux renamed'], button: 'save',
+    write: 'PATCH /artifacts/api/folders/ux-folder', reply: { ...folder, name: 'ux renamed' } },
+  { name: 'artifact move', path: '/artifacts/ux-file', open: async (page) => {
+    await menu('file actions', 'move to folder')(page)
+    await page.getByRole('dialog').getByRole('button', { name: 'ux folder' }).click()
+  }, button: 'move to ux folder', write: 'PATCH /artifacts/api/files/ux-file', reply: { ...file, folder_id: folder.id } },
+  { name: 'artifacts trash restore', path: `/artifacts?view=trash&id=${trashed.id}`, button: 'restore', write: `POST /artifacts/api/trash/${trashed.id}/restore`,
+    reply: { root_type: 'file', id: file.id, name: file.name, renamed_from: null, parent_id: null, path: [] } },
+  { name: 'artifacts trash purge', path: `/artifacts?view=trash&id=${trashed.id}`, open: press('delete permanently'), button: 'delete permanently',
+    write: `DELETE /artifacts/api/trash/${trashed.id}`, reply: {} },
+  { name: 'pages revoke', path: '/pages/ux-page', open: menu('page actions', 'revoke…'), button: 'revoke page', write: 'DELETE /artifacts/api/pages/ux-page', reply: null },
+  { name: 'board create', path: '/board', fill: ['create a board', 'ux board'], button: 'create board', write: 'POST /board/api/boards',
+    reply: { id: hex(8), title: 'ux board', revision: 0, updated_at: now }, leaves: true },
+  { name: 'board trash purge', path: '/board/trash', open: press('delete ux board permanently'), button: 'delete permanently',
+    write: `DELETE /board/api/trash/${hex(8)}`, reply: {} },
+  { name: 'relay revoke', path: `/relay?view=machines&id=m-${machine.id}`, open: press('revoke machine…'), button: 'confirm revoke',
+    write: `DELETE /relay/api/admin/machines/${machine.id}`, reply: { ok: true } },
+  { name: 'relay enroll', path: '/relay?view=machines', open: press('add machine'), fill: ['machine name', 'desk'], button: 'create token',
+    write: 'POST /relay/api/admin/enrollment-tokens', reply: { id: hex(9), created_at: now, expires_at: future, token: 'x'.repeat(43) } },
+  // The chat loads older messages as its start shows; the failed load leaves a retry there.
+  { name: 'relay chat retry', path: '/relay', open: (page) => page.locator('.relay-chats [data-id]').first().click(), button: 'retry',
+    write: 'GET /relay/api/admin/messages', match: (url) => url.searchParams.has('cursor'), fail: true, reply: { items: [message(2)], next_cursor: null } },
+]
+
+async function pressWrite(browser, engine, viewport, row) {
+  const page = await browser.newPage({ viewport, serviceWorkers: 'block' })
+  page.setDefaultTimeout(5000)
+  const [method, path] = row.write.split(' ')
+  const label = `${engine} ${viewport.width} ${row.name}`
+  let failed = !row.fail
+  let sent = 0
+  let release
+  const held = new Promise(resolve => { release = resolve })
+  await page.route('**/api/**', async route => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (request.method() === method && url.pathname === path && (row.match?.(url) ?? true)) {
+      if (!failed) {
+        failed = true
+        return route.fulfill({ status: 503, json: { detail: 'unavailable' } })
+      }
+      sent++
+      await held
+      return route.fulfill({ json: row.reply })
+    }
+    if (request.method() !== 'GET') return route.abort()
+    return route.fulfill({ json: writeFixtures[`${url.pathname}?folder=${url.searchParams.get('folder')}`] ?? writeFixtures[url.pathname] ?? {} })
+  })
+  const focus = () => page.evaluate(async () => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    const active = document.activeElement
+    return active === document.body ? 'BODY' : `${active.tagName} ${active.getAttribute('aria-disabled') === 'true' ? 'busy' : 'idle'}`
+  })
+  try {
+    await page.goto(base + row.path)
+    await row.open?.(page)
+    if (row.fill) await page.getByLabel(row.fill[0], { exact: true }).fill(row.fill[1])
+    const button = page.getByRole('button', { name: row.button, exact: true })
+    await button.focus()
+    await page.keyboard.press('Enter')
+    for (let wait = 0; !sent && wait < 100; wait++) await page.waitForTimeout(50)
+    const busy = await focus()
+    if (busy !== 'BUTTON busy') failures.push(`${label} busy: expected the busy button, got ${busy}`)
+    if (sent !== 1) failures.push(`${label}: expected 1 request, got ${sent}`)
+    release()
+    if (row.leaves) return
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-disabled') !== 'true')
+    await page.waitForTimeout(300)
+    const done = await focus()
+    if (done === 'BODY') failures.push(`${label} done: focus on BODY`)
+  } catch (error) {
+    failures.push(`${label}: ${error.message.split('\n')[0]}`)
+  } finally {
+    release()
+    await page.close()
+  }
+}
+
+const viewports = [{ width: 1440, height: 900 }, { width: 390, height: 844 }]
 for (const [engine, type] of Object.entries({ chromium, webkit })) {
   const browser = await type.launch()
   try {
-    for (const [name, spec] of Object.entries(lists)) {
-      const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
+    for (const viewport of viewports) for (const [name, spec] of Object.entries(lists)) {
+      const page = await browser.newPage({ viewport, serviceWorkers: 'block' })
       const later = [] // list requests after the first page
+      const served = new Set() // a page served again is a background refresh, not a load
       let fail = false
       let hold = null
       await page.route('**/api/**', async route => {
@@ -69,10 +224,11 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         const url = new URL(request.url())
         if (url.pathname !== spec.list) return route.fulfill({ json: fixtures[url.pathname] ?? {} })
         const [index, json] = spec.page(url)
-        if (index === 0) return route.fulfill({ json })
+        if (index === 0 || served.has(index)) return route.fulfill({ json })
         later.push(index)
         if (fail) return route.fulfill({ status: 503, json: { detail: 'unavailable' } })
         if (hold) await hold
+        served.add(index)
         return route.fulfill({ json })
       })
       const focus = () => page.evaluate(async () => {
@@ -81,7 +237,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         return active === document.body ? 'BODY' : active.dataset.id ?? active.getAttribute('href') ?? active.textContent.trim()
       })
       const check = (label, actual, expected) => {
-        if (actual !== expected) failures.push(`${engine} ${name} ${label}: expected ${expected}, got ${actual}`)
+        if (actual !== expected) failures.push(`${engine} ${viewport.width} ${name} ${label}: expected ${expected}, got ${actual}`)
       }
       try {
         await page.goto(base + spec.path)
@@ -113,14 +269,15 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         check('last page: focus', await focus(), spec.row(per * 2))
         check('last page: requests', later.length, 3)
       } catch (error) {
-        failures.push(`${engine} ${name}: ${error.message.split('\n')[0]}`)
+        failures.push(`${engine} ${viewport.width} ${name}: ${error.message.split('\n')[0]}`)
       } finally {
         await page.close()
       }
     }
+    for (const viewport of viewports) for (const row of writes) await pressWrite(browser, engine, viewport, row)
   } finally {
     await browser.close()
   }
 }
-assert.equal(failures.join('\n'), '', 'each load-more list keeps focus off the body and moves it to the first new row')
-console.log('list-more focus: tasks, activity, boards pass in chromium and webkit')
+assert.equal(failures.join('\n'), '', 'load-more lists and busy write buttons keep focus off the body')
+console.log(`list-more focus: ${Object.keys(lists).join(', ')} and ${writes.length} write buttons pass in chromium and webkit at 1440 and 390`)

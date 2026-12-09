@@ -4,7 +4,7 @@ import { UnknownWrite } from '../api'
 import { Dialog } from '../Dialog'
 import { Time } from '../Time'
 import { notice } from '../notice'
-import { RadioGroup } from '../ui'
+import { Button, RadioGroup } from '../ui'
 import { ArtifactRefusal } from './artifactCommands'
 import { api, type Crumb } from './artifactsApi'
 import { pageLink, type PageSource, type PublishedPage, type SourceKind } from './pagesApi'
@@ -40,12 +40,12 @@ export function RevokePublication({ page, onClose, onRevoked }: {
     description="the published link will stop working. revocation is irreversible.">
     {(cancel, complete) => <form onSubmit={event => {
       event.preventDefault()
-      write.mutate({ revoke: page }, { onSuccess: () => complete(onRevoked) })
+      if (!write.isPending) write.mutate({ revoke: page }, { onSuccess: () => complete(onRevoked) })
     }}>
       {!online && <p role="status">{pagesOffline}</p>}
       {write.error && <p className="form-error" role="alert">{write.error.message}</p>}
-      <div className="actions">{cancel}<button type="submit" className="button danger"
-        disabled={!online || write.isPending || write.error instanceof UnknownWrite}>{write.isPending ? 'revoking…' : 'revoke page'}</button></div>
+      <div className="actions">{cancel}<Button type="submit" className="danger" busy={write.isPending}
+        disabled={!online || write.error instanceof UnknownWrite}>{write.isPending ? 'revoking…' : 'revoke page'}</Button></div>
     </form>}
   </Dialog>
 }

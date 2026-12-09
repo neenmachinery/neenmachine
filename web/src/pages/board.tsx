@@ -284,9 +284,9 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
       <div role="alert"><strong>changes overlap. your draft is kept.</strong><Revisions changes={view.conflict} /></div>
       <div className="board-actions">
         {view.deletedConflict && <p><code>{view.deletedConflict}</code> was deleted</p>}
-        <button className="button" disabled={view.saving} onClick={() => session.recover('current')}>use current board</button>
-        <button className="button" disabled={view.saving || !!view.deletedConflict || view.transport !== 'live'} onClick={() => session.recover('retry')}>retry my changes</button>
-        <button className="button" disabled={view.saving} title="discard unsaved board changes" onClick={() => session.recover('reload')}>reload and discard draft</button>
+        <Button busy={view.saving} onClick={() => session.recover('current')}>use current board</Button>
+        <Button busy={view.saving} disabled={!!view.deletedConflict || view.transport !== 'live'} onClick={() => session.recover('retry')}>retry my changes</Button>
+        <Button busy={view.saving} title="discard unsaved board changes" onClick={() => session.recover('reload')}>reload and discard draft</Button>
       </div>
     </section> : (view.issue || view.transport === 'resync' || view.transport === 'disconnected') && <section className="board-recovery"><p role="alert">{view.issue ?? 'live updates disconnected; draft stays here'}</p><div className="board-actions">{view.transport === 'resync' || view.transport === 'disconnected' ? <button className="button" onClick={session.reconnect}>reconnect</button> : view.dirty ? <button className="button" onClick={session.retry}>retry</button> : <button className="button" data-prevent-outside-click={blockedNotice ? true : undefined} ref={blockedNotice ? dismissButton : undefined} tabIndex={blockedNotice ? 0 : undefined} onClick={blockedNotice ? dismissBlockedNotice : session.dismiss}>dismiss</button>}</div></section>}
     <div className="board-notices" ref={setNotices} />
@@ -351,7 +351,7 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
         <strong>{item.summary}</strong><p>{item.actor.name} · revision {item.board_revision} · <time dateTime={item.occurred_at}>{new Date(item.occurred_at).toLocaleString()}</time></p>
         {scene && item.touched_ids.length > 0 && <Touched ids={item.touched_ids} scene={scene} show={touched => showElements([touched])} />}
         {item.can_undo
-          ? <Button disabled={view.saving || view.dirty || view.transport !== 'live'} onClick={() => void session.undoOperation(item.operation_id)}>undo operation</Button>
+          ? <Button busy={view.saving} disabled={view.dirty || view.transport !== 'live'} onClick={() => void session.undoOperation(item.operation_id)}>undo operation</Button>
           : <p>this operation can't be undone</p>}
         {view.undoFailure?.operation === item.operation_id && <div role="alert"><p>{view.undoFailure.message}</p><Revisions changes={view.undoFailure.changes} /><button className="button" onClick={() => showElements(view.undoFailure!.changes.map(change => change.id))}>show current elements</button><button className="button" onClick={() => void session.loadHistory()}>refresh history</button></div>}
       </li>)}</ol>
