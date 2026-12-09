@@ -186,13 +186,16 @@ async def sse(app, joined, *, after="", last=None):
         await asyncio.wait_for(task, 6)
 
 
-async def message(frame):
+async def past_heartbeats(frame):
     for _ in range(21):
         chunk = await frame()
         if chunk != ": heartbeat\n\n":
-            break
-    else:
-        pytest.fail("expected an SSE message frame, got more than 20 heartbeats")
+            return chunk
+    pytest.fail("expected a non-heartbeat SSE frame, got more than 20 heartbeats")
+
+
+async def message(frame):
+    chunk = await past_heartbeats(frame)
     lines = chunk.splitlines()
     assert len(lines) == 4, "SSE data must survive HTTP client line splitting"
     cursor, event, data, blank = lines
@@ -687,7 +690,8 @@ async def test_idle_heartbeat_notify_after_commit_and_replacement(db, monkeypatc
         async with sse(app, target) as old_frame:
             assert await old_frame() == ": heartbeat\n\n"
             async with sse(app, target) as frame:
-                assert await old_frame() == ""
+                # The old stream can still beat while the replacement is being set up.
+                assert await past_heartbeats(old_frame) == ""
                 notifier = app.state.notifier
                 real_notify = notifier.notify
                 committed = Event()
