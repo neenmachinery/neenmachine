@@ -159,8 +159,8 @@ async function dismissTouch(page, below) {
   return problems.join('; ') || 'ok'
 }
 
-// A press on the layer that ends with no click (a cancelled touch, a swipe), then the list closes by key: the user's
-// next click, within the tap's 1 s, still works.
+// A press on the layer that ends with no click (a cancelled touch, a swipe): the user's next click, within the tap's
+// 1 s, still works, because its own press ends the swallow.
 async function cancelledPress(page) {
   await page.goto(base + '/activity')
   await page.getByRole('combobox', { name: 'source all sources', exact: true }).click()
@@ -180,6 +180,7 @@ async function cancelledPress(page) {
 async function rightClickThenKey(page) {
   await page.goto(base + '/activity')
   await page.getByRole('combobox', { name: 'source all sources', exact: true }).click()
+  await page.locator('.choice-popup [role=listbox]').waitFor()
   const box = await page.locator('.choice-popup').boundingBox()
   await page.mouse.click(box.x + 20, box.y + box.height + 40, { button: 'right' })
   // WebKit keeps the list open after a right-click.
