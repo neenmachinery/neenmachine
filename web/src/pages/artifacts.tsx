@@ -5,7 +5,7 @@ import { Dialog } from '../Dialog'
 import { Publication } from './pagePublication'
 import { CopyButton, failure, shellQuote } from './artifactCommands'
 import { type ReactNode, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
-import { Link, matchPath, useLocation, useNavigate, useSearchParams } from 'react-router'
+import { Link, matchPath, useLocation, useNavigate } from 'react-router'
 import { useArtifactUploads } from './artifactUploads'
 import { ListDetail, phone } from '../ListDetail'
 import { usePrefetchTextWorker } from '../textWorker'
@@ -13,7 +13,7 @@ import { size } from '../size'
 import { notice } from '../notice'
 import { shortcuts } from '../shortcuts'
 import { Button, CutStart, Glyph, Icon, ignoreHotkey, Menu, PageHeader, PageState, Popover, SearchField, Segmented, useFinderColumns } from '../ui'
-import { useUrlSearch } from '../useUrlSearch'
+import { setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
 import { ArtifactHead, Where } from '../ArtifactPreview'
 import { ArtifactView, FolderPicker, useMoveFile } from './artifact'
 import { Columns, type FolderCommand, type Row, fileRow, folderRow } from './artifactsColumns'
@@ -98,7 +98,7 @@ export function Crumbs({ path, current }: { path: Crumb[]; current?: ReactNode }
 }
 
 export function Component() {
-  const [params] = useSearchParams()
+  const params = useUrlParams()
   return params.get('view') === 'trash' ? <Trash /> : <Browser />
 }
 
@@ -108,7 +108,7 @@ function Browser() {
     if (!id.startsWith('folder-')) return client.prefetchQuery(artifactQuery(client, id))
   }, [client])
   const moveFile = useMoveFile()
-  const [params, setParams] = useSearchParams()
+  const params = useUrlParams()
   const navigate = useNavigate()
   const { state } = useLocation()
   const folder = params.get('folder') ?? ''
@@ -199,9 +199,8 @@ function Browser() {
       // A view transition can change the URL before this page's listener unmounts.
       if (cmdUp && !matchPath('/artifacts', window.location.pathname)) return
       event.preventDefault()
-      const parent = path.at(-2)?.id
-      if (cmdUp) void navigate(folderUrl(parent), { preventScrollReset: true })
-      else void navigate(folderUrl(parent), { state: { artifactRow: `folder-${folder}` } })
+      // The parent folder's own view: what `folderUrl` would open, so a search typed here goes too.
+      void setUrlParams({ folder: path.at(-2)?.id ?? null, id: null, q: null, everywhere: null }, { push: true, state: cmdUp ? undefined : { artifactRow: `folder-${folder}` } })
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
@@ -247,12 +246,7 @@ function Browser() {
     const next = rows[index + 1] ?? rows[index - 1]
     focusRow.current = index >= 0 && next ? next.id : ''
     const open = window.matchMedia(phone).matches ? null : next
-    setParams((current) => {
-      const params = new URLSearchParams(current)
-      if (index >= 0 && open) params.set('id', open.id)
-      else params.delete('id')
-      return params
-    }, { replace: true, preventScrollReset: true })
+    void setUrlParams({ id: index >= 0 && open ? open.id : null })
   }
 
   async function dragMove(file: Artifact, target: Folder) {
@@ -263,17 +257,8 @@ function Browser() {
     }
   }
 
-  // Changes the URL the way the search box does: in place, not as a new history entry.
-  function setSearch(change: (params: URLSearchParams) => void) {
-    setParams((current) => {
-      const next = new URLSearchParams(current)
-      change(next)
-      // The selected row may not be in the new results; without a search, the folder's list does not change.
-      if (current.has('q')) next.delete('id')
-      return next
-    }, { replace: true, preventScrollReset: true })
-  }
-  const setEverywhere = (on: boolean) => setSearch((params) => params.set('everywhere', on ? '1' : '0'))
+  // The selected row may not be in the new results; without a search, the folder's list does not change.
+  const setEverywhere = (on: boolean) => void setUrlParams({ everywhere: on ? '1' : '0', ...(params.has('q') && { id: null }) })
   // The empty result's buttons go away with it: focus goes to the search box.
   const focusSearch = () => searchBox.current?.querySelector('input')?.focus()
 
@@ -337,13 +322,13 @@ function Browser() {
             focusRow.current = `folder-${folder.id}`
             close(() => document.querySelector<HTMLElement>(`.list-column a[data-id="folder-${folder.id}"]`)
               ?? document.querySelector<HTMLElement>('.list-column, .finder-rows[data-current]'))
-            // A Finder column shows its focused row as the selected one; `state` keeps the path of a folder still loading.
-            if (showColumns) setParams((next) => { const copy = new URLSearchParams(next); copy.set('id', `folder-${folder.id}`); return copy }, { replace: true, preventScrollReset: true, state })
+            // A Finder column shows its focused row as the selected one; the entry keeps its `state`, the path of a folder still loading.
+            if (showColumns) void setUrlParams({ id: `folder-${folder.id}` })
           }} />}
         </Popover>
         <button type="button" className="button artifact-select" aria-pressed={selecting} disabled={!listing && !selecting} onClick={() => {
           if (selecting) setSelection(new Map())
-          else if (selected) setParams((next) => { const copy = new URLSearchParams(next); copy.delete('id'); return copy }, { replace: true })
+          else if (selected) void setUrlParams({ id: null })
           selectMode(!selecting)
         }}>{selecting ? 'done' : 'organize'}</button>
         <button type="button" className="button primary artifact-upload" disabled={!canUpload} aria-label="upload" title="upload" onClick={() => picker.current?.click()}>
@@ -408,7 +393,7 @@ function Browser() {
         >
           {!rows.length && !!listing && !hasUploads && <div className="empty-state">
             <p>{q ? 'no matches' : current ? 'this folder is empty' : 'no artifacts yet'}</p>
-            {q ? <button type="button" className="button" onClick={() => { setSearch((next) => next.delete('q')); focusSearch() }}>show all</button>
+            {q ? <button type="button" className="button" onClick={() => { void setUrlParams({ q: null, id: null }); focusSearch() }}>show all</button>
               : <button type="button" className="button" disabled={!canUpload} onClick={() => picker.current?.click()}>upload files</button>}
           </div>}
           {moreRows}
