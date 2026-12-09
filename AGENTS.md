@@ -15,10 +15,10 @@ one platform, many services: one surface for pipelines and tools, not a separate
 
 - launchd supervises each FastAPI service and Caddy. Caddy routes requests by path using config generated from service manifests. the gateway, its admin endpoint, and every service bind only to `127.0.0.1`. ordinary tailnet Serve shares only the Caddy gateway, the separate Caddy pages listener, and the hosted Achilles app. do not enable public exposure.
 - services run as a single uvicorn process (launchd plists use one worker); do not run with `--workers`.
-- services are JSON-only FastAPI apps; all pages live in `web/`.
+- services are FastAPI apps; all pages live in `web/`. the agent also serves a text/event-stream endpoint.
 - shared core provides manifest validation, config and secrets, per-service SQLite, in-process scheduling, JSON logs, log-only notifications, and `nm_core.web.install_guard` (env loading and the request guard) for every app.
 - small models load on demand and unload when idle to fit within 16 GB of ram. no local llms.
-- no coupling with the agent harness: agents use neenmachine only through its CLIs (`tk`, `nm-sync`, `nm-pages`, `bin/nm`) and HTTP APIs. neenmachine never imports or embeds the harness, and the harness never requires neenmachine. the web app's `agent` nav entry is only a link to hosted Achilles.
+- no coupling with the agent harness: agents use neenmachine only through its CLIs (`tk`, `nm-sync`, `nm-pages`, `bin/nm`) and HTTP APIs. neenmachine never imports or embeds the harness, and the harness never requires neenmachine. the native agent is the exception: it speaks the pinned zeta serve protocol over a private Unix socket and gives zeta only narrowly scoped read tools over loopback MCP. other services do not require either process.
 
 ## add a service
 
@@ -65,6 +65,12 @@ only the deploy checkout may talk to the live Caddy admin port (`127.0.0.1:2019`
 only the deploy checkout uses the live `~/.neenmachine/logs` and `~/.neenmachine/data` by default. every other checkout without `NM_LOG_DIR` or `NM_DATA_DIR` uses its gitignored `.nm/logs` and `.nm/data` (`nm_core.config`), so dev and test runs never write live state. use absolute paths under your home directory for custom `NM_HOME`, `NM_LOG_DIR`, and `NM_DATA_DIR`. only the deploy checkout should own the `dev.neenmachine.*` LaunchAgents in your user's `~/Library/LaunchAgents`.
 
 tests and checks that start Caddy use `nm_platform.scratch.scratch_gateway`: it binds `127.0.0.1`, keeps config, XDG state, and log in its own directory, turns admin off, and stops Caddy on exit.
+
+## native agent operations
+
+- from deploy, run `bin/nm up agent` to provision the revision in `zeta.rev`, check a scratch engine, then start the private `agent-zeta` job before the agent API. `bin/nm down agent` stops the API first. inspect the engine with `bin/nm status`, `bin/nm doctor`, and `bin/nm logs agent-zeta`. `up` with no name still activates the other services if zeta fails, then exits nonzero for the skipped agent.
+- `.cache/zeta` points to the active detached checkout under `.cache/zeta-releases/<sha>`. each release runs its own frozen uv environment at its exact path. provisioning refuses edited checkouts and keeps the active, previous, and installed release; it prunes only other clean SHA-named release directories. use the normal neenmachine rollback to select a prior pin. before changing pins, test stored-format compatibility and reconnect against private scratch state; do not roll back past a future declared zeta writer floor.
+- `NM_AGENT_PROVIDER` defaults to `codex` and also accepts `claude`; `NM_AGENT_MODEL` optionally sets the model. zeta sessions live at `$NM_DATA_DIR/agent/zeta` and credentials at `$NM_DATA_DIR/agent/accounts`, separate from the normal zeta home. do not copy shared credentials into this installation. `/agent/healthz` is API liveness; `/agent/api/status` reports engine readiness. the normal SQLite backup includes `agent.db`, not zeta transcripts or accounts.
 
 ## operations
 

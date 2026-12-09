@@ -1,0 +1,302 @@
+import asyncio
+import json
+import os
+import plistlib
+import tomllib
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from nm_core.config import data_dir
+from nm_core.manifest import discover
+from nm_core.web import REPO_ROOT
+from nm_platform.agent_zeta import NAME, launch, settings
+from nm_platform.render import agent_plist
+from nm_svc_agent.app import Engine, Submission
+from nm_svc_agent.conversations import Conversations
+from nm_svc_agent.tools import MCP_PATH, TOOLS, Tools
+from nm_svc_agent.zeta_client import FEATURES, Unavailable, probe
+
+
+async def wait_for(condition):
+    async with asyncio.timeout(5):
+        while not condition():
+            await asyncio.sleep(0.01)
+
+
+class Peer:
+    def __init__(self):
+        self.enforce = True
+        self.lose_ack = False
+        self.instance = "first"
+        self.running = False
+        self.sequence = 0
+        self.sends = []
+        self.history = []
+        self.writer = None
+        self.delivery = None
+
+    @staticmethod
+    async def write(writer, frame):
+        writer.write(json.dumps(frame).encode() + b"\n")
+        await writer.drain()
+
+    async def event(self, event, **params):
+        self.sequence += 1
+        await self.write(
+            self.writer,
+            {
+                "method": "event",
+                "params": dict(
+                    event=event,
+                    session_id="session",
+                    stream_id="stream",
+                    seq=self.sequence,
+                    **params,
+                ),
+            },
+        )
+
+    async def handle(self, reader, writer):
+        try:
+            while line := await reader.readline():
+                frame = json.loads(line)
+                method, params = frame["method"], frame["params"]
+                match method:
+                    case "hello":
+                        result = {
+                            "enforce_approvals": self.enforce,
+                            "default_approval_mode": "ask",
+                            "persistent_approval_grants_allowed": False,
+                            "instance_id": self.instance,
+                            "protocol_version": "1.2",
+                            "capabilities": {"features": FEATURES},
+                        }
+                    case "new_session" | "resume":
+                        assert params["mcp_bindings"][0]["headers"][
+                            "Authorization"
+                        ].startswith("Bearer ")
+                        result = {"session": {"session_id": "session"}}
+                    case "session_history_and_subscribe":
+                        self.writer, self.sequence = writer, 0
+                        result = {
+                            "replay": {"stream_id": "stream", "history_seq": 0},
+                            "status": {"state": "running" if self.running else "idle"},
+                            "messages": self.history,
+                        }
+                    case "delivery_status":
+                        result = {
+                            "status": "delivered"
+                            if self.delivery == params["delivery_id"]
+                            else "unknown"
+                        }
+                    case "send":
+                        delivery = params["delivery_id"]
+                        self.sends.append(delivery)
+                        duplicate = self.delivery == delivery
+                        if not duplicate:
+                            self.delivery = delivery
+                            self.running = True
+                            self.history.append(
+                                {"role": "user", "delivery_id": delivery}
+                            )
+                            if self.lose_ack:
+                                return
+                            await self.event("user_message", delivery_id=delivery)
+                        result = {"accepted": True, "duplicate": duplicate}
+                    case _:
+                        raise AssertionError(method)
+                await self.write(writer, {"id": frame["id"], "result": result})
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+
+def run_peer(tmp_path, test):
+    async def run():
+        # CI's pytest tmp path can exceed the macOS socket length limit.
+        path = tmp_path.parent.parent / f"z-{uuid4().hex[:8]}"
+        path.mkdir(mode=0o700)
+        peer = Peer()
+        try:
+            async with await asyncio.start_unix_server(peer.handle, path / "s"):
+                async with asyncio.timeout(10):
+                    await test(peer, path / "s")
+        finally:
+            (path / "s").unlink(missing_ok=True)
+            path.rmdir()
+
+    asyncio.run(run())
+
+
+def test_refuses_hello_without_enforcement(tmp_path):
+    async def test(peer, path):
+        peer.enforce = False
+        with pytest.raises(Unavailable, match="enforcement"):
+            await probe(path)
+
+    run_peer(tmp_path, test)
+
+
+def test_reconciles_an_accepted_send_after_lost_ack_and_restarts(tmp_path):
+    async def test(peer, path):
+        peer.lose_ack = True
+        body = Submission(conversation_id=None, text="hello", delivery_id=uuid4())
+        store = Conversations()
+        engine = Engine(store, Tools({}), path, "pin")
+        task = asyncio.create_task(engine.run())
+        try:
+            await wait_for(lambda: engine.status["engine"] == "ready")
+            assert store.rows() == []
+            id, value = await engine.submit(body)
+            assert value["state"] == "delivery_unknown"
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        peer.instance = "restart"
+        peer.running = False
+        engine = Engine(Conversations(), Tools({}), path, "pin")
+        task = asyncio.create_task(engine.run())
+        try:
+            await wait_for(lambda: engine.status["engine"] == "ready")
+            _, reconciled = await engine.submit(
+                body.model_copy(update={"conversation_id": id})
+            )
+            assert reconciled == value | {"state": "sent"}
+            assert peer.sends == [str(body.delivery_id)]
+            assert [m["id"] for m in engine.store.detail(id)["messages"]] == [
+                value["id"]
+            ]
+            manifest = next(m for m in discover(REPO_ROOT) if m.name == "agent")
+            assert (data_dir() / manifest.name / f"{manifest.name}.db").is_file()
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    run_peer(tmp_path, test)
+
+
+def test_live_delta_and_replayed_tool_project_once(tmp_path):
+    async def test(peer, path):
+        engine = Engine(Conversations(), Tools({}), path, "pin")
+        body = Submission(conversation_id=None, text="hello", delivery_id=uuid4())
+        task = asyncio.create_task(engine.run())
+        try:
+            await wait_for(lambda: engine.status["engine"] == "ready")
+            id, _ = await engine.submit(body)
+            reply = {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "hello"}],
+            }
+            await peer.event("assistant_delta", kind="assistant", delta="hello")
+            await peer.event("assistant_message", message=reply)
+            call = {
+                "id": "call-1",
+                "name": "nm__tasks_projects",
+                "arguments": {"q": "private"},
+            }
+            await peer.event("tool_start", tool_call=call)
+            await wait_for(lambda: len(engine.store.detail(id)["messages"]) == 3)
+            rows = engine.store.detail(id)["messages"]
+            delta = next(
+                data for _, _, kind, data in engine.store.frames if kind == "delta"
+            )
+            assert delta["message_key"] == rows[1]["id"]
+            peer.history += [
+                reply
+                | {
+                    "content": reply["content"]
+                    + [{"type": "tool_use", "tool_call": call}]
+                },
+                {
+                    "role": "tool",
+                    "tool_result": {
+                        "tool_call_id": "call-1",
+                        "is_error": False,
+                        "content": "private",
+                    },
+                },
+            ]
+            peer.writer.close()
+            await wait_for(
+                lambda: (
+                    engine.store.detail(id)["messages"][-1]["tool"]["status"] == "done"
+                )
+            )
+            recovered = engine.store.detail(id)["messages"]
+            assert [m["id"] for m in rows] == [m["id"] for m in recovered]
+            assert "private" not in json.dumps(recovered)
+            assert peer.sends == [str(body.delivery_id)]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    run_peer(tmp_path, test)
+
+
+def test_mcp_rejects_stale_wrong_or_missing_bearer(monkeypatch):
+    tools = Tools({})
+    app = FastAPI()
+    app.post(MCP_PATH)(tools.endpoint)
+    token = tools.bind("one")[0]["headers"]
+    frame = {"id": 1, "jsonrpc": "2.0", "method": "tools/list"}
+    with TestClient(app) as client:
+        assert client.post(MCP_PATH, json=frame).status_code == 401
+        assert client.post(MCP_PATH, json=frame, headers=token).status_code == 200
+        latest = tools.bind("two")[0]["headers"]
+        assert client.post(MCP_PATH, json=frame, headers=token).status_code == 401
+        monkeypatch.setattr("nm_svc_agent.tools.time.monotonic", lambda: float("inf"))
+        assert client.post(MCP_PATH, json=frame, headers=latest).status_code == 401
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"id": "../trash", "offset": 0},
+        {"id": "id"},
+        {"id": "id", "offset": True},
+        {"id": "id", "offset": 0, "path": "/tmp"},
+    ],
+)
+def test_artifact_text_does_not_accept_untyped_paths_or_offsets(args):
+    with pytest.raises(ValueError):
+        TOOLS["artifacts_text"].validate(args)
+
+
+def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "must-not-inherit")
+    root = Path("/scratch")
+    exe = root / ".cache/zeta-releases/pin/.venv/bin/zeta"
+    args, env = launch(exe, root / "data", "codex", "")
+    plist = plistlib.loads(agent_plist(NAME, args, root, root / "logs", env))
+    assert plist["Label"] == "dev.neenmachine.agent-zeta"
+    assert plist["ProgramArguments"] == [
+        str(exe),
+        "serve",
+        "--socket",
+        "/scratch/data/agent/s/z",
+        "--cwd",
+        "/scratch/data/agent/workspace",
+        "--provider",
+        "codex",
+        "--no-auto-memory",
+    ]
+    assert plist["EnvironmentVariables"] == {
+        "ZETA_HOME": "/scratch/data/agent/zeta",
+        "ZETA_ACCOUNT_HOME": "/scratch/data/agent/accounts",
+        "HOME": "/scratch/data/agent/home",
+        "PATH": "/usr/bin:/bin",
+    }
+    rules = tomllib.loads(settings(8107)["settings.toml"])
+    assert rules["enforce_approvals"] is True
+    assert (
+        rules["tools"]
+        == rules["approval"]["allow"]
+        == [f"nm__{name}" for name in TOOLS]
+    )
+    assert {"bash", "read", "write", "agent", "websearch", "task"} <= set(
+        rules["approval"]["deny"]
+    )
+    assert os.fspath(exe) in plist["ProgramArguments"]

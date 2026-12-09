@@ -1,5 +1,6 @@
 """Shared web setup for service apps: env loading, the request guard, and the revision."""
 
+import os
 import subprocess
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -17,7 +18,11 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 def install_guard(
-    app: FastAPI, service: str, *, origin_exempt_paths: frozenset[str] = frozenset()
+    app: FastAPI,
+    service: str,
+    *,
+    origin_exempt_paths: frozenset[str] = frozenset(),
+    env_keys: frozenset[str] | None = None,
 ) -> None:
     """Load the repo .env, send nm_core logs to <service>.log from startup, reject
     cross-origin or disallowed mutations, and map DatabaseBusy to 503 with Retry-After.
@@ -26,7 +31,13 @@ def install_guard(
     exact full paths in origin_exempt_paths to skip the browser-origin check
     (not the login check).
     """
-    load_env(REPO_ROOT)
+    if env_keys is None:
+        load_env(REPO_ROOT)
+    else:
+        settings = dict(os.environ)
+        load_env(REPO_ROOT, environ=settings)
+        for key in env_keys & settings.keys():
+            os.environ.setdefault(key, settings[key])
     inner = app.router.lifespan_context
 
     @asynccontextmanager
