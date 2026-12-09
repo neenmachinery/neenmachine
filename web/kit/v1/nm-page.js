@@ -6,38 +6,41 @@
 //    `video[id]` time and the TOC section (null above the first one) to the reader. Ids are `[A-Za-z0-9_-]{1,64}`.
 //    In the reader, in-page `#` links scroll without navigating. Without the fragment it does none of this.
 
-// The bridge: returns the restored section (or null) and the section reporter the TOC calls.
-const nmBridge = () => {
-  const ID = /^[A-Za-z0-9_-]{1,64}$/
-  const [, nonce, restore] = /^#nm1\.([A-Za-z0-9_-]{22})(?:\.([A-Za-z0-9_-]+))?$/.exec(location.hash) ?? []
-  if (!nonce || parent === window) return { restored: null, reportSection() {} }
-  try { history.replaceState(history.state, '', location.pathname + location.search) } catch {}
-  const send = (message) => parent.postMessage({ nm: 1, n: nonce, ...message }, '*')
-  let saved = null
-  try { saved = JSON.parse(atob(restore.replaceAll('-', '+').replaceAll('_', '/'))) } catch {}
+const BRIDGE_ID = /^[A-Za-z0-9_-]{1,64}$/
 
-  const time = (t) => typeof t === 'number' && t >= 0 && t <= 86400
-  // A restore seek is not the reader's own: it is not reported (the stored time stays, so resumes never drift back).
-  // Matched by its time: an engine can merge it with a seek the reader makes at once into one `seeked`.
+// Seek each stored `video[id]` 2 s before its stored time (no autoplay). Returns the restore seeks by video: a restore
+// seek is not the reader's own, so it is not reported (the stored time stays, and resumes never drift back).
+const restoreMedia = (media) => {
   const restoring = new Map()
-  for (const [id, t] of Object.entries(saved?.media ?? {})) {
-    const video = ID.test(id) && time(t) && document.getElementById(id)
+  for (const [id, t] of Object.entries(media ?? {})) {
+    const video = BRIDGE_ID.test(id) && typeof t === 'number' && t >= 0 && t <= 86400 && document.getElementById(id)
     if (!(video instanceof HTMLVideoElement)) continue
     // A fixed 2 s back, so the resume always replays the same short lead-in.
     const seek = () => { restoring.set(video, Math.max(t - 2, 0)); video.currentTime = restoring.get(video) }
     if (video.readyState) seek()
     else video.addEventListener('loadedmetadata', seek, { once: true })
   }
+  return restoring
+}
+
+// Report each `video[id]` time: at most one message per video per second, and then the latest time, so play and pause
+// at key-repeat speed stay far under the reader's flood limit.
+const reportMedia = (send, restoring) => {
   for (const video of document.querySelectorAll('video[id]')) {
-    if (!ID.test(video.id)) continue
-    let last = 0
+    if (!BRIDGE_ID.test(video.id)) continue
+    let last = -Infinity
+    let later = 0
     let seek = 0
     const report = () => {
+      clearTimeout(later)
+      const wait = last + 1000 - performance.now()
+      if (wait > 0) { later = setTimeout(report, wait); return }
       last = performance.now()
       send({ type: 'media', id: video.id, t: Math.min(Math.max(video.currentTime, 0), 86400) })
     }
-    video.addEventListener('timeupdate', () => { if (!video.paused && performance.now() - last >= 1000) report() })
-    // A scrubber drag seeks many times: report where it settles.
+    video.addEventListener('timeupdate', () => { if (!video.paused) report() })
+    // A scrubber drag seeks many times: report where it settles. A restore seek is matched by its time: an engine can
+    // merge it with a seek the reader makes at once into one `seeked`.
     video.addEventListener('seeked', () => {
       clearTimeout(seek)
       const restored = restoring.get(video)
@@ -47,40 +50,68 @@ const nmBridge = () => {
     video.addEventListener('pause', report)
     video.addEventListener('ended', report)
   }
+}
 
-  // The section lands as soon as the DOM is parsed (this deferred script). A slow image or poster can still move it
-  // until `load`: then it lands once more, unless the reader has started to read (scrolled, touched, or pressed a key).
-  const section = typeof saved?.section === 'string' && ID.test(saved.section) ? document.getElementById(saved.section) : null
-  if (section) {
-    section.scrollIntoView({ behavior: 'instant' })
-    if (document.readyState !== 'complete') {
-      const inputs = ['wheel', 'touchstart', 'keydown', 'mousedown']
-      const read = () => {
-        removeEventListener('load', again)
-        for (const type of inputs) removeEventListener(type, read, true)
-      }
-      const again = () => { read(); section.scrollIntoView({ behavior: 'instant' }) }
-      addEventListener('load', again)
-      for (const type of inputs) addEventListener(type, read, { capture: true, passive: true })
-    }
+// The section lands as soon as the DOM is parsed (this deferred script). A slow image or poster can still move it
+// until `load`: then it lands once more, unless the reader has started to read (scrolled, touched, or pressed a key).
+const restoreSection = (id) => {
+  const section = typeof id === 'string' && BRIDGE_ID.test(id) ? document.getElementById(id) : null
+  if (!section) return null
+  section.scrollIntoView({ behavior: 'instant' })
+  if (document.readyState === 'complete') return section
+  const inputs = ['wheel', 'touchstart', 'keydown', 'mousedown']
+  const read = () => {
+    removeEventListener('load', again)
+    for (const type of inputs) removeEventListener(type, read, true)
   }
-  // WebKit fires the frame's `load` on every in-page `#` navigation and history step, and the reader stops the bridge
-  // at a second load. So in the reader an in-page link scrolls without navigating: no URL or history change.
-  addEventListener('click', (event) => {
-    const link = event.target instanceof Element && event.target.closest('a[href^="#"]')
-    const target = link && document.getElementById(decodeURIComponent(link.hash.slice(1)))
-    if (!target || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-    event.preventDefault()
-    target.scrollIntoView()
-    // Keep a link's keyboard meaning: the next Tab goes on from the target (a pointer click shows no ring: :focus-visible).
-    if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1')
-    target.focus({ preventScroll: true })
-  })
+  const again = () => { read(); section.scrollIntoView({ behavior: 'instant' }) }
+  addEventListener('load', again)
+  for (const type of inputs) addEventListener(type, read, { capture: true, passive: true })
+  return section
+}
+
+// What an in-page link points at, as the HTML spec finds it: the element (raw id, then decoded), 'top' for `#` and
+// `#top` without such an element, or null. A malformed escape stays the raw id.
+const linkTarget = (href) => {
+  const raw = href.slice(1)
+  let id = raw
+  try { id = decodeURIComponent(raw) } catch {}
+  return document.getElementById(raw) ?? document.getElementById(id) ?? (raw === '' || /^top$/i.test(id) ? 'top' : null)
+}
+
+// WebKit fires the frame's `load` on every in-page `#` navigation and history step, and the reader stops the bridge
+// at a second load. So in the reader every in-page link (HTML or SVG) scrolls without navigating: no URL or history change.
+const interceptLinks = () => addEventListener('click', (event) => {
+  const link = event.target instanceof Element && event.target.closest('a[*|href^="#"]')
+  if (!link || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  event.preventDefault()
+  const href = [link.getAttribute('href'), link.getAttributeNS('http://www.w3.org/1999/xlink', 'href')].find((h) => h?.startsWith('#'))
+  const target = linkTarget(href)
+  if (target === 'top') return scrollTo(0, 0)
+  target?.scrollIntoView()
+  // Like a native anchor: a keyboard activation (detail 0) moves focus so the next Tab goes on from the target; a
+  // pointer click only scrolls (a focus there shows a ring in WebKit).
+  if (!target || event.detail !== 0) return
+  if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1')
+  target.focus({ preventScroll: true })
+})
+
+// The bridge: returns the restored section (or null) and the section reporter the TOC calls.
+const nmBridge = () => {
+  const [, nonce, restore] = /^#nm1\.([A-Za-z0-9_-]{22})(?:\.([A-Za-z0-9_-]+))?$/.exec(location.hash) ?? []
+  if (!nonce || parent === window) return { restored: null, reportSection() {} }
+  try { history.replaceState(history.state, '', location.pathname + location.search) } catch {}
+  const send = (message) => parent.postMessage({ nm: 1, n: nonce, ...message }, '*')
+  let saved = null
+  try { saved = JSON.parse(atob(restore.replaceAll('-', '+').replaceAll('_', '/'))) } catch {}
+  reportMedia(send, restoreMedia(saved?.media))
+  const section = restoreSection(saved?.section)
+  interceptLinks()
   let reported = section ? section.id : null
   return {
     restored: section,
     reportSection(id) {
-      if (id === reported || (id !== null && !ID.test(id))) return
+      if (id === reported || (id !== null && !BRIDGE_ID.test(id))) return
       reported = id
       send({ type: 'section', id })
     },

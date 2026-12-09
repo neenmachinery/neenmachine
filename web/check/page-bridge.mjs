@@ -71,6 +71,9 @@ const api = `${gateway}/artifacts/api/pages`
 const kit = '<link rel="stylesheet" href="/_kit/v1/nm-page.css"><script defer src="/_kit/v1/nm-page.js"></script>'
 const sections = ['s1', 's2', 's3'].map(id => `<section id="${id}"><h2>${id}</h2><p style="height:1400px">${id}</p></section>`).join('')
 const toc = '<nav class="toc"><a href="#s1">s1</a> <a href="#s2">s2</a> <a href="#s3">s3</a></nav>'
+// In-page links the kit must handle without a fragment navigation: to the top, a malformed escape, SVG and xlink.
+const links = '<p><a id="l-hash" href="#">hash</a> <a id="l-top" href="#top">top</a> <a id="l-bad" href="#100%">bad</a> ' +
+  '<svg width="160" height="20"><a id="l-svg" href="#s2"><text x="0" y="15">svg</text></a><a id="l-xlink" xlink:href="#s3"><text x="60" y="15">xlink</text></a></svg></p>'
 // Reports what the frame's documents saw, for the check to read.
 const shared = (mode, other) => `<script>
 const hash = location.hash
@@ -125,7 +128,7 @@ addEventListener('load', () => {
 })
 </script>`
 const fixtures = {
-  kit: `<!doctype html><title>kit</title>${kit}<main class="page">${toc}<video id="v" src="clip.mp4" muted playsinline controls preload="metadata"></video>${sections}</main>`,
+  kit: `<!doctype html><title>kit</title>${kit}<main class="page">${toc}${links}<video id="v" src="clip.mp4" muted playsinline controls preload="metadata"></video>${sections}</main>`,
   other: `<!doctype html><title>other</title>${kit}${shared('other', '')}<main class="page">${toc}${sections}</main>`,
   hostile: `<!doctype html><title>hostile</title>${hostile}<main><p>hostile</p></main>`,
   plain: `<!doctype html><title>plain</title><main class="page">${toc}<video id="v" src="clip.mp4" muted></video>${sections}</main>`,
@@ -248,13 +251,64 @@ try {
         const frame = await frameOf()
         await frame.locator('nav.toc a[href="#s2"]').click()
         await frame.waitForFunction(() => Math.abs(document.getElementById('s2').getBoundingClientRect().top) < 60)
-        const seen = await frame.evaluate(() => [location.hash, document.activeElement?.id])
+        await page.waitForTimeout(300)
+        const seen = await frame.evaluate(() => [location.hash, document.getElementById('s2').matches(':focus-visible')])
+        // A keyboard activation (detail 0) moves focus to the target. WebKit does not focus links, so it gets .click().
+        const s1 = frame.locator('nav.toc a[href="#s1"]')
+        if (engine === 'chromium') { await s1.focus(); await page.keyboard.press('Enter') } else await s1.evaluate(link => link.click())
+        await frame.waitForFunction(() => Math.abs(document.getElementById('s1').getBoundingClientRect().top) < 60)
+        const keyed = await frame.evaluate(() => [location.hash, document.activeElement?.id])
         await page.waitForTimeout(500)
         await frame.evaluate(() => document.getElementById('s3').scrollIntoView({ behavior: 'instant' }))
         await page.waitForTimeout(900)
         const before = await leave()
         await expectWrite(before, { media: {}, section: 's3' })
-        assert.deepEqual(seen, ['', 's2'], 'no fragment navigation; focus moves to the target')
+        assert.deepEqual(seen, ['', false], 'no fragment navigation; a pointer click shows no focus ring on the target')
+        assert.deepEqual(keyed, ['', 's1'], 'no fragment navigation; a keyboard activation moves focus to the target')
+      })
+
+      await step(`${engine}: #, #top, svg, xlink and bad-escape links do not navigate the frame; a later section report is still stored`, async () => {
+        await fetch(`${api}/${ids.kit}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ progress: { media: {}, section: null } }) })
+        await open(ids.kit)
+        const frame = await frameOf()
+        const where = () => frame.evaluate(() => `${location.href} ${history.length}`)
+        let last = await where()
+        const moved = []
+        const at = (id) => frame.waitForFunction(id => id ? Math.abs(document.getElementById(id).getBoundingClientRect().top) < 60 : scrollY === 0, id)
+        for (const [link, id] of [['l-bad', null], ['l-svg', 's2'], ['l-hash', null], ['l-svg', 's2'], ['l-top', null], ['l-xlink', 's3']]) {
+          await frame.locator(`#${link}`).click()
+          await at(id)
+          if (last !== (last = await where())) moved.push(`${link}: ${last}`)
+        }
+        assert.deepEqual(moved, [], 'no frame URL or history change')
+        await page.waitForTimeout(500)
+        await frame.evaluate(() => document.getElementById('s2').scrollIntoView({ behavior: 'instant' }))
+        await page.waitForTimeout(900)
+        const before = await leave()
+        await expectWrite(before, { media: {}, section: 's2' })
+      })
+
+      await step(`${engine}: a 30-toggle play/pause burst keeps the bridge alive and stores the last time`, async () => {
+        await fetch(`${api}/${ids.kit}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ progress: { media: {}, section: null } }) })
+        await open(ids.kit)
+        const frame = await frameOf()
+        await frame.waitForFunction(() => document.getElementById('v').readyState >= 1)
+        const pauses = await frame.evaluate(async () => {
+          const video = document.getElementById('v')
+          let count = 0
+          video.addEventListener('pause', () => count++)
+          for (let i = 0; i < 30; i++) {
+            video.play().catch(() => {})
+            video.pause()
+            await new Promise(resolve => setTimeout(resolve, 15))
+          }
+          video.currentTime = 4.5
+          return count
+        })
+        assert.equal(pauses, 30, 'the burst paused 30 times')
+        await page.waitForTimeout(2000)
+        const before = await leave()
+        await expectWrite(before, { media: { v: 4.5 }, section: null })
       })
 
       for (const [name, label] of [['navOther', 'navigates its frame to another token'], ['navReload', 'reloads its own token']]) {
@@ -332,7 +386,8 @@ try {
 } finally {
   redirectServer.close()
   stopStack()
-  await new Promise(resolve => stack.once('exit', resolve))
+  // The stack may have exited already: its exit event would never come again.
+  if (stack.exitCode === null && stack.signalCode === null) await new Promise(resolve => stack.once('exit', resolve))
 }
 console.log(failures ? `${failures} failed` : 'all passed')
 process.exit(failures ? 1 : 0)
