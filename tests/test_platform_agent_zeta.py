@@ -1,5 +1,10 @@
+import ast
+import json
 import plistlib
+import sys
+from importlib.abc import MetaPathFinder
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import pytest
@@ -11,7 +16,8 @@ class FakeJobs:
         self.path = path
         self.running = executable
         self.started = []
-        path.write_bytes(plistlib.dumps({"ProgramArguments": [str(executable)]}))
+        if executable is not None:
+            path.write_bytes(plistlib.dumps({"ProgramArguments": [str(executable)]}))
 
     def inspect(self, name):
         assert name == agent_zeta.NAME
@@ -31,6 +37,103 @@ def _release(repo, digit):
     return path
 
 
+def test_first_deploy_without_service_installed(monkeypatch):
+    class NoServices(MetaPathFinder):
+        def find_spec(self, fullname, path=None, target=None):
+            if fullname.startswith("nm_svc_"):
+                raise ModuleNotFoundError(
+                    f"No module named {fullname!r}", name=fullname
+                )
+
+    for name in tuple(sys.modules):
+        if name.startswith("nm_svc_"):
+            monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setattr(sys, "meta_path", [NoServices(), *sys.meta_path])
+    monkeypatch.setenv("NM_AGENT_PROVIDER", "codex")
+    monkeypatch.delenv("NM_AGENT_MODEL", raising=False)
+
+    # macOS limits Unix socket paths to 103 bytes.
+    with TemporaryDirectory(dir="/tmp") as directory:
+        repo = Path(directory).resolve()
+        executable = _release(repo, "a")
+        current = repo / ".cache/zeta"
+        jobs = FakeJobs(repo / "agent.plist", None)
+        data = repo / "data"
+        socket = data / "agent/s/z"
+        monkeypatch.setattr(
+            agent_zeta,
+            "install",
+            lambda *_: (executable.parents[2], current, executable),
+        )
+        monkeypatch.setattr(agent_zeta, "scratch_check", lambda *_: None)
+        monkeypatch.setattr(Path, "is_socket", lambda path: path == socket)
+
+        commands = []
+
+        def service(args, **kwargs):
+            assert args[:4] == [
+                str(repo / ".venv/bin/python"),
+                "-I",
+                "-m",
+                "nm_svc_agent.provision",
+            ]
+            assert kwargs["cwd"] == repo
+            commands.append(args[4:])
+            if args[4:] == ["settings", "8100"]:
+                result = {"settings.toml": "settings", "mcp.json": "mcp"}
+            else:
+                assert args[4:] == ["probe", str(socket)]
+                result = True
+            return SimpleNamespace(stdout=json.dumps(result))
+
+        monkeypatch.setattr(agent_zeta.subprocess, "run", service)
+        try:
+            agent_zeta.activate(
+                repo,
+                "uv",
+                jobs,
+                jobs.inspect(agent_zeta.NAME),
+                data,
+                repo / "logs",
+                8100,
+                Path.write_bytes,
+            )
+        except ModuleNotFoundError as exc:
+            assert jobs.path.exists(), (
+                f"first deploy did not produce the agent plist: {exc}"
+            )
+            raise
+        assert plistlib.loads(jobs.path.read_bytes())["ProgramArguments"] == [
+            str(executable),
+            "serve",
+            "--socket",
+            str(socket),
+            "--cwd",
+            str(data / "agent/workspace"),
+            "--provider",
+            "codex",
+            "--no-auto-memory",
+        ]
+        assert commands == [["settings", "8100"], ["probe", str(socket)]]
+        assert (data / "agent/zeta/settings.toml").read_text() == "settings"
+        assert current.resolve() == executable.parents[2]
+
+
+def test_platform_does_not_import_service_packages():
+    source = Path(agent_zeta.__file__).resolve().parents[1]
+    for path in source.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                names = [node.module or ""]
+            else:
+                continue
+            assert not any(name.startswith("nm_svc_") for name in names), (
+                f"{path.relative_to(source)}:{node.lineno}: platform imports a service"
+            )
+
+
 def test_failed_readiness_restores_previous_job_and_checkout(tmp_path, monkeypatch):
     old, new = (_release(tmp_path, digit) for digit in "ab")
     current = tmp_path / ".cache/zeta"
@@ -42,12 +145,11 @@ def test_failed_readiness_restores_previous_job_and_checkout(tmp_path, monkeypat
     )
     monkeypatch.setattr(agent_zeta, "scratch_check", lambda *_: None)
     # No socket is opened by the fake, so its actual location does not matter.
-    from nm_svc_agent import zeta_client
-
-    monkeypatch.setattr(zeta_client, "socket_path", lambda _: Path("agent.sock"))
+    monkeypatch.setattr(agent_zeta, "socket_path", lambda _: Path("agent.sock"))
+    monkeypatch.setattr(agent_zeta, "_settings", lambda *_: {"settings.toml": "test"})
     monkeypatch.setattr(agent_zeta, "prepare_state", lambda *_: None)
 
-    def fail(_socket):
+    def fail(_repo, _socket):
         assert jobs.running == new
         raise ValueError("not ready")
 
