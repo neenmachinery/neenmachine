@@ -177,6 +177,13 @@ class Approvals:
         self.record(db, row, "result", result=result, summary=summary)
         return self.resolve(db, id, "stale") if result == "stale" else (None, [])
 
+    def tool_ended(self, db, id):
+        # A canceled MCP call may never return to this API even while Zeta finishes the turn.
+        dispatched = db.execute(
+            "SELECT 1 FROM audit_events WHERE id=?", (f"{id}:dispatched",)
+        ).fetchone()
+        return self.result(db, id, "unknown" if dispatched else "not_run")
+
     def settle(self, db, conversation=None, delivery=None, restarted=False):
         frames = []
         rows = db.execute(

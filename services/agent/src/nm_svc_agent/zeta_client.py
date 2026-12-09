@@ -569,6 +569,8 @@ class Engine:
         name = name.removeprefix("nm__")
         if name in MUTATIONS and approval_id is None:
             approval_id = await self.approvals.for_call(self.conversation, id)
+        if approval_id and state != "running":
+            await self.approvals.write(self.approvals.tool_ended, approval_id)
         summary = {
             "running": "Waiting for approval" if name in MUTATIONS else "Reading",
             "done": "Action complete" if name in MUTATIONS else "Read complete",
