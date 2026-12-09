@@ -19,10 +19,13 @@
 .page-reader-note > strong { color: var(--fg); font-weight: 500; }
 .page-reader-note time { white-space: nowrap; }
 .page-reader-link { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: all; -webkit-user-select: all; }
-/* Series: previous and next. The first chevron points back; a missing part keeps its place, dimmed like a disabled control. */
+/* Series: previous and next. The first chevron points back; a missing part keeps its place: its glyph is dimmed like a
+   disabled control, its focus ring keeps full contrast, and it does not look clickable. */
 .page-reader-series { display: flex; flex: none; align-items: center; }
 .page-reader-series > :first-child .glyph { scale: -1 1; }
-.page-reader-series > span.icon-button { opacity: .35; }
+.page-reader-series > span.icon-button { cursor: default; }
+.page-reader-series > span.icon-button:hover { background: none; color: var(--muted); }
+.page-reader-series > span.icon-button .glyph { opacity: .35; }
 .page-reader .html-preview-frame { flex: 1; min-height: 0; height: auto; border: 0; border-radius: 0; }
 .page-reader .html-preview-frame > iframe { display: block; width: 100%; height: 100%; border: 0; }
 
