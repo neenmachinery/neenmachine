@@ -11,8 +11,9 @@ from uuid import uuid4
 from nm_core.agent import ACCOUNT_PROVIDERS, approval_mode
 from nm_core.db import DatabaseBusy
 
+from . import context
 from .approvals import Approvals
-from .conversations import key, message, now
+from .conversations import context_label, key, message, now
 from .mutations import MUTATIONS, digest, execute
 from .tools import TOOLS, project
 
@@ -40,8 +41,12 @@ class Unavailable(Exception):
 
 
 class Rejected(Exception):
-    def __init__(self, code):
-        self.code = code
+    def __init__(self, error):
+        self.code = error.get("code")
+        data = error.get("data")
+        self.context_code = (
+            data.get("code") if self.code == -32602 and isinstance(data, dict) else None
+        )
 
 
 class Client:
@@ -50,6 +55,7 @@ class Client:
         self.requests = {}
         self.events = asyncio.Queue(maxsize=256)
         self.number = 0
+        self.host_context = False
         self.reader = asyncio.create_task(self._read(reader))
 
     @classmethod
@@ -65,7 +71,10 @@ class Client:
             raise Unavailable("engine socket unavailable") from None
 
     async def hello(self, mode):
-        info = await self.call("hello", protocol_version="1.2", features=FEATURES)
+        info = await self.call(
+            "hello", protocol_version="1.2", features=(*FEATURES, context.FEATURE)
+        )
+        features = set(info.get("capabilities", {}).get("features", []))
         enforce = mode == "ask"
         if (
             info.get("enforce_approvals") is not enforce
@@ -77,8 +86,7 @@ class Client:
             )
         if (
             info.get("protocol_version") != "1.2"
-            or not set(FEATURES)
-            <= set(info.get("capabilities", {}).get("features", []))
+            or not set(FEATURES) <= features
             or not isinstance(info.get("instance_id"), str)
         ):
             raise Unavailable("engine capabilities do not match the pin")
@@ -91,6 +99,7 @@ class Client:
             for item in listing.get("data", {}).get("items", [])
         ):
             raise Unavailable("trusted agent MCP server is not configured")
+        self.host_context = context.FEATURE in features
         return info["instance_id"]
 
     async def call(self, method, **params):
@@ -118,7 +127,7 @@ class Client:
             if frame is None:
                 raise Unavailable("engine disconnected")
             if "error" in frame:
-                raise Rejected(frame["error"].get("code"))
+                raise Rejected(frame["error"])
             result = frame.get("result")
             if not isinstance(result, dict):
                 raise Unavailable("invalid engine reply")
@@ -235,6 +244,9 @@ class Engine:
             "reason": reason,
             "zeta_revision": self.revision,
             "approval_mode": self.mode,
+            "host_context": bool(
+                state == "ready" and self.client and self.client.host_context
+            ),
         }
 
     async def set_status(self, state, reason=None):
@@ -688,7 +700,7 @@ class Engine:
         }
         return message(id, "tool", "", tool=tool)
 
-    async def _finish_turn(self, reason):
+    async def _finish_turn(self, reason, *, rejected=None):
         error = {
             "error": "The model turn failed.",
             "rejected": "The engine did not accept this message.",
@@ -702,7 +714,7 @@ class Engine:
         await self.approvals.write(
             self.approvals.settle, self.conversation, self.delivery, reason == "restart"
         )
-        await self.store.idle(self.conversation, error, notice)
+        await self.store.idle(self.conversation, error, notice, rejected=rejected)
         self.delivery = None
         self.restarted_turn = False
 
@@ -720,12 +732,12 @@ class Engine:
         except DISCONNECTED:
             return False
 
-    async def submit(self, conversation, text, delivery, actor=None):
+    async def submit(self, conversation, text, delivery, actor=None, ref=None):
         async with self.lock:
             found = await self.store.delivery(delivery)
             if found:
                 id, value = found
-                await self._check_retry(conversation, text, id, value)
+                await self._check_retry(conversation, text, id, value, ref)
                 if value["state"] == "sent":
                     return found
             else:
@@ -734,6 +746,12 @@ class Engine:
             if not found and row and row["archived_at"]:
                 raise Problem(409, "conversation_archived", "Conversation is archived.")
             self._require_ready()
+            if ref and not self.client.host_context:
+                raise Problem(
+                    409,
+                    "context_unsupported",
+                    "The engine does not support page context.",
+                )
             active = next(
                 (
                     r["active_delivery"]
@@ -753,12 +771,31 @@ class Engine:
                         429, "rate_limited", "Wait before sending another message."
                     )
                 self.rate.append((at, actor))
+            snapshot = None
+            if ref:
+                snapshot = (
+                    await self.store.snapshot(found[1]["id"])
+                    if found
+                    else await asyncio.to_thread(
+                        context.resolve, self.tools.manifests, ref
+                    )
+                )
             if not active:
-                await self._begin_turn(id, row, text, delivery, found)
-            await self._send(text, delivery, already_running=bool(active))
-            return await self.store.delivery(delivery)
+                await self._begin_turn(id, row, text, delivery, found, snapshot)
+            fresh_context = snapshot is not None and found is None
+            await self._send(
+                text,
+                delivery,
+                snapshot,
+                already_running=bool(active),
+                fresh_context=fresh_context,
+            )
+            result = await self.store.delivery(delivery)
+            if fresh_context and result[1]["state"] == "delivery_unknown":
+                await self.store.emit(id, "message", result[1])
+            return result
 
-    async def _check_retry(self, conversation, text, id, value):
+    async def _check_retry(self, conversation, text, id, value, ref):
         if conversation and conversation != id:
             await self._target(conversation)
             raise Problem(
@@ -769,6 +806,13 @@ class Engine:
         if value["text"] != text:
             raise Problem(
                 409, "delivery_conflict", "Delivery already has different text."
+            )
+
+        saved = value["context"]
+        previous = (saved["kind"], saved["id"]) if saved else None
+        if previous != ((ref.kind, ref.id) if ref else None):
+            raise Problem(
+                409, "delivery_conflict", "Delivery already has different context."
             )
 
     async def _target(self, conversation):
@@ -790,7 +834,7 @@ class Engine:
         ):
             raise unavailable()
 
-    async def _begin_turn(self, id, row, text, delivery, found):
+    async def _begin_turn(self, id, row, text, delivery, found, snapshot):
         try:
             # Refresh the bearer before handing off a new turn.
             session = await self.attach(id, row)
@@ -807,15 +851,33 @@ class Engine:
                 text,
                 delivery_id=delivery,
                 state="delivery_unknown",
+                context=context_label(snapshot),
             )
-            await self.store.start(id, session, value, self.instance)
+            await self.store.start(id, session, value, self.instance, snapshot)
 
-    async def _send(self, text, delivery, *, already_running):
+    async def _send(self, text, delivery, snapshot, *, already_running, fresh_context):
+        extra = {"host_context": snapshot} if snapshot else {}
         try:
             result = await self.client.call(
-                "send", session_id=self.session, text=text, delivery_id=delivery
+                "send",
+                session_id=self.session,
+                text=text,
+                delivery_id=delivery,
+                **extra,
             )
-        except Rejected:
+        except Rejected as exc:
+            if snapshot and exc.context_code in (
+                "host_context_invalid",
+                "host_context_too_large",
+            ):
+                await self._finish_turn(
+                    None, rejected=delivery if fresh_context else None
+                )
+                raise (
+                    context.invalid()
+                    if exc.context_code == "host_context_invalid"
+                    else context.too_large()
+                ) from None
             await self._finish_turn("rejected")
             return
         except Unavailable:
