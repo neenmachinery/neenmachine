@@ -328,28 +328,37 @@ try {
         assert.deepEqual(inside, [true, 'inside', true], 'the details opened and its target is in view with focus')
       })
 
-      // As native: a text field shows its ring even after a pointer click; a link to a closed details or to its summary
-      // leaves it closed (only details whose content holds the target open); a target that cannot take focus keeps no
-      // tabindex the kit added.
-      await step(`${engine}: links to a text field, a details or its summary, and an unfocusable target act as native`, async () => {
+      // As native fragment navigation: a text field shows its ring even after a pointer click; a link to a closed
+      // details or to its summary leaves it closed (only details whose content holds the target open); a target that
+      // cannot take focus keeps no tabindex the kit added.
+      const clicks = async (...links) => {
         await open(ids.kit)
         const frame = await frameOf()
-        const seen = {}
-        for (const link of ['l-field', 'l-dt2', 'l-sum', 'l-dis', 'l-hid']) {
+        for (const link of links) {
           await frame.locator(`#${link}`).click()
           await page.waitForTimeout(200)
-          seen[link] = await frame.evaluate(() => [document.activeElement?.id, document.activeElement?.matches(':focus-visible')])
         }
-        const state = await frame.evaluate(() => ({ dt2: document.getElementById('dt2').open, tabindex: ['dis', 'hid'].map(id => document.getElementById(id).getAttribute('tabindex')) }))
-        // A link into the summary of a details inside a closed details opens the outer one only.
+        return frame
+      }
+      await step(`${engine}: a pointer click on a link to a text field focuses it with its ring`, async () => {
+        const frame = await clicks('l-field')
+        const seen = await frame.evaluate(() => [document.activeElement?.id, document.activeElement?.matches(':focus-visible')])
+        await leave()
+        assert.deepEqual(seen, ['field', true], 'the field has focus and its ring')
+      })
+      await step(`${engine}: a link to a closed details or its summary leaves it closed; a nested summary opens only the outer details`, async () => {
+        const frame = await clicks('l-dt2', 'l-sum')
         await frame.evaluate(() => { document.body.insertAdjacentHTML('beforeend', '<a id="l-sum4" href="#sum4">sum4</a>') })
         await frame.locator('#l-sum4').click()
-        const nested = await frame.evaluate(() => [document.getElementById('dt3').open, document.getElementById('dt4').open])
+        const opened = await frame.evaluate(() => ['dt2', 'dt3', 'dt4'].map(id => document.getElementById(id).open))
         await leave()
-        assert.deepEqual(seen['l-field'], ['field', true], 'a pointer click on a link to a text field focuses it with its ring')
-        assert.equal(state.dt2, false, 'a link to a closed details or to its summary leaves it closed')
-        assert.deepEqual(nested, [true, false], 'a link to a nested summary opens only the details whose content holds it')
-        assert.deepEqual(state.tabindex, [null, null], 'no tabindex left on a disabled or hidden target')
+        assert.deepEqual(opened, [false, true, false], 'dt2 stays closed; dt3 holds the target in its content and opens; dt4 holds it in its summary')
+      })
+      await step(`${engine}: a link to a disabled or hidden target leaves no tabindex behind`, async () => {
+        const frame = await clicks('l-dis', 'l-hid')
+        const tabindex = await frame.evaluate(() => ['dis', 'hid'].map(id => document.getElementById(id).getAttribute('tabindex')))
+        await leave()
+        assert.deepEqual(tabindex, [null, null], 'no tabindex on the disabled button or the hidden element')
       })
 
       await step(`${engine}: a link to a button focuses it and keeps it in the Tab order`, async () => {
