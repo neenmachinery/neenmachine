@@ -1,5 +1,5 @@
 import { Dialog as Base } from '@base-ui/react/dialog'
-import { type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject, useRef, useState } from 'react'
+import { type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
 
 // WebKit does not focus buttons on pointer activation. Give Base UI the real opener.
 export function openDialog(event: MouseEvent<HTMLButtonElement>, open: () => void) {
@@ -13,6 +13,10 @@ export const focusInModal = () => !!document.activeElement?.closest(modalSelecto
 
 const mediaControls = 'audio[controls], video[controls]'
 const nativeStops = `${mediaControls}, details > summary:first-of-type, [contenteditable]:not([contenteditable="false"])`
+
+// A double press is two presses within the platform's default double-click time (500 ms on macOS and Windows).
+// check/interaction-sweep.mjs and check/dialog-double-press.mjs mirror this value.
+export const doublePress = 500
 
 function tabOrder(node: HTMLElement) {
   return node.tabIndex > 0 ? node.tabIndex : Infinity
@@ -74,6 +78,9 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
   busy = false, closeLabel = 'cancel', className = '', children }: Props) {
   const cancel = useRef<HTMLButtonElement>(null)
   const [closing, setClosing] = useState(false)
+  // The last press that may start a double press: the one that opened the dialog, or one inside it.
+  const lastPress = useRef(-Infinity)
+  useEffect(() => { if (open) lastPress.current = performance.now() }, [open])
   const afterClose = useRef<(() => void) | undefined>(undefined)
   const complete = (action?: () => void) => {
     afterClose.current = action
@@ -90,7 +97,8 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
     }} />
 
   return <Base.Root open={open && !closing} onOpenChange={(next, details) => {
-    if (busy) details.cancel()
+    // The second press of a double press can land on the backdrop: on the opener, or inside when the first one shrank the dialog.
+    if (busy || details.reason === 'outside-press' && details.event.timeStamp - lastPress.current < doublePress) details.cancel()
     else if (!next) complete()
   }} onOpenChangeComplete={(next) => {
     if (next) return
@@ -104,6 +112,7 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
     <Base.Portal>
       <Base.Backdrop className="dialog-backdrop" />
       <Base.Popup className={`dialog ${className}`} aria-modal="true" aria-busy={busy || undefined} onKeyDown={containTab}
+        onPointerDown={(event) => { lastPress.current = event.timeStamp }}
         onFocus={(event) => {
           // Native media controls can consume keyboard events before they reach the popup.
           const popup = event.currentTarget

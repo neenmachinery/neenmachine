@@ -1,5 +1,5 @@
 import { type KeyboardEvent as KeyEvent, type ReactNode, useEffect, useId, useMemo, useReducer, useRef, useState } from 'react'
-import { type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useSearchParams } from 'react-router'
+import { type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData } from 'react-router'
 import { ListDetail, ListMore } from '../ListDetail'
 import { languageOf } from '../Code'
 import { Markdown } from '../Markdown'
@@ -10,7 +10,7 @@ import { Ago, date, Time } from '../Time'
 import { readJson } from '../api'
 import { type ChoiceOption, CutStart, Glyph as FileGlyph, PageHeader, Popover, SearchField, Select } from '../ui'
 import { kindLabel, kindOfName } from './artifactsApi'
-import { useUrlSearch } from '../useUrlSearch'
+import { setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
 
 // The artifacts preview loads with the first uploaded file opened, not with this page. Not React.lazy: Suspense holds
 // the first reveal for ~300 ms, and the file's own fetch would wait for it.
@@ -454,16 +454,10 @@ const prTabs = ['description', 'files'] as const
 // Description and files as tabs. `?tab=files` keeps the files view in links, reload and history:
 // a click adds a history entry and arrow keys replace it, like row selection.
 function PrDetail({ detail, markdown }: { detail: Extract<Detail, { type: 'github_pr' }>; markdown: Context }) {
-  const [params, setParams] = useSearchParams()
-  const tab = prTab(params)
+  const tab = prTab(useUrlParams())
   const id = useId()
   const buttons = useRef<Record<string, HTMLButtonElement | null>>({})
-  const show = (name: typeof prTabs[number], replace: boolean) => setParams(previous => {
-    const next = new URLSearchParams(previous)
-    if (name === 'files') next.set('tab', name)
-    else next.delete('tab')
-    return next
-  }, { replace, preventScrollReset: true })
+  const show = (name: typeof prTabs[number], replace: boolean) => void setUrlParams({ tab: name === 'files' ? name : null }, { push: !replace })
   const onKeyDown = (event: KeyEvent<HTMLDivElement>) => {
     const index = prTabs.indexOf(tab)
     const to = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: prTabs.length - 1 }[event.key]
@@ -618,7 +612,7 @@ function Timeline({ query, initial, tick, onClear }: { query: string; initial?: 
 
   // A link to an event below the loaded rows: load older pages until its row is in the list, so the row shows selected
   // and j/k go on from it.
-  const selected = useSearchParams()[0].get('id')
+  const selected = useUrlParams().get('id')
   const seek = useRef({ id: selected, pages: 0 })
   useEffect(() => {
     if (seek.current.id !== selected) seek.current = { id: selected, pages: 0 }
@@ -658,18 +652,8 @@ function Timeline({ query, initial, tick, onClear }: { query: string; initial?: 
 export function Component() {
   const { sources: loadedSources, kinds, initial, initialQuery, defaultQuery } = useLoaderData<typeof loader>()
   // Filters and search live in the URL, so a reload or a shared link keeps them. Changing one closes the panel.
-  const [params, setParams] = useSearchParams()
-  const { source, kind, q, query: filter } = readFilters(params, kinds, defaultQuery)
-  const setFilter = (changes: Record<string, string | null>) => setParams(previous => {
-    const next = new URLSearchParams(previous)
-    for (const [name, value] of Object.entries(changes)) {
-      if (value) next.set(name, value)
-      else next.delete(name)
-    }
-    next.delete('id')
-    next.delete('tab')
-    return next
-  }, { replace: true, preventScrollReset: true })
+  const { source, kind, q, query: filter } = readFilters(useUrlParams(), kinds, defaultQuery)
+  const setFilter = (changes: Record<string, string | null>) => void setUrlParams({ ...changes, id: null, tab: null })
   const [search, setSearch] = useUrlSearch({ drop: ['id', 'tab'], trim: true })
   usePrefetchTextWorker()
 

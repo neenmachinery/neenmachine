@@ -1,10 +1,10 @@
 import { type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { Link, replace, type LoaderFunctionArgs, useLocation, useNavigate, useSearchParams } from 'react-router'
+import { Link, replace, type LoaderFunctionArgs, useLocation, useNavigate } from 'react-router'
 import { openDialog } from '../Dialog'
 import { store, stored } from '../storage'
 import { Ago } from '../Time'
-import { useUrlSearch } from '../useUrlSearch'
+import { type ParamChanges, setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
 import { Button, focusLanding, Glyph, holdsFocus, ignoreHotkey, PageHeader, SearchField, Segmented, Select } from '../ui'
 import { continueShelf, type FilterChoice, pageFilters, type SeriesEntry, seriesShelf } from './pageFilters'
 import { Publication } from './pagePublication'
@@ -165,13 +165,7 @@ export function Component() {
   const location = useLocation()
   const focus = libraryFocus(location.state as LibraryState | null)
   const [search, setSearch] = useUrlSearch({ drop: [] })
-  const [params, setParams] = useSearchParams()
-  // q from the search box, not the URL: the URL takes the latest search 250 ms after the last key. kind and tag stay.
-  const kept = new URLSearchParams(params)
-  if (search) kept.set('q', search)
-  else kept.delete('q')
-  const qs = kept.toString()
-  const here = location.pathname + (qs ? `?${qs}` : '')
+  const params = useUrlParams()
   const [view, setView] = useState<View>(() => stored(viewKey) === 'list' ? 'list' : 'cards')
   const [publishing, setPublishing] = useState(false)
   const list = useRef<HTMLDivElement>(null)
@@ -189,14 +183,7 @@ export function Component() {
   const series = seriesShelf(library)
   const shelved = !!shelf.length || (!narrowed && !!series.length)
   const parts = new Map<string, Part>(series.flatMap(({ parts }) => parts.map((page, at) => [page.id, { n: at + 1, m: parts.length }] as const)))
-  const filter = (changes: Record<string, string>) => setParams(current => {
-    const next = new URLSearchParams(current)
-    for (const [name, value] of Object.entries(changes)) {
-      if (value) next.set(name, value)
-      else next.delete(name)
-    }
-    return next
-  }, { replace: true, preventScrollReset: true })
+  const filter = (changes: ParamChanges) => void setUrlParams(changes)
   const showView = (next: View) => {
     setView(next)
     store(viewKey, next)
@@ -260,18 +247,20 @@ export function Component() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
-  // Opening a page first records it on this entry, so browser back to here focuses its row as well.
-  const openReader = (id: string, library = here) => void Promise.resolve(navigate(library, { replace: true, state: { focus: id } satisfies LibraryState }))
-    .then(() => navigate(pageLink(id), { state: readerState(library) }))
+  // Opening a page first records it on this entry (with the search typed so far), so browser back to here focuses its row as well.
+  const openReader = async (id: string, changes: ParamChanges = {}) => {
+    const library = await setUrlParams(changes, { state: { focus: id } satisfies LibraryState })
+    if (library) await navigate(pageLink(id), { state: readerState(library) })
+  }
   const read = (event: MouseEvent<HTMLAnchorElement>, id: string) => {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     event.preventDefault()
-    openReader(id)
+    void openReader(id)
   }
   // A new page the search or filters would hide clears them, so back from its reader shows its row.
   const published = (page: PublishedPage) => {
     const shown = pageFilters([page, ...library], filterParams).items.some(item => item.id === page.id)
-    openReader(page.id, shown ? here : location.pathname)
+    void openReader(page.id, shown ? {} : { q: null, kind: null, tag: null, status: null })
     return shown ? undefined : 'filters cleared to show it.'
   }
   const open = (page: PublishedPage) => ({ to: pageLink(page.id), 'data-id': page.id, onClick: (event: MouseEvent<HTMLAnchorElement>) => read(event, page.id) })

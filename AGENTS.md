@@ -270,6 +270,10 @@ nm-sync uninstall                   # remove the LaunchAgent; keep state and con
 
 to update, run the curl line again. the client never updates itself from the server.
 
+`nm-sync` attempts one machine-health report after committing each full run that is not skipped. `--dry-run` and `--only` do not report. the first eligible run saves a random machine id in the mode-0600 config; reinstalling for the same server and machine preserves it. reporting failures go to stderr (`~/Library/Logs/nm-sync.log` for the agent) without changing cleanup or the exit code.
+
+new installs default to `--path-detail aggregate` (no child names). on personal machines, opt in with `nm-sync install "$o" --path-detail named` to send up to five short scratch and worktree labels per section; keep aggregate on work machines. deploy the report endpoint before updating clients.
+
 staged rollout on a machine with existing scratch: `install` starts a real run at once (RunAtLoad), so enroll without the agent, review each step, then add it. `--only upload|free|worktrees` runs one pass and never counts as the nightly full success:
 
 ```sh

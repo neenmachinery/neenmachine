@@ -1,11 +1,10 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { feedRunning, refreshTickets, useTaskChanges } from './tasksQuery'
 import { type MouseEvent, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
-import { data, Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useLocation, useNavigation, useNavigationType, useRevalidator, useSearchParams } from 'react-router'
-import { selectId } from '../ListDetail'
+import { data, Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useLocation, useNavigation, useNavigationType, useRevalidator } from 'react-router'
 import { notice } from '../notice'
 import { type ChoiceOption, PageHeader, SearchField, useDesktop } from '../ui'
-import { useUrlSearch } from '../useUrlSearch'
+import { selectRow, setUrlParams, type ParamChanges, useUrlParams, useUrlSearch } from '../urlParams'
 import { ApiError, type Arc, type Doc, get, type ChangePage, isArc, isChangePage, isDoc, isPage, isProject, type Page, type Project, projectPath, query, type TrashEntry } from './tasksApi'
 import { type View, TaskViewSwitcher, TicketFilters, pageSize, NEW, isTicketView, statusName, readFilters, ticketListPath, plural } from './tasksFilters'
 import { hasTaskDraft, TaskDraftGuard } from './tasksForms'
@@ -90,7 +89,7 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
   const drafts = useDraftScope()
   const desktop = useDesktop()
   const { filters } = data
-  const [, setParams] = useSearchParams()
+  const params = useUrlParams()
   const navigation = useNavigation()
   const { key } = useLocation()
   const navigationType = useNavigationType()
@@ -147,18 +146,8 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
     }))
   }
 
-  const setFilter = (changes: Record<string, string | string[] | null>) => setParams((current) => {
-    const next = new URLSearchParams(current)
-    for (const [name, value] of Object.entries(changes)) {
-      if (Array.isArray(value)) {
-        next.delete(name)
-        for (const item of value) next.append(name, item)
-      } else if (value) next.set(name, value)
-      else next.delete(name)
-    }
-    return next
-  }, { replace: true, preventScrollReset: true })
-  const select = (id: string | null) => setParams((current) => selectId(current, id), { replace: true, preventScrollReset: true })
+  const setFilter = (changes: ParamChanges) => void setUrlParams(changes)
+  const select = (id: string | null) => void setUrlParams(selectRow(params, id))
   const created = (id: string, text: string) => {
     notice.success(text)
     select(id)
@@ -213,7 +202,7 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
           {(['projects', 'docs'] as const).map(name => <Link key={name} className="button ghost" to={viewUrl(name)} aria-current={name === view ? 'page' : undefined}>{name}</Link>)}
         </nav>
         {(view !== 'docs' || (current && !missing)) && (
-          <button ref={createOpener} type="button" className="button primary" onClick={() => setParams((current) => selectId(current, NEW), { preventScrollReset: true })}
+          <button ref={createOpener} type="button" className="button primary" onClick={() => void setUrlParams(selectRow(params, NEW), { push: true })}
             aria-label={`new ${noun}`}>{desktop ? `new ${noun}` : 'new'}</button>
         )}
       </PageHeader>

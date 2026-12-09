@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { BrowserRouter } from 'react-router'
+import { createBrowserRouter } from 'react-router'
+import { RouterProvider } from 'react-router/dom'
 import { ListDetail } from '../src/ListDetail'
+import { attachRouter } from '../src/urlParams'
 import { Button } from '../src/ui'
 import '../src/style.css'
 import '../src/primitives.css'
@@ -45,5 +47,7 @@ function Harness() {
   </main>
 }
 
-createRoot(document.getElementById('root')!).render(<BrowserRouter><Harness /></BrowserRouter>)
+const router = createBrowserRouter([{ path: '*', Component: Harness }])
+attachRouter(router)
+createRoot(document.getElementById('root')!).render(<RouterProvider router={router} />)
 void navigator.serviceWorker.register('/sw.js')

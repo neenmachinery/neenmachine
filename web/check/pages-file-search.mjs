@@ -311,7 +311,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     await pressDuringEdit(dialog.locator('button[type=submit]'), 'tap', tap)
     for (const gap of [0, 150, 600]) await pressDuringEdit(dialog.locator('button[type=submit]'), `double tap ${gap} ms apart`, tap, twice(tap, gap))
     // m-5: on a phone publish page takes continue's place; the second tap of a quick double tap does not publish.
-    // Playwright adds ~50 ms per tap, so these gaps stay well inside the 300 ms window.
+    // Playwright adds ~50 ms per tap, so these gaps stay well inside the 500 ms double-press window (src/Dialog.tsx).
     for (const gap of [0, 100, 200]) {
       await dialog.getByRole('button', { name: 'back', exact: true }).tap()
       await twice(tap, gap)(dialog.locator('button[type=submit]'))

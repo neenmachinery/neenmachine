@@ -6,6 +6,7 @@ import { RouterProvider } from 'react-router/dom'
 import { AppShell, Caps } from './AppShell'
 import { dashboardQuery } from './pages/dashboardQuery'
 import { lazyRoute } from './intentPrefetch'
+import { attachRouter } from './urlParams'
 import { type Shape, SkeletonPage } from './Skeleton'
 import { shortcuts } from './shortcuts'
 import { type IconName, PageState, watchInputKind } from './ui'
@@ -102,6 +103,7 @@ const router = createBrowserRouter([
     ],
   },
 ], { dataStrategy })
+attachRouter(router)
 
 function Layout() {
   const { pathname } = useLocation()

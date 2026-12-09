@@ -1,7 +1,7 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { UnknownWrite } from '../api'
-import { Dialog } from '../Dialog'
+import { Dialog, doublePress } from '../Dialog'
 import { holdFocusForWrite } from '../formWrite'
 import { Time } from '../Time'
 import { notice } from '../notice'
@@ -219,7 +219,6 @@ export function Publication({ command, onClose, onSaved }: {
 // field and its list open, so nothing names the pick again and enables the button mid-press. The button is continue,
 // then publish page in the same place, so the second tap of a quick double tap on continue would publish at once.
 // The window capture listener runs before the list's outside-press handler; a keyboard click (detail 0) has no press.
-const doublePress = 300
 function actsOnOnePress(button: HTMLButtonElement | null) {
   if (!button) return
   let pressed = false
