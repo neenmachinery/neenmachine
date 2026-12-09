@@ -4,6 +4,7 @@ import json
 import os
 import plistlib
 import re
+import selectors
 import shutil
 import stat
 import subprocess
@@ -29,28 +30,85 @@ def private(path):
     return path
 
 
-def _service(repo, *args, timeout):
-    # The current process started before workspace sync installed editable services.
-    result = subprocess.run(
-        [str(repo / ".venv/bin/python"), "-I", "-m", "nm_svc_agent.provision", *args],
-        cwd=repo,
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-    )
-    return json.loads(result.stdout)
+def _service(repo, step, value, *, timeout):
+    stdout = bytearray()
+    stderr = b""
+    limit = 256 * 1024
 
+    def failure(reason):
+        text = stderr.decode("utf-8", errors="replace")
+        tail = "".join(c if c.isprintable() else " " for c in text).strip()
+        return ValueError(
+            f"agent provisioning helper ({step}) {reason}"
+            + (f": {tail}" if tail else "")
+        )
 
-def _settings(repo, port):
-    files = _service(repo, "settings", str(port), timeout=20)
-    if (
-        not isinstance(files, dict)
-        or files.keys() != {"settings.toml", "mcp.json"}
-        or not all(isinstance(value, str) for value in files.values())
-    ):
-        raise ValueError("invalid agent provisioning settings")
-    return files
+    # Start a fresh interpreter after workspace sync installed editable services.
+    deadline = time.monotonic() + timeout
+    try:
+        with (
+            selectors.DefaultSelector() as pipes,
+            subprocess.Popen(
+                [
+                    str(repo / ".venv/bin/python"),
+                    "-I",
+                    "-m",
+                    "nm_svc_agent.provision",
+                    step,
+                    value,
+                ],
+                cwd=repo,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            ) as process,
+        ):
+            try:
+                # Drain both pipes without buffering more than the limits.
+                pipes.register(process.stderr, selectors.EVENT_READ)
+                pipes.register(process.stdout, selectors.EVENT_READ)
+                while pipes.get_map():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not (readable := pipes.select(remaining)):
+                        raise failure("timed out")
+                    for key, _ in readable:
+                        is_stdout = key.fileobj is process.stdout
+                        size = (
+                            min(16384, limit - len(stdout) + 1) if is_stdout else 16384
+                        )
+                        chunk = os.read(key.fd, size)
+                        if not chunk:
+                            pipes.unregister(key.fileobj)
+                        elif not is_stdout:
+                            stderr = (stderr + chunk)[-2048:]
+                        elif len(stdout) + len(chunk) > limit:
+                            raise failure("stdout exceeded 256 KiB")
+                        else:
+                            stdout.extend(chunk)
+                status = process.wait(timeout=max(0, deadline - time.monotonic()))
+            finally:
+                if process.returncode is None:
+                    process.kill()
+    except subprocess.TimeoutExpired:
+        raise failure("timed out") from None
+    except OSError as exc:
+        raise failure(f"could not run: {exc.strerror}") from None
+    if status:
+        raise failure(f"exited with status {status}")
+    try:
+        result = json.loads(stdout)
+    except ValueError, RecursionError:
+        raise failure("returned invalid JSON") from None
+    if step == "probe":
+        valid = isinstance(result, bool)
+    else:
+        valid = (
+            isinstance(result, dict)
+            and result.keys() == {"settings.toml", "mcp.json"}
+            and all(isinstance(value, str) for value in result.values())
+        )
+    if not valid:
+        raise failure("returned an invalid result")
+    return result
 
 
 def _environment(data):
@@ -198,11 +256,8 @@ def ready(repo, path, process=None):
         if process is not None and process.poll() is not None:
             raise ValueError("zeta exited before opening its private socket")
         if path.is_socket():
-            try:
-                if _service(repo, "probe", str(path), timeout=remaining) is True:
-                    return
-            except subprocess.TimeoutExpired:
-                pass
+            if _service(repo, "probe", str(path), timeout=remaining):
+                return
             break
         time.sleep(min(0.1, remaining))
     raise ValueError("zeta failed private hello or approval enforcement checks")
@@ -246,7 +301,7 @@ def activate(repo, uv, jobs, inspected, data, logs, port, replace):
     model = os.environ.get("NM_AGENT_MODEL", "")
     if provider not in ACCOUNT_PROVIDERS:
         raise ValueError("NM_AGENT_PROVIDER must be codex or claude")
-    settings = _settings(repo, port)
+    settings = _service(repo, "settings", str(port), timeout=20)
     scratch_check(repo, executable, settings, provider, model, replace)
     _activate_job(
         executable,
