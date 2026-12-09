@@ -1597,7 +1597,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   :is(.pages, .publication) .input, .publication .choice-input { font-size: 16px; }
 }
 
-.tasks-view-menu { width: min(15rem, calc(100vw - 16px)); overscroll-behavior: contain; }
+.tasks-view-menu { width: min(15rem, calc(100vw - 16px)); }
 .tasks-view-menu [role="menuitem"] { touch-action: manipulation; }
 .tasks-view-separator { margin: 4px; border: 0; border-top: 1px solid var(--line-soft); }
 .tasks-view-full-name { padding: 6px 8px; color: var(--muted); overflow-wrap: anywhere; }
