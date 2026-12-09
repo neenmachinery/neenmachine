@@ -122,7 +122,7 @@ export function AgentThread({ id, engine, checking, approvals, drafts, check, se
   }
   for (const approval of approvals.settled.values()) if (approval.conversation_id === id) cards.set(approval.id, approval)
   const cardFor = (tool: Tool) => tool.approval_id ? cards.get(tool.approval_id)
-    : [...cards.values()].findLast((approval) => approval.call_id === tool.call_id)
+    : [...cards.values()].reverse().find((approval) => approval.call_id === tool.call_id)
 
   useLayoutEffect(() => {
     if (follow.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
