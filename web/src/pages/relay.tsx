@@ -1,5 +1,5 @@
 import { Component as ReactComponent, memo, type RefObject, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useLocation, useSearchParams } from 'react-router'
+import { useLocation } from 'react-router'
 import { Dialog, openDialog } from '../Dialog'
 import { ListDetail, ListMore, ListRows } from '../ListDetail'
 import { SkeletonBody } from '../Skeleton'
@@ -9,6 +9,7 @@ import { CopyButton, shellQuote } from './artifactCommands'
 import { slugPattern, type Collection, type Join, type Machine, type Token } from './relayApi'
 import type { Bubble, Conversation } from './relayConversations'
 import { relayUnavailable, useRelay } from './relayQuery'
+import { setUrlParams, useUrlParams } from '../urlParams'
 
 const views = ['conversations', 'joins', 'machines'] as const
 type Relay = ReturnType<typeof useRelay>
@@ -245,7 +246,7 @@ function TokenResult({ relay }: { relay: Relay }) {
 
 export function Component() {
   const location = useLocation()
-  const [params, setParams] = useSearchParams()
+  const params = useUrlParams()
   const view = views.find(name => params.get('view') === name) ?? 'conversations'
   const relay = useRelay(location.key)
   const [dialog, setDialog] = useState<{ action: 'enroll' | Credential; scope: string }>()
@@ -261,7 +262,8 @@ export function Component() {
     {relay.data === null ? <StateMessage role="alert" message="not authorized. open relay through the tailnet address with the relay admin’s login." action={retry} /> : <>
       <nav className="relay-views" aria-label="relay views">
         {views.map(name => <button key={name} type="button" className="button ghost toggle" aria-pressed={name === view} onClick={() => {
-          if (name !== view) setParams(name === 'conversations' ? {} : { view: name }, { preventScrollReset: true })
+          // A view opens with no row: its rows are not the last view's.
+          if (name !== view) void setUrlParams({ view: name === 'conversations' ? null : name, id: null, tab: null }, { push: true })
         }}>{name}</button>)}
       </nav>
       {unavailable && <div className="relay-feedback" role="status"><span>{relayUnavailable}{relay.data && ' showing saved results.'}</span>{retry}</div>}

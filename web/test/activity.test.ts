@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { diffLines } from '../src/highlight'
-import { listSkips, selectId, stepTo } from '../src/ListDetail'
+import { listSkips, stepTo } from '../src/ListDetail'
+import { applyChanges, selectRow } from '../src/urlParams'
 import { kindUnder, mergeNewest, prTab, readFilters, seekMore, timeline } from '../src/pages/activity'
 import { listStep } from '../src/ui'
 
@@ -38,11 +39,12 @@ test('the PR panel opens on description unless the URL says files, and a new row
   expect(prTab(new URLSearchParams('id=7'))).toBe('description')
   expect(prTab(new URLSearchParams('id=7&tab=nope'))).toBe('description')
   const open = new URLSearchParams('q=fix&id=7&tab=files')
-  expect(selectId(open, '7').toString()).toBe('q=fix&id=7&tab=files')
-  expect(selectId(open, '8').toString()).toBe('q=fix&id=8')
-  expect(selectId(open, null).toString()).toBe('q=fix')
+  const select = (params: URLSearchParams, id: string | null) => applyChanges(params, selectRow(params, id)).toString()
+  expect(select(open, '7')).toBe('q=fix&id=7&tab=files')
+  expect(select(open, '8')).toBe('q=fix&id=8')
+  expect(select(open, null)).toBe('q=fix')
   // A tab left in the URL with no panel open does not reach the next row.
-  expect(selectId(new URLSearchParams('tab=files'), '8').toString()).toBe('id=8')
+  expect(select(new URLSearchParams('tab=files'), '8')).toBe('id=8')
 })
 
 const kinds = { github: ['pr_merged', 'comment'], linear: ['comment'], neenmachine: ['deploy'] }
