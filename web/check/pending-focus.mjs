@@ -500,6 +500,32 @@ try {
               await page.waitForTimeout(400)
               return `${middle} | ${await box.inputValue()} q=${new URL(page.url()).searchParams.get('q')}`
             }],
+            // Back pressed before the search's debounced URL write: the write lands while Back is still loading and must
+            // not replace the entry Back moved to.
+            ['/tasks?view=active -> trash', 'search: type, Back within 150 ms on a slow load', /^\+100: \/tasks\?view=active, left Trash, Back again \/pages \| \+220: \/tasks\?view=active, left Trash, Back again \/pages$/, async () => {
+              const runs = []
+              for (const latency of [100, 220]) {
+                await load('/pages')
+                await load('/tasks?view=active', page.getByText('focus ticket 1'))
+                slow = true
+                delay = latency
+                await page.locator('[data-task-view-trigger]').click()
+                await page.getByRole('menuitem', { name: 'trash', exact: true }).click()
+                const box = page.getByRole('searchbox', { name: 'search Trash' })
+                await box.click()
+                await page.keyboard.type('theta')
+                await page.waitForTimeout(150)
+                await page.evaluate(() => history.back())
+                await page.waitForTimeout(latency + 800)
+                const back = new URL(page.url())
+                const left = await box.count() ? 'still in Trash' : 'left Trash'
+                await page.evaluate(() => history.back())
+                await page.waitForURL((url) => url.href !== back.href).catch(() => {})
+                runs.push(`+${latency}: ${back.pathname}${back.search}, ${left}, Back again ${new URL(page.url()).pathname}`)
+                slow = false
+              }
+              return runs.join(' | ')
+            }],
           ]
           if (index === rows.length) {
             await context.close()
