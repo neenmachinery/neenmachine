@@ -108,7 +108,7 @@
 .choice-popup[data-fit] { max-width: min(20rem, calc(100vw - 16px)); }
 .choice-hint { overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .choice-empty { padding: 12px; color: var(--muted); }
-/* Base UI keeps the empty-state node mounted while there are options; it takes no space then. */
+/* Combobox.Empty stays mounted as a live region; with no message it must take no space. */
 .choice-empty:empty { padding: 0; }
 .choice-field { display: inline-flex; flex-direction: column; gap: 3px; }
 .choice-field-label { font-size: 12px; font-weight: 600; }
