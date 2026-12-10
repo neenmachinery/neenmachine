@@ -686,11 +686,226 @@ def manifest_check(files):
 # ---- check ----
 
 
+class QualityHTML:
+    """Source-order facts for design lint, fed by Refs (not a browser DOM)."""
+
+    _INERT = frozenset(
+        {
+            "template",
+            "noscript",
+            "textarea",
+            "title",
+            "xmp",
+            "iframe",
+            "noembed",
+            "noframes",
+            "plaintext",
+        }
+    )
+
+    def __init__(self):
+        self.lang = self.viewport = self.both_schemes = False
+        self.heading = 0
+        self.warnings = []
+        self.stylesheets = []
+        self.styles = []  # (line, CSS, style attribute?)
+        self.tables = []
+        self.controls = []
+        self.ids = set()
+        self.labels = {}
+        self.open = {
+            tag: []
+            for tag in ("figure", "table", "label", "button", "caption", "figcaption")
+        }
+        self.inert = None
+        self.templates = 0
+        self.order = 0
+        self.style = False
+
+    def start(self, line, tag, attrs):
+        if self.inert:
+            return
+        if tag == "template":
+            self.templates += 1
+        if self.templates:
+            return
+        if tag in self._INERT:
+            self.inert = tag
+            # The textarea itself can still need a label.
+            if tag != "textarea":
+                return
+        self.order += 1
+        if ident := attrs.get("id"):
+            self.ids.add(ident)
+        if tag == "html":
+            self.lang |= bool(attrs.get("lang", "").strip())
+        elif tag == "meta" and attrs.get("content", "").strip():
+            name = attrs.get("name", "").lower()
+            self.viewport |= name == "viewport"
+            self.both_schemes |= name == "color-scheme" and both_schemes(
+                attrs["content"]
+            )
+        elif (
+            tag == "link"
+            and "stylesheet" in attrs.get("rel", "").lower().split()
+            and "disabled" not in attrs
+        ):
+            self.stylesheets.append(attrs.get("href", ""))
+        elif tag == "style":
+            self.style = attrs.get("type", "text/css").lower() in {"", "text/css"}
+        elif tag == "img":
+            if "alt" not in attrs:
+                self.warnings.append(
+                    (
+                        line,
+                        '<img> has no alt; add descriptive alt text, or alt="" if decorative',
+                    )
+                )
+            elif attrs["alt"].strip():
+                self.data(line, attrs["alt"])
+        elif tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
+            level = int(tag[1])
+            if level > self.heading + 1:
+                self.warnings.append(
+                    (
+                        line,
+                        f"<{tag}> skips a heading level; use <h{self.heading + 1}> here or add the missing parent heading",
+                    )
+                )
+            self.heading = level
+
+        node = [self.order, False]
+        if tag in self.open:
+            self.open[tag].append(node)
+        if tag == "table":
+            self.tables.append((line, node, self.nearest("figure")))
+        elif tag in {"caption", "figcaption"}:
+            owner = self.nearest("table" if tag == "caption" else "figure")
+            other = self.nearest("figure" if tag == "caption" else "table")
+            node.append(owner if owner and (not other or owner[0] > other[0]) else None)
+        elif tag == "label":
+            if target := attrs.get("for"):
+                self.labels.setdefault(target, []).append(node)
+            node.append(attrs.get("for"))
+        elif tag in {
+            "input",
+            "select",
+            "textarea",
+            "button",
+            "meter",
+            "progress",
+            "output",
+        }:
+            kind = attrs.get("type", "").lower() if tag == "input" else ""
+            if kind != "hidden":
+                native_name = (
+                    kind in {"submit", "reset"}
+                    or kind == "button"
+                    and bool(attrs.get("value", "").strip())
+                    or kind == "image"
+                    and bool(attrs.get("alt", "").strip())
+                )
+                if not native_name and not (
+                    attrs.get("aria-label", "").strip()
+                    or attrs.get("title", "").strip()
+                ):
+                    self.controls.append(
+                        (
+                            line,
+                            tag,
+                            attrs.get("id"),
+                            attrs.get("aria-labelledby", ""),
+                            self.nearest("label"),
+                            node if tag == "button" else None,
+                        )
+                    )
+        if "style" in attrs:
+            self.styles.append((line, attrs["style"], True))
+
+    def nearest(self, tag):
+        return self.open[tag][-1] if self.open[tag] else None
+
+    def end(self, tag):
+        if self.inert:
+            if tag == self.inert and tag != "plaintext":
+                self.inert = None
+            return
+        if self.templates:
+            if tag == "template":
+                self.templates -= 1
+            return
+        if tag == "style":
+            self.style = False
+        if self.open.get(tag):
+            self.open[tag].pop()
+
+    def data(self, line, data):
+        if self.inert or self.templates:
+            return
+        if self.style:
+            self.styles.append((line, data, False))
+        elif data.strip():
+            for tag in ("label", "button", "caption", "figcaption"):
+                if node := self.nearest(tag):
+                    node[1] = True
+                    if tag in {"caption", "figcaption"} and node[2]:
+                        node[2][1] = True
+
+    def findings(self, kit):
+        for present, repair in (
+            (
+                kit,
+                f"no v1 house stylesheet; link {KIT_PREFIX}nm-page.css to inherit kit fixes, or maintain responsive layout and accessibility in your own CSS",
+            ),
+            (
+                self.lang,
+                'missing document language; set lang on <html>, for example <html lang="en">',
+            ),
+            (
+                self.viewport,
+                'missing viewport; add <meta name="viewport" content="width=device-width, initial-scale=1">',
+            ),
+        ):
+            if not present:
+                yield 0, repair
+        yield from self.warnings
+        named_ids = {
+            ident
+            for ident, labels in self.labels.items()
+            if any(label[1] for label in labels)
+        }
+        for line, tag, ident, labelledby, label, button in self.controls:
+            if not (
+                ident in named_ids
+                or any(ref in self.ids and ref != ident for ref in labelledby.split())
+                or label
+                and label[1]
+                and (label[2] is None or label[2] == ident)
+                or button
+                and button[1]
+            ):
+                yield (
+                    line,
+                    f"<{tag}> has no label; add a matching <label> or an accessible name with aria-label or aria-labelledby",
+                )
+        for line, table, figure in self.tables:
+            if not (table[1] or figure and figure[1]):
+                yield (
+                    line,
+                    "<table> has no caption; add a <caption> or a <figcaption> in the enclosing <figure>",
+                )
+
+
+def both_schemes(value):
+    return {"light", "dark"} <= set(value.lower().split())
+
+
 class Refs(HTMLParser):
     """Collect every URL an HTML file asks the browser to load, with its line."""
 
-    def __init__(self):
+    def __init__(self, quality):
         super().__init__(convert_charrefs=True)
+        self.quality = quality
         self.refs = []  # (line, tag, attrs, url)
         self.css = []  # (line, text)
         self.texts = {}  # text of the first <title> and <h1>
@@ -702,6 +917,8 @@ class Refs(HTMLParser):
     def handle_starttag(self, tag, attrs):
         line = self.getpos()[0]
         attrs = {key: value or "" for key, value in attrs}
+        if self.quality is not None:
+            self.quality.start(line, tag, attrs)
         if tag == "video":
             self._video = {"crossorigin": "crossorigin" in attrs, "track": False}
             self.videos.append(self._video)
@@ -720,12 +937,16 @@ class Refs(HTMLParser):
             self.css.append((line, attrs["style"]))
 
     def handle_endtag(self, tag):
+        if self.quality is not None:
+            self.quality.end(tag)
         if tag == "video":
             self._video = None
         elif tag == self._open:
             self._open = None
 
     def handle_data(self, data):
+        if self.quality is not None:
+            self.quality.data(self.getpos()[0], data)
         if self._open == "style":
             self.css.append((self.getpos()[0], data))
         elif self._open:
@@ -859,7 +1080,262 @@ def reload_warning(url, parts):
     )
 
 
-def html_problems(files, path):
+_CSS_STRING = r""""(?:[^"\\\n\r\f]++|\\[\s\S])*+"?|'(?:[^'\\\n\r\f]++|\\[\s\S])*+'?"""
+# Recognize boundaries without treating comments, strings or url(...) as declarations.
+_CSS_TOKEN = re.compile(
+    rf"/\*(?:[^*]++|\*(?!/))*+(?:\*/|$)|{_CSS_STRING}|\\[\s\S]|[{{}}();\[\]]"
+)
+_SCHEME_TERM = r"\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)"
+_SCHEME_MEDIA = re.compile(rf"@media\s*{_SCHEME_TERM}", re.IGNORECASE)
+_SCREEN_MEDIA = re.compile(r"(?:only\s+)?(?:all|screen)")
+_PIXELS = re.compile(r"\+?(\d+(?:\.\d+)?|\.\d+)px")
+_WIDTH_TERM = re.compile(rf"\(\s*(min|max)-width\s*:\s*{_PIXELS.pattern}\s*\)")
+_PHONE_WIDTH = 390
+_COLOR_VALUE_TOKEN = re.compile(
+    rf"url\((?:{_CSS_STRING}|\\[\s\S]|[^)'\"\\]++)*+\)?"
+    rf"|{_CSS_STRING}|\\[\s\S]|\#[\w-]++|[\w-]++\(?|[()]"
+)
+_LITERAL_COLOR = re.compile(
+    r"#(?:[a-f0-9]{3}|[a-f0-9]{4}|[a-f0-9]{6}|[a-f0-9]{8})"
+    r"|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\("
+    r"|black|white|gray|grey|silver|red|maroon|purple|fuchsia|green|lime|olive|yellow|navy|blue|teal|aqua|orange|rebeccapurple"
+)
+_COLOR_PROPERTIES = {
+    "color",
+    "background",
+    "fill",
+    "stroke",
+    "border",
+    "outline",
+    "box-shadow",
+    "text-shadow",
+}
+
+
+def css_statements(text, start_line):
+    """Yield (statement, line, delimiter) outside strings and component values."""
+    start = end = depth = 0
+    line = start_line
+    parts = []
+    for match in _CSS_TOKEN.finditer(text):
+        token = match[0]
+        if token.startswith("/*"):
+            parts.extend((text[end : match.start()], " " + "\n" * token.count("\n")))
+            end = match.end()
+        elif token in {"(", "["}:
+            depth += 1
+        elif token in {")", "]"}:
+            depth = max(depth - 1, 0)
+        elif not depth and token in {"{", "}", ";"}:
+            boundary = match.start()
+            parts.append(text[end:boundary])
+            statement = "".join(parts)
+            trimmed = statement.lstrip()
+            yield (
+                trimmed.rstrip(),
+                line + statement.count("\n", 0, len(statement) - len(trimmed)),
+                token,
+            )
+            line += text.count("\n", start, boundary)
+            start = end = match.end()
+            parts.clear()
+    parts.append(text[end:])
+    statement = "".join(parts)
+    trimmed = statement.lstrip()
+    yield (
+        trimmed.rstrip(),
+        line + statement.count("\n", 0, len(statement) - len(trimmed)),
+        "",
+    )
+
+
+def media_applies_to_phone(query):
+    # shortcut: only simple conjunctions are understood; skip ambiguous queries
+    # rather than guessing about alternatives, negation, or unknown features.
+    terms = [term.strip() for term in re.split(r"(?<=\s)and(?=\s)", query)]
+    if _SCREEN_MEDIA.fullmatch(terms[0]):
+        terms = terms[1:]
+    for term in terms:
+        if re.fullmatch(_SCHEME_TERM, term):
+            continue
+        match = _WIDTH_TERM.fullmatch(term)
+        if not match:
+            return False
+        bound, pixels = match.groups()
+        if (
+            float(pixels) > _PHONE_WIDTH
+            if bound == "min"
+            else float(pixels) < _PHONE_WIDTH
+        ):
+            return False
+    return True
+
+
+def has_literal_color(value):
+    # A light-dark() value already supplies both schemes, even inside a fallback.
+    paired_depth = 0
+    for match in _COLOR_VALUE_TOKEN.finditer(value):
+        token = match[0]
+        if token == "light-dark(" or (paired_depth and token.endswith("(")):
+            paired_depth += 1
+        elif paired_depth:
+            if token == ")":
+                paired_depth -= 1
+        elif _LITERAL_COLOR.fullmatch(token):
+            return True
+    return False
+
+
+class QualityCSS:
+    def __init__(self):
+        self.both_schemes = False
+        self.mobile = []
+        self.colors = {}  # (selector, property) -> {scheme: (literal line, or None)}
+
+    def scan(self, text, line, inline=False):
+        # shortcut: no cascade, selector matching, imports or CSS escape decoding;
+        # keep the lint to common authored forms until browser checks are needed.
+        frames = [(None if inline else "@root", "base", True, {})]
+        for statement, where, delimiter in css_statements(text, line):
+            selector, scheme, phone, declarations = frames[-1]
+            if delimiter == "{":
+                if inline:
+                    break
+                if match := _SCHEME_MEDIA.fullmatch(statement):
+                    scheme = match[1].lower()
+                elif re.match(r"@media(?![\w-])", statement, re.IGNORECASE):
+                    scheme = "conditional"
+                    phone = phone and media_applies_to_phone(
+                        statement[6:].strip().lower()
+                    )
+                frames.append((statement or "@invalid", scheme, phone, {}))
+                continue
+            if selector is None or not selector.startswith("@"):
+                prop, colon, value = statement.partition(":")
+                prop = prop.rstrip()
+                if colon and re.fullmatch(r"[-a-zA-Z][\w-]*", prop):
+                    value = value.strip().lower()
+                    before, bang, priority = value.rpartition("!")
+                    if bang and priority.lstrip() == "important":
+                        value = before.rstrip()
+                    if not prop.startswith("--"):
+                        prop = prop.lower()
+                    if prop in {
+                        "width",
+                        "min-width",
+                        "inline-size",
+                        "min-inline-size",
+                        "max-width",
+                        "max-inline-size",
+                        "white-space",
+                    }:
+                        declarations[prop] = (where, value)
+                    if prop == "color-scheme" and scheme == "base":
+                        self.both_schemes |= both_schemes(value)
+                    if (
+                        prop in _COLOR_PROPERTIES
+                        or prop.endswith("-color")
+                        or prop.startswith("--")
+                    ):
+                        literal = has_literal_color(value)
+                        if (
+                            literal
+                            or (scheme in {"light", "dark"})
+                            or value.startswith("light-dark(")
+                        ):
+                            # Inline attributes cannot supply each other's scheme treatment.
+                            key = (selector if selector is not None else line, prop)
+                            self.colors.setdefault(key, {})[scheme] = (
+                                where if literal else None
+                            )
+            if delimiter in {"}", ""}:
+                if phone:
+                    self.mobile.extend(self.mobile_findings(declarations))
+                if len(frames) > 1:
+                    frames.pop()
+
+    @staticmethod
+    def mobile_findings(declarations):
+        for prop in ("width", "inline-size", "min-width", "min-inline-size"):
+            where, value = declarations.get(prop, (0, ""))
+            bound = "max-inline-size" if "inline" in prop else "max-width"
+            if (
+                not prop.startswith("min-")
+                and declarations.get(bound, (0, ""))[1] == "100%"
+            ):
+                continue
+            if (match := _PIXELS.fullmatch(value)) and float(match[1]) > _PHONE_WIDTH:
+                yield (
+                    where,
+                    f"fixed pixel {prop} can exceed a 390px phone; use a fluid size (for example width: 100%; max-width: 42rem)",
+                )
+        where, value = declarations.get("white-space", (0, ""))
+        if value == "nowrap":
+            yield (
+                where,
+                "white-space: nowrap can force sideways scrolling on phones; remove nowrap or use white-space: normal",
+            )
+
+    def color_findings(self):
+        for (_, prop), schemes in self.colors.items():
+            # A base color is the light fallback for an explicit dark override.
+            if "dark" in schemes and ("base" in schemes or "light" in schemes):
+                continue
+            if hints := [line for line in schemes.values() if line is not None]:
+                name = prop if prop in _COLOR_PROPERTIES else "color declaration"
+                yield (
+                    min(hints),
+                    f"custom color ({name}) lacks light/dark treatment; use a kit color token or pair the base color with a prefers-color-scheme: dark override (or light-dark())",
+                )
+
+
+def quality_problems(files, path, facts, stylesheets):
+    kit = False
+    local = {}
+    for href in facts.stylesheets:
+        url = re.sub("[\t\n\r]", "", href).strip(_URL_TRIM)
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            continue  # the reference checker owns invalid URLs
+        if parts.scheme or parts.netloc or url.startswith("//"):
+            continue
+        if parts.path == KIT_PREFIX + "nm-page.css":
+            kit = True
+        elif parts.path and not url.startswith("/"):
+            target = posixpath.normpath(
+                posixpath.join(posixpath.dirname(path), unquote(parts.path))
+            )
+            if target in files and target.lower().endswith(".css"):
+                if target not in stylesheets:
+                    css = stylesheets[target] = QualityCSS()
+                    css.scan(files[target].read().decode("utf-8", "replace"), 1)
+                local[target] = stylesheets[target]
+    inline = QualityCSS()
+    for line, text, attribute in facts.styles:
+        inline.scan(text, line, attribute)
+    both = (
+        kit
+        or facts.both_schemes
+        or inline.both_schemes
+        or any(css.both_schemes for css in local.values())
+    )
+    for line, message in facts.findings(kit):
+        yield path, line, message
+    yield from ((path, line, msg) for line, msg in inline.mobile)
+    if both:
+        yield from ((path, line, msg) for line, msg in inline.color_findings())
+    # Shared linked CSS is scanned and reported once for the bundle.
+    for target, css in local.items():
+        if css.mobile is not None:
+            yield from ((target, line, msg) for line, msg in css.mobile)
+            css.mobile = None
+        if both and css.colors:
+            yield from ((target, line, msg) for line, msg in css.color_findings())
+            css.colors.clear()
+
+
+def html_problems(files, path, quality):
     """(problems, texts) for one HTML file; texts holds its <title> and <h1>."""
     raw = files[path].read()
     problems = []
@@ -873,7 +1349,7 @@ def html_problems(files, path):
                 "<base> is not allowed; remove it and use relative paths",
             )
         )
-    refs = Refs()
+    refs = Refs(quality)
     refs.feed(raw.decode("utf-8", "replace"))
     refs.close()
     if any(v["track"] and not v["crossorigin"] for v in refs.videos):
@@ -954,9 +1430,20 @@ def check_bundle(files, problems=()):
     found, fields = manifest_check(files)
     problems += found
     titles = {}
+    design = {}
+    stylesheets = {}
+    within_limits = (
+        len(files) <= MAX_FILES
+        and total <= MAX_SNAPSHOT_BYTES
+        and all(entry.size <= MAX_ASSET_BYTES for entry in files.values())
+    )
     for path in sorted(files):
         if PurePosixPath(path).suffix.lower() in {".html", ".htm"}:
-            found, texts = html_problems(files, path)
+            quality = QualityHTML() if within_limits else None
+            found, texts = html_problems(files, path, quality)
+            if quality is not None:
+                for finding in quality_problems(files, path, quality, stylesheets):
+                    design[finding] = None
             titles = texts if path == "index.html" else titles
         elif path.endswith(".css"):
             found = css_problems(
@@ -970,7 +1457,14 @@ def check_bundle(files, problems=()):
         if "index.html" in files
         else ""
     )
-    return problems + title_problems(index, titles, fields) + stub_problems(files)
+    problems += title_problems(index, titles, fields) + stub_problems(files)
+    problems.extend(
+        ("warning", f"{path}:{line}" if line else path, message)
+        for path, line, message in sorted(
+            design, key=lambda item: item[:2] + (item[2],)
+        )
+    )
+    return problems
 
 
 def stub_problems(files):
@@ -1052,7 +1546,7 @@ def checked(path):
             "check_failed",
             "the bundle has problems:\n  "
             + "\n  ".join([*problem_lines(report), LIMITS]),
-            "fix each problem, then run 'nm-pages check PATH' until it passes.",
+            "fix the errors, then run 'nm-pages check PATH' again; warnings do not block publishing.",
             extra={"problems": report["problems"]},
         )
     for line in problem_lines(report):
@@ -1746,6 +2240,7 @@ render()
 <!-- class="text": a table of words, wrapping at spaces. Put long URLs and paths in a link
      or inline code so they can break anywhere. A plain table (below) right-aligns numeric columns. -->
 <table class="text">
+<caption>Decision summary</caption>
 <thead><tr><th>Question</th><th>Recommendation</th><th>Why</th></tr></thead>
 <tbody><tr><td>What needs a decision</td><td>The option to take</td><td>One line of evidence or reasoning.</td></tr></tbody>
 </table>
@@ -2141,6 +2636,15 @@ The guide and check work offline. Preview serves the bundle on loopback with
 the production headers; kit files still need a configured, reachable server.
 Configure your server before publishing. Publish runs check again and prints
 the page id and stable URL on success.
+
+Design warnings name a repair but do not change the exit status or block
+publish. Check looks for a missing house stylesheet, lang or viewport;
+missing image alt, control labels or table captions; and skipped headings.
+For CSS, it looks in inline styles and directly linked bundle stylesheets
+for fixed widths over 390px, nowrap and one-scheme color literals on pages that
+opt into light and dark (including with the house kit). Pair light and dark
+colors in the same stylesheet or use kit tokens. Check does not fetch CSS,
+resolve the cascade, or prove contrast, overflow, or accessibility.
 
 Before publishing, review in Chromium and WebKit at 1440 and 390 px, in light
 and dark. Check that only intended regions scroll sideways, with no page-wide
