@@ -8,7 +8,7 @@ import { useAgentSession } from './AgentSession'
 import { AgentAudit, AgentTranscript } from './AgentTranscript'
 import { type Tool } from './agentApi'
 
-export function AgentThread({ fullPage = false, listError = '' }: { fullPage?: boolean; listError?: string }) {
+export function AgentThread({ fullPage = false, listError = '', focusComposer = false }: { fullPage?: boolean; listError?: string; focusComposer?: boolean }) {
   const { id, engine, hostContext, checking, approvals, check, statusError, changed, thread, draft, ready, archived, canWrite } = useAgentSession()
   const { conversation, messages, tools, running, dispatch } = thread
   const tab = useUrlParams().get('tab')
@@ -46,7 +46,7 @@ export function AgentThread({ fullPage = false, listError = '' }: { fullPage?: b
     {(statusError || listError || thread.loadError || (!fullPage && approvals.error)) && <div className="agent-error agent-inset" role="status">
       {[statusError, listError, thread.loadError, !fullPage && approvals.error].filter(Boolean).map((error, index) => <p key={index} className="agent-error">{error}</p>)}
     </div>}
-    {!archived && !audit && (!id || conversation) && <AgentComposer id={id} draft={draft} thread={thread} ready={ready} canWrite={canWrite}
+    {!archived && !audit && (!id || conversation) && <AgentComposer focusOnReady={focusComposer} id={id} draft={draft} thread={thread} ready={ready} canWrite={canWrite}
       unavailable={unavailable} checking={checking} check={check} context={hostContext ? context : undefined} removeContext={removeContext} />}
   </section>
 }

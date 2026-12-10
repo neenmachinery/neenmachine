@@ -36,6 +36,8 @@
   --added: #1a7f37;
   --deleted: #c4302b;
   --sidebar-width: 240px;
+  /* The narrowest sidebar that still shows the whole brand; ResizeHandle reads it as its minimum. */
+  --sidebar-min: 232px;
   --header-height: 48px;
   --radius-control: 3px;
   --radius-panel: 5px;
@@ -125,7 +127,7 @@ code, kbd { font: .9em ui-monospace, 'SF Mono', Menlo, monospace; }
 }
 
 /* App shell: the sidebar and the page area each fill the window height; the page area scrolls. */
-.app { display: grid; grid-template-columns: clamp(180px, var(--sidebar-width), 360px) minmax(0, 1fr); height: 100dvh; }
+.app { display: grid; grid-template-columns: clamp(var(--sidebar-min), var(--sidebar-width), 360px) minmax(0, 1fr); height: 100dvh; }
 .sidebar {
   position: relative; display: flex; flex-direction: column; gap: 8px; min-height: 0; padding: 10px 10px 12px;
   border-right: 1px solid var(--line-soft); background: var(--bg-sidebar);
@@ -869,7 +871,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 
 /* Slice 6a, shell interactions: the resizable and collapsible sidebar, the resizable preview panel and the
    shortcuts popover. Widths come from ResizeHandle as root variables (--sidebar-width, --panel-width). */
-.sidebar-foot { position: relative; display: flex; align-items: center; gap: 8px; margin-top: auto; }
+.sidebar-foot { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: auto; }
 .sidebar-foot .revision { margin-top: 0; }
 
 /* A thin line shows on hover, focus and drag; the hit area is 8px wide, centered on the column edge. */
@@ -1821,10 +1823,10 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 }
 
 /* The dock takes a grid column on a wide pointer layout; only the touch/narrow sheet is modal. */
-.app.with-agent-dock { grid-template-columns: clamp(180px, var(--sidebar-width), 360px) minmax(0, 1fr) clamp(22rem, 32vw, 32rem); }
+.app.with-agent-dock { grid-template-columns: clamp(var(--sidebar-min), var(--sidebar-width), 360px) minmax(0, 1fr) clamp(22rem, 32vw, 32rem); }
 .app.collapsed.with-agent-dock { grid-template-columns: 56px minmax(0, 1fr) clamp(22rem, 32vw, 32rem); }
 .agent-dock { display: flex; flex-direction: column; min-height: 0; min-width: 0; border-left: 1px solid var(--line-strong); background: var(--bg); }
-.agent-dock-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--line-soft); padding: 6px var(--gutter); }
+.agent-dock-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--line-soft); padding: 6px var(--gutter); }
 .agent-dock-bar h2 { flex: 1; margin: 0; font-size: 15px; }
 :is(.agent-dock, .agent-sheet) .agent-thread > .agent-form:first-child { margin-top: auto; }
 .dialog.agent-sheet { display: flex; flex-direction: column; inset: auto 0 0; overflow: hidden; max-height: calc(100dvh - 12px); height: min(85dvh, 48rem); padding: 0;
