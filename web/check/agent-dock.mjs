@@ -105,6 +105,7 @@ const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url
               return reply({ conversation_id: fresh.id, message: user }, 202)
             }
             if (data.new_conversation) {
+              mock.starts = (mock.starts ?? 0) + 1
               mock.started = user
               return reply({ conversation_id: 'started', message: user }, 202)
             }
@@ -131,6 +132,34 @@ const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url
     })
   } }] })
 const base = `http://127.0.0.1:${server.httpServer.address().port}`
+async function checkPageNew(page, stem) {
+  await page.goto(`${base}/agent?archived=true`)
+  const writes = []
+  const record = request => {
+    if (request.method() !== 'GET') writes.push(`${request.method()} ${new URL(request.url()).pathname}`)
+  }
+  const starts = mock.starts ?? 0
+  const creates = mock.creates
+  page.on('request', record)
+  try {
+    const main = page.locator('main.agent')
+    const composer = main.getByPlaceholder('write a message')
+    await main.getByRole('button', { name: 'new conversation', exact: true }).click()
+    await composer.waitFor()
+    assert.deepEqual(writes, [], '/agent New makes zero non-GET requests')
+    assert.equal(await composer.inputValue(), '', '/agent New selects a blank composer')
+    const text = 'First message from New'
+    await composer.fill(text)
+    await main.getByRole('button', { name: 'send', exact: true }).click()
+    await page.waitForURL(`${base}/agent?id=started`)
+    await main.getByRole('heading', { name: text, exact: true }).waitFor()
+    assert.equal(await main.getByRole('region', { name: 'message history' }).getByText(text, { exact: true }).count(), 1)
+    assert.deepEqual(writes, ['POST /agent/api/messages'])
+    assert.deepEqual([mock.creates - creates, (mock.starts ?? 0) - starts], [0, 1], 'one conversation, no empty intermediate record')
+    console.log(`${stem} /agent New: 0 writes, first send: 1 POST, 1 titled conversation, 1 message`)
+  } finally { page.off('request', record) }
+}
+
 async function checkStartStage(page, touch, stem) {
   const main = page.locator('main.agent')
   const card = main.locator('.agent-compose-card')
@@ -988,6 +1017,7 @@ try {
           assert.equal(await dock.getByRole('button', { name: 'Check this ticket for blockers', exact: true }).count(), 0)
           await page.screenshot({ path: resolve(shots, `page-prompts-${stem}.png`), animations: 'disabled' })
           if (!touch) await resizeDock(page, dock, trigger)
+          await checkPageNew(page, stem)
           await checkStartStage(page, touch, stem)
           await checkFeedback(page, stem)
           console.log(`pass ${engine.name()} ${width} ${scheme}`)

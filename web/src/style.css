@@ -1168,6 +1168,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 /* Command palette: inline results and the key hint. */
 .sidebar-top .brand { margin-right: auto; }
 .collapsed .sidebar-top .brand { justify-content: center; margin-right: 0; }
+/* Removing the keyboard palette releases focus in the same dismissal, not after a fade. */
+.dialog.palette, .dialog-backdrop:has(~ .dialog.palette) { transition: none; }
 .dialog.palette { padding: 0; }
 .palette-footer { display: flex; justify-content: space-between; align-items: center; gap: 6px; border-top: 1px solid var(--line-soft); padding: 6px 12px; }
 .palette-footer .dialog-close { margin-left: auto; }
@@ -1920,7 +1922,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .agent .list-detail.open { display: flex; flex-direction: column; align-items: stretch; }
   .agent .list-detail.open > .list-column { display: none; }
   .agent .list-detail > .detail-panel { position: relative; inset: auto; width: 100%; z-index: auto; border: 0; }
-  .agent-workspace > .agent-thread { display: none; }
+  .agent:not(.agent-draft) .agent-workspace > .agent-thread, .agent-draft .list-detail { display: none; }
   .agent-workspace .agent-thread-heading { padding: env(safe-area-inset-top) max(4px, env(safe-area-inset-right)) 0 max(4px, env(safe-area-inset-left)); }
   .agent-workspace .agent-thread-heading .icon-button { min-width: var(--target); min-height: var(--target); }
   .agent-workspace .agent-thread-heading .agent-status { min-width: 0; max-width: 35%; overflow: hidden; text-overflow: ellipsis; }

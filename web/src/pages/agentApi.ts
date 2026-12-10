@@ -232,10 +232,6 @@ export function abortTurn(id: string) {
   return write(`${conversationPath(id)}/abort`, 202, async () => {})
 }
 
-export function createConversation() {
-  return write('/conversations', 201, (response) => readJson<Conversation>(response, isConversation), {})
-}
-
 export function updateConversation(id: string, change: { title: string } | { archived: boolean }) {
   return write(conversationPath(id), 200, (response) => readJson<Conversation>(response,
     (body) => body?.id === id && isConversation(body)), change, 'PATCH')

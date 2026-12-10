@@ -10,7 +10,7 @@ import { useUrlParams } from './urlParams'
 import { ariaKeys, caps, mac, type Shortcut, shortcuts } from './shortcuts'
 import { Toaster } from 'sonner'
 import { store, stored } from './storage'
-import { Button, closePopups, Combobox, composing, type ChoiceOption, expandedTrigger, focusLanding, Glyph, handledKey, holdsFocus, Icon, IconButton, type IconName, ignoreHotkey, LinkButton, ListRow, Popover, Tooltip, underModal, useDesktop, useFinderColumns } from './ui'
+import { Button, closePopups, Combobox, composing, type ChoiceOption, expandedTrigger, focusLanding, Glyph, handledKey, holdsFocus, Icon, IconButton, type IconName, ignoreHotkey, LinkButton, ListRow, popupsOpen, Popover, Tooltip, underModal, useDesktop, useFinderColumns } from './ui'
 
 // Where focus lands on a page: the first focusable element in the part the page marks `data-landing` once it is
 // ready (the board's canvas editor), else its heading, made focusable; null while the page has neither. Never a
@@ -164,7 +164,8 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
   // An open list or menu holds focus in its popup; its trigger is the real opener, and the popup closes first so the
   // palette's first click acts. Only an expanded trigger counts: a tooltip's trigger is marked open too.
   const openPalette = () => {
-    paletteOpener.current = document.querySelector(expandedTrigger) ?? document.activeElement
+    const focused = document.activeElement
+    paletteOpener.current = (popupsOpen() ? document.querySelector(expandedTrigger) : null) ?? focused
     closePopups()
     setPalette(true)
   }
@@ -173,6 +174,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
   // from a heading that is not tabbable to its first tabbable child (the board's rename button).
   const paletteReturn = () => {
     const opener = paletteOpener.current
+    paletteOpener.current = null
     const target = opener instanceof HTMLElement && opener.isConnected && opener !== document.body ? opener : pageLanding(content.current!)
     queueMicrotask(() => { if (target) focusLanding(target) })
   }
