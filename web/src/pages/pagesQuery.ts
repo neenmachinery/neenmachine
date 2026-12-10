@@ -1,5 +1,5 @@
-import { MutationObserver, onlineManager, queryOptions, useMutation, useMutationState, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { useMemo, useState, useSyncExternalStore } from 'react'
+import { focusManager, MutationObserver, onlineManager, queryOptions, useMutation, useMutationState, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { isWriteRefusal, UnknownWrite } from '../api'
 import { store, stored } from '../storage'
 import { ArtifactRefusal } from './artifactCommands'
@@ -23,7 +23,8 @@ export const maxTextQuery = 200
 // The text search for the q the local filter shows now (the trimmed search box), from 2 characters. A request runs
 // once the URL has that q (the box, 250 ms later); a saved answer for this q shows at once. Another q's answer never
 // shows, so a click can never open it. Its own key root: the list's cancel and refresh must not reach it. A page write
-// resets every saved answer (see pageWrites): its hits and snippets may no longer be in the page.
+// resets every saved answer (see pageWrites): its hits and snippets may no longer be in the page. So does a return to
+// the tab: another tab or client may have written meanwhile, and a saved answer is younger than its staleTime.
 // `waiting`: no answer for this q yet. `offline`: none, and no connection to get one. `long`: q is longer than the
 // server takes, so no request is sent.
 // `length`: q's length in characters.
@@ -32,6 +33,9 @@ type SearchState = 'off' | 'long' | 'waiting' | 'offline' | 'failed' | 'answer'
 const searchRoot = ['pages-search']
 // Characters as the server counts them (code points, Python `len`), not UTF-16 units: an emoji is one.
 const textLength = (q: string) => [...q].length
+// Reset, not invalidated, since an invalidated answer still shows while it is read again: a shown search waits for its
+// new answer, and a saved one is read again when it shows.
+const resetSearches = (client: QueryClient) => void client.resetQueries({ queryKey: searchRoot })
 
 function searchState(length: number, answered: boolean, failed: boolean, online: boolean): SearchState {
   if (length < 2) return 'off'
@@ -45,6 +49,8 @@ export function useTextSearch(box: string, url: string): TextSearch {
   const q = box.trim()
   const length = textLength(q)
   const online = useArtifactsOnline()
+  const client = useQueryClient()
+  useEffect(() => focusManager.subscribe(focused => { if (focused) resetSearches(client) }), [client])
   const [retried, setRetried] = useState<string>()
   const enabled = length >= 2 && length <= maxTextQuery && q === url.trim()
   const query = useQuery({
@@ -176,10 +182,8 @@ export function pageWrites(client: QueryClient) {
         return await failed(client, write, error)
       } finally {
         // Every write but a version delete can change the current text: no saved search answer may show its old hits.
-        // Reset, not invalidated, since an invalidated answer still shows while it is read again: a shown search waits
-        // for its new answer, and a saved one is read again when it shows. Also after a failure: the write may have
-        // reached the server.
-        if (!('deleteVersion' in write)) void client.resetQueries({ queryKey: searchRoot })
+        // Also after a failure: the write may have reached the server.
+        if (!('deleteVersion' in write)) resetSearches(client)
         if (history) {
           changingHistory.delete(history)
           void client.invalidateQueries({ queryKey: versionsKey(history) })
@@ -214,6 +218,8 @@ const laterState = (client: QueryClient, id: string) => client.getMutationCache(
 
 // Reading state, shown at once. It keeps the page's place in the library (updated_at does not change). A failed write
 // puts the page back as it was, then reads the list again in case the server took it.
+// A failed open is the exception: the page stays on the Continue shelf, marked by useUnsavedOpens, until the list is
+// read again, so the shelf does not drop it with no cue and move the list under the pointer.
 // Progress is the exception: the bridge holds its newest value until the server has it, so a progress write shows
 // nothing early, rolls nothing back, and does not cancel a library read; the bridge sends a failed one again.
 export function usePageState() {
@@ -233,11 +239,21 @@ export function usePageState() {
     },
     onSuccess: saved => { if (!laterState(client, saved.id)) setPage(client, saved.id, () => saved) },
     onError: (_error, { page, change }, before) => {
-      if ('progress' in change || laterState(client, page.id)) return
+      if ('progress' in change || 'opened' in change || laterState(client, page.id)) return
       if (before) setPage(client, page.id, () => before)
       void refresh(client)
     },
   })
+}
+
+// The pages whose newest open record failed (see usePageState).
+export function useUnsavedOpens() {
+  const opens = useMutationState({
+    filters: { predicate: mutation => mutation.options.scope?.id === pageStateScope && 'opened' in (mutation.state.variables as { change: PageStateChange }).change },
+    select: mutation => ({ id: (mutation.state.variables as { page: PublishedPage }).page.id, failed: mutation.state.status === 'error' }),
+  })
+  // In the order they were made: the last one per page wins.
+  return new Set([...new Map(opens.map(open => [open.id, open.failed]))].filter(([, failed]) => failed).map(([id]) => id))
 }
 
 // Reader notes: one page's notes, newest first. A note being added shows at once (`pending`, with a negative id) until

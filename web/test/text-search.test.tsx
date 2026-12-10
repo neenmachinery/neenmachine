@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 
@@ -146,4 +146,18 @@ test('after a page write, a saved search answer is never shown as current', asyn
     expect(restored).toBe(true)
     expect(await show('radar', 'radar')).toEqual({ state: 'answer', hits: [] })
   } finally { close() }
+})
+
+test('back to this tab, a saved search answer is read again, however young: another tab may have changed the page', async () => {
+  // Another tab restores the page without `radar`, a few seconds after this tab's answer (within its staleTime).
+  let elsewhere = false
+  const { asked, show, close } = await mount(async q => Response.json(q === 'radar' && !elsewhere ? [page('kalman', 2)] : []))
+  try {
+    expect(await show('radar', 'radar')).toEqual({ state: 'answer', hits: ['kalman'] })
+    await act(async () => focusManager.setFocused(false))
+    elsewhere = true
+    await act(async () => focusManager.setFocused(true))
+    expect(await show('radar', 'radar')).toEqual({ state: 'answer', hits: [] })
+    expect(asked).toEqual(['radar', 'radar'])
+  } finally { focusManager.setFocused(undefined); close() }
 })
