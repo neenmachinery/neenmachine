@@ -88,6 +88,10 @@
 .page-note:last-child { border-bottom: 1px solid var(--line-soft); }
 .page-note.pending { opacity: .6; }
 .page-note-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.page-note.resolved .page-note-text { color: var(--muted); }
+.page-note-toggle { display: inline-grid; }
+.page-note-toggle > * { grid-area: 1 / 1; }
+.page-note-toggle > [aria-hidden] { visibility: hidden; }
 .page-note-text.clamped { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 12; line-clamp: 12; }
 .page-note .page-note-more { justify-self: start; }
 .page-notes-viewing { color: var(--fg); font-size: 12px; }

@@ -5,7 +5,7 @@ import { actsOnOnePress } from '../onePress'
 import { Ago } from '../Time'
 import { Button, composing, Segmented } from '../ui'
 import { clock, type NoteAnchor, type PublishedPage } from './pagesApi'
-import { type NoteWrite, notesOffline, setNoteDraft, type ShownNote, useNoteDraft, useNoteWrites, usePageNotes, usePages } from './pagesQuery'
+import { type NoteFilter, type NoteWrite, notesOffline, setNoteDraft, type ShownNote, shownNotes, useNoteDraft, useNoteWrites, usePageNotes, usePages } from './pagesQuery'
 
 // The server's limit on a note's text, in characters (code points, as Python counts them). The count shows from `warnFrom`.
 const maxNote = 4000
@@ -15,7 +15,7 @@ const length = (text: string) => [...text].length
 // The reader's notes on this page: `beside` the frame when it is wide enough (a region, before the frame in the DOM so
 // Tab reaches it first), else a sheet. `here` reads where the reader is in the page now. Escape closes it, never the reader;
 // focus goes back to `opener`. A switch between the two is not a close: the sheet gives no focus back, and a note
-// being written keeps its caret (see `Composer`).
+// being written keeps its caret (see `Composer`), and the notes resolved here stay (`kept`, see `shownNotes`).
 // `viewing`: the earlier version a preview shows; a note still goes on the current version.
 export function PageNotes({ page, beside, viewing, here, opener, onClose }: {
   page: PublishedPage; beside: boolean; viewing?: number; here: () => NoteAnchor; opener: RefObject<HTMLButtonElement | null>; onClose: () => void
@@ -29,7 +29,9 @@ export function PageNotes({ page, beside, viewing, here, opener, onClose }: {
     shown.current = beside
     caret.current = caretOf(field.current)
   }
-  const notes = { page, viewing, here, field, caret }
+  // Cleared when the filter changes; the notes closing or another page unmounts this.
+  const [kept, setKept] = useState<ReadonlySet<number>>(() => new Set())
+  const notes = { page, viewing, here, field, caret, kept, setKept }
   if (!beside) return <Dialog open title="notes" closeLabel="close" className="page-notes-sheet" initialFocus={field}
     finalFocus={() => !shown.current && opener.current || false} onOpenChange={onClose}>
     {close => <><Notes {...notes} autoFocus={false} /><div className="actions page-notes-close">{close}</div></>}
@@ -60,6 +62,7 @@ type NotesProps = {
   page: PublishedPage; viewing?: number; here: () => NoteAnchor; field: RefObject<HTMLTextAreaElement | null>; caret: RefObject<Caret | null>
   autoFocus: boolean
 }
+type Kept = { kept: ReadonlySet<number>; setKept: (kept: ReadonlySet<number>) => void }
 
 // Where focus goes when the row that holds it leaves the list (deleted here, or changed elsewhere): the next row's first
 // action, else the previous row's, else the filter. Rows report it as they leave; the list moves focus once the DOM is updated.
@@ -70,21 +73,18 @@ function landing({ next, previous }: Leaving, filter: HTMLElement | null) {
   return row?.querySelector<HTMLElement>('.actions button') ?? row?.querySelector<HTMLElement>('button') ?? filter?.querySelector<HTMLElement>('input:checked')
 }
 
-function Notes({ page, viewing, here, field, caret, autoFocus }: NotesProps) {
+function Notes({ page, viewing, here, field, caret, autoFocus, kept, setKept }: NotesProps & Kept) {
   const notes = usePageNotes(page.id)
   const writes = useNoteWrites(page.id)
   const { online } = usePages(false)
-  const [filter, setFilter] = useState<'open' | 'all'>('open')
-  // Notes resolved here stay in their place under `open`, shown as resolved, until the notes close or the filter changes:
-  // a row that left at once would put the next note's resolve under a still pointer, and the second press of a slow
-  // double press would resolve it too. Now that press reopens the same note, in view.
-  const [kept, setKept] = useState<ReadonlySet<number>>(() => new Set())
-  const show = (next: 'open' | 'all') => {
+  // A layout switch shows `open` again; `kept` is empty unless `open` was shown already.
+  const [filter, setFilter] = useState<NoteFilter>('open')
+  const show = (next: NoteFilter) => {
     setFilter(next)
     setKept(new Set())
   }
   const write = (change: NoteWrite) => {
-    if ('resolve' in change && change.resolved) setKept(kept => new Set(kept).add(change.resolve.id))
+    if ('resolve' in change && change.resolved && filter === 'open') setKept(new Set(kept).add(change.resolve.id))
     writes.mutate(change)
   }
   const filterRef = useRef<HTMLDivElement>(null)
@@ -99,7 +99,7 @@ function Notes({ page, viewing, here, field, caret, autoFocus }: NotesProps) {
     landing(gone, filterRef.current)?.focus()
   })
   const open = notes.data?.filter(note => note.status === 'open') ?? []
-  const shown = filter === 'all' ? notes.data ?? [] : notes.data?.filter(note => note.status === 'open' || kept.has(note.id)) ?? []
+  const shown = shownNotes(notes.data ?? [], filter, kept)
   const resolved = (notes.data?.length ?? 0) - open.length
   return <div className="page-notes-body">
     <Composer page={page} viewing={viewing} here={here} field={field} caret={caret} autoFocus={autoFocus} online={online} add={add => writes.mutate({ add })} />
@@ -195,7 +195,8 @@ function Composer({ page, viewing, here, field, caret, autoFocus, online, add }:
 
 // One note: where, what, who and when, and its actions. A row that leaves the list with focus in it reports to `onLeave`;
 // so does one deleted from it, with focus nowhere in particular (Safari's mouse press does not focus a button, and blurs
-// the one that had focus). Its state comes after the actions, so they do not move when it shows.
+// the one that had focus). A resolved note says so in its meta line (a short word, so the actions stay where they are)
+// with its text dimmed; who resolved it, and in which version, comes after the actions, so they do not move when it shows.
 function Note({ note, online, pending, failure, write, onLeave }: {
   note: ShownNote; online: boolean; pending: boolean; failure?: string; write: (write: NoteWrite) => void; onLeave: (row: HTMLLIElement) => void
 }) {
@@ -207,16 +208,18 @@ function Note({ note, online, pending, failure, write, onLeave }: {
     const active = document.activeElement
     if (element && (element.contains(active) || wrote.current && (!active || active.contains(element)))) onLeave(element)
   }, [onLeave])
-  return <li ref={row} className={note.pending ? 'page-note pending' : 'page-note'} aria-busy={note.pending || pending || undefined}>
+  const resolved = note.status === 'resolved'
+  return <li ref={row} className={note.pending ? 'page-note pending' : resolved ? 'page-note resolved' : 'page-note'}
+    aria-busy={note.pending || pending || undefined}>
     <p className="page-note-meta">{anchorLine(note)}</p>
     <NoteText body={note.body} />
-    <p className="page-note-meta">{note.pending ? 'saving…' : <>{note.author && <>{note.author} · </>}<Ago iso={note.created_at} /></>}</p>
+    <p className="page-note-meta">{note.pending ? 'saving…' : <>{note.author && <>{note.author} · </>}<Ago iso={note.created_at} />{resolved && ' · resolved'}</>}</p>
     {failure && <p className="form-error" role="alert">{failure}</p>}
     {!note.pending && <NoteActions note={note} online={online} pending={pending} write={change => {
       if ('remove' in change) wrote.current = true
       write(change)
     }} />}
-    {note.status === 'resolved' && <p className="page-note-meta page-note-resolved">
+    {resolved && (note.resolved_version !== null || note.resolved_by) && <p className="page-note-meta">
       resolved{note.resolved_version !== null && ` in v${note.resolved_version}`}{note.resolved_by && ` by ${note.resolved_by}`}</p>}
   </li>
 }
@@ -274,7 +277,10 @@ function NoteActions({ note, online, pending, write }: { note: ShownNote; online
     <Button ref={actsOnOnePress} compact className="ghost" disabled={!online} onMouseDown={event => event.preventDefault()} onClick={event => {
       event.currentTarget.focus()
       write({ resolve: note, resolved: !resolved })
-    }}>{resolved ? 'reopen' : 'resolve'}</Button>
+    }}>
+      {/* Both words take the same cell, so the button keeps the wider one's width and `delete…` does not move. */}
+      <span className="page-note-toggle"><span>{resolved ? 'reopen' : 'resolve'}</span><span aria-hidden="true">{resolved ? 'resolve' : 'reopen'}</span></span>
+    </Button>
     <Button ref={ask} compact className="ghost danger" busy={pending} disabled={!online} aria-label={`delete note ${note.id}…`}
       onClick={() => setAsk(true)}>delete…</Button>
   </div>

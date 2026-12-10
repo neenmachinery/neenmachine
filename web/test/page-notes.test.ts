@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { MutationObserver, QueryClient } from '@tanstack/react-query'
 import type { PageNote } from '../src/pages/pagesApi'
-import { noteDraft, noteWriter, noteWrites, setNoteDraft, type NoteWrite, type ShownNote } from '../src/pages/pagesQuery'
+import { noteDraft, noteWriter, noteWrites, setNoteDraft, shownNotes, type NoteWrite, type ShownNote } from '../src/pages/pagesQuery'
 
 const page = 'p1'
 const key = ['page-notes', page]
@@ -99,4 +99,14 @@ test('a second resolve or reopen of a note whose write is on its way writes noth
   write({ resolve: note(2, 'resolved'), resolved: false })
   for (let tries = 0; writes < 2 && tries < 1000; tries++) await new Promise(resolve => setTimeout(resolve, 1))
   expect(writes).toBe(2)
+})
+
+// A note resolved in the panel stays in its place under `open` until the notes close or the filter changes: if it left
+// at once, the second press of a slow double press would resolve the next note.
+test('a note resolved here stays in its place under open; others resolved leave; all shows every note', () => {
+  const notes = [note(4), note(3, 'resolved'), note(2, 'resolved'), note(1)]
+  const ids = (shown: ShownNote[]) => shown.map(row => `${row.id} ${row.status}`)
+  expect(ids(shownNotes(notes, 'open', new Set([3])))).toEqual(['4 open', '3 resolved', '1 open'])
+  expect(ids(shownNotes(notes, 'open', new Set()))).toEqual(['4 open', '1 open'])
+  expect(ids(shownNotes(notes, 'all', new Set()))).toEqual(['4 open', '3 resolved', '2 resolved', '1 open'])
 })

@@ -243,6 +243,13 @@ export function usePageState() {
 // Reader notes: one page's notes, newest first. A note being added shows at once (`pending`, with a negative id) until
 // the server has it.
 export type ShownNote = PageNote & { pending?: true }
+export type NoteFilter = 'open' | 'all'
+
+// The notes the list shows, in their order: all of them under `all`; under `open`, the open ones and those resolved in
+// this panel (`kept`), which stay in their place until the notes close or the filter changes. A row that left at once
+// would put the next note's resolve under a still pointer, and the second press of a slow double press would resolve it too.
+export const shownNotes = (notes: ShownNote[], filter: NoteFilter, kept: ReadonlySet<number>) =>
+  filter === 'all' ? notes : notes.filter(note => note.status === 'open' || kept.has(note.id))
 const notesKey = (page: string) => ['page-notes', page]
 export const usePageNotes = (page: string) => useQuery({
   queryKey: notesKey(page), queryFn: ({ signal }): Promise<ShownNote[]> => listNotes(page, signal), staleTime: 15_000, gcTime: 10 * 60_000,
