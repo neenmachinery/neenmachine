@@ -6,6 +6,9 @@ import { AgentTime } from './AgentHeader'
 import { AgentLogin } from './AgentLogin'
 import { useAgentSession } from './AgentSession'
 
+// zeta account ids carry the engine provider name; the login routes use the agent provider id.
+const accountProvider: Record<string, string> = { anthropic: 'claude', codex: 'codex' }
+
 const utc = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'UTC', timeZoneName: 'short' })
 const count = (n: number) => n.toLocaleString()
 
@@ -111,7 +114,7 @@ export function AgentAccounts() {
           {locked && <p className="agent-status">select an active, idle conversation to switch, remove, or refresh accounts.</p>}
           {exhausted && !notice && <p className="agent-error">{accountExhausted}</p>}
           {accounts?.accounts.map((account) => {
-            const provider = account.id.split(':', 1)[0]
+            const provider = accountProvider[account.id.split(':', 1)[0]] ?? ''
             const providerId = accounts.providers.find((item) => item.id === provider)?.id
             const isCurrent = account.id === current?.id
             const rowActions = { disabled: locked || busy || !!confirmation }

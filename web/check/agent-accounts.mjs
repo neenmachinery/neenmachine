@@ -55,6 +55,7 @@ async function verify(browser, name, width, colorScheme) {
       snapshot: { captured_at: now, windows: [{ kind: 'primary', used_percent: 100, window_minutes: 300, resets_at: now }] } } }] : []),
     { id: 'codex:backup', label, available: true, current: selected, default: false,
       usage: { freshness: refreshed ? 'stale' : 'usage unknown', ...(refreshed && { error: 'fixture' }), snapshot: null } },
+    { id: 'anthropic:work', label: 'work', available: true, current: false, default: false, usage: { freshness: 'usage unknown', snapshot: null } },
   ]
   await context.route('https://login.example.invalid/**', (route) => route.fulfill({ body: 'mock provider' }))
   await context.route(/\/api\/(?!conversations\/sample\/events)/, (route) => {
@@ -67,7 +68,7 @@ async function verify(browser, name, width, colorScheme) {
       case '/agent/api/approvals': return reply({ approvals: [] })
       case '/agent/api/conversations': return reply({ conversations: [row] })
       case '/agent/api/conversations/sample': return reply({ ...row, messages: [], approvals: [], last_event_id: 0 })
-      case '/agent/api/accounts': return reply({ revision: 1, accounts: accounts(), resident_conversation_id: row.id, providers: [{ id: 'codex', credentials_present: true }] })
+      case '/agent/api/accounts': return reply({ revision: 1, accounts: accounts(), resident_conversation_id: row.id, providers: [{ id: 'codex', credentials_present: true }, { id: 'claude', credentials_present: true }] })
       case '/agent/api/accounts/switch':
         assert.deepEqual(req.postDataJSON(), { conversation_id: row.id, account: 'codex:backup', confirm: true })
         selected = true; return reply({ account: 'codex:backup', replay: false, accounts: accounts() })
@@ -122,6 +123,7 @@ async function verify(browser, name, width, colorScheme) {
     const opener = button(page, 'accounts and limits')
     await press(opener)
     await dialog.getByText('3 of 20 this minute', { exact: true }).waitFor()
+    await dialog.getByRole('button', { name: 'sign in again to work', exact: true }).waitFor()
     await dialog.getByText(/this account reached its current limit/i).waitFor()
     await shot('accounts')
     assert.equal(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth), true)
