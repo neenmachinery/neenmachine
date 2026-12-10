@@ -72,16 +72,18 @@ export function PageHistory({ page, onClose, onPreview, onRestored }: {
       {failure && <p className="form-error" role="alert">{failure}</p>}
       {versions.isPending ? <p role="status">loading versions…</p>
         : versions.isError ? <p role="alert">could not load the versions. <Button tabIndex={0} busy={versions.isFetching} onClick={() => void versions.refetch()}>retry</Button></p>
-        : <ol className="page-history-list">{versions.data.map(row => <li key={row.version}>
+        : <ol className="page-history-list">{versions.data.map(row => { const busy = restoring === row.version && restoreBusy; return <li key={row.version}>
           <Version row={row} title={page.title} />
           {!row.current && <div className="actions">
             <Button tabIndex={0} onClick={() => complete(() => onPreview(row.version))}>preview</Button>
-            <Button ref={actsOnOnePress} tabIndex={0} busy={restoring === row.version && restoreBusy} disabled={!online || (restoreBusy && restoring !== row.version)}
-              onClick={() => restore(page, row.version, () => { setRestored(true); complete(onRestored) })}>restore</Button>
+            {/* Both labels take the same cell, so `restoring…` takes the place of `restore` without moving the row. */}
+            <Button ref={actsOnOnePress} tabIndex={0} className="page-history-restore" busy={busy} disabled={!online || (restoreBusy && restoring !== row.version)}
+              onClick={() => restore(page, row.version, () => { setRestored(true); complete(onRestored) })}>
+              <span hidden={busy}>restore</span><span hidden={!busy}>restoring…</span></Button>
             <Button tabIndex={0} className="ghost danger" disabled={!online || restoreBusy} aria-label={`delete version ${row.version}…`}
               onClick={event => setDeleting({ version: row.version, opener: event.currentTarget })}>delete…</Button>
           </div>}
-        </li>)}</ol>}
+        </li> })}</ol>}
       <div className="actions page-history-close" ref={node => { closeButton.current = node?.querySelector('button') ?? null }}>{close}</div>
       {deleting && <DeleteVersion page={page} version={deleting.version} onClose={() => setDeleting(undefined)}
         finalFocus={deleted => deleted ? closeButton.current ?? false : deleting.opener} />}

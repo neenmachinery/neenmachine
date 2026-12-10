@@ -20,7 +20,7 @@ from . import context
 from .accounts import ACCOUNT_ID
 from .channels import Channels
 from .context import ContextRef
-from .conversations import Conversations
+from .conversations import DEFAULT_TITLE, Conversations
 from .tools import MCP_PATH, Tools
 from .zeta_client import Engine, Problem, not_found
 
@@ -33,6 +33,13 @@ class Submission(BaseModel):
     text: str = Field(min_length=1, max_length=8000)
     delivery_id: UUID
     context: ContextRef | None = None
+    new_conversation: StrictBool = False
+
+    @model_validator(mode="after")
+    def validate_target(self):
+        if self.new_conversation and self.conversation_id is not None:
+            raise ValueError("A new conversation cannot have an existing ID.")
+        return self
 
 
 Title = Annotated[str, Field(min_length=1, max_length=200)]
@@ -40,7 +47,7 @@ Title = Annotated[str, Field(min_length=1, max_length=200)]
 
 class CreateConversation(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    title: Title = "New conversation"
+    title: Title = DEFAULT_TITLE
 
 
 class PatchConversation(BaseModel):
@@ -295,6 +302,7 @@ async def submit(body: Submission, request: Request):
         str(body.delivery_id),
         identity(request),
         body.context,
+        new_conversation=body.new_conversation,
     )
     return {"conversation_id": id, "message": value}
 

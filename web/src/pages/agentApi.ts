@@ -56,7 +56,7 @@ const isConversation = (row: any): row is Conversation => text(row?.id) && text(
 const isRow = (row: any) => text(row?.preview) && isId(row.pending_approvals)
   && (row.match == null || (Array.isArray(row.match.snippet) && row.match.snippet.every((part: any) =>
     text(part?.text) && typeof part.hit === 'boolean'))) && isConversation(row)
-export type Delivery = { conversation_id: string | null; text: string; delivery_id: string; context?: ContextRef }
+export type Delivery = { conversation_id: string | null; text: string; delivery_id: string; context?: ContextRef; new_conversation?: true }
 
 const isEngine = (value: unknown): value is Engine => value === 'ready' || value === 'connecting' || value === 'unavailable'
 const isTool = (body: any): body is Tool => body && typeof body.call_id === 'string' && typeof body.name === 'string'
@@ -200,7 +200,7 @@ export function changeAccount(conversation_id: string, action: 'switch' | 'logou
 }
 
 export type LoginState = 'idle' | 'pending' | 'succeeded' | 'failed' | 'cancelled'
-type LoginResult = { state: LoginState }
+type LoginResult = { state: LoginState; error?: { code: string } }
 const isLogin = (body: any) => ['idle', 'pending', 'succeeded', 'failed', 'cancelled'].includes(body?.state)
 const loginPath = (provider: Provider) => `/accounts/login/${provider}`
 export function readLogin(provider: Provider, signal: AbortSignal) {
@@ -242,13 +242,14 @@ export function decideApproval(id: string, decision: Decision) {
 }
 
 export type AgentEvent = { type: 'delta'; key: string; text: string } | { type: 'message'; message: Message }
-  | { type: 'tool'; tool: Tool } | { type: 'turn'; running: boolean; error: string | null }
+  | { type: 'title'; title: string } | { type: 'tool'; tool: Tool } | { type: 'turn'; running: boolean; error: string | null }
   | ({ type: 'status' } & EngineStatus) | { type: 'approval'; approval: Approval }
 
 function decode(type: string, body: any): AgentEvent | undefined {
   if (type === 'delta' && typeof body?.message_key === 'string' && typeof body.text === 'string') {
     return { type, key: body.message_key, text: body.text }
   }
+  if (type === 'title' && text(body?.title)) return { type, title: body.title }
   if (type === 'message' && isMessage(body)) return { type, message: body }
   if (type === 'tool' && isTool(body)) return { type, tool: body }
   if (type === 'turn' && (body?.state === 'running' || body?.state === 'idle')

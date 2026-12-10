@@ -12,8 +12,14 @@ if (!shots) throw new Error('pass the screenshot output directory')
 await mkdir(shots, { recursive: true })
 const now = '2026-12-07T12:00:00Z'
 const activity = { id: 1, source: 'neenmachine', kind: 'service_up', title: 'agent service restarted', url: null, scope: null, actor: null, occurred_at: now }
-const row = { id: 'example', title: 'service overview', updated_at: now, archived_at: null, running: false, preview: 'agent is ready', pending_approvals: 0 }
+const row = { id: 'example', title: 'service overview and the follow-up checklist for the scheduled restart across the workspace and every dependent service', updated_at: new Date().toISOString(), archived_at: null, running: false, preview: '# Service restart\n**The agent is ready** — run `status` before reopening the workspace.\n'.repeat(6), pending_approvals: 0 }
+const older = { ...row, id: 'older', title: 'Previous handoff', updated_at: '2024-01-01T12:00:00Z', preview: 'No action needed.' }
+const archivedRow = { ...older, id: 'archived', title: 'Completed review', archived_at: now }
 const fresh = { ...row, id: 'fresh', title: 'ticket follow-up', preview: '' }
+const blank = { ...fresh, id: 'blank', title: 'New conversation' }
+const publication = { id: 'a'.repeat(32), title: 'Release notes', updated_at: now, size: 1, file_count: 1, version: 1,
+  subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null,
+  cover_url: null, last_opened_at: null, done_at: null, progress: null, series: null }
 const author = { name: 'fixture', login: null }
 const ticket = { id: '2'.repeat(32), key: 'ZETA-1', number: 1, title: 'OpenAI-compatible model backend (OpenRouter, Gemini API, local servers and more)', status: 'todo', priority: 'none', labels: [],
   comment_count: 0, version: 1, created_at: now, updated_at: now, created_by: author, updated_by: author, body: '', links: [],
@@ -32,7 +38,7 @@ let mock
 const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url)), preview: { host: '127.0.0.1', port: Number(process.env.AGENT_DOCK_PORT ?? 0), strictPort: true },
   plugins: [{ name: 'agent-proof', configurePreviewServer(server) {
     server.middlewares.use((req, res, next) => {
-      const path = new URL(req.url, 'http://local').pathname
+      const { pathname: path, searchParams } = new URL(req.url, 'http://local')
       if (!path.includes('/api/')) return next()
       const reply = (body, code = 200) => res.writeHead(code, { 'Content-Type': 'application/json' }).end(JSON.stringify(body))
       switch (path) {
@@ -45,14 +51,24 @@ const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url
         case '/tasks/api/tickets': return reply({ items: [ticket], next_cursor: null, has_more: false })
         case '/tasks/api/tickets/ZETA-1': return reply(ticket)
         case '/tasks/api/changes': return reply({ items: [], next: 0, has_more: false, reset_required: false })
+        case '/artifacts/api/pages': return reply([{ ...publication, url: `http://${req.headers.host}/fixture-page` }])
+        case `/artifacts/api/pages/${publication.id}`: return reply({ ...publication, url: `http://${req.headers.host}/fixture-page` })
         case '/agent/api/status': return reply({ engine: 'ready', approval_mode: 'auto', host_context: mock.capable })
         case '/agent/api/approvals': return reply({ approvals: [] })
         case '/agent/api/conversations':
           if (req.method === 'POST') { mock.creates++; return reply(fresh, 201) }
-          return reply({ conversations: mock.creates ? [fresh, row] : [row] })
+          if (searchParams.get('archived') === 'true') return reply({ conversations: [archivedRow] })
+          if (searchParams.get('q')) return reply({ conversations: [{ ...row, match: { message_id: 'answer', snippet: [{ text: '# **', hit: false }, { text: 'Service', hit: true }, { text: '** `status`', hit: false }] } }] })
+          return reply({ conversations: mock.creates ? [fresh, row, older] : [row, older] })
+        case '/agent/api/conversations/blank': return reply({ ...blank, title: mock.blankMessage?.text ?? blank.title,
+          messages: mock.blankMessage ? [mock.blankMessage] : [], approvals: [], last_event_id: mock.cursor })
+        case '/agent/api/conversations/started': return reply({ ...blank, id: 'started', title: mock.started.text,
+          messages: [mock.started], approvals: [], last_event_id: mock.cursor })
         case '/agent/api/conversations/fresh': return reply({ ...fresh, messages: mock.freshMessages, approvals: [], last_event_id: mock.cursor })
         case '/agent/api/conversations/example': return reply({ ...row, messages: mock.messages, approvals: [], last_event_id: mock.cursor })
         case '/agent/api/conversations/example/audit': return reply({ events: [] })
+        case '/agent/api/conversations/blank/events':
+        case '/agent/api/conversations/started/events':
         case '/agent/api/conversations/fresh/events':
         case '/agent/api/conversations/example/events': {
           mock.opens++
@@ -77,7 +93,18 @@ const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url
             mock.sends.push(data)
             const user = message(data.delivery_id, 'user', data.text, { state: 'sent', delivery_id: data.delivery_id,
               context: data.context ? { ...data.context, label: 'Service restart · canonical' } : null })
+            if (data.new_conversation) {
+              mock.started = user
+              return reply({ conversation_id: 'started', message: user }, 202)
+            }
             const id = data.conversation_id ?? row.id
+            if (id === blank.id) {
+              mock.blankMessage = user
+              for (const [feed, conversation] of mock.feeds) if (conversation === id) {
+                feed.write(`id: ${++mock.cursor}\nevent: title\ndata: ${JSON.stringify({ title: user.text })}\n\n`)
+              }
+              return reply({ conversation_id: id, message: user }, 202)
+            }
             const messages = id === fresh.id ? mock.freshMessages : mock.messages
             messages.push(user)
             for (const [feed, conversation] of mock.feeds) if (conversation === id) {
@@ -93,6 +120,49 @@ const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url
     })
   } }] })
 const base = `http://127.0.0.1:${server.httpServer.address().port}`
+async function checkStartStage(page, touch, stem) {
+  const main = page.locator('main.agent')
+  const card = main.locator('.agent-compose-card')
+  const railNew = main.getByRole('button', { name: 'new conversation', exact: true })
+  const prompts = main.getByRole('group', { name: 'suggested prompts' }).getByRole('button')
+  const count = mock.sends.length
+  const creates = mock.creates
+  await page.goto(`${base}/agent`)
+  await railNew.waitFor()
+  if (touch) {
+    assert.equal(await card.isVisible(), false, 'no stray composer under mobile history')
+    await page.screenshot({ path: resolve(shots, `start-list-${stem}.png`) })
+  }
+  for (const [id, suffix] of [[null, 'unselected'], [blank.id, 'blank']]) {
+    if (!id && touch) continue
+    if (id) await page.goto(`${base}/agent?id=${id}`)
+    const first = prompts.first()
+    await first.waitFor()
+    assert.equal(await prompts.count(), 4)
+    for (const prompt of await prompts.all()) assert.ok(await prompt.isVisible())
+    const composer = await card.boundingBox()
+    const thread = await main.locator('.agent-thread-start:visible').boundingBox()
+    const midpoint = (composer.y + composer.height / 2 - thread.y) / thread.height
+    if (!touch) assert.ok(midpoint >= 0.35 && midpoint <= 0.58, `composer midpoint: ${midpoint}`)
+    console.log(`${stem} ${suffix} composer midpoint ${(100 * midpoint).toFixed(1)}%`)
+    await page.screenshot({ path: resolve(shots, `start-${suffix}-${stem}.png`) })
+    const title = await first.innerText()
+    await page.waitForFunction(() => !document.querySelector('.agent-prompts button')?.disabled)
+    await first.evaluate((button, isUnselected) => {
+      button.click()
+      button.click()
+      if (isUnselected) document.querySelector('.agent-rail-bar button').click()
+    }, !id)
+    await page.waitForURL(`${base}/agent?id=${id ?? 'started'}`)
+    await main.getByRole('heading', { name: title, exact: true }).waitFor()
+    await main.getByRole('region', { name: 'message history' }).getByText(title, { exact: true }).waitFor()
+    const { conversation_id, new_conversation, text } = mock.sends.at(-1)
+    assert.deepEqual([conversation_id, new_conversation, text], [id, id ? undefined : true, title])
+  }
+  assert.equal(mock.sends.length - count, touch ? 1 : 2, 'one send per burst of clicks')
+  assert.equal(mock.creates, creates, 'rapid rail press does not create a second conversation')
+}
+
 async function oneLine(row, label) {
   const { height, expected, clipped } = await row.evaluate(el => {
     const bounds = el.getBoundingClientRect()
@@ -109,6 +179,109 @@ async function oneLine(row, label) {
   })
   assert.equal(height, expected, `${label}: height must equal one line`)
   assert.equal(clipped, false, `${label}: no clipped controls or status labels`)
+}
+
+async function fullPageChrome(page, main, touch, stem) {
+  const bar = main.locator('.agent-thread-bar')
+  const chat = main.locator('.chat-scroll')
+  const rail = main.locator('.list-column')
+  const back = main.getByRole('button', { name: 'back to conversations' })
+  await bar.waitFor()
+  await chat.waitFor()
+
+  const opening = await bar.boundingBox()
+  const transcript = await chat.boundingBox()
+  assert.equal(await bar.count(), 1)
+  assert.equal(await main.locator('.panel-bar, .page-header').count(), 0)
+  assert.ok(transcript.y <= 52 && opening.height <= 52, `${stem}: ${transcript.y}px before transcript; one ${opening.height}px bar`)
+  assert.equal(await page.title(), `${row.title} · agent · neenmachine`)
+  assert.equal(await back.isVisible(), touch)
+  assert.equal(await page.locator('.sidebar').isVisible(), !touch)
+  if (touch) {
+    const composer = await main.locator('.agent-form').boundingBox()
+    assert.ok(composer.y + composer.height - transcript.y >= 660, 'at least 660px for reading and composing')
+    assert.ok(await bar.locator('h2').evaluate(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis'))
+  } else assert.equal((await rail.boundingBox()).width, 264)
+  await page.screenshot({ path: resolve(shots, `${stem}-agent-page.png`), animations: 'disabled' })
+  console.log(`${stem}: transcript starts ${transcript.y}px down; thread bar ${opening.height}px`)
+
+  const more = bar.getByRole('button', { name: 'more conversation actions' })
+  await more.press('ArrowDown')
+  const menu = page.getByRole('menu', { name: 'more conversation actions' })
+  await menu.waitFor()
+  assert.deepEqual(await menu.getByRole('menuitem').allTextContents(), ['transcript', 'audit', 'rename', 'archive', 'accounts and limits'])
+  await page.screenshot({ path: resolve(shots, `${stem}-agent-menu.png`), animations: 'disabled' })
+  await menu.getByRole('menuitem', { name: 'accounts and limits' }).click()
+  const accounts = page.getByRole('dialog', { name: 'accounts and limits' })
+  await accounts.getByRole('heading', { name: 'accounts and limits' }).and(page.locator(':focus')).waitFor()
+  await page.keyboard.press(await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta+k' : 'Control+k'))
+  assert.ok(await accounts.isVisible())
+  await page.keyboard.press('Escape')
+  await accounts.waitFor({ state: 'hidden' })
+  await more.and(page.locator(':focus')).waitFor()
+  await page.waitForURL(`${base}/agent?id=example`)
+
+  if (!touch) {
+    const handle = main.getByRole('separator', { name: 'resize conversations' })
+    for (const [dx, expected] of [[-200, 220], [200, 340]]) {
+      const { x, y, width } = await handle.boundingBox()
+      await page.mouse.move(x + width / 2, y + 140)
+      await page.mouse.down()
+      await page.mouse.move(x + width / 2 + dx, y + 140, { steps: 4 })
+      await page.mouse.up()
+      assert.equal((await rail.boundingBox()).width, expected)
+    }
+    await rail.getByRole('button', { name: 'archived', exact: true }).click()
+    await rail.getByRole('link', { name: /Completed review/ }).waitFor()
+    assert.equal((await rail.boundingBox()).width, 340)
+    assert.equal(await chat.isVisible(), true, 'changing rail filter keeps the thread')
+    await rail.getByRole('button', { name: 'active', exact: true }).click()
+    await page.waitForURL(`${base}/agent?id=example`)
+    assert.equal((await rail.boundingBox()).width, 340)
+    await handle.dblclick()
+    assert.equal((await rail.boundingBox()).width, 264)
+  }
+}
+
+async function conversationHistory(page, main, touch, stem) {
+  const rowLink = main.getByRole('link', { name: /service overview/ })
+  if (touch) await main.getByRole('button', { name: 'back to conversations' }).click()
+  else await main.getByRole('button', { name: 'more conversation actions' }).press('Escape')
+  await page.waitForURL(`${base}/agent`)
+  await rowLink.and(page.locator(':focus')).waitFor()
+  assert.equal(await page.title(), 'agent · neenmachine')
+  assert.deepEqual(await main.locator('.group-label').allTextContents(), ['Today', 'Older'])
+  assert.match(await rowLink.locator('time').textContent(), /just now|min ago/)
+  const preview = main.locator('.row').filter({ has: page.getByRole('link', { name: /service overview/ }) }).locator('.agent-preview')
+  assert.match(await preview.textContent(), /^Service restart\s+The agent is ready — run status/)
+  assert.doesNotMatch(await preview.textContent(), /[#*`]/)
+  assert.ok(await preview.evaluate(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis'))
+  await page.screenshot({ path: resolve(shots, `${stem}-agent-list.png`), animations: 'disabled' })
+  await page.keyboard.press('/')
+  const search = main.locator('.search-field').getByRole('searchbox', { name: 'search conversations' })
+  await search.and(page.locator(':focus')).waitFor()
+  await search.fill('service')
+  await page.waitForURL(`${base}/agent?q=service`)
+  assert.equal(await preview.locator('mark').textContent(), 'Service')
+  assert.equal(await preview.textContent(), 'Service status')
+  await main.getByRole('button', { name: 'clear search' }).click()
+  await page.waitForURL(`${base}/agent`)
+  await rowLink.click()
+  const selected = `${base}/agent?id=example`
+  await page.waitForURL(selected)
+  const more = main.getByRole('button', { name: 'more conversation actions' })
+  await more.waitFor()
+  // This is the same history entry shape and focus handoff owned by the other ListDetail pages.
+  await page.goBack()
+  await page.waitForURL(`${base}/agent`)
+  await rowLink.and(page.locator(':focus')).waitFor()
+  await page.goForward()
+  await page.waitForURL(selected)
+  if (touch) await main.locator('.detail-panel').and(page.locator(':focus')).waitFor()
+  else await rowLink.and(page.locator(':focus')).waitFor()
+  await more.press('Escape')
+  await page.waitForURL(`${base}/agent`)
+  await rowLink.and(page.locator(':focus')).waitFor()
 }
 
 async function conversationMenu(page, scope, shot, afterEscape) {
@@ -387,10 +560,7 @@ try {
             .catch(error => assert.fail(`${touch ? 'dock link' : 'plain /agent from sidebar'} keeps the dock conversation visible: ${error.message}`))
           await page.waitForURL(`${base}/agent?id=example`)
           const main = page.locator('main.agent')
-          if (!touch) await oneLine(main.locator('.page-header .page-actions'), `${width}px /agent page actions`)
-          await oneLine(main.locator('.agent-thread-bar'), `${width}px /agent thread header`)
-          await oneLine(main.locator('.agent-thread-heading'), `${width}px /agent conversation row`)
-          await page.screenshot({ path: resolve(shots, `${stem}-agent-page.png`) })
+          await fullPageChrome(page, main, touch, stem)
           assert.equal(await page.getByRole('textbox', { name: 'message', exact: true }).inputValue(), 'unsent draft to share')
           assert.equal(await page.evaluate(() => history.length), historyLength + 1, 'restoring the id replaces the nav entry')
           assert.equal(mock.opens, 1, 'route and surface switches reuse the original event stream')
@@ -408,15 +578,12 @@ try {
           assert.equal(await page.evaluate(() => history.length), reentryLength + 1, 're-entry replaces the plain URL')
           assert.equal(mock.opens, 1, 're-entry does not reopen the event stream')
           assert.equal(mock.feeds.size, 1)
-          if (touch) {
-            await page.getByRole('button', { name: 'conversations', exact: true }).click()
-            await page.waitForURL(`${base}/agent`)
-            await page.getByRole('link', { name: /service overview/ }).waitFor()
-          }
+          await conversationHistory(page, main, touch, stem)
           await page.goto(`${base}/tasks?id=${ticket.key}`)
           if (touch) await trigger.tap()
           else await trigger.click()
           await chip.filter({ hasText: `${ticket.key} ${ticket.title}` }).waitFor()
+          await dock.getByRole('button', { name: 'Check this ticket for blockers', exact: true }).waitFor()
           const form = dock.locator('.agent-form')
           await dock.evaluate(el => Promise.allSettled(el.getAnimations().map(animation => animation.finished)))
           const bounds = await dock.boundingBox()
@@ -526,6 +693,15 @@ try {
             await palette.waitFor({ state: 'hidden' })
             assert.equal(await dock.isVisible(), true, 'Escape closes only the command palette')
           }
+          mock.capable = true
+          await page.goto(`${base}/pages/${publication.id}`)
+          await page.getByRole('heading', { name: publication.title, exact: true }).waitFor()
+          if (touch) await page.keyboard.press(']')
+          else await trigger.click()
+          await dock.getByRole('button', { name: 'Summarize key takeaways', exact: true }).waitFor()
+          assert.equal(await dock.getByRole('button', { name: 'Check this ticket for blockers', exact: true }).count(), 0)
+          await page.screenshot({ path: resolve(shots, `page-prompts-${stem}.png`), animations: 'disabled' })
+          await checkStartStage(page, touch, stem)
           console.log(`pass ${engine.name()} ${width} ${scheme}`)
         } finally { await context.close() }
       }

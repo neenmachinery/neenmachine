@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type UIEvent } from 'reac
 import { Markdown, MarkdownCopy } from '../Markdown'
 import { Button, Glyph, IconButton, StateMessage } from '../ui'
 import { ApprovalCard, type Approvals } from './AgentApproval'
-import { AgentTime } from './AgentHeader'
+import { AgentTime } from './AgentAccounts'
 import { type Approval, type AuditEvent, type Message, readAudit, type Tool } from './agentApi'
 import { toolWords } from './agentTools'
 import { type useAgentDelivery } from './useAgentDelivery'
@@ -195,6 +195,6 @@ export function AgentTranscript({ id, thread, draft, approvals, cardFor, canWrit
         </li>
       })}
       {thinking && <li className="agent-thinking"><div role="status"><span className="agent-spinner" aria-hidden="true" />Thinking…</div></li>}
-    </ol> : !thread.loadError && <div className="agent-empty"><StateMessage message={conversation ? 'no messages yet.' : 'loading conversation…'} /></div>}
+    </ol> : !conversation && !thread.loadError && <div className="agent-empty"><StateMessage message="loading conversation…" /></div>}
   </div>{showJump && <IconButton className="agent-jump" aria-label="Jump to bottom" title="Jump to bottom" onClick={jumpToBottom}><Glyph name="up" /></IconButton>}</div>
 }

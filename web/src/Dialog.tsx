@@ -148,7 +148,7 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
     action?.()
   }}>
     <Base.Portal>
-      <Base.Backdrop className="dialog-backdrop" />
+      <Base.Backdrop className="dialog-backdrop" forceRender />
       <Base.Popup ref={actsOnOnePress} className={`dialog ${className}`} aria-modal="true" aria-busy={busy || undefined} onKeyDown={containTab}
         // A closing dialog takes no press.
         onClickCapture={(event) => { if (ending.current) ignore(event) }}

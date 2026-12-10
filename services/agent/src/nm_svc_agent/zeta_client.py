@@ -17,7 +17,7 @@ from nm_core.db import DatabaseBusy
 
 from . import accounts, context
 from .approvals import Approvals
-from .conversations import context_label, key, message, now
+from .conversations import DEFAULT_TITLE, context_label, key, message, now
 from .mutations import MUTATIONS, digest, execute
 from .tools import TOOLS, project
 
@@ -54,6 +54,13 @@ class Rejected(Exception):
         data = error.get("data")
         code = data.get("code") if isinstance(data, dict) else None
         self.safe_code = code if isinstance(code, str) else None
+        reason = data.get("reason") if isinstance(data, dict) else None
+        self.callback_reason = (
+            reason
+            if self.code == -32602
+            and reason in ("callback_url_invalid", "state_mismatch")
+            else None
+        )
         self.context_code = (
             data.get("code") if self.code == -32602 and isinstance(data, dict) else None
         )
@@ -827,6 +834,13 @@ class Engine:
         try:
             return await self.client.call(method, **params)
         except Rejected as exc:
+            if method == "login_complete" and exc.callback_reason:
+                detail = (
+                    "This URL is from a different sign-in. Paste the URL from this attempt."
+                    if exc.callback_reason == "state_mismatch"
+                    else "Paste the full URL from the browser after sign-in."
+                )
+                raise Problem(422, exc.callback_reason, detail) from None
             status, code, detail = {
                 (-32602, None): (422, "invalid", "Invalid account or sign-in request."),
                 (-32004, None): (409, "turn_running", "A turn is already running."),
@@ -838,7 +852,7 @@ class Engine:
                 (-32005, "login_not_pending"): (
                     409,
                     "login_not_pending",
-                    "No sign-in is pending.",
+                    "This sign-in expired or is no longer pending. Start sign-in again.",
                 ),
                 (-32005, "login_callback_already_submitted"): (
                     409,
@@ -955,6 +969,8 @@ class Engine:
                     "Open the sign-in link in a browser on the agent host.",
                 )
             try:
+                # All login calls use the same controller until disconnect; a new
+                # connection cannot submit a callback for the previous one.
                 result = await self._account_rpc(action, provider=provider, **params)
                 if action == "login_complete":
                     if result.get("state") != "pending":
@@ -966,18 +982,35 @@ class Engine:
             except DISCONNECTED:
                 raise unavailable() from None
 
-    async def submit(self, conversation, text, delivery, actor=None, ref=None):
+    async def submit(
+        self,
+        conversation,
+        text,
+        delivery,
+        actor=None,
+        ref=None,
+        *,
+        new_conversation=False,
+    ):
         async with self.lock:
             id, row, found, active = await self._admit(
-                conversation, text, delivery, actor, ref
+                conversation, text, delivery, actor, ref, new_conversation
             )
             if found and found[1]["state"] == "sent":
                 return found
             return await self._prepare_send(
-                id, row, found, active, text, delivery, actor, ref
+                id,
+                row,
+                found,
+                active,
+                text,
+                delivery,
+                actor,
+                ref,
+                initial_title=DEFAULT_TITLE if new_conversation else "inbox",
             )
 
-    async def _admit(self, conversation, text, delivery, actor, ref):
+    async def _admit(self, conversation, text, delivery, actor, ref, new_conversation):
         found = await self.store.delivery(delivery)
         if found:
             id, value = found
@@ -985,7 +1018,7 @@ class Engine:
             if value["state"] == "sent":
                 return id, None, found, None
         else:
-            id = await self._target(conversation)
+            id = uuid4().hex if new_conversation else await self._target(conversation)
         row = await self.store.row(id)
         if not found and row and row["archived_at"]:
             raise Problem(409, "conversation_archived", "Conversation is archived.")
@@ -1011,7 +1044,9 @@ class Engine:
             None,
         )
 
-    async def _prepare_send(self, id, row, found, active, text, delivery, actor, ref):
+    async def _prepare_send(
+        self, id, row, found, active, text, delivery, actor, ref, *, initial_title
+    ):
         snapshot = None
         if ref:
             snapshot = (
@@ -1020,7 +1055,9 @@ class Engine:
                 else await asyncio.to_thread(context.resolve, self.tools.manifests, ref)
             )
         if not active:
-            await self._begin_turn(id, row, text, delivery, found, snapshot)
+            await self._begin_turn(
+                id, row, text, delivery, found, snapshot, initial_title
+            )
             if not found:
                 self.rate.append((time.monotonic(), actor))
         fresh_context = snapshot is not None and found is None
@@ -1162,7 +1199,9 @@ class Engine:
         ):
             raise unavailable()
 
-    async def _begin_turn(self, id, row, text, delivery, found, snapshot):
+    async def _begin_turn(
+        self, id, row, text, delivery, found, snapshot, initial_title
+    ):
         try:
             # Refresh the bearer before handing off a new turn.
             session = await self.attach(id, row)
@@ -1182,7 +1221,9 @@ class Engine:
                 state="delivery_unknown",
                 context=context_label(snapshot),
             )
-            await self.store.start(id, session, value, self.instance, snapshot)
+            await self.store.start(
+                id, session, value, self.instance, snapshot, initial_title
+            )
 
     async def _send(self, text, delivery, snapshot, *, already_running, fresh_context):
         extra = {"host_context": snapshot} if snapshot else {}

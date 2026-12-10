@@ -121,9 +121,8 @@ function NoteList({ shown, empty, online, state, write, onLeave }: {
     write={write} onLeave={onLeave} />)}</ol>
 }
 
-// Where the note was written: its id (what `nm-pages resolve` takes), the version, the section, and the video time, as
-// plain text. Nothing seeks or scrolls.
-const anchorLine = (note: ShownNote) => [!note.pending && `#${note.id}`, `v${note.version}`, note.section && `section ${note.section}`,
+// Where the note was written: the version, section, and video time. Nothing seeks or scrolls.
+const anchorLine = (note: ShownNote) => [`v${note.version}`, note.section && `section ${note.section}`,
   note.media && note.at !== null && `${note.media} @ ${clock(note.at)}`].filter(Boolean).join(' · ')
 
 // A touch screen has no ⌘↩.
@@ -195,8 +194,7 @@ function Composer({ page, viewing, here, field, caret, autoFocus, online, add }:
 
 // One note: where, what, who and when, and its actions. A row that leaves the list with focus in it reports to `onLeave`;
 // so does one deleted from it, with focus nowhere in particular (Safari's mouse press does not focus a button, and blurs
-// the one that had focus). A resolved note says so in its meta line (a short word, so the actions stay where they are)
-// with its text dimmed; who resolved it, and in which version, comes after the actions, so they do not move when it shows.
+// the one that had focus). The meta line reserves space for the resolved label even when the note is open.
 function Note({ note, online, pending, failure, write, onLeave }: {
   note: ShownNote; online: boolean; pending: boolean; failure?: string; write: (write: NoteWrite) => void; onLeave: (row: HTMLLIElement) => void
 }) {
@@ -209,18 +207,24 @@ function Note({ note, online, pending, failure, write, onLeave }: {
     if (element && (element.contains(active) || wrote.current && (!active || active.contains(element)))) onLeave(element)
   }, [onLeave])
   const resolved = note.status === 'resolved'
+  const anchor = anchorLine(note)
   return <li ref={row} className={note.pending ? 'page-note pending' : resolved ? 'page-note resolved' : 'page-note'}
     aria-busy={note.pending || pending || undefined}>
-    <p className="page-note-meta">{anchorLine(note)}</p>
+    <p className="page-note-meta">
+      {!note.pending && note.author && <span className="page-note-author" title={note.author}>{note.author}</span>}
+      {!note.pending && <span>{note.author ? '· ' : ''}#{note.id}</span>}
+      <span className="page-note-anchor" title={anchor}>{note.pending ? '' : '· '}{anchor}</span>
+      {note.pending ? <span>· saving…</span> : <>
+        <span>· <Ago iso={note.created_at} /></span>
+        <span className="page-note-status" aria-hidden={!resolved || undefined}>· resolved</span>
+      </>}
+    </p>
     <NoteText body={note.body} />
-    <p className="page-note-meta">{note.pending ? 'saving…' : <>{note.author && <>{note.author} · </>}<Ago iso={note.created_at} />{resolved && ' · resolved'}</>}</p>
     {failure && <p className="form-error" role="alert">{failure}</p>}
     {!note.pending && <NoteActions note={note} online={online} pending={pending} write={change => {
       if ('remove' in change) wrote.current = true
       write(change)
     }} />}
-    {resolved && (note.resolved_version !== null || note.resolved_by) && <p className="page-note-meta">
-      resolved{note.resolved_version !== null && ` in v${note.resolved_version}`}{note.resolved_by && ` by ${note.resolved_by}`}</p>}
   </li>
 }
 
@@ -271,11 +275,13 @@ function NoteActions({ note, online, pending, write }: { note: ShownNote; online
       {pending ? 'deleting…' : 'delete'}</Button>
   </div>
   const resolved = note.status === 'resolved'
-  return <div className="actions">
+  const version = note.resolved_version !== null ? `in v${note.resolved_version}` : ''
+  const resolver = note.resolved_by ? `by ${note.resolved_by}` : ''
+  return <div className="actions page-note-controls">
     {/* Safari's mouse press does not focus a button, and blurs the one that had focus: the press keeps focus where it
         was, and the click (not an ignored one) puts it here. The button stays, so focus stays on it. */}
     <Button ref={actsOnOnePress} compact className="ghost" disabled={!online} onMouseDown={event => event.preventDefault()} onClick={event => {
-      event.currentTarget.focus()
+      event.currentTarget.focus({ preventScroll: true })
       write({ resolve: note, resolved: !resolved })
     }}>
       {/* Both words take the same cell, so the button keeps the wider one's width and `delete…` does not move. */}
@@ -283,5 +289,9 @@ function NoteActions({ note, online, pending, write }: { note: ShownNote; online
     </Button>
     <Button ref={ask} compact className="ghost danger" busy={pending} disabled={!online} aria-label={`delete note ${note.id}…`}
       onClick={() => setAsk(true)}>delete…</Button>
+    {resolved && (version || resolver) && <span className="page-note-resolution" title={[version, resolver].filter(Boolean).join(' ')}>
+      {version && <span>{version}</span>}
+      {resolver && <span className="page-note-resolver">{version && ' '}{resolver}</span>}
+    </span>}
   </div>
 }

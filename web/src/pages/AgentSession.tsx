@@ -99,7 +99,7 @@ function useSession(dockOpen: boolean, onPage: boolean) {
     }
   }, [activated])
 
-  // Start the dock on the same latest conversation that the inbox would send to.
+  // Start the dock on the latest conversation unless a selection is retained.
   const [inbox, setInbox] = useState<{ loading: boolean; error?: string }>({ loading: true })
   const [inboxRetry, retryInbox] = useReducer((n: number) => n + 1, 0)
   useEffect(() => {
@@ -120,21 +120,22 @@ function useSession(dockOpen: boolean, onPage: boolean) {
     reconnect: () => { check(); approvals.refresh(); changed() } })
   const ready = engine === 'ready' && (!id || thread.connected)
   const archived = !!thread.conversation?.archived_at
-  const canWrite = ready && !archived && !thread.running
+  const newConversation = useNewConversation(changed, drafts.pending.current)
+  const canWrite = ready && !archived && !thread.running && (!!id || !newConversation.creating)
   const location = useRef({ onPage, id, browsingArchive: params.get('archived') === 'true' })
   location.current = { onPage, id, browsingArchive: params.get('archived') === 'true' }
-  const draft = useAgentDelivery(id, drafts, thread.messages, canWrite, (resolved, message) => {
+  const draft = useAgentDelivery(id, drafts, thread.messages, canWrite, async (resolved, message) => {
     changed()
     check()
     checkAccounts()
     if (id === resolved) thread.dispatch({ delivery: message })
     if (id !== null || location.current.id !== null) return
     retain(resolved)
-    if (location.current.onPage && !location.current.browsingArchive) void setUrlParams({ id: resolved }, { push: true })
+    if (location.current.onPage && !location.current.browsingArchive) await setUrlParams({ id: resolved, tab: null, q: null }, { push: true })
   }, () => updateStatus({ engine: 'unavailable' }), hostContext, check)
 
   return { id, retain, version, changed, engine, statusError, auto, hostContext, checking, check, approvals, inbox, retryInbox,
-    thread, draft, ready, archived, canWrite, details, accounts, accountsError, checkAccounts, acceptAccounts, login, setLoginVisible }
+    thread, draft, newConversation, ready, archived, canWrite, details, accounts, accountsError, checkAccounts, acceptAccounts, login, setLoginVisible }
 }
 
 export function AgentSession({ children, dockOpen, onPage }: { children: ReactNode; dockOpen: boolean; onPage: boolean }) {
@@ -148,14 +149,12 @@ export function useAgentSession() {
   return session
 }
 
-export function useNewConversation() {
-  const { changed } = useAgentSession()
-  const pending = useRef(false)
+function useNewConversation(changed: () => void, pending: Set<string | null>) {
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState('')
   async function create(select: (id: string) => void | Promise<void>) {
-    if (pending.current) return
-    pending.current = true
+    if (pending.has(null)) return
+    pending.add(null)
     setCreating(true)
     setCreateError('')
     try {
@@ -166,7 +165,7 @@ export function useNewConversation() {
       setCreateError(cause instanceof AgentRefusal ? cause.message : 'creation not confirmed. check the list before retrying.')
       changed()
     } finally {
-      pending.current = false
+      pending.delete(null)
       setCreating(false)
     }
   }
