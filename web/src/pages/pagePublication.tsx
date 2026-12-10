@@ -5,7 +5,7 @@ import { Dialog } from '../Dialog'
 import { holdFocusForWrite, useFocusWhen, useUnknownResult } from '../formWrite'
 import { Time } from '../Time'
 import { notice } from '../notice'
-import { Button, RadioGroup } from '../ui'
+import { Button, focusLanding, RadioGroup } from '../ui'
 import { ArtifactRefusal } from './artifactCommands'
 import { api, type Crumb } from './artifactsApi'
 import { pageLink, type PageSource, type PublishedPage, type SourceKind } from './pagesApi'
@@ -117,6 +117,16 @@ export function Publication({ command, onClose, onSaved }: {
   const missing = !!replace && !!query.data && !server
   const uncertainServer = conflict && !!replace && query.isError
   const refreshRef = useFocusWhen<HTMLButtonElement>(uncertainServer)
+  // A refresh that ends the uncertainty removes its own button: focus moves to the notice that the page is gone, else
+  // to the error row, which now names the current published page.
+  const missingRef = useRef<HTMLParagraphElement>(null)
+  const errorRowRef = useRef<HTMLDivElement>(null)
+  const wasUncertain = useRef(false)
+  useEffect(() => {
+    const landing = (missing ? missingRef : errorRowRef).current
+    if (wasUncertain.current && !uncertainServer && document.activeElement === document.body && landing) focusLanding(landing)
+    wasUncertain.current = uncertainServer
+  }, [uncertainServer, missing])
   const blocked = !online || write.isPending || stale || missing || unknown || uncertainServer
 
   function submit(event: FormEvent<HTMLFormElement>, saved: (page: PublishedPage) => void) {
@@ -151,7 +161,7 @@ export function Publication({ command, onClose, onSaved }: {
         notice.success(`${replace ? 'page replaced. the published link is unchanged.' : 'page published.'}${note ? ` ${note}` : ''}`)
       }))}>
         {!online && <p role="status">{pagesOffline}</p>}
-        {missing && <p role="alert">this page is no longer published. the replacement draft was not saved to the server.</p>}
+        {missing && <p ref={missingRef} tabIndex={-1} role="alert">this page is no longer published. the replacement draft was not saved to the server.</p>}
         {stale ? <div className="publication-review">
           <p>draft saved <Time iso={new Date(draft.savedAt).toISOString()} />. its server version differs from the current page.</p>
           <p>draft source: <strong>{draft.name}</strong>. current published page: <strong>{server?.title ?? replace?.title}</strong>.</p>
@@ -181,9 +191,9 @@ export function Publication({ command, onClose, onSaved }: {
         </fieldset>}
         {step === 1 && !stale && <PublishLimits />}
         {/* The write error sits in the dialog's error row, just above the buttons, so they do not move. */}
-        {((write.error && !sourceError) || unknown) && <div className="form-error" role="alert">
+        {((write.error && !sourceError) || unknown) && <div ref={errorRowRef} tabIndex={-1} className="form-error" role="alert">
           <p>{sentence(unknown ? 'status unknown. check published pages before retrying.' : conflict ? `server conflict: ${write.error?.message}` : write.error?.message ?? '')} your draft is kept.</p>
-          {uncertainServer ? <button ref={refreshRef} type="button" className="button" onClick={() => void query.refetch()}>retry page refresh</button> : (conflict || unknown) && <p>{server ? <>current published page: {server.title}, updated <Time iso={server.updated_at} />.</>
+          {uncertainServer ? <Button ref={refreshRef} compact busy={query.isFetching} onClick={() => void query.refetch()}>retry page refresh</Button> : (conflict || unknown) && <p>{server ? <>current published page: {server.title}, updated <Time iso={server.updated_at} />.</>
             : 'the publication list shows server content, not this draft.'}</p>}
           {unknown && <button ref={checkRef} type="button" className="button" onClick={() => { write.reset(); edit({ awaitingResult: false }) }}>i checked published pages</button>}
         </div>}

@@ -135,6 +135,17 @@ const editTicket = async (page) => {
   await press('edit')(page)
   await page.waitForTimeout(300)
 }
+const refresh = { name: 'pages replace refresh', path: '/pages/ux-page', open: async (page) => {
+  await menu('page actions', 'replace…')(page)
+  await page.locator('input[type=file]').setInputFiles({ name: 'ux.html', mimeType: 'text/html', buffer: Buffer.from('<title>ux</title>') })
+  // Later routes win over the row's own: the replace conflicts, then the page list's refresh fails.
+  const reply = (method, status) => route => route.request().method() === method ? route.fulfill({ status, json: { detail: 'unavailable' } }) : route.fallback()
+  const routes = [['**/artifacts/api/pages', reply('GET', 503)], ['**/artifacts/api/pages/ux-page', reply('PUT', 409)]]
+  for (const [url, handler] of routes) await page.route(url, handler)
+  await press('replace page')(page)
+  await page.getByRole('button', { name: 'retry page refresh', exact: true }).waitFor()
+  for (const [url, handler] of routes) await page.unroute(url, handler)
+}, button: 'retry page refresh', write: 'GET /artifacts/api/pages', reply: [published] }
 const revoke = { name: 'pages revoke', path: '/pages/ux-page', open: menu('page actions', 'revoke…'), button: 'revoke page', write: 'DELETE /artifacts/api/pages/ux-page', reply: null }
 const writes = [
   { name: 'tasks archive', path: `/tasks?view=projects&id=${key}`, button: 'archive', write: `PATCH /tasks/api/projects/${key}`, reply: { ...uxProject, archived: true, version: 2 } },
@@ -170,6 +181,9 @@ const writes = [
   // Enter in the title field (step 2 starts there) is the usual way to publish.
   { ...publish, name: 'pages publish from title 503', from: /^title/ },
   { ...publish, name: 'pages publish from title 409', from: /^title/, status: 409, reply: { detail: 'page changed' } },
+  // A replace that conflicts while the page list cannot load leaves "retry page refresh"; a refresh that loads removes it.
+  refresh,
+  { ...refresh, name: 'pages replace refresh, page gone', reply: [] },
   revoke,
   { ...revoke, name: 'pages revoke unknown result', status: 503, reply: { detail: 'unavailable' } },
   { name: 'board create', path: '/board', fill: ['create a board', 'ux board'], button: 'create board', write: 'POST /board/api/boards',
@@ -186,8 +200,9 @@ const writes = [
   { name: 'relay revoke token', path: `/relay?view=machines&id=t-${token.id}`, open: press('revoke token…'), button: 'confirm revoke',
     write: `DELETE /relay/api/admin/enrollment-tokens/${token.id}`, reply: { ok: true },
     after: { '/relay/api/admin/enrollment-tokens': { items: [], next_cursor: null } } },
+  // The token is shown once: focus lands on its notice, not on the add machine opener.
   { name: 'relay enroll', path: '/relay?view=machines', open: press('add machine'), fill: ['machine name', 'desk'], button: 'create token',
-    write: 'POST /relay/api/admin/enrollment-tokens', reply: { id: hex(9), created_at: now, expires_at: future, token: 'x'.repeat(43) } },
+    write: 'POST /relay/api/admin/enrollment-tokens', reply: { id: hex(9), created_at: now, expires_at: future, token: 'x'.repeat(43) }, next: 'enroll desk' },
   // The chat loads older messages as its start shows; the failed load leaves a retry there.
   { name: 'relay chat retry', path: '/relay', open: (page) => page.locator('.relay-chats [data-id]').first().click(), button: 'retry',
     write: 'GET /relay/api/admin/messages', match: (url) => url.searchParams.has('cursor'), fail: true, reply: { items: [message(2)], next_cursor: null } },
@@ -251,7 +266,8 @@ async function pressWrite(browser, engine, viewport, row) {
       if (name !== row.next) failures.push(`${label} done: expected focus on ${row.next}, got ${name}`)
       await page.keyboard.press('Enter')
       await page.waitForTimeout(300)
-      if (new URL(page.url()).pathname !== row.path) failures.push(`${label}: the next Enter left ${row.path} for ${new URL(page.url()).pathname}`)
+      const path = new URL(row.path, base).pathname
+      if (new URL(page.url()).pathname !== path) failures.push(`${label}: the next Enter left ${path} for ${new URL(page.url()).pathname}`)
     }
   } catch (error) {
     failures.push(`${label}: ${error.message.split('\n')[0]}`)

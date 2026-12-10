@@ -196,7 +196,10 @@ function AccessDialog({ relay, action, close }: { relay: Relay; action: 'enroll'
   // A revoke removes its opener from the panel; focus then lands on the panel's heading, above the result. It is focused
   // here, as the shell does: Base UI would move focus from the panel to its first control.
   const [opener] = useState(() => document.activeElement)
+  // A created token: TokenResult focuses its heading as it mounts, once the dialog has closed.
+  const created = useRef(false)
   const finalFocus = () => {
+    if (created.current) return false as const
     if (opener instanceof HTMLElement && opener.isConnected) return opener
     queueMicrotask(() => {
       const heading = document.querySelector<HTMLElement>('.relay .detail-panel h2')
@@ -217,6 +220,7 @@ function AccessDialog({ relay, action, close }: { relay: Relay; action: 'enroll'
           const slug = String(new FormData(event.currentTarget).get('slug')).trim()
           if (!slugPattern.test(slug) || slug.length > 32) { setError(new Error('use 1–32 lowercase letters or digits with single hyphens between groups.')); return }
           await relay.enroll(slug, signal)
+          created.current = true
         } else await relay.revoke(action.name, action.id)
         if (!signal.aborted) complete()
       } catch (error) {
