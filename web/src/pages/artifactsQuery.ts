@@ -386,9 +386,14 @@ async function confirmed<T>(write: Promise<unknown>, valid: (body: unknown) => b
 }
 
 // Server-first: the notice acknowledges at once, then offers undo through the same restore as the Trash view.
+// One move to Trash per item at a time: a held or repeated ⌘⌫ sends one.
+const trashing = new Set<string>()
+
 export async function moveToTrash(client: QueryClient, kind: 'file' | 'folder', item: { id: string; name: string },
   show: (url: string) => void, onTrashed: () => void) {
   const id = `artifact-trash:${item.id}`
+  if (trashing.has(id)) return
+  trashing.add(id)
   notice.loading(`moving ${item.name} to trash…`, { id })
   let entry: TrashEntry
   try {
@@ -396,6 +401,8 @@ export async function moveToTrash(client: QueryClient, kind: 'file' | 'folder', 
   } catch (error) {
     notice.error(error instanceof UnknownWrite ? `move of ${item.name} to trash not confirmed. the artifacts service did not answer.` : failure(error), { id })
     throw error
+  } finally {
+    trashing.delete(id)
   }
   onTrashed()
   // The file is known gone: a hover prefetch from a stale row must not ask again. Restore refreshes it.

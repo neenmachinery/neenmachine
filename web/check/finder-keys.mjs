@@ -217,6 +217,26 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       console.log(`ok ${label}: ${expected}`)
     }
 
+    // NM-216: after Escape closes the preview, ⌘⌫ moves the ringed (focused, not selected) file to Trash, with undo.
+    const trashed = (route) => {
+      if (route.request().method() !== 'DELETE') return route.fallback()
+      writes.push(`DELETE ${new URL(route.request().url()).pathname}`)
+      return route.fulfill({ json: { id: 'entry', root_type: 'file', root_id: 'sample', name: 'sample.txt', deleted_at: created_at, path: [], folders: 0, files: 1, size: 7 } })
+    }
+    await page.route('**/artifacts/api/files/sample', trashed)
+    await page.goto(`${base}/artifacts?folder=nested&id=sample`)
+    await column.getByRole('option', { name: /sample.txt/, selected: true }).waitFor()
+    await preview.press('Escape')
+    await page.waitForURL(url => url.search === '?folder=nested')
+    await column.and(page.locator(':focus')).waitFor({ timeout: 2000 })
+    await page.keyboard.press('Meta+Backspace')
+    await page.getByRole('button', { name: 'undo', exact: true }).waitFor({ timeout: 3000 }).catch(() => {})
+    assert.deepEqual(writes, ['DELETE /artifacts/api/files/sample'], `${engine}: ⌘⌫ on the ringed row sends one move to Trash`)
+    assert.equal(await page.getByRole('button', { name: 'undo', exact: true }).isVisible(), true, `${engine}: ⌘⌫ on the ringed row offers undo`)
+    writes.length = 0
+    await page.unroute('**/artifacts/api/files/sample', trashed)
+    console.log(`ok ${engine}: ⌘⌫ moves the ringed file to Trash with undo`)
+
     // NM-130: a folder made from the new folder popover takes focus in its Finder column, by keyboard and by mouse.
     await page.route('**/artifacts/api/folders', async (route) => {
       const { name, parent_id } = route.request().postDataJSON()

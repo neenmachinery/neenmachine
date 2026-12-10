@@ -21,8 +21,8 @@ const scrolls = new Map<string, number>()
 let landing = false
 
 export function Columns({ listing, path, folder, selected, items, preview, more, overview, online, onFolderCommand, onFileTrash, onMove }: {
-  listing: Listing; path: Crumb[]; folder: string; selected: string | null; items: Artifact[]; preview: ReactNode; more: ReactNode; overview: ReactNode; online: boolean;
-  onFolderCommand: (command: FolderCommand) => void; onFileTrash: () => void; onMove: (file: Artifact, to: Folder) => Promise<void>
+  listing: Listing; path: Crumb[]; folder: string; selected: string | null; items: Artifact[]; preview: ReactNode; more: ReactNode; overview: ((ringed: boolean) => ReactNode) | null; online: boolean;
+  onFolderCommand: (command: FolderCommand) => void; onFileTrash: (file: Artifact) => void; onMove: (file: Artifact, to: Folder) => Promise<void>
 }) {
   const navigate = useNavigate()
   const crumbs = [{ id: '', name: 'artifacts' }, ...path]
@@ -131,7 +131,7 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
     } else if (online && finder.delete.keys.includes(event.key) && event.metaKey && row) {
       event.preventDefault()
       if (row.folder) onFolderCommand({ folder: row.folder, mode: 'trash' })
-      else onFileTrash()
+      else onFileTrash(row.file)
     } else if (event.key === 'Backspace') {
       // The column owns Backspace: WebKit would otherwise go back in history.
       event.preventDefault()
@@ -176,7 +176,7 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
               })} over={over} />
           ))}
         </div>
-        {file ? <section ref={previewPanel} className="finder-preview detail-panel" aria-label="preview"><div className="panel-body">{preview}</div></section> : overview}
+        {file ? <section ref={previewPanel} className="finder-preview detail-panel" aria-label="preview"><div className="panel-body">{preview}</div></section> : overview?.(!!closed && items.some(({ id }) => id === closed.id))}
       </div>
       <nav className="finder-path" aria-label="path">
         {crumbs.map((crumb, level) => (

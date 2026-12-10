@@ -196,16 +196,31 @@ export function Glyph({ name }: { name: string }) {
   )
 }
 
-// Gives the keys back to the page's list: its one tab stop (else the list itself) or the Finder's current column.
-export function focusList() {
-  const list = document.querySelector<HTMLElement>('.list-column [tabindex="0"], .finder-rows[data-current]') ?? document.querySelector<HTMLElement>('.list-column')
+// Gives the keys back to the page's list: its tab-stop row, else the Finder's current column; with `row`, only a
+// target with a row to land on (↓). Without `row`, a list with no rows takes the keys too (Escape, to close its panel).
+export function focusList(row = false) {
+  const list = document.querySelector<HTMLElement>(`.list-column [tabindex="0"], .finder-rows[data-current]${row ? ':has([role="option"])' : ''}`)
+    ?? (row ? null : document.querySelector<HTMLElement>('.list-column'))
   list?.focus({ preventScroll: true })
   return !!list
 }
 
-// The page's search box, with a search glyph and a `/` hint. `/` focuses it from outside text fields, and down moves
-// into the results (`focusList`). Escape clears a typed query and keeps focus in the field (never on the
-// body); in an empty field it gives the keys back to the list (`focusList`), so the next Escape closes its panel.
+// The one owner of a search field's keys, for every page. True when it handled the key.
+// - ↓ goes to the list's first row target; with no row (zero results) focus stays in the field. A page whose list
+//   is not a `focusList` target (pages) keeps its own ↓.
+// - Escape: `onEscape` first (the page's own use); else a typed query clears and focus stays in the field; else an
+//   empty field gives the keys to the list, so the next Escape closes its panel; with no list it leaves the field.
+function searchFieldKey(key: string, field: HTMLInputElement, clear: (() => void) | null, onEscape?: () => boolean) {
+  if (key === 'ArrowDown') return focusList(true)
+  if (key !== 'Escape') return false
+  if (onEscape?.()) return true
+  if (clear) clear()
+  else if (!focusList()) field.blur()
+  return true
+}
+
+// The page's search box, with a search glyph and a `/` hint. `/` focuses it from outside text fields; ↓ and Escape
+// are `searchFieldKey`'s.
 // `onEscape` takes an Escape first (true when it did), and the field keeps its query and focus.
 export function SearchField({ value, onChange, label, placeholder, onEscape }: { value: string; onChange: (value: string) => void; label: string; placeholder: string; onEscape?: () => boolean }) {
   const input = useRef<HTMLInputElement>(null)
@@ -223,12 +238,7 @@ export function SearchField({ value, onChange, label, placeholder, onEscape }: {
       <Glyph name="search" />
       <input ref={input} className="input" type="search" aria-label={label} placeholder={placeholder} title={`${label} (${search.keys[0]})`} aria-keyshortcuts={ariaKeys(search)}
         autoComplete="off" spellCheck={false} value={value} onChange={(event) => onChange(event.target.value)} onKeyDown={(event) => {
-          if (event.key === 'ArrowDown') { if (!focusList()) return }
-          else if (event.key === 'Escape' && onEscape?.()) { /* handled by the page */ }
-          else if (event.key === 'Escape' && value) onChange('')
-          else if (event.key === 'Escape') return void focusList()
-          else return
-          event.preventDefault()
+          if (searchFieldKey(event.key, event.currentTarget, value ? () => onChange('') : null, onEscape)) event.preventDefault()
         }} />
       {/* The field's one clear control (the native one is hidden): a press keeps focus in the input. */}
       {value && <IconButton className="search-clear" aria-label="clear search" onPointerDown={(event) => event.preventDefault()}

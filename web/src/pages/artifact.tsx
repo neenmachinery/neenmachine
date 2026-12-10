@@ -2,7 +2,7 @@ import { useAgentContextRef } from '../AgentContextRef'
 import { SkeletonPage } from '../Skeleton'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { artifactQuery, listingQuery, moveToTrash, useArtifactChange, useArtifactsOnline } from './artifactsQuery'
-import { type ReactNode, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { ArtifactMeta, Preview } from '../ArtifactPreview'
 import { Dialog } from '../Dialog'
@@ -179,8 +179,8 @@ export function FolderPicker({ start, run, unavailable, errorRow = true }: {
 }
 
 // Use the same commands for the preview panel and full-page detail.
-export function ArtifactView({ artifact, onTrashed, children, trashTrigger }: {
-  artifact: Artifact; onTrashed: () => void; children?: ReactNode; trashTrigger?: React.Ref<() => void>
+export function ArtifactView({ artifact, onTrashed, children }: {
+  artifact: Artifact; onTrashed: () => void; children?: ReactNode
 }) {
   useAgentContextRef('artifact', artifact.id, artifact.name)
   const [command, setCommand] = useState<'move' | 'publish'>()
@@ -195,7 +195,6 @@ export function ArtifactView({ artifact, onTrashed, children, trashTrigger }: {
     setTrashing(true)
     moveToTrash(client, 'file', artifact, (url) => void navigate(url), onTrashed).catch(() => setTrashing(false))
   }
-  useImperativeHandle(trashTrigger, () => trash)
   const close = () => setCommand(undefined)
   const download = `curl -o ${shellQuote(artifact.name)} ${shellQuote(`${window.location.origin}${artifact.download_url}`)}`
 
