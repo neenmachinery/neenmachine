@@ -39,6 +39,7 @@ const published = { id: 'e'.repeat(32), title: 'focus page', url: 'https://pages
 const events = (length) => Array.from({ length }, (_, i) => ({ id: i + 1, source: 'neenmachine', kind: 'artifact_uploaded', title: `uploaded focus-${i + 1}.txt`, url: null, occurred_at: now }))
 const fixtures = {
   '/artifacts/api/pages': [published],
+  '/artifacts/api/page-notes': { notes: [], next_after: 0, has_more: false, reset_required: false },
   [`/artifacts/api/files/${file.id}`]: { ...file, raw_url: `/artifacts/api/files/${file.id}/raw` },
   '/board/api/boards': { items: [{ id: board, title: boardTitle, revision: 0, updated_at: now }], total: 1, limit: 50, offset: 0 },
   [`/board/api/boards/${board}/scene`]: { id: board, title: boardTitle, revision: 0, cursor: 0, updated_at: now, elements: [], tombstones: [], presence: [] },

@@ -26,6 +26,10 @@
 .page-reader-series > span.icon-button { cursor: default; }
 .page-reader-series > span.icon-button:hover { background: none; color: var(--muted); }
 .page-reader-series > span.icon-button .glyph { opacity: .35; }
+/* The frame and, on a desktop, the notes beside it. The notes come first in the DOM and show on the right. */
+.page-reader-body { display: grid; flex: 1; grid-template-columns: minmax(0, 1fr); min-height: 0; }
+.page-reader-body.with-notes { grid-template-columns: minmax(0, 1fr) 340px; }
+.page-reader-body > .html-preview-frame { grid-row: 1; grid-column: 1; }
 .page-reader .html-preview-frame { flex: 1; min-height: 0; height: auto; border: 0; border-radius: 0; }
 .page-reader .html-preview-frame > iframe { display: block; width: 100%; height: 100%; border: 0; }
 
@@ -42,7 +46,7 @@
   /* The title keeps the room: the live link reads "open" here (its name stays "open live page"), quiet like the other controls. */
   .page-reader-wide { display: none; }
   .page-reader-bar .button { font-size: 14px; }
-  .page-reader-bar .page-reader-open { padding: 0 8px; border-color: transparent; background: none; color: var(--muted); }
+  .page-reader-bar :is(.page-reader-open, .page-reader-notes) { padding: 0 8px; border-color: transparent; background: none; color: var(--muted); }
   .page-reader-skip:focus { top: env(safe-area-inset-top); }
   .page-reader-bar {
     height: calc(44px + env(safe-area-inset-top));
@@ -58,6 +62,52 @@
 .page-reader-preview > p { flex: 1; min-width: 12rem; margin: 0; overflow: hidden; color: var(--muted); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .page-reader-preview > p strong { color: var(--fg); font-weight: 600; }
 .page-reader-preview > p.form-error { flex-basis: 100%; color: var(--red); white-space: normal; }
+
+/* Notes: the open count on the bar's button, then the panel (a sheet on a phone). */
+.page-reader-count { margin-left: 6px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.page-notes { display: flex; grid-row: 1; grid-column: 2; flex-direction: column; min-height: 0; border-left: 1px solid var(--line-soft); background: var(--bg); }
+.page-notes-head { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; height: 40px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--line-soft); }
+.page-notes-head > h2 { margin: 0; font-size: 13px; font-weight: 600; }
+.page-notes .page-notes-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 12px; }
+.page-notes-body { display: flex; flex-direction: column; gap: 10px; font-size: 13px; }
+.page-notes-body p { margin: 0; }
+.page-notes-compose { display: grid; gap: 6px; }
+.page-notes-compose > textarea { box-sizing: border-box; width: 100%; min-height: 72px; }
+.page-notes-anchor { display: flex; flex-wrap: wrap; gap: 4px; font-size: 12px; }
+.page-notes-chip {
+  max-width: 100%; height: 22px; padding: 0 6px; overflow: hidden; border: 1px solid var(--line-control); border-radius: var(--radius-control);
+  background: none; color: var(--muted); font: inherit; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; touch-action: manipulation;
+}
+.page-notes-chip[aria-pressed="true"] { border-color: var(--line-strong); background: var(--bg-selected); color: var(--fg); }
+.page-notes-chip[aria-pressed="false"] { text-decoration: line-through; }
+.page-notes-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.page-notes-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.page-notes-count { font-size: 12px; font-variant-numeric: tabular-nums; }
+.page-notes-list { margin: 0; padding: 0; list-style: none; }
+.page-note { display: grid; gap: 3px; padding: 10px 0; border-top: 1px solid var(--line-soft); }
+.page-note:last-child { border-bottom: 1px solid var(--line-soft); }
+.page-note.pending { opacity: .6; }
+.page-note-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.page-note.resolved .page-note-text { color: var(--muted); }
+.page-note-toggle { display: inline-grid; justify-items: start; }
+.page-note-toggle > * { grid-area: 1 / 1; }
+.page-note-toggle > [aria-hidden] { visibility: hidden; }
+.page-note-text.clamped { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 12; line-clamp: 12; }
+.page-note .page-note-more { justify-self: start; }
+.page-notes-viewing { color: var(--fg); font-size: 12px; }
+.page-note-meta { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.page-note .actions { margin-top: 4px; }
+/* A ghost button's text lines up with the note's text: its padding and border go out to the left. */
+.page-note :is(.actions > .button.ghost:first-child, .page-note-more) { margin-left: -11px; }
+/* Inset, so the ring is not clipped at the edge of the list that scrolls. */
+.page-note .button:focus-visible { outline-offset: -2px; }
+.page-note-ask > span { color: var(--muted); }
+.dialog.page-notes-sheet { display: flex; flex-direction: column; max-height: 70dvh; }
+/* Lines at both ends of the part that scrolls, under the title and above close. */
+/* Side padding, as in the panel, so the ghost actions that go out to the left keep their whole ring and hover fill. */
+.page-notes-sheet .page-notes-body { flex: 1; min-height: 0; overflow: auto; padding: 10px 12px 0; margin-inline: -12px; border-block: 1px solid var(--line-soft); }
+.page-notes-sheet .page-note:last-child { border-bottom: 0; }
+.page-notes-close { justify-content: flex-end; margin-top: 10px; }
 
 /* History: one version per row, text first, its actions under it. */
 .page-history-list { margin: 12px 0; padding: 0; list-style: none; }

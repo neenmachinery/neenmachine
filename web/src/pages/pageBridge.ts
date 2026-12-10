@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { bridgeId, bridgeTime, exactKeys, maxBridgeMedia, plainObject, type PageProgress, type PublishedPage } from './pagesApi'
+import { bridgeId, bridgeTime, exactKeys, maxBridgeMedia, plainObject, type NoteAnchor, type PageProgress, type PublishedPage } from './pagesApi'
 import { usePageState } from './pagesQuery'
 
 // nm-bridge: a kit page (web/kit/v1/nm-page.js) reports its video times and current section, so the reader can resume it.
@@ -52,6 +52,9 @@ export function useBridge(page: PublishedPage) {
   })
   const frameRef = useRef<HTMLIFrameElement>(null)
   const loaded = useRef(() => {})
+  // Where the reader is now in this open: its section and newest video time. Nothing once the bridge stopped.
+  const position = useRef((): NoteAnchor => ({ section: null, media: null }))
+  const [here] = useState(() => () => position.current())
 
   // A layout effect: the listener is in place before the inserted frame can deliver any message.
   useLayoutEffect(() => {
@@ -75,6 +78,10 @@ export function useBridge(page: PublishedPage) {
     const flush = () => { urgent = true; send() }
     const onHidden = () => { if (document.visibilityState === 'hidden') flush() }
     const stop = () => { alive = false; window.removeEventListener('message', onMessage) }
+    position.current = () => {
+      const newest = [...media].at(-1)
+      return alive ? { section, media: newest ? { id: newest[0], t: newest[1] } : null } : { section: null, media: null }
+    }
     function onMessage(event: MessageEvent) {
       if (!alive || event.source !== frameRef.current?.contentWindow || event.origin !== 'null') return
       const now = performance.now()
@@ -104,5 +111,5 @@ export function useBridge(page: PublishedPage) {
     }
   }, [open, mutateAsync])
 
-  return { src: open.src, frameRef, onLoad: () => loaded.current() }
+  return { src: open.src, frameRef, onLoad: () => loaded.current(), here }
 }

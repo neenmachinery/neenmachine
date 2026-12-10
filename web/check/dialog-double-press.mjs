@@ -74,6 +74,7 @@ const writeFixtures = {
   '/artifacts/api/files/ux-file': file,
   '/artifacts/api/trash': { items: [trashed], total: 1 },
   '/artifacts/api/pages': [published],
+  '/artifacts/api/page-notes': { notes: [], next_after: 0, has_more: false, reset_required: false },
   '/board/api/boards': { items: [], total: 0, limit: 50, offset: 0 },
   '/board/api/trash': { items: [{ id: hex(8), title: 'ux board', deleted_at: now, purge_at: '2099-01-01T00:00:00Z' }], total: 1, offset: 0 },
   '/relay/api/admin/machines': { items: [machine], next_cursor: null },
