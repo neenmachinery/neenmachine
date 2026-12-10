@@ -186,8 +186,7 @@ async function dockChrome(dock, touch, label) {
 
 async function resizeDock(page, dock, trigger) {
   const handle = dock.getByRole('separator', { name: 'resize agent dock' })
-  // Measure grid sizing, not the subpixel transform during dock entry.
-  const width = () => dock.evaluate(el => el.offsetWidth)
+  const width = async () => (await dock.boundingBox()).width
   const drag = async delta => {
     const { x, y, width } = await handle.boundingBox()
     await page.mouse.move(x + width / 2, y + 100)

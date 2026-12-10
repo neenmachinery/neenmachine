@@ -1935,14 +1935,15 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 }
 
 /* The dock takes a grid column on a wide pointer layout; only the touch/narrow sheet is modal. */
-.app.with-agent-dock { overflow-x: clip; --agent-dock-w: clamp(22rem, var(--agent-dock-width, 26rem), 36rem);
+.app.with-agent-dock { --agent-dock-w: clamp(22rem, var(--agent-dock-width, 26rem), 36rem);
   grid-template-columns: clamp(var(--sidebar-min), var(--sidebar-width), 360px) minmax(0, 1fr) var(--agent-dock-w); }
 .app.collapsed.with-agent-dock { grid-template-columns: 56px minmax(0, 1fr) var(--agent-dock-w); }
 .agent-dock { position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0;
   background: color-mix(in srgb, var(--bg-sidebar) 35%, var(--bg)); }
+.agent-dock-frame { display: flex; flex: 1; min-height: 0; overflow: clip; contain: paint; }
 @media (prefers-reduced-motion: no-preference) {
-  .agent-dock:not(:has(:focus-visible)) { transition: transform 180ms var(--ease-out), opacity 180ms var(--ease-out); }
-  @starting-style { .agent-dock:not(:has(:focus-visible)) { transform: translateX(12px); opacity: 0; } }
+  .agent-dock:not(:has(:focus-visible)) .agent-thread { transition: transform 180ms var(--ease-out), opacity 180ms var(--ease-out); }
+  @starting-style { .agent-dock:not(:has(:focus-visible)) .agent-thread { transform: translateX(12px); opacity: 0; } }
 }
 .agent-dock > .resize-handle { inset-inline: -4px auto; }
 .agent-dock-bar { display: grid; flex: none; align-items: center; grid-template-columns: minmax(0, 1fr) repeat(3, auto);
@@ -1997,7 +1998,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 @keyframes agent-spin { to { transform: rotate(1turn); } }
 @media (prefers-reduced-motion: reduce) {
   .agent-spinner { border-color: var(--accent); }
-  :is(.agent-dock, .agent-spinner, .agent-message-actions, :is(.agent-tool-group, .agent-diagnostics) summary > .glyph) {
+  :is(.agent-dock-frame > .agent-thread, .agent-spinner, .agent-message-actions, :is(.agent-tool-group, .agent-diagnostics) summary > .glyph) {
     animation-name: none; transition-duration: 0s;
   }
 }

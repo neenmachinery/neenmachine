@@ -50,7 +50,7 @@ export function AgentDock({ panel, close, returnFocus }: { panel: boolean; close
       event.preventDefault()
       dismiss()
     }}>
-      {body(<IconButton aria-label="close agent dock" onClick={dismiss}><Icon name="close" /></IconButton>)}
+      <div className="agent-dock-frame">{body(<IconButton aria-label="close agent dock" onClick={dismiss}><Icon name="close" /></IconButton>)}</div>
       <ResizeHandle name="agent-dock" label="resize agent dock" edge="left" min={22 * rem} max={() => 36 * rem} column={() => panelRef.current} />
     </aside>
   }

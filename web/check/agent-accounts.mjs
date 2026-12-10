@@ -246,7 +246,7 @@ async function verify(browser, name, width, colorScheme) {
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.goto(base + '/tasks')
     await press(button(page, 'agent dock'))
-    if (!touch) assert.deepEqual(await page.locator('.agent-dock').evaluate((node) => {
+    if (!touch) assert.deepEqual(await page.locator('.agent-dock-frame > .agent-thread').evaluate((node) => {
       const style = getComputedStyle(node)
       return [style.animationName, style.transitionDuration, style.transform, style.opacity]
     }), ['none', '0s', 'none', '1'])
