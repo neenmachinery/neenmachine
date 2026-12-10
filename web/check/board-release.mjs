@@ -13,6 +13,9 @@ import { fileURLToPath } from 'node:url'
 import { chromium, webkit } from 'playwright'
 import { boardBlockedChords } from '../src/shortcuts.ts'
 
+// Mirrors doublePress in src/onePress.ts, which node cannot import.
+const doublePress = 500
+
 const root = fileURLToPath(new URL('../..', import.meta.url))
 const [mode, sha, evidenceArg, ...extra] = process.argv.slice(2)
 assert(mode === undefined || mode === 'visual' && /^[0-9a-f]{40}$/.test(sha) && evidenceArg && !extra.length,
@@ -596,7 +599,11 @@ async function blockedMatrix(page, { stored }) {
   for (const [route, close] of [
     ['Escape', () => page.keyboard.press('Escape')],
     ['button', () => palette.getByRole('button', { name: 'close search' }).click()],
-    ['backdrop', () => page.locator('.dialog-backdrop').click({ position: { x: 2, y: 2 } })],
+    ['backdrop', async () => {
+      // An outside press inside the Dialog's double-press window after it opens does not close it.
+      await page.waitForTimeout(doublePress + 100)
+      await page.locator('.dialog-backdrop').click({ position: { x: 2, y: 2 } })
+    }],
   ]) {
     await unchanged(page, stored, openPalette, null, async () => {
       await close()

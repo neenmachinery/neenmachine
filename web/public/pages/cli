@@ -12,7 +12,7 @@ import posixpath
 import re
 import sys
 import tempfile
-from datetime import datetime
+from datetime import UTC, datetime
 from difflib import get_close_matches
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -125,6 +125,7 @@ KIT_FILES = frozenset(
     }
 )
 CONFIG = Path.home() / ".config/nm-pages/config.json"
+NOTES_PAGE = 200  # the server's largest page-notes limit
 COMMANDS = """commands:
   configure SERVER_URL           save the server origin
   list | show ID                 list pages, or show one page
@@ -132,9 +133,12 @@ COMMANDS = """commands:
   delete ID                      revoke the page and every version (permanent)
   publish PATH [--title TITLE]   PATH is a directory, .html, or .zip
   update ID PATH [-m NOTE]       replace the page; its id and link stay
+    [--resolves N]...            then resolve note N in the new version
   history ID                     list the page's versions, newest first
   restore ID N [-m NOTE]         make version N current again, as a new version
   delete-version ID N            delete one earlier version (not the current one)
+  notes [ID] [--open]            reader notes, oldest first; --after N continues
+  resolve ID N [--version V]     mark note N resolved, fixed in page version V
   check PATH                     preflight: exit 0, or 1 with one line per problem
   preview PATH [--port N]        serve on 127.0.0.1 with the production headers
   init KIND DIR                  KIND: explainer, manim-lesson, interactive, report
@@ -210,6 +214,13 @@ def parser():
     p.add_argument("id", metavar="ID")
     p.add_argument("path", metavar="PATH")
     note(p)
+    p.add_argument(
+        "--resolves",
+        metavar="N",
+        type=note_id,
+        action="append",
+        help="after the update, resolve note N in the new version; repeatable",
+    )
     command("history", "list the page's versions, newest first.").add_argument(
         "id", metavar="ID"
     )
@@ -217,6 +228,23 @@ def parser():
     p.add_argument("id", metavar="ID")
     p.add_argument("version", metavar="N", type=int)
     note(p)
+    p = command("notes", "reader notes after a note id, oldest first.")
+    p.add_argument("id", metavar="ID", nargs="?", help="only this page")
+    p.add_argument("--open", action="store_true", help="only open notes")
+    p.add_argument(
+        "--after",
+        metavar="N",
+        type=cursor,
+        default=0,
+        help="note id cursor: the last next_after you saw (default 0)",
+    )
+    p.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    p = command("resolve", "mark a note resolved.")
+    p.add_argument("id", metavar="ID")
+    p.add_argument("n", metavar="N", type=note_id)
+    p.add_argument(
+        "--version", metavar="V", type=note_id, help="the page version that fixed it"
+    )
     p = command("delete-version", "delete one earlier version; the current one stays.")
     p.add_argument("id", metavar="ID")
     p.add_argument("version", metavar="N", type=int)
@@ -230,6 +258,19 @@ def parser():
     p.add_argument("kind", choices=TEMPLATES)
     p.add_argument("dir", metavar="DIR")
     return root
+
+
+def cursor(value):
+    if value.isascii() and value.isdigit() and int(value) < 2**63:
+        return int(value)
+    raise argparse.ArgumentTypeError(f"not a note id cursor: {value!r} (use 0 or more)")
+
+
+def note_id(value):
+    number = cursor(value)
+    if number:
+        return number
+    raise argparse.ArgumentTypeError(f"not a positive number: {value!r}")
 
 
 # ---- configuration (same shape as tk) ----
@@ -311,7 +352,7 @@ def configure(value):
     return {"configured": value}
 
 
-# ---- HTTP client for /artifacts/api/pages ----
+# ---- HTTP client for /artifacts/api ----
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -365,7 +406,7 @@ def request(base, method, path, *, body=None, content_type=None, author=None):
         headers["Content-Type"] = content_type
     if author:
         headers["X-Neenmachine-Author"] = author
-    req = Request(f"{base}/artifacts/api/pages{path}", body, headers, method=method)
+    req = Request(f"{base}/artifacts/api{path}", body, headers, method=method)
     try:
         with build_opener(NoRedirect()).open(req, timeout=300) as response:
             if response.status == 204:
@@ -1037,19 +1078,50 @@ def upload(base, method, endpoint, path, files, fields, author):
 def publish(base, path, title, author):
     files = checked(path)
     fields = {} if title is None else {"title": title}
-    return upload(base, "POST", "", path, files, fields, author)
+    return upload(base, "POST", "/pages", path, files, fields, author)
 
 
-def update(base, page_id, path, note, author):
+def update(base, page_id, path, note, author, resolves):
     files = checked(path)
+    resolves = list(dict.fromkeys(resolves or ()))
+    if resolves:  # refuse ids from another page before anything changes
+        owned = {n["id"] for n in notes_feed(base, page_id, False, 0)["notes"]}
+        if stray := [n for n in resolves if n not in owned]:
+            raise Failure(
+                2,
+                "invalid_note_id",
+                f"note {', '.join(map(str, stray))} is not on page {page_id}.",
+                f"run 'nm-pages notes {page_id}' for its note ids.",
+            )
     fields = {} if note is None else {"note": note}
-    return upload(
-        base, "PUT", f"/{quote(page_id, safe='')}", path, files, fields, author
+    page = upload(
+        base, "PUT", f"/pages/{quote(page_id, safe='')}", path, files, fields, author
     )
+    version, failed, causes = page["version"], [], []
+    for n in resolves:
+        try:
+            resolve_note(base, page_id, n, version, author)
+        except Failure as exc:
+            failed.append(n)
+            detail = exc.error["detail"].rstrip(".")
+            causes.append(detail[0].lower() + detail[1:] if detail else detail)
+    if failed:  # the update stands; name the resolves left to run
+        commands = " and ".join(
+            f"'nm-pages resolve {page_id} {n} --version {version}'" for n in failed
+        )
+        raise Failure(
+            1,
+            "resolve_failed",
+            f"updated {page_id} to v{version}, but note {', '.join(map(str, failed))} "
+            f"did not resolve ({'; '.join(dict.fromkeys(causes))})",
+            f"run {commands}.",
+            extra={"page": page, "unresolved": failed},
+        )
+    return page | ({"resolved_notes": resolves} if resolves else {})
 
 
 def restore(base, page_id, version, note, author):
-    page = f"/{quote(page_id, safe='')}"
+    page = f"/pages/{quote(page_id, safe='')}"
     # if_current: a restore that races another write gets the server's 409, not a new version.
     body = {"if_current": request(base, "GET", page)["version"]}
     if note is not None:
@@ -1062,6 +1134,50 @@ def restore(base, page_id, version, note, author):
         content_type="application/json",
         author=author,
     )
+
+
+def notes_feed(base, page_id, open_only, after):
+    """Every note after the cursor, oldest first, in the API's shape (follows has_more)."""
+    start, notes = after, []
+    while True:
+        query = {"after": after, "limit": NOTES_PAGE}
+        if open_only:
+            query["open"] = "true"
+        if page_id is not None:
+            query["page"] = page_id
+        feed = request(base, "GET", f"/page-notes?{urlencode(query)}")
+        if feed["reset_required"]:
+            raise Failure(
+                4,
+                "reset_required",
+                f"cursor {start} is above every note id; the notes were restored from a backup.",
+                "forget the note ids you kept and run 'nm-pages notes --after 0'.",
+                extra={"next_after": feed["next_after"]},
+            )
+        notes += feed["notes"]
+        after = feed["next_after"]
+        if not feed["has_more"]:
+            return feed | {"notes": notes}
+
+
+def resolve_note(base, page_id, n, version, author):
+    # page makes a note id from another page a 409 instead of changing that note.
+    body = {"resolved": True, "page": page_id}
+    if version is not None:
+        body["version"] = version
+    try:
+        return request(
+            base,
+            "PATCH",
+            f"/page-notes/{n}",
+            body=json.dumps(body).encode(),
+            content_type="application/json",
+            author=author,
+        )
+    except Failure as exc:
+        if exc.error["status"] in {404, 409, 422}:
+            exc.fix = f"run 'nm-pages notes {page_id}' for its note ids and versions."
+        raise
 
 
 def valid_note(note):
@@ -1632,11 +1748,15 @@ def execute(args):
     note = valid_note(getattr(args, "note", None))
     base = server(args.server)
     if command == "list":
-        return {"items": request(base, "GET", "")}
+        return {"items": request(base, "GET", "/pages")}
     if command == "search":
         query = urlencode({"q": " ".join(args.query)})
-        return {"items": request(base, "GET", f"?{query}")}
-    page = f"/{quote(args.id, safe='')}" if "id" in args else None
+        return {"items": request(base, "GET", f"/pages?{query}")}
+    if command == "notes":
+        return notes_feed(base, args.id, args.open, args.after)
+    if command == "resolve":
+        return resolve_note(base, args.id, args.n, args.version, author)
+    page = f"/pages/{quote(args.id, safe='')}" if "id" in args else None
     if command == "show":
         return request(base, "GET", page)
     if command == "history":
@@ -1651,7 +1771,7 @@ def execute(args):
         return restore(base, args.id, args.version, note, author)
     if command == "publish":
         return publish(base, args.path, args.title, author)
-    return update(base, args.id, args.path, note, author)
+    return update(base, args.id, args.path, note, author, args.resolves)
 
 
 def human(args, result):
@@ -1716,8 +1836,51 @@ def human(args, result):
         return "\n".join(lines) or "no pages match."
     if command == "show":
         return page_lines(result)
+    if command == "notes":
+        rows = [("NOTE", "PAGE", "ON", "STATUS", "BY", "AGE", "BODY")]
+        rows += [note_row(n) for n in result["notes"]]
+        notes = table(rows) if result["notes"] else "no notes."
+        return f"{notes}\nnext_after {result['next_after']}"
+    if command == "resolve":
+        return table([note_row(result)])
+    resolved = result.pop("resolved_notes", None)
     verb = {"publish": "published", "update": "updated", "restore": "restored"}
-    return f"{verb[command]} {page_lines(result).removeprefix('id: ')}"
+    line = f"{verb[command]} {page_lines(result).removeprefix('id: ')}"
+    if resolved:
+        notes = ", ".join(map(str, resolved))
+        line += f"\nresolved note {notes} in v{result['version']}"
+    return line
+
+
+def note_row(n):
+    status = "open"
+    if n["status"] == "resolved":
+        status = "resolved"
+        if n["resolved_version"] is not None:
+            status += f" in v{n['resolved_version']}"
+    body = n["body"].split("\n", 1)[0].replace("\t", " ")
+    by = n["author"] or "-"
+    return (
+        str(n["id"]),
+        n["page_id"],
+        f"v{n['version']}",
+        status,
+        by,
+        age(n["created_at"]),
+        body,
+    )
+
+
+def age(stamp):
+    """A server UTC ISO timestamp as `now`, `5m ago`, `3h ago`, or `2d ago`."""
+    try:
+        seconds = (datetime.now(UTC) - datetime.fromisoformat(stamp)).total_seconds()
+    except (TypeError, ValueError):
+        return stamp
+    for unit, size in (("d", 86400), ("h", 3600), ("m", 60)):
+        if seconds >= size:
+            return f"{int(seconds // size)}{unit} ago"
+    return "now"
 
 
 def table(rows):

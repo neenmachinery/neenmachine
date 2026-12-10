@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { chromium, webkit } from 'playwright'
+import { healthFixture } from './machine-health-fixture.mjs'
 
 // Mirrors doublePress in src/onePress.ts, which node cannot import.
 const doublePress = 500
@@ -57,6 +58,10 @@ const fixtures = [
       '/artifacts/api/files': { folders: [], path: [], items: [artifact], total: 1 },
       '/artifacts/api/limits': { max_bytes: 2_000_000 },
     },
+  },
+  {
+    label: 'health', path: '/health', sentinel: (page) => page.getByRole('article', { name: 'fixture desktop' }),
+    responses: { '/api/machines': { machines: healthFixture() } },
   },
   {
     label: 'pages', path: '/pages', sentinel: (page) => page.getByText('ux route page', { exact: true }),

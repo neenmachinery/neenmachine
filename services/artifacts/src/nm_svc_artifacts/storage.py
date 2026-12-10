@@ -157,6 +157,25 @@ _SCHEMA = (
     tokenize = 'unicode61 remove_diacritics 2',
     prefix = '1 2'
 )""",
+    # Reader notes (page_notes.py). The cascade lets every release's revoke delete a page's notes;
+    # a rebuild of pages must run with foreign keys off (as _rebuild_folders does), or DROP
+    # TABLE pages deletes every note. version has no REFERENCES: versions are pruned, notes stay.
+    """CREATE TABLE IF NOT EXISTS page_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    page_id TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    section TEXT,
+    media TEXT,
+    at REAL,
+    body TEXT NOT NULL,
+    author TEXT,
+    created_at TEXT NOT NULL,
+    resolved_at TEXT,
+    resolved_by TEXT,
+    resolved_version INTEGER
+)""",
+    "CREATE INDEX IF NOT EXISTS page_notes_page ON page_notes (page_id, id)",
+    "CREATE INDEX IF NOT EXISTS page_notes_open ON page_notes (id) WHERE resolved_at IS NULL",
 )
 
 

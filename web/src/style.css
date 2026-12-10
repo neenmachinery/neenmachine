@@ -1515,6 +1515,17 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .page-card:hover .page-card-title { text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: .2em; }
 }
 .page-rows { padding-top: 4px; border-top: 1px solid var(--line-soft); }
+/* Text search: the server's hits under the local results, each with the snippet it matched on; its notes are quiet lines. */
+.page-rows + .pages-text { margin-top: 16px; }
+.pages-text-note { margin: 0; padding: 8px var(--gutter) 16px; color: var(--muted); font-size: 13px; }
+.pages-text-note p { margin: 0 0 8px; }
+/* A quick answer never shows `searching`. */
+.pages-text-wait { animation: pages-text-wait 0s .4s both; }
+@keyframes pages-text-wait { from { visibility: hidden; } }
+.page-snippet { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--muted); font-size: 13px; font-weight: 400; line-height: 1.4; white-space: normal; overflow-wrap: anywhere; }
+.page-snippet mark { border-radius: 2px; background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--fg); }
+.page-snippet-at { margin-inline-end: 4px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.pages .row:has(.page-snippet) > a { padding-block: 6px; }
 .pages-count { margin: 0; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pages .row > a { min-height: var(--row-height); }
 .page-rows .row-title { flex: 0 1 auto; }
@@ -1686,6 +1697,44 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   /* A tap shows the row's own state (picked or not), not a lingering tap highlight. */
   .tasks-tickets .list-column { -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
 }
+
+/* Machine health: visible reports in a compact, wrapping grid. */
+.health-body { padding: 16px var(--gutter) 48px; }
+.health-overview { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 16px; }
+.health-answer { font-size: 16px; font-weight: 650; margin: 0 0 2px; }
+.health-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); align-items: start; gap: 12px; }
+.health-machine { min-width: 0; padding: 14px; border: 1px solid var(--line-strong); border-radius: var(--radius-panel); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.health-machine-title { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 3px; }
+.health-machine h2 { font-size: 16px; margin: 0; }
+.health-state { flex: none; padding: 2px 6px; border: 1px solid var(--line-strong); border-radius: var(--radius-control); background: var(--bg-group); font-size: 12px; font-weight: 600; }
+.health-state[data-state="healthy"] { color: var(--added); }
+.health-state[data-state="critical"], .health-reasons { color: var(--deleted); }
+.health-state[data-state="warning"] { background: color-mix(in srgb, var(--yellow) 14%, var(--bg)); }
+.health-meta { color: var(--muted); font-size: 12px; margin: 0; }
+.health-reasons { margin: 6px 0; font-weight: 600; }
+.health-machine section, .health-machine footer { border-top: 1px solid var(--line-soft); margin-top: 12px; padding-top: 10px; }
+.health-machine h3, .health-machine h4 { font-size: 12px; margin: 0 0 5px; }
+.health-machine h4 { color: var(--muted); font-weight: 500; }
+.health-disk { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 8px; margin: 0; color: var(--muted); }
+.health-disk strong { font-size: 24px; letter-spacing: -.02em; color: var(--fg); }
+.health-trend { margin: 7px 0 0; }
+.health-trend svg { display: block; width: 100%; height: 42px; margin-bottom: 4px; color: var(--accent); }
+.health-trend-base { fill: none; stroke: var(--line-strong); }
+.health-trend polyline { fill: none; stroke: currentColor; stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.health-trend circle { fill: currentColor; }
+.health-facts { margin: 0; display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 3px 8px; }
+.health-facts dt { color: var(--muted); }
+.health-facts dd { margin: 0; text-align: right; }
+.health-run, .health-largest, .health-private { margin: 8px 0 0; }
+.health-run { margin-bottom: 4px; }
+.health-paths + .health-paths { margin-top: 6px; }
+.health-paths ul { list-style: none; padding: 0; margin: 0; }
+.health-paths li { display: flex; justify-content: space-between; gap: 8px; padding: 2px 0; }
+.health-paths li span { flex: none; }
+.health-system { font-size: 12px; }
+.health-system .health-meta { margin-top: 3px; }
+.health-machine footer { display: flex; justify-content: flex-end; padding-top: 4px; }
+.health-body > .page-state { padding-inline: 0; }
 
 /* The tray stays above both scroll panes, including the phone's selected-conversation view. */
 .content > main.agent { display: flex; flex-direction: column; max-width: none; height: 100%; padding: 0; }

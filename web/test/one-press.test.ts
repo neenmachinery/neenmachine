@@ -8,7 +8,7 @@ import { actsOnOnePress } from '../src/onePress'
 type Listener = (event: object) => void
 type Target = { disabled: boolean; type: string; form: object | null; localName: string; contains: (node: unknown) => boolean }
 const windowListeners = new Map<string, Set<Listener>>()
-Object.defineProperty(globalThis, 'window', { configurable: true, value: {
+Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: {
   addEventListener: (type: string, listener: Listener) => windowListeners.set(type, (windowListeners.get(type) ?? new Set()).add(listener)),
   removeEventListener: (type: string, listener: Listener) => windowListeners.get(type)?.delete(listener),
 } })

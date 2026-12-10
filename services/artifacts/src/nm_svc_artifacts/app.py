@@ -24,9 +24,11 @@ from nm_core.web import install_guard, request_author
 from pydantic import AfterValidator, BaseModel, Field, model_validator
 from starlette.datastructures import MutableHeaders
 
+from . import page_notes
 from .delivery import deliver
 from .file_response import SingleRangeFileResponse
 from .page_manifest import COVER_TYPES, SERIES_KEYS
+from .page_notes import InvalidNote, NoteConflict, NoteNotFound
 from .pages import (
     MAX_ARCHIVE_BYTES,
     MAX_ASSET_BYTES,
@@ -59,6 +61,7 @@ from .upload import read_upload
 _FILES = "/artifacts/api/files"
 _FOLDERS = "/artifacts/api/folders"
 _PAGES = "/artifacts/api/pages"
+_NOTES = "/artifacts/api/page-notes"
 _TRASH = "/artifacts/api/trash"
 _LOG = logging.getLogger(__name__)
 manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
@@ -514,6 +517,59 @@ class PageStateChange(BaseModel, extra="forbid", strict=True):
         return self
 
 
+def validate_note_body(body: str) -> str:
+    """Plain text: newlines and tabs kept, invisible format characters from a paste dropped."""
+    if any(category(char) == "Cs" for char in body):
+        raise ValueError("Use valid Unicode text")
+    body = body.replace("\r\n", "\n").replace("\r", "\n")
+    body = "".join(char for char in body if category(char) != "Cf").strip()
+    if not 1 <= len(body) <= 4000 or any(
+        category(char) == "Cc" and char not in "\n\t" for char in body
+    ):
+        raise ValueError(
+            "Use 1–4,000 characters without control characters other than newline and tab"
+        )
+    return body
+
+
+NoteBody = Annotated[str, AfterValidator(validate_note_body)]
+NoteId = Annotated[int, PathParam(ge=1, le=2**63 - 1)]
+PageVersion = Annotated[int, Field(ge=1, le=2**31 - 1)]
+
+
+class NoteCreate(BaseModel, extra="forbid", strict=True):
+    """A reader note; section and media are the ids the reader got through nm-bridge."""
+
+    page_id: Annotated[str, Field(min_length=1, max_length=64)]
+    body: NoteBody
+    version: PageVersion | None = None
+    section: BridgeId | None = None
+    media: BridgeId | None = None
+    at: Annotated[float, Field(ge=0, le=86400, allow_inf_nan=False)] | None = None
+
+    @model_validator(mode="after")
+    def media_at(self):
+        if (self.media is None) != (self.at is None):
+            raise ValueError("send media and at together")
+        if self.at is not None:
+            self.at = round(self.at, 1)
+        return self
+
+
+class NoteChange(BaseModel, extra="forbid", strict=True):
+    """resolved true (optionally fixed in version) or false; page makes a wrong note id a 409."""
+
+    resolved: bool
+    version: PageVersion | None = None
+    page: Annotated[str, Field(min_length=1, max_length=64)] | None = None
+
+    @model_validator(mode="after")
+    def version_resolves(self):
+        if self.version is not None and not self.resolved:
+            raise ValueError("version only goes with resolved true")
+        return self
+
+
 def page_facts(request, row):
     facts = dict(row)
     cover_path, cover_sha = facts.pop("cover_path"), facts.pop("cover_sha256")
@@ -762,6 +818,78 @@ async def delete_version(request: Request, id: str, version: VersionNumber):
 async def delete_page(request: Request, id: str):
     state = request.app.state
     await state.run_storage(state.publisher.delete, id)
+    return Response(status_code=204)
+
+
+@api.exception_handler(NoteNotFound)
+async def note_not_found(request: Request, exc: NoteNotFound):
+    return JSONResponse({"detail": "Note not found"}, 404)
+
+
+@api.exception_handler(NoteConflict)
+async def note_conflict(request: Request, exc: NoteConflict):
+    return JSONResponse({"detail": str(exc)}, 409)
+
+
+@api.exception_handler(InvalidNote)
+async def invalid_note(request: Request, exc: InvalidNote):
+    return JSONResponse({"detail": str(exc)}, 422)
+
+
+def note_facts(request, note):
+    return note | {"page_url": f"{request.app.state.pages_origin}/p/{note['page_id']}/"}
+
+
+@api.get(_NOTES)
+async def list_page_notes(
+    request: Request,
+    after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
+    page: str | None = None,
+    open: bool = False,
+    limit: Annotated[int, Query(ge=1, le=200)] = 100,
+):
+    """Notes after the cursor, oldest first; agents keep next_after for the next call."""
+    state = request.app.state
+    feed = await state.run_storage(
+        page_notes.list_notes, state.storage.db, after, page, open, limit
+    )
+    return feed | {"notes": [note_facts(request, note) for note in feed["notes"]]}
+
+
+@api.post(_NOTES, status_code=201)
+async def add_page_note(request: Request, note: NoteCreate, by: Author):
+    state = request.app.state
+    row = await state.run_storage(
+        page_notes.add,
+        state.storage.db,
+        note.page_id,
+        note.version,
+        note.section,
+        note.media,
+        note.at,
+        note.body,
+        by,
+    )
+    return note_facts(request, row)
+
+
+@api.patch(f"{_NOTES}/{{n}}")
+async def change_page_note(request: Request, n: NoteId, change: NoteChange, by: Author):
+    state = request.app.state
+    db = state.storage.db
+    if change.resolved:
+        row = await state.run_storage(
+            page_notes.resolve, db, n, change.version, by, change.page
+        )
+    else:
+        row = await state.run_storage(page_notes.reopen, db, n, change.page)
+    return note_facts(request, row)
+
+
+@api.delete(f"{_NOTES}/{{n}}", status_code=204)
+async def delete_page_note(request: Request, n: NoteId):
+    state = request.app.state
+    await state.run_storage(page_notes.delete, state.storage.db, n)
     return Response(status_code=204)
 
 
