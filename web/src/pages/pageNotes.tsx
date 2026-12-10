@@ -1,5 +1,6 @@
 import { type KeyboardEvent, type RefObject, useLayoutEffect, useRef, useState } from 'react'
 import { Dialog } from '../Dialog'
+import { mac } from '../shortcuts'
 import { actsOnOnePress } from '../onePress'
 import { Ago } from '../Time'
 import { Button, composing, Segmented } from '../ui'
@@ -102,7 +103,7 @@ function Composer({ page, here, field, autoFocus, online, add }: {
     {!online && <p className="muted" role="status">{notesOffline}</p>}
     <div className="page-notes-actions">
       <span id="page-note-help" className={over ? 'page-notes-count form-error' : 'page-notes-count muted'}>
-        {count >= warnFrom ? `${count.toLocaleString()} / ${maxNote.toLocaleString()}${over ? ': too long to save' : ''}` : 'plain text. ⌘↩ saves.'}</span>
+        {count >= warnFrom ? `${count.toLocaleString()} / ${maxNote.toLocaleString()}${over ? ': too long to save' : ''}` : `plain text. ${mac() ? '⌘' : 'ctrl+'}↩ saves.`}</span>
       <Button ref={actsOnOnePress} type="submit" className="primary" disabled={blank || over || !online}>save</Button>
     </div>
   </form>
