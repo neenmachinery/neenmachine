@@ -755,7 +755,7 @@ def call_task_tool(monkeypatch):
     return setup
 
 
-def test_tasks_projects_exposes_key_not_opaque_id(call_task_tool):
+def test_projects_list_exposes_key_not_opaque_id(call_task_tool):
     opaque_id = "a" * 32
 
     def upstream(path):

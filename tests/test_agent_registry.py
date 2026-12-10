@@ -655,7 +655,7 @@ def test_json_transport_cap_and_author(monkeypatch, registry):
 
 
 @pytest.mark.parametrize("ticks,count", [([0] * 11, 10), ([0, 0, 1, 2], 2)])
-def test_relay_inbox_uses_bearer_and_bounded_collection(
+def test_relay_stream_uses_bearer_and_bounded_collection(
     monkeypatch, registry, ticks, count
 ):
     conn, response = _http(monkeypatch, relay, 200)
