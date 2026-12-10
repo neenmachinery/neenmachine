@@ -4,22 +4,21 @@ import { setUrlParams, useUrlParams } from '../urlParams'
 import { useAgentPageContext } from '../AgentContextRef'
 import { Button, StateMessage } from '../ui'
 import { AgentAccounts } from './AgentAccounts'
-import { AgentComposer } from './AgentComposer'
+import { AgentComposer, AgentFeedback } from './AgentComposer'
 import { ConversationHeading, ThreadBack } from './AgentHeader'
 import { useAgentSession } from './AgentSession'
 import { AgentAudit, AgentTranscript } from './AgentTranscript'
 import { dockPrompts, workspacePrompts } from './agentPrompts'
 import { type Tool } from './agentApi'
 
-export function AgentThread({ fullPage = false, listError = '', focusComposer = false, onBack, dockBar }: { fullPage?: boolean; listError?: string; focusComposer?: boolean; onBack?: () => void; dockBar?: { switcher: ReactNode; controls: ReactNode; close: ReactNode } }) {
-  const { id, engine, hostContext, checking, approvals, check, statusError, changed, thread, draft, ready, archived, canWrite, inbox, retryInbox, newConversation } = useAgentSession()
+export function AgentThread({ fullPage = false, focusComposer = false, onBack, dockBar }: { fullPage?: boolean; focusComposer?: boolean; onBack?: () => void; dockBar?: { switcher: ReactNode; controls: ReactNode; close: ReactNode } }) {
+  const { id, hostContext, approvals, changed, thread, draft, ready, archived, canWrite, inbox, retryInbox, newConversation } = useAgentSession()
   const { conversation, running, dispatch } = thread
   const tab = useUrlParams().get('tab')
   const [dockView, setDockView] = useState({ id, audit: false })
   if (dockBar && dockView.id !== id) setDockView({ id, audit: false })
   const audit = !!id && (fullPage ? tab === 'audit' : dockView.audit)
   const setAudit = (on: boolean) => fullPage ? void setUrlParams({ tab: on ? 'audit' : null }) : setDockView({ id, audit: on })
-  const unavailable = engine === 'unavailable' || engine === 'connecting'
   const page = useAgentPageContext()
   const context = hostContext ? page.context : undefined
   const { pathname } = useLocation()
@@ -35,7 +34,7 @@ export function AgentThread({ fullPage = false, listError = '', focusComposer = 
   const cardFor = (tool: Tool) => tool.approval_id ? cards.get(tool.approval_id)
     : [...cards.values()].reverse().find((approval) => approval.call_id === tool.call_id)
   const pendingApproval = [...cards.values()].some((approval) => approval.state === 'pending')
-  const status = unavailable ? 'agent unavailable' : !ready ? 'reconnecting' : pendingApproval ? 'waiting for approval' : ''
+  const status = pendingApproval ? 'waiting for approval' : ''
 
   const heading = conversation ? <ConversationHeading key={id} onBack={onBack} dock={!!dockBar} row={conversation}
     locked={running || !!draft.sending || pendingApproval} saved={(row) => { dispatch({ conversation: row }); changed() }}
@@ -43,6 +42,7 @@ export function AgentThread({ fullPage = false, listError = '', focusComposer = 
   const inboxState = dockBar && !id && (!inbox.rows || inbox.error) && (inbox.error
     ? <StateMessage role="alert" message={inbox.error} action={<Button onClick={retryInbox}>retry list</Button>} />
     : <StateMessage message="loading conversations…" />)
+  const showComposer = !inboxState && !archived && !audit && (!id || !!conversation)
   return <section className={stage ? 'agent-thread agent-thread-start' : 'agent-thread'} aria-label={conversation?.title ?? 'message composer'}>
     {dockBar ? <header className="agent-dock-bar">
       {dockBar.switcher}
@@ -56,13 +56,11 @@ export function AgentThread({ fullPage = false, listError = '', focusComposer = 
     {inboxState}
     {id && <>
       {audit ? <AgentAudit id={id} version={thread.auditVersion} /> :
-        !stage && <AgentTranscript key={id} id={id} thread={thread} draft={draft} approvals={approvals} cardFor={cardFor} canWrite={canWrite} />}
+        !stage && <AgentTranscript key={id} thread={thread} draft={draft} approvals={approvals} cardFor={cardFor} />}
     </>}
-    {(statusError || listError || thread.loadError || (!fullPage && approvals.error)) && <div className="agent-error agent-inset" role="status">
-      {[statusError, listError, thread.loadError, !fullPage && approvals.error].filter(Boolean).map((error, index) => <p key={index} className="agent-error">{error}</p>)}
-    </div>}
-    {!inboxState && !archived && !audit && (!id || conversation) && <AgentComposer key={id} focusOnReady={focusComposer} id={id} draft={draft} thread={thread} ready={ready} canWrite={canWrite}
-      unavailable={unavailable} checking={checking} check={check} context={context} removeContext={page.removeContext}
-      stage={stage} newConversation={fullPage && !id} prompts={prompts} />}
+    {!fullPage && approvals.error && <p className="agent-error agent-inset" role="status">{approvals.error}</p>}
+    {showComposer ? <AgentComposer key={id} focusOnReady={focusComposer} id={id} draft={draft} thread={thread} ready={ready} canWrite={canWrite}
+      context={context} removeContext={page.removeContext}
+      stage={stage} newConversation={fullPage && !id} prompts={prompts} /> : <div className="agent-inset agent-feedback-inset"><AgentFeedback /></div>}
   </section>
 }

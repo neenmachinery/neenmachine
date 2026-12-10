@@ -463,6 +463,189 @@ async function checkStream(page, dock, shot) {
   } finally { await sample.evaluate(probe => probe.stop()); await sample.dispose() }
 }
 
+async function checkFeedback(page, stem) {
+  const failures = []
+  const verify = async (name, run) => {
+    try { await run() } catch (error) {
+      failures.push(error)
+      await page.screenshot({ path: resolve(shots, `${stem}-${name}-failure.png`) })
+    } finally { await page.unrouteAll({ behavior: 'ignoreErrors' }) }
+  }
+  const goto = () => page.goto(`${base}/agent?id=example`)
+  const button = name => page.getByRole('button', { name, exact: true })
+  const text = value => page.getByText(value, { exact: true }).filter({ visible: true })
+  const field = page.getByRole('textbox', { name: 'message', exact: true })
+  const banner = page.locator('.agent-banner')
+  const noRaw = async () => assert.doesNotMatch(await page.locator('main.agent').innerText(), /stream:|status:|engine socket unreachable|delivery unknown|Failed to fetch|Load failed/i)
+  const ready = () => page.waitForFunction(() => document.querySelector('.agent-compose textarea')?.disabled === false)
+  const checkBanner = async () => {
+    assert.equal(await banner.count(), 1)
+    assert.equal(await banner.getByRole('status').count(), 1)
+    const contrast = await banner.evaluate(el => {
+      const canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true })
+      const luminance = color => {
+        canvas.fillStyle = color
+        canvas.fillRect(0, 0, 1, 1)
+        const rgb = [...canvas.getImageData(0, 0, 1, 1).data].slice(0, 3).map(n => n / 255)
+        return rgb.reduce((sum, n, i) => sum + [0.2126, 0.7152, 0.0722][i] * (n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4), 0)
+      }
+      const { color, backgroundColor } = getComputedStyle(el)
+      const values = [luminance(color), luminance(backgroundColor)]
+      return (Math.max(...values) + .05) / (Math.min(...values) + .05)
+    })
+    assert.ok(contrast >= 4.5, `banner text meets 4.5:1 contrast (${contrast.toFixed(2)}:1)`)
+    assert.equal(await banner.evaluate(el => el.nextElementSibling?.classList.contains('agent-compose-card')), true)
+    console.log(`${stem} ${await banner.locator('strong').innerText()} contrast ${contrast.toFixed(2)}:1`)
+  }
+  const emit = (type, data) => {
+    for (const [feed, id] of mock.feeds) if (id === 'example') {
+      feed.write(`id: ${++mock.cursor}\nevent: ${type}\ndata: ${JSON.stringify(data)}\n\n`)
+    }
+  }
+
+  await verify('offline', async () => {
+    let online = false
+    await page.route('**/agent/api/status', route => online ? route.continue() : route.fulfill({
+      json: { engine: 'unavailable', reason: 'engine socket unreachable' },
+    }))
+    await goto()
+    await text(/^(Agent offline|agent unavailable)$/i).first().waitFor()
+    assert.equal(await button(/^(Retry|retry connection)$/i).filter({ visible: true }).count(), 1, 'engine unavailable has exactly one visible Retry action')
+    assert.equal(await text('Agent offline').count(), 1, 'engine unavailable has exactly one offline banner')
+    assert.equal(await page.locator('.agent-row-meta').getByText('unavailable', { exact: true }).count(), 0, 'no repeated unavailable conversation row text')
+    await checkBanner()
+    await noRaw()
+    await page.screenshot({ path: resolve(shots, `${stem}-offline.png`) })
+    online = true
+    await button('Retry').click()
+    await ready()
+    await banner.waitFor({ state: 'hidden' })
+    online = false
+    for (let i = 0; i < 3; i++) emit('status', { engine: 'unavailable', reason: 'engine socket unreachable' })
+    await text('Agent offline').waitFor()
+    assert.equal(await button('Retry').count(), 1, 'repeated status events never stack banners')
+    online = true
+    emit('status', { engine: 'ready' })
+    await ready()
+    await banner.waitFor({ state: 'hidden' })
+  })
+
+  await verify('paused', async () => {
+    let drop = true
+    await page.route('**/example/events', route => drop ? route.abort() : route.continue())
+    await goto()
+    await page.getByText(/^(Live updates paused|stream: .+)$/).first().waitFor()
+    assert.equal(await text('Live updates paused').count(), 1, 'aborted events render one Live updates paused banner')
+    assert.equal(await banner.filter({ has: text('Live updates paused') }).count(), 1)
+    assert.ok(await banner.evaluate(el => el.classList.contains('warn')), 'the stream banner is amber')
+    await checkBanner()
+    await noRaw()
+    await page.screenshot({ path: resolve(shots, `${stem}-paused.png`) })
+    const failed = page.waitForEvent('requestfailed', { predicate: req => req.url().endsWith('/example/events') })
+    await button('Reconnect now').click()
+    await failed
+    assert.equal(await banner.count(), 1, 'another failed reconnect keeps one banner')
+    drop = false
+    await button('Reconnect now').click()
+    await ready()
+    await banner.waitFor({ state: 'hidden' })
+    assert.equal([...mock.feeds.values()].filter(id => id === 'example').length, 1, 'reconnect leaves one live subscription')
+  })
+
+  await verify('delivery', async () => {
+    const attempts = []
+    await page.route('**/agent/api/messages', route => {
+      attempts.push(route.request().postDataJSON())
+      return attempts.length === 1 ? route.abort() : route.continue()
+    })
+    await goto()
+    await field.fill('A draft that must not be sent twice')
+    await button('send message').click()
+    await text(/^(Delivery not confirmed|delivery unknown)$/).first().waitFor()
+    assert.equal(await text('Delivery not confirmed').count(), 1, 'aborted POST renders one safe-delivery banner')
+    assert.ok(await banner.evaluate(el => el.classList.contains('danger') && getComputedStyle(el).backgroundColor !== 'rgba(0, 0, 0, 0)'), 'the delivery banner has a tinted danger surface')
+    assert.match(await banner.innerText(), /without sending it twice/)
+    await checkBanner()
+    await noRaw()
+    await page.screenshot({ path: resolve(shots, `${stem}-delivery.png`) })
+    assert.equal(await field.inputValue(), 'A draft that must not be sent twice')
+    assert.equal(await button('send message').isDisabled(), true)
+    await button('Keep editing').click()
+    const revised = 'A separate draft for the next turn'
+    await field.fill(revised)
+    assert.equal(await button('send message').isDisabled(), true, 'editing does not authorize a fresh delivery while the original is unknown')
+    await button('Retry safely').click()
+    await banner.waitFor({ state: 'hidden' })
+    assert.equal(await field.inputValue(), revised, 'resolving the original delivery preserves new edits')
+    assert.equal(attempts.length, 2)
+    assert.deepEqual(attempts[1], attempts[0], 'safe retry reuses the exact original delivery')
+    assert.equal(mock.messages.filter(row => row.delivery_id === attempts[0].delivery_id).length, 1)
+  })
+  await verify('refused', async () => {
+    await page.route('**/agent/api/messages', route => route.fulfill({ status: 409, json: { error: 'refused', detail: 'raw transport detail' } }))
+    await goto()
+    await field.fill('Keep this refused draft')
+    await button('send message').click()
+    await text('Message not sent').waitFor()
+    assert.doesNotMatch(await banner.innerText(), /raw transport detail/)
+    await button('Keep editing').click()
+    await banner.waitFor({ state: 'hidden' })
+    assert.equal(await field.inputValue(), 'Keep this refused draft')
+    assert.equal(await button('send message').isEnabled(), true, 'a definite refusal can be dismissed without a resend')
+  })
+
+  await verify('confirmation-race', async () => {
+    let body
+    await page.route('**/agent/api/messages', async route => {
+      body = route.request().postDataJSON()
+      const confirmed = message('confirmed-before-http', 'user', body.text, { state: 'sent', delivery_id: body.delivery_id })
+      mock.messages.push(confirmed)
+      emit('message', confirmed)
+      await page.getByRole('region', { name: 'message history' }).getByText(body.text, { exact: true }).waitFor()
+      await route.abort()
+    })
+    await goto()
+    await field.fill('Confirmed by events before the response')
+    const failed = page.waitForEvent('requestfailed', { predicate: req => req.url().endsWith('/agent/api/messages') })
+    await button('send message').click()
+    await failed
+    await page.waitForFunction(() => document.querySelector('.agent-compose textarea')?.value === '')
+    assert.equal(await banner.count(), 0, 'SSE confirmation wins over a failed HTTP response')
+    assert.equal(mock.messages.filter(row => row.delivery_id === body.delivery_id).length, 1)
+  })
+  await verify('dock-detach', async () => {
+    mock.creates = 0
+
+    await page.goto(`${base}/activity?id=1`)
+    const touch = page.viewportSize().width === 390
+    await page.locator(touch ? '.agent-preview-trigger' : '.agent-shell-trigger').click()
+    const dock = page.locator('.agent-dock, .agent-sheet')
+    await ready()
+    const persisted = message('persisted-unknown', 'user', 'Delivery recorded before disconnect', {
+      state: 'delivery_unknown', delivery_id: 'persisted-delivery-id',
+    })
+    emit('message', persisted)
+    await text('Delivery not confirmed').waitFor()
+    await checkBanner()
+    assert.equal(await dock.getByRole('button', { name: 'Retry safely', exact: true }).count(), 1)
+    let failedOpens = 0
+    await page.route('**/example/events', route => { failedOpens++; return route.abort() })
+    for (const [feed, id] of mock.feeds) if (id === 'example') feed.end()
+    await text('Live updates paused').waitFor()
+    await page.screenshot({ path: resolve(shots, `${stem}-dock-paused.png`) })
+    await dock.getByRole('button', { name: /^switch conversation:/ }).click()
+    await page.getByRole('menuitem', { name: older.title }).click()
+    await ready()
+    await banner.waitFor({ state: 'hidden' })
+    const afterSelection = failedOpens
+    // The old selection's retry was due 2s after the stream closed.
+    await delay(2200)
+    assert.equal(failedOpens, afterSelection, 'leaving a paused thread cancels its pending reconnect')
+  })
+  for (const failure of failures) console.error(`${stem}:`, failure)
+  if (failures.length) throw failures[0]
+}
+
 try {
   for (const engine of [chromium, webkit]) {
     const browser = await engine.launch()
@@ -760,6 +943,7 @@ try {
           await page.screenshot({ path: resolve(shots, `page-prompts-${stem}.png`), animations: 'disabled' })
           if (!touch) await resizeDock(page, dock, trigger)
           await checkStartStage(page, touch, stem)
+          await checkFeedback(page, stem)
           console.log(`pass ${engine.name()} ${width} ${scheme}`)
         } finally { await context.close() }
       }

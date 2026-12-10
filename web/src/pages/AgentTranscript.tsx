@@ -147,9 +147,9 @@ function useScrollFollow(hasRows: boolean) {
   return { scroll, list, showJump: hasRows && showJump, onScroll, jumpToBottom }
 }
 
-export function AgentTranscript({ id, thread, draft, approvals, cardFor, canWrite }: {
-  id: string; thread: ReturnType<typeof useAgentThread>; draft: ReturnType<typeof useAgentDelivery>; approvals: Approvals
-  cardFor: (tool: Tool) => Approval | undefined; canWrite: boolean
+export function AgentTranscript({ thread, draft, approvals, cardFor }: {
+  thread: ReturnType<typeof useAgentThread>; draft: ReturnType<typeof useAgentDelivery>; approvals: Approvals
+  cardFor: (tool: Tool) => Approval | undefined
 }) {
   const { messages, tools, partial, conversation, running } = thread
   const pending = draft.pendingDelivery
@@ -186,15 +186,9 @@ export function AgentTranscript({ id, thread, draft, approvals, cardFor, canWrit
           <span className="sr-only">You</span>
           {message.context && <span className="agent-context-label">{message.context.label}</span>}
           {message.text && <p className="agent-user-text">{message.text}</p>}
-          {message.state === 'delivery_unknown' && message.delivery_id && <div className="agent-actions agent-delivery">
-            <span>delivery unknown</span><Button disabled={!canWrite} busy={draft.sending} onClick={() => void draft.deliver(
-              draft.failed?.body.delivery_id === message.delivery_id ? draft.failed.body :
-                { conversation_id: id, delivery_id: message.delivery_id!, text: message.text,
-                  ...(message.context && { context: { kind: message.context.kind, id: message.context.id } }) })}>retry delivery</Button>
-          </div>}
         </li>
       })}
       {thinking && <li className="agent-thinking"><div role="status"><span className="agent-spinner" aria-hidden="true" />Thinking…</div></li>}
-    </ol> : !conversation && !thread.loadError && <div className="agent-empty"><StateMessage message="loading conversation…" /></div>}
+    </ol> : !conversation && !thread.connectionIssue && <div className="agent-empty"><StateMessage message="loading conversation…" /></div>}
   </div>{showJump && <IconButton className="agent-jump" aria-label="Jump to bottom" title="Jump to bottom" onClick={jumpToBottom}><Glyph name="up" /></IconButton>}</div>
 }

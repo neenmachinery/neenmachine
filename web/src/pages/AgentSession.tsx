@@ -1,7 +1,7 @@
 import { createContext, type ReactNode, useContext, useEffect, useReducer, useRef, useState } from 'react'
 import { useLocation } from 'react-router'
 import { setUrlParams } from '../urlParams'
-import { type Accounts, type ConversationRow, AgentRefusal, connectionFailure, createConversation, type Engine, type EngineDetails, type EngineStatus, listConversations, readAccounts, readEngine } from './agentApi'
+import { type Accounts, type ConversationRow, AgentRefusal, reportConnectionFailure, createConversation, type Engine, type EngineDetails, type EngineStatus, listConversations, readAccounts, readEngine } from './agentApi'
 import { useAgentLogin } from './AgentLogin'
 import { useAgentApprovals } from './useAgentApprovals'
 import { useAgentDelivery, useAgentDrafts } from './useAgentDelivery'
@@ -31,7 +31,6 @@ function useSession(dockOpen: boolean, onPage: boolean) {
   if (!activated && (onPage || dockOpen)) activate(true)
   const [version, changed] = useReducer((n: number) => n + 1, 0)
   const [engine, setEngine] = useState<Engine>()
-  const [statusError, setStatusError] = useState('')
   const [auto, setAuto] = useState(false)
   const [hostContext, setHostContext] = useState(false)
   const [checking, setChecking] = useState(false)
@@ -61,7 +60,7 @@ function useSession(dockOpen: boolean, onPage: boolean) {
 
   function updateStatus({ engine, reason }: EngineStatus) {
     setEngine(engine)
-    setStatusError(engine === 'ready' ? '' : connectionFailure('status', new Error(reason || `engine ${engine}`)))
+    if (engine !== 'ready') reportConnectionFailure('status', new Error(reason || `engine ${engine}`))
   }
 
   function check() {
@@ -80,7 +79,7 @@ function useSession(dockOpen: boolean, onPage: boolean) {
       setDetails(undefined)
       setHostContext(false)
       setEngine('unavailable')
-      setStatusError(connectionFailure('status', cause))
+      reportConnectionFailure('status', cause)
     }).finally(() => { if (!ctrl.signal.aborted) setChecking(false) })
   }
 
@@ -110,7 +109,9 @@ function useSession(dockOpen: boolean, onPage: boolean) {
       if (rows[0]) retain((current) => current ?? rows[0].id)
       setInbox({ rows: rows.slice(0, 6) })
     }, (cause) => {
-      if (!ctrl.signal.aborted) setInbox(current => ({ ...current, error: connectionFailure('list', cause) }))
+      if (ctrl.signal.aborted) return
+      reportConnectionFailure('list', cause)
+      setInbox(current => ({ ...current, error: 'Could not load conversations.' }))
     })
     return () => ctrl.abort()
   }, [dockOpen, onPage, version, inboxRetry])
@@ -133,7 +134,7 @@ function useSession(dockOpen: boolean, onPage: boolean) {
     if (location.current.onPage && !location.current.browsingArchive) await setUrlParams({ id: resolved, tab: null, q: null }, { push: true })
   }, () => updateStatus({ engine: 'unavailable' }), hostContext, check)
 
-  return { id, retain, version, changed, engine, statusError, auto, hostContext, checking, check, approvals, inbox, retryInbox,
+  return { id, retain, version, changed, engine, auto, hostContext, checking, check, approvals, inbox, retryInbox,
     thread, draft, newConversation, ready, archived, canWrite, details, accounts, accountsError, checkAccounts, acceptAccounts, login, setLoginVisible }
 }
 

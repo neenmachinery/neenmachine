@@ -6,7 +6,7 @@ import { Button, SearchField, StateMessage } from '../ui'
 import { setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
 import { AgentAccounts } from './AgentAccounts'
 import { ApprovalCard } from './AgentApproval'
-import { connectionFailure, type ConversationRow, listConversations } from './agentApi'
+import { reportConnectionFailure, type ConversationRow, listConversations } from './agentApi'
 import { AgentThread } from './AgentThread'
 import { useAgentSession } from './AgentSession'
 
@@ -33,7 +33,7 @@ export function Component() {
   const archived = params.get('archived') === 'true'
   const q = (params.get('q') ?? '').trim().slice(0, 200)
   const [search, setSearch] = useUrlSearch({ drop: [], trim: true })
-  const { version, changed, engine, statusError, checking, check, approvals, thread, id: threadId, draft, newConversation } = useAgentSession()
+  const { version, changed, approvals, thread, id: threadId, draft, newConversation } = useAgentSession()
   const [list, setList] = useState<{ archived: boolean; q: string; rows: ConversationRow[] }>()
   const [listError, setListError] = useState('')
   const { create, creating, createError } = newConversation
@@ -47,7 +47,11 @@ export function Component() {
       if (ctrl.signal.aborted) return
       setList({ archived, q, rows })
       setListError('')
-    }, (cause) => { if (!ctrl.signal.aborted) setListError(connectionFailure('list', cause)) })
+    }, (cause) => {
+      if (ctrl.signal.aborted) return
+      reportConnectionFailure('list', cause)
+      setListError('Could not load conversations.')
+    })
     return () => ctrl.abort()
   }, [archived, q, version])
 
@@ -60,9 +64,8 @@ export function Component() {
     })
   }
 
-  const unavailable = engine === 'unavailable' || engine === 'connecting'
   const listed = list?.archived === archived && list.q === q
-  const rows = listed ? list.rows.map((row) => ({ ...row, unavailable, needsApproval: row.pending_approvals > 0
+  const rows = listed ? list.rows.map((row) => ({ ...row, needsApproval: row.pending_approvals > 0
     || approvals.pending.some((approval) => approval.conversation_id === row.id) })) : []
 
   const title = id && (thread.conversation?.id === id ? thread.conversation.title : rows.find((row) => row.id === id)?.title)
@@ -73,11 +76,11 @@ export function Component() {
         group={dateGroup} href={() => null} backLabel="conversations"
         meta={(row) => <div className="agent-row-meta">
           <span className="agent-preview">{row.match ? row.match.snippet.map(({ text, hit }, i) => hit ? <mark key={i}>{plainPreview(text)}</mark> : plainPreview(text)) : plainPreview(row.preview) || 'no messages yet'}</span>
-          {(row.needsApproval || row.running || row.unavailable) && <span className="agent-row-facts">
+          {(row.needsApproval || row.running) && <span className="agent-row-facts">
             {row.needsApproval && <span className="agent-needs">needs approval</span>}
-            {row.running && !row.unavailable && <span>running</span>}{row.unavailable && <span>unavailable</span>}
+            {row.running && <span>running</span>}
           </span>}
-        </div>} renderDetail={(_, dismiss) => <AgentThread key={threadId} listError={listError} fullPage onBack={dismiss} />} toolbar={<>
+        </div>} renderDetail={(_, dismiss) => <AgentThread key={threadId} fullPage onBack={dismiss} />} toolbar={<>
           <header className="agent-rail-bar"><h1>agent</h1>
             <Button busy={creating} disabled={draft.pendingDelivery?.conversation_id === null} onClick={startConversation}>new conversation</Button>
             {!id && <AgentAccounts />}
@@ -89,8 +92,6 @@ export function Component() {
             </div>
             <SearchField label="search conversations" placeholder="search conversations" value={search} onChange={(value) => setSearch(value.slice(0, 200))} />
             {createError && <p role="alert" className="agent-error">{createError}</p>}
-            {archived && !id && statusError && <p className="agent-error" role="status">{statusError}</p>}
-            {unavailable && <Button busy={checking} onClick={check}>retry connection</Button>}
           </div>
         </>}>
         {listError ? <StateMessage role="alert" message={listError} action={<Button onClick={changed}>retry list</Button>} />
@@ -99,7 +100,7 @@ export function Component() {
       </ListDetail>
       <ResizeHandle name="agent-rail" label="resize conversations" min={220} max={() => 340} edge="right"
         column={() => workspace.current?.querySelector('.list-column') ?? null} />
-      {!id && !archived && <AgentThread key={threadId} listError={listError} fullPage />}
+      {!id && !archived && <AgentThread key={threadId} fullPage />}
     </div>
     {!!(approvals.pending.length || approvals.readError || approvals.error) && <aside className="agent-tray" aria-labelledby="agent-tray-title">
       <div className="agent-tray-heading"><h2 id="agent-tray-title">needs approval <span>{approvals.pending.length || ''}</span></h2></div>
