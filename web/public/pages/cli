@@ -1888,7 +1888,7 @@ Font URLs are relative to the CSS file. Do not use remote font URLs or font
 CDNs; the sandbox allows fonts from the pages origin or data: only.
 
 See also: nm-pages guide blocks; nm-pages guide quality""",
-    "blocks": """use the v1 kit's existing blocks
+    "blocks": """use the v1 kit's blocks
 
 Link /_kit/v1/nm-page.css in <head>. Add /_kit/v1/nm-page.js with defer for
 the active contents link and video chapter buttons. Use semantic HTML:
@@ -1923,6 +1923,67 @@ Use <table class="text"> for prose; it aligns left, wraps at word breaks,
 and scrolls on its own if necessary. Give tables captions and scoped headers.
 Put wide numeric tables or figures in a labeled, keyboard-focusable scroll
 region as shown. Size images to fit their container in page CSS.
+
+Use the next examples inside the same <main class="page">. Match the tags
+and nesting shown below.
+
+Use .wide as a direct child of .page. It can grow into the free space on
+wide screens and fills just the reading column on phones. Give inline SVG
+a viewBox and an accessible name. The legend wraps, and labels identify the
+marks without relying on color. Keep role="list" on a styled legend so
+Safari still announces it as a list.
+
+  <figure class="wide">
+    <div class="panel">
+      <svg viewBox="0 0 800 160" role="img" aria-labelledby="checks-title">
+        <title id="checks-title">Two checks passed; one is pending</title>
+        <path fill="var(--accent)" d="M0 0h520v160H0z"/>
+        <path fill="var(--p2)" d="M528 0h272v160H528z"/>
+      </svg>
+      <ul class="legend" role="list" aria-label="Status key">
+        <li><strong>Left:</strong> Passed (2)</li>
+        <li><strong>Right:</strong> Pending (1)</li>
+      </ul>
+    </div>
+    <figcaption>Figure 2. Review checks by status, with one still pending.</figcaption>
+  </figure>
+
+For a wide prose table, focus the actual scroller (the .text table), not
+its outer .wide wrapper. Keep its caption and scoped headers. Use short,
+descriptive link text instead of printing long URLs in narrow cells.
+
+  <div class="wide">
+    <table class="text" tabindex="0" role="table" aria-labelledby="follow-up">
+      <caption id="follow-up">Release follow-up</caption>
+      <thead><tr><th scope="col">Check</th><th scope="col">Next action</th></tr></thead>
+      <tbody><tr><th scope="row">Logs</th><td>Verify the release logs.</td></tr></tbody>
+    </table>
+  </div>
+
+Use .split for comparisons. Each direct child is one item. The grid has
+two columns from 48rem and one below that; source order stays the same.
+
+  <h2>Compare release options</h2>
+  <div class="split">
+    <section><h3>Release now</h3><p>Requires an exception for the pending check.</p></section>
+    <section><h3>Wait for the check</h3><p>Preserves the normal review process.</p></section>
+  </div>
+
+Use .steps on an ordered list that is a direct child of a section. Keep
+its native numbers and name the section with its heading. Use .decision
+on a labeled section for a short outcome and its rationale.
+
+  <section aria-labelledby="next-steps">
+    <h2 id="next-steps">Next steps</h2>
+    <ol class="steps">
+      <li>Read the release logs and record the outcome of the pending check.</li>
+      <li>Ask the reviewer to confirm the outcome before releasing.</li>
+    </ol>
+  </section>
+  <section class="decision" aria-labelledby="release-decision">
+    <h2 id="release-decision">Decision: wait for the final check</h2>
+    <p>Keep the release on hold until the reviewer confirms the logs.</p>
+  </section>
 
 For a video, use native controls, add captions, and give the video an id.
 The kit script connects chapter buttons to the nearest preceding video;
