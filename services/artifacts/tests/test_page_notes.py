@@ -281,7 +281,7 @@ def test_delete(client):
     assert ids(client) == []
 
 
-def test_revoke_deletes_only_that_pages_notes_and_versions_keep_them(client):
+def test_revoke_deletes_only_that_pages_notes_and_versions_keep_them(client, env):
     kept, revoked = page(client), page(client)
     note = add(client, kept)["id"]
     gone = add(client, revoked)["id"]
@@ -295,6 +295,10 @@ def test_revoke_deletes_only_that_pages_notes_and_versions_keep_them(client):
         (note, 1, 4)
     ]
     assert client.patch(f"{_NOTES}/{gone}", json={"resolved": True}).status_code == 404
+    # Every read joins pages, so only a raw count sees rows a revoke left behind.
+    with closing(sqlite3.connect(env / "artifacts" / "artifacts.db")) as db:
+        query = "SELECT count(*) FROM page_notes WHERE page_id = ?"
+        assert db.execute(query, (revoked,)).fetchone() == (0,)
 
 
 def test_list_shows_no_snapshot_token(client):

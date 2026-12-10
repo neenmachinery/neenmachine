@@ -150,6 +150,9 @@ nm-pages restore <page-id> <n> [-m N] # version n becomes current again as a new
 nm-pages delete-version <page-id> <n> # delete one earlier version; the current one stays
 nm-pages list | show <page-id> | delete <page-id>  # delete revokes the page and every version
 nm-pages search <query> [--json]      # text and caption matches, best first
+nm-pages notes [<page-id>] [--open] [--after N] [--json]  # reader notes after note id N, oldest first; exits 4 on reset_required: run again with --after 0
+nm-pages resolve <page-id> <n> [--version V]  # note n resolved, fixed in version V
+nm-pages update <page-id> ./lesson --resolves <n> [--resolves <n>]  # refuses notes of other pages, then resolves them in the new version; exit 1 names any resolve left to run
 ```
 
 writes send `--as NAME` (or `NM_PAGES_AUTHOR`) as `X-Neenmachine-Author`, the version's author; without it the server records the Serve login. `restore` sends the current version it just read as `if_current`, so a restore that races another write fails with 409 instead of making a new version.
