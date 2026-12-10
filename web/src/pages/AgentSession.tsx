@@ -1,0 +1,119 @@
+import { createContext, type ReactNode, useContext, useEffect, useReducer, useRef, useState } from 'react'
+import { useLocation } from 'react-router'
+import { setUrlParams } from '../urlParams'
+import { connectionFailure, type Engine, type EngineStatus, listConversations, readEngine } from './agentApi'
+import { useAgentApprovals } from './useAgentApprovals'
+import { useAgentDelivery, useAgentDrafts } from './useAgentDelivery'
+import { useAgentThread } from './useAgentThread'
+
+const Session = createContext<ReturnType<typeof useSession> | undefined>(undefined)
+
+function useSession(dockOpen: boolean, onPage: boolean) {
+  const { key, search } = useLocation()
+  const params = new URLSearchParams(search)
+  const selected = onPage ? params.get('id') || null : null
+  const [retained, retain] = useState<string | null>(null)
+  if (selected && selected !== retained) retain(selected)
+  // Resume on entry, not when the page dismisses a thread to show its conversation list.
+  const [entry, setEntry] = useState({ onPage, resumeKey: null as string | null })
+  const resumeKey = onPage === entry.onPage ? entry.resumeKey : onPage && !selected && retained ? key : null
+  if (onPage !== entry.onPage) setEntry({ onPage, resumeKey })
+  const resume = onPage && resumeKey === key && !selected ? retained : null
+  const id = onPage ? selected ?? resume : retained
+  useEffect(() => {
+    if (resume) void setUrlParams({ id: resume })
+  }, [resume])
+  const [activated, activate] = useState(false)
+  if (!activated && (onPage || dockOpen)) activate(true)
+  const [version, changed] = useReducer((n: number) => n + 1, 0)
+  const [engine, setEngine] = useState<Engine>()
+  const [statusError, setStatusError] = useState('')
+  const [auto, setAuto] = useState(false)
+  const [hostContext, setHostContext] = useState(false)
+  const [checking, setChecking] = useState(false)
+  const statusRead = useRef<AbortController>(null)
+  const approvals = useAgentApprovals(changed, activated)
+  const drafts = useAgentDrafts()
+
+  function updateStatus({ engine, reason }: EngineStatus) {
+    setEngine(engine)
+    setStatusError(engine === 'ready' ? '' : connectionFailure('status', new Error(reason || `engine ${engine}`)))
+  }
+
+  function check() {
+    statusRead.current?.abort()
+    const ctrl = new AbortController()
+    statusRead.current = ctrl
+    setChecking(true)
+    void readEngine(ctrl.signal).then((next) => {
+      if (ctrl.signal.aborted) return
+      setAuto(next.auto)
+      setHostContext(next.hostContext)
+      updateStatus(next)
+    }, (cause) => {
+      if (ctrl.signal.aborted) return
+      setHostContext(false)
+      setEngine('unavailable')
+      setStatusError(connectionFailure('status', cause))
+    }).finally(() => { if (!ctrl.signal.aborted) setChecking(false) })
+  }
+
+  useEffect(() => {
+    if (!activated) return
+    check()
+    const resume = () => { if (!document.hidden) { check(); changed() } }
+    window.addEventListener('focus', resume)
+    document.addEventListener('visibilitychange', resume)
+    return () => {
+      statusRead.current?.abort()
+      window.removeEventListener('focus', resume)
+      document.removeEventListener('visibilitychange', resume)
+    }
+  }, [activated])
+
+  // Start the dock on the same latest conversation that the inbox would send to.
+  const [inbox, setInbox] = useState<{ loading: boolean; error?: string }>({ loading: true })
+  const [inboxRetry, retryInbox] = useReducer((n: number) => n + 1, 0)
+  useEffect(() => {
+    if (!dockOpen || onPage || id || !inbox.loading && !inbox.error) return
+    const ctrl = new AbortController()
+    setInbox({ loading: true })
+    void listConversations(false, '', ctrl.signal).then((rows) => {
+      if (ctrl.signal.aborted) return
+      if (rows[0]) retain((current) => current ?? rows[0].id)
+      setInbox({ loading: false })
+    }, (cause) => {
+      if (!ctrl.signal.aborted) setInbox({ loading: false, error: connectionFailure('list', cause) })
+    })
+    return () => ctrl.abort()
+  }, [dockOpen, onPage, id, inboxRetry])
+
+  const thread = useAgentThread(id, { engine: updateStatus, approval: approvals.receive, changed,
+    reconnect: () => { check(); approvals.refresh(); changed() } })
+  const ready = engine === 'ready' && (!id || thread.connected)
+  const archived = !!thread.conversation?.archived_at
+  const canWrite = ready && !archived && !thread.running
+  const location = useRef({ onPage, id, browsingArchive: params.get('archived') === 'true' })
+  location.current = { onPage, id, browsingArchive: params.get('archived') === 'true' }
+  const draft = useAgentDelivery(id, drafts, thread.messages, canWrite, (resolved, message) => {
+    changed()
+    if (id === resolved) thread.dispatch({ delivery: message })
+    if (id !== null || location.current.id !== null) return
+    retain(resolved)
+    if (location.current.onPage && !location.current.browsingArchive) void setUrlParams({ id: resolved }, { push: true })
+  }, () => updateStatus({ engine: 'unavailable' }), hostContext, check)
+
+  return { id, version, changed, engine, statusError, auto, hostContext, checking, check, approvals, inbox, retryInbox,
+    thread, draft, ready, archived, canWrite }
+}
+
+export function AgentSession({ children, dockOpen, onPage }: { children: ReactNode; dockOpen: boolean; onPage: boolean }) {
+  const session = useSession(dockOpen, onPage)
+  return <Session.Provider value={session}>{children}</Session.Provider>
+}
+
+export function useAgentSession() {
+  const session = useContext(Session)
+  if (!session) throw new Error('agent session owner missing')
+  return session
+}

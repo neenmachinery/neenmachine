@@ -1,3 +1,4 @@
+import { useAgentContextRef } from '../AgentContextRef'
 import { type ReactNode, type Ref, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { FrameLoading, HtmlFrame } from '../ArtifactPreview'
@@ -54,6 +55,7 @@ export function Component() {
   // `reload page` mounts a new frame: the page loads again from the start.
   const [reloads, setReloads] = useState(0)
   const page = query.data?.find(page => page.id === id) ?? held
+  useAgentContextRef('page', page?.id === id ? id : null, page?.title)
   const pageState = usePageState()
   const { asked, preview, shown, failed, toCurrent } = usePreview(id, page)
   // The page this reader recorded as opened: a reload, a replaced page, or a refetch is the same open.

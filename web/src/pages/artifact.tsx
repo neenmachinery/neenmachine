@@ -1,3 +1,4 @@
+import { useAgentContextRef } from '../AgentContextRef'
 import { SkeletonPage } from '../Skeleton'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { artifactQuery, listingQuery, moveToTrash, useArtifactChange, useArtifactsOnline } from './artifactsQuery'
@@ -179,6 +180,7 @@ export function FolderPicker({ start, run, unavailable }: {
 export function ArtifactView({ artifact, onTrashed, children, trashTrigger }: {
   artifact: Artifact; onTrashed: () => void; children?: ReactNode; trashTrigger?: React.Ref<() => void>
 }) {
+  useAgentContextRef('artifact', artifact.id, artifact.name)
   const [command, setCommand] = useState<'move' | 'publish'>()
   const [trashing, setTrashing] = useState(false)
   const [moving, setMoving] = useState(false)

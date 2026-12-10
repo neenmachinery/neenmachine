@@ -58,6 +58,7 @@ test('a failed list request shows its step and message by the composer and is lo
   const { renderToStaticMarkup } = await import('react-dom/server')
   const { MemoryRouter } = await import('react-router')
   const { AgentThread } = await import('../src/pages/AgentThread')
+  const { AgentSession } = await import('../src/pages/AgentSession')
   // The unchanged base has no formatter; its composer must still reach the markup assertion.
   const api = await import('../src/pages/agentApi')
   const fetch = globalThis.fetch
@@ -69,12 +70,8 @@ test('a failed list request shows its step and message by the composer and is lo
     const listError = await listConversations(false, '', new AbortController().signal).then(
       () => '', (cause) => api.connectionFailure?.('list', cause) ?? cause.message,
     )
-    const html = renderToStaticMarkup(createElement(MemoryRouter, null, createElement(AgentThread, {
-      id: null, engine: 'ready', checking: false, listError, statusError: '',
-      approvals: { pending: [], settled: new Map(), busy: new Set(), error: '', readError: '', refresh() {}, receive() {}, async decide() {} },
-      drafts: { drafts: new Map(), pending: { current: new Set() }, set() {} },
-      check() {}, updateStatus() {}, changed() {}, onFirstSend() {},
-    })))
+    const html = renderToStaticMarkup(createElement(MemoryRouter, null,
+      createElement(AgentSession, { onPage: true, dockOpen: false, children: createElement(AgentThread, { listError }) })))
     expect(html).toMatch(/role="status"><p class="agent-error">list: request failed \(503\)<\/p>.*class="agent-compose"/)
     expect(logs).toEqual([['[agent] list: request failed (503)']])
   } finally {
