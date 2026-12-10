@@ -168,6 +168,7 @@ const glyphs: Record<string, string> = {
   search: 'M7 11.25a4.25 4.25 0 1 0 0-8.5 4.25 4.25 0 0 0 0 8.5ZM10.25 10.25l3 3',
   chevron: 'M6 3.5 10.5 8 6 12.5',
   up: 'M8 13V3M4 7l4-4 4 4',
+  stop: 'M4 4h8v8H4Z',
   upload: 'M8 10.5V2.5M4.5 6 8 2.5 11.5 6M2.5 10.5v3h11v-3',
   terminal: 'M2.25 2.75h11.5v10.5H2.25ZM4.75 6l2 2-2 2M8.5 10.5h3',
   'open-page': 'M7 3H3v10h10V9M8 8l5-5M9 3h4v4',
@@ -185,7 +186,7 @@ export function Glyph({ name }: { name: string }) {
   const d = glyphs[name] ?? glyphs[kindGlyph[name] ?? 'file']
   return (
     <svg className={`glyph file-glyph ${name === 'folder' ? 'folder' : ''}`} viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-      <path d={d} fill="none" stroke="currentColor" strokeWidth={name === 'more' ? 2.25 : 1.5} strokeLinecap="round" strokeLinejoin="round" />
+      <path d={d} fill={name === 'stop' ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth={name === 'more' ? 2.25 : 1.5} strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   )
 }
