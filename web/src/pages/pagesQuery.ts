@@ -1,4 +1,4 @@
-import { focusManager, MutationObserver, onlineManager, queryOptions, useMutation, useMutationState, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { focusManager, MutationObserver, onlineManager, queryOptions, useMutation, useMutationState, useQuery, useQueryClient, type Mutation, type QueryClient, type QueryFunctionContext } from '@tanstack/react-query'
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { isWriteRefusal, UnknownWrite } from '../api'
 import { store, stored } from '../storage'
@@ -6,9 +6,18 @@ import { ArtifactRefusal } from './artifactCommands'
 import { useArtifactsOnline } from './artifactsQuery'
 import { addNote, deleteNote, deleteVersion, listNotes, listPages, listVersions, publishPage, resolveNote, restoreVersion, revokePage, searchPages, setPageState, type NoteAnchor, type PageHit, type PageNote, type PageSource, type PageStateChange, type PublishedPage } from './pagesApi'
 
+export async function readPageLibrary({ client, signal }: QueryFunctionContext) {
+  const library = await listPages(signal)
+  signal.throwIfAborted()
+  // A real list read supersedes settled open failures, even when the response data is unchanged.
+  const mutations = client.getMutationCache()
+  for (const open of mutations.findAll({ status: 'error', predicate: isOpen })) mutations.remove(open)
+  return library
+}
+
 const pages = queryOptions({
   queryKey: ['pages'],
-  queryFn: ({ signal }) => listPages(signal),
+  queryFn: readPageLibrary,
   staleTime: 15_000,
   gcTime: 10 * 60_000,
   retry: false,
@@ -210,6 +219,8 @@ const setPage = (client: QueryClient, id: string, update: (page: PublishedPage) 
 // Every reading-state write (open, done, and any later field) shares one scope, so they reach the server one after
 // another in the order they were made, and their replies land in that order.
 const pageStateScope = 'page-state'
+const isOpen = (mutation: Mutation) => mutation.options.scope?.id === pageStateScope
+  && 'opened' in (mutation.state.variables as { change: PageStateChange }).change
 // Another state write for this page still waits or runs: its reply is newer, so this one must not overwrite the row.
 const laterState = (client: QueryClient, id: string) => client.getMutationCache().findAll({
   status: 'pending', predicate: mutation => mutation.options.scope?.id === pageStateScope
@@ -249,7 +260,7 @@ export function usePageState() {
 // The pages whose newest open record failed (see usePageState).
 export function useUnsavedOpens() {
   const opens = useMutationState({
-    filters: { predicate: mutation => mutation.options.scope?.id === pageStateScope && 'opened' in (mutation.state.variables as { change: PageStateChange }).change },
+    filters: { predicate: isOpen },
     select: mutation => ({ id: (mutation.state.variables as { page: PublishedPage }).page.id, failed: mutation.state.status === 'error' }),
   })
   // In the order they were made: the last one per page wins.

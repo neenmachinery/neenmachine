@@ -11,7 +11,7 @@ doc.documentElement = container
 doc.defaultView = { event: undefined, document: doc, HTMLIFrameElement: class {}, ...listen }
 Object.assign(globalThis, { window: doc.defaultView, IS_REACT_ACT_ENVIRONMENT: true })
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { onLine: true } })
-const { useTextSearch, maxTextQuery, pageWrites } = await import('../src/pages/pagesQuery')
+const { useTextSearch, maxTextQuery, pageWrites, usePages, usePageState, useUnsavedOpens } = await import('../src/pages/pagesQuery')
 
 const page = (id: string, version = 1) => ({
   id, title: id, url: `https://pages.test:10000/p/${id}/`, updated_at: '2026-12-09T00:00:00Z', version, size: 1, file_count: 1,
@@ -160,4 +160,45 @@ test('back to this tab, a saved search answer is read again, however young: anot
     expect(await show('radar', 'radar')).toEqual({ state: 'answer', hits: [] })
     expect(asked).toEqual(['radar', 'radar'])
   } finally { focusManager.setFocused(undefined); close() }
+})
+
+test('a successful pages read clears the unsaved open even when the server saved it before the response failed', async () => {
+  const first = page('kalman')
+  const opened = { ...first, last_opened_at: '2026-12-10T00:00:00Z' }
+  let serverPage: typeof first | typeof opened = first
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    if (url === '/artifacts/api/pages/kalman' && init?.method === 'PATCH') {
+      serverPage = opened
+      throw new TypeError('connection lost after commit')
+    }
+    if (url === '/artifacts/api/pages') return Response.json([serverPage])
+    throw new Error(`unexpected request: ${url}`)
+  }) as typeof fetch
+  const client = new QueryClient()
+  const root = createRoot(container as unknown as Element)
+  let library: ReturnType<typeof usePages>['query']
+  let open: ReturnType<typeof usePageState>['mutateAsync']
+  let unsaved: ReturnType<typeof useUnsavedOpens>
+  function Probe() {
+    library = usePages().query
+    open = usePageState().mutateAsync
+    unsaved = useUnsavedOpens()
+    return null
+  }
+  const turn = () => new Promise(resolve => setTimeout(resolve, 0))
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><Probe /></QueryClientProvider>))
+    await act(async () => { await library.refetch(); await turn() })
+    await act(async () => {
+      await expect(open({ page: first, change: { opened: true } })).rejects.toThrow('connection lost after commit')
+      await turn()
+    })
+    expect(unsaved!.has(first.id)).toBe(true)
+    await act(async () => {
+      const result = await library.refetch({ throwOnError: true })
+      expect(result.data?.[0]?.last_opened_at).toBe(opened.last_opened_at)
+    })
+    await act(turn)
+    expect(unsaved!.has(first.id)).toBe(false) // The Continue tile must no longer say "open not saved".
+  } finally { act(() => root.unmount()); client.clear() }
 })
