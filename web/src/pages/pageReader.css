@@ -96,6 +96,8 @@
 .page-note .page-note-more { justify-self: start; }
 .page-notes-viewing { color: var(--fg); font-size: 12px; }
 .page-note-meta { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.page-note-status { white-space: nowrap; }
+.page-note-status[aria-hidden] { visibility: hidden; }
 .page-note .actions { margin-top: 4px; }
 /* A ghost button's text lines up with the note's text: its padding and border go out to the left. */
 .page-note :is(.actions > .button.ghost:first-child, .page-note-more) { margin-left: -11px; }

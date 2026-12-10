@@ -195,8 +195,7 @@ function Composer({ page, viewing, here, field, caret, autoFocus, online, add }:
 
 // One note: where, what, who and when, and its actions. A row that leaves the list with focus in it reports to `onLeave`;
 // so does one deleted from it, with focus nowhere in particular (Safari's mouse press does not focus a button, and blurs
-// the one that had focus). A resolved note says so in its meta line (a short word, so the actions stay where they are)
-// with its text dimmed; who resolved it, and in which version, comes after the actions, so they do not move when it shows.
+// the one that had focus). The meta line reserves space for the resolved label even when the note is open.
 function Note({ note, online, pending, failure, write, onLeave }: {
   note: ShownNote; online: boolean; pending: boolean; failure?: string; write: (write: NoteWrite) => void; onLeave: (row: HTMLLIElement) => void
 }) {
@@ -213,14 +212,15 @@ function Note({ note, online, pending, failure, write, onLeave }: {
     aria-busy={note.pending || pending || undefined}>
     <p className="page-note-meta">{anchorLine(note)}</p>
     <NoteText body={note.body} />
-    <p className="page-note-meta">{note.pending ? 'saving…' : <>{note.author && <>{note.author} · </>}<Ago iso={note.created_at} />{resolved && ' · resolved'}</>}</p>
+    <p className="page-note-meta">{note.pending ? 'saving…' : <>{note.author && <>{note.author} · </>}<Ago iso={note.created_at} />{' '}
+      <span className="page-note-status" aria-hidden={!resolved || undefined} title={resolved
+        ? `resolved${note.resolved_version !== null ? ` in v${note.resolved_version}` : ''}${note.resolved_by ? ` by ${note.resolved_by}` : ''}`
+        : undefined}>· resolved</span></>}</p>
     {failure && <p className="form-error" role="alert">{failure}</p>}
     {!note.pending && <NoteActions note={note} online={online} pending={pending} write={change => {
       if ('remove' in change) wrote.current = true
       write(change)
     }} />}
-    {resolved && (note.resolved_version !== null || note.resolved_by) && <p className="page-note-meta">
-      resolved{note.resolved_version !== null && ` in v${note.resolved_version}`}{note.resolved_by && ` by ${note.resolved_by}`}</p>}
   </li>
 }
 
