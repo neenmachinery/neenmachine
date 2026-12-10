@@ -59,6 +59,7 @@ const fixtures = {
   '/artifacts/api/trash': { items: trashed, total: trashed.length },
   '/artifacts/api/limits': { max_bytes: 1048576 },
   '/artifacts/api/pages': pages,
+  '/artifacts/api/page-notes': { notes: [], next_after: 0, has_more: false, reset_required: false },
   '/board/api/boards': { items: [], total: 0, limit: 50, offset: 0 },
   '/relay/api/admin/machines': { items: [], next_cursor: null },
   '/relay/api/admin/enrollment-tokens': { items: [], next_cursor: null },

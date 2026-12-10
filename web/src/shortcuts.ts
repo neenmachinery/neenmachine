@@ -35,6 +35,7 @@ export const shortcuts = {
   },
   pages: {
     back: { keys: ['Escape'], what: 'back to pages, in the page reader' },
+    notes: { keys: ['n'], what: 'open or close notes, in the page reader' },
   },
   'image viewer': {
     step: { keys: ['ArrowLeft', 'ArrowRight'], what: 'previous or next image' },

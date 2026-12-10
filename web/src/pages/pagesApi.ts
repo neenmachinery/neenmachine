@@ -53,6 +53,13 @@ export const isProgress = (value: unknown): value is PageProgress => plainObject
   plainObject(value.media) && Object.keys(value.media).length <= maxBridgeMedia &&
   Object.entries(value.media).every(([id, t]) => bridgeId(id) && bridgeTime(t)) && (value.section === null || bridgeId(value.section))
 
+// "4:05", or "1:02:09" from an hour.
+export function clock(seconds: number) {
+  const [h, m, s] = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, Math.floor(seconds % 60)]
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return h ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`
+}
+
 const isSeries = (value: unknown): value is PageSeries => plainObject(value) && exactKeys(value, ['slug', 'title', 'position']) &&
   typeof value.slug === 'string' && typeof value.title === 'string' && Number.isInteger(value.position)
 
@@ -139,4 +146,55 @@ export async function setPageState(page: PublishedPage, change: PageStateChange)
   const result = await mutate('PATCH', `/pages/${encodeURIComponent(page.id)}`, change, { keepalive: true, signal: AbortSignal.timeout(15_000) })
   if (!isPage(result) || result.id !== page.id) throw new Error('unexpected response')
   return result
+}
+
+// A reader note on a page: plain text, written on a version, anchored to the section and video time the reader had
+// (ids the page itself reported). Open until resolved, optionally in the version that fixed it.
+export type PageNote = {
+  id: number; page_id: string; version: number; section: string | null; media: string | null; at: number | null
+  body: string; author: string | null; created_at: string; status: 'open' | 'resolved'
+  resolved_at: string | null; resolved_by: string | null; resolved_version: number | null
+}
+// Where the reader was when the note was written: what `here()` of the bridge gives, each part optional.
+export type NoteAnchor = { section: string | null; media: { id: string; t: number } | null }
+
+const isNote = (note: any): note is PageNote => Number.isInteger(note?.id) && typeof note.page_id === 'string' &&
+  Number.isInteger(note.version) && (note.section === null || bridgeId(note.section)) &&
+  (note.media === null ? note.at === null : bridgeId(note.media) && bridgeTime(note.at)) && typeof note.body === 'string' &&
+  textOrNull(note.author) && typeof note.created_at === 'string' && (note.status === 'open' || note.status === 'resolved') &&
+  textOrNull(note.resolved_at) && textOrNull(note.resolved_by) && countOrNull(note.resolved_version)
+
+const notesPath = '/page-notes'
+const isFeed = (body: any) => Array.isArray(body?.notes) && Number.isInteger(body.next_after) && typeof body.has_more === 'boolean'
+
+// Every note on one page (at most 500, so at most 3 requests), newest first. A malformed row is dropped.
+export async function listNotes(page: string, signal: AbortSignal) {
+  const notes: PageNote[] = []
+  for (let after = 0; ;) {
+    const query = new URLSearchParams({ page, after: String(after), limit: '200' })
+    const feed = await readJson<{ notes: unknown[]; next_after: number; has_more: boolean }>(
+      await fetch(`${api}${notesPath}?${query}`, { signal, cache: 'no-store' }), isFeed)
+    notes.push(...feed.notes.filter(isNote))
+    if (!feed.has_more) return notes.reverse()
+    after = feed.next_after
+  }
+}
+
+async function noteResult(result: Promise<unknown>) {
+  const note = await result
+  if (!isNote(note)) throw new Error('unexpected response')
+  return note
+}
+
+// Written on the page's current version (the server's default).
+export const addNote = (page: string, body: string, anchor: NoteAnchor) => noteResult(mutate('POST', notesPath, {
+  page_id: page, body, ...(anchor.section && { section: anchor.section }), ...(anchor.media && { media: anchor.media.id, at: anchor.media.t }),
+}))
+
+// `page`: a note id that is on another page is refused (409), never changed.
+export const resolveNote = (note: PageNote, resolved: boolean) =>
+  noteResult(mutate('PATCH', `${notesPath}/${note.id}`, { resolved, page: note.page_id }))
+
+export async function deleteNote(note: PageNote) {
+  if (await mutate('DELETE', `${notesPath}/${note.id}`) !== null) throw new Error('deletion not confirmed.')
 }

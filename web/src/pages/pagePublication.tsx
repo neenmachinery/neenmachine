@@ -10,7 +10,7 @@ import { Button, focusLanding, RadioGroup } from '../ui'
 import { ArtifactRefusal } from './artifactCommands'
 import { api, type Crumb } from './artifactsApi'
 import { pageLink, type PageSource, type PublishedPage, type SourceKind } from './pagesApi'
-import { pagesOffline, usePages, usePageWrite } from './pagesQuery'
+import { pagesOffline, usePageNotes, usePages, usePageWrite } from './pagesQuery'
 import { usePublicationDraft } from './publicationDraft'
 import { PublicationFile, PublicationSource } from './publicationSource'
 
@@ -45,10 +45,12 @@ export function RevokePublication({ page, onClose, onRevoked }: {
 }) {
   const { online } = usePages(false)
   const write = usePageWrite()
+  const notes = usePageNotes(page.id).data?.length
   // An unknown result disables revoke; focus moves to what happened (then cancel), not to the page body.
   const errorRef = useFocusWhen<HTMLParagraphElement>(write.error instanceof UnknownWrite)
   return <Dialog open title={`revoke ${page.title}?`} intent="danger" busy={write.isPending} className="publication" onOpenChange={onClose}
-    description="the published link will stop working, and the page is deleted with every version in its history. revocation is irreversible.">
+    description={`the published link will stop working, and the page is deleted with every version in its history${
+      notes === undefined ? ' and its notes' : notes ? `. its ${notes} ${notes === 1 ? 'note is' : 'notes are'} deleted too` : ''}. revocation is irreversible.`}>
     {(cancel, complete) => <form onSubmit={event => {
       event.preventDefault()
       write.mutate({ revoke: page }, { onSuccess: () => complete(onRevoked) })
