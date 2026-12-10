@@ -38,8 +38,7 @@ def _loopback(address: str) -> bool:
 
 # Tailscale Serve terminates HTTPS in its root-owned network extension, which
 # netstat names `io.tailscale.ipn` (process names are cut at 16 characters).
-# It may listen on tailnet or all addresses, but only on the Serve HTTPS ports;
-# any other port held by that name is still an offender.
+# Allow its Serve HTTPS listeners on reserved ports; check mappings separately.
 SERVE_PROCESS = "io.tailscale.ipn"
 SERVE_HTTPS = {GATEWAY_HTTPS, PAGES_HTTPS}
 # One macOS `netstat -anv -p tcp` LISTEN row: local `<host>.<port>`, then the
@@ -62,7 +61,7 @@ def _listen_table() -> str:
 
 
 def exposed_listeners(table: str, ports: set[int]) -> list[str]:
-    """Find non-loopback platform listeners and unexpected Serve ports in netstat."""
+    """Find non-loopback listeners on reserved ports, except Tailscale Serve HTTPS."""
     rows = [row for line in table.splitlines() if (row := _LISTEN_ROW.match(line))]
     if not rows:
         # The gateway always listens, so no rows means netstat output changed.
@@ -71,16 +70,14 @@ def exposed_listeners(table: str, ports: set[int]) -> list[str]:
     for row in rows:
         host, port = row["host"], int(row["port"])
         command, pid = row["command"] or "unknown", row["pid"] or "?"
-        if command == SERVE_PROCESS:
-            if port in SERVE_HTTPS:
-                continue
-            reason = "unexpected Serve port"
-        elif port in ports and host not in {LOOPBACK, "::1"}:
-            reason = "not loopback"
-        else:
+        if (
+            port not in ports
+            or host in {LOOPBACK, "::1"}
+            or (command == SERVE_PROCESS and port in SERVE_HTTPS)
+        ):
             continue
         host = f"[{host}]" if ":" in host else host
-        offenders.append(f"{reason}: pid {pid} {command} {host}:{port}")
+        offenders.append(f"not loopback: pid {pid} {command} {host}:{port}")
     return offenders
 
 
@@ -254,7 +251,7 @@ def doctor(
         report(
             "TCP listeners",
             not offenders,
-            "expected Serve ports and loopback-only neenmachine listeners",
+            "no unexpected non-loopback listeners on reserved ports",
             "; ".join(offenders),
         )
     except ValueError as exc:
