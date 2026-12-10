@@ -10,13 +10,15 @@ from uuid import UUID
 from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
-from nm_core.agent import APPROVALS_ENV, socket_path
+from nm_core.agent import APPROVALS_ENV, DAILY_LIMITS, socket_path
 from nm_core.config import data_dir
 from nm_core.manifest import discover
 from nm_core.web import REPO_ROOT, install_guard
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from . import context
+from .accounts import ACCOUNT_ID
+from .channels import Channels
 from .context import ContextRef
 from .conversations import Conversations
 from .tools import MCP_PATH, Tools
@@ -55,12 +57,52 @@ class PatchConversation(BaseModel):
         return self
 
 
+def _revision(pin):
+    return pin.read_text().strip() if pin.exists() else None
+
+
+class AccountTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    conversation_id: str = Field(min_length=1, max_length=100)
+
+
+class ConfirmAccount(AccountTarget):
+    account: str = Field(pattern=f"^{ACCOUNT_ID}$")
+    confirm: StrictBool
+
+    @model_validator(mode="after")
+    def confirmed(self):
+        if not self.confirm:
+            raise ValueError("Confirmation required.")
+        return self
+
+
+Provider = Literal["claude", "codex"]
+LOGIN = API + "/accounts/login/{provider}"
+
+
+class LoginStart(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    account: str | None = Field(default=None, min_length=1, max_length=140)
+
+
+class LoginCallback(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    callback_url: str = Field(min_length=1, max_length=4096, repr=False)
+
+    @model_validator(mode="after")
+    def byte_limit(self):
+        if len(self.callback_url.encode("utf-8", errors="surrogatepass")) > 4096:
+            raise ValueError("Callback exceeds the limit.")
+        return self
+
+
 @asynccontextmanager
 async def lifespan(app):
     store = await Conversations.open()
-    tools = Tools({m.name: m for m in discover(REPO_ROOT)})
+    tools = Tools({m.name: m for m in await asyncio.to_thread(discover, REPO_ROOT)})
     pin = REPO_ROOT / "zeta.rev"
-    revision = pin.read_text().strip() if pin.exists() else None
+    revision = await asyncio.to_thread(_revision, pin)
     engine = Engine(
         store,
         tools,
@@ -69,6 +111,7 @@ async def lifespan(app):
         os.environ.get("NM_AGENT_PROVIDER", "codex"),
     )
     app.state.engine = engine
+    app.state.channels = Channels(engine)
     task = asyncio.create_task(engine.run())
     relay = asyncio.create_task(tools.relay.maintain())
     try:
@@ -90,6 +133,7 @@ install_guard(
             "NM_LOG_DIR",
             "NM_AGENT_PROVIDER",
             APPROVALS_ENV,
+            *DAILY_LIMITS,
         }
     ),
 )
@@ -106,7 +150,9 @@ async def no_store(request, call_next):
 @app.exception_handler(Problem)
 async def problem(_request, exc):
     return JSONResponse(
-        {"error": exc.code, "detail": exc.detail}, status_code=exc.status
+        {"error": exc.code, "detail": exc.detail, **getattr(exc, "metadata", {})},
+        status_code=exc.status,
+        headers=getattr(exc, "headers", None),
     )
 
 
@@ -127,8 +173,58 @@ async def healthz():
 
 
 @app.get(API + "/status")
-async def status():
-    return app.state.engine.status
+async def status(request: Request):
+    return await app.state.engine.status_for(identity(request))
+
+
+@app.get(API + "/accounts")
+async def account_list():
+    return await app.state.engine.accounts()
+
+
+@app.post(API + "/accounts/switch")
+async def account_switch(body: ConfirmAccount):
+    return await app.state.engine.account_action(
+        "account_switch", body.conversation_id, body.account
+    )
+
+
+@app.post(API + "/accounts/logout")
+async def account_logout(body: ConfirmAccount):
+    return await app.state.engine.account_action(
+        "account_logout", body.conversation_id, body.account
+    )
+
+
+@app.post(API + "/accounts/usage/refresh")
+async def account_refresh(body: AccountTarget):
+    return await app.state.engine.account_action(
+        "account_refresh", body.conversation_id
+    )
+
+
+@app.post(LOGIN, status_code=202)
+async def login_start(provider: Provider, body: LoginStart):
+    return await app.state.engine.login(
+        "login_start", provider, **body.model_dump(exclude_none=True)
+    )
+
+
+@app.get(LOGIN)
+async def login_status(provider: Provider):
+    return await app.state.engine.login("login_status", provider)
+
+
+@app.delete(LOGIN)
+async def login_cancel(provider: Provider):
+    return await app.state.engine.login("login_cancel", provider)
+
+
+@app.post(LOGIN + "/callback", status_code=202)
+async def login_callback(provider: Provider, body: LoginCallback):
+    return await app.state.engine.login(
+        "login_complete", provider, callback_url=body.callback_url
+    )
 
 
 @app.get(API + "/conversations")

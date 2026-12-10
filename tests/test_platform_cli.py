@@ -43,7 +43,6 @@ def fake_serve(monkeypatch, tmp_path):
     for key in ("NM_TAILSCALE", "NM_GATEWAY_PORT", "NM_PAGES_PORT"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("NM_PAGES_ORIGIN", "https://node.example.invalid:10000")
-    monkeypatch.setenv("ACHILLES_HOSTED_APP_PORT", "5261")
     monkeypatch.setattr(
         cli, "discover", lambda _: [Manifest("artifacts", "/artifacts", 8102, tmp_path)]
     )
@@ -62,14 +61,16 @@ def test_expose_and_unexpose_use_only_tailscale_serve(fake_serve, monkeypatch, c
     monkeypatch.setenv("NM_PAGES_PORT", "8181")
 
     # Reset must still be available if the deployment config is incomplete.
-    monkeypatch.delenv("ACHILLES_HOSTED_APP_PORT")
+    monkeypatch.delenv("NM_PAGES_ORIGIN")
     monkeypatch.setattr(sys, "argv", ["nm", "unexpose"])
     assert cli.main() == 0
     output = capsys.readouterr().out
     assert "Host-wide Serve reset removed all mappings together" in output
-    assert "nm expose restores all three" in output
+    assert "bin/nm expose restores both" in output
+    assert "Serve configured on the tailnet: gateway (443), pages (10000)" in output
 
-    monkeypatch.setenv("ACHILLES_HOSTED_APP_PORT", "5261")
+    monkeypatch.setenv("NM_PAGES_ORIGIN", "https://node.example.invalid:10000")
+
     monkeypatch.setattr(sys, "argv", ["nm", "expose"])
     assert cli.main() == 0
     assert fake_serve.call_args_list == [
@@ -80,12 +81,12 @@ def test_expose_and_unexpose_use_only_tailscale_serve(fake_serve, monkeypatch, c
         if port
         else call([exe, "serve", "reset"], check=True)
         for exe, port, target in [
+            (default, None, None),
             (default, 443, 8080),
-            (default, 8443, 5261),
             (default, 10000, 8081),
             (custom, None, None),
+            (custom, None, None),
             (custom, 443, 8180),
-            (custom, 8443, 5261),
             (custom, 10000, 8181),
         ]
     ]
@@ -96,30 +97,17 @@ def test_expose_and_unexpose_use_only_tailscale_serve(fake_serve, monkeypatch, c
     [
         ("NM_GATEWAY_PORT", "2019", "conflicts"),
         ("NM_GATEWAY_PORT", "8102", "artifacts service port conflicts"),
-        ("NM_GATEWAY_PORT", "8443", "Serve hosted Achilles HTTPS"),
         ("NM_PAGES_PORT", "8080", "NM_GATEWAY_PORT"),
         ("NM_PAGES_PORT", "2019", "NM_CADDY_ADMIN_PORT"),
         ("NM_PAGES_PORT", "8102", "artifacts service port conflicts"),
         ("NM_PAGES_PORT", "443", "Serve gateway HTTPS"),
         ("NM_PAGES_PORT", "10000", "Serve pages HTTPS"),
         ("NM_CADDY_ADMIN_PORT", "8102", "artifacts service port conflicts"),
-        ("NM_CADDY_ADMIN_PORT", "8443", "Serve hosted Achilles HTTPS"),
-        ("ACHILLES_HOSTED_APP_PORT", "8080", "NM_GATEWAY_PORT"),
-        ("ACHILLES_HOSTED_APP_PORT", "8081", "NM_PAGES_PORT"),
-        ("ACHILLES_HOSTED_APP_PORT", "2019", "NM_CADDY_ADMIN_PORT"),
-        ("ACHILLES_HOSTED_APP_PORT", "8102", "artifacts service port conflicts"),
-        ("ACHILLES_HOSTED_APP_PORT", "10000", "Serve pages HTTPS"),
-        ("ACHILLES_HOSTED_APP_PORT", "", "set ACHILLES_HOSTED_APP_PORT"),
-        (
-            "ACHILLES_HOSTED_APP_PORT",
-            "http://127.0.0.1:5261",
-            "ACHILLES_HOSTED_APP_PORT",
-        ),
         ("NM_GATEWAY_PORT", "65536", "NM_GATEWAY_PORT"),
         ("NM_CADDY_ADMIN_PORT", "no", "NM_CADDY_ADMIN_PORT"),
         ("NM_PAGES_PORT", "-1", "NM_PAGES_PORT"),
         ("NM_PAGES_ORIGIN", "", "NM_PAGES_ORIGIN"),
-        ("NM_PAGES_ORIGIN", "https://node.example.invalid:8443", "NM_PAGES_ORIGIN"),
+        ("NM_PAGES_ORIGIN", "https://node.example.invalid:8081", "NM_PAGES_ORIGIN"),
     ],
 )
 def test_expose_preflights_every_mapping(
@@ -132,23 +120,28 @@ def test_expose_preflights_every_mapping(
     fake_serve.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    ("port", "name"), [(8443, "hosted Achilles"), (10000, "pages")]
-)
-def test_expose_stops_on_partial_failure(fake_serve, capsys, port, name):
+@pytest.mark.parametrize("failure", ["reset", "--https=443", "--https=10000"])
+def test_expose_stops_on_partial_failure(fake_serve, capsys, failure):
     def run(command, **_):
-        if f"--https={port}" in command:
+        if failure in command:
             raise CalledProcessError(2, command)
 
     fake_serve.side_effect = run
     assert cli.main() == 1
     output = capsys.readouterr()
-    assert f"Serve HTTPS {port} ({name})" in output.err
-    assert "earlier mappings may still be active" in output.err
+    messages = {
+        "reset": "Host-wide Serve reset failed",
+        "--https=443": "Serve HTTPS 443 (gateway)",
+        "--https=10000": "Serve HTTPS 10000 (pages)",
+    }
+    assert messages[failure] in output.err
+    assert "check Serve status before retrying" in output.err
     assert "Serve configured" not in output.out
-    assert [command.args[0][3] for command in fake_serve.call_args_list] == [
-        f"--https={https}" for https in (443, 8443, 10000) if https <= port
-    ]
+    steps = list(messages)
+    assert [
+        args[0][-2] if "--bg" in args[0] else args[0][-1]
+        for args, _ in fake_serve.call_args_list
+    ] == steps[: steps.index(failure) + 1]
 
 
 @pytest.mark.parametrize(
@@ -398,7 +391,6 @@ def test_only_the_deploy_checkout_changes_live_state(
         ),
     )
     monkeypatch.setenv("NM_PAGES_ORIGIN", "https://node.example.invalid:10000")
-    monkeypatch.setenv("ACHILLES_HOSTED_APP_PORT", "5261")
     monkeypatch.setattr(cli, "tool", lambda name: f"/example/{name}")
     monkeypatch.setenv("NM_HOME", str(repo))
     monkeypatch.setenv("NM_DATA_DIR", str(repo / "data"))

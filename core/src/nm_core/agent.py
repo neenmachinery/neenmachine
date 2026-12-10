@@ -15,3 +15,9 @@ def approval_mode():
 
 def socket_path(data):
     return data / "agent" / "s" / "z"
+
+
+DAILY_LIMITS = {
+    "NM_AGENT_DAILY_REQUEST_LIMIT": 200,
+    "NM_AGENT_DAILY_TOKEN_LIMIT": 1_000_000,
+}

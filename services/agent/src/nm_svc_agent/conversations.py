@@ -22,6 +22,14 @@ def key(*parts):
     return hashlib.sha256(":".join(map(str, parts)).encode()).hexdigest()[:32]
 
 
+def insert_conversation(db, id, title):
+    at = now()
+    db.execute(
+        "INSERT INTO conversations(id,title,created_at,updated_at) VALUES (?,?,?,?)",
+        (id, title, at, at),
+    )
+
+
 def message(id, role, text, *, delivery_id=None, state=None, tool=None, context=None):
     return {
         "id": id,
@@ -43,8 +51,9 @@ def context_label(snapshot):
     return None
 
 
-_MESSAGES = """SELECT m.*, mc.snapshot FROM messages m
-    LEFT JOIN message_context mc ON mc.message_id=m.id"""
+_MESSAGES = """SELECT m.*, mc.snapshot, i.channel, i.sender FROM messages m
+    LEFT JOIN message_context mc ON mc.message_id=m.id
+    LEFT JOIN channel_inbound i ON i.delivery_id=m.delivery_id AND i.conversation_id=m.conversation_id"""
 EVENT_BLOCK = 1 << 20
 
 
@@ -75,6 +84,10 @@ class _Database:
                     last_event_id INTEGER NOT NULL DEFAULT 0,
                     active_delivery TEXT, engine_instance TEXT
                 );
+                CREATE TABLE IF NOT EXISTS daily_usage (
+                    day TEXT PRIMARY KEY, requests INTEGER NOT NULL DEFAULT 0,
+                    input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0
+                );
                 CREATE TABLE IF NOT EXISTS messages (
                     id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id),
                     role TEXT NOT NULL, text TEXT NOT NULL, created_at TEXT NOT NULL,
@@ -85,6 +98,19 @@ class _Database:
                     message_id TEXT PRIMARY KEY REFERENCES messages(id), snapshot TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS event_ids (ceiling INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS channel_bindings (
+                    channel TEXT NOT NULL, external_thread TEXT NOT NULL,
+                    conversation_id TEXT NOT NULL UNIQUE REFERENCES conversations(id),
+                    acknowledged_reply TEXT REFERENCES messages(id),
+                    PRIMARY KEY (channel, external_thread)
+                );
+                CREATE TABLE IF NOT EXISTS channel_inbound (
+                    channel TEXT NOT NULL, external_thread TEXT NOT NULL, external_message_id TEXT NOT NULL,
+                    conversation_id TEXT REFERENCES conversations(id), delivery_id TEXT NOT NULL UNIQUE,
+                    sender TEXT NOT NULL, text TEXT NOT NULL, sent_at TEXT NOT NULL, refusal TEXT,
+                    PRIMARY KEY (channel, external_thread, external_message_id)
+                );
+                CREATE INDEX IF NOT EXISTS channel_inbound_order ON channel_inbound(conversation_id, sent_at);
             """)
 
             db.executescript(SCHEMA)
@@ -179,12 +205,9 @@ class _Database:
             ]
 
     def create(self, title):
-        id, at = uuid4().hex, now()
+        id = uuid4().hex
         with closing(connect("agent")) as db, transaction(db, write=True):
-            db.execute(
-                "INSERT INTO conversations(id,title,created_at,updated_at) VALUES (?,?,?,?)",
-                (id, title, at, at),
-            )
+            insert_conversation(db, id, title)
             return self.summary(
                 db.execute(f"{_SUMMARY} WHERE c.id=?", (id,)).fetchone()
             )
@@ -243,6 +266,9 @@ class _Database:
             if value["tool"]
             else None
         )
+        channel, sender = value.pop("channel"), value.pop("sender")
+        if channel is not None:
+            value["source"] = {"channel": channel, "sender": sender}
         snapshot = value.pop("snapshot")
         value["context"] = context_label(json.loads(snapshot)) if snapshot else None
         return value
@@ -271,6 +297,38 @@ class _Database:
                 ).fetchone()[0]
             )
 
+    @staticmethod
+    def daily(day):
+        with closing(connect("agent")) as db:
+            row = db.execute(
+                "SELECT requests,input_tokens,output_tokens FROM daily_usage WHERE day=?",
+                (day,),
+            ).fetchone()
+            return tuple(row) if row else (0, 0, 0)
+
+    @staticmethod
+    def _prune_daily(db):
+        db.execute(
+            "DELETE FROM daily_usage WHERE day < coalesce((SELECT day FROM daily_usage ORDER BY day DESC LIMIT 1 OFFSET 31), '')"
+        )
+
+    def tokens(self, day, input_tokens, output_tokens):
+        with closing(connect("agent")) as db, transaction(db, write=True):
+            db.execute(
+                """INSERT INTO daily_usage(day,input_tokens,output_tokens) VALUES (?,?,?)
+                       ON CONFLICT(day) DO UPDATE SET input_tokens=input_tokens+excluded.input_tokens,
+                       output_tokens=output_tokens+excluded.output_tokens""",
+                (day, input_tokens, output_tokens),
+            )
+            self._prune_daily(db)
+
+    @staticmethod
+    def bind_session(id, session):
+        with closing(connect("agent")) as db, transaction(db, write=True):
+            db.execute(
+                "UPDATE conversations SET zeta_session=? WHERE id=?", (session, id)
+            )
+
     def start(self, id, session, value, instance, snapshot):
         with closing(connect("agent")) as db, transaction(db, write=True):
             db.execute(
@@ -279,6 +337,18 @@ class _Database:
                 (id, value["created_at"], value["created_at"], session),
             )
             self._put(db, id, value)
+            source = db.execute(
+                "SELECT channel,sender FROM channel_inbound WHERE delivery_id=? AND conversation_id=?",
+                (value["delivery_id"], id),
+            ).fetchone()
+            if source:
+                value = value | {"source": dict(source)}
+            db.execute(
+                """INSERT INTO daily_usage(day,requests) VALUES (?,1)
+                       ON CONFLICT(day) DO UPDATE SET requests=requests+1""",
+                (value["created_at"][:10],),
+            )
+            self._prune_daily(db)
             if snapshot:
                 db.execute(
                     "INSERT INTO message_context(message_id,snapshot) VALUES (?,?)",
@@ -354,9 +424,14 @@ class _Database:
                 return self.put(id, value | {"state": "sent"})
         return []
 
-    def idle(self, id, error, notice, rejected):
+    def idle(self, id, error, notice, rejected, engine_rejected):
         frames = []
         with closing(connect("agent")) as db, transaction(db, write=True):
+            if engine_rejected:
+                db.execute(
+                    "UPDATE channel_inbound SET refusal='engine_rejected' WHERE delivery_id=?",
+                    (engine_rejected,),
+                )
             db.execute(
                 "UPDATE conversations SET active_delivery=NULL WHERE id=?", (id,)
             )
@@ -434,6 +509,15 @@ class Conversations:
     async def snapshot(self, message_id):
         return await asyncio.to_thread(self._db.snapshot, message_id)
 
+    async def daily(self, day):
+        return await asyncio.to_thread(self._db.daily, day)
+
+    async def tokens(self, day, *counts):
+        await asyncio.to_thread(self._db.tokens, day, *counts)
+
+    async def bind_session(self, id, session):
+        await asyncio.to_thread(self._db.bind_session, id, session)
+
     async def start(self, id, session, value, instance, snapshot=None):
         await self._project(self._db.start, id, session, value, instance, snapshot)
 
@@ -449,8 +533,10 @@ class Conversations:
     async def confirm(self, delivery):
         await self._project(self._db.confirm, delivery)
 
-    async def idle(self, id, error=None, notice=None, *, rejected=None):
-        await self._project(self._db.idle, id, error, notice, rejected)
+    async def idle(
+        self, id, error=None, notice=None, *, rejected=None, engine_rejected=None
+    ):
+        await self._project(self._db.idle, id, error, notice, rejected, engine_rejected)
 
     async def _project(self, write, *args):
         await self._emit(await asyncio.to_thread(write, *args))

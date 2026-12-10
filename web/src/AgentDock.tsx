@@ -1,7 +1,8 @@
 import { createContext, type ReactNode, useState, useSyncExternalStore } from 'react'
 import { Link } from 'react-router'
 import { Dialog } from './Dialog'
-import { Button, composing, focusLanding, holdsFocus, Icon, IconButton, StateMessage } from './ui'
+import { Button, composing, focusLanding, Glyph, holdsFocus, Icon, IconButton, StateMessage } from './ui'
+import { AgentAccounts } from './pages/AgentAccounts'
 import { useAgentSession, useNewConversation } from './pages/AgentSession'
 import { AgentThread } from './pages/AgentThread'
 
@@ -16,7 +17,7 @@ function subscribe(change: () => void) {
 export const useAgentPanel = () => useSyncExternalStore(subscribe, () => panelQuery().matches)
 
 export function AgentDock({ panel, close, returnFocus }: { panel: boolean; close: () => void; returnFocus: () => HTMLElement | null }) {
-  const { id, retain, inbox, retryInbox } = useAgentSession()
+  const { id, retain, inbox, retryInbox, auto } = useAgentSession()
   const { create, creating, createError } = useNewConversation()
   const [focusId, setFocusId] = useState<string | null>(null)
   const full = id ? `/agent?${new URLSearchParams({ id })}` : '/agent'
@@ -24,9 +25,10 @@ export function AgentDock({ panel, close, returnFocus }: { panel: boolean; close
     : !id && inbox.error ? <StateMessage role="alert" message={inbox.error} action={<Button onClick={retryInbox}>retry list</Button>} />
     : <AgentThread key={id} focusComposer={!!id && id === focusId} />}</>
   const bar = (closeControl: ReactNode) => <div className="agent-dock-bar">
-    {panel && <h2>agent</h2>}
     <Button className="primary" busy={creating} onClick={() => void create((next) => { retain(next); setFocusId(next) })}>new conversation</Button>
-    <Link className="button ghost" to={full} onClick={close}>open agent page</Link>
+    <Link className="icon-button" aria-label="open agent page" title="open agent page" to={full} onClick={close}><Glyph name="open-page" /></Link>
+    {auto && <span className="agent-status">auto-approve</span>}
+    <AgentAccounts compact />
     {closeControl}
   </div>
   if (panel) {
@@ -54,7 +56,7 @@ export function AgentDock({ panel, close, returnFocus }: { panel: boolean; close
     queueMicrotask(() => focusLanding(target))
     return false as const
   }
-  return <Dialog open onOpenChange={close} title="agent" className="agent agent-sheet" closeLabel="close agent dock"
+  return <Dialog open closeIcon={<Icon name="close" />} onOpenChange={close} title="agent" className="agent agent-sheet" closeLabel="close agent dock"
     initialFocus="title" finalFocus={finalFocus}>
     {(cancel) => <>{bar(cancel)}{body}</>}
   </Dialog>
