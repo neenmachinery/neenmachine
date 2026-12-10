@@ -29,7 +29,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       if (url.pathname === '/artifacts/api/files') {
         const folder = url.searchParams.get('folder') || null
         const depth = folders.findIndex(({ id }) => id === folder) + 1
-        const items = folder === file.folder_id ? [file] : []
+        const items = folder === file.folder_id ? [file, { ...file, id: 'other', name: 'other.txt' }] : []
         return route.fulfill({ json: { path: folders.slice(0, depth), folders: folders.filter(({ parent_id }) => parent_id === folder), items, total: items.length } })
       }
       return route.fulfill({ json: { services: [], max_bytes: 1048576 } })
@@ -171,15 +171,18 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
 
     const column = page.getByRole('listbox', { name: 'nested', exact: true })
     const preview = page.getByRole('region', { name: 'preview' }).getByRole('link', { name: 'full page' })
-    for (const [key, focus, expected, lands] of [
+    for (const [key, focus, expected, lands, replaces] of [
       ['Meta+ArrowUp', column, '?folder=parent'],
       ['Meta+ArrowUp', preview, '?folder=parent'],
       ['ArrowLeft', column, '?folder=nested'],
       // NM-212: Escape closes the preview as it closes a list's panel, and focus goes back to the file's column.
       ['Escape', preview, '?folder=nested', column],
+      // NM-216: ↓ in a column replaces the history entry, as in a list, instead of adding one per file.
+      ['ArrowDown', column, '?folder=nested&id=other', column, true],
     ]) {
       await page.goto(`${base}/artifacts?folder=nested&id=sample`)
       await column.getByRole('option', { name: /sample.txt/, selected: true }).waitFor()
+      const entries = await page.evaluate(() => history.length)
       await focus.press(key)
       await page.waitForURL(url => url.search === expected, { timeout: 3000 }).catch(error => {
         if (error.name !== 'TimeoutError') throw error
@@ -188,6 +191,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       assert.equal(new URL(page.url()).search, expected, label)
       // The URL changes a frame before the router redraws the page, so focus may land just after it.
       if (lands) await lands.and(page.locator(':focus')).waitFor({ timeout: 2000 }).catch(() => assert.fail(`${label}: focus on the file's column`))
+      if (replaces) assert.equal(await page.evaluate(() => history.length), entries, `${label}: history length`)
       console.log(`ok ${label}: ${expected}`)
     }
 

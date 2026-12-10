@@ -279,8 +279,11 @@ function Browser() {
     {!q && <p className="muted">{size(items.reduce((bytes, file) => bytes + file.size, 0))} in {items.length === total ? 'this folder' : 'loaded files'}</p>}
     {!q && items.length > 0 && <><h3>recent uploads</h3><ul>{items.slice(0, 3).map((file) => <li key={file.id}>
       <Link to={selectIn(folder, file.id)}>{file.name}</Link></li>)}</ul></>}
-    {/* The keys of the view on screen: Finder columns rename with enter, as in macOS Finder; the list opens with it. */}
-    <p className="muted">open a folder or file with one click. use ↑ and ↓ to browse, {showColumns ? '→ to open a folder, and enter to rename it.' : 'and enter to open.'}</p>
+    {/* The keys that work in the view on screen: Finder columns rename with enter, as in macOS Finder; the list opens
+        with it. A touch screen has no keys to name. */}
+    {!matchMedia('(hover: none)').matches && <p className="muted">open a folder or file with one click. use {new Intl.ListFormat('en').format(showColumns
+      ? ['↑ and ↓ to browse', ...current ? ['← for the parent column'] : [], ...folderCount ? ['→ to open a folder', 'enter to rename a folder'] : [], ...items.length ? ['space for a full preview'] : []]
+      : ['↑ and ↓ to browse', 'enter to open'])}.</p>}
   </aside>
   if (listing === null) return <PageState title="folder not found" page="artifacts" header={<Crumbs path={[]} current="not found" />}
     message="this folder does not exist. it was deleted, or the link is wrong." action={<Link className="button" to="/artifacts">back to artifacts</Link>} />
@@ -288,10 +291,9 @@ function Browser() {
   return (
     <main className="artifacts artifacts-browser" data-detail={!!selected || undefined}>
       <title>{`${current ? current.name : 'artifacts'} · neenmachine`}</title>
-      <PageHeader title={<>
+      <PageHeader beside={!current && <Link className="button ghost artifact-trash" to={trashUrl} aria-label="trash" title="trash"><Glyph name="trash" /><span className="label">trash</span></Link>} title={<>
         {current && <Link className="button artifact-parent" to={folderUrl(path.at(-2)?.id)} state={{ artifactRow: `folder-${current.id}` }} aria-label={`back to ${path.at(-2)?.name ?? 'artifacts'}`}>← back</Link>}
         <Crumbs path={path} />
-        {!current && <Link className="button ghost artifact-trash" to={trashUrl} aria-label="trash" title="trash"><Glyph name="trash" /><span className="label">trash</span></Link>}
         {current && (
           // The key resets the menu when the folder changes: it must not stay open, mid-confirm, on the parent.
           <Menu key={current.id} label={`${current.name} folder actions`} trigger={<button type="button" className="icon-button" aria-label={`${current.name} folder actions`} title={`${current.name} folder actions`}><Glyph name="more" /></button>}>

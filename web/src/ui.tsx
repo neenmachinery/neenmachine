@@ -70,10 +70,12 @@ export function Icon({ name }: { name: IconName }) {
 }
 
 // The page's slim top bar: the title on the left, the page's actions on the right.
-export function PageHeader({ title, focusable, children }: { title: ReactNode; focusable?: boolean; children?: ReactNode }) {
+// `beside` sits after the heading on its line but outside it, so a control there is not part of the heading's name.
+export function PageHeader({ title, beside, focusable, children }: { title: ReactNode; beside?: ReactNode; focusable?: boolean; children?: ReactNode }) {
+  const heading = <h1 tabIndex={focusable ? -1 : undefined}>{title}</h1>
   return (
     <header className="page-header">
-      <h1 tabIndex={focusable ? -1 : undefined}>{title}</h1>
+      {beside ? <div className="page-title">{heading}{beside}</div> : heading}
       {children && <div className="page-actions">{children}</div>}
     </header>
   )
@@ -195,7 +197,7 @@ export function Glyph({ name }: { name: string }) {
 }
 
 // The page's search box, with a search glyph and a `/` hint. `/` focuses it from outside text fields, escape
-// clears it and gives the keys back to the list, and down moves into the results (the list's one tab stop).
+// clears it and keeps focus in it (never on the body), and down moves into the results (the list's one tab stop).
 // `onEscape` takes an Escape first (true when it did), and the field keeps its query and focus.
 export function SearchField({ value, onChange, label, placeholder, onEscape }: { value: string; onChange: (value: string) => void; label: string; placeholder: string; onEscape?: () => boolean }) {
   const input = useRef<HTMLInputElement>(null)
@@ -216,10 +218,8 @@ export function SearchField({ value, onChange, label, placeholder, onEscape }: {
           const row = event.key === 'ArrowDown' && document.querySelector<HTMLElement>('.list-column a[tabindex="0"]')
           if (row) row.focus()
           else if (event.key === 'Escape' && onEscape?.()) { /* handled by the page */ }
-          else if (event.key === 'Escape') {
-            onChange('')
-            event.currentTarget.blur()
-          } else return
+          else if (event.key === 'Escape') onChange('')
+          else return
           event.preventDefault()
         }} />
       {/* The field's one clear control (the native one is hidden): a press keeps focus in the input. */}
