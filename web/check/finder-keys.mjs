@@ -14,6 +14,8 @@ const file = {
 }
 
 const focusFailures = []
+// Files a fulfilled DELETE moved to Trash: the listing leaves them out, as the server would.
+const gone = new Set()
 for (const [engine, type] of Object.entries({ chromium, webkit })) {
   const browser = await type.launch()
   try {
@@ -29,7 +31,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       if (url.pathname === '/artifacts/api/files') {
         const folder = url.searchParams.get('folder') || null
         const depth = folders.findIndex(({ id }) => id === folder) + 1
-        const items = folder === file.folder_id ? [file] : []
+        const items = folder === file.folder_id ? [file, ...['other', 'third'].map(id => ({ ...file, id, name: `${id}.txt` }))].filter(({ id }) => !gone.has(id)) : []
         return route.fulfill({ json: { path: folders.slice(0, depth), folders: folders.filter(({ parent_id }) => parent_id === folder), items, total: items.length } })
       }
       return route.fulfill({ json: { services: [], max_bytes: 1048576 } })
@@ -171,25 +173,107 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
 
     const column = page.getByRole('listbox', { name: 'nested', exact: true })
     const preview = page.getByRole('region', { name: 'preview' }).getByRole('link', { name: 'full page' })
-    for (const [key, focus, expected, lands] of [
+    const searchField = page.getByRole('searchbox').first()
+    for (const [key, focus, expected, lands, replaces] of [
       ['Meta+ArrowUp', column, '?folder=parent'],
       ['Meta+ArrowUp', preview, '?folder=parent'],
       ['ArrowLeft', column, '?folder=nested'],
       // NM-212: Escape closes the preview as it closes a list's panel, and focus goes back to the file's column.
       ['Escape', preview, '?folder=nested', column],
+      // NM-216: Escape in the empty search field gives the keys to the file's column, and the next one closes the preview.
+      ['Escape Escape', searchField, '?folder=nested', column],
+      // NM-216: after a typed query (which clears the selection) and Escape, ↓ in the field gives the keys to the
+      // Finder's column, and the next ↓ selects its first row.
+      ['type Escape ArrowDown ArrowDown', searchField, '?folder=nested&id=sample', column],
+      // NM-216: ↓ in a column replaces the history entry, as in a list, instead of adding one per file.
+      ['ArrowDown', column, '?folder=nested&id=other', column, true],
     ]) {
       await page.goto(`${base}/artifacts?folder=nested&id=sample`)
       await column.getByRole('option', { name: /sample.txt/, selected: true }).waitFor()
-      await focus.press(key)
+      const entries = await page.evaluate(() => history.length)
+      if (focus === searchField && key.startsWith('type')) {
+        await searchField.click()
+        await page.keyboard.type('sample')
+        await page.waitForURL(url => url.searchParams.get('q') === 'sample')
+        await page.keyboard.press('Escape')
+        await page.waitForURL(url => !url.searchParams.has('q'))
+        await page.keyboard.press('ArrowDown')
+        await column.and(page.locator(':focus')).waitFor({ timeout: 2000 }).catch(() => {})
+        assert.equal(await column.evaluate(node => node === document.activeElement || document.activeElement.tagName), true, `${engine} ArrowDown after Escape in the search field: focus on the file's column`)
+        await page.keyboard.press('ArrowDown')
+      } else if (focus === searchField) {
+        await searchField.click()
+        await page.keyboard.press('Escape')
+        await column.and(page.locator(':focus')).waitFor({ timeout: 2000 }).catch(() => {})
+        assert.equal(await column.evaluate(node => node === document.activeElement || document.activeElement.tagName), true, `${engine} Escape in the empty search field: focus on the file's column`)
+        await page.keyboard.press('Escape')
+      } else await focus.press(key)
       await page.waitForURL(url => url.search === expected, { timeout: 3000 }).catch(error => {
         if (error.name !== 'TimeoutError') throw error
       })
-      const label = `${engine} ${key} from ${focus === column ? 'active column' : 'preview'}`
+      const label = `${engine} ${key} from ${focus === column ? 'active column' : focus === searchField ? 'empty search field' : 'preview'}`
       assert.equal(new URL(page.url()).search, expected, label)
       // The URL changes a frame before the router redraws the page, so focus may land just after it.
       if (lands) await lands.and(page.locator(':focus')).waitFor({ timeout: 2000 }).catch(() => assert.fail(`${label}: focus on the file's column`))
+      if (replaces) assert.equal(await page.evaluate(() => history.length), entries, `${label}: history length`)
       console.log(`ok ${label}: ${expected}`)
     }
+
+    // NM-216: after Escape closes the preview, ⌘⌫ moves the ringed (focused, not selected) file to Trash, with undo.
+    const trashed = (route) => {
+      if (route.request().method() !== 'DELETE') return route.fallback()
+      writes.push(`DELETE ${new URL(route.request().url()).pathname}`)
+      return route.fulfill({ json: { id: 'entry', root_type: 'file', root_id: 'sample', name: 'sample.txt', deleted_at: created_at, path: [], folders: 0, files: 1, size: 7 } })
+    }
+    await page.route('**/artifacts/api/files/sample', trashed)
+    await page.goto(`${base}/artifacts?folder=nested&id=sample`)
+    await column.getByRole('option', { name: /sample.txt/, selected: true }).waitFor()
+    await preview.press('Escape')
+    await page.waitForURL(url => url.search === '?folder=nested')
+    await column.and(page.locator(':focus')).waitFor({ timeout: 2000 })
+    await page.keyboard.press('Meta+Backspace')
+    await page.getByRole('button', { name: 'undo', exact: true }).waitFor({ timeout: 3000 }).catch(() => {})
+    assert.deepEqual(writes, ['DELETE /artifacts/api/files/sample'], `${engine}: ⌘⌫ on the ringed row sends one move to Trash`)
+    assert.equal(await page.getByRole('button', { name: 'undo', exact: true }).isVisible(), true, `${engine}: ⌘⌫ on the ringed row offers undo`)
+    writes.length = 0
+    await page.unroute('**/artifacts/api/files/sample', trashed)
+    console.log(`ok ${engine}: ⌘⌫ on the ringed row moves the ringed file to Trash with undo`)
+
+    // NM-216: a held ⌘⌫ (repeated keydowns) moves one file, not the next row that each move makes current.
+    const held = (route) => {
+      if (route.request().method() !== 'DELETE') return route.fallback()
+      const id = new URL(route.request().url()).pathname.split('/').pop()
+      writes.push(`DELETE ${new URL(route.request().url()).pathname}`)
+      gone.add(id)
+      return route.fulfill({ json: { id: `entry-${id}`, root_type: 'file', root_id: id, name: `${id}.txt`, deleted_at: created_at, path: [], folders: 0, files: 1, size: 7 } })
+    }
+    await page.route('**/artifacts/api/files/*', held)
+    for (const row of ['ringed', 'selected']) {
+      gone.clear()
+      await page.goto(`${base}/artifacts?folder=nested&id=sample`)
+      await column.getByRole('option', { name: /sample.txt/, selected: true }).waitFor()
+      if (row === 'ringed') {
+        await preview.press('Escape')
+        await page.waitForURL(url => url.search === '?folder=nested')
+      } else await column.focus()
+      await column.and(page.locator(':focus')).waitFor({ timeout: 2000 })
+      await page.keyboard.down('Meta')
+      await page.keyboard.down('Backspace')
+      await page.getByRole('button', { name: 'undo', exact: true }).waitFor({ timeout: 3000 }).catch(() => {})
+      // After the first move the next row is current: each later keydown of the held key is a repeat.
+      for (let n = 0; n < 6; n += 1) {
+        await page.waitForTimeout(60)
+        await page.keyboard.down('Backspace')
+      }
+      await page.waitForTimeout(500)
+      await page.keyboard.up('Backspace')
+      await page.keyboard.up('Meta')
+      assert.deepEqual(writes, ['DELETE /artifacts/api/files/sample'], `${engine}: a held ⌘⌫ on the ${row} row sends one move to Trash`)
+      writes.length = 0
+      console.log(`ok ${engine}: a held ⌘⌫ on the ${row} row moves one file`)
+    }
+    await page.unroute('**/artifacts/api/files/*', held)
+    gone.clear()
 
     // NM-130: a folder made from the new folder popover takes focus in its Finder column, by keyboard and by mouse.
     await page.route('**/artifacts/api/folders', async (route) => {

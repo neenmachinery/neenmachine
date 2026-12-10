@@ -21,8 +21,8 @@ const scrolls = new Map<string, number>()
 let landing = false
 
 export function Columns({ listing, path, folder, selected, items, preview, more, overview, online, onFolderCommand, onFileTrash, onMove }: {
-  listing: Listing; path: Crumb[]; folder: string; selected: string | null; items: Artifact[]; preview: ReactNode; more: ReactNode; overview: ReactNode; online: boolean;
-  onFolderCommand: (command: FolderCommand) => void; onFileTrash: () => void; onMove: (file: Artifact, to: Folder) => Promise<void>
+  listing: Listing; path: Crumb[]; folder: string; selected: string | null; items: Artifact[]; preview: ReactNode; more: ReactNode; overview: ((ringed: boolean) => ReactNode) | null; online: boolean;
+  onFolderCommand: (command: FolderCommand) => void; onFileTrash: (file: Artifact) => void; onMove: (file: Artifact, to: Folder) => Promise<void>
 }) {
   const navigate = useNavigate()
   const crumbs = [{ id: '', name: 'artifacts' }, ...path]
@@ -36,11 +36,15 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
   const [over, setOver] = useState<string | null>(null)
   const focus = useRef<number | null>(null)
   const last = crumbs.length - 1
-  // Escape closes the preview as it closes a list's panel; focus goes back to the file's column (the last one).
+  // Escape closes the preview as it closes a list's panel; focus goes back to the file's column (the last one), on
+  // the closed file's row, so ↓ and ↑ go on from it. Another file selected, or another folder, drops that row.
   const previewPanel = useRef<HTMLElement>(null)
+  const [closed, setClosed] = useState<{ folder: string; id: string } | null>(null)
+  if (closed && ((selected && selected !== closed.id) || closed.folder !== folder)) setClosed(null)
   useDismissOnEscape(previewPanel, () => {
     if (!file) return false
     focus.current = last
+    setClosed({ folder, id: file })
     void setUrlParams({ id: null })
     return true
   })
@@ -87,22 +91,24 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
   // Each move names the folder path it opens, so the page knows that folder while its listing loads.
   // A file opened while a search is typed keeps the search: the list shows its results with the file open.
   // A folder opened is browsed, as its link would: a search typed elsewhere would only hide its contents.
-  function go(path: Crumb[], level: number, file?: string) {
+  // ↓ and ↑ replace the history entry, as in a list; every other move adds one.
+  function go(path: Crumb[], level: number, file?: string, push = true) {
     focus.current = level
-    void setUrlParams({ folder: path.at(-1)?.id ?? null, id: file ?? null, everywhere: null, ...(!file && { q: null }) }, { push: true, state: { finderPath: path } })
+    void setUrlParams({ folder: path.at(-1)?.id ?? null, id: file ?? null, everywhere: null, ...(!file && { q: null }) }, { push, state: { finderPath: path } })
   }
   const pathTo = (level: number) => path.slice(0, level)
 
-  function open(level: number, row: Row) {
-    if (row.folder) go([...pathTo(level), row.folder], level)
-    else go(pathTo(level), level, row.id)
+  function open(level: number, row: Row, push?: boolean) {
+    if (row.folder) go([...pathTo(level), row.folder], level, undefined, push)
+    else go(pathTo(level), level, row.id, push)
   }
 
-  function keys(event: KeyboardEvent, level: number, rows: Row[], selection: string | null) {
+  function keys(event: KeyboardEvent, level: number, rows: Row[], selection: string | null, focused: string | null) {
     if (event.target !== event.currentTarget || event.defaultPrevented || composing(event) || event.altKey || event.ctrlKey || event.shiftKey) return
     const at = rows.findIndex(({ id }) => id === selection)
-    const row = rows[at]
-    const next = !event.metaKey && listStep(event.key, at, rows.length)
+    // The keys act on the selected row, else on the ringed one (as Enter on a list's focused row).
+    const row = rows[at] ?? rows.find(({ id }) => id === focused)
+    const next = !event.metaKey && listStep(event.key, at >= 0 ? at : rows.findIndex(({ id }) => id === focused), rows.length)
     if (finder.left.keys.includes(event.key) && !event.metaKey) {
       event.preventDefault()
       if (level < last || selected) go(pathTo(level), level > 0 ? level - 1 : 0)
@@ -110,7 +116,7 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
       else if (level > 0) columns.current[level - 1]?.focus()
     } else if (typeof next === 'number') {
       event.preventDefault()
-      if (rows[next] && next !== at) open(level, rows[next])
+      if (rows[next] && next !== at) open(level, rows[next], false)
     } else if (finder.right.keys.includes(event.key) && !event.metaKey && row?.folder) {
       event.preventDefault()
       if (level < last) columns.current[level + 1]?.focus()
@@ -124,8 +130,10 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
       onFolderCommand({ folder: row.folder, mode: 'rename' })
     } else if (online && finder.delete.keys.includes(event.key) && event.metaKey && row) {
       event.preventDefault()
+      // A held ⌘⌫ moves one item: each move selects the next row, so a repeat would trash it too.
+      if (event.repeat) return
       if (row.folder) onFolderCommand({ folder: row.folder, mode: 'trash' })
-      else onFileTrash()
+      else onFileTrash(row.file)
     } else if (event.key === 'Backspace') {
       // The column owns Backspace: WebKit would otherwise go back in history.
       event.preventDefault()
@@ -139,7 +147,8 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
           {crumbs.map(({ id, name }, level) => (
             <Column key={id} folder={id} name={name} revision={listing} current={id === listedFolder ? items : undefined}
               selected={level < last ? `folder-${crumbs[level + 1].id}` : selected} last={level === last} more={level === last ? more : null}
-              columnRef={(node) => { columns.current[level] = node }} onKeyDown={(event, rows, selection) => keys(event, level, rows, selection)}
+              focused={level === last && !selected ? closed?.id ?? null : null}
+              columnRef={(node) => { columns.current[level] = node }} onKeyDown={(event, rows, selection, focused) => keys(event, level, rows, selection, focused)}
               rowProps={(row) => ({
                 onClick: () => { columns.current[level]?.focus(); open(level, row) },
                 draggable: online && !!row.file,
@@ -169,7 +178,7 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
               })} over={over} />
           ))}
         </div>
-        {file ? <section ref={previewPanel} className="finder-preview detail-panel" aria-label="preview"><div className="panel-body">{preview}</div></section> : overview}
+        {file ? <section ref={previewPanel} className="finder-preview detail-panel" aria-label="preview"><div className="panel-body">{preview}</div></section> : overview?.(!!closed && items.some(({ id }) => id === closed.id))}
       </div>
       <nav className="finder-path" aria-label="path">
         {crumbs.map((crumb, level) => (
@@ -186,9 +195,10 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
   )
 }
 
-function Column({ folder, name, current, revision, selected, last, more, columnRef, onKeyDown, rowProps, over }: {
-  folder: string; name: string; current?: Artifact[]; revision: Listing; selected: string | null; last: boolean; more: ReactNode;
-  columnRef: (node: HTMLDivElement | null) => void; onKeyDown: (event: KeyboardEvent, rows: Row[], selected: string | null) => void;
+// `focused` is a row with the column's focus but not selected (the file whose preview Escape closed).
+function Column({ folder, name, current, revision, selected, focused, last, more, columnRef, onKeyDown, rowProps, over }: {
+  folder: string; name: string; current?: Artifact[]; revision: Listing; selected: string | null; focused: string | null; last: boolean; more: ReactNode;
+  columnRef: (node: HTMLDivElement | null) => void; onKeyDown: (event: KeyboardEvent, rows: Row[], selected: string | null, focused: string | null) => void;
   rowProps: (row: Row) => React.HTMLAttributes<HTMLDivElement>; over: string | null
 }) {
   const id = useId()
@@ -198,7 +208,8 @@ function Column({ folder, name, current, revision, selected, last, more, columnR
   const listing = local ? revision : ancestor.data
   const rows = [...(listing?.folders ?? []).map(folderRow), ...(current ?? listing?.items ?? []).map(fileRow)]
   const active = rows.findIndex((row) => row.id === selected)
-  const activeId = active >= 0 ? `${id}-${active}` : undefined
+  const shown = active >= 0 ? active : rows.findIndex((row) => row.id === focused)
+  const activeId = shown >= 0 ? `${id}-${shown}` : undefined
   const box = useRef<HTMLDivElement>(null)
   const { key } = useLocation()
   const pop = useNavigationType() === 'POP'
@@ -231,11 +242,11 @@ function Column({ folder, name, current, revision, selected, last, more, columnR
       <div ref={(node) => { box.current = node; columnRef(node) }} className="finder-rows" data-current={last || undefined} role="listbox" aria-label={name} aria-activedescendant={activeId} tabIndex={0}
         // A key that moves focus here (Tab, an arrow) shows the selected row; a press keeps the rows under the pointer.
         onFocus={(event) => { if (activeId && !landing && event.currentTarget.matches(':focus-visible')) document.getElementById(activeId)?.scrollIntoView({ block: 'nearest', inline: 'nearest' }) }}
-        onKeyDown={(event) => onKeyDown(event, rows, selected)}>
+        onKeyDown={(event) => onKeyDown(event, rows, selected, focused)}>
         {rows.map((row, index) => {
           const name = row.folder ? row.folder.name : row.file.name
           return <div key={row.id} id={`${id}-${index}`} role="option" aria-selected={index === active} title={name}
-            className={`finder-row${over === row.id ? ' drop' : ''}`} {...rowProps(row)}>
+            className={`finder-row${over === row.id ? ' drop' : ''}${index === shown && index !== active ? ' focused' : ''}`} {...rowProps(row)}>
             <Glyph name={row.folder ? 'folder' : row.file.kind} />
             <span className="finder-name">{name}</span>
             {row.folder ? <Glyph name="chevron" /> : <span className="finder-size">{size(row.file.size)}</span>}

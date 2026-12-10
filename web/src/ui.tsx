@@ -70,10 +70,12 @@ export function Icon({ name }: { name: IconName }) {
 }
 
 // The page's slim top bar: the title on the left, the page's actions on the right.
-export function PageHeader({ title, focusable, children }: { title: ReactNode; focusable?: boolean; children?: ReactNode }) {
+// `beside` sits after the heading on its line but outside it, so a control there is not part of the heading's name.
+export function PageHeader({ title, beside, focusable, children }: { title: ReactNode; beside?: ReactNode; focusable?: boolean; children?: ReactNode }) {
+  const heading = <h1 tabIndex={focusable ? -1 : undefined}>{title}</h1>
   return (
     <header className="page-header">
-      <h1 tabIndex={focusable ? -1 : undefined}>{title}</h1>
+      {beside ? <div className="page-title">{heading}{beside}</div> : heading}
       {children && <div className="page-actions">{children}</div>}
     </header>
   )
@@ -194,8 +196,31 @@ export function Glyph({ name }: { name: string }) {
   )
 }
 
-// The page's search box, with a search glyph and a `/` hint. `/` focuses it from outside text fields, escape
-// clears it and gives the keys back to the list, and down moves into the results (the list's one tab stop).
+// Gives the keys back to the page's list: its tab-stop row, else the Finder's current column; with `row`, only a
+// target with a row to land on (↓). Without `row`, a list with no rows takes the keys too (Escape, to close its panel).
+export function focusList(row = false) {
+  const list = document.querySelector<HTMLElement>(`.list-column [tabindex="0"], .finder-rows[data-current]${row ? ':has([role="option"])' : ''}`)
+    ?? (row ? null : document.querySelector<HTMLElement>('.list-column'))
+  list?.focus({ preventScroll: true })
+  return !!list
+}
+
+// The one owner of a search field's keys, for every page. True when it handled the key.
+// - ↓ goes to the list's first row target; with no row (zero results) focus stays in the field. A page whose list
+//   is not a `focusList` target (pages) keeps its own ↓.
+// - Escape: `onEscape` first (the page's own use); else a typed query clears and focus stays in the field; else an
+//   empty field gives the keys to the list, so the next Escape closes its panel; with no list it leaves the field.
+function searchFieldKey(key: string, field: HTMLInputElement, clear: (() => void) | null, onEscape?: () => boolean) {
+  if (key === 'ArrowDown') return focusList(true)
+  if (key !== 'Escape') return false
+  if (onEscape?.()) return true
+  if (clear) clear()
+  else if (!focusList()) field.blur()
+  return true
+}
+
+// The page's search box, with a search glyph and a `/` hint. `/` focuses it from outside text fields; ↓ and Escape
+// are `searchFieldKey`'s.
 // `onEscape` takes an Escape first (true when it did), and the field keeps its query and focus.
 export function SearchField({ value, onChange, label, placeholder, onEscape }: { value: string; onChange: (value: string) => void; label: string; placeholder: string; onEscape?: () => boolean }) {
   const input = useRef<HTMLInputElement>(null)
@@ -213,14 +238,7 @@ export function SearchField({ value, onChange, label, placeholder, onEscape }: {
       <Glyph name="search" />
       <input ref={input} className="input" type="search" aria-label={label} placeholder={placeholder} title={`${label} (${search.keys[0]})`} aria-keyshortcuts={ariaKeys(search)}
         autoComplete="off" spellCheck={false} value={value} onChange={(event) => onChange(event.target.value)} onKeyDown={(event) => {
-          const row = event.key === 'ArrowDown' && document.querySelector<HTMLElement>('.list-column a[tabindex="0"]')
-          if (row) row.focus()
-          else if (event.key === 'Escape' && onEscape?.()) { /* handled by the page */ }
-          else if (event.key === 'Escape') {
-            onChange('')
-            event.currentTarget.blur()
-          } else return
-          event.preventDefault()
+          if (searchFieldKey(event.key, event.currentTarget, value ? () => onChange('') : null, onEscape)) event.preventDefault()
         }} />
       {/* The field's one clear control (the native one is hidden): a press keeps focus in the input. */}
       {value && <IconButton className="search-clear" aria-label="clear search" onPointerDown={(event) => event.preventDefault()}

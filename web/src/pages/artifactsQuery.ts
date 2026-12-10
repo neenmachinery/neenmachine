@@ -386,9 +386,22 @@ async function confirmed<T>(write: Promise<unknown>, valid: (body: unknown) => b
 }
 
 // Server-first: the notice acknowledges at once, then offers undo through the same restore as the Trash view.
-export async function moveToTrash(client: QueryClient, kind: 'file' | 'folder', item: { id: string; name: string },
-  show: (url: string) => void, onTrashed: () => void) {
+// One move to Trash per item at a time: a second caller (⌘⌫, then the preview's menu) joins the first and sees its result.
+const trashing = new Map<string, Promise<void>>()
+
+export function moveToTrash(client: QueryClient, kind: 'file' | 'folder', item: { id: string; name: string },
+  show: (url: string) => void, onTrashed: () => void): Promise<void> {
   const id = `artifact-trash:${item.id}`
+  let run = trashing.get(id)
+  if (!run) {
+    run = moveOnce(client, kind, item, id, show, onTrashed).finally(() => trashing.delete(id))
+    trashing.set(id, run)
+  }
+  return run
+}
+
+async function moveOnce(client: QueryClient, kind: 'file' | 'folder', item: { id: string; name: string }, id: string,
+  show: (url: string) => void, onTrashed: () => void) {
   notice.loading(`moving ${item.name} to trash…`, { id })
   let entry: TrashEntry
   try {

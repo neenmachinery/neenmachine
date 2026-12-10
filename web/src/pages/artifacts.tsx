@@ -12,7 +12,7 @@ import { usePrefetchTextWorker } from '../textWorker'
 import { size } from '../size'
 import { notice } from '../notice'
 import { shortcuts } from '../shortcuts'
-import { Button, CutStart, Glyph, Icon, ignoreHotkey, Menu, PageHeader, PageState, Popover, SearchField, Segmented, useFinderColumns } from '../ui'
+import { Button, CutStart, focusList, Glyph, Icon, ignoreHotkey, Menu, PageHeader, PageState, Popover, SearchField, Segmented, useFinderColumns } from '../ui'
 import { setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
 import { ArtifactHead, Where } from '../ArtifactPreview'
 import { ArtifactView, FolderPicker, useMoveFile } from './artifact'
@@ -149,11 +149,10 @@ function Browser() {
     if (selection.size) setSelection(new Map())
     else {
       setQuery('')
-      document.querySelector<HTMLElement>('.artifact-workspace .list-column')?.focus({ preventScroll: true })
+      focusList()
     }
     return true
   }
-  const fileTrash = useRef<(() => void)>(null)
   const [publishFolder, setPublishFolder] = useState<Crumb>()
   const [folderCommand, setFolderCommand] = useState<FolderCommand | null>(null)
   const focusRow = useRef<string | null>(params.get('id') ?? '')
@@ -174,6 +173,7 @@ function Browser() {
     if (index >= 0) void navigate(folderUrl(path[index - 1]?.id), { replace: true })
     else if (selected === `folder-${target.id}`) removed(selected)
   }).catch(() => {})
+  const trashFile = (file: Artifact) => void moveToTrash(client, 'file', file, (url) => void navigate(url), () => removed(file.id)).catch(() => {})
   const onFolderCommand = (command: FolderCommand) => command.mode === 'trash' ? trashFolder(command.folder) : setFolderCommand(command)
 
   useEffect(() => {
@@ -273,14 +273,20 @@ function Browser() {
     {browser.loadingMore && online && <p className="list-note" role="status">loading more files…</p>}
     <div ref={browser.edge} className="artifact-page-edge" aria-hidden="true" />
   </>
-  const overview = <aside className="artifact-overview" aria-label="folder overview">
+  // The keys that act in the open column. → and enter act only on a current folder row, space on a current file row:
+  // the only current row with the overview shown is the ringed file (`ringed`), so a fresh column names ↑, ↓ and ←.
+  const hints = (ringed: boolean) => showColumns
+    ? [...folderCount + items.length ? ['↑ and ↓ to browse'] : [], ...current ? ['← for the parent column'] : [], ...ringed ? ['space for a full preview'] : []]
+    : ['↑ and ↓ to browse', 'enter to open']
+  const overview = (ringed = false) => <aside className="artifact-overview" aria-label="folder overview">
     <h2>{current?.name ?? 'artifacts'}</h2>
     <p>{count(folderCount, 'folder', 'folders')} · {q ? count(total, 'match', 'matches') : count(total, 'file', 'files')}</p>
     {!q && <p className="muted">{size(items.reduce((bytes, file) => bytes + file.size, 0))} in {items.length === total ? 'this folder' : 'loaded files'}</p>}
     {!q && items.length > 0 && <><h3>recent uploads</h3><ul>{items.slice(0, 3).map((file) => <li key={file.id}>
       <Link to={selectIn(folder, file.id)}>{file.name}</Link></li>)}</ul></>}
-    {/* The keys of the view on screen: Finder columns rename with enter, as in macOS Finder; the list opens with it. */}
-    <p className="muted">open a folder or file with one click. use ↑ and ↓ to browse, {showColumns ? '→ to open a folder, and enter to rename it.' : 'and enter to open.'}</p>
+    {/* The keys that work in the view on screen: Finder columns rename with enter, as in macOS Finder; the list opens
+        with it. A touch screen has no keys to name. */}
+    {!matchMedia('(hover: none)').matches && hints(ringed).length > 0 && <p className="muted">open a folder or file with one click. use {new Intl.ListFormat('en').format(hints(ringed))}.</p>}
   </aside>
   if (listing === null) return <PageState title="folder not found" page="artifacts" header={<Crumbs path={[]} current="not found" />}
     message="this folder does not exist. it was deleted, or the link is wrong." action={<Link className="button" to="/artifacts">back to artifacts</Link>} />
@@ -288,10 +294,9 @@ function Browser() {
   return (
     <main className="artifacts artifacts-browser" data-detail={!!selected || undefined}>
       <title>{`${current ? current.name : 'artifacts'} · neenmachine`}</title>
-      <PageHeader title={<>
+      <PageHeader beside={!current && <Link className="button ghost artifact-trash" to={trashUrl} aria-label="trash" title="trash"><Glyph name="trash" /><span className="label">trash</span></Link>} title={<>
         {current && <Link className="button artifact-parent" to={folderUrl(path.at(-2)?.id)} state={{ artifactRow: `folder-${current.id}` }} aria-label={`back to ${path.at(-2)?.name ?? 'artifacts'}`}>← back</Link>}
         <Crumbs path={path} />
-        {!current && <Link className="button ghost artifact-trash" to={trashUrl} aria-label="trash" title="trash"><Glyph name="trash" /><span className="label">trash</span></Link>}
         {current && (
           // The key resets the menu when the folder changes: it must not stay open, mid-confirm, on the parent.
           <Menu key={current.id} label={`${current.name} folder actions`} trigger={<button type="button" className="icon-button" aria-label={`${current.name} folder actions`} title={`${current.name} folder actions`}><Glyph name="more" /></button>}>
@@ -356,10 +361,10 @@ function Browser() {
       </ul>}
 
       {showColumns && columns ? (
-        <Columns listing={columns.listing} path={path} folder={folder} selected={selected} items={columns.items} more={listing && moreRows} overview={listing && overview} online={online}
-          onFolderCommand={onFolderCommand} onFileTrash={() => fileTrash.current?.()} onMove={dragMove}
+        <Columns listing={columns.listing} path={path} folder={folder} selected={selected} items={columns.items} more={listing && moreRows} overview={listing ? overview : null} online={online}
+          onFolderCommand={onFolderCommand} onFileTrash={trashFile} onMove={dragMove}
           preview={selected && !selected.startsWith('folder-') && (
-            <Panel key={selected} id={selected} item={items.find(({ id }) => id === selected)} trashTrigger={fileTrash}
+            <Panel key={selected} id={selected} item={items.find(({ id }) => id === selected)}
               onTrashed={() => removed(selected)} onGone={() => void refreshListings(client)} />
           )} />
       ) : <div className="artifact-workspace">
@@ -401,7 +406,7 @@ function Browser() {
           </div>}
           {moreRows}
         </ListDetail>
-        {!selected && !selecting && overview}
+        {!selected && !selecting && overview()}
       </div>}
 
       {batch && <Dialog open title={`move ${batch.length} selected`} description="items move one at a time. unsuccessful moves stay selected." busy={batchMoving} onOpenChange={() => setBatch(undefined)}>
@@ -519,8 +524,8 @@ function FolderCommands({ onCommand, disabled }: { disabled: boolean; onCommand:
 
 // The selected file: from the loaded rows, else fetched by id (a reload on a later page, or a shared link).
 // A listed file found deleted (in another tab, with curl) refreshes the list and keeps its name and kind on show.
-function Panel({ id, item, onTrashed, onGone, trashTrigger }: {
-  id: string; item?: Artifact; onTrashed: () => void; onGone: () => void; trashTrigger?: React.Ref<() => void>
+function Panel({ id, item, onTrashed, onGone }: {
+  id: string; item?: Artifact; onTrashed: () => void; onGone: () => void
 }) {
   const query = useQuery(artifactQuery(useQueryClient(), id))
   const artifact = query.data === null ? 'missing' : query.data ?? item ?? (query.isError ? { error: failure(query.error) } : undefined)
@@ -538,7 +543,7 @@ function Panel({ id, item, onTrashed, onGone, trashTrigger }: {
     <>
       <ArtifactHead artifact={artifact} />
       {(artifact.folder_path || artifact.folder_id !== item?.folder_id) && <Where artifact={artifact} />}
-      <ArtifactView artifact={artifact} onTrashed={onTrashed} trashTrigger={trashTrigger}>
+      <ArtifactView artifact={artifact} onTrashed={onTrashed}>
         <Link className="button" to={`/artifacts/${artifact.id}`} viewTransition aria-label="full page" title="full page"><Icon name="page" />full page</Link>
       </ArtifactView>
     </>
