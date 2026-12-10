@@ -3,10 +3,10 @@ import { ListDetail } from '../ListDetail'
 import { Button, Input, PageHeader, StateMessage } from '../ui'
 import { selectRow, setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
 import { ApprovalCard } from './AgentApproval'
-import { AgentRefusal, connectionFailure, type ConversationRow, createConversation, listConversations } from './agentApi'
+import { connectionFailure, type ConversationRow, listConversations } from './agentApi'
 import { AgentThread } from './AgentThread'
 import { AgentTime } from './AgentHeader'
-import { useAgentSession } from './AgentSession'
+import { useAgentSession, useNewConversation } from './AgentSession'
 
 export function Component() {
   const params = useUrlParams()
@@ -17,9 +17,7 @@ export function Component() {
   const { version, changed, engine, statusError, auto, checking, check, approvals, id: threadId } = useAgentSession()
   const [list, setList] = useState<{ archived: boolean; q: string; rows: ConversationRow[] }>()
   const [listError, setListError] = useState('')
-  const [creating, setCreating] = useState(false)
-  const [createError, setCreateError] = useState('')
-  const createPending = useRef(false)
+  const { create, creating, createError } = useNewConversation()
   const selection = useRef({ id, archived })
   selection.current = { id, archived }
 
@@ -33,22 +31,13 @@ export function Component() {
     return () => ctrl.abort()
   }, [archived, q, version])
 
-  async function create() {
-    if (createPending.current) return
+  function startConversation() {
     const from = selection.current
-    createPending.current = true
-    setCreating(true)
-    setCreateError('')
-    try {
-      const row = await createConversation()
-      changed()
+    void create(async (next) => {
       if (selection.current.id === from.id && selection.current.archived === from.archived) {
-        await setUrlParams({ id: row.id, archived: null, tab: null, q: null }, { push: true })
+        await setUrlParams({ id: next, archived: null, tab: null, q: null }, { push: true })
       }
-    } catch (cause) {
-      setCreateError(cause instanceof AgentRefusal ? cause.message : 'creation not confirmed. check the list before retrying.')
-      changed()
-    } finally { createPending.current = false; setCreating(false) }
+    })
   }
 
   const unavailable = engine === 'unavailable' || engine === 'connecting'
@@ -80,7 +69,7 @@ export function Component() {
             {row.running && !row.unavailable && <span>running</span>}{row.unavailable && <span>unavailable</span>}
           </span>
         </div>} panel={() => <AgentThread key={threadId} listError={listError} fullPage />} toolbar={<div className="agent-list-tools">
-          <div className="agent-actions"><Button className="primary" busy={creating} onClick={() => void create()}>new conversation</Button>
+          <div className="agent-actions"><Button className="primary" busy={creating} onClick={startConversation}>new conversation</Button>
             <Button aria-pressed={archived} onClick={() => void setUrlParams({ ...selectRow(params, null), archived: archived ? null : 'true' })}>archived</Button></div>
           <Input type="search" aria-label="search conversations" placeholder="search conversations" maxLength={200}
             value={search} onChange={(event) => setSearch(event.target.value)} />
