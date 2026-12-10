@@ -1,7 +1,7 @@
 import { createContext, type ReactNode, useState, useSyncExternalStore } from 'react'
 import { Link } from 'react-router'
 import { Dialog } from './Dialog'
-import { Button, focusLanding, Icon, IconButton, StateMessage } from './ui'
+import { Button, composing, focusLanding, holdsFocus, Icon, IconButton, StateMessage } from './ui'
 import { useAgentSession, useNewConversation } from './pages/AgentSession'
 import { AgentThread } from './pages/AgentThread'
 
@@ -29,10 +29,23 @@ export function AgentDock({ panel, close, returnFocus }: { panel: boolean; close
     <Link className="button ghost" to={full} onClick={close}>open agent page</Link>
     {closeControl}
   </div>
-  if (panel) return <aside id="agent-dock" className="agent agent-dock" aria-label="agent dock">
-    {bar(<IconButton aria-label="close agent dock" onClick={() => { close(); returnFocus()?.focus() }}><Icon name="close" /></IconButton>)}
-    {body}
-  </aside>
+  if (panel) {
+    const dismiss = () => {
+      close()
+      const opener = returnFocus()
+      if (opener) focusLanding(opener)
+    }
+    return <aside id="agent-dock" className="agent agent-dock" aria-label="agent dock" onKeyDown={(event) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || composing(event) || holdsFocus()) return
+      // React events from a portalled popup can bubble here even though focus is outside the panel.
+      if (!event.currentTarget.contains(event.target as Node)) return
+      event.preventDefault()
+      dismiss()
+    }}>
+      {bar(<IconButton aria-label="close agent dock" onClick={dismiss}><Icon name="close" /></IconButton>)}
+      {body}
+    </aside>
+  }
   const finalFocus = () => {
     const target = returnFocus()
     if (!target) return false as const

@@ -96,9 +96,28 @@ try {
           const trigger = page.locator(touch ? '.agent-preview-trigger' : '.agent-shell-trigger')
           await trigger.waitFor()
           page.on('pageerror', error => console.error(error))
-          if (!touch) await page.keyboard.press(']')
-          else await trigger.tap()
           const dock = touch ? page.getByRole('dialog', { name: 'agent', exact: true }) : page.getByRole('complementary', { name: 'agent dock' })
+          if (touch) await trigger.tap()
+          else {
+            const dockButton = dock.getByRole('button', { name: 'new conversation', exact: true })
+            const opener = page.getByRole('combobox', { name: 'source all sources', exact: true })
+            await trigger.click()
+            assert.equal(await dockButton.evaluate(el => el === document.activeElement), true, 'click-open focuses the desktop dock')
+            await page.keyboard.press('Escape')
+            assert.equal(await dock.count(), 0, 'Escape closes the desktop dock after click-open')
+            assert.equal(await trigger.evaluate(el => el === document.activeElement), true, 'Escape returns focus to the dock button')
+
+            await opener.focus()
+            await page.keyboard.press(']')
+            assert.equal(await dockButton.evaluate(el => el === document.activeElement), true, 'shortcut-open focuses the desktop dock')
+            await dockButton.dispatchEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true })
+            assert.equal(await dock.isVisible(), true, 'Escape during IME composition leaves the desktop dock open')
+            await page.keyboard.press('Escape')
+            assert.equal(await dock.count(), 0, 'Escape closes the desktop dock after shortcut-open')
+            assert.equal(await opener.evaluate(el => el === document.activeElement), true, 'Escape returns focus to the shortcut opener')
+
+            await page.keyboard.press(']')
+          }
           const composer = dock.getByRole('textbox', { name: 'message', exact: true })
           const chip = dock.locator('.agent-context-chip')
           await chip.filter({ hasText: activity.title }).waitFor().catch(async error => { console.error(await page.locator('body').innerText()); throw error })
@@ -200,6 +219,21 @@ try {
           await dock.getByRole('button', { name: 'send', exact: true }).click()
           await dock.getByText('send without capability', { exact: true }).waitFor()
           assert.equal('context' in mock.sends[3], false)
+          if (!touch) {
+            const outside = page.getByRole('combobox', { name: 'source all sources', exact: true })
+            await outside.focus()
+            assert.equal(await outside.evaluate(el => el === document.activeElement), true, 'the desktop dock allows focus outside it')
+            await page.keyboard.press('Escape')
+            assert.equal(await dock.isVisible(), true, 'Escape outside the desktop dock leaves it open')
+
+            await dock.getByRole('button', { name: 'new conversation', exact: true }).focus()
+            await page.keyboard.press(await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta+k' : 'Control+k'))
+            const palette = page.getByRole('combobox', { name: 'page or search text' })
+            await palette.waitFor()
+            await page.keyboard.press('Escape')
+            await palette.waitFor({ state: 'hidden' })
+            assert.equal(await dock.isVisible(), true, 'Escape closes only the command palette')
+          }
           console.log(`pass ${engine.name()} ${width} ${scheme}`)
         } finally { await context.close() }
       }
