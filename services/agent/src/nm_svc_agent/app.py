@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from . import context
 from .accounts import ACCOUNT_ID
+from .channels import Channels
 from .context import ContextRef
 from .conversations import Conversations
 from .tools import MCP_PATH, Tools
@@ -110,6 +111,7 @@ async def lifespan(app):
         os.environ.get("NM_AGENT_PROVIDER", "codex"),
     )
     app.state.engine = engine
+    app.state.channels = Channels(engine)
     task = asyncio.create_task(engine.run())
     relay = asyncio.create_task(tools.relay.maintain())
     try:
