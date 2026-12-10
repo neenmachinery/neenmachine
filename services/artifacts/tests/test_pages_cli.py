@@ -602,10 +602,10 @@ def plain(origin, tmp_path, *args, code=0):
     return proc.stdout, proc.stderr.strip()
 
 
-def add_note(origin, page_id, body):
+def add_note(origin, page_id, body, **anchor):
     req = Request(
         f"{origin}/artifacts/api/page-notes",
-        json.dumps({"page_id": page_id, "body": body}).encode(),
+        json.dumps({"page_id": page_id, "body": body} | anchor).encode(),
         {"Content-Type": "application/json"},
     )
     with urlopen(req, timeout=10) as response:
@@ -615,8 +615,8 @@ def add_note(origin, page_id, body):
 def test_agent_loop_reads_notes_and_update_resolves_them(origin, tmp_path, lesson):
     page = run(origin, tmp_path, "publish", str(lesson))["id"]
     other = run(origin, tmp_path, "publish", str(lesson))["id"]
-    first = add_note(origin, page, "the proof skips a step\nsee line 3")
-    second = add_note(origin, page, "typo")
+    first = add_note(origin, page, "the proof skips a step\nsee line 3\nand 4")
+    second = add_note(origin, page, "typo", section="proof", media="clip", at=72.5)
     stray = add_note(origin, other, "elsewhere")
 
     feed = run(origin, tmp_path, "notes", "--open", "--after", "0", "--json")
@@ -657,8 +657,12 @@ def test_agent_loop_reads_notes_and_update_resolves_them(origin, tmp_path, lesso
 
     lines = plain(origin, tmp_path, "notes", page)[0].splitlines()
     assert lines[1].split() == [
-        str(first), page, "v1", "resolved", "in", "v2", "-", "now", "the", "proof",
-        "skips", "a", "step",
+        str(first), page, "v1", "-", "resolved", "in", "v2", "-", "now", "the", "proof",
+        "skips", "a", "step", "(+2", "lines)",
+    ]  # fmt: skip
+    assert lines[2].split() == [
+        str(second), page, "v1", "#proof", "clip", "@", "01:12", "open", "-", "now",
+        "typo",
     ]  # fmt: skip
     assert lines[-1] == f"next_after {second}"
 
@@ -672,6 +676,18 @@ def test_notes_follows_has_more_and_reports_a_reset(
     feed = cli.notes_feed(origin, None, False, 0)
     assert [n["id"] for n in feed["notes"]] == ids
     assert (feed["next_after"], feed["has_more"]) == (ids[-1], False)
+
+    def stuck(base, method, path, **kwargs):
+        calls.append(path)
+        assert len(calls) < 5, "the feed asked for the same page again and again"
+        return {"notes": [], "next_after": 0, "has_more": True, "reset_required": False}
+
+    calls = []
+    with monkeypatch.context() as patch:
+        patch.setattr(cli, "request", stuck)
+        with pytest.raises(cli.Failure) as failed:
+            cli.notes_feed(origin, None, False, 0)
+    assert (failed.value.exit_code, failed.value.error["code"]) == (6, "stuck_cursor")
 
     reset = run(origin, tmp_path, "notes", "--after", str(ids[-1] + 1), code=4)
     assert (reset["code"], reset["next_after"]) == ("reset_required", 0)
@@ -694,7 +710,8 @@ def test_update_resolves_partial_failure_keeps_the_update_and_names_the_fix(
         return resolve(base, page_id, n, version, author)
 
     monkeypatch.setattr(cli, "resolve_note", deleted_meanwhile)
-    argv = ["nm-pages", "--server", origin, "update", page, str(lesson)]
+    argv = ["nm-pages", "--server", origin, "--as", "math tutor", "update", page]
+    argv.append(str(lesson))
     monkeypatch.setattr(
         sys, "argv", [*argv, "--resolves", str(kept), "--resolves", str(gone)]
     )
@@ -702,7 +719,7 @@ def test_update_resolves_partial_failure_keeps_the_update_and_names_the_fix(
     line = capsys.readouterr().err.splitlines()[-1]  # after the stub warning
     assert line == (
         f"nm-pages: updated {page} to v2, but note {gone} did not resolve (note not found). "
-        f"fix: run 'nm-pages resolve {page} {gone} --version 2'."
+        f"fix: run 'nm-pages --as 'math tutor' resolve {page} {gone} --version 2'."
     )
     assert [v["version"] for v in run(origin, tmp_path, "history", page)] == [2, 1]
     [note] = run(origin, tmp_path, "notes", page)["notes"]
@@ -723,3 +740,48 @@ def test_update_resolves_partial_failure_keeps_the_update_and_names_the_fix(
 def test_note_arguments_are_checked_before_any_request(tmp_path, args):
     failed = run("http://127.0.0.1:9", tmp_path, *args, code=2)
     assert failed["code"] == "usage"
+
+
+def test_update_refuses_a_missing_page_or_note_before_any_change(
+    origin, tmp_path, lesson
+):
+    page = run(origin, tmp_path, "publish", str(lesson))["id"]
+    out, err = plain(
+        origin, tmp_path, "update", "nope", str(lesson), "--resolves", "1", code=3
+    )
+    assert err.splitlines()[-1].startswith(  # after the stub warning
+        "nm-pages: page not found. fix: check the page id;"
+    ), err
+    out, err = plain(
+        origin, tmp_path, "update", page, str(lesson), "--resolves", "999", code=3
+    )
+    assert err.splitlines()[-1] == (
+        f"nm-pages: note 999 not found. fix: run 'nm-pages notes {page}' "
+        "for its note ids and versions."
+    )
+    assert len(run(origin, tmp_path, "history", page)) == 1
+
+
+def test_resolve_sends_the_page_so_another_pages_note_stays_open(
+    origin, tmp_path, lesson
+):
+    page = run(origin, tmp_path, "publish", str(lesson))["id"]
+    other = run(origin, tmp_path, "publish", str(lesson))["id"]
+    note = add_note(origin, other, "elsewhere")
+    failed = run(origin, tmp_path, "resolve", page, str(note), code=4)
+    assert failed["detail"] == f"note {note} is on another page"
+    [kept] = run(origin, tmp_path, "notes", other)["notes"]
+    assert kept["status"] == "open"
+
+
+def test_update_resolves_prints_the_version_the_server_keeps(origin, tmp_path, lesson):
+    page = run(origin, tmp_path, "publish", str(lesson))["id"]
+    note = add_note(origin, page, "typo")
+    run(origin, tmp_path, "resolve", page, str(note), "--version", "1")
+    out, _ = plain(
+        origin, tmp_path, "update", page, str(lesson), "--resolves", str(note)
+    )
+    [kept] = run(origin, tmp_path, "notes", page)["notes"]
+    assert (
+        out.splitlines()[-1] == f"resolved note {note} in v{kept['resolved_version']}"
+    )
