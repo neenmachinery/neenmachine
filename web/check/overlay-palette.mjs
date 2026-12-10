@@ -3,7 +3,8 @@
 // dismiss layer's tap: a press on it, and the click that follows (WebKit's touch adjustment can send that click to the
 // nearest option), closes the list and never picks an option; a press on it with no click does not eat the next click.
 // Then a held Escape (keydown, repeats, keyup) on a nested layer closes only the top one, with focus on its opener; the
-// next press closes the layer below (NM-207).
+// next press closes the layer below (NM-207). With no layer open at the start, a held Escape acts once: on a new-ticket
+// draft it opens "leave this draft?" once and never closes it, and in the phone artifact viewer it takes one step back (NM-211).
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { chromium, webkit } from 'playwright'
@@ -16,6 +17,8 @@ const project = { id: '1'.repeat(32), key: 'ZETA', name: 'overlay', description:
   created_by: { name: 'overlay', login: null }, updated_by: { name: 'overlay', login: null } }
 const ticket = { id: '2'.repeat(32), key: 'ZETA-1', number: 1, title: 'overlay ticket', status: 'todo', priority: 'none', labels: [],
   comment_count: 0, version: 1, created_at: now, updated_at: now, project: { id: project.id, key: project.key, name: project.name }, arc: null }
+const file = { id: '3'.repeat(32), name: 'overlay.bin', kind: 'other', mime: 'application/octet-stream', size: 1, sha256: '0'.repeat(64),
+  created_at: now, folder_id: null, raw_url: '/artifacts/api/files/raw', download_url: '/artifacts/api/files/raw' }
 const fixtures = {
   '/agent/api/status': { engine: 'ready', host_context: false },
   '/agent/api/approvals': { approvals: [] },
@@ -29,7 +32,8 @@ const fixtures = {
   },
   '/activity/api/events': { next: null, events: [{ id: 1, source: 'neenmachine', kind: 'service_up', title: 'overlay event', url: null, scope: null, actor: null, occurred_at: now }] },
   '/activity/api/events/1/detail': { detail: null, error: null },
-  '/artifacts/api/files': { folders: [], path: [], items: [], total: 0 },
+  '/artifacts/api/files': { folders: [], path: [], items: [file], total: 1 },
+  [`/artifacts/api/files/${file.id}`]: file,
   '/artifacts/api/limits': { max_bytes: 2_000_000 },
   '/artifacts/api/pages': [{ id: 'overlay', title: 'overlay page', url: 'https://pages.invalid/p/overlay/', updated_at: now, version: 1, size: 1,
     file_count: 1, subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null,
@@ -119,7 +123,8 @@ try {
         results.push({ case: `${engine.name()} 1440`, overlay: 'Select dismiss layer', rule, actual, ok: actual === 'ok' })
         await context.close()
       }
-      for (const [width, overlay, run] of [[1440, 'delete confirm over page history', heldOverHistory], [390, 'Select over phone filters sheet', heldOverFilters]]) {
+      for (const [width, overlay, run] of [[1440, 'delete confirm over page history', heldOverHistory], [390, 'Select over phone filters sheet', heldOverFilters],
+        [1440, 'no layer: new-ticket draft', heldOnDraft], [390, 'no layer: artifact viewer', heldInViewer]]) {
         const context = await browser.newContext({ viewport: { width, height: 900 }, hasTouch: width < 700, serviceWorkers: 'block' })
         context.setDefaultTimeout(5000)
         await context.route('**/api/**', (route) => {
@@ -275,6 +280,58 @@ async function heldEscape(page, lower, upperOpener, lowerOpener) {
   if (problems.length) return problems.join('; ')
   const failure = await escapeOverlay(page, lower, lowerOpener)
   return failure ? `second press: ${failure}` : 'ok'
+}
+
+// Escape down, four repeats, up. Returns a problem when the page did not get the four repeats.
+async function holdEscape(page) {
+  await page.evaluate(() => {
+    window.repeats = 0
+    window.addEventListener('keydown', (event) => { if (event.key === 'Escape' && event.repeat) window.repeats++ }, true)
+  })
+  await page.keyboard.down('Escape')
+  for (let repeat = 0; repeat < 4; repeat++) {
+    await page.waitForTimeout(80)
+    await page.keyboard.down('Escape')
+  }
+  await page.keyboard.up('Escape')
+  await page.waitForTimeout(400)
+  const repeats = await page.evaluate(() => window.repeats)
+  return repeats < 4 ? [`${repeats} repeat keydowns sent, not 4`] : []
+}
+
+// A typed new-ticket draft: one press asks "leave this draft?"; a held press asks once, and no repeat answers it.
+async function heldOnDraft(page) {
+  await page.goto(base + '/tasks')
+  await button('new ticket')(page).click()
+  await page.locator('#ticket-title').fill('draft')
+  // Each time the dialog opens or closes, as it happens: a repeat that closes it and the next that opens it again.
+  await page.evaluate(() => {
+    window.flips = []
+    let open = false
+    new MutationObserver(() => {
+      const now = !!document.querySelector('.tasks-draft-leave[data-open]')
+      if (now === open) return
+      open = now
+      window.flips.push(open ? 'open' : 'closed')
+    }).observe(document.body, { subtree: true, childList: true, attributes: true })
+  })
+  const problems = await holdEscape(page)
+  const flips = await page.evaluate(() => window.flips.join(', '))
+  if (flips !== 'open') problems.push(`"leave this draft?" ${flips || 'never opened'}, not opened once`)
+  const keep = page.getByRole('dialog', { name: 'leave this draft?' }).getByRole('button', { name: 'keep editing' })
+  if (!await keep.isVisible()) problems.push('"leave this draft?" is not open after the hold')
+  else if (!(await keep.evaluate((node) => node === document.activeElement))) problems.push(`focus on ${await active(page)}, not keep editing`)
+  return problems.join('; ') || 'ok'
+}
+
+// The phone artifact viewer: one press goes back to the file's folder with the file selected; a held press goes there too.
+async function heldInViewer(page) {
+  await page.goto(`${base}/artifacts/${file.id}`)
+  await page.locator('.artifact-name').waitFor()
+  const problems = await holdEscape(page)
+  const url = new URL(page.url())
+  if (url.pathname + url.search !== `/artifacts?id=${file.id}`) problems.push(`at ${url.pathname + url.search}, not /artifacts?id=${file.id}`)
+  return problems.join('; ') || 'ok'
 }
 
 // A tap a few px below the open list: nothing of it may reach the list, and no option is picked.

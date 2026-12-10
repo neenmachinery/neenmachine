@@ -16,6 +16,8 @@
 //   the first keydown only (a held Enter on continue would otherwise publish from the name field once the window ends).
 //   Once a key press acted, its repeats do nothing anywhere until its keyup: the write can move focus to another control
 //   (save view gives it back to the view menu's trigger), and the repeats would press it.
+//   Escape acts on its keydown (closes a dialog, list or menu, asks to leave a draft, goes back), so its repeats never
+//   act, anywhere: each would act again on what the press revealed (the layer below, the next step back, NM-207, NM-211).
 // - a failed write ends the double press: once the button that acted is no longer busy (`aria-disabled`) and the page
 //   shows an error (an alert, or an error notice), its next press is a retry and acts. A write that succeeded keeps the
 //   window. Another write button at the same spot stays in the window.
@@ -118,6 +120,10 @@ const onCancel = () => { down = undefined }
 // Enter activates a button, and submits a form from its fields, on keydown. Space activates on keyup, so its repeats
 // never press a guarded button.
 function onKey(event: KeyboardEvent) {
+  if (event.key === 'Escape' && event.repeat) {
+    event.preventDefault()
+    event.stopPropagation()
+  }
   if (event.key !== 'Enter' && event.key !== ' ') return
   if (!event.repeat) {
     keyDown = lastKey = event.key
