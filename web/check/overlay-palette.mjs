@@ -2,6 +2,8 @@
 // One table of ⌘K over each open overlay, in Chromium and WebKit, desktop and phone where the overlay exists. Then the
 // dismiss layer's tap: a press on it, and the click that follows (WebKit's touch adjustment can send that click to the
 // nearest option), closes the list and never picks an option; a press on it with no click does not eat the next click.
+// Then a held Escape (keydown, repeats, keyup) on a nested layer closes only the top one, with focus on its opener; the
+// next press closes the layer below (NM-207).
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { chromium, webkit } from 'playwright'
@@ -32,6 +34,8 @@ const fixtures = {
   '/artifacts/api/pages': [{ id: 'overlay', title: 'overlay page', url: 'https://pages.invalid/p/overlay/', updated_at: now, version: 1, size: 1,
     file_count: 1, subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null,
     cover_url: null, last_opened_at: now, done_at: null, progress: null, series: null }],
+  '/artifacts/api/pages/overlay/versions': [2, 1].map((version) => ({ version, current: version === 2, note: null, published_by: null,
+    created_at: now, size: 1, file_count: 1, title: 'overlay page', restored_from: null })),
   '/artifacts/api/page-notes': { notes: [], next_after: 0, has_more: false, reset_required: false },
   '/tasks/api/projects': { ...empty, items: [project], total: 1 },
   '/tasks/api/tickets': { items: [ticket], next_cursor: null, has_more: false },
@@ -115,6 +119,17 @@ try {
         results.push({ case: `${engine.name()} 1440`, overlay: 'Select dismiss layer', rule, actual, ok: actual === 'ok' })
         await context.close()
       }
+      for (const [width, overlay, run] of [[1440, 'delete confirm over page history', heldOverHistory], [390, 'Select over phone filters sheet', heldOverFilters]]) {
+        const context = await browser.newContext({ viewport: { width, height: 900 }, hasTouch: width < 700, serviceWorkers: 'block' })
+        context.setDefaultTimeout(5000)
+        await context.route('**/api/**', (route) => {
+          if (route.request().method() !== 'GET') return route.abort()
+          return route.fulfill({ json: fixtures[new URL(route.request().url()).pathname] ?? empty })
+        })
+        const actual = await run(await context.newPage()).catch((error) => `error: ${error.message.split('\n')[0]}`)
+        results.push({ case: `${engine.name()} ${width}`, overlay, rule: 'held Escape', actual, ok: actual === 'ok' })
+        await context.close()
+      }
     } finally {
       await browser.close()
     }
@@ -123,7 +138,7 @@ try {
   console.table(results)
   await server.close()
 }
-assert.deepEqual(results.filter(({ ok }) => !ok), [], '⌘K over an open overlay follows its rule')
+assert.deepEqual(results.filter(({ ok }) => !ok), [], 'each open overlay follows its rule: ⌘K, Escape, a held Escape')
 
 async function check(page, { rule, path, opener, overlay }) {
   await page.goto(base + path)
@@ -205,6 +220,61 @@ async function escapeOverlay(page, overlay, trigger) {
   if (await overlay.isVisible()) problems.push('overlay open after one Escape')
   if (!(await trigger.evaluate((node) => node === document.activeElement))) problems.push(`focus on ${await active(page)}, not the opener`)
   return problems.join('; ')
+}
+
+// Open layers: dialogs, sheets and open lists.
+function layers(page) {
+  return page.locator('.dialog[data-open], .choice-popup[data-open]').count()
+}
+
+// The delete confirm over page history (two dialogs).
+async function heldOverHistory(page) {
+  await page.goto(base + '/pages/overlay')
+  const actions = page.getByRole('button', { name: 'page actions' })
+  await actions.click()
+  await page.getByRole('menuitem', { name: 'history…' }).click()
+  const history = page.getByRole('dialog', { name: 'history of overlay page' })
+  const remove = history.getByRole('button', { name: 'delete version 1…' })
+  await remove.click()
+  await page.getByRole('dialog', { name: 'delete version 1?' }).waitFor()
+  return heldEscape(page, history, remove, actions)
+}
+
+// The project Select over the phone filters sheet (a popup over a modal).
+async function heldOverFilters(page) {
+  await page.goto(base + '/tasks')
+  const filters = page.getByRole('button', { name: /^filters/ })
+  await filters.click()
+  const sheet = page.locator('.dialog[data-open]')
+  const select = sheet.getByRole('combobox').first()
+  await select.click()
+  await page.locator('.choice-popup[data-open] [role=listbox]').waitFor()
+  return heldEscape(page, sheet, select, filters)
+}
+
+// Escape down, four repeats, up: only the top layer closes, and focus is on its opener. Then one press closes `lower`.
+async function heldEscape(page, lower, upperOpener, lowerOpener) {
+  await page.evaluate(() => {
+    window.repeats = 0
+    window.addEventListener('keydown', (event) => { if (event.key === 'Escape' && event.repeat) window.repeats++ }, true)
+  })
+  await page.keyboard.down('Escape')
+  for (let repeat = 0; repeat < 4; repeat++) {
+    await page.waitForTimeout(80)
+    await page.keyboard.down('Escape')
+  }
+  await page.keyboard.up('Escape')
+  await page.waitForTimeout(400)
+  const problems = []
+  const repeats = await page.evaluate(() => window.repeats)
+  if (repeats < 4) problems.push(`${repeats} repeat keydowns sent, not 4`)
+  const open = await layers(page)
+  if (open !== 1) problems.push(`${open} layers open after a held Escape, not 1`)
+  if (!await lower.isVisible()) problems.push('the lower layer closed')
+  else if (!(await upperOpener.evaluate((node) => node === document.activeElement))) problems.push(`focus on ${await active(page)}, not the top layer's opener`)
+  if (problems.length) return problems.join('; ')
+  const failure = await escapeOverlay(page, lower, lowerOpener)
+  return failure ? `second press: ${failure}` : 'ok'
 }
 
 // A tap a few px below the open list: nothing of it may reach the list, and no option is picked.

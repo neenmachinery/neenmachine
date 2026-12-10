@@ -9,7 +9,7 @@ import { lazyRoute } from './intentPrefetch'
 import { attachRouter } from './urlParams'
 import { type Shape, SkeletonPage } from './Skeleton'
 import { shortcuts } from './shortcuts'
-import { type IconName, PageState, watchInputKind } from './ui'
+import { type IconName, oneLayerPerEscape, PageState, watchInputKind } from './ui'
 import './style.css'
 import './primitives.css'
 
@@ -155,6 +155,7 @@ function NotFound() {
 }
 
 watchInputKind()
+oneLayerPerEscape()
 createRoot(document.getElementById('root')!).render(
   <QueryClientProvider client={queryClient}><RouterProvider router={router} /></QueryClientProvider>,
 )
