@@ -25,9 +25,9 @@ afterEach(() => cleanups.splice(0).forEach(cleanup => cleanup()))
 type On = 'a' | 'b'
 type Step = {
   down?: On | 'elsewhere'; up?: boolean; click?: On | 'elsewhere'; enter?: On | 'field' | 'opener'; repeat?: boolean; keyup?: boolean
-  contextmenu?: boolean; at: number; x?: number; detail?: number; disable?: boolean; enable?: boolean; settle?: On; fail?: boolean
+  contextmenu?: boolean; at: number; x?: number; pointer?: string; detail?: number; disable?: boolean; enable?: boolean; settle?: On; fail?: boolean
 }
-const press = (on: On, at: number, x = 0): Step => ({ down: on, up: true, click: on, at, x })
+const press = (on: On, at: number, x = 0, pointer = 'mouse'): Step => ({ down: on, up: true, click: on, at, x, pointer })
 const key = (on: On, at: number): Step => ({ click: on, at, detail: 0 })
 const enter = (on: On | 'field' | 'opener', at: number, repeat = false): Step => ({ enter: on, repeat, at })
 // A held Enter: the first keydown, then repeats from 500 ms every 30 ms to 1 s.
@@ -51,7 +51,7 @@ function acts(steps: Step[]) {
     const timeStamp = clock + step.at
     const noop = () => {}
     if (step.keyup) dispatch('keyup', { target: targets.opener, key: 'Enter', timeStamp })
-    if (step.down) dispatch('pointerdown', { target: targets[step.down], timeStamp, clientX: step.x ?? 0, clientY: 0, preventDefault: noop, stopPropagation: noop })
+    if (step.down) dispatch('pointerdown', { target: targets[step.down], timeStamp, clientX: step.x ?? 0, clientY: 0, pointerType: step.pointer ?? 'mouse', preventDefault: noop, stopPropagation: noop })
     if (step.contextmenu) dispatch('contextmenu', { target: targets[step.down ?? 'elsewhere'], timeStamp })
     if (step.up) dispatch('pointerup', { target: targets[step.down ?? 'elsewhere'], timeStamp })
     let clicked = step.click && targets[step.click]
@@ -88,6 +88,10 @@ test.each<[string, Step[], number]>([
   ['two write buttons at different spots, 250 ms apart', [press('a', 1000, 0), press('b', 1250, 40)], 2],
   ['two write buttons at different spots, 400 ms apart', [press('a', 1000, 0), press('b', 1400, 40)], 2],
   ['three presses on two write buttons at different spots, 300 ms apart', [press('a', 1000, 0), press('b', 1300, 40), press('a', 1600, 0)], 3],
+  // A finger's double tap lands apart: after row a left, its second tap 15 px off hits row b (board trash, notes).
+  ['touch: a second tap 15 px off on another button after the first row left', [press('a', 1000, 0, 'touch'), { settle: 'a', at: 1100 }, press('b', 1200, 15, 'touch')], 1],
+  ['mouse: a press 15 px off on another button 200 ms later', [press('a', 1000, 0), press('b', 1200, 15)], 2],
+  ['touch: a tap 40 px off on another button 200 ms later', [press('a', 1000, 0, 'touch'), press('b', 1200, 40, 'touch')], 2],
   ['a press that starts elsewhere', [{ down: 'elsewhere', click: 'a', at: 1000 }], 0],
   ['a press elsewhere between two presses', [press('a', 1000), { down: 'elsewhere', at: 1100 }, press('a', 1200)], 2],
   ['a press on the disabled button, then on the enabled one', [{ ...press('a', 1000), disable: true }, { ...press('a', 1100), enable: true }], 1],

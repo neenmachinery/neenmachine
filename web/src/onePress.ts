@@ -23,16 +23,17 @@
 // `isSecondPress` tells a dialog that a press outside it is the second half of a double press (on its opener, or inside
 // it when the first press shrank it: the same spot), so the dialog stays open.
 // A double press is two presses within the platform's default double-click time (500 ms on macOS and Windows), at most
-// `spot` px apart unless on the same target. The checks in check/*.mjs that press twice mirror this value.
+// `spot` px apart unless on the same target. The checks in check/*.mjs that press twice mirror the mouse value.
 const doublePress = 500
-const spot = 8
+// A mouse or pen does not move between the halves; a finger's two taps land apart. Touch stays under the 44 px row pitch.
+const spot = (pointer?: string) => pointer === 'touch' ? 24 : 8
 
 // A press: when it began (pointerdown, or a key's click), on what, and where (a key press has no spot).
-type Press = { at: number; on: EventTarget | null; x?: number; y?: number }
+type Press = { at: number; on: EventTarget | null; x?: number; y?: number; pointer?: string }
 // Whether `event` is the second half of a double press that began with `first`.
 const doubles = (first: Press | undefined, event: Event, on: EventTarget | null) => !!first && event.timeStamp - first.at < doublePress
   && (first.on === on || first.x !== undefined && first.y !== undefined
-    && Math.hypot((event as PointerEvent).clientX - first.x, (event as PointerEvent).clientY - first.y) <= spot)
+    && Math.hypot((event as PointerEvent).clientX - first.x, (event as PointerEvent).clientY - first.y) <= spot(first.pointer))
 
 const guards = new Set<Element>()
 // The last key press that acted, and which key; the press that began the current double press: the pointerdown of the
@@ -47,8 +48,9 @@ let keyDown: string | undefined
 let held: string | undefined
 let lastKey: string | undefined
 // The pointerdown since the last click: on which guarded button (null: elsewhere), whether it may act, whether it is the
-// second half of a double press with the pointerdown before it, and the press it begins. A pointerdown whose click never came (a drag released off the
-// window) stops counting `doublePress` ms after its pointerup, so it cannot swallow a later click with no pointerdown.
+// second half of a double press with the pointerdown before it, and the press it begins. A pointerdown whose click
+// never came (a drag released off the window) stops counting `doublePress` ms after its pointerup, so it cannot swallow
+// a later click with no pointerdown.
 let down: { on: Element | null; acts: boolean; second: boolean; press?: Press; until?: number } | undefined
 // Clicks that are the second half of a double press.
 const seconds = new WeakSet<Event>()
@@ -66,7 +68,7 @@ function guarded(node: unknown) {
 // All on the window, in capture: before a popup's outside-press handler, React's handlers, and a form's submit.
 function onDown(event: PointerEvent) {
   const second = doubles(lastDown, event, event.target)
-  lastDown = { at: event.timeStamp, on: event.target, x: event.clientX, y: event.clientY }
+  lastDown = { at: event.timeStamp, on: event.target, x: event.clientX, y: event.clientY, pointer: event.pointerType }
   const button = guarded(event.target)
   if (!button) {
     pressed = undefined
