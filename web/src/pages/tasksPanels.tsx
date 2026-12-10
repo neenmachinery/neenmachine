@@ -1,3 +1,4 @@
+import { useAgentContextRef } from '../AgentContextRef'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ticketListQuery, ticketQuery, useServerVersion, useTicketChange } from './tasksQuery'
 import { openDialog } from '../Dialog'
@@ -273,6 +274,7 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
   const client = useQueryClient()
   const query = useQuery(ticketQuery(client, ticketKey))
   const loaded: Loaded<Ticket> = query.data === null ? 'gone' : query.data ?? (query.isError ? { error: failure(query.error) } : undefined)
+  useAgentContextRef('ticket', ready(loaded) ? loaded.key : null, ready(loaded) ? `${loaded.key} ${loaded.title}` : undefined)
   const reload = () => query.refetch().then(({ data }) => data)
   const ticketChange = useTicketChange()
   const [mode, setMode] = useState<'view' | 'edit'>(() => hasTaskDraft('ticket', ticketKey) ? 'edit' : 'view')

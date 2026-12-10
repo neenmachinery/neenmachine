@@ -1,3 +1,6 @@
+import { AgentContextOwner } from './AgentContextRef'
+import { AgentDock, PreviewDockTrigger, useAgentPanel } from './AgentDock'
+import { AgentSession } from './pages/AgentSession'
 import { useQuery } from '@tanstack/react-query'
 import { Dialog, openDialog } from './Dialog'
 import { Fragment, type MouseEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -124,6 +127,28 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
   const desktop = useDesktop()
   const sidebar = useRef<HTMLElement>(null)
   const { pathname, key } = useLocation()
+  const onAgentPage = pathname === '/agent'
+  const [dock, setDock] = useState(false)
+  const dockPanel = useAgentPanel()
+  const dockVisible = dock && !onAgentPage
+  const dockTrigger = useRef<HTMLButtonElement>(null)
+  const previewDockTrigger = useRef<HTMLButtonElement>(null)
+  const dockOpener = useRef<HTMLElement>(null)
+  const visibleDockTrigger = () => previewDockTrigger.current?.getClientRects().length ? previewDockTrigger.current : dockTrigger.current
+  const returnDockFocus = () => dockOpener.current?.isConnected ? dockOpener.current : visibleDockTrigger()
+  const toggleDock = () => {
+    if (dockVisible) {
+      const target = returnDockFocus()
+      if (target) target.focus()
+    }
+    else {
+      const opener = document.activeElement
+      dockOpener.current = opener instanceof HTMLElement && opener !== document.body ? opener : visibleDockTrigger()
+      closePopups()
+    }
+    setDock(!dockVisible)
+  }
+  useLayoutEffect(() => { if (dockVisible && dockPanel) document.querySelector<HTMLElement>('#agent-dock button')?.focus() }, [dockVisible, dockPanel])
   const navigation = useNavigationType()
   const nextPath = useNavigation().location?.pathname
   const content = useRef<HTMLDivElement>(null)
@@ -227,8 +252,26 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [])
 
-  return (<>
-    <div className={collapsed ? 'app collapsed' : 'app'} onMouseOver={fullTextTip}>
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (onAgentPage || !shortcuts.everywhere.agent.keys.includes(event.key) || ignoreHotkey(event)) return
+      event.preventDefault()
+      toggleDock()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  })
+
+  const agentTrigger = (preview: boolean) => !onAgentPage && <Tooltip content="agent dock" shortcut={<Caps shortcut={shortcuts.everywhere.agent} />}>
+    <IconButton ref={preview ? previewDockTrigger : dockTrigger} className={preview ? 'agent-preview-trigger' : 'agent-shell-trigger'}
+      aria-label="agent dock" aria-expanded={dockVisible} aria-haspopup={dockPanel ? undefined : 'dialog'}
+      aria-keyshortcuts={ariaKeys(shortcuts.everywhere.agent)} onClick={(event) => openDialog(event, toggleDock)}>
+      <Icon name="agent" />
+    </IconButton>
+  </Tooltip>
+
+  return (<AgentContextOwner><AgentSession dockOpen={dockVisible} onPage={onAgentPage}>
+    <div className={`app${collapsed ? ' collapsed' : ''}${dockVisible && dockPanel ? ' with-agent-dock' : ''}`} onMouseOver={fullTextTip}>
       <aside ref={sidebar} className="sidebar">
         <div className="sidebar-top">
           <LinkButton {...brandIntent} to="/" className="brand" viewTransition>
@@ -241,6 +284,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
               <Icon name="search" /><span className="touch-label">search</span>
             </IconButton>
           </Tooltip>
+          {agentTrigger(false)}
           <IconButton className="menu-button" aria-haspopup="dialog" aria-expanded={open} aria-label="open menu"
             onClick={(event) => openDialog(event, () => setOpen(true))}>
             <Icon name="menu" />
@@ -262,7 +306,8 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
         </div>
         {!collapsed && <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={180} max={() => 360} column={() => sidebar.current} />}
       </aside>
-      <div className="content" ref={content}>{children}</div>
+      <div className="content" ref={content}><PreviewDockTrigger.Provider value={agentTrigger(true)}>{children}</PreviewDockTrigger.Provider></div>
+      {dockVisible && <AgentDock panel={dockPanel} close={() => setDock(false)} returnFocus={returnDockFocus} />}
       <Palette open={palette} pages={pages} onOpenChange={setPalette} returnFocus={paletteReturn} />
       <SiteMenu open={open && !desktop} pages={pages} onOpenChange={setOpen} />
     </div>
@@ -272,7 +317,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
       mobileOffset={{ left: 8, right: 8, bottom: 'calc(8px + env(safe-area-inset-bottom))' }}
       className="notices" containerAriaLabel="notifications" hotkey={['altKey', 'KeyN']}
       toastOptions={{ unstyled: true, classNames: { toast: 'notice', actionButton: 'button ghost' } }} />
-  </>)
+  </AgentSession></AgentContextOwner>)
 }
 
 // Key caps for one shortcut, from the shortcut table.
