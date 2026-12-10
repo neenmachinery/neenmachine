@@ -143,6 +143,7 @@ COMMANDS = """commands:
   check PATH                     preflight: exit 0, or 1 with one line per problem
   preview PATH [--port N]        serve on 127.0.0.1 with the production headers
   init KIND DIR                  KIND: explainer, manim-lesson, interactive, report
+  guide TOPIC                    offline help: customize, blocks, quality
 
   publish and update run check first and stop on errors. directories are zipped
   without .git, node_modules, __pycache__, and .DS_Store. writes send --as NAME
@@ -258,6 +259,9 @@ def parser():
     p = command("init", "create a page from a template.")
     p.add_argument("kind", choices=TEMPLATES)
     p.add_argument("dir", metavar="DIR")
+    command("guide", "read an offline page authoring guide.").add_argument(
+        "topic", choices=GUIDES
+    )
     return root
 
 
@@ -1796,11 +1800,187 @@ def init(kind, target):
     }
 
 
+# ---- offline authoring guides ----
+
+
+GUIDES = {
+    "customize": """customize the v1 page kit
+
+Keep the paper-and-ink defaults by linking only the kit. For a custom look,
+create theme.css next to index.html and link it after the kit in <head>:
+
+  <link rel="stylesheet" href="/_kit/v1/nm-page.css">
+  <link rel="stylesheet" href="theme.css">
+
+Set these public v1 properties on :root. page.json is publication metadata,
+not a stylesheet or theme selector.
+
+  --paper, --panel, --grid           page, panel, and diagram grid surfaces
+  --ink, --muted, --line             primary text, secondary text, and rules
+  --accent, --bad, --p1, --p2        accent, error, and two diagram/data colors
+  --pill                            button background
+  --serif, --sans, --mono            base font stacks (mono for code)
+  --page-width                      maximum reading column width (660px)
+  --page-gutter                     total horizontal inset on narrow screens (2.5rem)
+  --heading-font, --body-font        headings and prose (both var(--serif))
+  --structure-font                  UI, tables, captions, and SVG text (var(--sans))
+  --control-radius, --code-radius    buttons (999px) and inline code (3px)
+
+Recipe: technical report. Copy this into theme.css for a complete light/dark
+palette, sans prose and headings, mono structure, and square corners.
+Keep the .callout rule in theme.css so long URLs in callout prose can wrap
+on narrow screens without changing the shared kit.
+
+  .callout { overflow-wrap: anywhere; }
+  :root {
+    --paper: #f7f7f5;
+    --panel: #eeeeeb;
+    --grid: #d8d8d3;
+    --ink: #111111;
+    --muted: #585858;
+    --line: #c9c9c4;
+    --accent: #315e4b;
+    --bad: #9c352d;
+    --p1: #8a4928;
+    --p2: #315584;
+    --pill: #e4e4e0;
+    --body-font: "IBM Plex Sans", system-ui, sans-serif;
+    --heading-font: var(--body-font);
+    --structure-font: "JetBrains Mono", ui-monospace, monospace;
+    --control-radius: 0;
+    --code-radius: 0;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #171716;
+      --panel: #212120;
+      --grid: #383836;
+      --ink: #f1f1ee;
+      --muted: #b6b6b1;
+      --line: #484845;
+      --accent: #9ad0b4;
+      --bad: #ffaaa0;
+      --p1: #f2b389;
+      --p2: #a8c9f2;
+      --pill: #30302e;
+    }
+  }
+
+Recipe: compact paper-and-ink. Use this instead to keep both stock palettes
+and fonts, but narrow the measure and give phones more room:
+
+  :root { --page-width: 600px; --page-gutter: 2rem; }
+
+For the named fonts in the first recipe, bundle licensed WOFF2 files and their
+licenses with the page. Add a local @font-face rule per family, weight, and
+style you ship; use fallbacks for any fonts you do not bundle. For example,
+if you include fonts/ibm-plex-sans-regular.woff2, add this to theme.css:
+
+  @font-face {
+    font-family: "IBM Plex Sans";
+    src: url("./fonts/ibm-plex-sans-regular.woff2") format("woff2");
+    font-weight: 400;
+    font-style: normal;
+    font-display: swap;
+  }
+
+Font URLs are relative to the CSS file. Do not use remote font URLs or font
+CDNs; the sandbox allows fonts from the pages origin or data: only.
+
+See also: nm-pages guide blocks; nm-pages guide quality""",
+    "blocks": """use the v1 kit's existing blocks
+
+Link /_kit/v1/nm-page.css in <head>. Add /_kit/v1/nm-page.js with defer for
+the active contents link and video chapter buttons. Use semantic HTML:
+
+  <main class="page">
+    <header><h1>Release report</h1><p class="meta">December 2026</p></header>
+    <nav class="toc" aria-label="Contents"><ol>
+      <li><a href="#results">Results</a></li>
+    </ol></nav>
+    <p class="lede">Two of three checks passed.</p>
+    <h2 id="results">Results</h2>
+    <p class="callout">Run the final check before release.</p>
+    <div class="stats"><div><strong>2 of 3</strong><span>Checks passed</span></div></div>
+    <figure>
+      <div class="panel grid"><img src="diagram.svg" alt="Two checks passed; one is pending"></div>
+      <figcaption>Figure 1. Status at review time.</figcaption>
+    </figure>
+    <div class="scroll" tabindex="0" role="region" aria-label="Results table">
+      <table>
+        <caption>Checks by outcome</caption>
+        <thead><tr><th scope="col">Outcome</th><th scope="col">Count</th></tr></thead>
+        <tbody><tr><th scope="row">Pass</th><td>2</td></tr></tbody>
+      </table>
+    </div>
+    <details><summary>What remains?</summary><p>Verify the logs.</p></details>
+    <pre><code>nm-pages check ./report</code></pre>
+    <p class="sources"><a href="#results">Back to results</a></p>
+  </main>
+
+The kit styles numeric tables with right-aligned columns after the first.
+Use <table class="text"> for prose; it aligns left, wraps at word breaks,
+and scrolls on its own if necessary. Give tables captions and scoped headers.
+Put wide numeric tables or figures in a labeled, keyboard-focusable scroll
+region as shown. Size images to fit their container in page CSS.
+
+For a video, use native controls, add captions, and give the video an id.
+The kit script connects chapter buttons to the nearest preceding video;
+data-time is in seconds. For sliders, pair a label with the input id and use
+an output for its readout. Use native buttons with action names for controls.
+
+  <video id="lesson" src="lesson.mp4" controls playsinline crossorigin="anonymous">
+    <track kind="captions" src="captions.vtt" srclang="en" label="English" default>
+  </video>
+  <ul class="pills"><li><button type="button" data-time="30">Results</button></li></ul>
+  <div class="panel">
+    <label for="zoom">Zoom</label><input id="zoom" type="range" min="1" max="5" value="1">
+    <output for="zoom">1</output>
+  </div>
+
+Bundle the referenced media. Update the slider readout in your own script.
+See also: nm-pages guide customize; nm-pages guide quality""",
+    "quality": """check, review, and publish a page
+
+  nm-pages init report ./report
+  nm-pages guide customize
+  nm-pages guide blocks
+  # Edit index.html and page.json; replace the placeholder title and subtitle.
+  # Add theme.css and local assets if needed.
+  nm-pages check ./report
+  nm-pages preview ./report
+  # Review the loopback URL in a browser, then stop preview with Ctrl-C.
+  nm-pages publish ./report --title "Release report"
+
+The guide and check work offline. Preview serves the bundle on loopback with
+the production headers; kit files still need a configured, reachable server.
+Configure your server before publishing. Publish runs check again and prints
+the page id and stable URL on success.
+
+Before publishing, review in Chromium and WebKit at 1440 and 390 px, in light
+and dark. Check that only intended regions scroll sideways, with no page-wide
+overflow. Try long headings and links, zoom, and the contents list at desktop
+width, especially if you changed the reading column width.
+
+Set the document language and viewport. Keep headings in order and provide
+alt text for meaningful images, captions for video, and labels for controls.
+Use text or shapes as well as color to convey meaning. Check contrast in
+both schemes (4.5:1 for normal text, 3:1 for large text), including on panels
+and controls. Tab through the page: keep focus visible and verify links,
+buttons, disclosures, and scroll regions work with a keyboard.
+
+These are manual review steps; a passing check does not prove visual quality
+or accessibility.""",
+}
+
+
 # ---- main ----
 
 
 def execute(args):
     command = args.command
+    if command == "guide":
+        return {"topic": args.topic, "guide": GUIDES[args.topic]}
     if command == "configure":
         return configure(args.origin)
     if command == "check":
@@ -1844,6 +2024,8 @@ def execute(args):
 
 def human(args, result):
     command = args.command
+    if command == "guide":
+        return result["guide"]
     if command == "configure":
         return f"configured {result['configured']}"
     if command == "check":

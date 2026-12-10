@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shlex
 import socket
 import subprocess
@@ -273,6 +274,66 @@ def test_kit_files_mirror_the_served_kit():
         if f.is_file() and not f.name.startswith(".")  # Caddy hides dotfiles
     }
     assert cli.KIT_FILES == served
+
+
+@pytest.mark.parametrize(
+    ("topic", "example"),
+    [
+        ("customize", "@media (prefers-color-scheme: dark)"),
+        ("blocks", '<main class="page">'),
+        ("quality", 'nm-pages publish ./report --title "Release report"'),
+    ],
+)
+def test_guide_offline(tmp_path, topic, example):
+    # A fresh home and an invalid explicit origin catch config/server resolution.
+    command = [sys.executable, str(CLI), "--server", "not-an-origin"]
+    env = {**os.environ, "HOME": str(tmp_path)}
+    proc = subprocess.run(
+        [*command, "guide", topic],
+        check=False,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr == ""
+    assert example in proc.stdout
+
+    result = subprocess.run(
+        [*command, "--json", "guide", topic],
+        check=False,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"topic": topic, "guide": proc.stdout.rstrip()}
+
+    kit = CLI.parents[2] / "kit/v1"
+    css = (kit / "nm-page.css").read_text()
+    for kit_path in set(re.findall(r"/_kit/v1/([\w./-]+)", proc.stdout)):
+        assert kit_path in cli.KIT_FILES
+        assert (kit / kit_path).is_file()
+    if topic == "customize":
+        properties = set(re.findall(r"--[a-z][a-z0-9-]*", proc.stdout))
+        assert properties == set(re.findall(r"(--[a-z][a-z0-9-]*)(?=[:),])", css))
+    if topic == "blocks":
+        examples = re.findall(r'class="([^"]+)"', proc.stdout)
+        for name in set(" ".join(examples).split()):
+            assert re.search(rf"\.{re.escape(name)}(?![\w-])[^{{]*{{", css), name
+
+
+def test_pages_cli_guide_customize_recipe_wraps_long_urls():
+    guide = subprocess.check_output(
+        [sys.executable, str(CLI), "guide", "customize"], text=True, timeout=5
+    )
+    recipe = guide.split("Recipe: technical report.", 1)[1].split("Recipe:", 1)[0]
+    wrap_rule = r"(?m)^  \.callout\s*\{\s*overflow-wrap:\s*anywhere;\s*\}"
+    assert re.search(wrap_rule, recipe), (
+        "the copyable theme.css must wrap long callout URLs"
+    )
 
 
 def test_check_accepts_every_kit_file(lesson):
