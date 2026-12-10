@@ -652,6 +652,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .picker-note { padding: 6px 2px; }
 .picker-list { max-height: 15rem; margin: 0; padding: 0; overflow: auto; list-style: none; }
 .picker-list button .glyph:last-child { width: 12px; color: var(--faint); }
+/* The move error keeps its one line even when empty: on an error the move button stays where it was (NM-188). */
+.picker > .form-error { display: block; min-height: 18px; margin: 0; line-height: 18px; }
 
 /* Rows: folder and file icons, then right-aligned kind, size and time columns. */
 .file-glyph { color: var(--muted); }
@@ -948,13 +950,15 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 }
 .dialog .form-error + :is(.actions, .tasks-actions) { --error-row: 0px; }
 /* A multi-step dialog keeps a minimum height across steps (Dialog.tsx useStepFloor); its spare room sits above the footer.
-   A flex column does not collapse margins: the form's first child takes the title's gap. A phone sheet keeps its buttons
-   at the screen's bottom edge on its own. */
+   The primary button sits at the footer's end, so the next step's primary covers the spot of the one before: a second
+   press there is a double press on a write button, not a press on back or discard draft. A flex column does not collapse
+   margins: the form's first child takes the title's gap. A phone sheet keeps its buttons at the screen's bottom edge. */
 @media (min-width: 701px) {
   .dialog[data-step] { display: flex; flex-direction: column; min-height: var(--dialog-step-floor, auto); }
   .dialog[data-step] > form { display: flex; flex: 1 0 auto; flex-direction: column; }
   .dialog[data-step] > form > :first-child { margin-top: 0; }
   .dialog[data-step] > form > .actions { margin-top: auto; }
+  .dialog[data-step] > form > .actions > .primary { margin-inline-start: auto; }
 }
 @media (max-width: 700px) {
   .dialog { inset: auto 0 0; width: 100%; max-height: calc(100dvh - max(12px, env(safe-area-inset-top)));
