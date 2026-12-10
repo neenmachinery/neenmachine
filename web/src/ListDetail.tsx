@@ -46,6 +46,21 @@ export const stepTo = (open: number, focused: number, step: number, length: numb
   return from < 0 ? 0 : Math.min(Math.max(from + step, 0), length - 1)
 }
 
+// The one Escape rule for a panel beside a list (ListDetail, the artifacts Finder's preview): `dismiss` closes the
+// page's innermost layer and says whether it did. Menus, listboxes and dialogs handle the key before this window
+// listener. Fields in the panel give Escape up; fields elsewhere keep it.
+export function useDismissOnEscape(panel: RefObject<HTMLElement | null>, dismiss: () => boolean) {
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
+      if (panel.current?.contains(event.target as Node) ? handledKey(event) : ignoreHotkey(event)) return
+      if (dismiss()) event.preventDefault()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  })
+}
+
 export type RowLocator = ReturnType<typeof useRowLocator>
 
 // The one owner of finding a row: every focus path (Back, a closed panel, a row that left the list, show more, j/k, the
@@ -125,7 +140,7 @@ const Row = memo(function Row({ item, href, selected, current, picked, tabbable,
 // width until then); on a phone the panel is a full-screen sheet.
 // The selected row is `?id=` in the URL, next to the page's own params. Opening a row with a
 // click adds a history entry; keyboard moves and closing replace it, so history is not flooded.
-// Keys: up/down or j/k move, enter opens the row's href, escape closes the innermost layer (dismissOnEscape).
+// Keys: up/down or j/k move, enter opens the row's href, escape closes the innermost layer (useDismissOnEscape).
 // The panel's left edge resizes it (one width for every page). Browser back restores the list's scroll.
 // The list is one tab stop (the selected row, else the last focused one, else the first), so tab goes from the list to the panel.
 // With `group`, consecutive rows with the same group name sit under one sticky heading.
@@ -233,15 +248,10 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   const listed = !!selected && items.some(({ id }) => id === selected)
   useEffect(() => { if (listed) row(chosen.current!)?.scrollIntoView({ block: 'nearest' }) }, [listed])
 
+  // One Escape closes one layer, innermost first: the multi-selection, then the panel.
+  useDismissOnEscape(side, () => bulk.clear() || dismissPanel())
   useEffect(() => {
-    // One Escape closes one layer, innermost first: the multi-selection, then the panel.
-    // Menus, listboxes and dialogs handle the key before this window listener. Panel fields give Escape up; fields elsewhere keep it.
-    const dismissOnEscape = (event: KeyboardEvent) => {
-      if (event.isComposing || event.keyCode === 229 || (side.current?.contains(event.target as Node) ? handledKey(event) : ignoreHotkey(event))) return
-      if (bulk.clear() || dismissPanel()) event.preventDefault()
-    }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') return dismissOnEscape(event)
       const target = event.target as HTMLElement
       if (listSkips(event, side.current) || busy) return
       const step = { ArrowDown: 1, j: 1, ArrowUp: -1, k: -1 }[event.key]
