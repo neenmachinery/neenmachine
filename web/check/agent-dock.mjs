@@ -18,11 +18,15 @@ const ticket = { id: '2'.repeat(32), key: 'ZETA-1', number: 1, title: 'OpenAI-co
   comment_count: 0, version: 1, created_at: now, updated_at: now, created_by: author, updated_by: author, body: '', links: [],
   project: { id: '1'.repeat(32), key: 'ZETA', name: 'fixture' }, arc: null }
 const message = (id, role, text, extra) => ({ id, role, text, state: null, tool: null, delivery_id: null, ...extra })
+const notice = message('notice', 'notice', 'The account reached its limit. Choose another account, then send again.')
 const toolNames = ['activity_events', 'tasks_tickets', 'artifacts_get', 'pages_list', 'board_get']
+const json = '{"status": "ready"}'
+const markdown = ['# Service overview', '', 'The service is **back online**.', '', '- check the restart', '',
+  '| Source | Status |', '|---|---|', '| Agent | Ready |', '', '```json', json, '```'].join('\n')
 const history = [message('question', 'user', 'what needs attention this morning?'),
   ...Array.from({ length: 10 }, (_, i) => message(`tool-${i}`, 'tool', '', { tool: {
     call_id: `call-${i}`, name: toolNames[i % toolNames.length], status: i === 2 ? 'error' : 'done', summary: i === 2 ? 'artifact not found' : 'read complete',
-  } })), message('answer', 'assistant', 'the agent service is back online. one artifact was not available.')]
+  } })), message('answer', 'assistant', markdown), notice]
 let mock
 const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url)), preview: { host: '127.0.0.1', port: Number(process.env.AGENT_DOCK_PORT ?? 0), strictPort: true },
   plugins: [{ name: 'agent-proof', configurePreviewServer(server) {
@@ -136,6 +140,56 @@ async function conversationMenu(page, scope, shot, afterEscape) {
   await scope.getByText(history[0].text, { exact: true }).waitFor()
 }
 
+async function checkStream(page, dock, shot) {
+  const user = dock.locator('.agent-user').last()
+  const top = (await user.boundingBox()).y
+  const body = dock.locator('.agent-assistant > .markdown')
+  const send = (type, data) => {
+    for (const [feed, conversation] of mock.feeds) if (conversation === fresh.id) {
+      feed.write(`id: ${++mock.cursor}\nevent: ${type}\ndata: ${JSON.stringify(data)}\n\n`)
+    }
+  }
+  const chunks = ['# Streaming reply\n\n', ...Array.from({ length: 19 }, (_, i) => `part-${i + 2} `)]
+  const delta = text => send('delta', { message_key: 'streamed', text })
+  send('turn', { state: 'running', error: null })
+  delta(chunks[0])
+  const sample = await body.evaluateHandle((el) => {
+    const history = el.closest('.agent-history')
+    const user = history.querySelector('.agent-user')
+    const widths = new Set()
+    let blank = false, minTop = Infinity, raf
+    const measure = () => {
+      widths.add(el.parentElement?.offsetWidth)
+      blank ||= !el.isConnected || !el.innerText.trim()
+      if (history.scrollHeight <= history.clientHeight) minTop = Math.min(minTop, user.getBoundingClientRect().top)
+      raf = requestAnimationFrame(measure)
+    }
+    measure()
+    return { read: () => ({ widths: [...widths], blank, minTop }), stop: () => cancelAnimationFrame(raf) }
+  })
+  try {
+    await body.locator('h3').waitFor()
+    for (let i = 1; i < chunks.length; i++) {
+      delta(chunks[i])
+      if ([4, 9, 14, 19].includes(i)) await body.locator('p').filter({ hasText: chunks[i].trim() }).waitFor()
+    }
+    await page.screenshot({ path: shot })
+    const final = message('streamed', 'assistant', chunks.join('') + '\n\n[Open ticket](/tasks?id=ZETA-1) · [Not an app link](//example.invalid) · [Not a web link](javascript:void)')
+    mock.freshMessages.push(final)
+    send('message', final)
+    send('turn', { state: 'idle', error: null })
+    const link = body.getByRole('link', { name: 'Open ticket' })
+    await link.waitFor()
+    assert.equal(await link.getAttribute('href'), '/tasks?id=ZETA-1')
+    assert.equal(await link.getAttribute('target'), null, 'safe app links stay in the app')
+    assert.equal(await body.getByRole('link', { name: /Not an? (app|web) link/ }).count(), 0)
+    const { widths, blank, minTop } = await sample.evaluate(probe => probe.read())
+    assert.equal(widths.length, 1, `assistant width is invariant: ${widths.join(', ')}`)
+    assert.equal(blank, false, 'assistant text remains visible through worker replies and commit')
+    assert.ok(Number.isFinite(minTop) && minTop >= top - .5, `preceding user stays put with room below: ${top} → ${minTop}`)
+  } finally { await sample.evaluate(probe => probe.stop()); await sample.dispose() }
+}
+
 try {
   for (const engine of [chromium, webkit]) {
     const browser = await engine.launch()
@@ -146,6 +200,10 @@ try {
         const context = await browser.newContext({ viewport: { width, height: touch ? 844 : 900 }, hasTouch: touch,
           colorScheme: scheme, serviceWorkers: 'block' })
         try {
+          await context.addInitScript(() => {
+            // Probe the clipboard boundary without reading or changing the host clipboard.
+            Object.defineProperty(navigator.clipboard, 'writeText', { value: async text => { window.copiedText = text } })
+          })
           const page = await context.newPage()
           page.setDefaultTimeout(6000)
           await page.goto(`${base}/activity?id=1`)
@@ -187,6 +245,28 @@ try {
             assert.equal(await dock.count(), 0, 'second Escape closes the desktop dock')
             await page.keyboard.press(']')
           })
+          const answer = dock.getByText('The service is', { exact: false })
+          await answer.first().waitFor()
+          await dock.locator('h3').filter({ hasText: 'Service overview' }).waitFor({ timeout: 1500 }).catch(async () => {
+            assert.fail(`assistant markdown must render a semantic h3; received ${JSON.stringify(await answer.first().innerText())}`)
+          })
+          const assistant = dock.locator('.agent-assistant').first()
+          for (const selector of ['strong', 'ul', 'table', 'pre > code.hljs']) await assistant.locator(selector).waitFor()
+          assert.doesNotMatch(await assistant.innerText(), /# Service overview|\*\*|\|---\||```/)
+          const callout = dock.locator('.agent-notice')
+          assert.match(await callout.innerText(), /Notice.*account reached its limit/s)
+          assert.notEqual(await callout.evaluate(el => getComputedStyle(el).backgroundColor),
+            await assistant.evaluate(el => getComputedStyle(el).backgroundColor), `${scheme}: notice has a distinct surface`)
+          if (width !== 1101) {
+            for (const [name, raw] of [['Copy code', json], ['Copy message', markdown]]) {
+              const button = assistant.getByRole('button', { name, exact: true })
+              await button.press('Enter')
+              await button.locator('..').getByRole('status').getByText('Copied', { exact: true }).waitFor()
+              assert.equal(await page.evaluate(() => window.copiedText), raw, `${name} writes raw text`)
+            }
+            await callout.scrollIntoViewIfNeeded()
+            await page.screenshot({ path: resolve(shots, `${stem}-transcript.png`) })
+          }
           const composer = dock.getByRole('textbox', { name: 'message', exact: true })
           const chip = dock.locator('.agent-context-chip')
           await chip.filter({ hasText: activity.title }).waitFor().catch(async error => { console.error(await page.locator('body').innerText()); throw error })
@@ -216,7 +296,7 @@ try {
           await dock.getByRole('button', { name: 'remove page context' }).click()
           assert.equal(await chip.count(), 0)
           await dock.getByRole('button', { name: 'send message', exact: true }).click()
-          await dock.getByText('draft to keep', { exact: true }).waitFor()
+          await dock.getByRole('region', { name: 'message history' }).getByText('draft to keep', { exact: true }).waitFor()
           assert.equal('context' in mock.sends[1], false)
           if (!touch) {
             await page.getByRole('link', { name: 'home', exact: true }).click()
@@ -306,7 +386,7 @@ try {
           await composer.fill('follow up on the ticket')
           if (touch) await send.tap()
           else await composer.press('Enter')
-          await dock.getByText('follow up on the ticket', { exact: true }).waitFor()
+          await dock.getByRole('region', { name: 'message history' }).getByText('follow up on the ticket', { exact: true }).waitFor()
           assert.equal(mock.sends[2].conversation_id, fresh.id)
           assert.deepEqual(mock.sends[2].context, { kind: 'ticket', id: ticket.key })
           const stop = dock.getByRole('button', { name: 'stop generating', exact: true })
@@ -314,6 +394,7 @@ try {
           else await stop.click()
           await send.waitFor()
           assert.equal(mock.aborts, 1, 'Stop sends one abort request and restores Send')
+          if (width === 1440) await checkStream(page, dock, resolve(shots, `${stem}-streaming.png`))
           const opens = mock.opens
           await dock.getByRole('link', { name: 'open agent page' }).click()
           await page.waitForURL(`${base}/agent?id=${fresh.id}`)
@@ -327,7 +408,7 @@ try {
           assert.equal(await chip.count(), 0)
           await composer.fill('send without capability')
           await dock.getByRole('button', { name: 'send message', exact: true }).click()
-          await dock.getByText('send without capability', { exact: true }).waitFor()
+          await dock.getByRole('region', { name: 'message history' }).getByText('send without capability', { exact: true }).waitFor()
           assert.equal('context' in mock.sends[3], false)
           if (!touch) {
             const outside = page.getByRole('combobox', { name: 'source all sources', exact: true })
