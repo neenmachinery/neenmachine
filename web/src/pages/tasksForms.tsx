@@ -33,7 +33,8 @@ export function useWrites(what: string, onGone: () => void, trashQuery: string) 
     focusInvalid(form.current, refusedField.current)
     refusedField.current = undefined
   }, [busy])
-  async function run(action: () => Promise<void>) {
+  // `doing` names the write in its failure message: "could not save the project: <reason>".
+  async function run(action: () => Promise<void>, doing = `save the ${what}`) {
     holdFocusForWrite(form.current)
     setBusy(true)
     setError('')
@@ -46,7 +47,7 @@ export function useWrites(what: string, onGone: () => void, trashQuery: string) 
       else {
         setError(error instanceof ApiError && error.status === 404
           ? <>this {error.code === 'project_not_found' ? 'project' : what} was moved to trash. copy your draft, or <RestoreFromTrash q={trashQuery} /> to save it.</>
-          : failure(error))
+          : `could not ${doing}: ${failure(error)}`)
         refusedField.current = error
       }
     }
@@ -153,7 +154,7 @@ export function ArcForm({ arc, project, busy, error, formRef, onSubmit, onCancel
       requireSaved(saved?.project.key === project.key && !!saved.id)
       confirmed()
       onSaved?.(saved)
-    })
+    }, 'create the arc')
   }
   const pending = busy ?? writes.busy
   return <form ref={formRef ?? writes.form} className="form tasks-form" onSubmit={submit} onKeyDown={submitKey}>
@@ -236,7 +237,7 @@ export function ProjectForm({ project, busy, error, formRef, onSubmit, onCancel,
       requireSaved(saved?.key === key && !!saved.id)
       confirmed()
       onSaved?.(saved)
-    })
+    }, 'create the project')
   }
   const pending = busy ?? writes.busy
   return (
@@ -326,7 +327,7 @@ export function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, 
       requireSaved(saved?.project.key === chosenProject && !!saved.id)
       confirmed()
       onSaved?.(saved)
-    })
+    }, 'create the ticket')
   }
   const pending = busy ?? writes.busy
   const listedArcs = Array.isArray(availableArcs) ? availableArcs : []
@@ -417,7 +418,7 @@ export function DocForm({ doc, project, busy, error, formRef, onSubmit, onCancel
       requireSaved(saved?.project.key === project && !!saved.id)
       confirmed()
       onSaved?.(saved)
-    })
+    }, 'create the doc')
   }
   const pending = busy ?? writes.busy
   return (

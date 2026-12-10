@@ -2,7 +2,7 @@ import { useAgentContextRef } from '../AgentContextRef'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ticketListQuery, ticketQuery, useServerVersion, useTicketChange } from './tasksQuery'
 import { openDialog } from '../Dialog'
-import { holdFocusForWrite } from '../formWrite'
+import { holdFocusForWrite, useFocusWhen } from '../formWrite'
 import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { setUrlParams, useUrlParams } from '../urlParams'
@@ -81,13 +81,26 @@ function Audit({ value }: { value: { created_at: string; updated_at: string; cre
   )
 }
 
+// A panel's mode. Closing its edit form (save or cancel) unmounts the field that had focus: focus returns to the edit
+// button that opened the form, not to the page body. Mark that button with the returned ref.
+function useEditMode<M extends string>(initial: () => M) {
+  const [mode, setMode] = useState(initial)
+  const [closed, setClosed] = useState(false)
+  const editButton = useFocusWhen<HTMLButtonElement>(closed)
+  const set = (next: M) => {
+    setClosed(mode === 'edit' && next === 'view')
+    setMode(next)
+  }
+  return [mode, set, editButton] as const
+}
+
 // ---- projects
 
 export function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { projectKey: string; item?: Project; onChanged: () => void; onDeleted: (entry: TrashEntry) => void }) {
   const params = useUrlParams()
   const nested = arcValue(params.get('arc'), 'projects')
   const [project, setProject, reload, seen] = useResource<Project>(projectPath(projectKey), isProject, item)
-  const [mode, setMode] = useState<'view' | 'edit' | 'delete'>(() => hasTaskDraft('project', projectKey) ? 'edit' : 'view')
+  const [mode, setMode, editButton] = useEditMode<'view' | 'edit' | 'delete'>(() => hasTaskDraft('project', projectKey) ? 'edit' : 'view')
   const writes = useWrites('project', () => setProject('gone'), projectKey)
   // The overview reads the arcs again on `arcsRead` (an arc's undo); `focusAfterLoad` is where focus goes once, when they show.
   const [arcsRead, setArcsRead] = useState(0)
@@ -107,14 +120,14 @@ export function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { proje
   }
   if (nested) return <ArcPanel key={nested} project={project} arcId={nested} onBack={() => showProject()} onMismatch={() => showProject(true)} onChanged={onChanged} onTrashed={arcTrashed} />
 
-  const patch = (fields: object, clear?: () => void) => writes.run(async () => {
+  const patch = (fields: object, clear?: () => void, doing?: string) => writes.run(async () => {
     const saved = await request<Project>('PATCH', projectPath(project.key), isProject, { version: project.version, ...fields })
     requireSaved(saved?.id === project.id && saved.key === project.key)
     clear?.()
     setProject(saved)
     setMode('view')
     onChanged()
-  })
+  }, doing)
   const tickets = `/tasks?view=tickets&project=${encodeURIComponent(project.key)}`
 
   return (
@@ -137,8 +150,8 @@ export function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { proje
         <Audit value={project} />
         <Actions>
           <Link className="button primary" to={tickets}>open tickets</Link>
-          <button type="button" className="button" onClick={() => setMode('edit')}>edit</button>
-          <Button compact busy={writes.busy} onClick={() => void patch({ archived: !project.archived })}>{writes.busy ? project.archived ? 'unarchiving…' : 'archiving…' : project.archived ? 'unarchive' : 'archive'}</Button>
+          <button ref={editButton} type="button" className="button" onClick={() => setMode('edit')}>edit</button>
+          <Button compact busy={writes.busy} onClick={() => void patch({ archived: !project.archived }, undefined, `${project.archived ? 'unarchive' : 'archive'} the project`)}>{writes.busy ? project.archived ? 'unarchiving…' : 'archiving…' : project.archived ? 'unarchive' : 'archive'}</Button>
           <button type="button" className="button danger" aria-haspopup="dialog" onClick={(event) => openDialog(event, () => setMode('delete'))}>move to trash</button>
         </Actions>
         {writes.conflict && <Conflict what="project" editing={false} onReload={() => void reload().then(() => writes.reset())} />}
@@ -209,7 +222,7 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged, onTrashed }: 
   const [arc, setArc, reload, seen] = useResource<Arc>(arcId === NEW ? '' : arcPath(arcId), isArc)
   const ticketList = useInfiniteQuery({ ...ticketListQuery(useQueryClient(), `/tickets?${query({ project: project.key, arc: arcId, limit: String(pageSize) })}`), enabled: arcId !== NEW })
   const tickets = ticketList.data?.[0] ?? (ticketList.isError ? { error: failure(ticketList.error) } : undefined)
-  const [mode, setMode] = useState<'view' | 'edit'>(() => hasTaskDraft('arc', arcId) ? 'edit' : 'view')
+  const [mode, setMode, editButton] = useEditMode<'view' | 'edit'>(() => hasTaskDraft('arc', arcId) ? 'edit' : 'view')
   const writes = useWrites('arc', () => setArc('gone'), project.key)
   const ticketUrl = (id?: string) => `/tasks?${query({ view: 'tickets', project: project.key, arc: arcId, id })}`
   useEffect(() => { if (ready(arc) && arc.project.key !== project.key) onMismatch() }, [arc, project.key])
@@ -261,9 +274,9 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged, onTrashed }: 
             </Link></li>)}</ul>
           </section>)}</div> : <p className="muted tasks-empty">no tickets in this arc.</p>}
       {tickets && !('error' in tickets) && tickets.has_more && <Link className="tasks-view-all" to={ticketUrl()}>view all tickets</Link>}
-      <Actions><button type="button" className="button" onClick={() => { writes.reset(); setMode('edit') }}>edit</button>
+      <Actions><button ref={editButton} type="button" className="button" onClick={() => { writes.reset(); setMode('edit') }}>edit</button>
         <Button compact className="danger" busy={writes.busy}
-          onClick={() => void writes.run(async () => onTrashed(await moveToTrash(`${arcPath(arc.id)}?version=${arc.version}`)))}>{writes.busy ? 'moving to trash…' : 'move to trash'}</Button></Actions>
+          onClick={() => void writes.run(async () => onTrashed(await moveToTrash(`${arcPath(arc.id)}?version=${arc.version}`)), 'move the arc to trash')}>{writes.busy ? 'moving to trash…' : 'move to trash'}</Button></Actions>
       {writes.conflict && <Conflict what="arc" editing={false} onReload={reloadCurrent} />}
       <p className="form-error" role="alert">{writes.error}</p>
     </>}
@@ -277,7 +290,7 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
   useAgentContextRef('ticket', ready(loaded) ? loaded.key : null, ready(loaded) ? `${loaded.key} ${loaded.title}` : undefined)
   const reload = () => query.refetch().then(({ data }) => data)
   const ticketChange = useTicketChange()
-  const [mode, setMode] = useState<'view' | 'edit'>(() => hasTaskDraft('ticket', ticketKey) ? 'edit' : 'view')
+  const [mode, setMode, editButton] = useEditMode<'view' | 'edit'>(() => hasTaskDraft('ticket', ticketKey) ? 'edit' : 'view')
   // A ticket deleted elsewhere while its form is open keeps the form, so the draft is never lost.
   const last = useRef<Ticket>(null)
   if (ready(loaded)) last.current = loaded
@@ -309,10 +322,10 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
         // The query already installed this authoritative conflict response; the form can review it directly.
         if (!('title' in fields) || current?.id !== ticket.id || current.version <= ticket.version) writes.setConflict('changed')
       }
-      else if ('title' in fields) writes.setError(failure(error))
+      else if ('title' in fields) writes.setError(`could not save the ticket: ${failure(error)}`)
       else notice.error(failure(error), { id: `ticket:${ticket.id}:${owner}`, action: { label: 'retry', run: () => {
         void reload().then((fresh) => {
-          if (fresh) void ticketChange.mutateAsync({ ticket: fresh, fields }).catch((error) => writes.setError(failure(error)))
+          if (fresh) void ticketChange.mutateAsync({ ticket: fresh, fields }).catch((error) => writes.setError(`could not save the ticket: ${failure(error)}`))
         })
       } } })
     })
@@ -362,9 +375,9 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
         )}
         <Audit value={ticket} />
         <Actions>
-          <button type="button" className="button" onClick={() => { writes.reset(); setMode('edit') }}>edit</button>
+          <button ref={editButton} type="button" className="button" onClick={() => { writes.reset(); setMode('edit') }}>edit</button>
           <Button compact className="danger" busy={writes.busy}
-            onClick={() => void writes.run(async () => onDeleted(await moveToTrash(`${ticketPath(ticket.key)}?version=${ticket.version}`)))}>{writes.busy ? 'moving to trash…' : 'move to trash'}</Button>
+            onClick={() => void writes.run(async () => onDeleted(await moveToTrash(`${ticketPath(ticket.key)}?version=${ticket.version}`)), 'move the ticket to trash')}>{writes.busy ? 'moving to trash…' : 'move to trash'}</Button>
         </Actions>
       </>}
       {!deleted && <Comments ticket={ticket} onAdded={() => { void reload() }} />}
@@ -439,7 +452,7 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
 
 export function DocPanel({ docId, item, onChanged, onDeleted }: { docId: string; item?: Doc; onChanged: () => void; onDeleted: (entry: TrashEntry) => void }) {
   const [doc, setDoc, reload, seen] = useResource<Doc>(docPath(docId), isDoc, item)
-  const [mode, setMode] = useState<'view' | 'edit'>(() => hasTaskDraft('doc', docId) ? 'edit' : 'view')
+  const [mode, setMode, editButton] = useEditMode<'view' | 'edit'>(() => hasTaskDraft('doc', docId) ? 'edit' : 'view')
   // Trash finds a doc by its title (else by the project in the route).
   const params = useUrlParams()
   const title = useRef(item?.title)
@@ -480,9 +493,9 @@ export function DocPanel({ docId, item, onChanged, onDeleted }: { docId: string;
         {writes.conflict && <Conflict what="doc" editing={false} onReload={reloadCurrent} />}
         <p className="form-error" role="alert">{writes.error}</p>
         <Actions>
-          <button type="button" className="button" onClick={() => { writes.reset(); setMode('edit') }}>edit</button>
+          <button ref={editButton} type="button" className="button" onClick={() => { writes.reset(); setMode('edit') }}>edit</button>
           <Button compact className="danger" busy={writes.busy}
-            onClick={() => void writes.run(async () => onDeleted(await moveToTrash(`${docPath(doc.id)}?${new URLSearchParams({ updated_at: doc.updated_at })}`)))}>{writes.busy ? 'moving to trash…' : 'move to trash'}</Button>
+            onClick={() => void writes.run(async () => onDeleted(await moveToTrash(`${docPath(doc.id)}?${new URLSearchParams({ updated_at: doc.updated_at })}`)), 'move the doc to trash')}>{writes.busy ? 'moving to trash…' : 'move to trash'}</Button>
         </Actions>
       </>}
     </div>

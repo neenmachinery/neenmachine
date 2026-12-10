@@ -1342,6 +1342,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 @media (pointer: coarse) {
   .tasks-toggle .button { height: var(--target); padding: 0 12px; font-size: 15px; }
   .tasks-nested-list a { min-height: var(--target); }
+  /* The summary's 44px links and plain counts share one centre line. */
+  .tasks-project-summary { align-items: center; }
   .tasks-project-summary a, .tasks-overview-all {
     display: inline-flex; box-sizing: border-box; min-width: var(--target); min-height: var(--target); align-items: center; justify-content: center;
   }
@@ -1389,7 +1391,6 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .tasks-arc-row .row-title {
     display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal;
   }
-  .tasks-arc-meta { align-items: flex-end; flex-direction: column; gap: 2px; }
   .tasks-row { grid-template-columns: minmax(0, 1fr); }
 }
 
@@ -1711,7 +1712,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .tasks-bulk-dialog label { display: grid; gap: 4px; }
 .tasks-tickets .tasks-ticket-status { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 @container (min-width: 861px) {
-  .tasks-tickets .row { grid-template-columns: minmax(0, 3fr) repeat(2, minmax(0, 1fr)) 6rem 4rem minmax(0, 1fr) minmax(4rem, 10.5rem); }
+  /* Status and priority tracks fit their longest values ("in progress", "no priority") at 12px. */
+  .tasks-tickets .row { grid-template-columns: minmax(0, 3fr) repeat(2, minmax(0, 1fr)) 6.5rem 5rem minmax(0, 1fr) minmax(4rem, 10.5rem); }
 }
 /* A narrower desktop list (about a 1100px window, or the panel open) keeps the titles' width: the group heading names the status. */
 @container (min-width: 701px) and (max-width: 860px) {
