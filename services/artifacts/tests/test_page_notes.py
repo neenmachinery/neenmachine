@@ -142,6 +142,15 @@ def test_add_rejects_bad_input(client, fields, headers):
     assert feed(client)["notes"] == []
 
 
+@pytest.mark.parametrize("fields", [{"media": "clip"}, {"at": 3.0}])
+def test_media_without_at_names_those_fields(client, fields):
+    id = page(client)
+    response = client.post(_NOTES, json={"page_id": id, "body": "ok"} | fields)
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert detail.startswith("at: ") and "media and at" in detail, detail
+
+
 def test_add_bounds(client, monkeypatch):
     id = page(client)
     assert client.post(_NOTES, json={"page_id": "nope", "body": "x"}).status_code == 404
