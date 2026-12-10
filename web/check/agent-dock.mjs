@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { chromium, webkit } from 'playwright'
 import { preview } from 'vite'
@@ -149,8 +150,17 @@ async function checkStream(page, dock, shot) {
       feed.write(`id: ${++mock.cursor}\nevent: ${type}\ndata: ${JSON.stringify(data)}\n\n`)
     }
   }
-  const chunks = ['# Streaming reply\n\n', ...Array.from({ length: 19 }, (_, i) => `part-${i + 2} `)]
+  const chunks = ['# Streaming reply\n\n', ...Array.from({ length: 19 }, (_, i) => i === 4 ? '**part-6** ' : `part-${i + 2} `)]
   const delta = text => send('delta', { message_key: 'streamed', text })
+  // Simulate a busy worker on the first snapshot only; later parses use the real worker immediately.
+  await page.evaluate(heading => {
+    const post = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function (job, ...args) {
+      if (job.text !== heading) return post.call(this, job, ...args)
+      Worker.prototype.postMessage = post
+      setTimeout(() => post.call(this, job, ...args), 220)
+    }
+  }, chunks[0])
   send('turn', { state: 'running', error: null })
   delta(chunks[0])
   const sample = await body.evaluateHandle((el) => {
@@ -168,12 +178,14 @@ async function checkStream(page, dock, shot) {
     return { read: () => ({ widths: [...widths], blank, minTop }), stop: () => cancelAnimationFrame(raf) }
   })
   try {
-    await body.locator('h3').waitFor()
+    let intermediate
+    // Sample during the stream without waiting for rendering between deltas.
     for (let i = 1; i < chunks.length; i++) {
+      await delay(30)
       delta(chunks[i])
-      if ([4, 9, 14, 19].includes(i)) await body.locator('p').filter({ hasText: chunks[i].trim() }).waitFor()
+      if (i === 9) intermediate = body.locator('strong').filter({ hasText: 'part-6' }).isVisible()
     }
-    await page.screenshot({ path: shot })
+    assert.equal(await intermediate, true, 'intermediate Markdown renders while deltas continue (before the final delta and commit)')
     const final = message('streamed', 'assistant', chunks.join('') + '\n\n[Open ticket](/tasks?id=ZETA-1) · [Not an app link](//example.invalid) · [Not a web link](javascript:void)')
     mock.freshMessages.push(final)
     send('message', final)
@@ -183,6 +195,7 @@ async function checkStream(page, dock, shot) {
     assert.equal(await link.getAttribute('href'), '/tasks?id=ZETA-1')
     assert.equal(await link.getAttribute('target'), null, 'safe app links stay in the app')
     assert.equal(await body.getByRole('link', { name: /Not an? (app|web) link/ }).count(), 0)
+    await page.screenshot({ path: shot })
     const { widths, blank, minTop } = await sample.evaluate(probe => probe.read())
     assert.equal(widths.length, 1, `assistant width is invariant: ${widths.join(', ')}`)
     assert.equal(blank, false, 'assistant text remains visible through worker replies and commit')
