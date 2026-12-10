@@ -134,6 +134,8 @@ export function Component() {
   const close = useRef<HTMLAnchorElement>(null)
   const focus = useRowFocus(list, pages.items, () => close.current)
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set())
+  // The board whose last restore failed.
+  const [failed, setFailed] = useState<string>()
   const [purging, setPurging] = useState<TrashedBoard>()
   const gone = (board: TrashedBoard, held = false) => {
     focus.leaving(board.id, held)
@@ -143,6 +145,7 @@ export function Component() {
   const restore = async (board: TrashedBoard) => {
     if (busy.has(board.id)) return
     setBusy((current) => new Set(current).add(board.id))
+    setFailed(undefined)
     try {
       await restoreBoard(board.id)
       gone(board)
@@ -151,7 +154,10 @@ export function Component() {
       if (goneFromTrash(error)) {
         gone(board)
         notice.error(`${board.title} was already restored or deleted.`)
-      } else notice.error(`could not restore ${board.title}. ${failure(error)}`)
+      } else {
+        notice.error(`could not restore ${board.title}. ${failure(error)}`)
+        setFailed(board.id)
+      }
     } finally {
       setBusy((current) => { const next = new Set(current); next.delete(board.id); return next })
     }
@@ -178,7 +184,7 @@ export function Component() {
                     <span className="board-row-meta"><span>deleted <Ago iso={board.deleted_at} /></span><span>{purges(board.purge_at)}</span></span>
                   </span>
                   <span className="board-trash-actions">
-                    <Button ref={actsOnOnePress} busy={busy.has(board.id)} aria-label={`restore ${board.title}`} onClick={() => void restore(board)}>
+                    <Button ref={actsOnOnePress} busy={busy.has(board.id)} failed={failed === board.id} aria-label={`restore ${board.title}`} onClick={() => void restore(board)}>
                       {busy.has(board.id) ? 'restoring…' : 'restore'}</Button>
                     <Button className="danger" aria-haspopup="dialog" aria-label={`delete ${board.title} permanently`}
                       disabled={busy.has(board.id)} onClick={(event) => openDialog(event, () => setPurging(board))}>delete permanently</Button>

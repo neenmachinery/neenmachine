@@ -18,9 +18,9 @@
 //   (save view gives it back to the view menu's trigger), and the repeats would press it.
 //   Escape acts on its keydown (closes a dialog, list or menu, asks to leave a draft, goes back), so its repeats never
 //   act, anywhere: each would act again on what the press revealed (the layer below, the next step back, NM-207, NM-211).
-// - a failed write ends the double press: once the button that acted is no longer busy (`aria-disabled`) and the page
-//   shows an error (an alert, or an error notice), its next press is a retry and acts. A write that succeeded keeps the
-//   window. Another write button at the same spot stays in the window.
+// - a failed write ends the double press: when the button that acted stops being busy (`aria-disabled`) and its caller
+//   marks the write failed (`data-failed`, the Button's `failed`), its next press is a retry and acts. A write that
+//   succeeded keeps the window. Another write button at the same spot stays in the window.
 // - an advancing button (`data-advances`: it moves a multi-step flow on, and the next step can put another control where it
 //   was): after a pointer press on it acts, a pointer press within `settle` ms inside its rect does nothing, whatever is
 //   there now (a phone sheet's continue becomes publish page at the same spot): the user has not seen the new step yet.
@@ -55,8 +55,8 @@ const guards = new Set<Element>()
 let keyed: (Press & { key?: string }) | undefined
 let pressed: Press | undefined
 let lastDown: Press | undefined
-// The guarded button whose write settled since it last acted.
-let settled: Element | undefined
+// The guarded button whose write failed since it last acted.
+let failed: Element | undefined
 // The Enter or Space that is down; the one whose press acted, until its keyup; the last one pressed.
 let keyDown: string | undefined
 let held: string | undefined
@@ -97,9 +97,8 @@ function onDown(event: PointerEvent) {
     press: { ...lastDown, on: button, rect: button.getAttribute('data-advances') === null ? undefined : button.getBoundingClientRect() } }
 }
 
-// A press on the button whose write failed is a retry. The failure shows as an alert, or an error notice.
-const retry = (button: Element) => button === settled && [...document.querySelectorAll('[role="alert"], [data-sonner-toast][data-type="error"]')]
-  .some(node => node.textContent?.trim())
+// A press on the button whose write failed is a retry.
+const retry = (button: Element) => button === failed
 
 function onClick(event: MouseEvent) {
   const button = guarded(event.target)
@@ -116,7 +115,7 @@ function onClick(event: MouseEvent) {
       keyed = { at: event.timeStamp, on: button, key: lastKey }
       held = keyDown
     }
-    settled = undefined
+    failed = undefined
   } else {
     event.preventDefault()
     event.stopImmediatePropagation()
@@ -157,10 +156,12 @@ function onKeyUp(event: KeyboardEvent) {
   if (event.key === held) held = undefined
 }
 
-// A busy button is `aria-disabled` (ui.tsx Button): leaving that state ends its write.
+// A busy button is `aria-disabled` (ui.tsx Button): leaving that state ends its write, failed if the caller says so.
 function onBusy(records: MutationRecord[]) {
   for (const { target, oldValue } of records) {
-    if (oldValue === 'true' && (target as Element).getAttribute('aria-disabled') !== 'true' && guarded(target) === target) settled = target as Element
+    const button = target as Element
+    if (oldValue === 'true' && button.getAttribute('aria-disabled') !== 'true' && guarded(button) === button
+      && button.getAttribute('data-failed') !== null) failed = button
   }
 }
 

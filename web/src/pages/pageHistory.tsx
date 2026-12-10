@@ -77,7 +77,7 @@ export function PageHistory({ page, onClose, onPreview, onRestored }: {
           {!row.current && <div className="actions">
             <Button tabIndex={0} onClick={() => complete(() => onPreview(row.version))}>preview</Button>
             {/* Both labels take the same cell, so `restoring…` takes the place of `restore` without moving the row. */}
-            <Button ref={actsOnOnePress} tabIndex={0} className="page-history-restore" busy={busy} disabled={!online || (restoreBusy && restoring !== row.version)}
+            <Button ref={actsOnOnePress} tabIndex={0} className="page-history-restore" busy={busy} failed={!!failure && restoring === row.version} disabled={!online || (restoreBusy && restoring !== row.version)}
               onClick={() => restore(page, row.version, () => { setRestored(true); complete(onRestored) })}>
               <span hidden={busy}>restore</span><span hidden={!busy}>restoring…</span></Button>
             <Button tabIndex={0} className="ghost danger" disabled={!online || restoreBusy} aria-label={`delete version ${row.version}…`}
@@ -132,7 +132,7 @@ function DeleteVersion({ page, version, onClose, finalFocus }: {
       })
     }}>
       {remove.error && !gone && <p className="form-error" role="alert">{sentence(remove.error.message)}</p>}
-      <div className="actions">{cancel}<Button tabIndex={0} type="submit" className="danger" busy={remove.isPending} disabled={!online}>
+      <div className="actions">{cancel}<Button tabIndex={0} type="submit" className="danger" busy={remove.isPending} failed={remove.isError} disabled={!online}>
         {remove.isPending ? 'deleting…' : 'delete version'}</Button></div>
     </form>}
   </Dialog>

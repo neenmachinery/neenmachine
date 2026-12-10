@@ -17,6 +17,8 @@ export function Component() {
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState('')
   const [trashing, setTrashing] = useState<ReadonlySet<string>>(new Set())
+  // The board whose last move to trash failed.
+  const [trashFailed, setTrashFailed] = useState<string>()
   const createErrorRef = useRef<HTMLParagraphElement>(null)
   const titleInput = useRef<HTMLInputElement>(null)
   const list = useRef<HTMLUListElement>(null)
@@ -44,13 +46,14 @@ export function Component() {
   async function trash(board: BoardSummary) {
     setTrashing((current) => new Set(current).add(board.id))
     let at = 0
-    await moveBoardToTrash(board, () => {
+    const moved = await moveBoardToTrash(board, () => {
       at = focus.leaving(board.id)
       pages.remove(board.id)
     }, (restored) => {
       focus.arriving(restored.id)
       pages.insert(restored, at)
     })
+    setTrashFailed(moved ? undefined : board.id)
     setTrashing((current) => { const next = new Set(current); next.delete(board.id); return next })
   }
 
@@ -84,7 +87,7 @@ export function Component() {
                     <span className="board-row-meta"><span>revision {board.revision}</span><Ago iso={board.updated_at} /></span>
                   </ListRow>
                   <IconButton ref={actsOnOnePress} className="board-row-trash" aria-label={`move ${board.title} to trash`} title="move to trash"
-                    aria-disabled={trashing.has(board.id) || undefined} onClick={() => { if (!trashing.has(board.id)) void trash(board) }}>
+                    aria-disabled={trashing.has(board.id) || undefined} failed={trashFailed === board.id} onClick={() => { if (!trashing.has(board.id)) void trash(board) }}>
                     <Glyph name="trash" />
                   </IconButton>
                 </li>

@@ -247,7 +247,7 @@ function ViewDialog({ action, close }: { action: ViewAction; close: () => void }
         {current && <> current name: “{current.name}” (version {current.version}). reopen the action to use the current version.</>}
       </p>}
       <div className="actions dialog-actions">
-        {cancel}<Button className={deleting ? 'danger' : 'primary'} type="submit" busy={write.isPending}
+        {cancel}<Button className={deleting ? 'danger' : 'primary'} type="submit" busy={write.isPending} failed={write.isError}
           disabled={!canSubmit}>{write.isPending ? 'working…' : title}</Button>
       </div>
     </form>}

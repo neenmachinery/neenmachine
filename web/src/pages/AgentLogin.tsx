@@ -128,7 +128,7 @@ export function AgentLogin({ login, canPaste, providers, enabled }: {
         <label>after sign-in, paste the full URL from your browser’s address bar, even if the page did not load.
           <Input aria-label="sign-in callback URL" type="password" inputMode="url" autoComplete="off" spellCheck={false} maxLength={4096} required readOnly={busy} />
         </label>
-        <Button type="submit" busy={busy}>submit URL</Button>
+        <Button type="submit" busy={busy} failed={!!error}>submit URL</Button>
       </form>}
       <Button disabled={busy} onClick={cancel}>cancel sign-in</Button>
     </> : <div className="agent-actions">

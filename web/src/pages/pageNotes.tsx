@@ -221,7 +221,7 @@ function Note({ note, online, pending, failure, write, onLeave }: {
     </p>
     <NoteText body={note.body} />
     {failure && <p className="form-error" role="alert">{failure}</p>}
-    {!note.pending && <NoteActions note={note} online={online} pending={pending} write={change => {
+    {!note.pending && <NoteActions note={note} online={online} pending={pending} failed={!!failure} write={change => {
       if ('remove' in change) wrote.current = true
       write(change)
     }} />}
@@ -246,9 +246,9 @@ function NoteText({ body }: { body: string }) {
 
 // Resolve or reopen, and delete after one question in the row. A write on its way keeps focus on its button and ignores
 // a second press. Resolve and reopen are one button that stays in place, so it is never `busy`: onePress re-arms a button
-// once its busy state ends with an error shown, and the second press of a double press would undo the first. `write` ignores it while its
+// once its busy state ends `failed`, and the second press of a double press would undo the first. `write` ignores it while its
 // write is on its way (noteWriter). The question takes focus when it opens; keep, or Escape, gives it back to `delete…`.
-function NoteActions({ note, online, pending, write }: { note: ShownNote; online: boolean; pending: boolean; write: (write: NoteWrite) => void }) {
+function NoteActions({ note, online, pending, failed, write }: { note: ShownNote; online: boolean; pending: boolean; failed: boolean; write: (write: NoteWrite) => void }) {
   const [asking, setAsking] = useState(false)
   const moved = useRef(false)
   const keep = useRef<HTMLButtonElement>(null)
@@ -271,7 +271,7 @@ function NoteActions({ note, online, pending, write }: { note: ShownNote; online
   }}>
     <span>delete this note?</span>
     <Button ref={keep} compact className="ghost" onClick={() => setAsk(false)}>keep</Button>
-    <Button ref={actsOnOnePress} compact className="danger" busy={pending} disabled={!online} onClick={() => write({ remove: note })}>
+    <Button ref={actsOnOnePress} compact className="danger" busy={pending} failed={failed} disabled={!online} onClick={() => write({ remove: note })}>
       {pending ? 'deleting…' : 'delete'}</Button>
   </div>
   const resolved = note.status === 'resolved'

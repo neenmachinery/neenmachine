@@ -65,7 +65,7 @@ export function ConversationHeading({ row, locked, saved, audit, setAudit, statu
       if (event.key === 'Escape' && !busy) { event.stopPropagation(); closeRename() }
     }}>
       <Input ref={input} aria-label="conversation title" value={title} maxLength={200} readOnly={busy} onChange={(event) => setTitle(event.target.value)} />
-      <Button type="submit" className="primary" busy={busy} disabled={!title.trim() || title.trim() === row.title}>save</Button>
+      <Button type="submit" className="primary" busy={busy} failed={!!error} disabled={!title.trim() || title.trim() === row.title}>save</Button>
       <Button busy={busy} onClick={closeRename}>cancel</Button>
     </form>}
     {error && <p className="agent-error agent-inset" role="alert">{error}</p>}
