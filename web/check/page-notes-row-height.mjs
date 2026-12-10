@@ -73,6 +73,10 @@ async function round(browser, width, colorScheme, gap, label) {
       const sheet = document.querySelector('.page-notes-sheet')
       return !sheet || !sheet.hasAttribute('data-starting-style') && sheet.getAnimations().length === 0
     })
+    // Align the last row to the bottom of the scroller before capturing the fixed targets.
+    if (touch) await surface.locator('.page-notes-body').evaluate(body => {
+      body.scrollTop = Math.max(0, body.scrollHeight - body.clientHeight - 6)
+    })
     const timeLabels = () => rows.locator('.page-note-meta time').allTextContents()
     assert.deepEqual(await timeLabels(), ['just now', 'just now', '58 min ago', 'just now'])
     const before = await geometry(rows)
