@@ -638,7 +638,7 @@ textarea.input { height: auto; padding: 8px; resize: vertical; }
 }
 .menu-row > :is(svg, input) { flex: none; }
 /* Command rows (buttons and links in a menu or picker) are themed items, not native buttons. */
-:is(button, a).menu-row { width: 100%; border: 0; background: none; color: var(--fg); font: inherit; text-align: start; text-decoration: none; cursor: pointer; }
+:is(button, a).menu-row { width: 100%; color: var(--fg); font: inherit; text-align: start; text-decoration: none; cursor: pointer; }
 .menu-label { flex: 1; min-width: 0; }
 @media (pointer: coarse) {
   .menu-row { --menu-row: var(--target); }
@@ -953,8 +953,8 @@ textarea.input { height: auto; padding: 8px; resize: vertical; }
     padding: 16px max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
     border-radius: var(--radius-control); transform-origin: center bottom; }
   .dialog .input { font-size: 16px; }
-  /* Keep phone accounts targets full-size during the fade. */
-  .dialog.agent-settings:is([data-starting-style], [data-ending-style]) { scale: none; }
+  /* Keep phone accounts and ticket filter targets full-size during the fade. */
+  .dialog:is(.agent-settings, :has(> .tasks-filters)):is([data-starting-style], [data-ending-style]) { scale: none; }
 }
 @media (max-width: 700px), (pointer: coarse) {
   .dialog :is(.button, .input) { min-height: var(--target); min-width: var(--target); }
