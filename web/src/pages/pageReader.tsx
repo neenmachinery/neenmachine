@@ -82,12 +82,9 @@ export function Component() {
   useEffect(() => {
     if (!page || !online || recorded.current === id || asked !== undefined) return
     recorded.current = id
-    // Reloading the reader again and again within a minute is still one open; a failed record stays silent. A series
-    // step is a new open, even back to a part opened a moment ago, so Continue shows the part being read.
     const step = stepped.current?.to === id
     stepped.current = null
-    if (!step && page.last_opened_at && Date.now() - Date.parse(page.last_opened_at) < 60_000) return
-    pageState.mutate({ page, change: { opened: true } })
+    void pageState.recordOpen(page, step)?.catch(() => {})
   }, [id, page, online, pageState, asked])
 
   useEffect(() => {

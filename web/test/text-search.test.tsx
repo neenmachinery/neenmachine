@@ -1,8 +1,8 @@
 import { expect, test } from 'bun:test'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { maxTextQuery, pageWrites, useTextSearch } from '../src/pages/pagesQuery'
+import { maxTextQuery, pageWrites, readPageLibrary, usePages, usePageState, useTextSearch, useUnsavedOpens } from '../src/pages/pagesQuery'
 import { useGlobals } from './globals'
 
 // Just enough DOM for react-dom to mount a component that renders nothing.
@@ -146,4 +146,176 @@ test('after a page write, a saved search answer is never shown as current', asyn
     expect(restored).toBe(true)
     expect(await show('radar', 'radar')).toEqual({ state: 'answer', hits: [] })
   } finally { close() }
+})
+
+test('back to this tab, a saved search answer is read again, however young: another tab may have changed the page', async () => {
+  // Another tab restores the page without `radar`, a few seconds after this tab's answer (within its staleTime).
+  let elsewhere = false
+  const { asked, show, close } = await mount(async q => Response.json(q === 'radar' && !elsewhere ? [page('kalman', 2)] : []))
+  try {
+    expect(await show('radar', 'radar')).toEqual({ state: 'answer', hits: ['kalman'] })
+    await act(async () => focusManager.setFocused(false))
+    elsewhere = true
+    await act(async () => focusManager.setFocused(true))
+    expect(await show('radar', 'radar')).toEqual({ state: 'answer', hits: [] })
+    expect(asked).toEqual(['radar', 'radar'])
+  } finally { focusManager.setFocused(undefined); close() }
+})
+
+const first = page('kalman')
+const second = page('radar')
+const savedAt = '2026-12-10T00:00:00Z'
+
+type OpenScenario = {
+  patch: (item?: typeof first, reopen?: boolean) => Promise<(ok?: boolean) => Promise<void>>
+  read: () => (result?: 'abort' | 'fail') => Promise<string | null | undefined>
+  markers: (...ids: string[]) => void
+  savedTime: () => string | null | undefined
+}
+
+test.each<[string, (scenario: OpenScenario) => Promise<void>]>([
+  ['failed open then successful read uses server truth even after a lost PATCH reply', async ({ patch, read, markers }) => {
+    await (await patch())()
+    markers(first.id)
+    expect(await read()()).toBe(savedAt)
+    markers()
+  }],
+  ['overlap: failure during a read survives that read but not the next', async ({ patch, read, markers }) => {
+    const failOpen = await patch()
+    const finishRead = read()
+    await failOpen()
+    markers(first.id)
+    await finishRead()
+    markers(first.id)
+    await read()()
+    markers()
+  }],
+  ['aborted read keeps a settled failure', async ({ patch, read, markers }) => {
+    await (await patch())()
+    await read()('abort')
+    markers(first.id)
+  }],
+  ['failed read keeps a settled failure', async ({ patch, read, markers }) => {
+    await (await patch())()
+    await read()('fail')
+    markers(first.id)
+  }],
+  ['read between two failures clears only the earlier one', async ({ patch, read, markers }) => {
+    await (await patch())()
+    const failSecond = await patch(second)
+    const finishRead = read()
+    await failSecond()
+    markers(first.id, second.id)
+    await finishRead()
+    markers(second.id)
+  }],
+  ['successful open after a failure clears the marker and shows the saved time', async ({ patch, markers, savedTime }) => {
+    await (await patch())()
+    markers(first.id)
+    await (await patch())(true)
+    markers()
+    expect(savedTime()).toBe(savedAt)
+  }],
+  ['reopening within a minute retries a failed open', async ({ patch, savedTime, markers }) => {
+    await (await patch())()
+    markers(first.id)
+    expect(savedTime()).toBeNull() // A failed attempt cannot become the reader's recent saved open.
+    await (await patch(first, true))(true)
+    markers()
+    expect(savedTime()).toBe(savedAt)
+  }],
+  ['duplicate failure for the same page replaces its marker', async ({ patch, read, markers }) => {
+    await (await patch())()
+    const failAgain = await patch()
+    const finishRead = read()
+    await failAgain()
+    markers(first.id)
+    await finishRead()
+    markers(first.id)
+    await read()()
+    markers()
+  }],
+])('failed-open markers: %s', async (_name, scenario) => {
+  const saved = globalThis.fetch
+  const server = [first, second].map(item => ({ ...item, last_opened_at: null as string | null }))
+  let get: Promise<Response> | undefined
+  const heldReads = new Set<(response: Response) => void>()
+  let answerPatch: ((response: Response) => void) | undefined
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    if (url === '/artifacts/api/pages') return get ?? Response.json(server)
+    if (init?.method === 'PATCH') return new Promise<Response>(resolve => { answerPatch = resolve })
+    throw new Error(`unexpected request: ${url}`)
+  }) as typeof fetch
+  const client = new QueryClient()
+  const root = createRoot(container as unknown as Element)
+  let library: ReturnType<typeof usePages>['query']
+  let pageState: ReturnType<typeof usePageState>
+  let unsaved: ReturnType<typeof useUnsavedOpens>
+  function Probe() {
+    library = usePages(false).query
+    pageState = usePageState()
+    unsaved = useUnsavedOpens()
+    return null
+  }
+  const turn = () => new Promise(resolve => setTimeout(resolve, 0))
+  const patch: OpenScenario['patch'] = async (item = first, reopen = false) => {
+    let result!: Promise<unknown>
+    await act(async () => {
+      const write = reopen ? pageState.recordOpen(library.data!.find(page => page.id === item.id)!)
+        : pageState.mutateAsync({ page: item, change: { opened: true } })
+      result = Promise.resolve(write).catch(error => error)
+    })
+    const reply = answerPatch
+    if (!reply) throw new Error('PATCH did not start')
+    answerPatch = undefined
+    return async (ok = false) => act(async () => {
+      const row = server.find(page => page.id === item.id)!
+      row.last_opened_at = savedAt // A lost reply can still follow a committed open.
+      reply(ok ? Response.json(row) : new Response('lost reply', { status: 502 }))
+      expect(await result instanceof Error).toBe(!ok)
+      await turn()
+    })
+  }
+  // Start the same read the palette uses, holding the response made from the server's state at request time.
+  const read: OpenScenario['read'] = () => {
+    const controller = new AbortController()
+    const response = Response.json(server)
+    const { promise, resolve } = Promise.withResolvers<Response>()
+    heldReads.add(resolve)
+    get = promise
+    const result = readPageLibrary({ client, queryKey: ['pages'], signal: controller.signal, meta: undefined }).catch(error => error)
+    get = undefined
+    return async (outcome) => {
+      let time: string | null | undefined
+      await act(async () => {
+        heldReads.delete(resolve)
+        if (outcome === 'abort') controller.abort()
+        resolve(outcome === 'fail' ? new Response('down', { status: 502 }) : response)
+        const answer = await result
+        if (outcome) expect(answer).toBeInstanceOf(Error)
+        else {
+          if (!Array.isArray(answer)) throw answer
+          time = answer[0]?.last_opened_at
+        }
+        await turn()
+      })
+      return time
+    }
+  }
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><Probe /></QueryClientProvider>))
+    await act(async () => { await library.refetch(); await turn() })
+    await scenario({
+      patch,
+      read,
+      markers: (...ids) => expect([...unsaved.keys()].sort()).toEqual(ids.sort()),
+      savedTime: () => library.data?.[0]?.last_opened_at,
+    })
+  } finally {
+    for (const finish of heldReads) finish(new Response('test ended', { status: 502 }))
+    answerPatch?.(new Response('test ended', { status: 502 }))
+    act(() => root.unmount())
+    client.clear()
+    globalThis.fetch = saved
+  }
 })

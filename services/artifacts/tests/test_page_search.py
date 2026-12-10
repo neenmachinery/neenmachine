@@ -144,6 +144,37 @@ def test_forged_marks_and_markup_stay_plain_text(client):
     assert [p["text"] for p in page["match"]["snippet"] if p["hit"]] == ["Tricky"]
 
 
+def snippet(client, q):
+    (page,) = client.get(_PAGES, params={"q": q}).json()
+    return page["match"]["snippet"]
+
+
+def test_snippet_keeps_zero_width_joiners_inside_an_emoji(client):
+    family = "\U0001f468\u200d\U0001f469\u200d\U0001f467"
+    client.post(_PAGES, files=lesson(f"the {family} \u200dzszwj\u200b family"))
+    text = "".join(part["text"] for part in snippet(client, "zszwj"))
+    assert family in text, ascii(text)
+    assert "\u200b" not in text and "\u200dz" not in text
+
+
+def test_snippet_does_not_repeat_the_heading_that_is_the_title(client):
+    client.post(_PAGES, files=lesson("the marmalade jar", title="Zebrafish atlas"))
+    text = "".join(part["text"] for part in snippet(client, "marmalade"))
+    assert "Zebrafish" not in text, text
+    # the heading's words still find the page, through its title
+    assert len(search(client, "zebrafish")) == 1
+
+
+def test_snippet_starts_near_the_hit_after_a_long_unbroken_word(client):
+    word = "Supercalifragilistic" * 5
+    client.post(_PAGES, files=lesson(f"a b {word} marmalade after"))
+    parts = snippet(client, "marmalade")
+    first = next(n for n, part in enumerate(parts) if part["hit"])
+    lead = "".join(part["text"] for part in parts[:first])
+    assert len(lead) <= 40 and lead.startswith("…"), lead
+    assert parts[first]["text"] == "marmalade"
+
+
 @pytest.mark.parametrize("q", ["a\x00b", "x\u200bx"])
 def test_hostile_queries_answer_200(client, q):
     client.post(_PAGES, files=lesson("ab xx"))

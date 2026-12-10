@@ -324,7 +324,7 @@ class PagePublisher:
         ).fetchall():
             with self.storage.blob_path(asset["sha256"]).open("rb") as file:
                 if asset["path"] == "index.html":
-                    body = html_text(file.read(MAX_READ_BYTES))
+                    body = html_text(file.read(MAX_READ_BYTES), page["title"])
                 elif budget:
                     vtts.append(file.read(budget))
                     budget -= len(vtts[-1])
