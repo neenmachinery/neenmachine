@@ -93,9 +93,15 @@
 .page-notes-viewing { color: var(--fg); font-size: 12px; }
 .page-note-meta { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .page-note .actions { margin-top: 4px; }
+/* A ghost button's text lines up with the note's text: its padding and border go out to the left. */
+.page-note :is(.actions > .button.ghost:first-child, .page-note-more) { margin-left: -11px; }
+/* Inset, so the ring is not clipped at the edge of the list that scrolls. */
+.page-note .button:focus-visible { outline-offset: -2px; }
 .page-note-ask > span { color: var(--muted); }
-.dialog.page-notes-sheet { display: flex; flex-direction: column; height: 70dvh; }
-.page-notes-sheet .page-notes-body { flex: 1; min-height: 0; overflow: auto; }
+.dialog.page-notes-sheet { display: flex; flex-direction: column; max-height: 70dvh; }
+/* Lines at both ends of the part that scrolls, under the title and above close. */
+.page-notes-sheet .page-notes-body { flex: 1; min-height: 0; overflow: auto; padding-top: 10px; border-block: 1px solid var(--line-soft); }
+.page-notes-sheet .page-note:last-child { border-bottom: 0; }
 .page-notes-close { justify-content: flex-end; margin-top: 10px; }
 
 /* History: one version per row, text first, its actions under it. */

@@ -1,5 +1,5 @@
-import { onlineManager, queryOptions, useMutation, useMutationState, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { useState, useSyncExternalStore } from 'react'
+import { MutationObserver, onlineManager, queryOptions, useMutation, useMutationState, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { useMemo, useState, useSyncExternalStore } from 'react'
 import { isWriteRefusal, UnknownWrite } from '../api'
 import { store, stored } from '../storage'
 import { ArtifactRefusal } from './artifactCommands'
@@ -351,18 +351,31 @@ export function noteWrites(client: QueryClient, page: string) {
   }
 }
 
+// The note a resolve, reopen, or delete writes.
+const target = (write?: NoteWrite) => !write || 'add' in write ? undefined : 'resolve' in write ? write.resolve : write.remove
+
+// Writes a page's notes. A resolve, reopen, or delete of a note whose write is still on its way does nothing: a second
+// press of a button that stays in place (resolve, then reopen) or comes back (a failed delete) is not a second write.
+export function noteWriter(client: QueryClient, page: string) {
+  const options = noteWrites(client, page)
+  return (write: NoteWrite) => {
+    const id = target(write)?.id
+    if (id !== undefined && client.getMutationCache().findAll({ mutationKey: options.mutationKey, status: 'pending' })
+      .some(mutation => target(mutation.state.variables as NoteWrite | undefined)?.id === id)) return
+    new MutationObserver(client, options).mutate(write).catch(() => {})
+  }
+}
+
 // One write hook for a page's notes, and each note's newest resolve, reopen, or delete: whether it is on its way, and
 // why it failed. Kept in the mutation cache, so a row that leaves the list (resolved under `open`) and comes back
 // after a failure still shows the reason.
 export function useNoteWrites(page: string) {
-  const write = useMutation(noteWrites(useQueryClient(), page))
+  const client = useQueryClient()
+  const mutate = useMemo(() => noteWriter(client, page), [client, page])
   const states = useMutationState({ filters: { mutationKey: notesKey(page) }, select: mutation => mutation.state })
   const state = (id: number) => {
-    const latest = states.filter(state => {
-      const write = state.variables as NoteWrite | undefined
-      return !!write && !('add' in write) && ('resolve' in write ? write.resolve : write.remove).id === id
-    }).at(-1)
+    const latest = states.filter(state => target(state.variables as NoteWrite | undefined)?.id === id).at(-1)
     return { pending: latest?.status === 'pending', failure: latest?.status === 'error' ? noteFailure(latest.variables as NoteWrite, latest.error) : undefined }
   }
-  return { mutate: write.mutate, state }
+  return { mutate, state }
 }

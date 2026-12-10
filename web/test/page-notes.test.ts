@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { MutationObserver, QueryClient } from '@tanstack/react-query'
 import type { PageNote } from '../src/pages/pagesApi'
-import { noteDraft, noteWrites, setNoteDraft, type NoteWrite, type ShownNote } from '../src/pages/pagesQuery'
+import { noteDraft, noteWriter, noteWrites, setNoteDraft, type NoteWrite, type ShownNote } from '../src/pages/pagesQuery'
 
 const page = 'p1'
 const key = ['page-notes', page]
@@ -78,4 +78,25 @@ test('a delete waits for the server; one already deleted is gone all the same; a
   serve(404, { detail: 'Note not found' })
   await write({ remove: note(2) })
   expect(shown()).toEqual(['1 open'])
+})
+
+test('a second resolve or reopen of a note whose write is on its way writes nothing; the next one after it settles does', async () => {
+  let answer = () => {}
+  let writes = 0
+  serve(200, note(2, 'resolved'), new Promise<void>(resolve => { answer = resolve }))
+  const sent = globalThis.fetch
+  globalThis.fetch = ((input: string, init?: RequestInit) => { if (init?.method) writes++; return sent(input, init) }) as typeof fetch
+  const { client, shown } = setup([note(2), note(1)])
+  const write = noteWriter(client, page)
+  write({ resolve: note(2), resolved: true })
+  // The button now reads reopen: the second press of a double click, or of a held Enter.
+  write({ resolve: { ...note(2), status: 'resolved' }, resolved: false })
+  write({ remove: note(2) })
+  for (let tries = 0; writes < 1 && tries < 1000; tries++) await new Promise(resolve => setTimeout(resolve, 1))
+  answer()
+  for (let tries = 0; client.isMutating() && tries < 1000; tries++) await new Promise(resolve => setTimeout(resolve, 1))
+  expect({ writes, shown: shown() }).toEqual({ writes: 1, shown: ['2 resolved', '1 open'] })
+  write({ resolve: note(2, 'resolved'), resolved: false })
+  for (let tries = 0; writes < 2 && tries < 1000; tries++) await new Promise(resolve => setTimeout(resolve, 1))
+  expect(writes).toBe(2)
 })
