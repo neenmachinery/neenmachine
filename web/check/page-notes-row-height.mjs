@@ -6,13 +6,16 @@ import { chromium, webkit } from 'playwright'
 const [base, screenshotPrefix] = process.argv.slice(2)
 assert.match(base ?? '', /^http:\/\/127\.0\.0\.1:\d+$/)
 const id = 'row-height-fixture'
+const resolvedVersion = 2
+const resolver = 'fixture agent with a resolver name long enough to overflow the actions row'
+const resolutionText = `in v${resolvedVersion} by ${resolver}`
 const startTime = Date.parse('2026-12-10T12:00:00Z')
 const now = new Date(startTime).toISOString()
 const earlier = new Date(startTime - 58 * 60_000).toISOString()
 const pagesPath = '/artifacts/api/pages'
 const notesPath = '/artifacts/api/page-notes'
 const published = { id, title: 'reader notes fixture', url: `${base}/reader-fixture.html`, updated_at: now,
-  version: 1, size: 100, file_count: 1, subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null,
+  version: resolvedVersion, size: 100, file_count: 1, subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null,
   author: null, source_ticket: null, cover_url: null, last_opened_at: now, done_at: null, progress: null, series: null }
 const order = [4, 3, 2, 1]
 const initialNotes = [...order].reverse().map(idNum => ({ id: idNum, page_id: id, version: 1, section: idNum === 3 ? 'relative-time-boundary-and-row-height' : null, media: null, at: null,
@@ -20,6 +23,7 @@ const initialNotes = [...order].reverse().map(idNum => ({ id: idNum, page_id: id
   created_at: idNum === 2 ? earlier : now, status: 'open', resolved_at: null, resolved_by: null, resolved_version: null }))
 const geometry = rows => rows.evaluateAll(items => items.map(row => ({
   height: row.getBoundingClientRect().height,
+  actionsHeight: row.querySelector('.actions').getBoundingClientRect().height,
   buttons: Array.from(row.querySelectorAll('.actions button'), button => {
     const { x, y, width, height } = button.getBoundingClientRect()
     return { x, y, width, height }
@@ -51,7 +55,7 @@ async function round(browser, width, colorScheme, gap, label) {
         const note = notes.find(note => note.id === noteId)
         if (!note || req.method() !== 'PATCH') return route.fulfill({ status: 400 })
         Object.assign(note, { status: data.resolved ? 'resolved' : 'open', resolved_at: data.resolved ? now : null,
-          resolved_by: data.resolved ? 'fixture-agent' : null, resolved_version: null })
+          resolved_by: data.resolved ? resolver : null, resolved_version: data.resolved ? resolvedVersion : null })
         return route.fulfill({ json: note })
       }
       const json = path === pagesPath ? [published] : path === `${pagesPath}/${id}` ? published : {}
@@ -111,6 +115,33 @@ async function round(browser, width, colorScheme, gap, label) {
     assert.equal(await surface.getByText('· resolved', { exact: true }).filter({ visible: true }).count(), order.length,
       'every row must display the resolved marker')
     assert.ok(notes.every(note => note.status === 'resolved'))
+    const details = rows.locator('.actions').getByText(resolutionText, { exact: true })
+    assert.equal(await details.filter({ visible: true }).count(), order.length,
+      'every resolved note must visibly show the version and resolver on its actions row')
+    for (const detail of await details.all()) {
+      assert.equal(await detail.getAttribute('title'), resolutionText)
+      const layout = await detail.evaluate(element => {
+        const box = element.getBoundingClientRect()
+        const actions = element.parentElement
+        const row = actions.getBoundingClientRect()
+        const button = actions.querySelector('button:last-of-type').getBoundingClientRect()
+        const [version, by] = element.children
+        const style = getComputedStyle(by)
+        return {
+          inside: box.width > 0 && box.height > 0 && box.left >= button.right && Math.abs(box.right - row.right) < 1
+            && box.top >= row.top && box.bottom <= row.bottom,
+          oneLine: version.getBoundingClientRect().top === by.getBoundingClientRect().top
+            && box.height <= parseFloat(style.lineHeight) + 1 && style.whiteSpace === 'nowrap',
+          ellipsized: version.scrollWidth <= version.clientWidth + 1 && by.clientWidth > 0
+            && by.scrollWidth > by.clientWidth && style.textOverflow === 'ellipsis',
+        }
+      })
+      assert.deepEqual(layout, { inside: true, oneLine: true, ellipsized: true },
+        'resolution details stay right of the buttons, on one line, with only the resolver truncated')
+    }
+    const ax = await rows.first().ariaSnapshot()
+    assert.ok(ax.includes(`by ${resolver}`) && ax.includes(`in v${resolvedVersion}`), 'the full version and resolver must be accessible')
+    assert.equal(ax.match(/\bresolved\b/g)?.length, 1, 'announce resolved only in the meta line')
     const nearWrap = rows.nth(1).locator('.page-note-meta')
     assert.equal(await nearWrap.locator('.page-note-author').getAttribute('title'), author)
     const visibility = await nearWrap.evaluate(meta => {
@@ -140,6 +171,7 @@ async function round(browser, width, colorScheme, gap, label) {
     await page.waitForFunction(count => document.querySelectorAll('.page-note:not(.resolved)').length === count, order.length)
     assert.equal(await toggles.count(), order.length)
     assert.ok(notes.every(note => note.status === 'open'))
+    assert.equal(await details.count(), 0, 'reopening removes the resolution details')
     console.log(`${label}: PASS (resolve and reopen)`)
   } finally {
     await page.close()

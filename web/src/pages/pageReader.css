@@ -107,6 +107,13 @@
 .page-note-author, .page-note-anchor { overflow: hidden; text-overflow: ellipsis; }
 .page-note-status[aria-hidden] { visibility: hidden; }
 .page-note .actions { margin-top: 4px; }
+.page-note .page-note-controls { flex-wrap: nowrap; }
+.page-note-controls > .button, .page-note-resolution > :not(.page-note-resolver) { flex: none; }
+.page-note-resolution {
+  display: flex; gap: .3em; min-inline-size: 0; margin-inline-start: auto;
+  color: var(--muted); font-size: .75rem; line-height: 1.5; white-space: nowrap;
+}
+.page-note-resolver { overflow: hidden; text-overflow: ellipsis; }
 /* A ghost button's text lines up with the note's text: its padding and border go out to the left. */
 .page-note :is(.actions > .button.ghost:first-child, .page-note-more) { margin-left: -11px; }
 /* Inset, so the ring is not clipped at the edge of the list that scrolls. */

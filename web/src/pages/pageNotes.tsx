@@ -220,9 +220,7 @@ function Note({ note, online, pending, failure, write, onLeave }: {
       </span>
       {note.pending ? <span>· saving…</span> : <>
         <span>· <Ago iso={note.created_at} /></span>
-        <span className="page-note-status" aria-hidden={!resolved || undefined} title={resolved
-          ? `resolved${note.resolved_version !== null ? ` in v${note.resolved_version}` : ''}${note.resolved_by ? ` by ${note.resolved_by}` : ''}`
-          : undefined}>· resolved</span>
+        <span className="page-note-status" aria-hidden={!resolved || undefined}>· resolved</span>
       </>}
     </p>
     <NoteText body={note.body} />
@@ -281,7 +279,9 @@ function NoteActions({ note, online, pending, write }: { note: ShownNote; online
       {pending ? 'deleting…' : 'delete'}</Button>
   </div>
   const resolved = note.status === 'resolved'
-  return <div className="actions">
+  const version = note.resolved_version !== null ? `in v${note.resolved_version}` : ''
+  const resolver = note.resolved_by ? `by ${note.resolved_by}` : ''
+  return <div className="actions page-note-controls">
     {/* Safari's mouse press does not focus a button, and blurs the one that had focus: the press keeps focus where it
         was, and the click (not an ignored one) puts it here. The button stays, so focus stays on it. */}
     <Button ref={actsOnOnePress} compact className="ghost" disabled={!online} onMouseDown={event => event.preventDefault()} onClick={event => {
@@ -293,5 +293,9 @@ function NoteActions({ note, online, pending, write }: { note: ShownNote; online
     </Button>
     <Button ref={ask} compact className="ghost danger" busy={pending} disabled={!online} aria-label={`delete note ${note.id}…`}
       onClick={() => setAsk(true)}>delete…</Button>
+    {resolved && (version || resolver) && <span className="page-note-resolution" title={[version, resolver].filter(Boolean).join(' ')}>
+      {version && <span>{version}</span>}
+      {resolver && <span className="page-note-resolver">{version && ' '}{resolver}</span>}
+    </span>}
   </div>
 }
