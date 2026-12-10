@@ -21,21 +21,33 @@
 // - a failed write ends the double press: once the button that acted is no longer busy (`aria-disabled`) and the page
 //   shows an error (an alert, or an error notice), its next press is a retry and acts. A write that succeeded keeps the
 //   window. Another write button at the same spot stays in the window.
+// - an advancing button (`data-advances`: it moves a multi-step flow on, and the next step can put another control where it
+//   was): after a pointer press on it acts, a pointer press within `settle` ms inside its rect does nothing, whatever is
+//   there now (a phone sheet's continue becomes publish page at the same spot): the user has not seen the new step yet.
+//   A pointer press outside the rect, a key press, or a retry ends this, as it ends a double press. No other button has it.
 // A press on a disabled button does nothing at all: it keeps focus where it was, so a popup it would close stays open.
 // `isSecondPress` tells a dialog that a press outside it is the second half of a double press (on its opener, or inside
 // it when the first press shrank it: the same spot), so the dialog stays open.
 // A double press is two presses within the platform's default double-click time (500 ms on macOS and Windows), at most
 // `spot` px apart unless on the same target. The checks in check/*.mjs that press twice mirror the mouse value.
 const doublePress = 500
+// Long enough to see that a step changed; a deliberate press on the new step comes later.
+const settle = 1000
 // A mouse or pen does not move between the halves; a finger's two taps land apart. Touch stays under the 44 px row pitch.
 const spot = (pointer?: string) => pointer === 'touch' ? 24 : 8
 
-// A press: when it began (pointerdown, or a key's click), on what, and where (a key press has no spot).
-type Press = { at: number; on: EventTarget | null; x?: number; y?: number; pointer?: string }
+// A press: when it began (pointerdown, or a key's click), on what, and where (a key press has no spot). A pointer press
+// on an advancing button also keeps that button's rect.
+type Press = { at: number; on: EventTarget | null; x?: number; y?: number; pointer?: string; rect?: DOMRect }
 // Whether `event` is the second half of a double press that began with `first`.
 const doubles = (first: Press | undefined, event: Event, on: EventTarget | null) => !!first && event.timeStamp - first.at < doublePress
   && (first.on === on || first.x !== undefined && first.y !== undefined
     && Math.hypot((event as PointerEvent).clientX - first.x, (event as PointerEvent).clientY - first.y) <= spot(first.pointer))
+
+// Whether `event` is a pointer press within `settle` ms of an advancing press `first`, inside its button's rect.
+const unseen = (first: Press | undefined, event: PointerEvent) => !!first?.rect && event.timeStamp - first.at < settle
+  && event.clientX >= first.rect.left && event.clientX <= first.rect.right
+  && event.clientY >= first.rect.top && event.clientY <= first.rect.bottom
 
 const guards = new Set<Element>()
 // The last key press that acted, and which key; the press that began the current double press: the pointerdown of the
@@ -81,7 +93,8 @@ function onDown(event: PointerEvent) {
     event.preventDefault()
     event.stopPropagation()
   }
-  down = { on: button, acts: !button.disabled && (!doubles(pressed, event, button) || retry(button)), second, press: { ...lastDown, on: button } }
+  down = { on: button, acts: !button.disabled && (!doubles(pressed, event, button) && !unseen(pressed, event) || retry(button)), second,
+    press: { ...lastDown, on: button, rect: button.getAttribute('data-advances') === null ? undefined : button.getBoundingClientRect() } }
 }
 
 // A press on the button whose write failed is a retry. The failure shows as an alert, or an error notice.

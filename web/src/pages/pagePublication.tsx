@@ -192,7 +192,7 @@ export function Publication({ command, onClose, onSaved }: {
           {step === 2 && !stale && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => edit({ step: 1 })}>back</button>}
           {dirty && !stale && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => replaceDraft(() => clear(true), true)}>discard draft</button>}
           {/* A refused source stays refused: choose another before trying again. */}
-          {!stale && <Button type="submit" className="primary" busy={write.isPending}
+          {!stale && <Button type="submit" className="primary" busy={write.isPending} data-advances={step === 1 && !replace ? '' : undefined}
             disabled={!online || stale || missing || unknown || uncertainServer || !sourceReady || (step === 1 && sourceError)}>
             {write.isPending ? replace ? 'replacing…' : 'publishing…' : step === 1 && !replace ? 'continue' : label}
           </Button>}

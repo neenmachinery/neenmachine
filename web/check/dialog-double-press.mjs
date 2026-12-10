@@ -3,7 +3,8 @@
 // first press makes it shorter and the second lands on the backdrop, and not on its opener, when the first press opens it
 // and the second lands on the new backdrop. A single backdrop press after the double-press window still closes it.
 // Multi-step dialogs, whose advancing button keeps the dialog open: /pages publish (`continue`, step 1 to the shorter step 2).
-// A later press on the continue spot (500-900 ms, 1440) writes nothing: it lands on the backdrop and closes the dialog.
+// A later press on the continue spot (500-900 ms) writes nothing: at 1440 it lands on the backdrop and closes the dialog;
+// at 390 it lands on publish page, which takes no press at the spot of continue (an advancing button) for 1 s (NM-210).
 // Openers: every dialog opener sits outside the centered dialog (1440) or above the bottom sheet (390), so on the backdrop.
 // The rows cover each opener place: a page header (publish page, add machine), the shell (search, menu), a toolbar (filters).
 // Openers that need data first (row actions, trash, board, viewer) sit in the same places and share the one Dialog rule.
@@ -15,9 +16,10 @@
 // An unknown result (503) may have written: its retry sends nothing until a refresh (add machine, NM-188). So does a
 // write whose check read fails (add machine): the relay comes back, the retry still sends nothing. Cancel and reopen after
 // an unknown result allows one new write: a double press on the reopened dialog sends it once (revoke machine, 20 runs).
-// The window runs pointerdown to pointerdown: publish 500-501 ms after continue acts, also where a tap's click comes late
-// (WebKit touch). A held Enter on save view saves once, and its repeats do not open the view menu that gets focus back.
+// The window runs pointerdown to pointerdown: publish 500-501 ms after continue acts (1440, where publish is elsewhere).
+// A held Enter on save view saves once, and its repeats do not open the view menu that gets focus back.
 // The double press is per control or spot: presses on two rows' write buttons 300 ms apart each write once (NM-196).
+// Only an advancing button (continue) holds its spot for 1 s: a note's reopen 600 or 900 ms after its resolve writes.
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { chromium, webkit } from 'playwright'
@@ -25,6 +27,8 @@ import { preview } from 'vite'
 
 // Mirrors doublePress in src/onePress.ts, which node cannot import.
 const doublePress = 500
+// Mirrors settle in src/onePress.ts: a press at the spot of continue reaches publish page only after it.
+const settle = 1000
 
 const now = '2026-12-07T12:00:00Z'
 const project = { id: '1'.repeat(32), key: 'ZETA', name: 'dialog', description: '', archived: false, version: 1,
@@ -65,6 +69,9 @@ const published = { id: 'ux-page', title: 'ux page', url: 'https://pages.invalid
   subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null,
   last_opened_at: null, done_at: null, progress: null, series: null }
 const boards = [1, 2, 3].map(n => ({ id: `board-${n}`, title: `board ${n}`, revision: 1, updated_at: now }))
+const note = { id: 7, page_id: published.id, version: 1, section: null, media: null, at: null, body: 'ux note', author: null, created_at: now,
+  status: 'open', resolved_at: null, resolved_by: null, resolved_version: null }
+const resolvedNote = { ...note, status: 'resolved', resolved_at: now }
 const machine = { id: hex(4), slug: 'laptop', created_at: now, revoked_at: null }
 const enrollment = { id: hex(5), created_at: now, expires_at: '2099-01-01T00:00:00Z' }
 const writeFixtures = {
@@ -104,6 +111,8 @@ const primaries = [
   { dialog: 'publish page', path: '/pages', open: click('publish page'), ready: async dialog => {
     await dialog.locator('input[type=file]').setInputFiles(html)
     await dialog.getByRole('button', { name: 'continue', exact: true }).click()
+    // At 390 publish page is where continue was: the user sees step 2 before pressing it.
+    await dialog.page().waitForTimeout(settle)
   }, primary: 'publish page', write: 'POST /artifacts/api/pages', reply: published },
   { dialog: 'replace page', path: '/pages/ux-page', open: pageActions('replace…'), ready: async dialog => {
     await dialog.locator('input[type=file]').setInputFiles(html)
@@ -137,7 +146,7 @@ const rows = [
   { ...publish, rule: 'double press on advance', run: advancePress },
   { ...publish, rule: 'single backdrop press', run: backdropPress },
   // A late second press on the continue spot lands on whatever step 2 put there: it must never write.
-  { ...publish, desktop: true, rule: 'continue, then its spot at 500, 700, 900 ms: 0 writes', run: latePress },
+  { ...publish, rule: 'continue, then its spot at 500, 700, 900 ms: 0 writes', run: latePress },
   ...primaries.map(row => ({ ...row, data: writeFixtures, rule: 'double press on primary: 1 write', run: primaryPress })),
   ...primaries.map(row => ({ ...row, data: writeFixtures, rule: 'second press as it closes: 1 write', closing: true, run: primaryPress })),
   { ...primaries.find(row => row.dialog === 'save view'), data: writeFixtures, rule: 'two presses in one task: 1 write', run: sameTaskPress },
@@ -153,11 +162,17 @@ const rows = [
   // A slow server: a second Enter while the write is out sends nothing.
   { ...primaries.find(row => row.dialog === 'save view'), data: writeFixtures, hold: 1000, rule: 'Enter twice, slow server: 1 write', run: enterTwice },
   { ...primaries.find(row => row.dialog === 'save view'), data: writeFixtures, hold: 220, rule: 'held Enter: 1 write, no menu', run: heldEnter },
-  { ...primaries.find(row => row.dialog === 'publish page'), data: writeFixtures, rule: 'publish 500-501 ms after continue: 1 write', run: pressAfterWindow },
+  // At 390 publish page sits at the spot of continue: the late-press rows cover it.
+  { ...primaries.find(row => row.dialog === 'publish page'), data: writeFixtures, desktop: true, rule: 'publish 500-501 ms after continue: 1 write', run: pressAfterWindow },
   // Not a dialog: two write buttons at two spots. The server holds the first write, so no row leaves in between.
   { dialog: 'board list', path: '/board', hold: 1000, rule: 'two rows 300 ms apart: 2 writes', run: twoRows,
     data: { ...writeFixtures, '/board/api/boards': { items: boards, total: boards.length, limit: 50, offset: 0 } },
     replies: Object.fromEntries(boards.map(board => [`DELETE /board/api/boards/${board.id}`, { ...board, deleted_at: now, purge_at: '2099-01-01T00:00:00Z' }])) },
+  // A toggle does not advance a flow: reopen right after resolve, on the same button, is a deliberate press (NM-210).
+  { dialog: 'page notes', path: `/pages/${published.id}`, rule: 'resolve, then reopen at 600, 900 ms: 2 writes', run: toggleTwice,
+    data: { ...writeFixtures, '/artifacts/api/page-notes': { notes: [note], next_after: note.id, has_more: false, reset_required: false } },
+    after: { '/artifacts/api/page-notes': { notes: [resolvedNote], next_after: note.id, has_more: false, reset_required: false } },
+    replies: { [`PATCH /artifacts/api/page-notes/${note.id}`]: resolvedNote } },
   // WebKit does not focus a button on a mouse press: an opener that skips openDialog gets focus back nowhere near it.
   { dialog: 'delete ux.txt permanently?', path: `/artifacts?view=trash&id=${trashed.id}`, opener: button('delete permanently'), data: writeFixtures,
     desktop: true, rule: 'Escape returns focus to the opener', run: escapeToOpener },
@@ -432,8 +447,7 @@ async function heldEnter(page, row) {
 }
 
 // continue, then publish page just past the window, the gap taken between the two pointerdowns in the page. Each try
-// opens the dialog in a new tab (a dropped publish leaves a draft in the first); the first gap of 500-501 ms counts. WebKit
-// fires a tap's click 1-9 ms after its pointerdown: a window measured from that click drops this press.
+// opens the dialog in a new tab (a dropped publish leaves a draft in the first); the first gap of 500-501 ms counts.
 async function pressAfterWindow(first, row, touch) {
   const gaps = []
   let aim = doublePress
@@ -479,6 +493,31 @@ async function twoRows(page, row, touch) {
   await page.waitForTimeout(row.hold + 800)
   const expected = boards.slice(0, 2).map(board => `DELETE /board/api/boards/${board.id}`)
   return page.writes.join(', ') === expected.join(', ') ? 'ok' : `writes: ${page.writes.join(', ') || 'none'}`
+}
+
+// resolve on a note, then the same button (now reopen) `gap` ms later, the gap taken between the two presses. Each gap
+// opens the page in a new tab.
+async function toggleTwice(first, row, touch) {
+  const found = []
+  for (const [index, gap] of [600, 900].entries()) {
+    const page = index ? await first.context().newPage() : first
+    page.writes = first.writes
+    await page.goto(base + row.path)
+    await page.locator('.page-reader-notes').click()
+    const toggle = page.locator('.page-note-controls button').first()
+    await toggle.waitFor()
+    await page.waitForTimeout(doublePress + 100)
+    const box = await boxOf(page, toggle)
+    const start = Date.now()
+    await press(page, touch, box.x + box.width / 2, box.y + box.height / 2, 1)
+    await page.waitForTimeout(Math.max(0, gap - (Date.now() - start)))
+    await press(page, touch, box.x + box.width / 2, box.y + box.height / 2, 1)
+    if (Date.now() - start >= settle) return `${gap} ms: the second press came too late`
+    await page.waitForTimeout(800)
+    if (page.writes.length !== 2) found.push(`${gap} ms: ${page.writes.join(', ') || 'none'}`)
+    page.writes.length = 0
+  }
+  return found.length ? `writes: ${found.join('; ')}` : 'ok'
 }
 
 async function escapeToOpener(page, row) {
