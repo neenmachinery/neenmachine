@@ -159,6 +159,8 @@ nm-pages resolve <page-id> <n> [--version V]  # note n resolved, fixed in versio
 nm-pages update <page-id> ./lesson --resolves <n> [--resolves <n>]  # refuses notes of other pages, then resolves them in the new version; exit 1 names any resolve left to run
 ```
 
+use `nm-pages init briefing ./briefing` for a decision briefing or `nm-pages init visual-review ./review` for a before/after comparison. both are no-build bundles with `kind: report` in `page.json`. replace the title, subtitle, and sample content in `index.html` and `page.json`. optionally edit the page-owned `theme.css`, already linked after the v1 kit; see its light and dark examples and `nm-pages guide customize`. run `nm-pages check DIR` and `nm-pages preview DIR` before publishing.
+
 an unknown page exits 3 (`page_not_found` in `--json`); `notes ID`, `resolve ID N`, and `update ID PATH --resolves N` name the page id. both resolve forms name missing notes (exit 3) and notes on another page (exit 4). `update --resolves` reports all bad ids before uploading; if both kinds occur, exit 3 takes precedence.
 
 writes send `--as NAME` (or `NM_PAGES_AUTHOR`) as `X-Neenmachine-Author`, the version's author; without it the server records the Serve login. `restore` sends the current version it just read as `if_current`, so a restore that races another write fails with 409 instead of making a new version.
