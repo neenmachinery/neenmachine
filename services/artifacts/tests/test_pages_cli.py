@@ -2,6 +2,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import socket
 import subprocess
 import sys
@@ -731,6 +732,424 @@ def test_preview_proxies_only_kit_files(lesson, monkeypatch, capsys):
     assert "http://127.0.0.1:9 is an HTTP dev server" in capsys.readouterr().err
 
 
+SHOT_NAMES = [
+    "1440x900-light.png",
+    "1440x900-dark.png",
+    "390x844-light.png",
+    "390x844-dark.png",
+]
+
+
+@pytest.fixture
+def fake_chrome(tmp_path, monkeypatch):
+    executable = tmp_path / "bin with spaces" / "chromium"
+    executable.parent.mkdir()
+    executable.write_text(
+        f"#!{sys.executable}\n"
+        + r"""
+import base64, json, os, struct, subprocess, sys, time, zlib
+from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import ProxyHandler, build_opener
+
+assert '--headless' in sys.argv and '--remote-debugging-pipe' in sys.argv
+assert not any(arg.startswith('--remote-debugging-port') for arg in sys.argv)
+profile = Path(next(arg.split('=', 1)[1] for arg in sys.argv if arg.startswith('--user-data-dir=')))
+profile.mkdir()
+log = Path(os.environ['FAKE_BROWSER_LOG'])
+mode = os.environ.get('FAKE_BROWSER_MODE') if log.exists() else ''
+frame_reads = 0
+
+def send(payload):
+    if sid:
+        payload['sessionId'] = sid
+    os.write(4, json.dumps(payload).encode() + b'\0')
+
+def lifecycle():
+    send({'method':'Page.lifecycleEvent','params':{'name':'load','frameId':'frame','loaderId':'loader'}})
+
+def chunk(name, data):
+    return struct.pack('>I', len(data)) + name + data + struct.pack('>I', zlib.crc32(name + data))
+
+pending = b''
+while incoming := os.read(3, 65536):
+    pending += incoming
+    while b'\0' in pending:
+        raw, pending = pending.split(b'\0', 1)
+        command = json.loads(raw)
+        method, params, sid = command['method'], command['params'], command.get('sessionId')
+        result = {}
+        if method == 'Target.createTarget':
+            assert params == {'url':'about:blank'}
+            result = {'targetId':'tab'}
+        elif method == 'Browser.close':
+            sys.exit(0)
+        elif method == 'Target.attachToTarget':
+            result = {'sessionId':'session'}
+        elif method == 'Emulation.setDeviceMetricsOverride':
+            w, h = params['width'], params['height']
+            assert params['deviceScaleFactor'] == 1 and params['mobile'] is False
+        elif method == 'Emulation.setEmulatedMedia':
+            feature, = params['features']
+            assert feature['name'] == 'prefers-color-scheme'
+            theme = feature['value']
+        elif method == 'Page.navigate':
+            url = params['url']
+            assert urlsplit(url).hostname == '127.0.0.1'
+            record = {'url':url,'pid':os.getpid(),'profile':str(profile),'width':w,'height':h,'theme':theme}
+            if mode in ('exit', 'timeout', 'cancel'):
+                child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+                record['child'] = child.pid
+            with log.open('a') as f:
+                f.write(json.dumps(record) + '\n')
+            if mode == 'exit':
+                sys.exit(9)
+            if mode in ('timeout','cancel'):
+                time.sleep(60)
+            if os.environ.get('FAKE_BROWSER_FETCH'):
+                local = url.removesuffix('/s/preview/')
+                opener = build_opener(ProxyHandler({}))
+                records = []
+                for target in [url, url + 'poster.png', url + 'interaction.js', local + '/_kit/v1/nm-page.css']:
+                    with opener.open(target, timeout=5) as r:
+                        records.append([r.geturl(), dict(r.headers), r.read().hex()])
+                with Path(os.environ['FAKE_BROWSER_FETCH']).open('a') as f:
+                    f.write(json.dumps(records) + '\n')
+            result = {'frameId':'frame','loaderId':'loader'}
+            lifecycle()  # Events may precede the response.
+        elif method == 'Page.getFrameTree':
+            frame_reads += 1
+            target = 'https://example.test/not-the-preview' if mode == 'redirect' or (mode == 'late-redirect' and frame_reads == 2) else url
+            result = {'frameTree':{'frame':{'url':target,'loaderId':'loader'}}}
+        elif method == 'Page.captureScreenshot':
+            assert params == {'format':'png'}
+            if mode == 'wrong-size':
+                w -= 1
+            color = 255 if theme == 'light' else 0
+            png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 0, 0, 0, 0))
+            png += chunk(b'IDAT', zlib.compress((b'\x00' + bytes([color]) * w) * h))
+            if mode != 'truncated':
+                png += chunk(b'IEND', b'')
+            result = {'data':base64.b64encode(png).decode()}
+        else:
+            assert method in ('Page.enable','Page.setLifecycleEventsEnabled'), method
+        send({'id':command['id'], 'result':result})
+"""
+    )
+    executable.chmod(0o755)
+    log = tmp_path / "browser.jsonl"
+    monkeypatch.setenv("FAKE_BROWSER_LOG", str(log))
+    monkeypatch.setenv("PATH", str(executable.parent))
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setattr(cli.tempfile, "tempdir", str(tmp_path))
+    return log
+
+
+def browser_runs(log):
+    return [json.loads(line) for line in log.read_text().splitlines()]
+
+
+def variant(run):
+    return f"{run['width']}x{run['height']}-{run['theme']}.png"
+
+
+def stopped_preview(url):
+    port = int(url.split(":")[2].split("/")[0])
+    with socket.socket() as conn:
+        conn.settimeout(1)
+        with pytest.raises(ConnectionRefusedError):
+            conn.connect((LOOPBACK, port))
+
+
+def test_preview_help_and_loopback_only_arguments(lesson, fake_chrome, tmp_path):
+    command = [sys.executable, str(CLI)]
+    for args in (["--help"], ["preview", "--help"]):
+        result = subprocess.run(
+            [*command, *args], check=False, capture_output=True, text=True, timeout=5
+        )
+        assert result.returncode == 0 and "--screenshots DIR" in result.stdout
+        assert "Chrome/Chromium" in result.stdout
+    output = tmp_path / "shots"
+    for target, flags in (
+        ("https://example.test/page", []),
+        (lesson, ["--host", "0.0.0.0"]),
+        (lesson, ["--url", "https://example.test/"]),
+        (lesson, ["--browser-args=--disable-web-security"]),
+    ):
+        result = subprocess.run(
+            [
+                *command,
+                "--json",
+                "preview",
+                str(target),
+                "--screenshots",
+                str(output),
+                *flags,
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        assert result.returncode == 2
+        assert json.loads(result.stdout)["code"] == (
+            "usage" if flags else "invalid_path"
+        )
+    assert not fake_chrome.exists() and not output.exists()
+
+
+def test_screenshots_reuse_preview_with_production_assets(
+    lesson, fake_chrome, tmp_path, monkeypatch
+):
+    script = lesson / "interaction.js"
+    script.write_text(
+        "document.querySelector('button').onclick = () => document.title = 'clicked';"
+    )
+    html = lesson / "index.html"
+    html.write_text(
+        html.read_text().replace(
+            "</head>", '<script defer src="interaction.js"></script></head>'
+        )
+    )
+    kit = CLI.parents[2] / "kit/v1/nm-page.css"
+
+    # Keep a real loopback HTTP round trip for the existing kit proxy, too.
+    class Kit(cli.BaseHTTPRequestHandler):
+        def do_GET(self):
+            assert self.path == "/_kit/v1/nm-page.css"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/css")
+            self.end_headers()
+            self.wfile.write(kit.read_bytes())
+
+    output = tmp_path / "--user-data-dir=with spaces;shots"
+    output.mkdir()
+    fetch = tmp_path / "responses.jsonl"
+    monkeypatch.setenv("FAKE_BROWSER_FETCH", str(fetch))
+    created = []
+    server = cli.ThreadingHTTPServer
+
+    def track_server(address, handler):
+        assert address == (LOOPBACK, 0)
+        httpd = server(address, handler)
+        created.append(httpd.server_address)
+        return httpd
+
+    with server((LOOPBACK, 0), Kit) as upstream:
+        thread = Thread(target=upstream.serve_forever)
+        thread.start()
+        try:
+            monkeypatch.setattr(
+                cli, "kit_origin", lambda: f"http://127.0.0.1:{upstream.server_port}"
+            )
+            monkeypatch.setattr(cli, "ThreadingHTTPServer", track_server)
+            args = cli.parser().parse_args(
+                ["preview", str(lesson), "--port", "0", "--screenshots", str(output)]
+            )
+            result = cli.execute(args)
+        finally:
+            upstream.shutdown()
+            thread.join(timeout=5)
+    paths = [output / n for n in SHOT_NAMES]
+    assert result == {"screenshots": list(map(str, paths))}
+    assert cli.human(args, result).splitlines() == list(map(str, paths))
+    assert set(output.iterdir()) == set(paths)
+    assert len(created) == 1
+    local = f"http://127.0.0.1:{created[0][1]}"
+    url = local + "/s/preview/"
+    runs = browser_runs(fake_chrome)
+    assert [variant(r) for r in runs] == SHOT_NAMES
+    assert {r["url"] for r in runs} == {url}
+    profiles = set()
+    for run, path in zip(runs, paths, strict=True):
+        size, _ = path.stem.split("-")
+        actual = path.read_bytes()
+        assert tuple(
+            int.from_bytes(actual[i : i + 4], "big") for i in (16, 20)
+        ) == tuple(map(int, size.split("x")))
+        profile = Path(run["profile"])
+        assert not profile.parent.exists()
+        profiles.add(profile)
+    assert len(profiles) == 4
+    lines = fetch.read_text().splitlines()
+    assert len(lines) == 4
+    for line in lines:
+        responses = json.loads(line)
+        assert [bytes.fromhex(r[2]) for r in responses] == [
+            p.read_bytes() for p in (html, lesson / "poster.png", script, kit)
+        ]
+        for _, headers, _ in responses:
+            assert isolation_headers(local, local).items() <= headers.items()
+    stopped_preview(url)
+
+
+def test_missing_browser_leaves_ordinary_preview_and_check_working(lesson, tmp_path):
+    # Ignore Applications even if the test host has a browser installed.
+    launcher = "import runpy, sys; sys.platform = 'linux'; runpy.run_path(sys.argv.pop(1), run_name='__main__')"
+    env = {**os.environ, "PATH": "", "HOME": str(tmp_path)}
+    cmd = [sys.executable, "-I", "-S", "-c", launcher, str(CLI)]
+    output = tmp_path / "shots"
+    result = subprocess.run(
+        [*cmd, "preview", str(lesson), "--port", "0", "--screenshots", str(output)],
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert result.returncode == 2, result.stderr
+    assert "install Google Chrome" in result.stderr and "PATH" in result.stderr
+    assert result.stdout == "" and not output.exists()
+    check = subprocess.run(
+        [*cmd, "check", str(lesson)],
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert check.returncode == 0 and check.stdout.splitlines()[-1].startswith("ok:")
+    with subprocess.Popen(
+        [*cmd, "preview", str(lesson), "--port", "0"],
+        env=env,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as child:
+        try:
+            # Bound the read even if startup fails or forgets to flush.
+            import select
+
+            assert select.select([child.stdout], [], [], 5)[0]
+            line = child.stdout.readline()
+            assert line.startswith("preview: http://127.0.0.1:")
+            url = line.split()[1]
+            with urlopen(url, timeout=5) as response:
+                assert response.read() == (lesson / "index.html").read_bytes()
+        finally:
+            if child.poll() is None:
+                child.send_signal(signal.SIGINT)
+            stdout, _ = child.communicate(timeout=5)
+    assert child.returncode == 0 and stdout.startswith("stopped http://127.0.0.1:")
+    stopped_preview(url)
+
+
+@pytest.mark.parametrize("kind", ["nonempty", "file", "symlink", "missing-parent"])
+def test_screenshot_directory_conflicts(lesson, fake_chrome, tmp_path, kind):
+    output = tmp_path / "shots"
+    keep = tmp_path / "keep"
+    keep.write_text("preserve me")
+    if kind == "nonempty":
+        output.mkdir()
+        keep = output / SHOT_NAMES[0]
+        keep.write_text("preserve me")
+    elif kind == "file":
+        output = keep
+    elif kind == "symlink":
+        output.symlink_to(keep)
+    else:
+        output = output / "nested"
+    with pytest.raises(cli.Failure) as caught:
+        cli.preview(lesson, 0, output)
+    assert caught.value.error["code"] == "screenshot_directory"
+    assert keep.read_text() == "preserve me"
+    assert not fake_chrome.exists()
+
+
+def assert_browser_cleaned(runs, output):
+    assert not output.exists() or list(output.iterdir()) == []
+    assert not list(output.parent.glob(".nm-pages-shots-*"))
+    for run in runs:
+        stopped_preview(run["url"])
+        assert not Path(run["profile"]).parent.exists()
+        for pid in (run["pid"], run.get("child")):
+            if pid is None:
+                continue
+            deadline = time.monotonic() + 3
+            # An orphan reaped by init may briefly remain as a dead/zombie entry.
+            while True:
+                ps = subprocess.run(
+                    ["/bin/ps", "-p", str(pid), "-o", "stat="],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=2,
+                )
+                if not ps.stdout.strip() or ps.stdout.lstrip().startswith("Z"):
+                    break
+                assert time.monotonic() < deadline, (
+                    f"browser process {pid} still running"
+                )
+                time.sleep(0.025)
+
+
+@pytest.mark.parametrize(
+    ("mode", "code"),
+    [
+        ("exit", "capture_failed"),
+        ("timeout", "capture_timeout"),
+        ("wrong-size", "capture_failed"),
+        ("truncated", "capture_failed"),
+        ("redirect", "capture_navigation"),
+        ("late-redirect", "capture_navigation"),
+    ],
+)
+def test_screenshot_failure_discards_first_capture_and_cleans_up(
+    lesson, fake_chrome, tmp_path, monkeypatch, mode, code
+):
+    monkeypatch.setenv("FAKE_BROWSER_MODE", mode)
+    monkeypatch.setattr(cli, "SHOT_TIMEOUT", 1.5)
+    output = tmp_path / "shots"
+    output.mkdir()
+    with pytest.raises(cli.Failure) as caught:
+        cli.preview(lesson, 0, output)
+    assert caught.value.error["code"] == code
+    if code == "capture_navigation":
+        assert "https://example.test/not-the-preview" in str(caught.value)
+    runs = browser_runs(fake_chrome)
+    assert [variant(r) for r in runs] == SHOT_NAMES[:2]
+    assert_browser_cleaned(runs, output)
+
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
+def test_screenshot_cancel_kills_browser_and_child(
+    lesson, fake_chrome, tmp_path, monkeypatch, sig
+):
+    monkeypatch.setenv("FAKE_BROWSER_MODE", "cancel")
+    output = tmp_path / "shots"
+    cmd = [
+        sys.executable,
+        str(CLI),
+        "--json",
+        "preview",
+        str(lesson),
+        "--port",
+        "0",
+        "--screenshots",
+        str(output),
+    ]
+    with subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    ) as proc:
+        try:
+            deadline = time.monotonic() + 8
+            while True:
+                if fake_chrome.exists() and '"child"' in fake_chrome.read_text():
+                    break
+                assert time.monotonic() < deadline and proc.poll() is None
+                time.sleep(0.025)
+            proc.send_signal(sig)
+            stdout, stderr = proc.communicate(timeout=5)
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.communicate(timeout=5)
+    assert proc.returncode == 128 + sig, stderr
+    assert json.loads(stdout)["code"] == "capture_cancelled"
+    runs = browser_runs(fake_chrome)
+    assert [variant(r) for r in runs] == SHOT_NAMES[:2]
+    assert_browser_cleaned(runs, output)
+
+
 def test_check_accepts_links_that_load_and_warns_on_popups(lesson):
     index = lesson / "index.html"
     index.write_text(
@@ -991,7 +1410,8 @@ def test_errors_read_message_then_fix_without_double_punctuation(origin, tmp_pat
     )
 
 
-def test_publish_and_update_keep_the_page_link(origin, tmp_path, lesson):
+def test_publish_and_update_keep_the_page_link(origin, tmp_path, lesson, monkeypatch):
+    monkeypatch.setenv("PATH", "")  # Publish and update need no executable on PATH.
     (lesson / ".git").mkdir()
     (lesson / ".git/config").write_text("secret")
     page = run(origin, tmp_path, "publish", str(lesson))

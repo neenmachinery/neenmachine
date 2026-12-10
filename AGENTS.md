@@ -147,6 +147,7 @@ nm-pages init manim-lesson ./lesson   # or explainer, interactive, report
 nm-pages guide customize              # offline; also blocks and quality
 nm-pages check ./lesson               # exit 0, or 1 with one line per problem
 nm-pages preview ./lesson             # http://127.0.0.1:10099/s/preview/
+nm-pages preview ./lesson --screenshots ./lesson-shots  # optional Chrome/Chromium captures
 nm-pages publish ./lesson [--title T] # prints the page id and stable url
 nm-pages update <page-id> ./lesson -m 'slowed the clip'  # same id and url; the note goes in the history
 nm-pages history <page-id>            # versions newest first: number, current (*), time, author, size, note
@@ -160,6 +161,8 @@ nm-pages update <page-id> ./lesson --resolves <n> [--resolves <n>]  # refuses no
 ```
 
 use `nm-pages init briefing ./briefing` for a decision briefing or `nm-pages init visual-review ./review` for a before/after comparison. both are no-build bundles with `kind: report` in `page.json`. replace the title, subtitle, and sample content in `index.html` and `page.json`. optionally edit the page-owned `theme.css`, already linked after the v1 kit; see its light and dark examples and `nm-pages guide customize`. run `nm-pages check DIR` and `nm-pages preview DIR` before publishing.
+
+optional screenshots use local Chrome or Chromium and write four PNGs (1440x900 light/dark and 390x844 light/dark) to a new or empty directory. they never gate check, publish or update. ordinary preview does not require a browser. a page can navigate during load, but a document outside the loopback preview origin is never saved.
 
 an unknown page exits 3 (`page_not_found` in `--json`); `notes ID`, `resolve ID N`, and `update ID PATH --resolves N` name the page id. both resolve forms name missing notes (exit 3) and notes on another page (exit 4). `update --resolves` reports all bad ids before uploading; if both kinds occur, exit 3 takes precedence.
 
