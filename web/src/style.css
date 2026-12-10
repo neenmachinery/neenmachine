@@ -36,8 +36,8 @@
   --added: #1a7f37;
   --deleted: #c4302b;
   --sidebar-width: 240px;
-  /* The narrowest sidebar that still shows the whole brand; ResizeHandle reads it as its minimum. */
-  --sidebar-min: 232px;
+  /* The narrowest sidebar that shows the whole brand with a few px to spare; ResizeHandle reads it as its minimum. */
+  --sidebar-min: 238px;
   --header-height: 48px;
   --radius-control: 3px;
   --radius-panel: 5px;
