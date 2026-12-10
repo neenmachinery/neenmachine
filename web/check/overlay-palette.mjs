@@ -23,6 +23,7 @@ const fixtures = {
   '/agent/api/status': { engine: 'ready', host_context: false },
   '/agent/api/approvals': { approvals: [] },
   '/agent/api/conversations': { conversations: [] },
+  '/agent/api/conversations/composer': { id: 'composer', title: 'New conversation', updated_at: now, archived_at: null, running: false, messages: [], approvals: [], last_event_id: 0 },
   '/api/services': { checked_at: now, revision: 'fixture', error: null, storage: null, services: [] },
   '/activity/api/sources': {
     sources: [{ name: 'github', status: 'failed', last_polled_at: now, last_success_at: null, error: 'fixture failure' },
@@ -52,9 +53,36 @@ const fixtures = {
 //   the palette's input; one Escape closes only the palette, the popup stays closed, and focus is on the popup's opener.
 // - `modal` (a Dialog or sheet): ⌘K opens no palette; the modal stays open with focus inside it; the typed text goes to
 //   the modal's focused field or nowhere, never to the page; one Escape closes the modal, and focus is on its opener.
+// - `restore` (no overlay): ⌘K opens the palette; one Escape closes it and restores the focused control.
 // `opener` finds the control that opens the overlay, `overlay` the open overlay; `phone` and `desktop` limit the widths.
 const button = (name) => (page) => page.getByRole('button', { name, exact: true })
 const overlays = [
+  { kind: 'agent composer (no overlay)', rule: 'restore', path: '/agent?id=composer', async check(page, { path }) {
+    await page.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'MacIntel' }))
+    await page.goto(base + path)
+    const composer = page.getByPlaceholder('write a message')
+    await page.locator('textarea[placeholder="write a message"]:enabled').waitFor()
+    const palette = page.getByRole('dialog', { name: 'go to a page or search' })
+    for (let i = 1; i <= 20; i++) {
+      await composer.focus()
+      assert.ok(await composer.evaluate(el => document.activeElement === el), 'composer has focus before ⌘K')
+      await page.keyboard.press('Meta+k')
+      await palette.getByRole('combobox', { name: 'page or search text' }).waitFor()
+      // Let the open palette paint before dismissing it.
+      await palette.evaluate(el => new Promise(resolve => {
+        requestAnimationFrame(() => requestAnimationFrame(() =>
+          Promise.all(el.getAnimations().map(animation => animation.finished)).then(resolve)))
+      }))
+      await page.keyboard.press('Escape')
+      // Sample after one paint, not after the exit transition or a focus retry.
+      const restored = await composer.evaluate(el => new Promise(resolve => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve(document.activeElement === el)))
+      }))
+      if (!restored) return `press ${i}/20: focus on ${await active(page)}`
+      assert.equal(await palette.count(), 0, 'one Escape closes the palette')
+    }
+    return 'ok'
+  } },
   { kind: 'Menu', rule: 'palette', path: '/tasks', opener: (page) => page.locator('[data-task-view-trigger]'), overlay: (page) => page.getByRole('menu', { name: 'ticket views' }) },
   { kind: 'Select', rule: 'palette', path: '/activity', opener: (page) => page.getByRole('combobox', { name: 'source all sources', exact: true }), overlay: (page) => page.locator('.choice-popup [role=listbox]'), desktop: true },
   { kind: 'Combobox (Select over 100 options)', rule: 'palette', path: '/activity', opener: (page) => page.getByRole('combobox', { name: 'kind', exact: true }), overlay: (page) => page.locator('.choice-popup [role=listbox]'), desktop: true },
@@ -81,7 +109,12 @@ const overlays = [
   { kind: 'sheet (phone menu)', rule: 'modal', path: '/activity', opener: button('open menu'), overlay: (page) => page.getByRole('dialog', { name: 'main' }), phone: true },
 ]
 
-const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url)), preview: { host: '127.0.0.1', port: 0 } })
+const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url)), preview: { host: '127.0.0.1', port: Number(process.env.OVERLAY_PALETTE_PORT ?? 0), strictPort: true },
+  plugins: [{ name: 'composer-stream', configurePreviewServer(server) {
+    server.middlewares.use('/agent/api/conversations/composer/events', (_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' }).write(': ready\n\n')
+    })
+  } }] })
 const base = `http://127.0.0.1:${server.httpServer.address().port}`
 const results = []
 try {
@@ -97,6 +130,7 @@ try {
           context.setDefaultTimeout(5000)
           await context.route('**/api/**', (route) => {
             if (route.request().method() !== 'GET') return route.abort()
+            if (new URL(route.request().url()).pathname === '/agent/api/conversations/composer/events') return route.continue()
             return route.fulfill({ json: fixtures[new URL(route.request().url()).pathname] ?? empty })
           })
           const page = await context.newPage()

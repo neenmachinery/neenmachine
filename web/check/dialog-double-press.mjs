@@ -178,7 +178,7 @@ const rows = [
     desktop: true, rule: 'Escape returns focus to the opener', run: escapeToOpener },
 ]
 
-const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url)), preview: { host: '127.0.0.1', port: 0 } })
+const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url)), preview: { host: '127.0.0.1', port: Number(process.env.DIALOG_DOUBLE_PRESS_PORT ?? 0), strictPort: true } })
 const base = `http://127.0.0.1:${server.httpServer.address().port}`
 const results = []
 try {

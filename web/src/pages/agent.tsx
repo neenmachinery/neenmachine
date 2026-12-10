@@ -27,13 +27,10 @@ export function Component() {
   const archived = params.get('archived') === 'true'
   const q = (params.get('q') ?? '').trim().slice(0, 200)
   const [search, setSearch] = useUrlSearch({ drop: [], trim: true })
-  const { version, changed, approvals, thread, id: threadId, draft, newConversation } = useAgentSession()
+  const { version, changed, approvals, thread, id: threadId, composing, startConversation, newPending } = useAgentSession()
   const [list, setList] = useState<{ archived: boolean; q: string; rows: ConversationRow[] }>()
   const [listError, setListError] = useState('')
-  const { create, creating, createError } = newConversation
   const workspace = useRef<HTMLDivElement>(null)
-  const selection = useRef({ id, archived })
-  selection.current = { id, archived }
 
   useEffect(() => {
     const ctrl = new AbortController()
@@ -49,21 +46,12 @@ export function Component() {
     return () => ctrl.abort()
   }, [archived, q, version])
 
-  function startConversation() {
-    const from = selection.current
-    void create(async (next) => {
-      if (selection.current.id === from.id && selection.current.archived === from.archived) {
-        await setUrlParams({ id: next, archived: null, tab: null, q: null }, { push: true })
-      }
-    })
-  }
-
   const listed = list?.archived === archived && list.q === q
   const rows = listed ? list.rows.map((row) => ({ ...row, needsApproval: row.pending_approvals > 0
     || approvals.pending.some((approval) => approval.conversation_id === row.id) })) : []
 
   const title = id && (thread.conversation?.id === id ? thread.conversation.title : rows.find((row) => row.id === id)?.title)
-  return <main className={`agent${id ? ' agent-selected' : ''}`}>
+  return <main className={`agent${id || composing ? ' agent-selected' : ''}${composing ? ' agent-draft' : ''}`}>
     <title>{`${title ? `${title} · ` : ''}agent · neenmachine`}</title>
     <div className="agent-workspace" ref={workspace}>
       <ListDetail items={rows} title={(row) => <><span className="row-title">{row.title}</span><Ago iso={row.updated_at} /></>}
@@ -76,7 +64,7 @@ export function Component() {
           </span>}
         </div>} renderDetail={(_, dismiss) => <AgentThread key={threadId} fullPage onBack={dismiss} />} toolbar={<>
           <header className="agent-rail-bar"><h1>agent</h1>
-            <Button aria-label="new conversation" busy={creating} disabled={draft.pendingDelivery?.conversation_id === null} onClick={startConversation}>new</Button>
+            <Button aria-label="new conversation" disabled={newPending} onClick={startConversation}>new</Button>
             {!id && <AgentAccounts />}
           </header>
           <div className="agent-list-tools">
@@ -85,7 +73,6 @@ export function Component() {
                 onClick={() => void setUrlParams({ archived: label === 'archived' ? 'true' : null })}>{label}</Button>)}
             </div>
             <SearchField label="search conversations" placeholder="search conversations" value={search} onChange={(value) => setSearch(value.slice(0, 200))} />
-            {createError && <p role="alert" className="agent-error">{createError}</p>}
           </div>
         </>}>
         {listError ? <StateMessage role="alert" message={listError} action={<Button onClick={changed}>retry list</Button>} />
@@ -94,7 +81,7 @@ export function Component() {
       </ListDetail>
       <ResizeHandle name="agent-rail" label="resize conversations" min={220} max={() => 340} edge="right"
         column={() => workspace.current?.querySelector('.list-column') ?? null} />
-      {!id && !archived && <AgentThread key={threadId} fullPage />}
+      {!id && !archived && <AgentThread key={threadId} fullPage onBack={composing ? () => void setUrlParams({ tab: null }) : undefined} />}
     </div>
     {!!(approvals.pending.length || approvals.readError || approvals.error) && <aside className="agent-tray" aria-labelledby="agent-tray-title">
       <div className="agent-tray-heading"><h2 id="agent-tray-title">needs approval <span>{approvals.pending.length || ''}</span></h2></div>

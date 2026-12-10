@@ -186,6 +186,9 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
   const noun = { projects: 'project', tickets: 'ticket', docs: 'doc' }[listName]
   const pending = navigation.state === 'loading' && navigation.location.pathname === '/tasks'
   const missing = view === 'docs' && project && !data.list
+  // The pending URL's filters while a same-view load runs, so a second pick adds to the first instead of replacing it.
+  const next = pending ? readFilters(new URLSearchParams(navigation.location.search)) : filters
+  const shown = next.view === view ? next : filters
 
   return (
     <SessionDraftScope value={drafts.slots}>
@@ -209,7 +212,7 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
 
       <div className="filter-bar" role="search" aria-label={listName}>
         {!desktop && <TaskViewSwitcher filters={filters} />}
-        <TicketFilters filters={filters} listName={listName} projectOptions={projectOptions} arcOptions={arcOptions} setFilter={setFilter} />
+        <TicketFilters filters={shown} listName={listName} projectOptions={projectOptions} arcOptions={arcOptions} setFilter={setFilter} />
         {view === 'projects' && (
           <button type="button" className="button ghost toggle" aria-pressed={filters.archived} onClick={() => setFilter({ archived: filters.archived ? null : 'all' })}>include archived</button>
         )}

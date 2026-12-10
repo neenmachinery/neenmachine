@@ -31,6 +31,8 @@ export function Curl({ copy, children }: { copy: string; children: ReactNode }) 
   )
 }
 
+const count = (n: number, one: string, many: string) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`
+
 // The folders that hold a search-everywhere result, top first.
 const where = (file: Artifact) => file.folder_path?.map(({ name }) => name).join(' / ') || 'artifacts'
 
@@ -273,11 +275,12 @@ function Browser() {
   </>
   const overview = <aside className="artifact-overview" aria-label="folder overview">
     <h2>{current?.name ?? 'artifacts'}</h2>
-    <p>{folderCount.toLocaleString('en-US')} folders · {total.toLocaleString('en-US')} {q ? 'matches' : 'files'}</p>
+    <p>{count(folderCount, 'folder', 'folders')} · {q ? count(total, 'match', 'matches') : count(total, 'file', 'files')}</p>
     {!q && <p className="muted">{size(items.reduce((bytes, file) => bytes + file.size, 0))} in {items.length === total ? 'this folder' : 'loaded files'}</p>}
     {!q && items.length > 0 && <><h3>recent uploads</h3><ul>{items.slice(0, 3).map((file) => <li key={file.id}>
       <Link to={selectIn(folder, file.id)}>{file.name}</Link></li>)}</ul></>}
-    <p className="muted">open a folder or file with one click. use ↑ and ↓ to browse, and enter to open.</p>
+    {/* The keys of the view on screen: Finder columns rename with enter, as in macOS Finder; the list opens with it. */}
+    <p className="muted">open a folder or file with one click. use ↑ and ↓ to browse, {showColumns ? '→ to open a folder, and enter to rename it.' : 'and enter to open.'}</p>
   </aside>
   if (listing === null) return <PageState title="folder not found" page="artifacts" header={<Crumbs path={[]} current="not found" />}
     message="this folder does not exist. it was deleted, or the link is wrong." action={<Link className="button" to="/artifacts">back to artifacts</Link>} />
