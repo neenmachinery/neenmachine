@@ -102,6 +102,8 @@ export function Component() {
       // Escape in the notes closes them there (stopped before it reaches the window).
       if (event.key !== 'Escape' || ignoreHotkey(event)) return
       event.preventDefault()
+      // One press, one step: a held key's repeats do not go on to close the preview, then leave the reader.
+      if (event.repeat) return
       // Open notes close first, from anywhere in the app chrome.
       if (notesOpen) {
         notesButton.current?.focus()

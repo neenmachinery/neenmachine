@@ -119,6 +119,9 @@
 .page-history-title { overflow-wrap: anywhere; }
 .page-history-meta { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .page-history-list .actions { margin-top: 8px; }
+.page-history-restore { display: inline-grid; justify-items: center; }
+.page-history-restore > span { grid-area: 1 / 1; }
+.page-history-restore > span[hidden] { display: inline; visibility: hidden; }
 .page-history-close { justify-content: flex-end; }
 
 @media (max-width: 700px) {

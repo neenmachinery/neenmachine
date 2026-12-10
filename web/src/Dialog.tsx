@@ -133,7 +133,8 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
     action?.()
   }}>
     <Base.Portal>
-      <Base.Backdrop className="dialog-backdrop" />
+      {/* A dialog opened from another one dims it too: Base UI leaves a nested dialog's backdrop out unless forced. */}
+      <Base.Backdrop className="dialog-backdrop" forceRender />
       <Base.Popup className={`dialog ${className}`} aria-modal="true" aria-busy={busy || undefined} onKeyDown={containTab}
         onPointerDown={(event) => {
           lastPress.current = event.timeStamp
