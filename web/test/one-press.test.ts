@@ -1,5 +1,6 @@
-import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test'
-import { busyEnds, dispatch } from './press-window'
+import { afterEach, expect, test } from 'bun:test'
+import { useGlobals } from './globals'
+import { busyEnds, dispatch, pressGlobals } from './press-window'
 import { actsOnOnePress, isSecondPress } from '../src/onePress'
 
 // A press is a pointerdown on `on` at `at` ms and `x` px (default 0: the buttons sit at one spot), then (unless `on` is disabled or elsewhere) a pointerup and a click on
@@ -15,18 +16,9 @@ function target(localName = 'button'): Target {
   const node: Target = { disabled: false, type: 'submit', form, localName, contains: other => other === node, getAttribute: () => null }
   return node
 }
-// The page's alerts: a failed write shows one. Only for this file: a page module reads a real document at import.
+// The page's alerts: a failed write shows one. Only for this file's tests: a page module reads a real document at import.
 const alerts: { textContent: string }[] = []
-// Put back the document that was there before: another file's module (the board renderer) can own a shim for the whole run.
-let saved: PropertyDescriptor | undefined
-beforeAll(() => {
-  saved = Object.getOwnPropertyDescriptor(globalThis, 'document')
-  Object.defineProperty(globalThis, 'document', { configurable: true, writable: true, value: { querySelectorAll: () => alerts } })
-})
-afterAll(() => {
-  if (saved) Object.defineProperty(globalThis, 'document', saved)
-  else delete (globalThis as { document?: unknown }).document
-})
+useGlobals({ ...pressGlobals, document: { querySelectorAll: () => alerts } })
 const cleanups: (() => void)[] = []
 afterEach(() => cleanups.splice(0).forEach(cleanup => cleanup()))
 
