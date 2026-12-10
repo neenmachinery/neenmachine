@@ -6,16 +6,18 @@ import { chromium, webkit } from 'playwright'
 const [base, screenshotPrefix] = process.argv.slice(2)
 assert.match(base ?? '', /^http:\/\/127\.0\.0\.1:\d+$/)
 const id = 'row-height-fixture'
-const now = new Date().toISOString()
+const startTime = Date.parse('2026-12-10T12:00:00Z')
+const now = new Date(startTime).toISOString()
+const earlier = new Date(startTime - 58 * 60_000).toISOString()
 const pagesPath = '/artifacts/api/pages'
 const notesPath = '/artifacts/api/page-notes'
 const published = { id, title: 'reader notes fixture', url: `${base}/reader-fixture.html`, updated_at: now,
   version: 1, size: 100, file_count: 1, subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null,
   author: null, source_ticket: null, cover_url: null, last_opened_at: now, done_at: null, progress: null, series: null }
 const order = [4, 3, 2, 1]
-const initialNotes = [...order].reverse().map(idNum => ({ id: idNum, page_id: id, version: 1, section: null, media: null, at: null,
-  body: `reader note ${idNum}`, author: idNum === 3 ? 'fixture-reader-with-a-longer-display-name' : 'reader',
-  created_at: now, status: 'open', resolved_at: null, resolved_by: null, resolved_version: null }))
+const initialNotes = [...order].reverse().map(idNum => ({ id: idNum, page_id: id, version: 1, section: idNum === 3 ? 'relative-time-boundary-and-row-height' : null, media: null, at: null,
+  body: `reader note ${idNum}`, author: 'reader',
+  created_at: idNum === 2 ? earlier : now, status: 'open', resolved_at: null, resolved_by: null, resolved_version: null }))
 const geometry = rows => rows.evaluateAll(items => items.map(row => ({
   height: row.getBoundingClientRect().height,
   buttons: Array.from(row.querySelectorAll('.actions button'), button => {
@@ -26,14 +28,18 @@ const geometry = rows => rows.evaluateAll(items => items.map(row => ({
 
 async function round(browser, width, colorScheme, gap, label) {
   const touch = width === 390
-  const page = await browser.newPage({ viewport: { width, height: touch ? 844 : 900 }, hasTouch: touch,
+  // Leave room for all four fixed targets even when the old layout wraps at 125%.
+  const page = await browser.newPage({ viewport: { width, height: touch ? 940 : 900 }, hasTouch: touch,
     isMobile: touch, colorScheme, serviceWorkers: 'block' })
   page.setDefaultTimeout(5000)
-  const notes = initialNotes.map(note => ({ ...note }))
+  // At 15px, each name fits with “just now” but wraps with “1 min ago” on the old layout.
+  const author = touch ? 'fixture reader with long names' : 'fixture reader with name'
+  const notes = initialNotes.map(note => ({ ...note, author: note.id === 3 ? author : note.author }))
   const writes = []
   const press = (x, y) => touch ? page.touchscreen.tap(x, y) : page.mouse.click(x, y)
   const snapshot = phase => screenshotPrefix && page.screenshot({ path: `${screenshotPrefix}-${label}-${phase}.png` })
   try {
+    await page.clock.setFixedTime(startTime)
     await page.route('**/api/**', route => {
       const req = route.request()
       const path = new URL(req.url()).pathname
@@ -53,6 +59,7 @@ async function round(browser, width, colorScheme, gap, label) {
     })
     await page.route('**/reader-fixture.html', route => route.fulfill({ contentType: 'text/html', body: '<h1>Reader notes fixture</h1><p>Four notes for a fixed-position resolve pass.</p>' }))
     await page.goto(`${base}/pages/${id}`)
+    await page.addStyleTag({ content: '.page-note .page-note-meta { font-size: 15px; }' }) // 125% of the default 12px.
     const opener = page.locator('button.page-reader-notes')
     await (touch ? opener.tap() : opener.click())
     const surface = touch ? page.getByRole('dialog', { name: 'notes' }) : page.getByRole('region', { name: 'notes' })
@@ -67,6 +74,8 @@ async function round(browser, width, colorScheme, gap, label) {
       // Leave the first button clear of the clipping edge so focusing it does not scroll the sheet.
       body.scrollTop = body.scrollHeight - body.clientHeight - 6
     })
+    const timeLabels = () => rows.locator('.page-note-meta time').allTextContents()
+    assert.deepEqual(await timeLabels(), ['just now', 'just now', '58 min ago', 'just now'])
     const before = await geometry(rows)
     const points = before.map(({ buttons: [box] }) => [Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2)])
     assert.deepEqual(await toggles.evaluateAll((buttons, points) => buttons.map((button, i) =>
@@ -76,16 +85,17 @@ async function round(browser, width, colorScheme, gap, label) {
       document.addEventListener('pointerdown', event => window.pressTimes.push(event.timeStamp), { capture: true })
     })
     await snapshot('open')
-    const run = async () => {
+    const run = async minutes => {
       const start = performance.now()
       for (const [i, point] of points.entries()) {
+        if (i === 1) await page.clock.setFixedTime(startTime + minutes * 60_000)
         if (i) await wait(Math.max(0, start + i * gap - performance.now()))
         await press(...point)
       }
       await page.waitForFunction(() => !document.querySelector('.page-note[aria-busy="true"]'))
     }
     const expectedWrites = resolved => order.map(noteId => ({ method: 'PATCH', id: noteId, data: { resolved, page: id } }))
-    await run()
+    await run(1)
     const after = await geometry(rows)
     const resolved = await surface.getByRole('button', { name: 'reopen', exact: true }).count()
     const times = await page.evaluate(() => window.pressTimes)
@@ -96,16 +106,36 @@ async function round(browser, width, colorScheme, gap, label) {
     assert.ok(gaps.every(actual => Math.abs(actual - gap) < 50), 'presses must stay within 50 ms of the requested cadence')
     assert.deepEqual(after.map(row => row.height), before.map(row => row.height), 'resolving must keep every row height')
     assert.deepEqual(after, before, 'resolving must keep both action buttons in place')
+    assert.deepEqual((await timeLabels()).slice(1), ['1 min ago', '59 min ago', '1 min ago'])
     assert.deepEqual(writes, expectedWrites(true), 'fixed positions must send one resolve write per note, top-down')
     assert.equal(resolved, order.length, 'every row must show as resolved')
     assert.equal(await surface.getByText('· resolved', { exact: true }).filter({ visible: true }).count(), order.length,
       'every row must display the resolved marker')
     assert.ok(notes.every(note => note.status === 'resolved'))
+    const nearWrap = rows.nth(1).locator('.page-note-meta')
+    assert.equal(await nearWrap.locator('.page-note-author').getAttribute('title'), author)
+    const visibility = await nearWrap.evaluate(meta => {
+      const [author, anchor] = meta.querySelectorAll('.page-note-author, .page-note-anchor')
+      const protectedParts = meta.querySelectorAll('.page-note-location > :first-child, time, .page-note-status')
+      const bounds = meta.getBoundingClientRect()
+      return {
+        ellipses: [author, anchor].map(part => part.scrollWidth > part.clientWidth && getComputedStyle(part).textOverflow === 'ellipsis'),
+        fullyVisible: [...protectedParts].map(part => {
+          const box = part.getBoundingClientRect()
+          return box.width > 0 && box.left >= bounds.left && box.right <= bounds.right && box.top >= bounds.top && box.bottom <= bounds.bottom
+        }),
+      }
+    })
+    assert.deepEqual(visibility, { ellipses: [true, true], fullyVisible: [true, true, true] },
+      'truncate author and anchor without clipping id, time or status')
 
     // Re-arm the same controls, then reopen at the original coordinates too.
     await wait(550)
-    await run()
-    assert.deepEqual(await geometry(rows), before, 'reopening must keep every row and both action buttons in place')
+    await run(2)
+    const reopened = await geometry(rows)
+    assert.deepEqual(reopened.map(row => row.height), before.map(row => row.height), 'reopening must keep every row height')
+    assert.deepEqual(reopened, before, 'reopening must keep both action buttons in place')
+    assert.deepEqual((await timeLabels()).slice(1), ['2 min ago', '1 h ago', '2 min ago'])
     assert.deepEqual(writes, [...expectedWrites(true), ...expectedWrites(false)], 'one reopen write per note')
     await page.waitForFunction(count => document.querySelectorAll('.page-note:not(.resolved)').length === count, order.length)
     assert.equal(await toggles.count(), order.length)

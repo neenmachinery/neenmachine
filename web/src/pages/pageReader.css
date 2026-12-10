@@ -95,8 +95,16 @@
 .page-note-text.clamped { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 12; line-clamp: 12; }
 .page-note .page-note-more { justify-self: start; }
 .page-notes-viewing { color: var(--fg); font-size: 12px; }
-.page-note-meta { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.page-note-status { white-space: nowrap; }
+.page-note-meta {
+  display: flex; gap: .35em; color: var(--muted); font-size: .75rem; line-height: 1.5;
+  block-size: 1.5em; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.page-note-meta > :not(.page-note-context), .page-note-location > :not(.page-note-anchor) { flex: none; }
+.page-note-context, .page-note-location { display: flex; gap: .35em; min-inline-size: 0; }
+.page-note-location { flex: none; max-inline-size: 100%; }
+/* Give the location its full width until the author is down to a short ellipsis. */
+.page-note-author + .page-note-location { max-inline-size: calc(100% - 2em - .35em); }
+.page-note-author, .page-note-anchor { overflow: hidden; text-overflow: ellipsis; }
 .page-note-status[aria-hidden] { visibility: hidden; }
 .page-note .actions { margin-top: 4px; }
 /* A ghost button's text lines up with the note's text: its padding and border go out to the left. */

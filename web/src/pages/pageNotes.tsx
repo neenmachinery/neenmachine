@@ -121,9 +121,8 @@ function NoteList({ shown, empty, online, state, write, onLeave }: {
     write={write} onLeave={onLeave} />)}</ol>
 }
 
-// Where the note was written: its id (what `nm-pages resolve` takes), the version, the section, and the video time, as
-// plain text. Nothing seeks or scrolls.
-const anchorLine = (note: ShownNote) => [!note.pending && `#${note.id}`, `v${note.version}`, note.section && `section ${note.section}`,
+// Where the note was written: the version, section, and video time. Nothing seeks or scrolls.
+const anchorLine = (note: ShownNote) => [`v${note.version}`, note.section && `section ${note.section}`,
   note.media && note.at !== null && `${note.media} @ ${clock(note.at)}`].filter(Boolean).join(' · ')
 
 // A touch screen has no ⌘↩.
@@ -208,14 +207,25 @@ function Note({ note, online, pending, failure, write, onLeave }: {
     if (element && (element.contains(active) || wrote.current && (!active || active.contains(element)))) onLeave(element)
   }, [onLeave])
   const resolved = note.status === 'resolved'
+  const anchor = anchorLine(note)
   return <li ref={row} className={note.pending ? 'page-note pending' : resolved ? 'page-note resolved' : 'page-note'}
     aria-busy={note.pending || pending || undefined}>
-    <p className="page-note-meta">{anchorLine(note)}</p>
+    <p className="page-note-meta">
+      <span className="page-note-context">
+        {!note.pending && note.author && <span className="page-note-author" title={note.author}>{note.author}</span>}
+        <span className="page-note-location">
+          {!note.pending && <span>{note.author ? '· ' : ''}#{note.id}</span>}
+          <span className="page-note-anchor" title={anchor}>{note.pending ? '' : '· '}{anchor}</span>
+        </span>
+      </span>
+      {note.pending ? <span>· saving…</span> : <>
+        <span>· <Ago iso={note.created_at} /></span>
+        <span className="page-note-status" aria-hidden={!resolved || undefined} title={resolved
+          ? `resolved${note.resolved_version !== null ? ` in v${note.resolved_version}` : ''}${note.resolved_by ? ` by ${note.resolved_by}` : ''}`
+          : undefined}>· resolved</span>
+      </>}
+    </p>
     <NoteText body={note.body} />
-    <p className="page-note-meta">{note.pending ? 'saving…' : <>{note.author && <>{note.author} · </>}<Ago iso={note.created_at} />{' '}
-      <span className="page-note-status" aria-hidden={!resolved || undefined} title={resolved
-        ? `resolved${note.resolved_version !== null ? ` in v${note.resolved_version}` : ''}${note.resolved_by ? ` by ${note.resolved_by}` : ''}`
-        : undefined}>· resolved</span></>}</p>
     {failure && <p className="form-error" role="alert">{failure}</p>}
     {!note.pending && <NoteActions note={note} online={online} pending={pending} write={change => {
       if ('remove' in change) wrote.current = true
