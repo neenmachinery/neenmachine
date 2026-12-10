@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
+import { busyEnds, dispatch } from './press-window'
 import { actsOnOnePress, isSecondPress } from '../src/onePress'
 
 // A press is a pointerdown on `on` at `at` ms, then (unless `on` is disabled or elsewhere) a pointerup and a click on
@@ -6,18 +7,7 @@ import { actsOnOnePress, isSecondPress } from '../src/onePress'
 // makes: on the button, or from a field on the form's submit button (a). The rows count how many clicks act (reach
 // the button's own handlers). The fake DOM runs the window's capture listeners, as a browser does. A settle is the
 // button leaving its busy state (`aria-disabled` "true" to none), as the browser's MutationObserver reports it.
-type Listener = (event: object) => void
 type Target = { disabled: boolean; type: string; form: object | null; localName: string; contains: (node: unknown) => boolean; getAttribute: () => null }
-const windowListeners = new Map<string, Set<Listener>>()
-Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: {
-  addEventListener: (type: string, listener: Listener) => windowListeners.set(type, (windowListeners.get(type) ?? new Set()).add(listener)),
-  removeEventListener: (type: string, listener: Listener) => windowListeners.get(type)?.delete(listener),
-} })
-let busyEnds: (records: object[]) => void = () => {}
-Object.defineProperty(globalThis, 'MutationObserver', { configurable: true, writable: true, value: class {
-  constructor(callback: typeof busyEnds) { busyEnds = callback }
-  observe() {}
-} })
 
 const form = {}
 function target(localName = 'button'): Target {
@@ -46,7 +36,6 @@ function acts(steps: Step[]) {
   const b = target()
   for (const button of [a, b]) cleanups.push(actsOnOnePress(button as unknown as HTMLButtonElement)!)
   const targets = { a, b, elsewhere: target(), field: target('input') }
-  const dispatch = (type: string, event: object) => { for (const listener of windowListeners.get(type) ?? []) listener(event) }
   let count = 0
   for (const step of steps) {
     if (step.disable) a.disabled = true
@@ -126,7 +115,6 @@ test.each<[string, number, boolean]>([
   cleanups.push(actsOnOnePress(target() as unknown as HTMLButtonElement)!)
   clock += 100_000
   const elsewhere = target()
-  const dispatch = (type: string, event: object) => { for (const listener of windowListeners.get(type) ?? []) listener(event) }
   const noop = () => {}
   let click = {}
   for (const at of [1000, 1000 + gap]) {

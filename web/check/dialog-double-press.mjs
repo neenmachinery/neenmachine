@@ -9,6 +9,7 @@
 // A double press on a dialog's primary action sends its write once: the dialog ignores a press while it is closing, and a
 // submit while busy or within a double press. The server answers at once. Two rows per primary action: a fast double
 // press (the second press can land before a mutation's busy state renders), and a second press on the closing dialog.
+// Two presses in one task (before a mutation's busy state renders) send one write.
 // A settled write ends the double press: a quick retry after a failed write acts. A slow server takes no second Enter.
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
@@ -128,9 +129,11 @@ const rows = [
   { ...publish, rule: 'single backdrop press', run: backdropPress },
   ...primaries.map(row => ({ ...row, data: writeFixtures, rule: 'double press on primary: 1 write', run: primaryPress })),
   ...primaries.map(row => ({ ...row, data: writeFixtures, rule: 'second press as it closes: 1 write', closing: true, run: primaryPress })),
-  // A failed write ends the double press: a quick retry sends it again.
-  ...primaries.filter(row => ['save view', 'add machine'].includes(row.dialog))
-    .map(row => ({ ...row, data: writeFixtures, fail: true, rule: 'retry 300 ms after a failed write: 2 writes', run: retryPress })),
+  { ...primaries.find(row => row.dialog === 'save view'), data: writeFixtures, rule: 'two presses in one task: 1 write', run: sameTaskPress },
+  // A failed write ends the double press: a quick retry sends it again. Pages refuse with 409: a 503 leaves the result
+  // unknown, and publish waits for a refresh.
+  ...primaries.filter(row => ['save view', 'add machine', 'publish page', 'replace page'].includes(row.dialog))
+    .map(row => ({ ...row, data: writeFixtures, fail: row.dialog.endsWith('page') ? 409 : 503, rule: 'retry 300 ms after a failed write: 2 writes', run: retryPress })),
   // A slow server: a second Enter while the write is out sends nothing.
   { ...primaries.find(row => row.dialog === 'save view'), data: writeFixtures, hold: 1000, rule: 'Enter twice, slow server: 1 write', run: enterTwice },
   // WebKit does not focus a button on a mouse press: an opener that skips openDialog gets focus back nowhere near it.
@@ -159,7 +162,7 @@ try {
             // The reader marks a page opened; that is not the dialog's write.
             if (request.postData() === '{"opened":true}') return route.fulfill({ json: published })
             writes.push(`${request.method()} ${url.pathname}`)
-            if (row.fail && writes.length === 1) return route.fulfill({ status: 503, json: { detail: 'unavailable' } })
+            if (row.fail && writes.length === 1) return route.fulfill({ status: row.fail, json: { detail: 'refused' } })
             if (row.hold) await new Promise(resolve => setTimeout(resolve, row.hold))
             return `${request.method()} ${url.pathname}` === row.write ? route.fulfill({ json: row.reply }) : route.abort()
           })
@@ -285,13 +288,30 @@ async function retryPress(page, row, touch) {
   const start = Date.now()
   await press(page, touch, x, y, 1)
   await dialog.getByRole('alert').filter({ hasText: /\S/ }).waitFor({ timeout: 2000 })
+  // The error can move the button (publish at 1440): retry where it is now.
+  const moved = await boxOf(page, dialog.getByRole('button', { name: row.primary, exact: true }))
   await page.waitForTimeout(Math.max(0, 300 - (Date.now() - start)))
   // Within the OS double-click time, so a mouse press counts as the second click.
-  if (touch) await page.touchscreen.tap(x, y)
-  else await page.mouse.click(x, y, { clickCount: 2 })
+  const [rx, ry] = [moved.x + moved.width / 2, moved.y + moved.height / 2]
+  if (touch) await page.touchscreen.tap(rx, ry)
+  else await page.mouse.click(rx, ry, { clickCount: rx === x && ry === y ? 2 : 1 })
   if (Date.now() - start >= doublePress) return 'not a quick retry: the error showed too late'
   await page.waitForTimeout(800)
   return writesAre(page, row, 2)
+}
+
+// Synthetic presses: a person cannot press twice within one task, but a busy state can render a task late.
+async function sameTaskPress(page, row) {
+  const dialog = await primaryOpen(page, row)
+  await dialog.getByRole('button', { name: row.primary, exact: true }).evaluate(button => {
+    for (const detail of [1, 2]) {
+      button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, composed: true, isPrimary: true }))
+      button.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, composed: true, isPrimary: true }))
+      button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true, detail }))
+    }
+  })
+  await page.waitForTimeout(800)
+  return writesAre(page, row, 1)
 }
 
 async function enterTwice(page, row) {
