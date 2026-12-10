@@ -2,6 +2,8 @@ import { expect, test } from 'bun:test'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
+import { maxTextQuery, pageWrites, useTextSearch } from '../src/pages/pagesQuery'
+import { useGlobals } from './globals'
 
 // Just enough DOM for react-dom to mount a component that renders nothing.
 const listen = { addEventListener() {}, removeEventListener() {} }
@@ -9,9 +11,7 @@ const doc: Record<string, unknown> = { nodeType: 9, ...listen }
 const container = { nodeType: 1, nodeName: 'DIV', tagName: 'DIV', ownerDocument: doc, ...listen }
 doc.documentElement = container
 doc.defaultView = { event: undefined, document: doc, HTMLIFrameElement: class {}, ...listen }
-Object.assign(globalThis, { window: doc.defaultView, IS_REACT_ACT_ENVIRONMENT: true })
-Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { onLine: true } })
-const { useTextSearch, maxTextQuery, pageWrites } = await import('../src/pages/pagesQuery')
+useGlobals({ window: doc.defaultView, navigator: { onLine: true }, IS_REACT_ACT_ENVIRONMENT: true })
 
 const page = (id: string, version = 1) => ({
   id, title: id, url: `https://pages.test:10000/p/${id}/`, updated_at: '2026-12-09T00:00:00Z', version, size: 1, file_count: 1,

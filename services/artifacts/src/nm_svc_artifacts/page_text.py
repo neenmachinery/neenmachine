@@ -20,10 +20,17 @@ MAX_SECONDS = 86400
 MAX_TERMS = 12
 # snippet() wraps hits in these; clean() removes them from indexed text so a page cannot forge one.
 MARK, END = "\ue000", "\ue001"
+# At most this many characters (about one line of a phone card) come before a snippet's first
+# hit, so a long unbroken word before it cannot push the hit out of view.
+SNIPPET_LEAD = 40
 
 _SKIP = frozenset({"title", "script", "style", "template", "noscript"})
 _SPACE = re.compile(r"\s+")
 _DROP = frozenset({"Cc", "Cf", "Cs"})
+# Zero-width joiner and non-joiner build one grapheme (an emoji family, an Indic conjunct): kept
+# between two characters, dropped anywhere else like the other format characters.
+_JOINERS = frozenset("\u200c\u200d")
+_LOOSE_JOINERS = re.compile("(?:^|(?<= ))[\u200c\u200d]+|[\u200c\u200d]+(?=$| )")
 _TIMING = re.compile(r"(?:(\d{1,9}):)?([0-5]\d):([0-5]\d)\.\d{3}[ \t]+-->")
 # No "<" inside a tag: with many "<" and no ">", [^>]* rescanned to the end from every "<".
 _CUE_TAG = re.compile(r"<[^<>]*>")
@@ -38,20 +45,27 @@ def clean(text: str) -> str:
     text = _SPACE.sub(" ", text)
     if not text.isprintable():  # isprintable() is true when there is nothing to drop
         text = "".join(
-            c for c in text if c not in (MARK, END) and category(c) not in _DROP
+            c
+            for c in text
+            if c in _JOINERS or (c not in (MARK, END) and category(c) not in _DROP)
         )
+        text = _LOOSE_JOINERS.sub("", _SPACE.sub(" ", text).strip())
     return _SPACE.sub(" ", text).strip()
 
 
 class _Text(HTMLParser):
-    def __init__(self):
+    def __init__(self, title):
         super().__init__(convert_charrefs=True)
         self.parts = []
         self.skip = 0
+        self.title = title
+        self.h1 = None  # the parts index where the open <h1> starts
 
     def handle_starttag(self, tag, attrs):
         self.skip += tag in _SKIP
         self.parts.append(" ")
+        if tag == "h1" and self.h1 is None:
+            self.h1 = len(self.parts)
 
     def handle_startendtag(self, tag, attrs):
         self.parts.append(" ")
@@ -59,6 +73,12 @@ class _Text(HTMLParser):
     def handle_endtag(self, tag):
         # Never below 0, so a stray end tag cannot hide the text after it.
         self.skip = max(self.skip - (tag in _SKIP), 0)
+        if tag == "h1" and self.h1 is not None:
+            # A heading that repeats the page title is already the title row: the snippet
+            # would show it under the title once more.
+            if _key("".join(self.parts[self.h1 :])) == self.title:
+                del self.parts[self.h1 :]
+            self.h1 = None
         self.parts.append(" ")
 
     def handle_data(self, data):
@@ -66,9 +86,14 @@ class _Text(HTMLParser):
             self.parts.append(data)
 
 
-def html_text(raw: bytes) -> str:
-    """The visible text of index.html, at most MAX_BODY_CHARS; never raises."""
-    parser = _Text()
+def _key(text: str) -> str:
+    return clean(text).casefold()
+
+
+def html_text(raw: bytes, title: str = "") -> str:
+    """The visible text of index.html without an <h1> that repeats the title, at most
+    MAX_BODY_CHARS; never raises."""
+    parser = _Text(_key(title))
     try:
         parser.feed(raw[:MAX_READ_BYTES].decode("utf-8", errors="replace"))
         parser.close()
@@ -139,9 +164,36 @@ def match_query(q: str) -> str | None:
     return " ".join(f'"{p.replace('"', '""')}"*' for p in pieces) or None
 
 
+def _continues(char: str, before: str) -> bool:
+    """Whether char belongs to the grapheme of the character before it."""
+    return (
+        category(char)[0] == "M"
+        or char in _JOINERS
+        or before in _JOINERS
+        or "\U0001f3fb" <= char <= "\U0001f3ff"  # emoji skin tone
+    )
+
+
+def _lead(text: str) -> str:
+    """Cut the text before the first hit to SNIPPET_LEAD characters, from a word start when one
+    is near, else from a grapheme start, after an ellipsis."""
+    lead, mark, rest = text.partition(MARK)
+    if not mark or len(lead) <= SNIPPET_LEAD:
+        return text
+    start = len(lead) - (SNIPPET_LEAD - 1)
+    word = lead.find(" ", start, start + SNIPPET_LEAD // 2)
+    if word >= 0:
+        start = word + 1
+    else:
+        while start < len(lead) and _continues(lead[start], lead[start - 1]):
+            start += 1
+    return f"…{lead[start:]}{mark}{rest}"
+
+
 def snippet_parts(text: str) -> list[dict]:
     """Split a snippet with MARK/END around hits into plain text parts; tolerates unbalanced marks."""
     parts, hit = [], False
+    text = _lead(text)
     for piece in _MARKS.split(text):
         if piece in (MARK, END):
             hit = piece == MARK

@@ -1,6 +1,6 @@
 // nm-page.js: shared page behavior, served at /_kit/v1/nm-page.js. Load it with `defer`.
 // 1. `button[data-time]` seeks the nearest preceding <video> and marks the current chapter.
-// 2. `nav.toc a[href^="#"]` marks the section in view (the first one before any section), the last one at the page end, and a clicked one until the page moves away from it. It does nothing on a page without these.
+// 2. `nav.toc a[href^="#"]` marks the section in view (the first one before any section), the last one at the page end, and a clicked one (or the one a Back or Forward step names) until the page moves away from it. It does nothing on a page without these.
 // 3. nm-bridge, only when the neenmachine reader opened the page with `#nm1.<nonce>[.<restore>]`: it removes that
 //    fragment, restores the stored video times (`video[id]`, 2 s earlier, no autoplay) and section, then reports each
 //    `video[id]` time and the TOC section (null above the first one) to the reader. Ids are `[A-Za-z0-9_-]{1,64}`.
@@ -154,8 +154,10 @@
     if (!chapters.has(video)) chapters.set(video, [])
     chapters.get(video).push(button)
     button.addEventListener('click', () => {
-      // Land just past the start: on a cue boundary Chromium keeps showing the previous caption.
-      video.currentTime = Number(button.dataset.time) + 0.01
+      // Land just past the start: on a cue boundary Chromium keeps showing the previous caption. A chapter time at or
+      // past the end lands just before it, so play() does not end at once or restart from 0.
+      const end = Number.isFinite(video.duration) ? video.duration - 0.1 : Infinity
+      video.currentTime = Math.max(Math.min(Number(button.dataset.time) + 0.01, end), 0)
       video.play()
     })
   }
@@ -206,9 +208,12 @@
   }
   for (const entry of links) entry[0].addEventListener('click', () => { clicked = entry; update(); bridge.reportSection(entry[1].id) })
   for (const type of ['wheel', 'touchstart', 'keydown']) addEventListener(type, () => { clicked = null }, { passive: true })
-  // History back or forward between sections: follow where the page really is, not the clicked link.
+  // History back or forward between sections: mark the section the URL now names (it holds the lock like a click, so a
+  // section near the page end stays marked), else follow where the page really is.
   for (const type of ['hashchange', 'popstate']) addEventListener(type, () => {
-    if (clicked && location.hash !== `#${clicked[1].id}`) clicked = null
+    const target = linkTarget(location.hash || '#')
+    clicked = links.find(([, section]) => section === target) ?? null
+    update()
     later()
   })
   addEventListener('scroll', () => {

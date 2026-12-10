@@ -21,7 +21,14 @@ from nm_core.manifest import load_manifest
 from nm_core.pages import PAGES_DISPATCH, pages_origins
 from nm_core.scheduler import scheduled
 from nm_core.web import install_guard, request_author
-from pydantic import AfterValidator, BaseModel, Field, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from starlette.datastructures import MutableHeaders
 
 from . import page_notes
@@ -545,15 +552,19 @@ class NoteCreate(BaseModel, extra="forbid", strict=True):
     version: PageVersion | None = None
     section: BridgeId | None = None
     media: BridgeId | None = None
-    at: Annotated[float, Field(ge=0, le=86400, allow_inf_nan=False)] | None = None
+    # Checked even when left out, so the 422 names media and at, not the whole body.
+    at: Annotated[
+        Annotated[float, Field(ge=0, le=86400, allow_inf_nan=False)] | None,
+        Field(validate_default=True),
+    ] = None
 
-    @model_validator(mode="after")
-    def media_at(self):
-        if (self.media is None) != (self.at is None):
+    @field_validator("at")
+    @classmethod
+    def media_at(cls, at, info: ValidationInfo):
+        # A media that failed its own check is not in info.data: its error already names it.
+        if "media" in info.data and (info.data["media"] is None) != (at is None):
             raise ValueError("send media and at together")
-        if self.at is not None:
-            self.at = round(self.at, 1)
-        return self
+        return None if at is None else round(at, 1)
 
 
 class NoteChange(BaseModel, extra="forbid", strict=True):
