@@ -1,6 +1,7 @@
 import { Component as ReactComponent, memo, type RefObject, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLocation } from 'react-router'
 import { Dialog, openDialog } from '../Dialog'
+import { useUnknownResult } from '../formWrite'
 import { ListDetail, ListMore, ListRows } from '../ListDetail'
 import { SkeletonBody } from '../Skeleton'
 import { Time } from '../Time'
@@ -183,7 +184,8 @@ function Machines({ relay, onRevoke }: { relay: Relay; onRevoke: (credential: Cr
 }
 
 function AccessDialog({ relay, action, close }: { relay: Relay; action: 'enroll' | Credential; close: () => void }) {
-  const [error, setError] = useState('')
+  const [error, setError] = useState<Error>()
+  const { blocked, errorRef } = useUnknownResult<HTMLParagraphElement>(error)
   const lifetime = useRef<AbortController>(null)
   useLayoutEffect(() => {
     const controller = new AbortController()
@@ -212,18 +214,18 @@ function AccessDialog({ relay, action, close }: { relay: Relay; action: 'enroll'
       try {
         if (enrollment) {
           const slug = String(new FormData(event.currentTarget).get('slug')).trim()
-          if (!slugPattern.test(slug) || slug.length > 32) { setError('use 1–32 lowercase letters or digits with single hyphens between groups.'); return }
+          if (!slugPattern.test(slug) || slug.length > 32) { setError(new Error('use 1–32 lowercase letters or digits with single hyphens between groups.')); return }
           await relay.enroll(slug, signal)
         } else await relay.revoke(action.name, action.id)
         if (!signal.aborted) complete()
       } catch (error) {
-        if (!signal.aborted) setError(error instanceof Error ? error.message : 'relay request failed.')
+        if (!signal.aborted) setError(error instanceof Error ? error : new Error('relay request failed.'))
       }
     }}>
       {enrollment && <label>machine name<input className="input" name="slug" required maxLength={32} autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="e.g. laptop" /></label>}
-      {error && <p role="alert" className="form-error">{error}</p>}
       {!relay.online && <p role="status">{relayUnavailable}</p>}
-      <div className="actions">{cancel}<Button type="submit" className={enrollment ? 'primary' : 'danger'} busy={relay.busy} disabled={!relay.online || relay.failed}>
+      {error && <p ref={errorRef} tabIndex={-1} role="alert" className="form-error">{error.message}</p>}
+      <div className="actions">{cancel}<Button type="submit" className={enrollment ? 'primary' : 'danger'} busy={relay.busy} disabled={!relay.online || relay.failed || blocked}>
         {relay.busy ? enrollment ? 'creating…' : 'revoking…' : enrollment ? 'create token' : 'confirm revoke'}
       </Button></div>
     </form>}

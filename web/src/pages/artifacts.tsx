@@ -402,7 +402,7 @@ function Browser() {
       </div>}
 
       {batch && <Dialog open title={`move ${batch.length} selected`} description="items move one at a time. unsuccessful moves stay selected." busy={batchMoving} onOpenChange={() => setBatch(undefined)}>
-        {(cancel, complete) => <><FolderPicker start={folder} run={async (at, name, crumbs) => {
+        {(cancel, complete) => <><FolderPicker start={folder} errorRow={false} run={async (at, name, crumbs) => {
           setBatchMoving(true)
           let failed = 0
           for (const row of batch) {
