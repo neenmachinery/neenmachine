@@ -2,16 +2,20 @@
 
 import asyncio
 import json
+import math
+import os
 import random
+import re
 import stat
 import time
 from collections import deque
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-from nm_core.agent import ACCOUNT_PROVIDERS, approval_mode
+from nm_core.agent import ACCOUNT_PROVIDERS, DAILY_LIMITS, approval_mode
 from nm_core.db import DatabaseBusy
 
-from . import context
+from . import accounts, context
 from .approvals import Approvals
 from .conversations import context_label, key, message, now
 from .mutations import MUTATIONS, digest, execute
@@ -37,13 +41,19 @@ FEATURES = (
 
 
 class Unavailable(Exception):
-    pass
+    def __init__(self, message, cause="stream_interrupted"):
+        super().__init__(message)
+        self.cause = cause
 
 
 class Rejected(Exception):
     def __init__(self, error):
-        self.code = error.get("code")
+        super().__init__()
+        code = error.get("code")
+        self.code = code if type(code) is int else None
         data = error.get("data")
+        code = data.get("code") if isinstance(data, dict) else None
+        self.safe_code = code if isinstance(code, str) else None
         self.context_code = (
             data.get("code") if self.code == -32602 and isinstance(data, dict) else None
         )
@@ -56,23 +66,33 @@ class Client:
         self.events = asyncio.Queue(maxsize=256)
         self.number = 0
         self.host_context = False
+        self.capabilities = []
         self.reader = asyncio.create_task(self._read(reader))
 
     @classmethod
     async def connect(cls, path):
         try:
-            if stat.S_IMODE(path.parent.stat().st_mode) != 0o700:
-                raise Unavailable("engine socket directory is not private")
-            if not stat.S_ISSOCK(path.lstat().st_mode):
-                raise Unavailable("engine socket is invalid")
+            parent, socket = await asyncio.to_thread(
+                lambda: (path.parent.stat(), path.lstat())
+            )
+            if stat.S_IMODE(parent.st_mode) != 0o700:
+                raise Unavailable(
+                    "engine socket directory is not private", "socket_unavailable"
+                )
+            if not stat.S_ISSOCK(socket.st_mode):
+                raise Unavailable("engine socket is invalid", "socket_unavailable")
             async with asyncio.timeout(2):
                 return cls(*await asyncio.open_unix_connection(path, limit=2**20))
         except OSError, TimeoutError:
-            raise Unavailable("engine socket unavailable") from None
+            raise Unavailable(
+                "engine socket unavailable", "socket_unavailable"
+            ) from None
 
     async def hello(self, mode):
         info = await self.call(
-            "hello", protocol_version="1.2", features=(*FEATURES, context.FEATURE)
+            "hello",
+            protocol_version="1.2",
+            features=(*FEATURES, context.FEATURE, accounts.CALLBACK),
         )
         features = set(info.get("capabilities", {}).get("features", []))
         enforce = mode == "ask"
@@ -82,14 +102,17 @@ class Client:
             or info.get("persistent_approval_grants_allowed") is not (not enforce)
         ):
             raise Unavailable(
-                "engine approval policy does not match the configured mode"
+                "engine approval policy does not match the configured mode",
+                "policy_mismatch",
             )
         if (
             info.get("protocol_version") != "1.2"
             or not set(FEATURES) <= features
             or not isinstance(info.get("instance_id"), str)
         ):
-            raise Unavailable("engine capabilities do not match the pin")
+            raise Unavailable(
+                "engine capabilities do not match the pin", "protocol_mismatch"
+            )
         listing = await self.call("mcp_server_list", scope="effective")
         if not any(
             item.get("name") == "nm"
@@ -98,8 +121,13 @@ class Client:
             and item.get("trusted") is True
             for item in listing.get("data", {}).get("items", [])
         ):
-            raise Unavailable("trusted agent MCP server is not configured")
-        self.host_context = context.FEATURE in features
+            raise Unavailable(
+                "trusted agent MCP server is not configured", "mcp_unavailable"
+            )
+        self.capabilities = sorted(
+            features.intersection((*FEATURES, context.FEATURE, accounts.CALLBACK))
+        )
+        self.host_context = context.FEATURE in self.capabilities
         return info["instance_id"]
 
     async def call(self, method, **params):
@@ -203,8 +231,12 @@ DECISION_STATE = {"approve": "approved", "deny": "denied"}
 
 
 class Problem(Exception):
-    def __init__(self, status, code, detail):
+    def __init__(self, status, code, detail, *, metadata=None, retry_after=None):
         self.status, self.code, self.detail = status, code, detail
+        self.metadata = metadata or {}
+        self.headers = (
+            {"Retry-After": str(retry_after)} if retry_after is not None else None
+        )
 
 
 def unavailable():
@@ -225,32 +257,60 @@ class Engine:
         self.rate = deque()
         self.client = None
         self.config_error = None
+        self.last_reconnect_at = None
+        self.daily_limits = None
         try:
             self.mode = approval_mode()
         except ValueError as exc:
             self.mode, self.config_error = None, str(exc)
+        try:
+            self.daily_limits = tuple(
+                int(os.environ.get(key, default))
+                for key, default in DAILY_LIMITS.items()
+            )
+            if min(self.daily_limits) <= 0:
+                raise ValueError
+        except ValueError:
+            self.daily_limits = None
+            self.config_error = "Daily limits must be positive integers."
         self.tools.approval_mode = self.mode
         self.status = self._status(
-            "unavailable", self.config_error or "engine not connected"
+            "unavailable",
+            self.config_error or "engine not connected",
+            "configuration_invalid" if self.config_error else "socket_unavailable",
         )
         self.instance = None
         self.restarted_turn = False
         self.conversation = self.session = self.stream = self.delivery = None
         self.seq = self.assistant = 0
+        self.account_limited = False
 
-    def _status(self, state, reason):
+    def _status(self, state, reason, cause=None):
+        client = self.client if state == "ready" else None
+        capabilities = client.capabilities if client else []
         return {
             "engine": state,
             "reason": reason,
             "zeta_revision": self.revision,
             "approval_mode": self.mode,
+            "degraded_cause": cause,
+            "protocol_version": "1.2" if client else None,
+            "capabilities": capabilities,
+            "login_callback": accounts.CALLBACK in capabilities,
+            "last_reconnect_at": self.last_reconnect_at,
+            "resident": {
+                "controllers": int(client is not None),
+                "controller_limit": 1,
+                "sessions": int(client is not None and self.session is not None),
+                "session_limit": 1,
+            },
             "host_context": bool(
                 state == "ready" and self.client and self.client.host_context
             ),
         }
 
-    async def set_status(self, state, reason=None):
-        status = self._status(state, reason)
+    async def set_status(self, state, reason=None, cause=None):
+        status = self._status(state, reason, cause)
         if status == self.status:
             return
         self.status = status
@@ -278,7 +338,9 @@ class Engine:
                     if isinstance(exc, Unavailable)
                     else "engine session unavailable"
                 )
-                await self.set_status("unavailable", reason)
+                await self.set_status(
+                    "unavailable", reason, getattr(exc, "cause", "stream_interrupted")
+                )
             finally:
                 await self._disconnect()
             await asyncio.sleep(random.uniform(pause / 2, pause))
@@ -286,6 +348,7 @@ class Engine:
 
     async def _connect_and_replay(self):
         async with self.lock:
+            assert self.client is None
             self.client = await Client.connect(self.path)
             self.instance = await self.client.hello(self.mode)
             self.conversation = self.session = self.stream = self.delivery = None
@@ -294,6 +357,7 @@ class Engine:
                 row = next((row for row in rows if row["active_delivery"]), None)
                 if row:
                     await self.attach(row["id"], row)
+            self.last_reconnect_at = max(self.last_reconnect_at or "", now())
             await self.set_status("ready")
 
     async def _consume_events(self):
@@ -325,6 +389,7 @@ class Engine:
         self.seq = joined["replay"]["history_seq"]
         self.delivery = row["active_delivery"] if row else None
         self.assistant = 0
+        self.account_limited = False
         self.restarted_turn = bool(
             self.delivery and row["engine_instance"] != self.instance
         )
@@ -401,6 +466,8 @@ class Engine:
         elif result := row.get("tool_result"):
             if call := calls.get(result.get("tool_call_id")):
                 await self.tool(call, "error" if result.get("is_error") else "done")
+        elif row.get("event") == "account_limit":
+            self.account_limited = True
         elif row.get("event") == "served_turn_end":
             return row.get("data", {}).get("reason")
         return None
@@ -410,6 +477,8 @@ class Engine:
         if kind == "server_closing":
             raise Unavailable("engine stopped")
         if not self.stream or frame.get("stream_id") != self.stream:
+            return
+        if kind == "usage" and frame.get("seq") == self.seq:
             return
         if kind == "replay_stream_ended" or frame.get("seq") != self.seq + 1:
             raise Unavailable("engine stream interrupted")
@@ -421,6 +490,20 @@ class Engine:
         match kind:
             case "user_message" if frame.get("delivery_id") == self.delivery:
                 await self.store.confirm(self.delivery)
+            case "usage":
+                value = frame.get("usage")
+                if isinstance(value, dict):
+                    counts = tuple(
+                        value.get(key) for key in ("input_tokens", "output_tokens")
+                    )
+                    valid = tuple(
+                        n if type(n) is int and 0 <= n <= 2**53 - 1 else 0
+                        for n in counts
+                    )
+                    if any(valid):
+                        await self.store.tokens(now()[:10], *valid)
+            case "account_limit":
+                self.account_limited = True
             case "assistant_delta" if frame.get("kind") == "assistant":
                 await self.store.emit(
                     self.conversation,
@@ -708,7 +791,9 @@ class Engine:
             "restart": "Engine restarted before the turn finished.",
         }.get(reason)
         notice = None
-        if reason in ("error", "rejected") and await self._no_account():
+        if self.account_limited:
+            error = "This account reached its current limit. Choose another account, then send again."
+        elif reason in ("error", "rejected") and await self._no_account():
             error = f"no agent account. on the host, run: bin/nm agent-login {self.provider}"
             notice = message(key(self.delivery, "no_account"), "notice", error)
         await self.approvals.write(
@@ -732,68 +817,305 @@ class Engine:
         except DISCONNECTED:
             return False
 
-    async def submit(self, conversation, text, delivery, actor=None, ref=None):
+    async def _account_rpc(self, method, **params):
+        try:
+            return await self.client.call(method, **params)
+        except Rejected as exc:
+            status, code, detail = {
+                (-32602, None): (422, "invalid", "Invalid account or sign-in request."),
+                (-32004, None): (409, "turn_running", "A turn is already running."),
+                (-32005, "login_in_progress"): (
+                    409,
+                    "login_in_progress",
+                    "Sign-in is already pending.",
+                ),
+                (-32005, "login_not_pending"): (
+                    409,
+                    "login_not_pending",
+                    "No sign-in is pending.",
+                ),
+                (-32005, "login_callback_already_submitted"): (
+                    409,
+                    "login_callback_already_submitted",
+                    "The callback was already submitted.",
+                ),
+                (-32008, "account_lock_timeout"): (
+                    409,
+                    "account_lock_timeout",
+                    "The account is busy. Try again.",
+                ),
+                (-32005, None): (
+                    409,
+                    "account_unavailable",
+                    "Account state is unavailable.",
+                ),
+            }.get(
+                (exc.code, exc.safe_code),
+                {
+                    -32602: (422, "invalid", "Invalid account or sign-in request."),
+                    -32004: (409, "turn_running", "A turn is already running."),
+                    -32005: (
+                        409,
+                        "account_unavailable",
+                        "Account state is unavailable.",
+                    ),
+                }.get(
+                    exc.code,
+                    (503, "engine_unavailable", "The agent engine is unavailable."),
+                ),
+            )
+            raise Problem(status, code, detail) from None
+        except DISCONNECTED:
+            raise unavailable() from None
+
+    async def _catalog(self):
+        result = await self._account_rpc("account_list")
+        revision = result.get("revision")
+        if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{64}", revision):
+            raise unavailable()
+        return revision, accounts.catalog(result["data"]["accounts"], self.conversation)
+
+    async def accounts(self):
         async with self.lock:
-            found = await self.store.delivery(delivery)
-            if found:
-                id, value = found
-                await self._check_retry(conversation, text, id, value, ref)
-                if value["state"] == "sent":
-                    return found
-            else:
-                id = await self._target(conversation)
-            row = await self.store.row(id)
-            if not found and row and row["archived_at"]:
-                raise Problem(409, "conversation_archived", "Conversation is archived.")
             self._require_ready()
-            if ref and not self.client.host_context:
+            try:
+                revision, catalog = await self._catalog()
+                result = await self._account_rpc("login_providers")
+                return {
+                    "revision": revision,
+                    "resident_conversation_id": self.conversation,
+                    "accounts": catalog,
+                    "providers": [
+                        {
+                            "id": row["provider"],
+                            "credentials_present": row.get("credentials_present")
+                            is True,
+                        }
+                        for row in result["providers"]
+                        if row.get("provider") in ACCOUNT_PROVIDERS
+                    ],
+                }
+            except DISCONNECTED:
+                raise unavailable() from None
+
+    async def account_action(self, action, conversation, account=None):
+        async with self.lock:
+            row = await self.store.row(conversation)
+            if row is None:
+                raise not_found()
+            self._require_ready()
+            if await self._active_delivery():
+                raise Problem(409, "turn_running", "A turn is already running.")
+            if self.conversation != conversation:
+                try:
+                    session = await self.attach(conversation, row)
+                except DISCONNECTED:
+                    self.client.writer.close()
+                    raise unavailable() from None
+                if not row["zeta_session"]:
+                    await self.store.bind_session(conversation, session)
+            params = {"session_id": self.session}
+            if account is not None:
+                params["account"] = account
+            try:
+                result = await self._account_rpc(action, **params)
+                if action == "account_refresh":
+                    return {
+                        "accounts": accounts.catalog(
+                            result["accounts"], self.conversation
+                        )
+                    }
+                _, catalog = await self._catalog()
+                reply = {"account": account, "accounts": catalog}
+                if action == "account_switch":
+                    return {**reply, "replay": False}
+                return {
+                    **reply,
+                    "message": "Account removed from this zeta installation.",
+                }
+            except DISCONNECTED:
+                raise unavailable() from None
+
+    async def login(self, action, provider, **params):
+        async with self.lock:
+            self._require_ready()
+            if (
+                action == "login_complete"
+                and accounts.CALLBACK not in self.client.capabilities
+            ):
                 raise Problem(
                     409,
-                    "context_unsupported",
-                    "The engine does not support page context.",
+                    "login_callback_unsupported",
+                    "Open the sign-in link in a browser on the agent host.",
                 )
-            active = next(
-                (
-                    r["active_delivery"]
-                    for r in await self.store.rows()
-                    if r["active_delivery"]
-                ),
-                None,
+            try:
+                result = await self._account_rpc(action, provider=provider, **params)
+                if action == "login_complete":
+                    if result.get("state") != "pending":
+                        raise unavailable()
+                    return {"state": "pending"}
+                return accounts.login_state(
+                    result, starting=provider if action == "login_start" else None
+                )
+            except DISCONNECTED:
+                raise unavailable() from None
+
+    async def submit(self, conversation, text, delivery, actor=None, ref=None):
+        async with self.lock:
+            id, row, found, active = await self._admit(
+                conversation, text, delivery, actor, ref
             )
-            if active and active != delivery:
-                raise Problem(409, "turn_running", "A turn is already running.")
+            if found and found[1]["state"] == "sent":
+                return found
+            return await self._prepare_send(
+                id, row, found, active, text, delivery, actor, ref
+            )
+
+    async def _admit(self, conversation, text, delivery, actor, ref):
+        found = await self.store.delivery(delivery)
+        if found:
+            id, value = found
+            await self._check_retry(conversation, text, id, value, ref)
+            if value["state"] == "sent":
+                return id, None, found, None
+        else:
+            id = await self._target(conversation)
+        row = await self.store.row(id)
+        if not found and row and row["archived_at"]:
+            raise Problem(409, "conversation_archived", "Conversation is archived.")
+        self._require_ready()
+        if ref and not self.client.host_context:
+            raise Problem(
+                409, "context_unsupported", "The engine does not support page context."
+            )
+        active = await self._active_delivery()
+        if active and active != delivery:
+            raise Problem(409, "turn_running", "A turn is already running.")
+        if not found:
+            await self._check_limits(actor)
+        return id, row, found, active
+
+    async def _active_delivery(self):
+        return next(
+            (
+                row["active_delivery"]
+                for row in await self.store.rows()
+                if row["active_delivery"]
+            ),
+            None,
+        )
+
+    async def _prepare_send(self, id, row, found, active, text, delivery, actor, ref):
+        snapshot = None
+        if ref:
+            snapshot = (
+                await self.store.snapshot(found[1]["id"])
+                if found
+                else await asyncio.to_thread(context.resolve, self.tools.manifests, ref)
+            )
+        if not active:
+            await self._begin_turn(id, row, text, delivery, found, snapshot)
             if not found:
-                at = time.monotonic()
-                while self.rate and self.rate[0][0] <= at - 60:
-                    self.rate.popleft()
-                if sum(identity == actor for _, identity in self.rate) >= 20:
-                    raise Problem(
-                        429, "rate_limited", "Wait before sending another message."
-                    )
-                self.rate.append((at, actor))
-            snapshot = None
-            if ref:
-                snapshot = (
-                    await self.store.snapshot(found[1]["id"])
-                    if found
-                    else await asyncio.to_thread(
-                        context.resolve, self.tools.manifests, ref
-                    )
-                )
-            if not active:
-                await self._begin_turn(id, row, text, delivery, found, snapshot)
-            fresh_context = snapshot is not None and found is None
-            await self._send(
-                text,
-                delivery,
-                snapshot,
-                already_running=bool(active),
-                fresh_context=fresh_context,
+                self.rate.append((time.monotonic(), actor))
+        fresh_context = snapshot is not None and found is None
+        await self._send(
+            text,
+            delivery,
+            snapshot,
+            already_running=bool(active),
+            fresh_context=fresh_context,
+        )
+        result = await self.store.delivery(delivery)
+        if fresh_context and result[1]["state"] == "delivery_unknown":
+            await self.store.emit(id, "message", result[1])
+        return result
+
+    def rate_snapshot(self, actor):
+        at = time.monotonic()
+        while self.rate and self.rate[0][0] <= at - 60:
+            self.rate.popleft()
+        entries = [stamp for stamp, identity in self.rate if identity == actor]
+        wait = max(0, entries[0] + 60 - at) if len(entries) >= 20 else 0
+        return {
+            "used": len(entries),
+            "limit": 20,
+            "window_seconds": 60,
+            "retry_after_seconds": math.ceil(wait),
+        }, wait
+
+    async def daily_snapshot(self, at):
+        if self.daily_limits is None:
+            return None
+        day = at.date().isoformat()
+        requests, inputs, outputs = await self.store.daily(day)
+        reset = (
+            at.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+        ).isoformat()
+        req_limit, tok_limit = self.daily_limits
+        tokens = inputs + outputs
+        return {
+            "day": day,
+            "requests": requests,
+            "request_limit": req_limit,
+            "tokens": tokens,
+            "token_limit": tok_limit,
+            "reset_at": reset,
+            "blocked": requests >= req_limit or tokens >= tok_limit,
+        }
+
+    async def status_for(self, actor):
+        facts = self._status(
+            self.status["engine"],
+            self.status["reason"],
+            self.status["degraded_cause"],
+        )
+        return {
+            **facts,
+            "limits": {
+                "rate": self.rate_snapshot(actor)[0],
+                "daily": await self.daily_snapshot(datetime.now(UTC)),
+            },
+        }
+
+    async def _check_limits(self, actor):
+        rate, wait = self.rate_snapshot(actor)
+        at = datetime.now(UTC)
+        if wait:
+            code = "rate_limited"
+            raise Problem(
+                429,
+                code,
+                "Wait before sending another message.",
+                metadata={
+                    "code": code,
+                    "limit_kind": "rate",
+                    "resets_at": (at + timedelta(seconds=wait)).isoformat(),
+                },
+                retry_after=rate["retry_after_seconds"],
             )
-            result = await self.store.delivery(delivery)
-            if fresh_context and result[1]["state"] == "delivery_unknown":
-                await self.store.emit(id, "message", result[1])
-            return result
+        daily = await self.daily_snapshot(at)
+        if daily["blocked"]:
+            code = "daily_limit_reached"
+            kind = (
+                "daily_requests"
+                if daily["requests"] >= daily["request_limit"]
+                else "daily_tokens"
+            )
+            reset = daily["reset_at"]
+            raise Problem(
+                429,
+                code,
+                "The daily agent limit has been reached.",
+                metadata={
+                    "code": code,
+                    "limit_kind": kind,
+                    "resets_at": reset,
+                    "daily": daily,
+                },
+                retry_after=math.ceil(
+                    (datetime.fromisoformat(reset) - at).total_seconds()
+                ),
+            )
 
     async def _check_retry(self, conversation, text, id, value, ref):
         if conversation and conversation != id:
@@ -842,6 +1164,7 @@ class Engine:
             self.client.writer.close()
             raise unavailable() from None
         self.delivery, self.assistant = delivery, 0
+        self.account_limited = False
         if found:
             await self.store.running(id, delivery, self.instance)
         else:
