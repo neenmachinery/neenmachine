@@ -320,9 +320,32 @@ def test_guide_offline(tmp_path, topic, example):
         properties = set(re.findall(r"--[a-z][a-z0-9-]*", proc.stdout))
         assert properties == set(re.findall(r"(--[a-z][a-z0-9-]*)(?=[:),])", css))
     if topic == "blocks":
+        markup = "\n".join(
+            line.strip() for line in proc.stdout.splitlines() if line.startswith("  ")
+        )
         examples = re.findall(r'class="([^"]+)"', proc.stdout)
         for name in set(" ".join(examples).split()):
             assert re.search(rf"\.{re.escape(name)}(?![\w-])[^{{]*{{", css), name
+
+        for selector in (
+            ".page > .wide",
+            ".split",
+            "section > ol.steps",
+            "ul.legend",
+            "section.decision",
+        ):
+            assert re.search(
+                rf"(?:^|[\s,]){re.escape(selector)}\s*\{{", css, re.MULTILINE
+            ), selector
+        assert '<figure class="wide">' in markup
+        assert '<div class="wide">\n<table class="text" tabindex="0"' in markup
+        assert '<div class="split">\n<section>' in markup
+        assert re.search(
+            r'<section aria-labelledby="next-steps">\n<h2 id="next-steps">[^<]+</h2>\n<ol class="steps">\n<li>',
+            markup,
+        )
+        assert '<ul class="legend" role="list" aria-label=' in markup
+        assert '<section class="decision" aria-labelledby=' in markup
 
 
 def test_pages_cli_guide_customize_recipe_wraps_long_urls():
@@ -334,6 +357,18 @@ def test_pages_cli_guide_customize_recipe_wraps_long_urls():
     assert re.search(wrap_rule, recipe), (
         "the copyable theme.css must wrap long callout URLs"
     )
+
+
+def test_pages_kit_headings_wrap_long_content():
+    css = (CLI.parents[2] / "kit/v1/nm-page.css").read_text()
+    for heading in ("h1", "h2", "h3"):
+        wrap_rule = (
+            rf"(?:^|,)\s*{heading}\s*(?:,\s*h[123]\s*)*\{{"
+            r"[^}]*\boverflow-wrap:\s*anywhere\s*;"
+        )
+        assert re.search(wrap_rule, css, re.MULTILINE), (
+            f"{heading} must wrap unbroken text"
+        )
 
 
 def test_check_accepts_every_kit_file(lesson):
