@@ -19,12 +19,12 @@ ORIGIN = f"https://{HOST}:10000"
 
 def serve_status():
     return {
-        "TCP": {str(port): {"HTTPS": True} for port in (443, 8443, 10000)},
+        "TCP": {str(port): {"HTTPS": True} for port in (443, 10000)},
         "Web": {
             f"{HOST}:{port}": {
                 "Handlers": {"/": {"Proxy": f"http://127.0.0.1:{target}"}}
             }
-            for port, target in ((443, 8080), (8443, 5261), (10000, 8181))
+            for port, target in ((443, 8080), (10000, 8181))
         },
     }
 
@@ -96,27 +96,57 @@ def loopback_listeners(monkeypatch):
     [
         ("tcp4", "127.0.0.1.8080", "caddy:42541", None),
         ("tcp6", "::1.2019", "caddy:42541", None),
-        ("tcp4", "*.8080", "caddy:4715", "pid 4715 caddy *:8080"),
-        ("tcp46", "*.8102", "python3.14:3618", "pid 3618 python3.14 *:8102"),
-        ("tcp4", "100.64.0.7.8080", "caddy:9", "pid 9 caddy 100.64.0.7:8080"),
-        ("tcp4", "192.168.1.20.2019", "caddy:9", "pid 9 caddy 192.168.1.20:2019"),
+        ("tcp4", "*.8080", "caddy:4715", "not loopback: pid 4715 caddy *:8080"),
+        (
+            "tcp46",
+            "*.8102",
+            "python3.14:3618",
+            "not loopback: pid 3618 python3.14 *:8102",
+        ),
+        (
+            "tcp4",
+            "100.64.0.7.8080",
+            "caddy:9",
+            "not loopback: pid 9 caddy 100.64.0.7:8080",
+        ),
+        (
+            "tcp4",
+            "192.168.1.20.2019",
+            "caddy:9",
+            "not loopback: pid 9 caddy 192.168.1.20:2019",
+        ),
         (
             "tcp6",
             "fd7a:115c:a1e0::.8102",
             "Google Chrome H:7",
-            "pid 7 Google Chrome H [fd7a:115c:a1e0::]:8102",
+            "not loopback: pid 7 Google Chrome H [fd7a:115c:a1e0::]:8102",
         ),
         ("tcp6", "*.443", "io.tailscale.ipn:2498", None),
         ("tcp4", "100.64.0.7.10000", "io.tailscale.ipn:2498", None),
-        ("tcp6", "fd7a:115c:a1e0::.8443", "io.tailscale.ipn:2498", None),
-        ("tcp4", "*.8080", "io.tailscale.ipn:2498", "pid 2498 io.tailscale.ipn *:8080"),
+        (
+            "tcp6",
+            "fd7a:115c:a1e0::.8443",
+            "io.tailscale.ipn:2498",
+            "unexpected Serve port: pid 2498 io.tailscale.ipn [fd7a:115c:a1e0::]:8443",
+        ),
+        (
+            "tcp4",
+            "*.8080",
+            "io.tailscale.ipn:2498",
+            "unexpected Serve port: pid 2498 io.tailscale.ipn *:8080",
+        ),
         ("tcp4", "*.3283", "ARDAgent:68236", None),
-        ("tcp4", "127.0.0.2.8080", "caddy:9", "pid 9 caddy 127.0.0.2:8080"),
+        (
+            "tcp4",
+            "127.0.0.2.8080",
+            "caddy:9",
+            "not loopback: pid 9 caddy 127.0.0.2:8080",
+        ),
     ],
 )
 def test_exposed_listeners(proto, local, process, offender):
     table = NETSTAT_HEADER + netstat_row(proto, local, process) + "\n"
-    ports = {443, 8443, 10000, 8080, 2019, 8102}
+    ports = {443, 10000, 8080, 2019, 8102}
     assert exposed_listeners(table, ports) == ([offender] if offender else [])
 
 
@@ -147,12 +177,9 @@ def serve_env(monkeypatch):
         "NM_GATEWAY_PORT",
         "NM_PAGES_ORIGIN",
         "NM_PAGES_PORT",
-        "ACHILLES_HOSTED_APP_PORT",
     ):
         monkeypatch.delenv(key, raising=False)
-    return (
-        f"NM_PAGES_ORIGIN={ORIGIN}\nNM_PAGES_PORT=8181\nACHILLES_HOSTED_APP_PORT=5261\n"
-    )
+    return f"NM_PAGES_ORIGIN={ORIGIN}\nNM_PAGES_PORT=8181\n"
 
 
 @pytest.mark.parametrize(
@@ -422,8 +449,8 @@ def test_doctor_checks_artifacts_root(
         ("backup missing", "no complete backup sets yet"),
         ("gateway target", "Serve HTTPS 443 (gateway): missing or unexpected"),
         (
-            "Achilles target",
-            "Serve HTTPS 8443 (hosted Achilles): missing or unexpected",
+            "leftover 8443",
+            "Serve entries: unexpected: TCP 8443, Web 8443; run bin/nm expose",
         ),
         ("pages target", "Serve HTTPS 10000 (pages): missing or unexpected"),
         ("pages host", "Serve HTTPS 10000 (pages): missing or unexpected"),
@@ -439,7 +466,6 @@ def test_doctor_checks_artifacts_root(
         ("pages listener", "Caddy gateway and pages listeners: missing or unexpected"),
         ("pages policy", "Caddy pages origin: unexpected origin policy"),
         ("pages origin", "Serve configuration: NM_PAGES_ORIGIN"),
-        ("Achilles config", "Serve configuration: set ACHILLES_HOSTED_APP_PORT"),
         ("launch origin", "artifacts launch NM_PAGES_ORIGIN: missing or differs"),
         ("Caddy launch", "Caddy launch arguments: do not use checked Caddyfile"),
         ("github rate limit", "github: rate limited (warning)"),
@@ -461,8 +487,9 @@ def test_doctor_checks_serve_and_launch_agreement(
     pages_host = f"{HOST}:10000"
     if drift == "gateway target":
         web[f"{HOST}:443"]["Handlers"]["/"]["Proxy"] += "/not-root"
-    elif drift == "Achilles target":
-        web[f"{HOST}:8443"]["Handlers"]["/"]["Proxy"] = "http://127.0.0.1:5190"
+    elif drift == "leftover 8443":
+        status["TCP"]["8443"] = {"HTTPS": True}
+        web[f"{HOST}:8443"] = {"Handlers": {"/": {"Proxy": "http://127.0.0.1:5261"}}}
     elif drift == "pages target":
         web[pages_host]["Handlers"]["/"]["Proxy"] = "http://127.0.0.1:8080"
     elif drift == "pages host":
@@ -481,7 +508,7 @@ def test_doctor_checks_serve_and_launch_agreement(
     elif drift == "service":
         status["Services"] = {"svc:other": {"TCP": {"443": {"HTTPS": True}}}}
     elif drift == "Funnel elsewhere":
-        status["AllowFunnel"] = {f"{HOST}:8443": False, f"{HOST}:80": True}
+        status["AllowFunnel"] = {f"{HOST}:443": False, f"{HOST}:80": True}
     elif drift == "pages no TLS":
         status["TCP"]["10000"] = {"HTTP": True}
     elif drift == "reset":
@@ -492,8 +519,6 @@ def test_doctor_checks_serve_and_launch_agreement(
         servers["pages"]["errors"] = {"routes": []}
     elif drift == "pages origin":
         monkeypatch.setenv("NM_PAGES_ORIGIN", f"https://{HOST}:8081")
-    elif drift == "Achilles config":
-        monkeypatch.setenv("ACHILLES_HOSTED_APP_PORT", "")
     elif drift == "github rate limit":
         monkeypatch.setattr(
             "nm_platform.doctor.GitHub.credential_status", lambda _: "rate limited"
@@ -545,5 +570,4 @@ def test_doctor_checks_serve_and_launch_agreement(
     if drift is None:
         assert "(24.0h old)" in output
     if drift == "reset":
-        assert "Serve HTTPS 8443 (hosted Achilles): missing or unexpected" in output
         assert "Serve HTTPS 10000 (pages): missing or unexpected" in output

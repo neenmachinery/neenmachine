@@ -116,11 +116,8 @@ def test_caddy_admin_port_defaults_to_the_live_gateway(monkeypatch, tmp_path):
             caddyfile([], 8080, tmp_path)
 
 
-@pytest.mark.parametrize("pages", ["5261", "8443", "10000"])
-def test_caddy_never_uses_achilles_or_serve_ports_for_pages(
-    tmp_path, monkeypatch, pages
-):
-    monkeypatch.setenv("ACHILLES_HOSTED_APP_PORT", "5261")
+@pytest.mark.parametrize("pages", ["443", "10000"])
+def test_caddy_never_uses_serve_ports_for_pages(tmp_path, monkeypatch, pages):
     monkeypatch.setenv("NM_PAGES_PORT", pages)
     monkeypatch.setenv("NM_PAGES_ORIGIN", "https://pages.test:10000")
     with pytest.raises(

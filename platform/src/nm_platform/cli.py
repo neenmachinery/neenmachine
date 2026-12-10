@@ -199,7 +199,7 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("backup", help="back up service databases to NM_BACKUP_DIR")
     commands.add_parser("doctor", help="check deployment trust and configuration")
     commands.add_parser(
-        "expose", help="share gateway, hosted Achilles, and pages on the tailnet"
+        "expose", help="reset Serve and share gateway and pages on the tailnet"
     )
     commands.add_parser(
         "unexpose", help="reset all Serve mappings on this host together"
