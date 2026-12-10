@@ -19,19 +19,19 @@
 .board-back { flex: none; }
 .board-actions { display: flex; align-items: center; gap: 8px; }
 /* The rename control and the status line fill the 44px of the old title row; the ring sits inside the control. */
-.board-title h1 { display: flex; min-width: 0; margin: 0; font-size: 14px; line-height: 1.3; }
+.board-title h1 { display: flex; min-width: 0; margin: 0; font-size: 14px; line-height: 18px; }
 .board-editor .board-title-button.button.ghost {
   display: flex; gap: 6px; height: 28px; min-height: 0; max-width: 100%; color: var(--fg); font-weight: inherit; text-align: left;
 }
 .board-title-button:focus-visible { outline-offset: -2px; }
 .board-title-input:focus-visible { outline-offset: -1px; }
 .board-title-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.board-title-button .icon { display: none; width: 14px; height: 14px; color: var(--faint); }
-.board-title-input { width: min(100%, 40ch); padding: 0 10px; font-weight: inherit; }
-.board-title-button.button, .board-title-input { font-size: 14px; }
+.board-title-button .icon { display: none; width: 14px; height: 14px; color: var(--muted); }
+.board-title-input { width: min(100%, 40ch); padding: 0 10px; }
+
 @media (hover: hover) { .board-editor .board-title-button.button.ghost:hover { background: var(--bg-selected); } }
 @media (pointer: coarse) {
-  .board-title-button.button, .board-title-input { font-size: 16px; }
+  .board-title-input { font-size: 16px; }
   /* On touch the 28px control keeps a 44px hit area, and a pencil says it can be renamed. */
   .board-title-button::after { position: absolute; inset: -9px 0; content: ""; }
   .board-editor .board-title-button.button.ghost { position: relative; }
@@ -44,21 +44,21 @@
 .board-notices { position: relative; z-index: 6; flex: none; height: 0; }
 .board-title-error {
   position: absolute; top: 4px; left: 12px; box-sizing: border-box; max-width: min(48ch, calc(100% - 24px)); margin: 0; padding: 4px 8px;
-  border: 1px solid var(--line-control); border-radius: 4px; background: var(--bg-pop); color: var(--red); font-size: 12px; pointer-events: none;
+  border: 1px solid var(--line-control); border-radius: var(--radius-control); background: var(--bg); color: var(--red); font: 12px/18px var(--font-mono); pointer-events: none;
 }
-.board-title p[role=status] { display: flex; gap: 8px; min-width: 0; margin: 2px 0 0; padding-left: 11px; color: var(--muted); font-size: 12px; line-height: 14px; }
+.board-title p[role=status] { display: flex; gap: 8px; min-width: 0; margin: 2px 0 0; padding-left: 11px; color: var(--muted); font: 12px/18px var(--font-mono); font-variant-numeric: tabular-nums; }
 .board-connection { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .board-connection::before { display: inline-block; width: 6px; height: 6px; margin: 0 5px 1px 0; border-radius: 50%; background: var(--yellow); content: ""; }
 .board-connection.live::before { background: var(--green); }
-.board-connection.disconnected::before { background: var(--grey); }
+.board-connection.disconnected::before { background: var(--muted); }
 
 .board-canvas { position: relative; min-height: 0; overflow: hidden; background: var(--bg); isolation: isolate; }
-.board-canvas .excalidraw { --color-primary: var(--accent); --border-radius-md: 4px; --border-radius-lg: 6px; color: var(--fg); }
+.board-canvas .excalidraw { --color-primary: var(--accent); --border-radius-md: 0; --border-radius-lg: 0; color: var(--fg); }
 .board-canvas .excalidraw .shapes-section {
   position: absolute; top: calc(100% - max(76px, calc(64px + env(safe-area-inset-bottom)))); left: 50%;
   transform: translateX(-50%);
 }
-.board-canvas .excalidraw .App-menu_top .App-toolbar { border: 1px solid var(--line-control); border-radius: 6px; box-shadow: none; }
+.board-canvas .excalidraw .App-menu_top .App-toolbar { border: 1px solid var(--line-control); border-radius: var(--radius-control); box-shadow: none; }
 .board-canvas .excalidraw .App-menu_bottom { bottom: max(12px, env(safe-area-inset-bottom)); }
 .board-canvas .excalidraw .zoom-actions { display: none; }
 .board-canvas .excalidraw label[title^="Embeddable"],
@@ -75,30 +75,29 @@
 .board-canvas .excalidraw button:focus-visible, .board-canvas .excalidraw label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
 .board-zoom {
   position: absolute; z-index: 4; bottom: max(12px, env(safe-area-inset-bottom)); left: 14px; display: flex;
-  border: 1px solid var(--line-control); border-radius: 4px; background: var(--bg-pop); color: var(--fg);
+  border: 1px solid var(--line-control); border-radius: var(--radius-control); background: var(--bg); color: var(--fg);
 
 }
 .board-zoom button { min-width: 40px; min-height: 32px; padding: 0 6px; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; touch-action: manipulation; }
 .board-zoom button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .board-minimap {
   position: absolute; z-index: 3; top: 12px; right: 12px; width: 112px; height: 76px; padding: 5px;
-  border: 1px solid var(--line-control); border-radius: 4px; background: var(--bg-pop); color: var(--muted);
+  border: 1px solid var(--line-control); border-radius: var(--radius-control); background: var(--bg); color: var(--muted);
   pointer-events: none;
 }
 .board-minimap rect { fill: var(--bg-selected); stroke: var(--muted); vector-effect: non-scaling-stroke; }
 .board-loading { display: grid; grid-template-rows: 52px minmax(0, 1fr); gap: 1px; background: var(--line-soft); }
-.board-bar-skeleton, .board-canvas-skeleton { background: var(--bg-group); }
+.board-bar-skeleton, .board-canvas-skeleton { background: var(--bg); }
 .board-bar-skeleton { background-image: linear-gradient(90deg, transparent, var(--bg-hover), transparent); background-size: 35% 100%; }
-.board-canvas-skeleton { background: var(--bg-pop); }
 .board-unavailable { display: grid; place-content: center; justify-items: start; }
 
-.board-recovery { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line-soft); background: var(--bg-group); font-size: 12px; }
+.board-recovery { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line-soft); background: var(--bg); font: 12px/18px var(--font-mono); }
 .board-recovery p, .board-revisions { margin: 0; overflow-wrap: anywhere; }
 .board-revisions { max-height: 9rem; overflow: auto; padding-inline-start: 1.35em; }
-.board-peers { position: relative; z-index: 5; font-size: 12px; }
+.board-peers { position: relative; z-index: 5; font: 12px/18px var(--font-mono); }
 .board-peers summary { display: flex; align-items: center; min-height: 32px; padding: 0 8px; color: var(--muted); cursor: pointer; }
-.board-trash-blocked { color: var(--muted); font-size: 12px; }
-.board-peers ul { position: absolute; right: 0; min-width: 190px; margin: 0; padding: 8px; list-style: none; border: 1px solid var(--line-control); border-radius: 4px; background: var(--bg-pop); }
+.board-trash-blocked { color: var(--muted); font: 12px/18px var(--font-mono); }
+.board-peers ul { position: absolute; right: 0; min-width: 190px; margin: 0; padding: 8px; list-style: none; border: 1px solid var(--line-control); border-radius: var(--radius-control); background: var(--bg); }
 .board-peers li { padding: 4px; overflow-wrap: anywhere; }
 .board-empty { position: absolute; inset: 45% 0 auto; text-align: center; pointer-events: none; color: var(--muted); font-size: 13px; }
 .board-history { margin: 0; padding: 0; list-style: none; }
@@ -109,7 +108,7 @@
 .board-history p { margin: 4px 0 8px; color: var(--muted); }
 .board-image { display: block; max-width: 100%; max-height: 65dvh; margin-bottom: 12px; object-fit: contain; }
 @media (width > 700px) {
-  .dialog.board-history-sheet { inset: 0 0 0 auto; width: 320px; height: 100dvh; max-height: none; margin: 0; border-width: 0 0 0 1px; border-radius: 0; }
+  .dialog.board-history-sheet { inset: 0 0 0 auto; width: 320px; height: 100dvh; max-height: none; margin: 0; border-width: 0 0 0 1px; }
 }
 @media (max-width: 700px), (pointer: coarse) {
   .board-editor .button, .board-peers summary, .board-canvas .excalidraw label.ToolIcon, .board-canvas .excalidraw .App-menu_bottom button, .board-canvas .excalidraw .App-bottom-bar button, .board-zoom button { min-width: 44px; min-height: 44px; }

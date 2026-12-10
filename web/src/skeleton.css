@@ -14,7 +14,7 @@
 .skeleton-layout { display: grid; grid-template-columns: minmax(0, 1fr); }
 .skeleton-layout.with-detail { grid-template-columns: minmax(0, 1fr) min(46%, 44rem); }
 .skeleton-body[data-layout=columns] .skeleton-layout { grid-template-columns: 216px minmax(0, 1fr); }
-.skeleton-body[data-layout=columns] .skeleton-list { padding: 4px; background: var(--bg-sidebar); }
+.skeleton-body[data-layout=columns] .skeleton-list { padding: 4px; background: var(--bg); }
 .skeleton-row {
   display: grid; align-items: center; box-sizing: border-box;
   grid-template-columns: 16px minmax(0, 1fr) min(12%, 9ch); gap: 10px;
