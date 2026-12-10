@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type UIEvent } from 'reac
 import { Markdown, MarkdownCopy } from '../Markdown'
 import { Button, Glyph, IconButton, StateMessage } from '../ui'
 import { ApprovalCard, type Approvals } from './AgentApproval'
-import { AgentTime } from './AgentHeader'
+import { AgentTime } from './AgentAccounts'
 import { type Approval, type AuditEvent, type Message, readAudit, type Tool } from './agentApi'
 import { toolWords } from './agentTools'
 import { type useAgentDelivery } from './useAgentDelivery'

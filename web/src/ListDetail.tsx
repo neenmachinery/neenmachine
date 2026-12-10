@@ -130,12 +130,10 @@ const Row = memo(function Row({ item, href, selected, current, picked, tabbable,
 // The list is one tab stop (the selected row, else the last focused one, else the first), so tab goes from the list to the panel.
 // With `group`, consecutive rows with the same group name sit under one sticky heading.
 // `children` follow the rows in the list column (load more, errors). `busy` dims the rows while newer ones load; they cannot be chosen until then.
-export function ListDetail<T extends { id: string }>({ items: input, title, meta, panel, href, link, group, backLabel, backFocus, toolbar, children, prefetchItem, busy, ...selection }: {
+export function ListDetail<T extends { id: string }>({ items: input, title, meta, panel, renderDetail, href, link, group, backLabel, backFocus, toolbar, children, prefetchItem, busy, ...selection }: {
   items: T[]
   title: (item: T) => ReactNode
   meta: (item: T) => ReactNode
-  // The item is undefined when `?id=` is not in the loaded rows (a later page, or deleted).
-  panel: (id: string, item: T | undefined) => ReactNode
   // Enter opens this: an app path in place, or an http(s) URL in a new tab. null does nothing.
   href: (item: T) => string | null
   // Where a click on the row goes instead of selecting it (a folder opens). Keys still select it.
@@ -148,7 +146,12 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   toolbar?: ReactNode
   children?: ReactNode
   busy?: boolean
-} & ListSelection) {
+} & ListSelection & (
+  // The item is undefined when `?id=` is not in the loaded rows (a later page, or deleted).
+  { panel: (id: string, item: T | undefined) => ReactNode; renderDetail?: never } |
+  // Replace the default back bar and preview resize handle. ListDetail still owns the panel and its navigation.
+  { panel?: never; renderDetail: (id: string, dismiss: () => void) => ReactNode }
+)) {
   const multiple = selection.selectionMode === 'multiple' ? selection : null
   const items = useMemo(() => {
     if (!multiple) return input
@@ -368,19 +371,19 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
       </div>
       {/* A list whose rows open on click keeps its bar under the list (style.css), so it never covers a row or the scroll end. */}
       {multiple?.openOnClick && bulk.bar}
-      {selected && (
+      {selected && !renderDetail && (
         <ResizeHandle name="panel" label="resize preview" edge="left" min={320}
           max={() => (root.current?.clientWidth ?? 0) * (window.matchMedia(overlay).matches ? 0.85 : 0.6)} column={() => side.current} />
       )}
       {selected && (
         <section ref={side} className="detail-panel" aria-label="preview" tabIndex={-1} onFocus={nameByTitle}>
-          <div className="panel-bar">
+          {!renderDetail && <div className="panel-bar">
             {backLabel ? <button type="button" className="button ghost" onClick={dismissPanel}><span aria-hidden="true">←</span> {backLabel}</button>
               : <button type="button" className="icon-button" aria-label="close preview" title="close (esc)"
                 onClick={dismissPanel}><Icon name="close" /></button>}
             {agentTrigger}
-          </div>
-          <div className="panel-body">{panel(selected, items.find(({ id }) => id === selected))}</div>
+          </div>}
+          <div className="panel-body">{renderDetail ? renderDetail(selected, dismissPanel) : panel(selected, items.find(({ id }) => id === selected))}</div>
         </section>
       )}
     </div>

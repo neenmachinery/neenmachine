@@ -28,7 +28,7 @@ export function AgentDock({ panel, close, returnFocus }: { panel: boolean; close
     <Button className="primary" busy={creating} onClick={() => void create((next) => { retain(next); setFocusId(next) })}>new conversation</Button>
     <Link className="icon-button" aria-label="open agent page" title="open agent page" to={full} onClick={close}><Glyph name="open-page" /></Link>
     {auto && <span className="agent-status">auto-approve</span>}
-    <AgentAccounts compact />
+    <AgentAccounts />
     {closeControl}
   </div>
   if (panel) {

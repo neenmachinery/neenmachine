@@ -14,7 +14,7 @@ const row = { id: 'sample', title: 'morning review', updated_at: now, archived_a
 const label = 'Operations account with an intentionally long label for narrow screens'
 const code = 'daily_limit_reached'
 let feed
-const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url)), preview: { host: '127.0.0.1', port: 0 },
+const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url)), preview: { host: '127.0.0.1', port: Number(process.env.AGENT_ACCOUNTS_PORT ?? 0), strictPort: true },
   plugins: [{ name: 'stream', configurePreviewServer(server) {
     server.middlewares.use((req, res, next) => {
       if (req.url !== '/agent/api/conversations/sample/events') return next()
@@ -111,17 +111,18 @@ async function verify(browser, name, width, colorScheme) {
   }
   try {
     await page.goto(`${base}/agent?id=${row.id}`)
-    await page.getByText('auto-approve', { exact: true }).waitFor()
+    await page.getByRole('heading', { name: row.title }).waitFor()
     const message = page.getByRole('textbox', { name: 'message', exact: true })
     await message.fill('preserve this draft')
-    await press(button(page, 'send'))
+    await press(button(page, 'send message'))
     await page.getByText(/daily limit reached \(200 messages\).*02:00 local time/).waitFor()
     assert.equal(await message.inputValue(), 'preserve this draft')
     feed.write('id: 1\nevent: turn\ndata: {"state":"idle","error":"This account reached its current limit. Choose another account, then send again."}\n\n')
     await message.fill('another explicit send')
     await page.getByText(/this account reached its current limit/i).waitFor()
-    const opener = button(page, 'accounts and limits')
+    const opener = button(page, 'more conversation actions')
     await press(opener)
+    await press(page.getByRole('menuitem', { name: 'accounts and limits', exact: true }))
     await dialog.getByText('3 of 20 this minute', { exact: true }).waitFor()
     await dialog.getByRole('button', { name: 'sign in again to work', exact: true }).waitFor()
     await dialog.getByText(/this account reached its current limit/i).waitFor()
