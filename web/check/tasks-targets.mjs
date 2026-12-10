@@ -304,40 +304,68 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       await page.close()
     }
 
-    // Row `filters quick picks`: with slow reads, a second status tap in the phone filters sheet (120 ms after the
-    // first, while the first is still loading) adds to the first pick instead of replacing it.
-    {
-      const mode = `${engine}/390/coarse/filters quick picks`
+    // Phone rows with slow reads: `hold` keeps the /tasks reads started after it is set until `release()` (5 s fallback),
+    // so the second step always lands while the first step's load is pending.
+    const slowSheet = async (name, run) => {
+      const mode = `${engine}/390/coarse/${name}`
       const page = await browser.newPage({ viewport: { width: 390, height: 900 }, hasTouch: true, serviceWorkers: 'block' })
+      let hold = null, release = () => {}
       try {
         page.setDefaultTimeout(5000)
         await page.route('**/api/**', async route => {
           const json = responses[new URL(route.request().url()).pathname]
           if (route.request().method() !== 'GET' || !json) return route.abort()
-          await new Promise(resolve => setTimeout(resolve, 220))
+          if (hold) await hold
           return route.fulfill({ json }).catch(() => {})
         })
         await page.goto(`${base}/tasks`)
         await page.getByRole('link', { name: /UX-1 ticket 1/ }).waitFor()
         await page.getByRole('button', { name: 'filters', exact: true }).tap()
-        const status = page.getByRole('dialog', { name: 'filter tickets' }).getByRole('group', { name: 'status', exact: true })
+        const sheet = page.getByRole('dialog', { name: 'filter tickets' })
+        const status = sheet.getByRole('group', { name: 'status', exact: true })
         await status.getByRole('checkbox').first().waitFor()
         await page.waitForFunction(() => document.getAnimations().every(animation => animation.playState !== 'running'))
         const tap = async name => {
           const box = await status.getByRole('checkbox', { name, exact: true }).boundingBox()
           await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
         }
+        hold = Promise.race([new Promise(resolve => { release = resolve }), new Promise(resolve => setTimeout(resolve, 5000))])
         await tap('backlog')
-        await page.waitForTimeout(120)
-        await tap('todo')
-        await page.waitForTimeout(1100)
-        const search = new URL(page.url()).search
-        assert.ok(search.endsWith('status=backlog%2Ctodo'), `${mode}: expected the URL to end with status=backlog%2Ctodo, got ${search}`)
-        console.log(`${mode}: both picks stick`)
+        await page.locator('main.tasks[aria-busy="true"]').waitFor()
+        await run({ mode, page, sheet, tap, release })
       } finally {
+        release()
         await page.close()
       }
     }
+
+    // Row `filters quick picks`: a second status tap in the phone filters sheet, while the first is still loading,
+    // adds to the first pick instead of replacing it.
+    await slowSheet('filters quick picks', async ({ mode, page, tap, release }) => {
+      await tap('todo')
+      release()
+      await page.locator('main.tasks[aria-busy="true"]').waitFor({ state: 'detached' })
+      const search = new URL(page.url()).search
+      assert.ok(search.endsWith('status=backlog%2Ctodo'), `${mode}: expected the URL to end with status=backlog%2Ctodo, got ${search}`)
+      console.log(`${mode}: both picks stick`)
+    })
+
+    // Row `view switch while loading`: after a status tap, a switch to the projects view keeps the current filters
+    // (the `filters` button) in the bar until the projects view commits.
+    await slowSheet('view switch while loading', async ({ mode, page, sheet, release }) => {
+      await sheet.getByRole('button', { name: 'done', exact: true }).tap()
+      await sheet.waitFor({ state: 'hidden' })
+      const read = page.waitForRequest(request => new URL(request.url()).pathname.startsWith('/tasks/api/'))
+      await page.getByRole('navigation', { name: 'views' }).getByRole('link', { name: 'projects', exact: true }).tap()
+      await read
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      const shown = await page.locator('.filter-bar').getByRole('button', { name: /^filters/ }).count()
+      assert.equal(shown, 1, `${mode}: expected the filters button to stay until the projects view commits, got ${shown}`)
+      release()
+      await page.waitForURL(/view=projects/)
+      await page.locator('.filter-bar').getByRole('button', { name: /^filters/ }).waitFor({ state: 'detached' })
+      console.log(`${mode}: filters stay until the view commits`)
+    })
   } finally {
     await browser.close()
   }
