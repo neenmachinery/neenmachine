@@ -44,6 +44,7 @@
     "vite": "^8.4.0"
   },
   "patchedDependencies": {
-    "@excalidraw/excalidraw@0.18.1": "patches/@excalidraw%2Fexcalidraw@0.18.1.patch"
+    "@excalidraw/excalidraw@0.18.1": "patches/@excalidraw%2Fexcalidraw@0.18.1.patch",
+    "@base-ui/react@1.9.0": "patches/@base-ui%2Freact@1.9.0.patch"
   }
 }
