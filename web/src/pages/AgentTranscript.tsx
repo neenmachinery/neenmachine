@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type UIEvent } from 'react'
 import { Markdown, MarkdownCopy } from '../Markdown'
 import { Button, Glyph, IconButton, StateMessage } from '../ui'
 import { ApprovalCard, type Approvals } from './AgentApproval'
@@ -59,17 +59,29 @@ function groupRows(messages: Message[], tools: Tool[]) {
 
 const sourceList = new Intl.ListFormat('en', { style: 'long', type: 'conjunction' })
 
+function toolGroupLabel(
+  steps: { words: ReturnType<typeof toolWords> }[],
+  active: { words: ReturnType<typeof toolWords> }[],
+  pending: boolean,
+  failed: number,
+) {
+  if (pending) return 'Waiting for approval'
+  if (active.length) {
+    const verbs = [...new Set(active.map(({ words }) => words[0]))]
+    return `${sourceList.format(verbs.map((verb, i) => i ? verb.toLowerCase() : verb))}…`
+  }
+  if (failed) return `${failed} failed`
+  if (steps.length === 1) return steps[0].words[1]
+  const sources = steps.flatMap(({ words }) => words[2] ? [words[2]] : [])
+  return sources.length === steps.length ? `Checked ${sourceList.format([...new Set(sources)])}` : 'Completed work'
+}
+
 function ToolGroup({ tools, approvals, cardFor }: { tools: Tool[]; approvals: Approvals; cardFor: (tool: Tool) => Approval | undefined }) {
   const steps = tools.map(tool => ({ tool, words: toolWords(tool.name), approval: cardFor(tool) }))
   const failed = tools.filter(tool => tool.status === 'error').length
   const active = steps.filter(({ tool }) => tool.status === 'running')
   const pending = steps.some(({ approval }) => approval?.state === 'pending')
-  const sources = steps.flatMap(({ words }) => words[2] ? [words[2]] : [])
-  const label = pending ? 'Waiting for approval' : active.length
-    ? `${sourceList.format([...new Set(active.map(({ words }) => words[0]))].map((verb, i) => i ? verb.toLowerCase() : verb))}…`
-    : failed ? `${failed} failed`
-    : steps.length === 1 ? steps[0].words[1]
-    : sources.length === steps.length ? `Checked ${sourceList.format([...new Set(sources)])}` : 'Completed work'
+  const label = toolGroupLabel(steps, active, pending, failed)
   return <li className="agent-tool-group"><details open={pending || undefined}>
     <summary>
       {active.length > 0 ? <span className="agent-spinner" aria-hidden="true" />
@@ -90,27 +102,13 @@ function ToolGroup({ tools, approvals, cardFor }: { tools: Tool[]; approvals: Ap
 
 const followDistance = 48
 
-export function AgentTranscript({ id, thread, draft, approvals, cardFor, canWrite }: {
-  id: string; thread: ReturnType<typeof useAgentThread>; draft: ReturnType<typeof useAgentDelivery>; approvals: Approvals
-  cardFor: (tool: Tool) => Approval | undefined; canWrite: boolean
-}) {
-  const { messages, tools, partial, conversation, running } = thread
+function useScrollFollow(hasRows: boolean) {
   const scroll = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLOListElement>(null)
   const follow = useRef(true)
   const measuredBottom = useRef(0)
   const [showJump, setShowJump] = useState(false)
-  const pending = draft.pendingDelivery
-  const echo: Message | undefined = pending && !messages.some(row => row.delivery_id === pending.delivery_id)
-    ? { id: pending.delivery_id, role: 'user', text: pending.text, state: null, delivery_id: pending.delivery_id, tool: null }
-    : undefined
-  const rows = groupRows(echo ? [...messages, echo] : messages, tools)
-  const tail = rows.at(-1)
-  const thinking = !partial && (running || draft.sending) && tail?.type === 'message'
-    && tail.message.role === 'user'
-  if (partial) rows.push({ type: 'message', message: { ...partial, role: 'assistant', state: null, tool: null, delivery_id: null } })
 
-  const hasRows = rows.length > 0
   useLayoutEffect(() => {
     const box = scroll.current
     if (!box || !list.current) return
@@ -131,13 +129,44 @@ export function AgentTranscript({ id, thread, draft, approvals, cardFor, canWrit
     return () => observer.disconnect()
   }, [hasRows])
 
+  function onScroll(event: UIEvent<HTMLDivElement>) {
+    const box = event.currentTarget
+    const bottom = box.scrollHeight - box.clientHeight
+    follow.current = Math.min(measuredBottom.current, bottom) - box.scrollTop <= followDistance
+    setShowJump(!follow.current)
+  }
+
+  function jumpToBottom() {
+    const box = scroll.current!
+    follow.current = true
+    box.focus({ preventScroll: true })
+    box.scrollTop = box.scrollHeight
+    setShowJump(false)
+  }
+
+  return { scroll, list, showJump: hasRows && showJump, onScroll, jumpToBottom }
+}
+
+export function AgentTranscript({ id, thread, draft, approvals, cardFor, canWrite }: {
+  id: string; thread: ReturnType<typeof useAgentThread>; draft: ReturnType<typeof useAgentDelivery>; approvals: Approvals
+  cardFor: (tool: Tool) => Approval | undefined; canWrite: boolean
+}) {
+  const { messages, tools, partial, conversation, running } = thread
+  const pending = draft.pendingDelivery
+  const echo: Message | undefined = pending && !messages.some(row => row.delivery_id === pending.delivery_id)
+    ? { id: pending.delivery_id, role: 'user', text: pending.text, state: null, delivery_id: pending.delivery_id, tool: null }
+    : undefined
+  const rows = groupRows(echo ? [...messages, echo] : messages, tools)
+  const tail = rows.at(-1)
+  const thinking = !partial && (running || draft.sending) && tail?.type === 'message'
+    && tail.message.role === 'user'
+  if (partial) rows.push({ type: 'message', message: { ...partial, role: 'assistant', state: null, tool: null, delivery_id: null } })
+
+  const hasRows = rows.length > 0
+  const { scroll, list, showJump, onScroll, jumpToBottom } = useScrollFollow(hasRows)
+
   return <div className="agent-transcript-pane"><div className="chat-scroll agent-history" ref={scroll} role="region" aria-label="message history" tabIndex={0}
-    onScroll={(event) => {
-      const box = event.currentTarget
-      const bottom = box.scrollHeight - box.clientHeight
-      follow.current = Math.min(measuredBottom.current, bottom) - box.scrollTop <= followDistance
-      setShowJump(!follow.current)
-    }}>
+    onScroll={onScroll}>
     {hasRows ? <ol className="agent-transcript" role="list" ref={list}>
       {rows.map((row) => {
         if (row.type === 'tools') return <ToolGroup key={row.key} tools={row.tools} approvals={approvals} cardFor={cardFor} />
@@ -167,11 +196,5 @@ export function AgentTranscript({ id, thread, draft, approvals, cardFor, canWrit
       })}
       {thinking && <li className="agent-thinking"><div role="status"><span className="agent-spinner" aria-hidden="true" />Thinking…</div></li>}
     </ol> : !thread.loadError && <div className="agent-empty"><StateMessage message={conversation ? 'no messages yet.' : 'loading conversation…'} /></div>}
-  </div>{showJump && hasRows && <IconButton className="agent-jump" aria-label="Jump to bottom" title="Jump to bottom" onClick={() => {
-    const box = scroll.current!
-    follow.current = true
-    box.focus({ preventScroll: true })
-    box.scrollTop = box.scrollHeight
-    setShowJump(false)
-  }}><Glyph name="up" /></IconButton>}</div>
+  </div>{showJump && <IconButton className="agent-jump" aria-label="Jump to bottom" title="Jump to bottom" onClick={jumpToBottom}><Glyph name="up" /></IconButton>}</div>
 }

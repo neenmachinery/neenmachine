@@ -459,8 +459,12 @@ try {
           const user = historyRegion.getByText('follow up on the ticket', { exact: true })
           // Hold delivery before the server can emit any turn, message, tool or delta.
           const gate = Promise.withResolvers()
-          await page.route('**/agent/api/messages', async route => { await gate.promise; await route.continue() }, { times: 1 })
+          await page.route('**/agent/api/messages', route => gate.promise.then(() => route.continue(), () => route.abort()))
+          const deadline = setTimeout(() => gate.reject(new Error('Thinking check: message delivery gate was not released within 10s')), 10_000)
           const ack = page.waitForResponse(response => response.url().endsWith('/agent/api/messages') && response.status() === 202)
+          // Either promise can reject before the assertions finish and cleanup awaits it.
+          void gate.promise.catch(() => {})
+          void ack.catch(() => {})
           try {
             if (touch) await send.tap()
             else await composer.press('Enter')
@@ -473,7 +477,13 @@ try {
             assert.equal(mock.sends.length, 2, 'Thinking… is visible before delivery reaches the server')
             if (touch) assert.equal(await thinking.locator('.agent-spinner').evaluate(el => getComputedStyle(el).animationName), 'none')
             await page.screenshot({ path: resolve(shots, `${stem}-thinking.png`) })
-          } finally { gate.resolve() }
+          } finally {
+            clearTimeout(deadline)
+            gate.resolve()
+            // Keep the route registered until cleanup so Playwright can wait for its handler.
+            await page.unrouteAll({ behavior: 'wait' })
+            await gate.promise
+          }
           await ack
           await user.waitFor()
           assert.equal(mock.sends[2].conversation_id, fresh.id)
