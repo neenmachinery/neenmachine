@@ -123,6 +123,7 @@ function useSession(dockOpen: boolean, onPage: boolean) {
   const canWrite = ready && !archived && !thread.running
   function startConversation() {
     if (drafts.pending.current.has(null)) return
+    drafts.resetNew()
     if (onPage) void setUrlParams({ id: null, archived: null, tab: 'draft', q: null }, { push: true })
     else retain(null)
   }

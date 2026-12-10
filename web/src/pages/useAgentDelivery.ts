@@ -9,6 +9,12 @@ export function useAgentDrafts() {
   const pending = useRef(new Set<string | null>())
   return { drafts, pending, set(id: string | null, change: Partial<Draft>) {
     setDrafts((rows) => new Map(rows).set(id, { text: '', ...rows.get(id), ...change }))
+  }, resetNew() {
+    setDrafts((rows) => {
+      const draft = rows.get(null)
+      // Clear the composer without losing the original body of an unconfirmed send.
+      return new Map(rows).set(null, draft?.failed?.unknown ? { ...draft, text: '' } : { text: '' })
+    })
   } }
 }
 

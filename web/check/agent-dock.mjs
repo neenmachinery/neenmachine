@@ -132,31 +132,53 @@ const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url
     })
   } }] })
 const base = `http://127.0.0.1:${server.httpServer.address().port}`
-async function checkPageNew(page, stem) {
-  await page.goto(`${base}/agent?archived=true`)
+async function checkPageNew(page, touch, stem) {
   const writes = []
   const record = request => {
     if (request.method() !== 'GET') writes.push(`${request.method()} ${new URL(request.url()).pathname}`)
   }
-  const starts = mock.starts ?? 0
-  const creates = mock.creates
   page.on('request', record)
+  const cycles = Number(process.env.AGENT_NEW_CYCLES ?? 1)
   try {
     const main = page.locator('main.agent')
     const composer = main.getByPlaceholder('write a message')
-    await main.getByRole('button', { name: 'new conversation', exact: true }).click()
-    await composer.waitFor()
-    assert.deepEqual(writes, [], '/agent New makes zero non-GET requests')
-    assert.equal(await composer.inputValue(), '', '/agent New selects a blank composer')
-    const text = 'First message from New'
-    await composer.fill(text)
-    await main.getByRole('button', { name: 'send message', exact: true }).click()
-    await page.waitForURL(`${base}/agent?id=started`)
-    await main.getByRole('heading', { name: text, exact: true }).waitFor()
-    assert.equal(await main.getByRole('region', { name: 'message history' }).getByText(text, { exact: true }).count(), 1)
-    assert.deepEqual(writes, ['POST /agent/api/messages'])
-    assert.deepEqual([mock.creates - creates, (mock.starts ?? 0) - starts], [0, 1], 'one conversation, no empty intermediate record')
-    console.log(`${stem} /agent New: 0 writes, first send: 1 POST, 1 titled conversation, 1 message`)
+    const draftComposer = page.locator('main.agent-draft').getByPlaceholder('write a message')
+    const newConversation = main.getByRole('button', { name: 'new conversation', exact: true })
+    const back = main.getByRole('button', { name: 'back to conversations', exact: true })
+    const send = main.getByRole('button', { name: 'send message', exact: true })
+    for (let cycle = 1; cycle <= cycles; cycle++) {
+      // Keep each cycle in one document without hitting WebKit's history write limit across cycles.
+      await page.goto(`${base}/agent?archived=true`)
+      const label = `${stem} /agent New cycle ${cycle}`
+      const starts = mock.starts ?? 0
+      const creates = mock.creates
+      const sends = mock.sends.length
+      writes.length = 0
+      await newConversation.click()
+      await draftComposer.fill('unsent prior draft')
+      if (touch) await back.click()
+      await main.getByText(older.title, { exact: true }).click()
+      await page.waitForURL(`${base}/agent?id=older`)
+      await main.getByRole('heading', { name: older.title, exact: true }).waitFor()
+      if (touch) await back.click()
+      await newConversation.click()
+      await page.waitForURL(`${base}/agent?tab=draft`)
+      await draftComposer.waitFor()
+      assert.equal(await draftComposer.inputValue(), '', `${label}: New again shows a blank composer after navigation`)
+      assert.equal(await send.isDisabled(), true, `${label}: empty composer cannot send`)
+      await draftComposer.evaluate(el => el.form.requestSubmit())
+      assert.deepEqual(writes, [], `${label}: New and empty submit make zero non-GET requests`)
+      const text = `First message from New ${cycle}`
+      await composer.fill(text)
+      await send.click()
+      await page.waitForURL(`${base}/agent?id=started`)
+      await main.getByRole('heading', { name: text, exact: true }).waitFor()
+      assert.equal(await main.getByRole('region', { name: 'message history' }).getByText(text, { exact: true }).count(), 1)
+      assert.deepEqual(writes, ['POST /agent/api/messages'])
+      assert.deepEqual(mock.sends.slice(sends).map(body => body.text), [text], `${label}: send only the shown text`)
+      assert.deepEqual([mock.creates - creates, (mock.starts ?? 0) - starts], [0, 1], 'one conversation, no empty intermediate record')
+    }
+    console.log(`${stem} /agent New regression: ${cycles}/${cycles} cycles, 0 writes on New or empty submit, 1 POST with shown text per cycle`)
   } finally { page.off('request', record) }
 }
 
@@ -1017,7 +1039,7 @@ try {
           assert.equal(await dock.getByRole('button', { name: 'Check this ticket for blockers', exact: true }).count(), 0)
           await page.screenshot({ path: resolve(shots, `page-prompts-${stem}.png`), animations: 'disabled' })
           if (!touch) await resizeDock(page, dock, trigger)
-          await checkPageNew(page, stem)
+          await checkPageNew(page, touch, stem)
           await checkStartStage(page, touch, stem)
           await checkFeedback(page, stem)
           console.log(`pass ${engine.name()} ${width} ${scheme}`)
