@@ -210,6 +210,7 @@ function AccessDialog({ relay, action, close }: { relay: Relay; action: 'enroll'
       ? 'this ends the machine credential and makes its joins stale. this cannot be undone.' : 'this token will no longer enroll a machine.'}>
     {(cancel, complete) => <form onSubmit={async event => {
       event.preventDefault()
+      setError(undefined)
       const signal = lifetime.current!.signal
       try {
         if (enrollment) {
