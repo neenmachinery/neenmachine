@@ -1,6 +1,7 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { Link, type LoaderFunctionArgs, useLoaderData, useNavigate } from 'react-router'
 import { ListMore, ListRows } from '../ListDetail'
+import { actsOnOnePress } from '../onePress'
 import { Ago } from '../Time'
 import { Button, Glyph, IconButton, Input, ListRow, PageHeader } from '../ui'
 import { createBoard, listBoards, type BoardSummary } from './boardApi'
@@ -82,7 +83,7 @@ export function Component() {
                     <span className="board-row-title">{board.title}</span>
                     <span className="board-row-meta"><span>revision {board.revision}</span><Ago iso={board.updated_at} /></span>
                   </ListRow>
-                  <IconButton className="board-row-trash" aria-label={`move ${board.title} to trash`} title="move to trash"
+                  <IconButton ref={actsOnOnePress} className="board-row-trash" aria-label={`move ${board.title} to trash`} title="move to trash"
                     aria-disabled={trashing.has(board.id) || undefined} onClick={() => { if (!trashing.has(board.id)) void trash(board) }}>
                     <Glyph name="trash" />
                   </IconButton>

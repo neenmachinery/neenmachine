@@ -242,7 +242,7 @@ function NoteText({ body }: { body: string }) {
 
 // Resolve or reopen, and delete after one question in the row. A write on its way keeps focus on its button and ignores
 // a second press. Resolve and reopen are one button that stays in place, so it is never `busy`: onePress re-arms a button
-// when its busy state ends, and the second press of a double press would undo the first. `write` ignores it while its
+// once its busy state ends with an error shown, and the second press of a double press would undo the first. `write` ignores it while its
 // write is on its way (noteWriter). The question takes focus when it opens; keep, or Escape, gives it back to `delete…`.
 function NoteActions({ note, online, pending, write }: { note: ShownNote; online: boolean; pending: boolean; write: (write: NoteWrite) => void }) {
   const [asking, setAsking] = useState(false)

@@ -3,6 +3,7 @@ import { Link, type LoaderFunctionArgs, useLoaderData, useNavigate } from 'react
 import { Dialog, openDialog } from '../Dialog'
 import { ListMore, ListRows } from '../ListDetail'
 import { focusLost, notice } from '../notice'
+import { actsOnOnePress, isSecondPress } from '../onePress'
 import { Ago } from '../Time'
 import { Button, PageHeader } from '../ui'
 import { BoardFailure, type BoardSummary, listTrash, purgeBoard, restoreBoard, type TrashedBoard, trashBoard } from './boardApi'
@@ -66,16 +67,18 @@ export function usePages<T extends { id: string }>(initial: Page<T>, load: (offs
   return { items, total, remove, insert, loadOlder, more: loading ? 'loading' : error || (items.length < total ? 'idle' : 'done') }
 }
 
-// A double tap acts once: its second tap lands where the row left, on the row that moved into place. Clicks on the
-// list's links and buttons are dropped for one double-tap gap after a row leaves.
-const doubleTapMs = 400
-export function rowSettle(list: () => Element | null | undefined, now = () => performance.now()) {
-  let until = -Infinity
+// A double tap acts once: its second tap lands where the row left, on the row that moved into place. A click on the
+// list's links and buttons is dropped when it is the second press of a double press (onePress) and a row left since
+// the click before it.
+export function rowSettle(list: () => Element | null | undefined) {
+  let left = false
   return {
-    left() { until = now() + doubleTapMs },
-    click(event: Pick<MouseEvent, 'target' | 'preventDefault' | 'stopPropagation'>) {
+    left() { left = true },
+    click(event: MouseEvent) {
+      const leftSince = left
+      left = false
       const target = event.target as Element | null
-      if (now() >= until || !target || !list()?.contains(target) || !target.closest('a, button')) return
+      if (!leftSince || !isSecondPress(event) || !target || !list()?.contains(target) || !target.closest('a, button')) return
       event.preventDefault()
       event.stopPropagation()
     },
@@ -175,7 +178,7 @@ export function Component() {
                     <span className="board-row-meta"><span>deleted <Ago iso={board.deleted_at} /></span><span>{purges(board.purge_at)}</span></span>
                   </span>
                   <span className="board-trash-actions">
-                    <Button busy={busy.has(board.id)} aria-label={`restore ${board.title}`} onClick={() => void restore(board)}>
+                    <Button ref={actsOnOnePress} busy={busy.has(board.id)} aria-label={`restore ${board.title}`} onClick={() => void restore(board)}>
                       {busy.has(board.id) ? 'restoring…' : 'restore'}</Button>
                     <Button className="danger" aria-haspopup="dialog" aria-label={`delete ${board.title} permanently`}
                       disabled={busy.has(board.id)} onClick={(event) => openDialog(event, () => setPurging(board))}>delete permanently</Button>
