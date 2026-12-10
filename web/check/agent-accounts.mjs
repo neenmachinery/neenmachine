@@ -52,10 +52,13 @@ async function verify(browser, name, width, colorScheme) {
     limits: { rate: { used: 3, limit: 20 }, daily: { requests: 200, request_limit: 200, tokens: 184200, token_limit: 1000000, reset_at: now, blocked: true } } }
   const accounts = () => [
     ...(!removed ? [{ id: 'codex:main', label: 'primary', available: true, current: !selected, default: true, usage: { freshness: 'now',
-      snapshot: { captured_at: now, windows: [{ kind: 'primary', used_percent: 100, window_minutes: 300, resets_at: now }] } } }] : []),
+      snapshot: { captured_at: now, windows: [{ kind: 'primary', used_percent: 22, window_minutes: 10080, resets_at: now }] } } }] : []),
     { id: 'codex:backup', label, available: true, current: selected, default: false,
       usage: { freshness: refreshed ? 'stale' : 'usage unknown', ...(refreshed && { error: 'fixture' }), snapshot: null } },
-    { id: 'anthropic:work', label: 'work', available: true, current: false, default: false, usage: { freshness: 'usage unknown', snapshot: null } },
+    { id: 'anthropic:work', label: 'work', available: true, current: false, default: false, usage: { freshness: 'now', snapshot: { captured_at: now, windows: [
+      { kind: 'five_hour', used_percent: 80, window_minutes: 300, resets_at: now },
+      { kind: 'seven_day', used_percent: 95, window_minutes: 10080, resets_at: now },
+    ] } } },
   ]
   await context.route('https://login.example.invalid/**', (route) => route.fulfill({ body: 'mock provider' }))
   await context.route(/\/api\/(?!conversations\/sample\/events)/, (route) => {
@@ -114,6 +117,23 @@ async function verify(browser, name, width, colorScheme) {
   try {
     await page.goto(`${base}/agent?id=${row.id}`)
     await page.getByRole('heading', { name: row.title }).waitFor()
+    const pill = page.getByRole('button', { name: 'accounts and limits: codex, 22% used' })
+    assert.equal(await page.getByText('auto-approve', { exact: true }).count(), 0)
+    if (touch) assert.equal(await pill.isVisible(), false)
+    else {
+      await pill.waitFor()
+      const track = await pill.locator('.agent-meter').boundingBox()
+      assert.deepEqual([track.width, track.height], [28, 4])
+      await checkMeter(pill.locator('.agent-meter'), 22)
+      await page.screenshot({ path: join(shots, `${stem}-header.png`) })
+      await press(pill)
+      const close = button(dialog, 'Close')
+      const [popup, target] = await Promise.all([dialog.boundingBox(), close.boundingBox()])
+      assert.ok(target.x + target.width >= popup.x + popup.width - 12 && target.y - popup.y <= 12)
+      await press(close)
+      await dialog.waitFor({ state: 'hidden' })
+      assert.equal(await pill.evaluate((node) => node === document.activeElement), true)
+    }
     const message = page.getByRole('textbox', { name: 'message', exact: true })
     await message.fill('preserve this draft')
     await press(button(page, 'send message'))
@@ -131,7 +151,30 @@ async function verify(browser, name, width, colorScheme) {
     await dialog.getByText('3 of 20 this minute', { exact: true }).waitFor()
     await dialog.getByRole('button', { name: 'sign in again to work', exact: true }).waitFor()
     await dialog.getByText(/this account reached its current limit/i).waitFor()
+    await dialog.getByText('7-day usage window', { exact: true }).first().waitFor()
+    assert.doesNotMatch(await dialog.innerText(), /168 hr/)
+    const meters = dialog.locator('.agent-meter')
+    for (const [i, percent, token] of [[0, 22, '--accent'], [1, 80, '--orange'], [2, 95, '--red'],
+      [3, 100, '--red'], [4, 18.42, '--accent'], [5, 15, '--accent']]) {
+      await checkMeter(meters.nth(i), percent, token)
+    }
+    const diagnostics = dialog.locator('summary').filter({ hasText: 'Engine diagnostics' })
+    const capability = dialog.getByText('account_list_idle_v1, send_host_context', { exact: true })
+    assert.equal(await capability.isVisible(), false)
     await shot('accounts')
+    await diagnostics.scrollIntoViewIfNeeded()
+    await shot('guardrails')
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await press(diagnostics)
+    await capability.waitFor()
+    const motion = await diagnostics.locator('.glyph').evaluate((node) => {
+      const style = getComputedStyle(node)
+      return [style.animationName, style.transitionDuration]
+    })
+    assert.deepEqual(motion, ['none', '0s'])
+    await press(diagnostics)
+    await capability.waitFor({ state: 'hidden' })
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
     assert.equal(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth), true)
     await press(button(dialog, `switch to ${label}`))
     assert.equal(selected, false)
@@ -176,14 +219,14 @@ async function verify(browser, name, width, colorScheme) {
           const popup = document.querySelector('.agent-settings[data-open]')
           if (!popup) return
           const buttons = [...popup.querySelectorAll('button')]
-          const targets = names.map((name) => buttons.find((node) => node.textContent.trim() === name))
+          const targets = names.map((name) => buttons.find((node) => (node.getAttribute('aria-label') ?? node.textContent.trim()) === name))
           if (targets.some((node) => !node)) return
           frame.targets = targets.map((node, i) => ({ name: names[i], ...node.getBoundingClientRect().toJSON() }))
           observer.disconnect()
         })
         observer.observe(document.body, { childList: true, subtree: true, attributes: true })
         return frame
-      }, ['refresh usage', 'sign in to codex', 'sign in to claude', 'close'])
+      }, ['refresh usage', 'sign in to codex', 'sign in to claude', 'Close'])
       await openAccounts()
       const targets = await page.waitForFunction((frame) => frame.targets, opening)
       for (const { name, width, height } of await targets.jsonValue()) {
@@ -200,8 +243,13 @@ async function verify(browser, name, width, colorScheme) {
     await page.keyboard.press('Escape')
     await dialog.waitFor({ state: 'hidden' })
     assert.equal(await opener.evaluate((node) => node === document.activeElement), true)
+    await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.goto(base + '/tasks')
     await press(button(page, 'agent dock'))
+    if (!touch) assert.deepEqual(await page.locator('.agent-dock').evaluate((node) => {
+      const style = getComputedStyle(node)
+      return [style.animationName, style.transitionDuration, style.transform, style.opacity]
+    }), ['none', '0s', 'none', '1'])
     const dockOpener = button(page, 'more conversation actions')
     await press(dockOpener)
     await press(page.getByRole('menuitem', { name: 'accounts and limits', exact: true }))
@@ -214,4 +262,19 @@ async function verify(browser, name, width, colorScheme) {
     assert.equal(await dockOpener.evaluate((node) => node === document.activeElement), true)
     console.log(`${stem}: pass`)
   } finally { feed?.end(); await context.close() }
+}
+
+async function checkMeter(meter, percent, token) {
+  const measured = await meter.evaluate((track, token) => {
+    const fill = track.firstElementChild
+    const expected = document.createElement('span')
+    expected.style.color = `var(${token})`
+    track.append(expected)
+    const color = getComputedStyle(expected).color
+    expected.remove()
+    return { ratio: 100 * fill.getBoundingClientRect().width / track.getBoundingClientRect().width,
+      color: getComputedStyle(fill).backgroundColor, expected: color }
+  }, token ?? '--accent')
+  assert.ok(Math.abs(measured.ratio - percent) < 1, `expected ${percent}%, got ${measured.ratio}%`)
+  assert.equal(measured.color, measured.expected)
 }

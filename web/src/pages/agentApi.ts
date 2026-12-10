@@ -104,8 +104,8 @@ export type EngineDetails = {
 }
 
 export async function readEngine(signal: AbortSignal) {
-  const body = await get<Partial<EngineDetails> & { engine: Engine; reason?: unknown; approval_mode?: unknown; host_context?: unknown }>('/status', signal, (body) => isEngine(body?.engine))
-  return { details: body, engine: body.engine, reason: text(body.reason) ? body.reason : undefined, auto: body.approval_mode === 'auto', hostContext: body.host_context === true }
+  const body = await get<Partial<EngineDetails> & { engine: Engine; reason?: unknown; host_context?: unknown }>('/status', signal, (body) => isEngine(body?.engine))
+  return { details: body, engine: body.engine, reason: text(body.reason) ? body.reason : undefined, hostContext: body.host_context === true }
 }
 
 export async function listConversations(archived: boolean, q: string, signal: AbortSignal) {

@@ -82,7 +82,7 @@ export function Component() {
           </span>}
         </div>} renderDetail={(_, dismiss) => <AgentThread key={threadId} fullPage onBack={dismiss} />} toolbar={<>
           <header className="agent-rail-bar"><h1>agent</h1>
-            <Button busy={creating} disabled={draft.pendingDelivery?.conversation_id === null} onClick={startConversation}>new conversation</Button>
+            <Button aria-label="new conversation" busy={creating} disabled={draft.pendingDelivery?.conversation_id === null} onClick={startConversation}>new</Button>
             {!id && <AgentAccounts />}
           </header>
           <div className="agent-list-tools">

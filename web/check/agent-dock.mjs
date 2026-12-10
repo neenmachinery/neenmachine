@@ -186,7 +186,8 @@ async function dockChrome(dock, touch, label) {
 
 async function resizeDock(page, dock, trigger) {
   const handle = dock.getByRole('separator', { name: 'resize agent dock' })
-  const width = async () => (await dock.boundingBox()).width
+  // Measure grid sizing, not the subpixel transform during dock entry.
+  const width = () => dock.evaluate(el => el.offsetWidth)
   const drag = async delta => {
     const { x, y, width } = await handle.boundingBox()
     await page.mouse.move(x + width / 2, y + 100)
@@ -698,7 +699,7 @@ try {
           }
           const label = `${width}px ${touch ? 'sheet' : 'dock'}`
           const stem = `${engine.name()}-${width}-${scheme}`
-          await dock.getByText('auto-approve', { exact: true }).waitFor()
+          assert.equal(await dock.getByText('auto-approve', { exact: true }).count(), 0)
           await dock.getByRole('button', { name: `switch conversation: ${row.title}`, exact: true }).waitFor()
           assert.equal(await dock.evaluate(el => el.offsetWidth), touch ? 390 : await page.evaluate(() => 26 * parseFloat(getComputedStyle(document.documentElement).fontSize)))
           await dockChrome(dock, touch, label)

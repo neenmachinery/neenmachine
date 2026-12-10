@@ -17,7 +17,7 @@ function subscribe(change: () => void) {
 export const useAgentPanel = () => useSyncExternalStore(subscribe, () => panelQuery().matches)
 
 export function AgentDock({ panel, close, returnFocus }: { panel: boolean; close: () => void; returnFocus: () => HTMLElement | null }) {
-  const { id, retain, inbox, auto, draft, newConversation, thread } = useAgentSession()
+  const { id, retain, inbox, draft, newConversation, thread } = useAgentSession()
   const { create, creating } = newConversation
   const switcher = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLElement>(null)
@@ -33,10 +33,7 @@ export function AgentDock({ panel, close, returnFocus }: { panel: boolean; close
       </button>)}
       <Button busy={creating} disabled={draft.pendingDelivery?.conversation_id === null} onClick={() => void create((next) => { retain(next); setFocusId(next) })}>New conversation</Button>
     </Menu>,
-    controls: <>
-      <span className="agent-status" title={auto ? 'auto-approve' : undefined}>{auto && 'auto-approve'}</span>
-      <Link className="icon-button" data-ui="icon-button" aria-label="open agent page" title="open agent page" to={full} onClick={close}><Glyph name="open-page" /></Link>
-    </>,
+    controls: <Link className="icon-button" data-ui="icon-button" aria-label="open agent page" title="open agent page" to={full} onClick={close}><Glyph name="open-page" /></Link>,
     close: closeControl,
   }} />
   if (panel) {

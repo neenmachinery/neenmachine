@@ -31,7 +31,6 @@ function useSession(dockOpen: boolean, onPage: boolean) {
   if (!activated && (onPage || dockOpen)) activate(true)
   const [version, changed] = useReducer((n: number) => n + 1, 0)
   const [engine, setEngine] = useState<Engine>()
-  const [auto, setAuto] = useState(false)
   const [hostContext, setHostContext] = useState(false)
   const [checking, setChecking] = useState(false)
   const statusRead = useRef<AbortController>(null)
@@ -71,7 +70,6 @@ function useSession(dockOpen: boolean, onPage: boolean) {
     void readEngine(ctrl.signal).then((next) => {
       if (ctrl.signal.aborted) return
       setDetails(next.details)
-      setAuto(next.auto)
       setHostContext(next.hostContext)
       updateStatus(next)
     }, (cause) => {
@@ -134,7 +132,7 @@ function useSession(dockOpen: boolean, onPage: boolean) {
     if (location.current.onPage && !location.current.browsingArchive) await setUrlParams({ id: resolved, tab: null, q: null }, { push: true })
   }, () => updateStatus({ engine: 'unavailable' }), hostContext, check)
 
-  return { id, retain, version, changed, engine, auto, hostContext, checking, check, approvals, inbox, retryInbox,
+  return { id, retain, version, changed, engine, hostContext, checking, check, approvals, inbox, retryInbox,
     thread, draft, newConversation, ready, archived, canWrite, details, accounts, accountsError, checkAccounts, acceptAccounts, login, setLoginVisible }
 }
 
