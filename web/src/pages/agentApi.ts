@@ -200,7 +200,7 @@ export function changeAccount(conversation_id: string, action: 'switch' | 'logou
 }
 
 export type LoginState = 'idle' | 'pending' | 'succeeded' | 'failed' | 'cancelled'
-type LoginResult = { state: LoginState }
+type LoginResult = { state: LoginState; error?: { code: string } }
 const isLogin = (body: any) => ['idle', 'pending', 'succeeded', 'failed', 'cancelled'].includes(body?.state)
 const loginPath = (provider: Provider) => `/accounts/login/${provider}`
 export function readLogin(provider: Provider, signal: AbortSignal) {
