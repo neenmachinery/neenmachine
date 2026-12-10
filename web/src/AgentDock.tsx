@@ -1,8 +1,8 @@
-import { createContext, type ReactNode, useSyncExternalStore } from 'react'
+import { createContext, type ReactNode, useState, useSyncExternalStore } from 'react'
 import { Link } from 'react-router'
 import { Dialog } from './Dialog'
 import { Button, focusLanding, Icon, IconButton, StateMessage } from './ui'
-import { useAgentSession } from './pages/AgentSession'
+import { useAgentSession, useNewConversation } from './pages/AgentSession'
 import { AgentThread } from './pages/AgentThread'
 
 export const PreviewDockTrigger = createContext<ReactNode>(null)
@@ -16,13 +16,16 @@ function subscribe(change: () => void) {
 export const useAgentPanel = () => useSyncExternalStore(subscribe, () => panelQuery().matches)
 
 export function AgentDock({ panel, close, returnFocus }: { panel: boolean; close: () => void; returnFocus: () => HTMLElement | null }) {
-  const { id, inbox, retryInbox } = useAgentSession()
+  const { id, retain, inbox, retryInbox } = useAgentSession()
+  const { create, creating, createError } = useNewConversation()
+  const [focusId, setFocusId] = useState<string | null>(null)
   const full = id ? `/agent?${new URLSearchParams({ id })}` : '/agent'
-  const body = <>{!id && inbox.loading ? <StateMessage message="loading conversations…" />
+  const body = <>{createError && <p className="agent-error agent-inset" role="alert">{createError}</p>}{!id && inbox.loading ? <StateMessage message="loading conversations…" />
     : !id && inbox.error ? <StateMessage role="alert" message={inbox.error} action={<Button onClick={retryInbox}>retry list</Button>} />
-    : <AgentThread key={id} />}</>
+    : <AgentThread key={id} focusComposer={!!id && id === focusId} />}</>
   const bar = (closeControl: ReactNode) => <div className="agent-dock-bar">
     {panel && <h2>agent</h2>}
+    <Button className="primary" busy={creating} onClick={() => void create((next) => { retain(next); setFocusId(next) })}>new conversation</Button>
     <Link className="button ghost" to={full} onClick={close}>open agent page</Link>
     {closeControl}
   </div>
