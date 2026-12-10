@@ -1,7 +1,7 @@
 import { createContext, type ReactNode, useRef, useSyncExternalStore } from 'react'
 import { Link } from 'react-router'
 import { ResizeHandle } from './AppShell'
-import { Dialog } from './Dialog'
+import { Dialog, focusInModal } from './Dialog'
 import { date } from './Time'
 import { defaultConversationTitle, plainPreview } from './pages/agentApi'
 import { Button, composing, focusLanding, Glyph, holdsFocus, Icon, IconButton, Menu } from './ui'
@@ -29,7 +29,7 @@ export function AgentDock({ panel, close, returnFocus }: { panel: boolean; close
   const body = (closeControl: ReactNode) => <AgentThread dockBar={{
     composer,
     switcher: <Menu label="recent conversations" finalFocus={() => {
-      if (!focusComposer.current) return true
+      if (!focusComposer.current) return !focusInModal()
       focusComposer.current = false
       return composer.current ?? true
     }} trigger={<Button ref={switcher} className="ghost agent-dock-switcher" aria-label={`switch conversation: ${title}`} title={title}>
