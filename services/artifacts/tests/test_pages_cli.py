@@ -6,6 +6,7 @@ import socket
 import subprocess
 import sys
 import time
+from hashlib import sha256
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
@@ -560,6 +561,121 @@ def run(origin, tmp_path, *args, code=0):
     return json.loads(proc.stdout)
 
 
+@pytest.mark.parametrize(
+    ("kind", "headings"),
+    [
+        (
+            "briefing",
+            [
+                "Summary",
+                "Decisions",
+                "Options",
+                "Recommendation",
+                "Risks",
+                "Next steps",
+            ],
+        ),
+        (
+            "visual-review",
+            [
+                "Summary",
+                "Decision",
+                "Before and after",
+                "Browser verification checklist",
+            ],
+        ),
+    ],
+)
+def test_init_custom_report(tmp_path, kind, headings):
+    origin = "http://127.0.0.1:1"  # init and check do not need a server
+    root = tmp_path / kind
+    result = run(origin, tmp_path, "init", kind, str(root))
+    assert result["kind"] == kind
+    assert (
+        result["files"]
+        == sorted(p.name for p in root.iterdir())
+        == ["index.html", "page.json", "theme.css"]
+    )
+    assert "theme.css" in result["next"][1]
+    metadata = json.loads((root / "page.json").read_text())
+    assert set(metadata) == {"schema", "title", "subtitle", "kind"}
+    assert metadata["kind"] == "report"
+
+    html = (root / "index.html").read_text()
+    assert '<html lang="en">' in html and 'name="viewport"' in html
+    assert re.findall(r'<link rel="stylesheet" href="([^"]+)"', html) == [
+        "/_kit/v1/nm-page.css",
+        "theme.css",
+    ]
+    assert re.findall(r'<script[^>]*src="([^"]+)"', html) == ["/_kit/v1/nm-page.js"]
+    assert re.findall(r"<h1>(.+)</h1>", html) == [metadata["title"]]
+    assert re.findall(r"<h2[^>]*>(.+)</h2>", html) == headings
+    assert re.search(
+        r'<section class="decision" aria-labelledby="([^"]+)">\n<h2 id="\1">', html
+    )
+    theme = (root / "theme.css").read_text()
+    assert "--heading-font:" in theme and "--paper:" in theme
+    declarations = re.sub(r"/\*.*?\*/", "", theme, flags=re.DOTALL)
+    assert len(re.findall(r":root\s*{\s*}", declarations)) == 2
+    assert "@media (prefers-color-scheme: dark)" in theme
+    if kind == "briefing":
+        assert '<table class="text" role="table" tabindex="0">' in html
+        assert re.search(r"<caption>[^<]+</caption>", html)
+        assert html.count('scope="col"') == html.count('scope="row"') == 2
+        assert re.search(r'id="risks">Risks</h2>\s*<ul>', html)
+        assert re.search(r'id="next-steps">Next steps</h2>\s*<ol>', html)
+    else:
+        split = html.split('<div class="split">', 1)[1]
+        figures = re.findall(r"<figure>(.*?)</figure>", split, re.DOTALL)
+        assert len(figures) == 2
+        for figure, label in zip(figures, ("Before.", "After."), strict=True):
+            assert "<svg viewBox=" in figure and 'aria-hidden="true"' in figure
+            assert f"<figcaption><strong>{label}</strong> " in figure
+        checklist = re.search(
+            r'id="browser-verification">[^<]+</h2>\s*<ul>(.*?)</ul>', html, re.DOTALL
+        )[1]
+        assert all(
+            term in checklist for term in ("Chromium", "WebKit", "390", "200%", "focus")
+        )
+
+    denied = run(origin, tmp_path, "init", kind, str(root), code=2)
+    assert denied["code"] == "not_empty"
+    assert (root / "index.html").read_text() == html
+    pending = run(origin, tmp_path, "check", str(root), code=1)
+    assert len(pending["problems"]) == 2
+    assert all("template text" in p["message"] for p in pending["problems"])
+    checked = run(origin, tmp_path, "check", str(fill(root)))
+    assert checked["ok"] and checked["files"] == 3 and checked["problems"] == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "digest"),
+    [
+        (
+            "explainer",
+            "6a808a229ba7ec4085de250c99d3bc7a67850978b696f9700d54af20b2c01d91",
+        ),
+        (
+            "interactive",
+            "d04c0c5de941db67e4a77277b55b1f714e096d339bb979ff141700235262033b",
+        ),
+        (
+            "manim-lesson",
+            "0d4c1c2a861eebbab2dd1d895975e19f1c578473373174e595753142e50d6bd8",
+        ),
+        ("report", "bcd8bbe4691210c28f28f0e63bc411f1aa5105caa9e6c15c6e75affa732e921b"),
+    ],
+)
+def test_init_existing_scaffolds_stay_byte_identical(tmp_path, kind, digest):
+    # Fingerprints from 9a742343, before the theme link became optional.
+    root = tmp_path / kind
+    run("http://127.0.0.1:1", tmp_path, "init", kind, str(root))
+    bundle = b"".join(
+        p.name.encode() + b"\0" + p.read_bytes() for p in sorted(root.iterdir())
+    )
+    assert sha256(bundle).hexdigest() == digest
+
+
 def test_errors_read_message_then_fix_without_double_punctuation(origin, tmp_path):
     def stderr(*args):
         proc = subprocess.run(
@@ -581,6 +697,7 @@ def test_errors_read_message_then_fix_without_double_punctuation(origin, tmp_pat
     assert stderr("init", "nope", str(tmp_path / "x")).endswith(
         "). fix: run 'nm-pages init --help'."
     )
+    assert not (tmp_path / "x").exists()
     # the CLI's own message already ends with a period
     assert stderr("--server", "bogus", "list").startswith(
         "nm-pages: invalid server origin. fix:"

@@ -142,7 +142,7 @@ COMMANDS = """commands:
   resolve ID N [--version V]     mark note N resolved, fixed in page version V
   check PATH                     preflight: exit 0, or 1 with one line per problem
   preview PATH [--port N]        serve on 127.0.0.1 with the production headers
-  init KIND DIR                  KIND: explainer, manim-lesson, interactive, report
+  init KIND DIR                  KIND: explainer, manim-lesson, interactive, report, briefing, visual-review
   guide TOPIC                    offline help: customize, blocks, quality
 
   publish and update run check first and stop on errors. directories are zipped
@@ -1490,7 +1490,7 @@ HEAD = f"""<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{title}}</title>
-<link rel="stylesheet" href="{KIT_PREFIX}nm-page.css">{{math}}
+<link rel="stylesheet" href="{KIT_PREFIX}nm-page.css">{{math}}{{theme}}
 <script defer src="{KIT_PREFIX}nm-page.js"></script>
 </head>
 <body>
@@ -1506,12 +1506,17 @@ KATEX_HEAD = f"""
 <script defer src="{KIT_PREFIX}{KATEX}contrib/auto-render.min.js" onload="renderMathInElement(document.body)"></script>"""
 
 
-def page(title, subtitle, meta, body, math=""):
+def page(title, subtitle, meta, body, math="", *, theme=False):
     """index.html in the house markup: the kit, a centered header, the subtitle as the lede."""
     lede = f'<p class="lede">{subtitle}</p>'
     body = body.replace("{lede}", lede)
     return (
-        HEAD.format(title=title, meta=meta, math=math)
+        HEAD.format(
+            title=title,
+            meta=meta,
+            math=math,
+            theme='\n<link rel="stylesheet" href="theme.css">' if theme else "",
+        )
         + body
         + "</main>\n</body>\n</html>\n"
     )
@@ -1566,6 +1571,23 @@ STUB_PNG = base64.b64decode(
     "gSHMwBBmYAgzMIQZGMIMDGEGhjADQ5iBIczAEGZgCDMwhBkYwi5jbwMnqR726wAAAABJRU5ErkJg"
     "gg=="
 )
+
+THEME_CSS = """/* Page-owned styles, loaded after the v1 kit. See: nm-pages guide customize */
+:root {
+  /* --page-width: 42rem; */
+  /* --heading-font: var(--sans); */
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    /* --paper: #16181c; */
+  }
+}
+
+/* Let long URLs and narrow table cells wrap instead of forcing a wider page. */
+.page, table.text :is(th, td) { overflow-wrap: anywhere; }
+table.text th:first-child { inline-size: 34%; }
+"""
 
 TEMPLATES = {
     "explainer": {
@@ -1751,6 +1773,106 @@ render()
             reading_time_min=2,
         ),
     },
+    "briefing": {
+        "index.html": page(
+            "Briefing title",
+            "Name the choice and who needs to make it.",
+            "Decision briefing",
+            """<!-- Replace the sample below with your decision, evidence, and owners. -->
+<h2 id="summary">Summary</h2>
+{lede}
+<p>The library needs a way to handle weekend pickup queues without extending desk hours.</p>
+<section class="decision" aria-labelledby="decisions">
+<h2 id="decisions">Decisions</h2>
+<p><strong>Approval requested:</strong> Choose whether to pilot a self-service pickup shelf for two Saturdays.</p>
+</section>
+<h2 id="options">Options</h2>
+<table class="text" role="table" tabindex="0">
+<caption>Weekend pickup options and their trade-offs</caption>
+<thead><tr><th scope="col">Option</th><th scope="col">Trade-off</th></tr></thead>
+<tbody>
+<tr><th scope="row">Keep desk pickup</th><td>No setup, but pickup and help requests share one queue.</td></tr>
+<tr><th scope="row">Pilot a pickup shelf</th><td>Separates routine pickups from help requests, but needs a daily shelf check.</td></tr>
+</tbody>
+</table>
+<h2 id="recommendation">Recommendation</h2>
+<p>Pilot the shelf. Keep desk pickup available and compare wait times before making the change permanent.</p>
+<h2 id="risks">Risks</h2>
+<ul>
+<li>Misplaced holds could increase desk work. Have staff reconcile the shelf at closing.</li>
+</ul>
+<h2 id="next-steps">Next steps</h2>
+<ol>
+<li>Branch manager: approve or decline the pilot before Friday.</li>
+<li>Desk lead: record wait times and exceptions on both Saturdays, then report back on Monday.</li>
+</ol>
+""",
+            theme=True,
+        ),
+        "theme.css": THEME_CSS,
+        "page.json": page_json(
+            title="Briefing title",
+            subtitle="Name the choice and who needs to make it.",
+            kind="report",
+        ),
+    },
+    "visual-review": {
+        "index.html": page(
+            "Visual review title",
+            "Name the visual change and what the reviewer should look for.",
+            "Visual review",
+            """<!-- Replace the sample with your comparison and decision. -->
+<h2 id="summary">Summary</h2>
+{lede}
+<p>This review tests whether moving pickup hours above the branch details makes them easier to find.</p>
+<section class="decision" aria-labelledby="decision">
+<h2 id="decision">Decision</h2>
+<p><strong>Proposed:</strong> Move pickup hours to the top if the revised order is clear in both browsers and with a keyboard.</p>
+</section>
+<h2 id="comparison">Before and after</h2>
+<!-- These sketches repeat the captions, so they are hidden from assistive technology.
+     To use screenshots, replace each SVG with a bundled image. Give it alt text for
+     meaningful details not in the caption, or alt="" if the caption already covers them. -->
+<div class="split">
+  <figure>
+    <div class="panel">
+      <svg viewBox="0 0 320 160" aria-hidden="true" focusable="false">
+        <rect x="1" y="1" width="318" height="158" fill="var(--paper)" stroke="var(--line)"/>
+        <text x="20" y="45" fill="var(--ink)" font-size="18">Branch details</text>
+        <path d="M20 62h185 M20 76h145 M20 90h164" stroke="var(--muted)"/>
+        <text x="20" y="132" fill="var(--ink)" font-size="18">Pickup hours</text>
+      </svg>
+    </div>
+    <figcaption><strong>Before.</strong> Pickup hours sit below the branch details.</figcaption>
+  </figure>
+  <figure>
+    <div class="panel">
+      <svg viewBox="0 0 320 160" aria-hidden="true" focusable="false">
+        <rect x="1" y="1" width="318" height="158" fill="var(--paper)" stroke="var(--line)"/>
+        <text x="20" y="45" fill="var(--ink)" font-size="18">Pickup hours</text>
+        <text x="20" y="90" fill="var(--ink)" font-size="18">Branch details</text>
+        <path d="M20 107h185 M20 121h145 M20 135h164" stroke="var(--muted)"/>
+      </svg>
+    </div>
+    <figcaption><strong>After.</strong> Pickup hours come first, then branch details.</figcaption>
+  </figure>
+</div>
+<h2 id="browser-verification">Browser verification checklist</h2>
+<ul>
+<li>In Chromium and WebKit, compare at 1440 × 900 and 390 × 844 in light and dark mode.</li>
+<li>At phone width and 200% zoom, confirm both captions remain readable and the page does not scroll sideways.</li>
+<li>Tab through links in reading order and confirm focus remains visible. Check that text alternatives and captions explain the change without the images.</li>
+</ul>
+""",
+            theme=True,
+        ),
+        "theme.css": THEME_CSS,
+        "page.json": page_json(
+            title="Visual review title",
+            subtitle="Name the visual change and what the reviewer should look for.",
+            kind="report",
+        ),
+    },
 }
 # check warns while these are still the untouched stubs.
 STUB_MEDIA = {
@@ -1787,6 +1909,8 @@ def init(kind, target):
         f"nm-pages preview {target}",
         f"nm-pages publish {target}",
     ]
+    if "theme.css" in TEMPLATES[kind]:
+        steps.insert(1, "optional: run 'nm-pages guide customize' and edit theme.css")
     if kind == "manim-lesson":
         steps.insert(
             0,
