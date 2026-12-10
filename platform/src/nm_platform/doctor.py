@@ -18,6 +18,7 @@ from nm_core.github import GitHub, GitHubError
 from nm_core.manifest import LOOPBACK, Manifest
 from nm_core.pages import isolation_headers, pages_origins
 
+from . import agent_status
 from .ports import (
     ACHILLES_HTTPS,
     GATEWAY_HTTPS,
@@ -378,6 +379,13 @@ def doctor(
             )
         except OSError, ValueError, subprocess.SubprocessError:
             report("agent-zeta job", False, "", "could not inspect the auxiliary job")
+        engine = agent_status.read(manifests["agent"].port)
+        try:
+            pin = (repo / "zeta.rev").read_text().strip()
+        except OSError:
+            pin = None
+        for check, good in agent_status.checks(engine, pin):
+            report(f"agent {check}", good, "ok", "check agent engine status")
     for name in (*manifests, "caddy"):
         try:
             path, state = inspect_job(name)

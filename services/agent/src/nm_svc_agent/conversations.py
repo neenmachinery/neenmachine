@@ -75,6 +75,10 @@ class _Database:
                     last_event_id INTEGER NOT NULL DEFAULT 0,
                     active_delivery TEXT, engine_instance TEXT
                 );
+                CREATE TABLE IF NOT EXISTS daily_usage (
+                    day TEXT PRIMARY KEY, requests INTEGER NOT NULL DEFAULT 0,
+                    input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0
+                );
                 CREATE TABLE IF NOT EXISTS messages (
                     id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id),
                     role TEXT NOT NULL, text TEXT NOT NULL, created_at TEXT NOT NULL,
@@ -271,6 +275,38 @@ class _Database:
                 ).fetchone()[0]
             )
 
+    @staticmethod
+    def daily(day):
+        with closing(connect("agent")) as db:
+            row = db.execute(
+                "SELECT requests,input_tokens,output_tokens FROM daily_usage WHERE day=?",
+                (day,),
+            ).fetchone()
+            return tuple(row) if row else (0, 0, 0)
+
+    @staticmethod
+    def _prune_daily(db):
+        db.execute(
+            "DELETE FROM daily_usage WHERE day < coalesce((SELECT day FROM daily_usage ORDER BY day DESC LIMIT 1 OFFSET 31), '')"
+        )
+
+    def tokens(self, day, input_tokens, output_tokens):
+        with closing(connect("agent")) as db, transaction(db, write=True):
+            db.execute(
+                """INSERT INTO daily_usage(day,input_tokens,output_tokens) VALUES (?,?,?)
+                       ON CONFLICT(day) DO UPDATE SET input_tokens=input_tokens+excluded.input_tokens,
+                       output_tokens=output_tokens+excluded.output_tokens""",
+                (day, input_tokens, output_tokens),
+            )
+            self._prune_daily(db)
+
+    @staticmethod
+    def bind_session(id, session):
+        with closing(connect("agent")) as db, transaction(db, write=True):
+            db.execute(
+                "UPDATE conversations SET zeta_session=? WHERE id=?", (session, id)
+            )
+
     def start(self, id, session, value, instance, snapshot):
         with closing(connect("agent")) as db, transaction(db, write=True):
             db.execute(
@@ -279,6 +315,12 @@ class _Database:
                 (id, value["created_at"], value["created_at"], session),
             )
             self._put(db, id, value)
+            db.execute(
+                """INSERT INTO daily_usage(day,requests) VALUES (?,1)
+                       ON CONFLICT(day) DO UPDATE SET requests=requests+1""",
+                (value["created_at"][:10],),
+            )
+            self._prune_daily(db)
             if snapshot:
                 db.execute(
                     "INSERT INTO message_context(message_id,snapshot) VALUES (?,?)",
@@ -433,6 +475,15 @@ class Conversations:
 
     async def snapshot(self, message_id):
         return await asyncio.to_thread(self._db.snapshot, message_id)
+
+    async def daily(self, day):
+        return await asyncio.to_thread(self._db.daily, day)
+
+    async def tokens(self, day, *counts):
+        await asyncio.to_thread(self._db.tokens, day, *counts)
+
+    async def bind_session(self, id, session):
+        await asyncio.to_thread(self._db.bind_session, id, session)
 
     async def start(self, id, session, value, instance, snapshot=None):
         await self._project(self._db.start, id, session, value, instance, snapshot)

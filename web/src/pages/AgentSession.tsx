@@ -1,7 +1,7 @@
 import { createContext, type ReactNode, useContext, useEffect, useReducer, useRef, useState } from 'react'
 import { useLocation } from 'react-router'
 import { setUrlParams } from '../urlParams'
-import { type Accounts, connectionFailure, type Engine, type EngineDetails, type EngineStatus, listConversations, readAccounts, readEngine } from './agentApi'
+import { type Accounts, AgentRefusal, connectionFailure, createConversation, type Engine, type EngineDetails, type EngineStatus, listConversations, readAccounts, readEngine } from './agentApi'
 import { useAgentLogin } from './AgentLogin'
 import { useAgentApprovals } from './useAgentApprovals'
 import { useAgentDelivery, useAgentDrafts } from './useAgentDelivery'
@@ -9,21 +9,24 @@ import { useAgentThread } from './useAgentThread'
 
 const Session = createContext<ReturnType<typeof useSession> | undefined>(undefined)
 
+export const agentNavigationState = (path: string) => path === '/agent' ? { resumeAgent: true } : undefined
+
 function useSession(dockOpen: boolean, onPage: boolean) {
-  const { key, search } = useLocation()
+  const { key, search, state } = useLocation()
   const params = new URLSearchParams(search)
   const selected = onPage ? params.get('id') || null : null
   const [retained, retain] = useState<string | null>(null)
   if (selected && selected !== retained) retain(selected)
-  // Resume on entry, not when the page dismisses a thread to show its conversation list.
-  const [entry, setEntry] = useState({ onPage, resumeKey: null as string | null })
-  const resumeKey = onPage === entry.onPage ? entry.resumeKey : onPage && !selected && retained ? key : null
-  if (onPage !== entry.onPage) setEntry({ onPage, resumeKey })
-  const resume = onPage && resumeKey === key && !selected ? retained : null
+  // Shell navigation resumes the thread; page controls that clear the id do not.
+  const [entry, setEntry] = useState({ onPage, key, resume: false })
+  const moved = onPage !== entry.onPage || key !== entry.key
+  const resumes = moved ? onPage && (!entry.onPage || (!search && state?.resumeAgent === true)) : entry.resume
+  if (moved) setEntry({ onPage, key, resume: resumes })
+  const resume = onPage && !selected && resumes ? retained : null
   const id = onPage ? selected ?? resume : retained
   useEffect(() => {
-    if (resume) void setUrlParams({ id: resume })
-  }, [resume])
+    if (resume) void setUrlParams({ id: resume }, state?.resumeAgent ? { state: null } : undefined)
+  }, [resume, key, state])
   const [activated, activate] = useState(false)
   if (!activated && (onPage || dockOpen)) activate(true)
   const [version, changed] = useReducer((n: number) => n + 1, 0)
@@ -130,7 +133,7 @@ function useSession(dockOpen: boolean, onPage: boolean) {
     if (location.current.onPage && !location.current.browsingArchive) void setUrlParams({ id: resolved }, { push: true })
   }, () => updateStatus({ engine: 'unavailable' }), hostContext, check)
 
-  return { id, version, changed, engine, statusError, auto, hostContext, checking, check, approvals, inbox, retryInbox,
+  return { id, retain, version, changed, engine, statusError, auto, hostContext, checking, check, approvals, inbox, retryInbox,
     thread, draft, ready, archived, canWrite, details, accounts, accountsError, checkAccounts, acceptAccounts, login, setLoginVisible }
 }
 
@@ -143,4 +146,29 @@ export function useAgentSession() {
   const session = useContext(Session)
   if (!session) throw new Error('agent session owner missing')
   return session
+}
+
+export function useNewConversation() {
+  const { changed } = useAgentSession()
+  const pending = useRef(false)
+  const [creating, setCreating] = useState(false)
+  const [createError, setCreateError] = useState('')
+  async function create(select: (id: string) => void | Promise<void>) {
+    if (pending.current) return
+    pending.current = true
+    setCreating(true)
+    setCreateError('')
+    try {
+      const row = await createConversation()
+      changed()
+      await select(row.id)
+    } catch (cause) {
+      setCreateError(cause instanceof AgentRefusal ? cause.message : 'creation not confirmed. check the list before retrying.')
+      changed()
+    } finally {
+      pending.current = false
+      setCreating(false)
+    }
+  }
+  return { create, creating, createError }
 }
