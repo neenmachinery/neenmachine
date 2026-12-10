@@ -325,6 +325,17 @@ def test_guide_offline(tmp_path, topic, example):
             assert re.search(rf"\.{re.escape(name)}(?![\w-])[^{{]*{{", css), name
 
 
+def test_pages_cli_guide_customize_recipe_wraps_long_urls():
+    guide = subprocess.check_output(
+        [sys.executable, str(CLI), "guide", "customize"], text=True, timeout=5
+    )
+    recipe = guide.split("Recipe: technical report.", 1)[1].split("Recipe:", 1)[0]
+    wrap_rule = r"(?m)^  \.callout\s*\{\s*overflow-wrap:\s*anywhere;\s*\}"
+    assert re.search(wrap_rule, recipe), (
+        "the copyable theme.css must wrap long callout URLs"
+    )
+
+
 def test_check_accepts_every_kit_file(lesson):
     index = lesson / "index.html"
     links = "".join(

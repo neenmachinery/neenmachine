@@ -1827,8 +1827,11 @@ not a stylesheet or theme selector.
   --control-radius, --code-radius    buttons (999px) and inline code (3px)
 
 Recipe: technical report. Copy this into theme.css for a complete light/dark
-palette, sans prose and headings, mono structure, and square corners:
+palette, sans prose and headings, mono structure, and square corners.
+Keep the .callout rule in theme.css so long URLs in callout prose can wrap
+on narrow screens without changing the shared kit.
 
+  .callout { overflow-wrap: anywhere; }
   :root {
     --paper: #f7f7f5;
     --panel: #eeeeeb;
