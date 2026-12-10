@@ -2,7 +2,7 @@ import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { UnknownWrite } from '../api'
 import { Dialog } from '../Dialog'
-import { holdFocusForWrite } from '../formWrite'
+import { holdFocusForWrite, useUnknownResult } from '../formWrite'
 import { Time } from '../Time'
 import { notice } from '../notice'
 import { Button, focusLanding, RadioGroup } from '../ui'
@@ -45,8 +45,7 @@ export function RevokePublication({ page, onClose, onRevoked }: {
   const { online } = usePages(false)
   const write = usePageWrite()
   const notes = usePageNotes(page.id).data?.length
-  // An unknown result disables revoke; focus moves to what happened (then cancel), not to the page body.
-  const errorRef = useFocusWhen<HTMLParagraphElement>(write.error instanceof UnknownWrite)
+  const { blocked, errorRef } = useUnknownResult<HTMLParagraphElement>(write.error)
   return <Dialog open title={`revoke ${page.title}?`} intent="danger" busy={write.isPending} className="publication" onOpenChange={onClose}
     description={`the published link will stop working, and the page is deleted with every version in its history${
       notes === undefined ? ' and its notes' : notes ? `. its ${notes} ${notes === 1 ? 'note is' : 'notes are'} deleted too` : ''}. revocation is irreversible.`}>
@@ -57,7 +56,7 @@ export function RevokePublication({ page, onClose, onRevoked }: {
       {!online && <p role="status">{pagesOffline}</p>}
       {write.error && <p ref={errorRef} tabIndex={-1} className="form-error" role="alert">{write.error.message}</p>}
       <div className="actions">{cancel}<Button type="submit" className="danger" busy={write.isPending}
-        disabled={!online || write.error instanceof UnknownWrite}>{write.isPending ? 'revoking…' : 'revoke page'}</Button></div>
+        disabled={!online || blocked}>{write.isPending ? 'revoking…' : 'revoke page'}</Button></div>
     </form>}
   </Dialog>
 }
@@ -150,7 +149,7 @@ export function Publication({ command, onClose, onSaved }: {
   }
 
   return <>
-    <Dialog open={!closeForHistory} title={label} onOpenChange={() => { if (cleanHistory) blocker.reset(); flush(); onClose() }} busy={write.isPending} className="publication"
+    <Dialog open={!closeForHistory} title={label} onOpenChange={() => { if (cleanHistory) blocker.reset(); flush(); onClose() }} busy={write.isPending} className="publication" multiStep
       closeLabel={dirty ? 'close and keep draft' : 'cancel'} description={replace && <>replace the files for <strong>{replace.title}</strong>. the published link stays the same.
         a page.json title in the new files renames the page. the current version stays in history, which keeps the newest 20 versions.</>}>
       {(cancel, complete) => <form onSubmit={event => submit(event, page => complete(() => {

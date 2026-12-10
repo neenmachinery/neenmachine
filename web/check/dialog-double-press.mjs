@@ -11,6 +11,7 @@
 // press (the second press can land before a mutation's busy state renders), and a second press on the closing dialog.
 // Two presses in one task (before a mutation's busy state renders) send one write.
 // A failed write ends the double press: a quick retry after a failed write acts. A slow server takes no second Enter.
+// An unknown result (503) may have written: its retry sends nothing until a refresh (add machine, NM-188).
 // The window runs pointerdown to pointerdown: publish 500-501 ms after continue acts, also where a tap's click comes late
 // (WebKit touch). A held Enter on save view saves once, and its repeats do not open the view menu that gets focus back.
 // The double press is per control or spot: presses on two rows' write buttons 300 ms apart each write once (NM-196).
@@ -137,8 +138,10 @@ const rows = [
   { ...primaries.find(row => row.dialog === 'save view'), data: writeFixtures, rule: 'two presses in one task: 1 write', run: sameTaskPress },
   // A failed write ends the double press: a quick retry sends it again. Pages refuse with 409: a 503 leaves the result
   // unknown, and publish waits for a refresh.
-  ...primaries.filter(row => ['save view', 'add machine', 'publish page', 'replace page'].includes(row.dialog))
+  ...primaries.filter(row => ['save view', 'publish page', 'replace page'].includes(row.dialog))
     .map(row => ({ ...row, data: writeFixtures, fail: row.dialog.endsWith('page') ? 409 : 503, rule: 'retry 300 ms after a failed write: 2 writes', run: retryPress })),
+  // An unknown result (503) may have created a token: create token stays disabled until a refresh (NM-188).
+  { ...primaries.find(row => row.dialog === 'add machine'), data: writeFixtures, fail: 503, retried: 1, rule: 'retry after an unknown result: 1 write', run: retryPress },
   // A slow server: a second Enter while the write is out sends nothing.
   { ...primaries.find(row => row.dialog === 'save view'), data: writeFixtures, hold: 1000, rule: 'Enter twice, slow server: 1 write', run: enterTwice },
   { ...primaries.find(row => row.dialog === 'save view'), data: writeFixtures, hold: 220, rule: 'held Enter: 1 write, no menu', run: heldEnter },
@@ -310,7 +313,7 @@ async function retryPress(page, row, touch) {
   else await page.mouse.click(rx, ry, { clickCount: rx === x && ry === y ? 2 : 1 })
   if (Date.now() - start >= doublePress) return 'not a quick retry: the error showed too late'
   await page.waitForTimeout(800)
-  return writesAre(page, row, 2)
+  return writesAre(page, row, row.retried ?? 2)
 }
 
 // Synthetic presses: a person cannot press twice within one task, but a busy state can render a task late.

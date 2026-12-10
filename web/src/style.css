@@ -925,6 +925,9 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   transition-property: opacity, scale;
 }
 .dialog:focus { outline: none; }
+/* A multi-step dialog keeps its tallest height so far (Dialog.tsx keepTallest). A phone sheet keeps its buttons at the
+   screen's bottom edge on its own. */
+@media (min-width: 701px) { .dialog { min-height: var(--dialog-tallest, auto); } }
 :is(.dialog, .dialog-backdrop)[data-ending-style] { transition-duration: 120ms; }
 :is(.dialog, .dialog-backdrop):is([data-starting-style], [data-ending-style]) { opacity: 0; }
 .dialog:not(.viewer):is([data-starting-style], [data-ending-style]) { scale: .97; }
@@ -936,6 +939,16 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .dialog-actions .button { min-height: var(--target-pointer); }
 .dialog fieldset { border: 0; padding: 0; margin: 0; }
 .dialog form .input { box-sizing: border-box; width: 100%; }
+/* A dialog's footer with a write button keeps one error line free above it, and an error just before it takes that line:
+   the buttons stay where they were, so a retry presses the button, not the error (NM-188). */
+.dialog { --error-line: 26px; /* one 18px line and an 8px gap */ }
+.dialog > :is(.actions, .tasks-actions):has(.primary, .danger), .dialog > form > .actions:has(.primary, .danger) {
+  margin-top: 0; padding-top: var(--error-line);
+}
+.dialog > .form-error:has(+ :is(.actions, .tasks-actions)), .dialog > form > .form-error:has(+ .actions) {
+  box-sizing: border-box; min-height: var(--error-line); margin: 0; padding-bottom: 8px; line-height: 18px;
+}
+.dialog .form-error + :is(.actions, .tasks-actions) { --error-line: 0px; }
 @media (max-width: 700px) {
   .dialog { inset: auto 0 0; width: 100%; max-height: calc(100dvh - max(12px, env(safe-area-inset-top)));
     padding: 16px max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
