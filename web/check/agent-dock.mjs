@@ -20,7 +20,7 @@ const ticket = { id: '2'.repeat(32), key: 'ZETA-1', number: 1, title: 'OpenAI-co
   project: { id: '1'.repeat(32), key: 'ZETA', name: 'fixture' }, arc: null }
 const message = (id, role, text, extra) => ({ id, role, text, state: null, tool: null, delivery_id: null, ...extra })
 const notice = message('notice', 'notice', 'The account reached its limit. Choose another account, then send again.')
-const toolNames = ['activity_events', 'tasks_tickets', 'artifacts_get', 'pages_list', 'board_get']
+const toolNames = ['activity_list', 'tasks_tickets', 'artifacts_file', 'pages_list', 'unfamiliar_tool']
 const json = '{"status": "ready"}'
 const markdown = ['# Service overview', '', 'The service is **back online**.', '', '- check the restart', '',
   '| Source | Status |', '|---|---|', '| Agent | Ready |', '', '```json', json, '```'].join('\n')
@@ -141,17 +141,47 @@ async function conversationMenu(page, scope, shot, afterEscape) {
   await scope.getByText(history[0].text, { exact: true }).waitFor()
 }
 
+function emitFresh(type, data) {
+  for (const [feed, conversation] of mock.feeds) if (conversation === fresh.id) {
+    feed.write(`id: ${++mock.cursor}\nevent: ${type}\ndata: ${JSON.stringify(data)}\n\n`)
+  }
+}
+
+async function checkActivity(page, dock, stem) {
+  const names = ['tasks_ticket', 'pages_list', 'activity_list']
+  const steps = names.map((name, i) => ({ name, call_id: `live-${i}`, status: 'running', summary: 'Reading' }))
+  const group = dock.locator('.agent-tool-group')
+  const summary = group.locator('summary')
+  emitFresh('tool', steps[0])
+  await summary.getByText('Reading ticket…', { exact: true }).waitFor()
+  assert.equal(await summary.locator('.agent-spinner').isVisible(), true)
+  assert.match(await summary.innerText(), /· 1 step$/)
+  assert.equal(await dock.getByText('Thinking…', { exact: true }).count(), 0)
+  await page.screenshot({ path: resolve(shots, `${stem}-reading.png`) })
+  for (const step of steps) {
+    const committed = message(step.call_id, 'tool', '', { tool: { ...step, status: 'done', summary: 'Read complete' } })
+    mock.freshMessages.push(committed)
+    emitFresh('message', committed)
+  }
+  await summary.getByText('Checked tickets, pages, and activity', { exact: true }).waitFor()
+  assert.match(await summary.innerText(), /Checked tickets, pages, and activity.*· 3 steps/s)
+  assert.equal(await summary.locator('.agent-step-done').isVisible(), true)
+  await summary.click()
+  assert.equal(await group.locator('.tool-step:visible').count(), 3)
+  assert.equal(await group.locator('.chat-bubble').count(), 0)
+  const { height } = await group.boundingBox()
+  assert.ok(height <= 140, `expanded three-step disclosure is ${height}px (limit: 140px)`)
+  await page.screenshot({ path: resolve(shots, `${stem}-timeline.png`) })
+  await summary.click()
+  console.log(`${stem} three-step disclosure: ${height}px`)
+}
+
 async function checkStream(page, dock, shot) {
   const user = dock.locator('.agent-user').last()
   const top = (await user.boundingBox()).y
   const body = dock.locator('.agent-assistant > .markdown')
-  const send = (type, data) => {
-    for (const [feed, conversation] of mock.feeds) if (conversation === fresh.id) {
-      feed.write(`id: ${++mock.cursor}\nevent: ${type}\ndata: ${JSON.stringify(data)}\n\n`)
-    }
-  }
   const chunks = ['# Streaming reply\n\n', ...Array.from({ length: 19 }, (_, i) => i === 4 ? '**part-6** ' : `part-${i + 2} `)]
-  const delta = text => send('delta', { message_key: 'streamed', text })
+  const delta = text => emitFresh('delta', { message_key: 'streamed', text })
   // Simulate a busy worker on the first snapshot only; later parses use the real worker immediately.
   await page.evaluate(heading => {
     const post = Worker.prototype.postMessage
@@ -161,7 +191,7 @@ async function checkStream(page, dock, shot) {
       setTimeout(() => post.call(this, job, ...args), 220)
     }
   }, chunks[0])
-  send('turn', { state: 'running', error: null })
+  emitFresh('turn', { state: 'running', error: null })
   delta(chunks[0])
   const sample = await body.evaluateHandle((el) => {
     const history = el.closest('.agent-history')
@@ -186,10 +216,36 @@ async function checkStream(page, dock, shot) {
       if (i === 9) intermediate = body.locator('strong').filter({ hasText: 'part-6' }).isVisible()
     }
     assert.equal(await intermediate, true, 'intermediate Markdown renders while deltas continue (before the final delta and commit)')
+    const log = dock.getByRole('region', { name: 'message history' })
+    const bottomGap = () => log.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)
+    const longTail = Array.from({ length: 28 }, (_, i) => `\n\nStreaming detail ${i + 1}.`).join('')
+    delta(longTail)
+    await body.getByText('Streaming detail 28.', { exact: true }).waitFor()
+    await log.evaluate(el => { el.scrollTop = el.scrollHeight })
+    await log.evaluate(el => new Promise(resolve => {
+      el.addEventListener('scroll', resolve, { once: true })
+      el.scrollTop -= 160
+    }))
+    assert.ok(await bottomGap() > 80, 'fixture scrolls more than 80px up during an active stream')
+    delta('\n\nStill streaming.')
+    await body.getByText('Still streaming.', { exact: true }).waitFor()
+    const gap = await bottomGap()
+    const jump = dock.getByRole('button', { name: 'Jump to bottom', exact: true })
+    assert.ok(gap > 80 && await jump.isVisible(),
+      `scrolling up during streaming keeps the reader in place and shows Jump to bottom (gap: ${gap}px)`)
+    await page.screenshot({ path: shot.replace('-streaming.png', '-jump.png') })
+    await jump.click()
+    await jump.waitFor({ state: 'hidden' })
+    assert.ok(await bottomGap() <= 1, 'Jump to bottom goes to the bottom')
+    delta('\n\nFollowing again.')
+    await body.getByText('Following again.', { exact: true }).waitFor()
+    // ResizeObserver follows layout growth on the next rendering update.
+    await page.waitForFunction(el => el.scrollHeight - el.clientHeight - el.scrollTop <= 1, await log.elementHandle())
+      .catch(async () => assert.fail(`the next streamed update follows after Jump to bottom (gap: ${await bottomGap()}px)`))
     const final = message('streamed', 'assistant', chunks.join('') + '\n\n[Open ticket](/tasks?id=ZETA-1) · [Not an app link](//example.invalid) · [Not a web link](javascript:void)')
     mock.freshMessages.push(final)
-    send('message', final)
-    send('turn', { state: 'idle', error: null })
+    emitFresh('message', final)
+    emitFresh('turn', { state: 'idle', error: null })
     const link = body.getByRole('link', { name: 'Open ticket' })
     await link.waitFor()
     assert.equal(await link.getAttribute('href'), '/tasks?id=ZETA-1')
@@ -211,7 +267,7 @@ try {
         const touch = width === 390
         mock = { capable: true, feeds: new Map(), messages: [...history], sends: [], aborts: 0, creates: 0, freshMessages: [], cursor: 10, opens: 0 }
         const context = await browser.newContext({ viewport: { width, height: touch ? 844 : 900 }, hasTouch: touch,
-          colorScheme: scheme, serviceWorkers: 'block' })
+          colorScheme: scheme, reducedMotion: touch ? 'reduce' : 'no-preference', serviceWorkers: 'block' })
         try {
           await context.addInitScript(() => {
             // Probe the clipboard boundary without reading or changing the host clipboard.
@@ -286,9 +342,11 @@ try {
           assert.equal(await dock.locator('.agent-compose-hint').isVisible(), !touch)
           const group = dock.locator('.agent-tool-group summary')
           assert.equal(await group.count(), 1)
-          assert.match(await group.textContent(), /used 10 tools.*1 failed.*activity_events/s)
+          assert.match(await group.textContent(), /1 failed.*10 steps/s)
+          assert.doesNotMatch(await group.textContent(), /unfamiliar_tool|activity_list/)
           await group.click()
-          await dock.getByText('artifact not found', { exact: true }).waitFor()
+          await dock.locator('.tool-step').filter({ hasText: 'Inspecting artifact' }).getByText('failed', { exact: true }).waitFor()
+          await dock.locator('.tool-step').getByText('Completed step', { exact: true }).first().waitFor()
           await group.click()
           await composer.fill('tell me more about the restart')
           await composer.dispatchEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true })
@@ -397,12 +455,42 @@ try {
           assert.ok(clamped > grownHeight && clamped <= 200 && scrollHeight > clamped, 'long drafts clamp and scroll internally')
           assert.equal(overflowX, false, 'the textarea and form do not overflow horizontally')
           await composer.fill('follow up on the ticket')
-          if (touch) await send.tap()
-          else await composer.press('Enter')
-          await dock.getByRole('region', { name: 'message history' }).getByText('follow up on the ticket', { exact: true }).waitFor()
+          const historyRegion = dock.getByRole('region', { name: 'message history' })
+          const user = historyRegion.getByText('follow up on the ticket', { exact: true })
+          // Hold delivery before the server can emit any turn, message, tool or delta.
+          const gate = Promise.withResolvers()
+          await page.route('**/agent/api/messages', route => gate.promise.then(() => route.continue(), () => route.abort()))
+          const deadline = setTimeout(() => gate.reject(new Error('Thinking check: message delivery gate was not released within 10s')), 10_000)
+          const ack = page.waitForResponse(response => response.url().endsWith('/agent/api/messages') && response.status() === 202)
+          // Either promise can reject before the assertions finish and cleanup awaits it.
+          void gate.promise.catch(() => {})
+          void ack.catch(() => {})
+          try {
+            if (touch) await send.tap()
+            else await composer.press('Enter')
+            const thinking = historyRegion.getByRole('status').filter({ hasText: 'Thinking…' })
+            await thinking.waitFor()
+            const sent = await user.boundingBox()
+            const work = await thinking.boundingBox()
+            const gap = work.y - (sent.y + sent.height)
+            assert.ok(gap >= 0 && gap <= 200, `Thinking… is ${gap}px below the user turn`)
+            assert.equal(mock.sends.length, 2, 'Thinking… is visible before delivery reaches the server')
+            if (touch) assert.equal(await thinking.locator('.agent-spinner').evaluate(el => getComputedStyle(el).animationName), 'none')
+            await page.screenshot({ path: resolve(shots, `${stem}-thinking.png`) })
+          } finally {
+            clearTimeout(deadline)
+            gate.resolve()
+            // Keep the route registered until cleanup so Playwright can wait for its handler.
+            await page.unrouteAll({ behavior: 'wait' })
+            await gate.promise
+          }
+          await ack
+          await user.waitFor()
           assert.equal(mock.sends[2].conversation_id, fresh.id)
           assert.deepEqual(mock.sends[2].context, { kind: 'ticket', id: ticket.key })
           const stop = dock.getByRole('button', { name: 'stop generating', exact: true })
+          await stop.waitFor()
+          if (width !== 1101) await checkActivity(page, dock, stem)
           if (touch) await stop.tap()
           else await stop.click()
           await send.waitFor()

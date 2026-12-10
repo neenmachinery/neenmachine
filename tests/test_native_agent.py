@@ -3,6 +3,7 @@ import inspect
 import json
 import os
 import plistlib
+import re
 import subprocess
 import sys
 import tomllib
@@ -583,6 +584,10 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch, mode):
     assert rules["approval"]["allow"] == (reads if mode == "ask" else reads + writes)
     assert rules["approval"]["ask"] == (writes if mode == "ask" else [])
     assert set(rules["tools"]) == set(reads + writes)
+    verb_map = Path(__file__).resolve().parents[1] / "web/src/pages/agentTools.ts"
+    assert set(re.findall(r"^  (\w+): \[", verb_map.read_text(), re.MULTILINE)) == (
+        TOOLS.keys() | mutations.MUTATIONS.keys()
+    )
     assert not set(rules["approval"]["allow"]) & set(rules["approval"]["ask"])
     builtins = {"bash", "read", "write", "agent", "websearch", "task"}
     assert builtins <= set(rules["approval"]["deny"])
