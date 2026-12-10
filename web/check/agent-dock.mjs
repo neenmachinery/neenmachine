@@ -191,7 +191,11 @@ async function checkDraftRoundTrip(page, touch, stem) {
   const trigger = page.locator(touch ? '.agent-preview-trigger' : '.agent-shell-trigger')
   const openPage = touch ? dock.getByRole('link', { name: 'open agent page' }) :
     page.getByRole('navigation', { name: 'main' }).getByRole('link', { name: 'agent', exact: true })
+  const switcher = dock.getByRole('button', { name: /^switch conversation:/ })
+  const existing = page.getByRole('menuitem', { name: row.title, exact: true })
   await trigger.click()
+  await switcher.click()
+  await existing.click()
   const sends = mock.sends.length
   const creates = mock.creates
   for (let cycle = 1; cycle <= 20; cycle++) {
@@ -209,12 +213,11 @@ async function checkDraftRoundTrip(page, touch, stem) {
     await dock.getByRole('button', { name: `switch conversation: ${row.title}`, exact: true }).waitFor()
     assert.equal(await field.inputValue(), revised, `${stem} cycle ${cycle}: /agent draft back in dock`)
   }
-  const switcher = dock.getByRole('button', { name: /^switch conversation:/ })
   await switcher.click()
   await page.getByRole('menuitem', { name: 'New conversation', exact: true }).click()
   assert.equal(await field.inputValue(), '', 'New does not reuse the existing thread draft')
   await switcher.click()
-  await page.getByRole('menuitem', { name: row.title, exact: true }).click()
+  await existing.click()
   assert.equal(await field.inputValue(), 'unsent draft to share 20 from /agent', 'New does not clear the existing thread draft')
   assert.deepEqual([mock.sends.length, mock.creates], [sends, creates], 'route switches and New must not write')
   console.log(`${stem}: existing-thread draft survives dock to /agent and back: 20/20 cycles, 0 writes`)
@@ -1133,7 +1136,7 @@ try {
           if (!touch) await resizeDock(page, dock, trigger)
           await checkPageNew(page, touch, stem)
           await checkStartStage(page, touch, stem)
-          if ((width === 1440 || touch) && scheme === 'light') await checkDraftRoundTrip(page, touch, stem)
+          if ((width === 1440 && scheme === 'light') || (touch && scheme === 'dark')) await checkDraftRoundTrip(page, touch, stem)
           if (width === 1440 && scheme === 'light') await checkPendingNew(page, stem)
           await checkFeedback(page, stem)
           console.log(`pass ${engine.name()} ${width} ${scheme}`)
