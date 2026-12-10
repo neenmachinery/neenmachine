@@ -44,19 +44,14 @@ export function AgentFeedback({ edit }: { edit?: () => void }) {
   </div>
 }
 
-export function AgentComposer({ id, draft, ready, canWrite, thread, context, removeContext, focusOnReady, stage, newConversation, prompts }: {
+export function AgentComposer({ id, draft, ready, canWrite, thread, context, removeContext, composerRef, stage, prompts }: {
   id: string | null; draft: ReturnType<typeof useAgentDelivery>; ready: boolean; canWrite: boolean
-  stage: boolean; newConversation: boolean; prompts?: string[]
-  thread: ReturnType<typeof useAgentThread>; context?: ContextLabel; removeContext: () => void; focusOnReady: boolean
+  stage: boolean; prompts?: string[]
+  thread: ReturnType<typeof useAgentThread>; context?: ContextLabel; removeContext: () => void; composerRef?: React.RefObject<HTMLTextAreaElement | null>
 }) {
   const { running } = thread
-  const composer = useRef<HTMLTextAreaElement>(null)
-  const focused = useRef(false)
-  useLayoutEffect(() => {
-    if (!focusOnReady || !ready || focused.current) return
-    focused.current = true
-    composer.current?.focus()
-  }, [focusOnReady, ready])
+  const localComposer = useRef<HTMLTextAreaElement>(null)
+  const composer = composerRef ?? localComposer
   useLayoutEffect(() => {
     const field = composer.current
     if (field && !CSS.supports('field-sizing: content')) fitDraft(field)
@@ -78,7 +73,7 @@ export function AgentComposer({ id, draft, ready, canWrite, thread, context, rem
   function send(text: string) {
     if (blocked || draft.sending || !text) return
     void draft.deliver({ conversation_id: id, text, delivery_id: crypto.randomUUID(),
-      ...(newConversation && { new_conversation: true }), ...(context && { context: { kind: context.kind, id: context.id } }) })
+      ...(!id && { new_conversation: true }), ...(context && { context: { kind: context.kind, id: context.id } }) })
   }
   return <form className="agent-form" onSubmit={(event) => {
       event.preventDefault()

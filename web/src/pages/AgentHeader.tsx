@@ -50,7 +50,7 @@ export function ConversationHeading({ row, locked, saved, audit, setAudit, statu
 
   const state = <>{row.archived_at && <span className="agent-status">archived</span>}
     <span className="agent-status" title={status || undefined} role="status">{status}</span></>
-  const moreControl = <AgentAccounts menu={{ opener: more, render: actions }} />
+  const moreControl = <AgentAccounts dock={dock} menu={{ opener: more, render: actions }} />
   return <>
     {dock ? <div className="agent-dock-actions">{state}{moreControl}</div> : <div className="agent-thread-heading">
       {onBack && <ThreadBack onBack={onBack} />}

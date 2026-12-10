@@ -152,6 +152,7 @@ export const composing = (event: KeyEvent) => event.nativeEvent.isComposing || e
 const glyphs: Record<string, string> = {
   folder: 'M1.75 4.25v8.5h12.5v-7H8l-1.5-1.5Z',
   help: 'M8 14.25a6.25 6.25 0 1 0 0-12.5 6.25 6.25 0 0 0 0 12.5ZM6.25 6.4a1.75 1.75 0 1 1 2.45 1.6c-.45.2-.7.55-.7 1.05v.45M8 11.25h.01',
+  plus: 'M3.5 8h9M8 3.5v9',
   'folder-plus': 'M1.75 4.25v8.5h12.5v-7H8l-1.5-1.5ZM8 7.5v3.5M6.25 9.25h3.5',
   file: 'M4 1.75h5l3 3v9.5H4ZM9 1.75v3h3',
   text: 'M4 1.75h5l3 3v9.5H4ZM9 1.75v3h3M6 8.5h4M6 11h4',

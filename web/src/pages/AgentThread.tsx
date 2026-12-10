@@ -11,8 +11,8 @@ import { AgentAudit, AgentTranscript } from './AgentTranscript'
 import { dockPrompts, workspacePrompts } from './agentPrompts'
 import { type Tool } from './agentApi'
 
-export function AgentThread({ fullPage = false, focusComposer = false, onBack, dockBar }: { fullPage?: boolean; focusComposer?: boolean; onBack?: () => void; dockBar?: { switcher: ReactNode; controls: ReactNode; close: ReactNode } }) {
-  const { id, hostContext, approvals, changed, thread, draft, ready, archived, canWrite, inbox, retryInbox, newConversation } = useAgentSession()
+export function AgentThread({ fullPage = false, onBack, dockBar }: { fullPage?: boolean; onBack?: () => void; dockBar?: { composer: React.RefObject<HTMLTextAreaElement | null>; switcher: ReactNode; controls: ReactNode; close: ReactNode } }) {
+  const { id, hostContext, approvals, changed, thread, draft, ready, archived, canWrite, inbox, retryInbox, awaitingRecent } = useAgentSession()
   const { conversation, running, dispatch } = thread
   const tab = useUrlParams().get('tab')
   const [dockView, setDockView] = useState({ id, audit: false })
@@ -39,7 +39,7 @@ export function AgentThread({ fullPage = false, focusComposer = false, onBack, d
   const heading = conversation ? <ConversationHeading key={id} onBack={onBack} dock={!!dockBar} row={conversation}
     locked={running || !!draft.sending || pendingApproval} saved={(row) => { dispatch({ conversation: row }); changed() }}
     audit={audit} setAudit={setAudit} status={status} /> : null
-  const inboxState = dockBar && !id && (!inbox.rows || inbox.error) && (inbox.error
+  const inboxState = dockBar && awaitingRecent && (!inbox.rows || inbox.error) && (inbox.error
     ? <StateMessage role="alert" message={inbox.error} action={<Button onClick={retryInbox}>retry list</Button>} />
     : <StateMessage message="loading conversations…" />)
   const showComposer = !inboxState && !archived && !audit && (!id || !!conversation)
@@ -52,15 +52,14 @@ export function AgentThread({ fullPage = false, focusComposer = false, onBack, d
     </header> : (heading || onBack) && <header className="agent-thread-bar">
       {heading ?? <div className="agent-thread-heading">{onBack && <ThreadBack onBack={onBack} />}<h2>conversation</h2></div>}
     </header>}
-    {dockBar && newConversation.createError && <p className="agent-error agent-inset" role="alert">{newConversation.createError}</p>}
     {inboxState}
-    {id && <>
-      {audit ? <AgentAudit id={id} version={thread.auditVersion} /> :
+    {(id || (dockBar && draft.sending)) && <>
+      {audit && id ? <AgentAudit id={id} version={thread.auditVersion} /> :
         !stage && <AgentTranscript key={id} thread={thread} draft={draft} approvals={approvals} cardFor={cardFor} />}
     </>}
     {!fullPage && approvals.error && <p className="agent-error agent-inset" role="status">{approvals.error}</p>}
-    {showComposer ? <AgentComposer key={id} focusOnReady={focusComposer} id={id} draft={draft} thread={thread} ready={ready} canWrite={canWrite}
+    {showComposer ? <AgentComposer key={id} composerRef={dockBar?.composer} id={id} draft={draft} thread={thread} ready={ready} canWrite={canWrite}
       context={context} removeContext={page.removeContext}
-      stage={stage} newConversation={fullPage && !id} prompts={prompts} /> : <div className="agent-inset agent-feedback-inset"><AgentFeedback /></div>}
+      stage={stage} prompts={prompts} /> : <div className="agent-inset agent-feedback-inset"><AgentFeedback /></div>}
   </section>
 }

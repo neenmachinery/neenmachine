@@ -6,15 +6,9 @@ import { Button, SearchField, StateMessage } from '../ui'
 import { setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
 import { AgentAccounts } from './AgentAccounts'
 import { ApprovalCard } from './AgentApproval'
-import { reportConnectionFailure, type ConversationRow, listConversations } from './agentApi'
+import { reportConnectionFailure, type ConversationRow, listConversations, plainPreview } from './agentApi'
 import { AgentThread } from './AgentThread'
 import { useAgentSession } from './AgentSession'
-
-// Preview excerpts can end inside a Markdown span, so strip its delimiters even if unpaired.
-function plainPreview(text: string) {
-  return text.replace(/^\s{0,3}(?:#{1,6}|>|[-+])(?=\s|$)\s*/gm, '')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[*`~]|(?<!\w)_+|_+(?!\w)/g, '')
-}
 
 function dateGroup({ updated_at }: ConversationRow) {
   const at = +new Date(updated_at)
@@ -82,7 +76,7 @@ export function Component() {
           </span>}
         </div>} renderDetail={(_, dismiss) => <AgentThread key={threadId} fullPage onBack={dismiss} />} toolbar={<>
           <header className="agent-rail-bar"><h1>agent</h1>
-            <Button busy={creating} disabled={draft.pendingDelivery?.conversation_id === null} onClick={startConversation}>new conversation</Button>
+            <Button aria-label="new conversation" busy={creating} disabled={draft.pendingDelivery?.conversation_id === null} onClick={startConversation}>new</Button>
             {!id && <AgentAccounts />}
           </header>
           <div className="agent-list-tools">
