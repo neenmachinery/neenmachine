@@ -41,6 +41,11 @@ export function useAgentDelivery(id: string | null, store: ReturnType<typeof use
       receive(result.conversation_id, result.message)
     } catch (cause) {
       const refused = cause instanceof AgentRefusal
+      if (refused && cause.limit && !draft.failed?.unknown) {
+        store.set(id, { error: cause.limit, failed: undefined })
+        refreshStatus()
+        return
+      }
       if (refused && cause.code === 'engine_unavailable') unavailable()
       if (refused && cause.code === 'context_unsupported') refreshStatus()
       store.set(id, { error: refused ? cause.message : '', failed: { body, unknown: draft.failed?.unknown === true || !refused } })

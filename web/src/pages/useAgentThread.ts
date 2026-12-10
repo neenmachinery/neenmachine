@@ -52,7 +52,7 @@ function applyEvent(state: ThreadState, event: AgentEvent, replay: boolean): Thr
     case 'approval':
       return { ...state, approvals: upsert(state.approvals, event.approval), auditVersion: state.auditVersion + 1 }
     case 'turn':
-      return { ...state, running: event.running, error: event.error ?? state.error,
+      return { ...state, running: event.running, error: event.running ? '' : event.error ?? state.error,
         partial: event.running ? state.partial : undefined,
         tools: event.running ? state.tools : state.tools.filter((row) => row.status !== 'running'),
         auditVersion: state.auditVersion + 1 }
@@ -75,6 +75,7 @@ type ThreadSignals = {
   engine: (status: EngineStatus) => void
   approval: (approval: Approval) => void
   reconnect: () => void
+  turn: () => void
   changed: () => void
 }
 
@@ -128,6 +129,7 @@ export function useAgentThread(id: string | null, signals: ThreadSignals) {
           cursor = eventId
           if (eventId > snapshot.last_event_id) {
             if (event.type === 'status') latest.current.engine(event)
+            if (event.type === 'turn') latest.current.turn()
             if (event.type === 'approval' && event.approval.conversation_id === conversationId) latest.current.approval(event.approval)
             if (event.type === 'turn' || event.type === 'message' || event.type === 'approval') latest.current.changed()
           }

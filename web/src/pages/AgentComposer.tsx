@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useRef } from 'react'
 import { Button, composing, Icon, IconButton } from '../ui'
-import { type ContextLabel } from './agentApi'
+import { accountExhausted, type ContextLabel } from './agentApi'
 import { type useAgentDelivery } from './useAgentDelivery'
 import { type useAgentThread } from './useAgentThread'
 
@@ -26,7 +26,8 @@ export function AgentComposer({ id, draft, ready, canWrite, unavailable, checkin
     }}>
       {!id && <p className="agent-status agent-compose-note">send to the most recent conversation, or start an inbox if none exists.</p>}
       {unavailable && <div className="agent-actions"><span role="status">agent unavailable</span><Button busy={checking} onClick={check}>retry connection</Button></div>}
-      {error && <p className={messages.at(-1)?.role === 'notice' && messages.at(-1)?.text === error ? 'sr-only' : 'agent-error'} role="alert">{error}</p>}
+      {error && <p className={error !== accountExhausted && messages.at(-1)?.role === 'notice' && messages.at(-1)?.text === error ? 'sr-only' : 'agent-error'} role="alert">{error}</p>}
+      {thread.error === accountExhausted && error !== accountExhausted && <p className="agent-error" role="alert">{accountExhausted}</p>}
       {draft.failed && !draft.failedOnServer && <div className="agent-actions agent-delivery">
         <span role="status">{draft.failed.unknown ? 'delivery unknown' : 'message not sent'}</span>
         <Button disabled={!canWrite} busy={draft.sending} onClick={() => draft.failed && void draft.deliver(draft.failed.body)}>retry delivery</Button>

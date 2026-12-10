@@ -2,6 +2,7 @@ import { createContext, type ReactNode, useState, useSyncExternalStore } from 'r
 import { Link } from 'react-router'
 import { Dialog } from './Dialog'
 import { Button, composing, focusLanding, holdsFocus, Icon, IconButton, StateMessage } from './ui'
+import { AgentAccounts } from './pages/AgentAccounts'
 import { useAgentSession, useNewConversation } from './pages/AgentSession'
 import { AgentThread } from './pages/AgentThread'
 
@@ -16,7 +17,7 @@ function subscribe(change: () => void) {
 export const useAgentPanel = () => useSyncExternalStore(subscribe, () => panelQuery().matches)
 
 export function AgentDock({ panel, close, returnFocus }: { panel: boolean; close: () => void; returnFocus: () => HTMLElement | null }) {
-  const { id, retain, inbox, retryInbox } = useAgentSession()
+  const { id, retain, inbox, retryInbox, auto } = useAgentSession()
   const { create, creating, createError } = useNewConversation()
   const [focusId, setFocusId] = useState<string | null>(null)
   const full = id ? `/agent?${new URLSearchParams({ id })}` : '/agent'
@@ -27,6 +28,8 @@ export function AgentDock({ panel, close, returnFocus }: { panel: boolean; close
     {panel && <h2>agent</h2>}
     <Button className="primary" busy={creating} onClick={() => void create((next) => { retain(next); setFocusId(next) })}>new conversation</Button>
     <Link className="button ghost" to={full} onClick={close}>open agent page</Link>
+    {auto && <span className="agent-status">auto-approve</span>}
+    <AgentAccounts />
     {closeControl}
   </div>
   if (panel) {
