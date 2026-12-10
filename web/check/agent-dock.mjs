@@ -14,6 +14,7 @@ const now = '2026-12-07T12:00:00Z'
 const activity = { id: 1, source: 'neenmachine', kind: 'service_up', title: 'agent service restarted', url: null, scope: null, actor: null, occurred_at: now }
 const row = { id: 'example', title: 'service overview and the follow-up checklist for the scheduled restart across the workspace and every dependent service', updated_at: new Date().toISOString(), archived_at: null, running: false, preview: '# Service restart\n**The agent is ready** — run `status` before reopening the workspace.\n'.repeat(6), pending_approvals: 0 }
 const older = { ...row, id: 'older', title: 'Previous handoff', updated_at: '2024-01-01T12:00:00Z', preview: 'No action needed.' }
+const recent = [row, older, ...Array.from({ length: 5 }, (_, i) => ({ ...older, id: `prior-${i}`, title: `Prior work ${i + 1}` }))]
 const archivedRow = { ...older, id: 'archived', title: 'Completed review', archived_at: now }
 const fresh = { ...row, id: 'fresh', title: 'ticket follow-up', preview: '' }
 const blank = { ...fresh, id: 'blank', title: 'New conversation' }
@@ -59,14 +60,16 @@ const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url
           if (req.method === 'POST') { mock.creates++; return reply(fresh, 201) }
           if (searchParams.get('archived') === 'true') return reply({ conversations: [archivedRow] })
           if (searchParams.get('q')) return reply({ conversations: [{ ...row, match: { message_id: 'answer', snippet: [{ text: '# **', hit: false }, { text: 'Service', hit: true }, { text: '** `status`', hit: false }] } }] })
-          return reply({ conversations: mock.creates ? [fresh, row, older] : [row, older] })
+          return reply({ conversations: mock.creates ? [fresh, ...recent] : recent })
         case '/agent/api/conversations/blank': return reply({ ...blank, title: mock.blankMessage?.text ?? blank.title,
           messages: mock.blankMessage ? [mock.blankMessage] : [], approvals: [], last_event_id: mock.cursor })
         case '/agent/api/conversations/started': return reply({ ...blank, id: 'started', title: mock.started.text,
           messages: [mock.started], approvals: [], last_event_id: mock.cursor })
         case '/agent/api/conversations/fresh': return reply({ ...fresh, messages: mock.freshMessages, approvals: [], last_event_id: mock.cursor })
+        case '/agent/api/conversations/older': return reply({ ...older, messages: [], approvals: [], last_event_id: mock.cursor })
         case '/agent/api/conversations/example': return reply({ ...row, messages: mock.messages, approvals: [], last_event_id: mock.cursor })
         case '/agent/api/conversations/example/audit': return reply({ events: [] })
+        case '/agent/api/conversations/older/events':
         case '/agent/api/conversations/blank/events':
         case '/agent/api/conversations/started/events':
         case '/agent/api/conversations/fresh/events':
@@ -163,22 +166,50 @@ async function checkStartStage(page, touch, stem) {
   assert.equal(mock.creates, creates, 'rapid rail press does not create a second conversation')
 }
 
-async function oneLine(row, label) {
-  const { height, expected, clipped } = await row.evaluate(el => {
-    const bounds = el.getBoundingClientRect()
-    const css = getComputedStyle(el)
-    const children = [...el.children].filter(child => child.getBoundingClientRect().height)
-    const expected = Math.max(...children.map(child => child.getBoundingClientRect().height)) +
-      ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth'].reduce((sum, prop) => sum + parseFloat(css[prop]), 0)
-    const clipped = children.some(child => {
-      const rect = child.getBoundingClientRect()
-      return rect.left < bounds.left || rect.right > bounds.right ||
-        (!child.matches('h2') && child.scrollWidth > child.clientWidth)
-    })
-    return { height: bounds.height, expected, clipped }
+async function dockChrome(dock, touch, label) {
+  assert.equal(await dock.locator('.agent-dock-bar').count(), 1)
+  assert.equal(await dock.locator('.agent-thread-bar').count(), 0, `${label}: no duplicate thread bar`)
+  await dock.evaluate(el => Promise.allSettled(el.getAnimations().map(animation => animation.finished)))
+  const geometry = await dock.locator('.agent-dock-bar').evaluate(bar => {
+    const rect = bar.getBoundingClientRect()
+    return { height: rect.height, offset: rect.top - bar.closest('.agent-dock, .agent-sheet').getBoundingClientRect().top,
+      fits: [...bar.querySelectorAll('button, a')].every(control => {
+        const box = control.getBoundingClientRect()
+        return box.left >= rect.left && box.right <= rect.right && box.top >= rect.top && box.bottom <= rect.bottom
+      }) }
   })
-  assert.equal(height, expected, `${label}: height must equal one line`)
-  assert.equal(clipped, false, `${label}: no clipped controls or status labels`)
+  assert.equal(geometry.height, touch ? 44 : 48, `${label}: compact single bar`)
+  assert.ok(geometry.fits, `${label}: controls stay inside that row`)
+  assert.ok(geometry.offset <= (touch ? 12 : 0), `${label}: only the phone grab handle precedes the bar`)
+  assert.ok(await dock.evaluate(el => el.scrollWidth <= el.clientWidth), `${label}: no horizontal overflow`)
+}
+
+async function resizeDock(page, dock, trigger) {
+  const handle = dock.getByRole('separator', { name: 'resize agent dock' })
+  const width = async () => (await dock.boundingBox()).width
+  const drag = async delta => {
+    const { x, y, width } = await handle.boundingBox()
+    await page.mouse.move(x + width / 2, y + 100)
+    await page.mouse.down()
+    await page.mouse.move(x + width / 2 + delta, y + 100, { steps: 5 })
+    await page.mouse.up()
+  }
+  await page.goto(new URL('/tasks', page.url()).href)
+  await trigger.click()
+  const rem = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize))
+  await drag(150)
+  assert.equal(await width(), 22 * rem)
+  await drag(-350)
+  assert.equal(await width(), 36 * rem)
+  await handle.press('ArrowRight')
+  assert.equal(await width(), 36 * rem - 16)
+  await page.reload()
+  await trigger.click()
+  assert.equal(await width(), 36 * rem - 16, 'resized dock keeps its width on reload')
+  await dockChrome(dock, false, 'resized dock')
+  await handle.press('Escape')
+  await dock.waitFor({ state: 'hidden' })
+  await trigger.and(page.locator(':focus')).waitFor()
 }
 
 async function fullPageChrome(page, main, touch, stem) {
@@ -453,9 +484,17 @@ try {
           await trigger.waitFor()
           page.on('pageerror', error => console.error(error))
           const dock = touch ? page.getByRole('dialog', { name: 'agent', exact: true }) : page.getByRole('complementary', { name: 'agent dock' })
+          const switcher = dock.getByRole('button', { name: /^switch conversation:/ })
           if (touch) await trigger.tap()
           else {
-            const dockButton = dock.getByRole('button', { name: 'new conversation', exact: true })
+            assert.match(await trigger.innerText(), /^Agent\s*\]$/)
+            const toggle = page.getByRole('button', { name: 'collapse sidebar', exact: true })
+            await toggle.click()
+            assert.equal(await trigger.innerText(), '')
+            await trigger.hover()
+            await page.getByRole('tooltip').filter({ hasText: 'agent dock' }).waitFor()
+            await page.getByRole('button', { name: 'expand sidebar', exact: true }).click()
+            const dockButton = switcher
             const opener = page.getByRole('combobox', { name: 'source all sources', exact: true })
             await trigger.click()
             assert.equal(await dockButton.evaluate(el => el === document.activeElement), true, 'click-open focuses the desktop dock')
@@ -477,11 +516,9 @@ try {
           const label = `${width}px ${touch ? 'sheet' : 'dock'}`
           const stem = `${engine.name()}-${width}-${scheme}`
           await dock.getByText('auto-approve', { exact: true }).waitFor()
-          await dock.getByRole('heading', { name: row.title, exact: true }).waitFor()
-          if (width === 1101) assert.equal(await dock.evaluate(el => el.offsetWidth), 352, 'minimum desktop dock width')
-          await oneLine(dock.locator('.agent-dock-bar'), `${label} header`)
-          await oneLine(dock.locator('.agent-thread-bar'), `${label} thread header`)
-          await oneLine(dock.locator('.agent-thread-heading'), `${label} conversation row`)
+          await dock.getByRole('button', { name: `switch conversation: ${row.title}`, exact: true }).waitFor()
+          assert.equal(await dock.evaluate(el => el.offsetWidth), touch ? 390 : await page.evaluate(() => 26 * parseFloat(getComputedStyle(document.documentElement).fontSize)))
+          await dockChrome(dock, touch, label)
           await conversationMenu(page, dock, resolve(shots, `${stem}-menu.png`), touch ? undefined : async () => {
             await page.keyboard.press('Escape')
             assert.equal(await dock.count(), 0, 'second Escape closes the desktop dock')
@@ -598,11 +635,31 @@ try {
               box.y >= Math.max(0, bounds.y) && box.y + box.height <= Math.min(height, bounds.y + bounds.height),
             `/tasks ${width}×${height}: ${label} stays inside dock and viewport (right ${box && box.x + box.width}, dock right ${bounds.x + bounds.width})`)
           }
-          const create = dock.getByRole('button', { name: 'new conversation', exact: true })
-          assert.equal(await create.isVisible(), true, 'dock header offers new conversation with a selected ticket')
-          await create.click()
-          await dock.getByRole('heading', { name: fresh.title, exact: true }).waitFor()
-          await page.waitForFunction(() => document.activeElement?.matches('.agent-form textarea'))
+          const recentMenu = page.getByRole('menu', { name: 'recent conversations' })
+          const choose = name => recentMenu.getByRole('menuitem', { name, exact: true })
+          const openSwitcher = () => touch ? switcher.tap() : switcher.press('ArrowDown')
+          await openSwitcher()
+          await choose(row.title).waitFor()
+          assert.deepEqual((await recentMenu.getByRole('menuitem').allTextContents()).map(text => text.trim()),
+            [...recent.slice(0, 6).map(row => row.title), 'New conversation'])
+          await page.screenshot({ path: resolve(shots, `${stem}-switcher.png`), animations: 'disabled' })
+          if (touch) await choose(older.title).tap()
+          else {
+            await choose(row.title).and(page.locator(':focus')).waitFor()
+            await page.keyboard.press('ArrowDown')
+            await choose(older.title).and(page.locator(':focus')).press('Enter')
+          }
+          await dock.getByRole('region', { name: older.title, exact: true }).waitFor()
+          assert.equal(page.url(), `${base}/tasks?id=${ticket.key}`)
+          assert.equal(mock.creates, 0, 'selecting recents does not create a conversation')
+          await chip.filter({ hasText: `${ticket.key} ${ticket.title}` }).waitFor()
+          await openSwitcher()
+          if (touch) await choose('New conversation').tap()
+          else await choose('New conversation').press('Enter')
+          await dock.getByRole('region', { name: fresh.title, exact: true }).waitFor()
+          await page.waitForFunction(() => document.activeElement?.matches('.agent-form textarea')).catch(async error => {
+            throw new Error(`New conversation should focus composer; active: ${await page.locator(':focus').evaluateAll(nodes => nodes.map(node => node.outerHTML.slice(0, 200)))}`, { cause: error })
+          })
           assert.equal(mock.creates, 1)
           assert.equal(page.url(), `${base}/tasks?id=${ticket.key}`)
           await chip.filter({ hasText: `${ticket.key} ${ticket.title}` }).waitFor()
@@ -685,7 +742,7 @@ try {
             await page.keyboard.press('Escape')
             assert.equal(await dock.isVisible(), true, 'Escape outside the desktop dock leaves it open')
 
-            await dock.getByRole('button', { name: 'new conversation', exact: true }).focus()
+            await switcher.focus()
             await page.keyboard.press(await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta+k' : 'Control+k'))
             const palette = page.getByRole('combobox', { name: 'page or search text' })
             await palette.waitFor()
@@ -701,6 +758,7 @@ try {
           await dock.getByRole('button', { name: 'Summarize key takeaways', exact: true }).waitFor()
           assert.equal(await dock.getByRole('button', { name: 'Check this ticket for blockers', exact: true }).count(), 0)
           await page.screenshot({ path: resolve(shots, `page-prompts-${stem}.png`), animations: 'disabled' })
+          if (!touch) await resizeDock(page, dock, trigger)
           await checkStartStage(page, touch, stem)
           console.log(`pass ${engine.name()} ${width} ${scheme}`)
         } finally { await context.close() }

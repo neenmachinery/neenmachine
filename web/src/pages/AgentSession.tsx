@@ -1,7 +1,7 @@
 import { createContext, type ReactNode, useContext, useEffect, useReducer, useRef, useState } from 'react'
 import { useLocation } from 'react-router'
 import { setUrlParams } from '../urlParams'
-import { type Accounts, AgentRefusal, connectionFailure, createConversation, type Engine, type EngineDetails, type EngineStatus, listConversations, readAccounts, readEngine } from './agentApi'
+import { type Accounts, type ConversationRow, AgentRefusal, connectionFailure, createConversation, type Engine, type EngineDetails, type EngineStatus, listConversations, readAccounts, readEngine } from './agentApi'
 import { useAgentLogin } from './AgentLogin'
 import { useAgentApprovals } from './useAgentApprovals'
 import { useAgentDelivery, useAgentDrafts } from './useAgentDelivery'
@@ -99,22 +99,21 @@ function useSession(dockOpen: boolean, onPage: boolean) {
     }
   }, [activated])
 
-  // Start the dock on the latest conversation unless a selection is retained.
-  const [inbox, setInbox] = useState<{ loading: boolean; error?: string }>({ loading: true })
+  // The switcher and initial dock selection use the same recent conversation list.
+  const [inbox, setInbox] = useState<{ rows?: ConversationRow[]; error?: string }>({})
   const [inboxRetry, retryInbox] = useReducer((n: number) => n + 1, 0)
   useEffect(() => {
-    if (!dockOpen || onPage || id || !inbox.loading && !inbox.error) return
+    if (!dockOpen || onPage) return
     const ctrl = new AbortController()
-    setInbox({ loading: true })
     void listConversations(false, '', ctrl.signal).then((rows) => {
       if (ctrl.signal.aborted) return
       if (rows[0]) retain((current) => current ?? rows[0].id)
-      setInbox({ loading: false })
+      setInbox({ rows: rows.slice(0, 6) })
     }, (cause) => {
-      if (!ctrl.signal.aborted) setInbox({ loading: false, error: connectionFailure('list', cause) })
+      if (!ctrl.signal.aborted) setInbox(current => ({ ...current, error: connectionFailure('list', cause) }))
     })
     return () => ctrl.abort()
-  }, [dockOpen, onPage, id, inboxRetry])
+  }, [dockOpen, onPage, version, inboxRetry])
 
   const thread = useAgentThread(id, { engine: (next) => { updateStatus(next); check(); checkAccounts() }, turn: () => { check(); checkAccounts() }, approval: approvals.receive, changed,
     reconnect: () => { check(); approvals.refresh(); changed() } })

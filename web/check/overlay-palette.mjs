@@ -61,6 +61,15 @@ const overlays = [
   { kind: 'sheet (page notes)', rule: 'modal', path: '/pages/overlay', opener: (page) => page.getByRole('button', { name: /^notes/ }), overlay: (page) => page.getByRole('dialog', { name: 'notes' }), phone: true },
   { kind: 'sheet (agent dock)', rule: 'modal', path: '/tasks', opener: button('agent dock'), overlay: (page) => page.getByRole('dialog', { name: 'agent', exact: true }), phone: true,
     check: checkDock },
+  { kind: 'Menu (dock conversations)', rule: 'palette', path: '/tasks', desktop: true,
+    opener: (page) => page.getByRole('button', { name: /^switch conversation:/ }), overlay: (page) => page.getByRole('menu', { name: 'recent conversations' }),
+    async check(page, { path, rule, opener, overlay }) {
+      await page.goto(base + path)
+      await button('agent dock')(page).click()
+      const switcher = opener(page)
+      await switcher.press('ArrowDown')
+      return checkOpenOverlay(page, rule, overlay(page), switcher)
+    } },
   { kind: 'sheet (phone menu)', rule: 'modal', path: '/activity', opener: button('open menu'), overlay: (page) => page.getByRole('dialog', { name: 'main' }), phone: true },
 ]
 

@@ -872,6 +872,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 /* Slice 6a, shell interactions: the resizable and collapsible sidebar, the resizable preview panel and the
    shortcuts popover. Widths come from ResizeHandle as root variables (--sidebar-width, --panel-width). */
 .sidebar-foot { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: auto; }
+.sidebar-foot .agent-footer-trigger { display: inline-flex; align-items: center; gap: 8px; width: 100%; text-align: start; }
+.agent-footer-trigger > .key-hint { margin-inline-start: auto; }
 .sidebar-foot .revision { margin-top: 0; }
 
 /* A thin line shows on hover, focus and drag; the hit area is 8px wide, centered on the column edge. */
@@ -1910,20 +1912,34 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 }
 
 /* The dock takes a grid column on a wide pointer layout; only the touch/narrow sheet is modal. */
-.app.with-agent-dock { grid-template-columns: clamp(var(--sidebar-min), var(--sidebar-width), 360px) minmax(0, 1fr) clamp(22rem, 32vw, 32rem); }
-.app.collapsed.with-agent-dock { grid-template-columns: 56px minmax(0, 1fr) clamp(22rem, 32vw, 32rem); }
-.agent-dock { display: flex; flex-direction: column; min-height: 0; min-width: 0; border-left: 1px solid var(--line-strong); background: var(--bg); }
-.agent-dock-bar { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--line-soft); padding: 6px var(--gutter); }
-.agent-dock-bar > .primary { margin-inline-end: auto; }
-:is(.agent-dock-bar, .agent-thread-heading) > :is(.button, .icon-button, .agent-status) { flex: none; white-space: nowrap; }
-:is(.agent-dock, .agent-sheet) .agent-thread > .agent-form:first-child { margin-top: auto; }
+.app.with-agent-dock { --agent-dock-w: clamp(22rem, var(--agent-dock-width, 26rem), 36rem);
+  grid-template-columns: clamp(var(--sidebar-min), var(--sidebar-width), 360px) minmax(0, 1fr) var(--agent-dock-w); }
+.app.collapsed.with-agent-dock { grid-template-columns: 56px minmax(0, 1fr) var(--agent-dock-w); }
+.agent-dock { position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0;
+  background: color-mix(in srgb, var(--bg-sidebar) 35%, var(--bg)); }
+.agent-dock > .resize-handle { inset-inline: -4px auto; }
+.agent-dock-bar { display: grid; flex: none; align-items: center; grid-template-columns: minmax(0, 1fr) repeat(4, auto);
+  grid-template-rows: 48px; padding-inline: 8px; }
+.agent-dock-bar > :is(.button, .icon-button, .agent-status, .agent-dock-actions) { grid-row: 1; }
+.agent-dock-bar > :is(.agent-rename, .agent-error) { grid-column: 1 / -1; }
+.agent-dock-bar .agent-dock-switcher { display: flex; justify-self: start; align-items: center; gap: 6px; min-width: 0;
+  max-width: 100%; font-weight: 600; }
+.agent-dock-switcher .glyph { flex: none; rotate: 90deg; }
+.agent-dock-switcher > span, .agent-dock-bar .agent-status { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agent-dock-bar .agent-status { max-width: 6rem; }
+.agent-dock-bar .agent-status:not(:empty) { margin-inline: 4px; }
+.agent-dock-actions { display: flex; align-items: center; }
+.agent-dock-actions .agent-status { max-width: 4.25rem; }
+.choice-menu[aria-label="recent conversations"] .choice-menu-item > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-thread-heading > :is(.button, .icon-button, .agent-status) { flex: none; white-space: nowrap; }
+:is(.agent-dock, .agent-sheet) .agent-thread > .agent-form { margin-top: auto; }
 .dialog.agent-sheet { display: flex; flex-direction: column; inset: auto 0 0; overflow: hidden; max-height: calc(100dvh - 12px); height: min(85dvh, 48rem); padding: 0;
   width: min(40rem, 100%); border-radius: var(--radius-float) var(--radius-float) 0 0; transform-origin: center bottom; }
-.agent-sheet .agent-dock-bar > .primary { font-size: 13px; }
-@media (max-width: 359px) {
-  .agent-sheet .agent-dock-bar { flex-wrap: wrap; }
-}
-.agent-sheet > .dialog-title { margin: 0; padding: 10px var(--gutter) 0; }
+.agent-sheet::before { content: ''; flex: none; align-self: center; width: 36px; height: 4px; margin-top: 6px;
+  border-radius: var(--radius-control); background: var(--line-strong); }
+.agent-sheet .agent-dock-bar { grid-template-rows: 44px; padding-inline: 4px; }
+/* Keep the dialog's accessible name and initial focus without a second visible header. */
+.agent-sheet > .dialog-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; margin: 0; }
 .agent-sheet :is(.agent-form p, .chat-text) { margin-bottom: 0; }
 .agent-context-chip, .agent-context-label { background: var(--bg-group); border: 1px solid var(--line-soft); border-radius: var(--radius-control); color: var(--muted); font-size: 12px; }
 .agent-context-chip { display: flex; align-items: center; justify-self: start; box-sizing: border-box; min-width: 0; max-width: 100%; padding-left: 8px; }

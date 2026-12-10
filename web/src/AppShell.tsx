@@ -10,7 +10,7 @@ import { useUrlParams } from './urlParams'
 import { ariaKeys, caps, mac, type Shortcut, shortcuts } from './shortcuts'
 import { Toaster } from 'sonner'
 import { store, stored } from './storage'
-import { closePopups, Combobox, composing, type ChoiceOption, expandedTrigger, focusLanding, Glyph, handledKey, holdsFocus, Icon, IconButton, type IconName, ignoreHotkey, LinkButton, ListRow, Popover, Tooltip, underModal, useDesktop, useFinderColumns } from './ui'
+import { Button, closePopups, Combobox, composing, type ChoiceOption, expandedTrigger, focusLanding, Glyph, handledKey, holdsFocus, Icon, IconButton, type IconName, ignoreHotkey, LinkButton, ListRow, Popover, Tooltip, underModal, useDesktop, useFinderColumns } from './ui'
 
 // Where focus lands on a page: the first focusable element in the part the page marks `data-landing` once it is
 // ready (the board's canvas editor), else its heading, made focusable; null while the page has neither. Never a
@@ -66,6 +66,10 @@ export function ResizeHandle({ name, label, edge, min, max, column }: {
     setWidth(value)
     store(key, value ? String(value) : null)
   }
+  useLayoutEffect(() => () => {
+    if (dragging.current) document.documentElement.classList.remove('resizing')
+  }, [])
+
   const sign = edge === 'right' ? 1 : -1
   const end = (event: PointerEvent) => {
     if (!dragging.current) return
@@ -150,7 +154,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     }
     setDock(!dockVisible)
   }
-  useLayoutEffect(() => { if (dockVisible && dockPanel) document.querySelector<HTMLElement>('#agent-dock button')?.focus() }, [dockVisible, dockPanel])
+  useLayoutEffect(() => { if (dockVisible && dockPanel) document.querySelector<HTMLElement>('#agent-dock .agent-dock-switcher')?.focus() }, [dockVisible, dockPanel])
   const navigation = useNavigationType()
   const nextPath = useNavigation().location?.pathname
   const content = useRef<HTMLDivElement>(null)
@@ -264,13 +268,20 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     return () => window.removeEventListener('keydown', onKeyDown)
   })
 
-  const agentTrigger = (preview: boolean) => !onAgentPage && <Tooltip content="agent dock" shortcut={<Caps shortcut={shortcuts.everywhere.agent} />}>
-    <IconButton ref={preview ? previewDockTrigger : dockTrigger} className={preview ? 'agent-preview-trigger' : 'agent-shell-trigger'}
-      aria-label="agent dock" aria-expanded={dockVisible} aria-haspopup={dockPanel ? undefined : 'dialog'}
-      aria-keyshortcuts={ariaKeys(shortcuts.everywhere.agent)} onClick={(event) => openDialog(event, toggleDock)}>
-      <Icon name="agent" />
-    </IconButton>
-  </Tooltip>
+  const agentTrigger = (preview: boolean) => {
+    if (onAgentPage) return null
+    const expanded = !preview && desktop && !collapsed
+    const Trigger = expanded ? Button : IconButton
+    return <Tooltip content="agent dock" shortcut={<Caps shortcut={shortcuts.everywhere.agent} />} disabled={expanded}>
+      <Trigger ref={preview ? previewDockTrigger : dockTrigger}
+        className={preview ? 'agent-preview-trigger' : expanded ? 'agent-shell-trigger agent-footer-trigger' : 'agent-shell-trigger'}
+        aria-label="agent dock" aria-expanded={dockVisible} aria-haspopup={dockPanel ? undefined : 'dialog'}
+        aria-keyshortcuts={ariaKeys(shortcuts.everywhere.agent)} onClick={(event) => openDialog(event, toggleDock)}>
+        <Icon name="agent" />
+        {expanded && <><span>Agent</span><span className="key-hint"><Caps shortcut={shortcuts.everywhere.agent} /></span></>}
+      </Trigger>
+    </Tooltip>
+  }
 
   return (<AgentContextOwner><AgentSession dockOpen={dockVisible} onPage={onAgentPage}>
     <div className={`app${collapsed ? ' collapsed' : ''}${dockVisible && dockPanel ? ' with-agent-dock' : ''}`} onMouseOver={fullTextTip}>

@@ -10,8 +10,8 @@ export function ThreadBack({ onBack }: { onBack: () => void }) {
   </IconButton>
 }
 
-export function ConversationHeading({ row, locked, saved, audit, setAudit, status, onBack }: {
-  onBack?: () => void; row: Conversation; locked: boolean; saved: (row: Conversation) => void; audit: boolean; setAudit: (on: boolean) => void; status: string
+export function ConversationHeading({ row, locked, saved, audit, setAudit, status, onBack, dock }: {
+  onBack?: () => void; dock?: boolean; row: Conversation; locked: boolean; saved: (row: Conversation) => void; audit: boolean; setAudit: (on: boolean) => void; status: string
 }) {
   const [title, setTitle] = useState<string>()
   const [busy, setBusy] = useState(false)
@@ -40,22 +40,24 @@ export function ConversationHeading({ row, locked, saved, audit, setAudit, statu
     } finally { writing.current = false; setBusy(false) }
   }
 
-  const actions = (openAccounts?: () => void) => <Menu label="more conversation actions" trigger={<IconButton ref={more} aria-label="more conversation actions" title="more conversation actions"><Glyph name="more" /></IconButton>}>
+  const actions = (openAccounts: () => void) => <Menu label="more conversation actions" trigger={<IconButton ref={more} aria-label="more conversation actions" title="more conversation actions"><Glyph name="more" /></IconButton>}>
     <button type="button" aria-current={!audit} onClick={() => setAudit(false)}>transcript</button>
     <button type="button" aria-current={audit} onClick={() => setAudit(true)}>audit</button>
     {!row.archived_at && <button type="button" disabled={busy || editing} onClick={() => setTitle(row.title)}>rename</button>}
     <button type="button" disabled={busy || editing || (locked && !row.archived_at)} onClick={() => void patch({ archived: !row.archived_at })}>{row.archived_at ? 'unarchive' : 'archive'}</button>
-    {openAccounts && <button type="button" aria-haspopup="dialog" onClick={() => { closePopups(); openAccounts() }}>accounts and limits</button>}
+    <button type="button" aria-haspopup="dialog" onClick={() => { closePopups(); openAccounts() }}>accounts and limits</button>
   </Menu>
 
+  const state = <>{row.archived_at && <span className="agent-status">archived</span>}
+    <span className="agent-status" title={status || undefined} role="status">{status}</span></>
+  const moreControl = <AgentAccounts menu={{ opener: more, render: actions }} />
   return <>
-    <div className="agent-thread-heading">
+    {dock ? <div className="agent-dock-actions">{state}{moreControl}</div> : <div className="agent-thread-heading">
       {onBack && <ThreadBack onBack={onBack} />}
       <h2 title={row.title}>{row.title}</h2>
-      {row.archived_at && <span className="agent-status">archived</span>}
-      <span className="agent-status" role="status">{status}</span>
-      {onBack ? <AgentAccounts menu={{ opener: more, render: actions }} /> : actions()}
-    </div>
+      {state}
+      {moreControl}
+    </div>}
     {editing && <form className="agent-rename" onSubmit={(event) => {
       event.preventDefault()
       if (title.trim() && title.trim() !== row.title) void patch({ title: title.trim() })
