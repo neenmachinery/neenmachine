@@ -127,7 +127,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
   const [open, setOpen] = useState(false)
   const [palette, setPalette] = useState(false)
   const [collapsed, setCollapsed] = useState(() => stored(collapsedKey) === '1')
-  // The sidebar's minimum width has one owner, `--sidebar-min` in style.css, which also clamps the grid column.
+  // The sidebar's minimum width has one owner, `--sidebar-min` in app.css, which also clamps the grid column.
   const [sidebarMin] = useState(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sidebar-min')))
   // The rail exists only on a desktop; at phone width the menu shows the labels, so no tooltips.
   const desktop = useDesktop()
@@ -329,7 +329,8 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     </div>
     {/* Outside the grid: Sonner's section is in flow and would add a row. */}
     {/* Bottom right, clear of the sidebar's `?` button. */}
-    <Toaster position="bottom-right" visibleToasts={2} gap={8} offset={16}
+    {/* Sonner injects unlayered CSS; set these existing overrides through its style prop. */}
+    <Toaster style={{ zIndex: 'var(--layer-notice)', fontFamily: 'inherit' }} position="bottom-right" visibleToasts={2} gap={8} offset={16}
       mobileOffset={{ left: 8, right: 8, bottom: 'calc(8px + env(safe-area-inset-bottom))' }}
       className="notices" containerAriaLabel="notifications" hotkey={['altKey', 'KeyN']}
       toastOptions={{ unstyled: true, classNames: { toast: 'notice', actionButton: 'button ghost' } }} />

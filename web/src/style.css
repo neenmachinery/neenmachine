@@ -1,125 +1,4 @@
-@font-face {
-  font-family: 'IBM Plex Sans';
-  src: url('./assets/fonts/IBMPlexSans-Regular.woff2') format('woff2');
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: 'IBM Plex Sans';
-  src: url('./assets/fonts/IBMPlexSans-Medium.woff2') format('woff2');
-  font-style: normal;
-  font-weight: 500;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: 'JetBrains Mono';
-  src: url('./assets/fonts/JetBrainsMono-Regular.woff2') format('woff2');
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: 'JetBrains Mono';
-  src: url('./assets/fonts/JetBrainsMono-Medium.woff2') format('woff2');
-  font-style: normal;
-  font-weight: 500;
-  font-display: swap;
-}
-
-:root {
-  color-scheme: light dark;
-  --ease-out: cubic-bezier(.23, 1, .32, 1);
-  --fg: #181818;
-  --muted: #535353;
-  --bg: #fafafa;
-  --bg-hover: color-mix(in srgb, var(--fg) 3.5%, transparent);
-  --bg-selected: color-mix(in srgb, var(--fg) 6.5%, transparent);
-  /* A multi-selected row: a stronger tint, distinct from the open row. */
-  --bg-picked: color-mix(in srgb, var(--fg) 15%, transparent);
-  --line-soft: rgb(0 0 0 / .075);
-  --line-strong: rgb(0 0 0 / .16);
-  /* Form field and button edges. */
-  --line-control: rgb(0 0 0 / .14);
-  /* High-contrast action and focus in either scheme. */
-  --accent: var(--fg);
-  --on-accent: var(--bg);
-  --shadow-pop: 0 4px 16px rgb(0 0 0 / .12), 0 0 0 1px rgb(0 0 0 / .06);
-  /* Menus, sheets and the palette: a raised surface over a dimmed page (the scrim) where the layer is modal. */
-  --scrim: rgb(0 0 0 / .18);
-  --green: #11653f;
-  --purple: #6838aa;
-  --red: #a51d14;
-  --yellow: #6d5200;
-  --orange: #8a3d00;
-  --indigo: #4f46a5;
-  --added: #11653f;
-  --deleted: #a51d14;
-  --sidebar-width: 240px;
-  /* The narrowest sidebar that shows the whole brand with a few px to spare; ResizeHandle reads it as its minimum. */
-  --sidebar-min: 238px;
-  --header-height: 48px;
-  --radius-control: 0;
-  --radius-panel: 0;
-  --radius-float: 0;
-  --target-pointer: 40px;
-  --target-coarse: 44px;
-  --focus-ring-width: 2px;
-  --focus-ring-offset: 1px;
-  --focus-space: calc(var(--focus-ring-width) + var(--focus-ring-offset));
-  /* Legacy page controls remain 28px until their explicit migration slice. */
-  --control: 28px;
-  /* The PR tabs: one tab row, 6px above and below, a 1px rule. */
-  --pr-tabs-height: calc(var(--control) + 13px);
-  --group-label-height: 32px;
-  --row-height: 36px;
-  --gutter: 20px;
-  --target: 44px;
-  /* App layers, bottom to top. A popup (menu, select list, tooltip) and an open Select's or Menu's dismiss layer sit above every
-     layer their trigger can live in; notices sit above everything. */
-  --layer-header: 5;
-  --layer-top-bar: 8;
-  --layer-sheet: 9;
-  --layer-dialog: 24;
-  --layer-popup: 30;
-  --layer-notice: 40;
-  --font-sans: 'IBM Plex Sans', sans-serif;
-  --font-mono: 'JetBrains Mono', monospace;
-  font: 15px/24px var(--font-sans);
-  color: var(--fg);
-  background: var(--bg);
-  -webkit-font-smoothing: antialiased;
-  font-variant-numeric: tabular-nums;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --fg: #f5f5f5;
-    --muted: #c6c6c6;
-    --bg: #111111;
-    --bg-hover: color-mix(in srgb, var(--fg) 3.5%, transparent);
-    --bg-selected: color-mix(in srgb, var(--fg) 7%, transparent);
-    --bg-picked: color-mix(in srgb, var(--fg) 28%, transparent);
-    --line-soft: rgb(255 255 255 / .07);
-    --line-strong: rgb(255 255 255 / .16);
-    --line-control: rgb(255 255 255 / .12);
-    --shadow-pop: 0 4px 16px rgb(0 0 0 / .5), 0 0 0 1px rgb(255 255 255 / .1);
-    --scrim: rgb(0 0 0 / .45);
-    --green: #72e2a5;
-    --purple: #dabaff;
-    --red: #ffb0aa;
-    --yellow: #f7d774;
-    --orange: #ffba78;
-    --indigo: #c5caff;
-    --added: #72e2a5;
-    --deleted: #ffb0aa;
-  }
-}
-
-body { margin: 0; overscroll-behavior: none; }
+@layer legacy {
 ::selection { background: color-mix(in srgb, var(--accent) 24%, transparent); }
 :focus-visible:not([data-ui]) { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: var(--radius-control); }
 a { color: inherit; text-underline-offset: .2em; }
@@ -1098,7 +977,6 @@ textarea.input { height: auto; padding: 8px; resize: vertical; }
 .artifact-page .artifact-name:focus { outline: none; }
 
 /* Sonner owns the live region and stack. Focus expands it just like pointer hover. */
-.notices[data-sonner-toaster] { z-index: var(--layer-notice); font-family: inherit; }
 .notices .notice {
   display: flex; align-items: center; gap: 8px; width: var(--width); max-width: calc(100vw - 16px);
   padding: 8px 10px; background: var(--bg); color: var(--fg); border: 1px solid var(--line-control);
@@ -2098,3 +1976,4 @@ textarea.input { height: auto; padding: 8px; resize: vertical; }
 .agent-login-form { display: grid; gap: 6px; margin: 8px 0; justify-items: start; }
 .agent-login-form label, .agent-login-form .input { width: 100%; }
 .agent-login-form .input { margin-top: 4px; }
+}

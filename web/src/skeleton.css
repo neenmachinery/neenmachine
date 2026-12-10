@@ -1,3 +1,4 @@
+@layer legacy {
 .content > main.skeleton-page { max-width: none; min-height: 100%; padding: 0; }
 .content:has(> .skeleton-page.route-pending) > :not(.route-pending) { display: none !important; }
 
@@ -41,4 +42,5 @@
   .skeleton-layout.with-detail > .skeleton-list { display: none; }
   .skeleton-layout.with-detail > .skeleton-detail { border-inline-start: 0; }
   .skeleton-page.tasks .page-header h1 { min-height: var(--control); align-content: center; }
+}
 }

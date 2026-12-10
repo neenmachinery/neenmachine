@@ -1,6 +1,5 @@
 import { type ReactNode, useLayoutEffect, useRef } from 'react'
 import { focusLanding, PageHeader, useFinderColumns } from './ui'
-import './skeleton.css'
 
 export type Shape = 'home' | 'list-detail' | 'finder' | 'chat' | 'tasks' | 'trash'
 

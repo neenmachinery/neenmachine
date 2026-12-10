@@ -1,10 +1,12 @@
+import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 
 export default defineConfig({
   server: { fs: { allow: ['.', '../services/board/src/nm_svc_board/assets/fonts'] } },
-  plugins: [react()],
+  // Vite already optimizes CSS. Keep the legacy rules out of a second pass.
+  plugins: [react(), tailwindcss({ optimize: false })],
   build: {
     // The entry is a <script>, which Vite's preload check does not see: it would add a modulepreload for the
     // entry on every lazy import, and Safari warns that the preload went unused. A fixed name lets the list skip it.

@@ -1,3 +1,8 @@
+/* Share the legacy layer so existing board overrides still win by specificity.
+   Keep the dependency CSS on the lazy board route. */
+@import "@excalidraw/excalidraw/index.css" layer(legacy);
+
+@layer legacy {
 .content > main.board-editor,
 .content > main.board-loading,
 .content > main.board-unavailable {
@@ -134,4 +139,5 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .board-editor *, .board-history-sheet *, .board-image-dialog * { animation-duration: 0s !important; transition-duration: 0s !important; }
+}
 }
