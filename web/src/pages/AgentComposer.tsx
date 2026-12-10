@@ -1,15 +1,21 @@
-import { useId, useRef } from 'react'
+import { useId, useLayoutEffect, useRef } from 'react'
 import { Button, composing, Icon, IconButton } from '../ui'
 import { type ContextLabel } from './agentApi'
 import { type useAgentDelivery } from './useAgentDelivery'
 import { type useAgentThread } from './useAgentThread'
 
-export function AgentComposer({ id, draft, ready, canWrite, unavailable, checking, check, thread, context, removeContext }: {
+export function AgentComposer({ id, draft, ready, canWrite, unavailable, checking, check, thread, context, removeContext, focusOnReady }: {
   id: string | null; draft: ReturnType<typeof useAgentDelivery>; ready: boolean; canWrite: boolean; unavailable: boolean
-  checking: boolean; check: () => void; thread: ReturnType<typeof useAgentThread>; context?: ContextLabel; removeContext: () => void
+  checking: boolean; check: () => void; thread: ReturnType<typeof useAgentThread>; context?: ContextLabel; removeContext: () => void; focusOnReady: boolean
 }) {
   const { messages, running } = thread
   const composer = useRef<HTMLTextAreaElement>(null)
+  const focused = useRef(false)
+  useLayoutEffect(() => {
+    if (!focusOnReady || !ready || focused.current) return
+    focused.current = true
+    composer.current?.focus()
+  }, [focusOnReady, ready])
   const field = useId()
   const error = draft.error || thread.error
   const blocked = !canWrite || !!draft.failed || draft.unresolved || !draft.text.trim()

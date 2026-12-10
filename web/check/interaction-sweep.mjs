@@ -99,9 +99,12 @@ const matrices = [
   { name: 'narrow phone', viewport: { width: 320, height: 844 }, minimum: 44, coarse: true, platform: 'Linux x86_64' },
 ]
 const themes = ['light', 'dark']
-const browsers = [['chromium', chromium], ['webkit', webkit]]
+// CI sets SWEEP_BROWSER=chromium to run one engine; by hand both engines run.
+const browsers = [['chromium', chromium], ['webkit', webkit]].filter(([name]) => !process.env.SWEEP_BROWSER || name === process.env.SWEEP_BROWSER)
+assert.ok(browsers.length, `SWEEP_BROWSER must be chromium or webkit, not ${process.env.SWEEP_BROWSER}`)
 const inventory = []
 const brands = []
+const minimumSidebar = []
 const containment = []
 let matrixCases = 0
 let stateCount = 0
@@ -224,11 +227,7 @@ async function assertScrollContainment(page, label, realWheel) {
 
 async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
   await fixture.sentinel(page).waitFor({ state: 'visible' })
-  if (!matrix.coarse) {
-    const brand = await page.locator('.brand .nav-label').evaluate((node) => ({ width: node.clientWidth, fullWidth: node.scrollWidth }))
-    assert.ok(brand.width + .01 >= brand.fullWidth, `${label}: neenmachine brand is clipped`)
-    brands.push({ label, ...brand })
-  }
+  if (!matrix.coarse) await assertSidebarFits(page, label)
   await inspect(page, `${label} loaded`, matrix.minimum, tabKey)
   await assertScrollContainment(page, label, realWheel)
 
@@ -259,6 +258,23 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
     await inspect(page, `${label} shortcuts menu`, matrix.minimum, tabKey)
     await page.keyboard.press('Escape')
 
+    // The minimum sidebar, once per browser and theme: a saved width below it (the old 180px minimum) clamps up on load, and every label still fits.
+    if (fixture.label === 'home') {
+      const started = performance.now()
+      await page.evaluate(() => localStorage.setItem('nm.sidebar-width', '180'))
+      await page.reload()
+      await fixture.sentinel(page).waitFor({ state: 'visible' })
+      await assertSidebarFits(page, `${label} minimum sidebar`)
+      const sidebar = await page.locator('.sidebar').evaluate((node) => ({
+        width: node.getBoundingClientRect().width, min: parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sidebar-min')),
+        valueNow: Number(node.querySelector('[role=separator]').getAttribute('aria-valuenow')),
+      }))
+      assert.deepEqual([sidebar.width, sidebar.valueNow], [sidebar.min, sidebar.min], `${label}: a saved width below the minimum did not clamp to --sidebar-min`)
+      await inspect(page, `${label} minimum sidebar`, matrix.minimum, tabKey)
+      await page.evaluate(() => localStorage.removeItem('nm.sidebar-width'))
+      minimumSidebar.push({ width: sidebar.width, ms: performance.now() - started })
+    }
+
     await page.evaluate(() => localStorage.setItem('nm.sidebar-collapsed', '1'))
     await page.reload()
     await fixture.sentinel(page).waitFor({ state: 'visible' })
@@ -266,6 +282,16 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
     await page.locator('.app.collapsed').waitFor()
     await inspect(page, `${label} persisted collapsed shell`, matrix.minimum, tabKey)
   }
+}
+
+// Every expanded sidebar label (the brand and each nav link) shows in full: no ellipsis, no cut.
+async function assertSidebarFits(page, label) {
+  const labels = await page.locator('.sidebar .nav-label').evaluateAll((nodes) => nodes.map((node) => ({
+    name: node.closest('.brand') ? 'neenmachine brand' : node.textContent, width: node.clientWidth, fullWidth: node.scrollWidth,
+  })))
+  const clipped = labels.filter(({ width, fullWidth }) => width + .01 < fullWidth).map(({ name, width, fullWidth }) => `${name} shows ${width} of ${fullWidth}px`)
+  assert.deepEqual(clipped, [], `${label}: sidebar labels are clipped`)
+  brands.push({ label, width: labels[0].width, fullWidth: labels[0].fullWidth })
 }
 
 const focused = (target) => target.and(target.page().locator(':focus')).waitFor({ timeout: 5000 })
@@ -666,4 +692,5 @@ const widestBrandText = Math.max(...brands.map(({ fullWidth }) => fullWidth))
 console.log(`PASS interaction sweep: ${matrixCases} route/browser/viewport/theme cases, ${stateCount} loaded/conditional states, ${inventory.length} primitive instances`)
 console.log(`targets: ${smallestWidth.toFixed(2)}px minimum width, ${smallestHeight.toFixed(2)}px minimum height`)
 console.log(`expanded desktop brand: ${narrowestBrand}px available for ${widestBrandText}px neenmachine label`)
+console.log(`minimum sidebar: ${minimumSidebar.length} cases at ${minimumSidebar[0].width}px, ${Math.round(minimumSidebar.reduce((sum, { ms }) => sum + ms, 0))}ms added`)
 console.log(`scroll containment: ${containment.length}/${matrixCases} routes kept the document at the viewport height`)
