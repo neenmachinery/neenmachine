@@ -19,13 +19,13 @@
 // - a failed write ends the double press: once the button that acted is no longer busy (`aria-disabled`) and the page
 //   shows an error (an alert, or an error notice), its next press is a retry and acts. A write that succeeded keeps the
 //   window. Another write button at the same spot stays in the window.
-// A press on a disabled button does nothing at all: it keeps focus where it was, so a popup it would close stays open.
-// `isSecondPress` tells a dialog that a press outside it is the second half of a double press (on its opener, or inside
-// it when the first press shrank it: the same spot), so the dialog stays open.
 // - a relabelled button: a pointer press within `settle` ms of the press that acted, inside the rect of the button that
 //   acted, does nothing on a guarded button that now reads otherwise. The first press put a new step there (a phone
 //   sheet's continue becomes publish page at the same spot): the user has not seen it yet. The same label is the same
 //   action (the next row's delete), and a press elsewhere on the new step ends this, as it ends a double press.
+// A press on a disabled button does nothing at all: it keeps focus where it was, so a popup it would close stays open.
+// `isSecondPress` tells a dialog that a press outside it is the second half of a double press (on its opener, or inside
+// it when the first press shrank it: the same spot), so the dialog stays open.
 // A double press is two presses within the platform's default double-click time (500 ms on macOS and Windows), at most
 // `spot` px apart unless on the same target. The checks in check/*.mjs that press twice mirror the mouse value.
 const doublePress = 500

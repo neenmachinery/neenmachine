@@ -16,7 +16,8 @@
 // An unknown result (503) may have written: its retry sends nothing until a refresh (add machine, NM-188). So does a
 // write whose check read fails (add machine): the relay comes back, the retry still sends nothing. Cancel and reopen after
 // an unknown result allows one new write: a double press on the reopened dialog sends it once (revoke machine, 20 runs).
-// The window runs pointerdown to pointerdown: publish 500-501 ms after continue acts (1440, where publish is elsewhere). A held Enter on save view saves once, and its repeats do not open the view menu that gets focus back.
+// The window runs pointerdown to pointerdown: publish 500-501 ms after continue acts (1440, where publish is elsewhere).
+// A held Enter on save view saves once, and its repeats do not open the view menu that gets focus back.
 // The double press is per control or spot: presses on two rows' write buttons 300 ms apart each write once (NM-196).
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
