@@ -9,7 +9,7 @@ import { type Tool } from './agentApi'
 
 export function AgentThread({ fullPage = false, listError = '', focusComposer = false }: { fullPage?: boolean; listError?: string; focusComposer?: boolean }) {
   const { id, engine, hostContext, checking, approvals, check, statusError, changed, thread, draft, ready, archived, canWrite } = useAgentSession()
-  const { conversation, messages, tools, running, dispatch } = thread
+  const { conversation, running, dispatch } = thread
   const tab = useUrlParams().get('tab')
   const [dockAudit, setDockAudit] = useState(false)
   const audit = !!id && (fullPage ? tab === 'audit' : dockAudit)
@@ -25,9 +25,7 @@ export function AgentThread({ fullPage = false, listError = '', focusComposer = 
   const cardFor = (tool: Tool) => tool.approval_id ? cards.get(tool.approval_id)
     : [...cards.values()].reverse().find((approval) => approval.call_id === tool.call_id)
   const pendingApproval = [...cards.values()].some((approval) => approval.state === 'pending')
-  const usingTool = tools.some((tool) => tool.status === 'running') || messages.some((message) => message.tool?.status === 'running')
-  const status = unavailable ? 'agent unavailable' : !ready ? 'reconnecting' : pendingApproval ? 'waiting for approval'
-    : running && usingTool ? 'using tool' : running || draft.sending ? 'thinking' : ''
+  const status = unavailable ? 'agent unavailable' : !ready ? 'reconnecting' : pendingApproval ? 'waiting for approval' : ''
 
   return <section className="agent-thread" aria-label={conversation?.title ?? 'message composer'}>
     {id && <>
@@ -36,7 +34,7 @@ export function AgentThread({ fullPage = false, listError = '', focusComposer = 
           saved={(row) => { dispatch({ conversation: row }); changed() }} audit={audit} setAudit={setAudit} status={status} />
       </div>}
       {audit ? <AgentAudit id={id} version={thread.auditVersion} /> :
-        <AgentTranscript id={id} thread={thread} draft={draft} approvals={approvals} cardFor={cardFor} canWrite={canWrite} />}
+        <AgentTranscript key={id} id={id} thread={thread} draft={draft} approvals={approvals} cardFor={cardFor} canWrite={canWrite} />}
     </>}
     {(statusError || listError || thread.loadError || (!fullPage && approvals.error)) && <div className="agent-error agent-inset" role="status">
       {[statusError, listError, thread.loadError, !fullPage && approvals.error].filter(Boolean).map((error, index) => <p key={index} className="agent-error">{error}</p>)}

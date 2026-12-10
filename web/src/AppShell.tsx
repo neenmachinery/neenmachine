@@ -456,7 +456,7 @@ function PaletteSearch({ pages, pick, cancel }: { pages: { path: string; name: s
   // The pages library's own query (same key), loaded on the first typed text; its module loads only then.
   const published = useQuery({
     queryKey: ['pages'], enabled: !!text.trim(), staleTime: 15_000, retry: false,
-    queryFn: async ({ signal }) => (await import('./pages/pagesApi')).listPages(signal),
+    queryFn: async context => (await import('./pages/pagesQuery')).readPageLibrary(context),
   })
   // One cached list of board names (not a search per key); stale names are fine for a jump list.
   // shortcut: only the 50 most recent boards are named; add a `q` to the board list API when there are many more.

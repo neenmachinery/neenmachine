@@ -22,3 +22,17 @@ test('no test file but test/globals.ts writes window, document, navigator or loc
   }
   expect(violations).toEqual([])
 })
+
+// mock.module replaces a module for the whole bun process and is never undone, so every later file that imports it gets the
+// stub (round 1 of NM-152 mocked tasksPanels this way).
+test('no collected test file calls mock.module', async () => {
+  const tests = new URL('./', import.meta.url)
+  const violations: string[] = []
+  for (const file of (await readdir(tests, { recursive: true })).filter(file => /[._](?:test|spec)\.[jt]sx?$/.test(file) && file !== 'globals-owner.test.ts')) {
+    const lines = (await readFile(new URL(file, tests), 'utf8')).split('\n')
+    lines.forEach((line, index) => {
+      if (/\bmock\.module\(/.test(line)) violations.push(`test/${file}:${index + 1} calls mock.module, which leaks into every later test file: run such a test in a spawned process (Bun.spawnSync([process.execPath, 'test', <non-.test path>]))`)
+    })
+  }
+  expect(violations).toEqual([])
+})

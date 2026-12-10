@@ -642,9 +642,31 @@ async function replayPaletteOverPopup(browser) {
   }
 }
 
+// A successful retry with no results removes the whole text region, including its retry button.
+async function replayEmptySearchRetry(browser) {
+  const page = await browser.newPage({ serviceWorkers: 'block' })
+  try {
+    await installFixture(page, fixtures.find(({ label }) => label === 'pages'))
+    let fail = true
+    await page.route(url => url.pathname === '/artifacts/api/pages' && url.searchParams.has('q'), route =>
+      route.fulfill(fail ? { status: 500, json: {} } : { json: [] }))
+    await page.goto(new URL('/pages?q=missing', base).href)
+    const retry = button(page, 'retry text search')
+    await retry.waitFor()
+    fail = false
+    await retry.focus()
+    await retry.press('Enter')
+    const empty = page.getByText('no pages match “missing”.', { exact: true })
+    assert.equal(await empty.waitFor({ timeout: 4000 }).then(() => true, () => false), true,
+      'empty retry must show the library’s no-match state instead of a route error')
+    await focused(page.getByRole('searchbox', { name: 'search pages' }))
+  } finally { await page.close() }
+}
+
 for (const [browserName, browserType] of browsers) {
   const browser = await browserType.launch()
   try {
+    await replayEmptySearchRetry(browser)
     await replayPopupTab(browser)
     await replayPaletteOverPopup(browser)
     await replaySameValue(browser)

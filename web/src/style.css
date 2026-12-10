@@ -1424,7 +1424,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .content > main.pages { display: flex; flex-direction: column; height: 100%; max-width: none; padding: 0; }
 .pages .page-header { flex: none; }
 .pages-list { flex: 1; min-height: 0; overflow: auto; }
-.pages-toolbar { padding: 12px var(--gutter) 8px; }
+.pages-toolbar { padding: 12px var(--gutter) 8px; container: pages-toolbar / inline-size; }
 .pages-toolbar:empty { display: none; }
 .pages-toolbar > * + * { margin-top: 8px; }
 .pages-toolbar-row { display: flex; align-items: center; gap: 8px; }
@@ -1435,6 +1435,12 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
    the active value; its name stays for screen readers. */
 /* 13rem fits a kind option with a three-digit count, so the list keeps its trigger's width. */
 .pages-filter-row { display: grid; grid-template-columns: repeat(3, minmax(0, 13rem)); gap: 8px; min-height: var(--target-pointer); }
+/* From three card tracks (the toolbar and the cards share the gutter), each menu takes one track, so its edges are the cards'. */
+@container pages-toolbar (width >= calc(49.5rem + 40px)) {
+  .pages-filter-row, .pages-toolbar-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(16.5rem, 1fr)); column-gap: 20px; }
+  .pages-toolbar-row .search-field { width: 100%; max-width: none; }
+  .pages-toolbar-row .segmented { grid-column: -2 / -1; }
+}
 .pages-filter-select .choice-trigger { width: 100%; }
 /* Filter chips (pages library, activity) show only the value; the active fill marks a set filter, and the name stays for screen readers. */
 :is(.pages-filter-select, .activity .filter-bar) .choice-trigger-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -1485,7 +1491,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 /* The card grid: covers on the page background with the text under them, no box around each card. */
 /* The library's tracks, shared with the shelves above it. */
 .page-cards, .page-tiles { grid-template-columns: repeat(auto-fill, minmax(16.5rem, 1fr)); column-gap: 20px; }
-.page-cards { display: grid; row-gap: 28px; margin: 0; padding: 8px var(--gutter) 40px; list-style: none; }
+.page-cards { display: grid; row-gap: 28px; margin: 0; padding: 8px var(--gutter) 40px; list-style: none; container: page-cards / inline-size; }
 .page-card { display: flex; flex-direction: column; gap: 2px; color: inherit; text-decoration: none; border-radius: var(--radius-float); }
 .page-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 .page-cover {
@@ -1535,8 +1541,6 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .pages-text-note { margin: 0; padding: 8px var(--gutter) 16px; color: var(--muted); font-size: 13px; }
 .pages-text-note p { margin: 0 0 8px; }
 /* A quick answer never shows `searching`. */
-.pages-text-wait { animation: pages-text-wait 0s .4s both; }
-@keyframes pages-text-wait { from { visibility: hidden; } }
 .page-snippet { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--muted); font-size: 13px; font-weight: 400; line-height: 1.4; white-space: normal; overflow-wrap: anywhere; }
 .page-snippet mark { border-radius: 2px; background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--fg); }
 .page-snippet-at { margin-inline-end: 4px; color: var(--faint); font-variant-numeric: tabular-nums; }
@@ -1552,16 +1556,20 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   /* The title is the row: it wraps instead of being cut. */
   .page-rows .row-title { white-space: normal; overflow-wrap: anywhere; }
   .page-rows .page-meta:not(:has(.page-part)) > :last-child::before { content: none; }
-  /* On a phone a card is a row: a small cover on the left, its text on the right. */
   .page-cards { gap: 20px; }
-  .page-card { display: grid; grid-template-columns: 8.5rem minmax(0, 1fr); grid-auto-rows: min-content; column-gap: 12px; }
-  .page-card > :not(.page-cover, .page-stack) { grid-column: 2; }
-  :is(.page-cover, .page-stack) { grid-row: 1 / span 4; }
-  .page-cover { margin: 0; }
   /* The search takes the phone row's free width, so a visible count would resize it while typing; the cards are the
      result there, and the count is only announced. */
   .pages-count { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
+/* On one card track a card is a row: a small cover on the left, its text on the right. Two tracks keep the cover on
+   top, so a card's text is not squeezed beside it (one track is under 2 x 16.5rem + 20px wide). */
+@container page-cards (width < calc(33rem + 20px)) {
+  .page-card { display: grid; grid-template-columns: 8.5rem minmax(0, 1fr); grid-auto-rows: min-content; column-gap: 12px; }
+  .page-card > :not(.page-cover, .page-stack) { grid-column: 2; }
+  .page-card :is(.page-cover, .page-stack) { grid-row: 1 / span 4; }
+  .page-card .page-cover { margin: 0; }
+}
+.page-unsaved { color: var(--deleted); }
 @media (pointer: coarse) {
   .pages-filter-row { min-height: var(--target-coarse); }
   :is(.pages .row > a, .page-skeleton .row) { min-height: var(--target-coarse); }
@@ -1780,6 +1788,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .agent-rename > .input { flex: 1 1 12rem; min-width: 0; }
 .agent .button[aria-pressed=true] { background: var(--bg-selected); color: var(--fg); }
 .agent-thread { --agent-max-w: 46rem; }
+.agent-transcript-pane { display: flex; position: relative; flex: 1; min-height: 0; }
 .agent-history { min-height: 0; scrollbar-gutter: stable; }
 .agent-transcript { display: flex; flex-direction: column; flex: none; gap: 26px; box-sizing: border-box;
   width: 100%; max-width: var(--agent-max-w); margin: 0 auto; padding: 28px var(--gutter) 44px; list-style: none; }
@@ -1861,8 +1870,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .agent-tray-cards { display: flex; align-items: start; gap: 8px; max-height: 30dvh; overflow: auto; overscroll-behavior: contain; }
 .agent-tray-cards .agent-approval { box-sizing: border-box; flex: 0 1 34rem; min-width: min(100%, 20rem); }
 .agent-approval { border: 1px solid var(--line-control); border-radius: var(--radius-panel); padding: 10px 12px; background: var(--bg); min-width: 0; overflow-wrap: anywhere; }
-.agent .agent-tool-approval { width: min(100%, 42rem); max-width: 100%; }
-.agent-tool-approval .agent-approval { margin-top: 8px; border: 0; border-top: 1px solid var(--line-control); border-radius: 0; padding: 8px 0 0; background: none; }
+.tool-step .agent-approval { margin-top: 8px; border: 0; border-top: 1px solid var(--line-control); border-radius: 0; padding: 8px 0 0; background: none; }
 .agent-approval-heading > span { font-size: 12px; color: var(--muted); }
 .agent-exact { margin: 3px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .agent-change, .agent-approval-body { margin: 8px 0; padding: 6px 8px; border: 1px solid var(--line-soft); border-radius: var(--radius-control); }
@@ -1911,13 +1919,30 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .agent-context-chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-context-chip .icon-button { flex: none; }
 .agent-context-label { display: inline-block; margin-top: 4px; padding: 2px 6px; }
-.agent-tool-group { width: 100%; max-width: 100%; }
-.agent-tool-group > details > summary { width: 100%; }
-.agent-tool-group summary strong { color: var(--fg); }
-.agent-tool-group summary > span { margin-inline-start: 8px; }
-.agent-tool-names { overflow-wrap: anywhere; }
-.agent-tool-group ol { display: grid; gap: 6px; padding: 6px 0 0; list-style: none; }
-.agent-tool-group .chat-bubble { max-width: 100%; }
+.agent-tool-group, .agent-thinking { margin-block-start: -14px; min-width: 0; color: var(--muted); font-size: 13px; }
+.agent-thinking > div, .agent-tool-group summary { display: flex; align-items: center; gap: 6px; }
+.agent-thinking > div { min-height: 30px; }
+.agent-tool-group summary { list-style: none; width: fit-content; max-width: 100%; min-height: 30px;
+  padding-inline: 4px; border-radius: var(--radius-control); cursor: pointer; white-space: nowrap; }
+.agent-tool-group summary::-webkit-details-marker { display: none; }
+@media (hover: hover) { .agent-tool-group summary:hover { background: var(--bg-hover); color: var(--fg); } }
+@media (pointer: coarse) { .agent-tool-group summary { min-height: var(--target); } }
+.agent-tool-group summary > .glyph { flex: none; width: 13px; height: 13px; }
+.agent-tool-group details[open] summary > .glyph { transform: rotate(90deg); }
+.agent-tool-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.agent-step-count { flex: none; font-variant-numeric: tabular-nums; }
+.agent-step-done { display: flex; color: var(--green); }
+.agent-step-error { color: var(--red); font-weight: 600; }
+.agent-timeline { margin: 2px 0 0 10px; padding: 0 0 0 12px; border-left: 1px solid var(--line-soft); list-style: none; }
+.agent-step-line { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding-block: 4px; }
+.agent-step-line > :first-child { color: var(--fg); }
+.agent-spinner { flex: none; box-sizing: border-box; width: 13px; height: 13px; border: 1px solid var(--line-control);
+  border-top-color: var(--accent); border-radius: 50%; animation: agent-spin 750ms linear infinite; }
+@keyframes agent-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .agent-spinner { animation: none; border-color: var(--accent); } }
+.agent-jump { position: absolute; inset-block-end: 8px; inset-inline-start: 50%; translate: -50% 0; z-index: 1;
+  background: var(--bg); border: 1px solid var(--line-control); border-radius: var(--radius-control); }
+.agent-jump .glyph { rotate: 180deg; }
 /* A phone preview covers the shell bar. Keep the entry point on its own back bar. */
 .agent-preview-trigger.icon-button { display: none; }
 @media (max-width: 700px) {
