@@ -27,7 +27,7 @@ export function Component() {
   const archived = params.get('archived') === 'true'
   const q = (params.get('q') ?? '').trim().slice(0, 200)
   const [search, setSearch] = useUrlSearch({ drop: [], trim: true })
-  const { version, changed, approvals, thread, id: threadId, draft, composing, startConversation } = useAgentSession()
+  const { version, changed, approvals, thread, id: threadId, composing, startConversation, newPending } = useAgentSession()
   const [list, setList] = useState<{ archived: boolean; q: string; rows: ConversationRow[] }>()
   const [listError, setListError] = useState('')
   const workspace = useRef<HTMLDivElement>(null)
@@ -64,7 +64,7 @@ export function Component() {
           </span>}
         </div>} renderDetail={(_, dismiss) => <AgentThread key={threadId} fullPage onBack={dismiss} />} toolbar={<>
           <header className="agent-rail-bar"><h1>agent</h1>
-            <Button aria-label="new conversation" disabled={draft.pendingDelivery?.conversation_id === null} onClick={startConversation}>new</Button>
+            <Button aria-label="new conversation" disabled={newPending} onClick={startConversation}>new</Button>
             {!id && <AgentAccounts />}
           </header>
           <div className="agent-list-tools">

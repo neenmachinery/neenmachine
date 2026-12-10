@@ -122,8 +122,7 @@ function useSession(dockOpen: boolean, onPage: boolean) {
   const archived = !!thread.conversation?.archived_at
   const canWrite = ready && !archived && !thread.running
   function startConversation() {
-    if (drafts.pending.current.has(null)) return
-    drafts.resetNew()
+    if (!drafts.resetNew()) return
     if (onPage) void setUrlParams({ id: null, archived: null, tab: 'draft', q: null }, { push: true })
     else retain(null)
   }
@@ -139,7 +138,7 @@ function useSession(dockOpen: boolean, onPage: boolean) {
     if (location.current.onPage && !location.current.browsingArchive) await setUrlParams({ id: resolved, tab: null, q: null }, { push: true })
   }, () => updateStatus({ engine: 'unavailable' }), hostContext, check)
 
-  return { id, retain, composing, startConversation, version, changed, engine, hostContext, checking, check, approvals, inbox, retryInbox,
+  return { id, retain, composing, startConversation, newPending: drafts.newPending, version, changed, engine, hostContext, checking, check, approvals, inbox, retryInbox,
     awaitingRecent: retained === undefined, thread, draft, ready, archived, canWrite, details, accounts, accountsError, checkAccounts, acceptAccounts, login, setLoginVisible }
 }
 

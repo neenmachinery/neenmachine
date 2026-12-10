@@ -182,6 +182,98 @@ async function checkPageNew(page, touch, stem) {
   } finally { page.off('request', record) }
 }
 
+async function checkDraftRoundTrip(page, touch, stem) {
+  const tasks = `${base}/tasks?id=${ticket.key}`
+  await page.goto(tasks)
+  const dock = page.locator('.agent-dock, .agent-sheet')
+  const field = dock.getByRole('textbox', { name: 'message', exact: true })
+  const composer = page.locator('main.agent').getByRole('textbox', { name: 'message', exact: true })
+  const trigger = page.locator(touch ? '.agent-preview-trigger' : '.agent-shell-trigger')
+  const openPage = touch ? dock.getByRole('link', { name: 'open agent page' }) :
+    page.getByRole('navigation', { name: 'main' }).getByRole('link', { name: 'agent', exact: true })
+  await trigger.click()
+  const sends = mock.sends.length
+  const creates = mock.creates
+  for (let cycle = 1; cycle <= 20; cycle++) {
+    const text = `unsent draft to share ${cycle}`
+    await field.fill(text)
+    await openPage.click()
+    await page.waitForURL(`${base}/agent?id=example`)
+    await composer.waitFor()
+    assert.equal(await composer.inputValue(), text, `${stem} cycle ${cycle}: dock draft on /agent`)
+    const revised = `${text} from /agent`
+    await composer.fill(revised)
+    await page.goBack()
+    await page.waitForURL(tasks)
+    if (touch) await trigger.click()
+    await dock.getByRole('button', { name: `switch conversation: ${row.title}`, exact: true }).waitFor()
+    assert.equal(await field.inputValue(), revised, `${stem} cycle ${cycle}: /agent draft back in dock`)
+  }
+  const switcher = dock.getByRole('button', { name: /^switch conversation:/ })
+  await switcher.click()
+  await page.getByRole('menuitem', { name: 'New conversation', exact: true }).click()
+  assert.equal(await field.inputValue(), '', 'New does not reuse the existing thread draft')
+  await switcher.click()
+  await page.getByRole('menuitem', { name: row.title, exact: true }).click()
+  assert.equal(await field.inputValue(), 'unsent draft to share 20 from /agent', 'New does not clear the existing thread draft')
+  assert.deepEqual([mock.sends.length, mock.creates], [sends, creates], 'route switches and New must not write')
+  console.log(`${stem}: existing-thread draft survives dock to /agent and back: 20/20 cycles, 0 writes`)
+}
+
+async function checkPendingNew(page, stem) {
+  await page.goto(`${base}/tasks?id=${ticket.key}`)
+  const dock = page.getByRole('complementary', { name: 'agent dock' })
+  const switcher = dock.getByRole('button', { name: /^switch conversation:/ })
+  const dockNew = page.getByRole('menuitem', { name: 'New conversation', exact: true })
+  const main = page.locator('main.agent')
+  const pageNew = main.getByRole('button', { name: 'new conversation', exact: true })
+  const field = dock.getByRole('textbox', { name: 'message', exact: true })
+  const attempts = []
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  await page.route('**/agent/api/messages', async route => {
+    attempts.push(route.request().postDataJSON())
+    if (attempts.length > 1) return route.continue()
+    await gate
+    await route.abort()
+  })
+  try {
+    await page.locator('.agent-shell-trigger').click()
+    await switcher.click()
+    await dockNew.click()
+    await dock.getByRole('button', { name: 'remove page context' }).click()
+    await field.fill('Unconfirmed first send')
+    const posted = page.waitForRequest('**/agent/api/messages')
+    await dock.getByRole('button', { name: 'send message', exact: true }).click()
+    await posted
+    await switcher.click()
+    await page.getByRole('menuitem', { name: row.title, exact: true }).click()
+    await switcher.click()
+    assert.equal(await dockNew.isDisabled(), true, 'dock New stays disabled after switching to an existing thread')
+    await page.keyboard.press('Escape')
+    await dock.getByRole('link', { name: 'open agent page' }).click()
+    await page.waitForURL(`${base}/agent?id=${row.id}`)
+    assert.equal(await pageNew.isDisabled(), true, '/agent New stays disabled with an off-screen first send')
+    const failed = page.waitForEvent('requestfailed', { predicate: req => req.url().endsWith('/agent/api/messages') })
+    release()
+    await failed
+    await pageNew.click()
+    await page.waitForURL(`${base}/agent?tab=draft`)
+    await main.getByText('Delivery not confirmed', { exact: true }).waitFor()
+    assert.equal(await main.getByRole('textbox', { name: 'message', exact: true }).inputValue(), '')
+    assert.equal(attempts.length, 1, 'route switches and New never retry delivery')
+    await main.getByRole('button', { name: 'Retry safely', exact: true }).click()
+    await page.waitForURL(`${base}/agent?id=started`)
+    assert.equal(attempts[0].text, 'Unconfirmed first send')
+    assert.ok(attempts[0].delivery_id)
+    assert.deepEqual(attempts, [attempts[0], attempts[0]], 'explicit retry keeps the body and delivery ID')
+    console.log(`${stem}: both New controls disabled during first send; explicit retry reuses body and delivery ID`)
+  } finally {
+    release()
+    await page.unrouteAll({ behavior: 'ignoreErrors' })
+  }
+}
+
 async function checkStartStage(page, touch, stem) {
   const main = page.locator('main.agent')
   const card = main.locator('.agent-compose-card')
@@ -1041,6 +1133,8 @@ try {
           if (!touch) await resizeDock(page, dock, trigger)
           await checkPageNew(page, touch, stem)
           await checkStartStage(page, touch, stem)
+          if ((width === 1440 || touch) && scheme === 'light') await checkDraftRoundTrip(page, touch, stem)
+          if (width === 1440 && scheme === 'light') await checkPendingNew(page, stem)
           await checkFeedback(page, stem)
           console.log(`pass ${engine.name()} ${width} ${scheme}`)
         } finally { await context.close() }

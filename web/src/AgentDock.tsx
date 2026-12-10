@@ -19,7 +19,7 @@ function subscribe(change: () => void) {
 export const useAgentPanel = () => useSyncExternalStore(subscribe, () => panelQuery().matches)
 
 export function AgentDock({ panel, close, returnFocus }: { panel: boolean; close: () => void; returnFocus: () => HTMLElement | null }) {
-  const { id, retain, startConversation, inbox, draft, thread } = useAgentSession()
+  const { id, retain, startConversation, newPending, inbox, thread } = useAgentSession()
   const switcher = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLElement>(null)
   const composer = useRef<HTMLTextAreaElement>(null)
@@ -40,7 +40,7 @@ export function AgentDock({ panel, close, returnFocus }: { panel: boolean; close
           ? `Untitled · ${plainPreview(row.preview).trim() || date.format(new Date(row.updated_at))}` : row.id === id ? title : row.title}</span>
       </button>)}
       <button type="button" className="agent-dock-new" data-ui="menu-item" aria-label="New conversation"
-        disabled={draft.pendingDelivery?.conversation_id === null} onClick={() => { focusComposer.current = true; startConversation() }}>
+        disabled={newPending} onClick={() => { focusComposer.current = true; startConversation() }}>
         <Glyph name="plus" />New
       </button>
     </Menu>,
